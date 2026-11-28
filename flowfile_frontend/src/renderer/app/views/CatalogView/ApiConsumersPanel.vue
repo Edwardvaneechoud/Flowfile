@@ -370,54 +370,15 @@ async function copy(text: string) {
 onMounted(loadConsumers);
 </script>
 
+<style scoped src="./apiSubPanel.css"></style>
+
 <style scoped>
 .consumers-panel {
   /* Rendered inside the already-padded APIs panel. */
   padding: 0;
 }
-.header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 16px;
-}
-.header h2 {
-  margin: 0;
-  font-size: 18px;
-}
-.panel-hint {
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  line-height: 1.5;
-  margin: 4px 0 0;
-}
-.create-card {
-  margin-bottom: 16px;
-}
-.create-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.grow {
-  flex: 1;
-}
 .consumers-table {
   width: 100%;
-}
-.muted {
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-.drawer-body {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.drawer-section h3 {
-  margin: 0 0 4px;
-  font-size: 15px;
 }
 .section-head {
   display: flex;
@@ -427,14 +388,6 @@ onMounted(loadConsumers);
 .full {
   width: 100%;
 }
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.btn-icon {
-  margin-right: 6px;
-}
 .new-key-box {
   background-color: var(--color-background-secondary);
   border: 1px solid var(--color-border-primary);
@@ -442,10 +395,5 @@ onMounted(loadConsumers);
   padding: 10px 12px;
   margin: 8px 0;
   font-size: 12px;
-}
-.code-chip {
-  font-family: var(--font-mono, monospace);
-  font-size: 12px;
-  word-break: break-all;
 }
 </style>

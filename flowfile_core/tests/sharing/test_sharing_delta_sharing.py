@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import uuid
-from pathlib import Path
-
 import polars as pl
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +9,7 @@ from fastapi.testclient import TestClient
 from flowfile_core import main
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
-from shared.storage_config import storage
+from tests.delta_sharing.helpers import Catalog, clear_delta_sharing, make_share
 
 
 @pytest.fixture
@@ -22,25 +18,12 @@ def team(users, group_factory):
 
 
 @pytest.fixture
-def alice_table(users, resource_factory):
-    path = Path(storage.catalog_tables_directory) / f"ds_share_{uuid.uuid4().hex}"
-    pl.DataFrame({"id": [1, 2]}).write_delta(path)
-    catalog = resource_factory(db_models.CatalogNamespace, name=f"ds_alice_{uuid.uuid4().hex[:6]}", level=0,
-                               owner_id=users["alice"].id)
-    schema = resource_factory(db_models.CatalogNamespace, name="private", level=1, parent_id=catalog,
-                              owner_id=users["alice"].id)
-    table = resource_factory(db_models.CatalogTable, name="payroll", namespace_id=schema, owner_id=users["alice"].id,
-                             file_path=str(path), storage_format="delta", table_type="physical")
-    yield table
-    with get_db_context() as db:
-        db.query(db_models.ApiConsumerDeltaShare).delete()
-        db.query(db_models.DeltaShareTable).delete()
-        db.query(db_models.DeltaShare).delete()
-        for consumer in db.query(db_models.ApiConsumer).filter(db_models.ApiConsumer.name.like("ds-%")).all():
-            db.query(db_models.FlowApiKey).filter_by(consumer_id=consumer.id).delete()
-            db.delete(consumer)
-        db.commit()
-    shutil.rmtree(path, ignore_errors=True)
+def alice_table(users):
+    cat = Catalog(owner_id=users["alice"].id, schema_name="private")
+    table_id, _ = cat.table("payroll", pl.DataFrame({"id": [1, 2]}))
+    yield table_id
+    clear_delta_sharing("ds-%")
+    cat.cleanup()
 
 
 def _add(client, share_id, table_id):
@@ -67,14 +50,10 @@ def test_a_share_stops_serving_a_table_its_owner_no_longer_manages(users, client
                                                                   grant_factory):
     grant_factory("catalog_table", alice_table, team, permission="manage", granted_by=users["alice"].id)
     bob = client_for("bob")
-    share_id = bob.post("/delta-sharing/manage/shares", json={"name": "bobs"}).json()["id"]
-    assert _add(bob, share_id, alice_table).status_code == 200
-    consumer_id = bob.post("/api-consumers", json={"name": "ds-bob"}).json()["id"]
-    bob.post(f"/delta-sharing/manage/shares/{share_id}/recipients", json={"consumer_id": consumer_id})
-    token = bob.post(f"/delta-sharing/manage/shares/{share_id}/profile",
-                     json={"consumer_id": consumer_id}).json()["profile"]["bearerToken"]
+    shared = make_share(bob, alice_table, name="bobs", consumer_name="ds-bob")
+    share_id = shared.share["id"]
     recipient = TestClient(main.app)
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = shared.headers
     table_url = "/delta-sharing/shares/bobs/schemas/private/tables/payroll"
     assert recipient.get(f"{table_url}/version", headers=headers).status_code == 200
 

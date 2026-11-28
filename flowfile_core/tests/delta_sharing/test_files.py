@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,15 +9,11 @@ from urllib.parse import urlsplit
 import polars as pl
 
 from flowfile_core.delta_sharing import file_tokens, presign
+from tests.delta_sharing.helpers import file_entries
 
 
 def _file_urls(anonymous, shared, table="orders") -> list[str]:
-    response = anonymous.post(
-        f"/delta-sharing/shares/{shared.share['name']}/schemas/sales/tables/{table}/query",
-        json={},
-        headers=shared.headers,
-    )
-    return [json.loads(line)["file"]["url"] for line in response.text.splitlines() if '"file"' in line]
+    return [f["url"] for f in file_entries(shared.query(anonymous, table))]
 
 
 def _entry_id(shared) -> int:

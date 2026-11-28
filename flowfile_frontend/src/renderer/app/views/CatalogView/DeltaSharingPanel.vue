@@ -287,6 +287,7 @@ import {
   type DeltaShareTable,
   type DeltaSharingStatus,
 } from "../../api/deltaSharing.api";
+import { detailOf } from "../../utils/apiDetail";
 import { copyTextEverywhere } from "../../utils/clipboardUtils";
 import { saveFile } from "../../utils/tableExport";
 import {
@@ -330,11 +331,6 @@ const grantableConsumers = computed(() => {
 const endpointIsLoopback = computed(() => isLoopbackEndpoint(profileEndpoint.value));
 const profileText = computed(() => (profile.value ? profileFileText(profile.value) : ""));
 const snippet = computed(() => (profile.value ? pandasSnippet(profile.value) : ""));
-
-function detailOf(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === "string" ? detail : fallback;
-}
 
 async function load() {
   loading.value = true;
@@ -521,39 +517,14 @@ async function copy(text: string) {
 onMounted(load);
 </script>
 
+<style scoped src="./apiSubPanel.css"></style>
+
 <style scoped>
 .delta-sharing-panel {
   padding: 0;
 }
-.header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+.block {
   margin-bottom: 16px;
-}
-.header h2 {
-  margin: 0;
-  font-size: 18px;
-}
-.panel-hint {
-  color: var(--color-text-secondary);
-  font-size: 13px;
-  line-height: 1.5;
-  margin: 4px 0 0;
-}
-.block,
-.create-card {
-  margin-bottom: 16px;
-}
-.create-row,
-.row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.grow {
-  flex: 1;
 }
 .shares-table,
 .section-table {
@@ -561,10 +532,6 @@ onMounted(load);
 }
 .section-table {
   margin-top: 8px;
-}
-.muted {
-  color: var(--color-text-secondary);
-  font-size: 12px;
 }
 .field-error,
 .refusal {
@@ -583,23 +550,6 @@ onMounted(load);
   color: var(--color-text-secondary);
   font-size: 12px;
   margin-left: 12px;
-}
-.drawer-body {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-.drawer-section h3 {
-  margin: 0 0 4px;
-  font-size: 15px;
-}
-.btn-icon {
-  margin-right: 6px;
-}
-.code-chip {
-  font-family: var(--font-mono, monospace);
-  font-size: 12px;
-  word-break: break-all;
 }
 .code-block {
   background-color: var(--color-background-secondary);

@@ -9,6 +9,7 @@ when it is added to a share, so no link is ever signed with the server's ambient
 
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -17,6 +18,7 @@ from flowfile_core.catalog.storage_backend import CatalogStorageTarget
 from flowfile_core.delta_sharing import file_tokens
 from shared.cloud_storage.storage_options import build_s3_client
 from shared.cloud_storage.uri import parse_uri, storage_type_for_uri
+from shared.path_utils import contained_path
 
 FILES_ROUTE = "files"
 
@@ -114,8 +116,7 @@ def local_file(table_path: str, rel_path: str) -> Path | None:
     """The file *rel_path* names inside the table directory, or ``None`` when it would leave the directory."""
     if not rel_path or rel_path.startswith(("/", "\\")) or "\x00" in rel_path:
         return None
-    root = Path(table_path).resolve()
-    candidate = (root / rel_path).resolve()
-    if candidate == root or root not in candidate.parents:
+    resolved = contained_path(table_path, os.path.join(table_path, rel_path))
+    if resolved is None or resolved == os.path.realpath(table_path) or not os.path.isfile(resolved):
         return None
-    return candidate if candidate.is_file() else None
+    return Path(resolved)

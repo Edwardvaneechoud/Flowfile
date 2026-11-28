@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
 from urllib.parse import urlsplit
 
 import polars as pl
 
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
-
-BASE = "/delta-sharing"
+from tests.delta_sharing.helpers import BASE, file_entries
 
 
 def _status(anonymous, shared, path: str, headers=None) -> int:
@@ -67,10 +65,7 @@ def test_a_deleted_table_leaves_the_share_and_a_reused_id_is_not_served(anonymou
     shared = share_tables(table_id)
     assert _status(anonymous, shared, "/shares/retail/schemas/sales/tables/orders/version") == 200
 
-    lines = anonymous.post(
-        f"{BASE}/shares/retail/schemas/sales/tables/orders/query", json={}, headers=shared.headers
-    ).text.splitlines()
-    url = next(json.loads(line)["file"]["url"] for line in lines if '"file"' in line)
+    url = file_entries(shared.query(anonymous, "orders"))[0]["url"]
 
     from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
 

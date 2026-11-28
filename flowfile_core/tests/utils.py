@@ -17,19 +17,22 @@ from test_utils.azurite.fixtures import (
 from test_utils.gcs.fixtures import GCS_ENDPOINT_URL
 
 
-def get_cloud_connection():
-    """Reusable AWS CLI connection configuration."""
-    minio_connection = FullCloudStorageConnection(
-        connection_name="minio-test",
+def get_cloud_connection(name: str = "minio-test", auth_method: str = "access_key") -> FullCloudStorageConnection:
+    """Reusable MinIO connection configuration; keys only for the ``access_key`` method."""
+    keys = (
+        {"aws_access_key_id": "minioadmin", "aws_secret_access_key": SecretStr("minioadmin")}
+        if auth_method == "access_key"
+        else {}
+    )
+    return FullCloudStorageConnection(
+        connection_name=name,
         storage_type="s3",  # Use s3, not a separate minio type
-        auth_method="access_key",
-        aws_access_key_id="minioadmin",
-        aws_secret_access_key=SecretStr("minioadmin"),
+        auth_method=auth_method,
         aws_region="us-east-1",
         endpoint_url="http://localhost:9000",
         aws_allow_unsafe_html=True,
+        **keys,
     )
-    return minio_connection
 
 
 def get_adls_cloud_connection():

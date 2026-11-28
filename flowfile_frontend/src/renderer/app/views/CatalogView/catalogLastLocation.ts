@@ -5,7 +5,7 @@
 import { ref } from "vue";
 
 import { resolveStorage, type StorageLike } from "./browserStorage";
-import { CATALOG_TAB_KEYS } from "./catalogTabs";
+import { API_VIEWS, CATALOG_TAB_KEYS } from "./catalogTabs";
 
 export const LAST_LOCATION_KEY = "flowfile.catalog.lastLocation.v1";
 export const LAST_BY_TAB_KEY = "flowfile.catalog.lastLocationByTab.v1";
@@ -29,7 +29,7 @@ const ID_PATTERN = /^\d{1,9}$/;
 
 const ENUM_KEYS: Record<string, readonly string[]> = {
   kind: ["charts", "dashboards"],
-  apiView: ["endpoints", "consumers"],
+  apiView: API_VIEWS,
 };
 
 /**

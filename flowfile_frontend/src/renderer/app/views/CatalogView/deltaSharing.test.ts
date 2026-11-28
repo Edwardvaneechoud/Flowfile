@@ -4,7 +4,6 @@ import {
   isLoopbackEndpoint,
   pandasSnippet,
   profileFileText,
-  safeShareName,
   shareNameError,
   tablesToOffer,
 } from "./deltaSharing";
@@ -27,11 +26,6 @@ describe("deltaSharing helpers", () => {
     expect(shareNameError("  ")).toMatch(/name/);
     expect(shareNameError("bad name")).toMatch(/letters/);
     expect(shareNameError("-leading")).toMatch(/letters/);
-  });
-
-  it("makes protocol-safe names", () => {
-    expect(safeShareName("Sales Orders 2024")).toBe("Sales_Orders_2024");
-    expect(safeShareName("***")).toBe("table");
   });
 
   it("writes the profile file clients read", () => {

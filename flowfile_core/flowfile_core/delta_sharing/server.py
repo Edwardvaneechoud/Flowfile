@@ -19,8 +19,10 @@ from sqlalchemy.orm import Session
 from flowfile_core.auth.jwt import active_db_user
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget
 from flowfile_core.database import models as db_models
-from flowfile_core.delta_sharing import config, eligibility, file_tokens, log_reader, presign
+from flowfile_core.delta_sharing import config, eligibility, file_tokens, log_reader, presign, queries
 from flowfile_core.delta_sharing.errors import SharingError, invalid, not_found
+from shared.cloud_storage.uri import is_cloud_uri
+from shared.delta_utils import delta_table_version_at_or_after
 
 MAX_PAGE_SIZE = 1000
 
@@ -60,14 +62,7 @@ def _page(items: list[dict], max_results: int | None, page_token: str | None) ->
 
 def readable_shares(db: Session, consumer: db_models.ApiConsumer) -> list[db_models.DeltaShare]:
     """The shares the consumer is granted whose owner is still active, by name."""
-    rows = (
-        db.query(db_models.DeltaShare)
-        .join(db_models.ApiConsumerDeltaShare, db_models.ApiConsumerDeltaShare.share_id == db_models.DeltaShare.id)
-        .filter(db_models.ApiConsumerDeltaShare.consumer_id == consumer.id)
-        .order_by(db_models.DeltaShare.name)
-        .all()
-    )
-    return [s for s in rows if active_db_user(db, s.owner_id) is not None]
+    return [s for s in queries.shares_granted_to(db, consumer.id) if active_db_user(db, s.owner_id) is not None]
 
 
 def share_named(db: Session, consumer: db_models.ApiConsumer, name: str) -> db_models.DeltaShare:
@@ -79,20 +74,10 @@ def share_named(db: Session, consumer: db_models.ApiConsumer, name: str) -> db_m
 
 def served_tables(db: Session, share: db_models.DeltaShare) -> list[ServedTable]:
     """The share's tables a recipient sees now: rows that still name their table, which its owner manages."""
-    entries = (
-        db.query(db_models.DeltaShareTable)
-        .filter(db_models.DeltaShareTable.share_id == share.id)
-        .order_by(db_models.DeltaShareTable.schema_name, db_models.DeltaShareTable.table_name)
-        .all()
-    )
     served: list[ServedTable] = []
-    for entry in entries:
-        table = db.get(db_models.CatalogTable, entry.table_id)
-        if table is None or table.file_path != entry.table_path:
-            continue
-        if eligibility.row_refusal(table) is not None:
-            continue
-        if not eligibility.owner_manages(db, share.owner_id, table):
+    for entry in queries.share_entries(db, share.id):
+        table, refusal = eligibility.entry_refusal(db, entry, share.owner_id)
+        if refusal is not None:
             continue
         served.append(ServedTable(share=share, entry=entry, table=table))
     return served
@@ -178,11 +163,10 @@ def table_version(db, consumer, share_name, schema_name, table_name, starting_ti
     if starting_timestamp is None:
         return opened.delta.version()
     _require_history(opened.served)
-    wanted = log_reader.parse_timestamp_ms(starting_timestamp)
-    for commit in sorted(opened.delta.history(), key=lambda c: c["version"]):
-        if commit.get("timestamp", 0) >= wanted:
-            return int(commit["version"])
-    raise invalid(f"The table has no version at or after {starting_timestamp}.")
+    resolved = delta_table_version_at_or_after(opened.delta, log_reader.parse_timestamp(starting_timestamp))
+    if resolved is None:
+        raise invalid(f"The table has no version at or after {starting_timestamp}.")
+    return resolved
 
 
 def metadata_lines(db, consumer, share_name, schema_name, table_name) -> tuple[int, list[dict]]:
@@ -263,19 +247,14 @@ def local_file_for(db: Session, token: str):
     entry = db.get(db_models.DeltaShareTable, grant.share_table_id)
     if entry is None:
         return None
-    table = db.get(db_models.CatalogTable, entry.table_id)
-    if table is None or not table.file_path or table.file_path != entry.table_path:
+    share = db.get(db_models.DeltaShare, entry.share_id)
+    if share is None:
+        return None
+    table, refusal = eligibility.entry_refusal(db, entry, share.owner_id)
+    if refusal is not None:
         return None
     if file_tokens.table_digest(table.file_path) != grant.table_digest:
         return None
-    share = db.get(db_models.DeltaShare, entry.share_id)
-    if share is None or eligibility.row_refusal(table) is not None:
-        return None
-    if not eligibility.owner_manages(db, share.owner_id, table):
-        return None
-    try:
-        if eligibility.storage_target(table).is_cloud:
-            return None
-    except ValueError:
+    if is_cloud_uri(table.file_path):
         return None
     return presign.local_file(table.file_path, grant.rel_path)

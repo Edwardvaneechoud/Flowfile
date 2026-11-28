@@ -146,13 +146,12 @@ import { FlowApiApi, type ApiEndpoint, type PublishableFlow } from "../../api/fl
 import { EmptyState } from "../../components/common";
 import ApiConsumersPanel from "./ApiConsumersPanel.vue";
 import DeltaSharingPanel from "./DeltaSharingPanel.vue";
+import { API_VIEWS, type ApiView } from "./catalogTabs";
 
 const emit = defineEmits<{ (e: "view-flow", registrationId: number): void }>();
 
 const route = useRoute();
 // Deep link: ?apiView=consumers or ?apiView=delta-sharing opens that sub-view.
-const API_VIEWS = ["endpoints", "consumers", "delta-sharing"] as const;
-type ApiView = (typeof API_VIEWS)[number];
 const view = ref<ApiView>(
   (API_VIEWS as readonly string[]).includes(String(route.query.apiView))
     ? (route.query.apiView as ApiView)

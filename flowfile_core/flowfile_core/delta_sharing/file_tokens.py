@@ -7,7 +7,6 @@ master key with HKDF, so a token minted by one install is worthless on another a
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
@@ -18,6 +17,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from flowfile_core.auth.secrets import get_master_key
+from shared.sealed import b64url, unb64url
 
 _INFO = b"delta-sharing-files"
 _SALT = b"flowfile-delta-sharing-v1"
@@ -37,14 +37,6 @@ def _key() -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=_SALT, info=_INFO).derive(get_master_key().encode())
 
 
-def _b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-
-
 def table_digest(table_path: str) -> str:
     """A short digest of a table's storage path, which a token is bound to (SQLite reuses rowids)."""
     return hashlib.sha256(table_path.encode()).hexdigest()[:24]
@@ -56,15 +48,15 @@ def mint(share_table_id: int, rel_path: str, table_path: str, expires_at: int) -
         separators=(",", ":"),
     ).encode()
     signature = hmac.new(_key(), payload, hashlib.sha256).digest()
-    return f"{_b64(payload)}.{_b64(signature)}"
+    return f"{b64url(payload)}.{b64url(signature)}"
 
 
 def verify(token: str, *, now: float | None = None) -> FileGrant | None:
     """The grant a token carries, or ``None`` when it is malformed, forged or expired."""
     try:
         payload_part, signature_part = token.split(".", 1)
-        payload = _unb64(payload_part)
-        signature = _unb64(signature_part)
+        payload = unb64url(payload_part)
+        signature = unb64url(signature_part)
     except (ValueError, TypeError):
         return None
     expected = hmac.new(_key(), payload, hashlib.sha256).digest()

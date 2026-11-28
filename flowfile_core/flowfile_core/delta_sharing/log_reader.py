@@ -14,6 +14,7 @@ from typing import Any
 from deltalake import DeltaTable
 
 from flowfile_core.delta_sharing.errors import invalid
+from shared.delta_utils import scd2_parse_iso_utc
 
 _UNSUPPORTED_READER_FEATURES = {"deletionVectors", "columnMapping"}
 
@@ -48,14 +49,9 @@ def reader_refusal(table: DeltaTable) -> str | None:
 def parse_timestamp(timestamp: str) -> dt.datetime:
     """An ISO 8601 timestamp as an aware datetime (UTC when it names no zone)."""
     try:
-        when = dt.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        return scd2_parse_iso_utc(timestamp)
     except ValueError as exc:
         raise invalid(f"timestamp {timestamp!r} is not an ISO 8601 timestamp.") from exc
-    return when if when.tzinfo is not None else when.replace(tzinfo=dt.UTC)
-
-
-def parse_timestamp_ms(timestamp: str) -> int:
-    return int(parse_timestamp(timestamp).timestamp() * 1000)
 
 
 def resolve_version(table: DeltaTable, version: int | None, timestamp: str | None) -> int | None:
@@ -156,4 +152,4 @@ def metadata_line(table: DeltaTable, files: list[FileEntry] | None = None) -> di
 
 def file_id(table_id: str, rel_path: str) -> str:
     """A stable id for a file of a table, as the protocol asks for one per file."""
-    return hashlib.md5(f"{table_id}/{rel_path}".encode(), usedforsecurity=False).hexdigest()
+    return hashlib.sha256(f"{table_id}/{rel_path}".encode()).hexdigest()[:32]

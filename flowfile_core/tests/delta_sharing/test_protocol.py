@@ -2,19 +2,11 @@
 
 from __future__ import annotations
 
-import io
 import json
-import socket
-import threading
-from urllib.parse import urlsplit
 
 import polars as pl
-import pytest
-import uvicorn
 
-from flowfile_core import main
-
-BASE = "/delta-sharing"
+from tests.delta_sharing.helpers import BASE, download, file_entries, read_shared_frame
 
 
 def _lines(response) -> list[dict]:
@@ -22,32 +14,9 @@ def _lines(response) -> list[dict]:
     return [json.loads(line) for line in response.text.splitlines() if line.strip()]
 
 
-def _download(client, url: str) -> bytes:
-    parts = urlsplit(url)
-    response = client.get(parts.path)
-    assert response.status_code == 200, response.text
-    return response.content
-
-
-def _frame(client, lines: list[dict]) -> pl.DataFrame:
-    """What a client reads: every file's rows, with the file's partition values added as columns."""
-    frames = []
-    for line in lines:
-        if "file" not in line:
-            continue
-        frame = pl.read_parquet(io.BytesIO(_download(client, line["file"]["url"])))
-        for column, value in line["file"]["partitionValues"].items():
-            frame = frame.with_columns(pl.lit(value).alias(column))
-        frames.append(frame)
-    return pl.concat(frames, how="diagonal") if frames else pl.DataFrame()
-
-
-def _query(anonymous, shared, table: str, body: dict | None = None, schema: str = "sales"):
-    return anonymous.post(
-        f"{BASE}/shares/{shared.share['name']}/schemas/{schema}/tables/{table}/query",
-        json=body or {},
-        headers=shared.headers,
-    )
+def _frame(client, response) -> pl.DataFrame:
+    """What a client reads from a query response, each file fetched through ``client``."""
+    return read_shared_frame(file_entries(response), lambda url: download(client, url))
 
 
 def test_listing_names_only_what_the_share_holds(anonymous, catalog, share_tables):
@@ -101,7 +70,7 @@ def test_version_metadata_and_query_read_back_the_table(anonymous, catalog, shar
     assert meta["format"] == {"provider": "parquet"}
     assert [f["name"] for f in json.loads(meta["schemaString"])["fields"]] == ["id", "name", "amount"]
 
-    response = _query(anonymous, shared, "orders")
+    response = shared.query(anonymous, "orders")
     assert response.status_code == 200, response.text
     assert response.headers["Delta-Table-Version"] == "1"
     lines = _lines(response)
@@ -109,7 +78,7 @@ def test_version_metadata_and_query_read_back_the_table(anonymous, catalog, shar
     assert len(files) == 2 and lines[1]["metaData"]["numFiles"] == 2
     assert all(json.loads(f["stats"])["numRecords"] >= 1 for f in files)
     assert len({f["id"] for f in files}) == 2
-    got = _frame(anonymous, lines).sort("id")
+    got = _frame(anonymous, response).sort("id")
     expected = pl.concat([source, pl.DataFrame({"id": [4], "name": ["d"], "amount": [1.0]})])
     assert got.equals(expected)
 
@@ -119,19 +88,19 @@ def test_a_version_and_a_timestamp_read_the_table_as_it_was(anonymous, catalog, 
     pl.DataFrame({"id": [3]}).write_delta(path, mode="append")
     shared = share_tables(table_id)
 
-    at_zero = _query(anonymous, shared, "orders", {"version": 0})
+    at_zero = shared.query(anonymous, "orders", {"version": 0})
     assert at_zero.headers["Delta-Table-Version"] == "0"
     lines = _lines(at_zero)
     assert all(line["file"]["version"] == 0 for line in lines if "file" in line)
-    assert _frame(anonymous, lines).sort("id")["id"].to_list() == [1, 2]
+    assert _frame(anonymous, at_zero).sort("id")["id"].to_list() == [1, 2]
 
-    future = _query(anonymous, shared, "orders", {"timestamp": "2999-01-01T00:00:00Z"})
+    future = shared.query(anonymous, "orders", {"timestamp": "2999-01-01T00:00:00Z"})
     assert future.headers["Delta-Table-Version"] == "1"
 
-    missing = _query(anonymous, shared, "orders", {"version": 7})
+    missing = shared.query(anonymous, "orders", {"version": 7})
     assert missing.status_code == 400 and missing.json()["errorCode"] == "INVALID_PARAMETER_VALUE"
 
-    cdf = _query(anonymous, shared, "orders", {"startingVersion": 0})
+    cdf = shared.query(anonymous, "orders", {"startingVersion": 0})
     assert cdf.status_code == 400
 
 
@@ -139,8 +108,8 @@ def test_a_table_shared_without_history_reads_only_its_head(anonymous, catalog, 
     table_id, path = catalog.table("orders", pl.DataFrame({"id": [1]}))
     pl.DataFrame({"id": [2]}).write_delta(path, mode="append")
     shared = share_tables(table_id, history=False)
-    assert _query(anonymous, shared, "orders").status_code == 200
-    refused = _query(anonymous, shared, "orders", {"version": 0})
+    assert shared.query(anonymous, "orders").status_code == 200
+    refused = shared.query(anonymous, "orders", {"version": 0})
     assert refused.status_code == 403 and refused.json()["errorCode"] == "PERMISSION_DENIED"
 
 
@@ -148,24 +117,12 @@ def test_partition_values_travel_with_each_file(anonymous, catalog, share_tables
     frame = pl.DataFrame({"id": [1, 2, 3], "region": ["eu", "us", "eu"]})
     table_id, _ = catalog.table("by_region", frame, delta_write_options={"partition_by": ["region"]})
     shared = share_tables(table_id)
-    lines = _lines(_query(anonymous, shared, "by_region"))
+    response = shared.query(anonymous, "by_region")
+    lines = _lines(response)
     assert lines[1]["metaData"]["partitionColumns"] == ["region"]
     assert {line["file"]["partitionValues"]["region"] for line in lines if "file" in line} == {"eu", "us"}
-    got = _frame(anonymous, lines).select("id", "region").sort("id")
+    got = _frame(anonymous, response).select("id", "region").sort("id")
     assert got.equals(frame)
-
-
-@pytest.fixture()
-def live_core():
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    sock.listen()
-    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-    server.should_exit = True
-    thread.join(timeout=10)
 
 
 def test_a_client_reads_the_files_straight_from_their_urls(live_core, designer, catalog, share_tables):
@@ -186,7 +143,7 @@ def test_a_client_reads_the_files_straight_from_their_urls(live_core, designer, 
 
     response = httpx.post(f"{endpoint}/shares/retail/schemas/sales/tables/wide/query", json={}, headers=headers)
     assert response.status_code == 200, response.text
-    urls = [json.loads(line)["file"]["url"] for line in response.text.splitlines() if '"file"' in line]
+    urls = [f["url"] for f in file_entries(response)]
     assert urls and all(url.startswith(f"{live_core}/delta-sharing/files/") for url in urls)
     got = pl.concat([pl.read_parquet(url) for url in urls]).sort("id")
     assert got.equals(frame)
@@ -197,12 +154,7 @@ def test_file_urls_follow_the_address_a_reverse_proxy_reports(anonymous, catalog
     shared = share_tables(catalog.table("orders", pl.DataFrame({"id": [1]}))[0])
 
     def first_url(headers: dict[str, str]) -> str:
-        response = anonymous.post(
-            f"{BASE}/shares/retail/schemas/sales/tables/orders/query",
-            json={},
-            headers={**shared.headers, **headers},
-        )
-        return next(json.loads(line)["file"]["url"] for line in response.text.splitlines() if '"file"' in line)
+        return file_entries(shared.query(anonymous, "orders", headers=headers))[0]["url"]
 
     proxied = first_url({"X-Forwarded-Host": "data.example.com", "X-Forwarded-Proto": "https",
                          "X-Forwarded-Prefix": "/api"})

@@ -6,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import active_db_user
 from flowfile_core.catalog.access import AccessResolver
+from flowfile_core.catalog.constants import KEPT_ELSEWHERE_FORMAT
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget, resolve_for_table
-from flowfile_core.database.models import CatalogTable
+from flowfile_core.database.models import CatalogTable, DeltaShareTable
 from flowfile_core.delta_sharing import log_reader
 from flowfile_core.delta_sharing.presign import signing_refusal
 
@@ -17,7 +18,7 @@ def row_refusal(table: CatalogTable) -> str | None:
     if table.table_type != "physical":
         return "Virtual tables cannot be shared; write the data to a table first."
     if table.storage_format != "delta":
-        if table.storage_format == "iceberg":
+        if table.storage_format == KEPT_ELSEWHERE_FORMAT:
             return "Tables kept in another catalog cannot be shared from Flowfile."
         return "Only Delta tables can be shared; this table is stored as legacy Parquet."
     if not table.file_path:
@@ -29,16 +30,25 @@ def storage_target(table: CatalogTable) -> CatalogStorageTarget:
     return resolve_for_table(table.file_path, table.namespace_id)
 
 
-def full_refusal(table: CatalogTable) -> str | None:
-    """:func:`row_refusal`, then what its storage and Delta log say, or ``None`` when the table can be served."""
+def _checked_target(table: CatalogTable) -> tuple[CatalogStorageTarget | None, str | None]:
     refusal = row_refusal(table)
     if refusal is not None:
-        return refusal
+        return None, refusal
     try:
         target = storage_target(table)
     except ValueError as exc:
-        return str(exc)
-    refusal = signing_refusal(target, table.file_path)
+        return None, str(exc)
+    return target, signing_refusal(target, table.file_path)
+
+
+def storage_refusal(table: CatalogTable) -> str | None:
+    """:func:`row_refusal`, then whether its storage can sign links, or ``None``; no Delta log is read."""
+    return _checked_target(table)[1]
+
+
+def full_refusal(table: CatalogTable) -> str | None:
+    """:func:`storage_refusal`, then what its Delta log says, or ``None`` when the table can be served."""
+    target, refusal = _checked_target(table)
     if refusal is not None:
         return refusal
     try:
@@ -54,3 +64,17 @@ def owner_manages(db: Session, owner_id: int, table: CatalogTable) -> bool:
     if owner is None:
         return False
     return AccessResolver(db, owner).can_manage("catalog_table", table.id, table.owner_id)
+
+
+def entry_refusal(db: Session, entry: DeltaShareTable, owner_id: int) -> tuple[CatalogTable | None, str | None]:
+    """The share entry's live table and why it cannot be served now, or ``(table, None)``.
+
+    ``(None, sentence)`` when the row is stale: its table is gone or the id now names another table's storage.
+    """
+    table = db.get(CatalogTable, entry.table_id)
+    if table is None or table.file_path != entry.table_path:
+        return None, "The table no longer exists."
+    refusal = row_refusal(table)
+    if refusal is None and not owner_manages(db, owner_id, table):
+        refusal = "The share's owner no longer manages this table."
+    return table, refusal

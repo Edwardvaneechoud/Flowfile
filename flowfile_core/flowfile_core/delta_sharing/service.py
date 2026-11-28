@@ -15,9 +15,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from flowfile_core.catalog.access import AccessResolver
+from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository, tables_kept_here
+from flowfile_core.catalog.services.namespaces import NamespaceService
+from flowfile_core.catalog.validators import format_full_name
 from flowfile_core.database import models as db_models
-from flowfile_core.delta_sharing import config, eligibility
-from flowfile_core.delta_sharing.presign import signing_refusal
+from flowfile_core.delta_sharing import config, eligibility, queries
 from flowfile_core.flowfile import api_consumer_manager
 from flowfile_core.schemas import delta_sharing_schema as schema
 
@@ -44,26 +46,14 @@ class DeltaSharingService:
         self.db = db
         self.user = user
         self.access = AccessResolver(db, user)
-
-    def _namespace_path(self, namespace_id: int | None) -> list[str]:
-        parts: list[str] = []
-        seen: set[int] = set()
-        current = namespace_id
-        while current is not None and current not in seen:
-            seen.add(current)
-            row = self.db.get(db_models.CatalogNamespace, current)
-            if row is None:
-                break
-            parts.append(row.name)
-            current = row.parent_id
-        return list(reversed(parts))
+        self._namespaces = NamespaceService(SQLAlchemyCatalogRepository(db))
 
     def _catalog_name(self, table: db_models.CatalogTable) -> str:
-        return ".".join([*self._namespace_path(table.namespace_id), table.name])
+        return format_full_name(self._namespaces.resolve_namespace_path(table.namespace_id), table.name)
 
     def _default_names(self, table: db_models.CatalogTable) -> tuple[str, str]:
-        path = self._namespace_path(table.namespace_id)
-        return safe_name(path[-1] if path else "default"), safe_name(table.name)
+        namespace = self._namespaces.resolve_namespace_name(table.namespace_id)
+        return safe_name(namespace or "default"), safe_name(table.name)
 
     def _can_manage_share(self, share: db_models.DeltaShare) -> bool:
         return _is_admin(self.user) or share.owner_id == self.user.id
@@ -75,8 +65,7 @@ class DeltaSharingService:
         return share
 
     def _consumer(self, consumer_id: int) -> db_models.ApiConsumer:
-        owner = None if _is_admin(self.user) else self.user.id
-        return api_consumer_manager.get_consumer(self.db, consumer_id, owner)
+        return api_consumer_manager.get_consumer(self.db, consumer_id, api_consumer_manager.owner_scope(self.user))
 
     def _commit(self, conflict: str) -> None:
         try:
@@ -86,15 +75,8 @@ class DeltaSharingService:
             raise ShareConflict(conflict) from exc
 
     def _table_out(self, share: db_models.DeltaShare, entry: db_models.DeltaShareTable) -> schema.DeltaShareTableOut:
-        table = self.db.get(db_models.CatalogTable, entry.table_id)
-        if table is None or table.file_path != entry.table_path:
-            refusal: str | None = "The table no longer exists."
-            name = "(deleted table)"
-        else:
-            name = self._catalog_name(table)
-            refusal = eligibility.row_refusal(table)
-            if refusal is None and not eligibility.owner_manages(self.db, share.owner_id, table):
-                refusal = "The share's owner no longer manages this table."
+        table, refusal = eligibility.entry_refusal(self.db, entry, share.owner_id)
+        name = "(deleted table)" if table is None else self._catalog_name(table)
         return schema.DeltaShareTableOut(
             id=entry.id,
             table_id=entry.table_id,
@@ -107,12 +89,7 @@ class DeltaSharingService:
         )
 
     def share_out(self, share: db_models.DeltaShare) -> schema.DeltaShareOut:
-        entries = (
-            self.db.query(db_models.DeltaShareTable)
-            .filter_by(share_id=share.id)
-            .order_by(db_models.DeltaShareTable.schema_name, db_models.DeltaShareTable.table_name)
-            .all()
-        )
+        entries = queries.share_entries(self.db, share.id)
         recipients = (
             self.db.query(db_models.ApiConsumer)
             .join(
@@ -164,9 +141,7 @@ class DeltaSharingService:
 
     def delete_share(self, share_id: int) -> None:
         share = self._share(share_id)
-        self.db.query(db_models.ApiConsumerDeltaShare).filter_by(share_id=share.id).delete(synchronize_session=False)
-        self.db.query(db_models.DeltaShareTable).filter_by(share_id=share.id).delete(synchronize_session=False)
-        self.db.delete(share)
+        queries.delete_shares(self.db, [share.id])
         self.db.commit()
 
     def add_table(self, share_id: int, body: schema.DeltaShareTableAdd) -> schema.DeltaShareOut:
@@ -236,7 +211,7 @@ class DeltaSharingService:
         rows = (
             self.db.query(db_models.CatalogTable)
             .filter(db_models.CatalogTable.table_type == "physical", db_models.CatalogTable.id > 0)
-            .filter(db_models.CatalogTable.storage_format != "iceberg")
+            .filter(tables_kept_here())
             .order_by(db_models.CatalogTable.name)
             .all()
         )
@@ -244,12 +219,7 @@ class DeltaSharingService:
         for table in rows:
             if not self.access.can_manage("catalog_table", table.id, table.owner_id):
                 continue
-            refusal = eligibility.row_refusal(table)
-            if refusal is None:
-                try:
-                    refusal = signing_refusal(eligibility.storage_target(table), table.file_path)
-                except ValueError as exc:
-                    refusal = str(exc)
+            refusal = eligibility.storage_refusal(table)
             default_schema, default_table = self._default_names(table)
             out.append(
                 schema.DeltaShareEligibleTableOut(
@@ -264,14 +234,7 @@ class DeltaSharingService:
 
     def shares_of_consumer(self, consumer_id: int) -> list[schema.DeltaShareOut]:
         consumer = self._consumer(consumer_id)
-        shares = (
-            self.db.query(db_models.DeltaShare)
-            .join(db_models.ApiConsumerDeltaShare, db_models.ApiConsumerDeltaShare.share_id == db_models.DeltaShare.id)
-            .filter(db_models.ApiConsumerDeltaShare.consumer_id == consumer.id)
-            .order_by(db_models.DeltaShare.name)
-            .all()
-        )
-        return [self.share_out(s) for s in shares]
+        return [self.share_out(s) for s in queries.shares_granted_to(self.db, consumer.id)]
 
     def create_profile(self, share_id: int, body: schema.DeltaShareProfileCreate, fallback_endpoint: str):
         """A new key for a consumer granted the share, written as a Delta Sharing profile file (shown once)."""

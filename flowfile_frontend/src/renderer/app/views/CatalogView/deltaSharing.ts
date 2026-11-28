@@ -1,5 +1,6 @@
 // Pure helpers for the Delta Sharing panel: names, the profile file and the reader snippets.
 import type { DeltaShareProfile, DeltaShareEligibleTable } from "../../api/deltaSharing.api";
+import { isLoopbackUrl } from "../../utils/loopback";
 
 export const SHARE_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
 
@@ -10,16 +11,6 @@ export function shareNameError(name: string): string | null {
     return "Use letters, digits, _ and - only (it becomes part of the recipient's URLs).";
   }
   return null;
-}
-
-/** A name as core's default for a share table would make it: letters, digits, _ and -. */
-export function safeShareName(text: string): string {
-  const cleaned = text
-    .trim()
-    .replace(/[^A-Za-z0-9_-]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  if (!cleaned) return "table";
-  return cleaned.startsWith("-") ? `_${cleaned}` : cleaned;
 }
 
 /** The API base core is reached at from this window, which the profile's endpoint is built on. */
@@ -47,12 +38,7 @@ export function pandasSnippet(profile: DeltaShareProfile): string {
 
 /** Whether an endpoint is reachable only from this machine, which recipients elsewhere cannot use. */
 export function isLoopbackEndpoint(endpoint: string): boolean {
-  try {
-    const host = new URL(endpoint).hostname;
-    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
-  } catch {
-    return false;
-  }
+  return isLoopbackUrl(endpoint);
 }
 
 /** Eligible tables not yet in the share, shareable ones first, each group by name. */

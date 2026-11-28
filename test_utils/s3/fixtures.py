@@ -22,6 +22,13 @@ MINIO_ACCESS_KEY = os.environ.get("TEST_MINIO_ACCESS_KEY", "minioadmin")
 MINIO_SECRET_KEY = os.environ.get("TEST_MINIO_SECRET_KEY", "minioadmin")
 MINIO_CONTAINER_NAME = os.environ.get("TEST_MINIO_CONTAINER", "test-minio-s3")
 MINIO_ENDPOINT_URL = f"http://{MINIO_HOST}:{MINIO_PORT}"
+MINIO_STORAGE_OPTIONS = {
+    "aws_access_key_id": MINIO_ACCESS_KEY,
+    "aws_secret_access_key": MINIO_SECRET_KEY,
+    "aws_region": "us-east-1",
+    "endpoint_url": MINIO_ENDPOINT_URL,
+    "aws_allow_http": "true",
+}
 # MinIO deleted minio/minio from Docker Hub after going source-only; this is the
 # last community image, mirrored into GHCR in case the quay copy goes too.
 DEFAULT_MINIO_IMAGE = "ghcr.io/edwardvaneechoud/flowfile-test-minio:RELEASE.2025-09-07T16-13-09Z"
