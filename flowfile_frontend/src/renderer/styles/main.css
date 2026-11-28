@@ -1,22 +1,22 @@
 /* main.css - Main stylesheet entry point */
 
 /* ========== All Imports Must Come First ========== */
-@import './base/_variables.css';
-@import './components/_listbox.css';
-@import './components/_buttons.css';
-@import './components/_column-options.css';
-@import './components/_styled-table.css';
-@import './components/_column-list.css';
-@import './components/_cards.css';
-@import './components/_forms.css';
-@import './components/_modals.css';
-@import './components/_context-menu.css';
-@import './components/_status-badges.css';
-@import './components/_node-rows.css';
-@import './components/_detail-panels.css';
-@import './components/_popovers.css';
-@import './utils/_spacing.css';
-@import './utils/_layout.css';
+@import "./base/_variables.css";
+@import "./components/_listbox.css";
+@import "./components/_buttons.css";
+@import "./components/_column-options.css";
+@import "./components/_styled-table.css";
+@import "./components/_column-list.css";
+@import "./components/_cards.css";
+@import "./components/_forms.css";
+@import "./components/_modals.css";
+@import "./components/_context-menu.css";
+@import "./components/_status-badges.css";
+@import "./components/_node-rows.css";
+@import "./components/_detail-panels.css";
+@import "./components/_popovers.css";
+@import "./utils/_spacing.css";
+@import "./utils/_layout.css";
 
 /* ========== Base Styles ========== */
 *,
@@ -44,19 +44,36 @@ body {
 }
 
 /* ========== Typography Base ========== */
-h1, h2, h3, h4, h5, h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
   margin: 0;
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
   color: var(--color-text-primary);
 }
 
-h1 { font-size: var(--font-size-4xl); }
-h2 { font-size: var(--font-size-3xl); }
-h3 { font-size: var(--font-size-2xl); }
-h4 { font-size: var(--font-size-xl); }
-h5 { font-size: var(--font-size-lg); }
-h6 { font-size: var(--font-size-base); }
+h1 {
+  font-size: var(--font-size-4xl);
+}
+h2 {
+  font-size: var(--font-size-3xl);
+}
+h3 {
+  font-size: var(--font-size-2xl);
+}
+h4 {
+  font-size: var(--font-size-xl);
+}
+h5 {
+  font-size: var(--font-size-lg);
+}
+h6 {
+  font-size: var(--font-size-base);
+}
 
 p {
   margin: 0 0 var(--spacing-3);
@@ -133,7 +150,7 @@ button {
 
 /* ========== Material Icons ========== */
 .material-icons {
-  font-family: 'Material Icons';
+  font-family: "Material Icons";
   font-weight: normal;
   font-style: normal;
   font-size: 24px;
@@ -144,7 +161,7 @@ button {
   white-space: nowrap;
   word-wrap: normal;
   direction: ltr;
-  -webkit-font-feature-settings: 'liga';
+  -webkit-font-feature-settings: "liga";
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -290,6 +307,12 @@ button {
 
 .el-message__content {
   font-size: var(--font-size-sm);
+}
+
+/* Toasts and message boxes that list one reason per line. */
+.message-lines .el-message-box__message p,
+.message-lines .el-message__content {
+  white-space: pre-line;
 }
 
 /* Noise is click-through; things you need to read stay hoverable (pauses the timer). */
@@ -779,4 +802,3 @@ button {
 #vg-tooltip-element {
   z-index: 4000 !important;
 }
-

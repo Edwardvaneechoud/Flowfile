@@ -779,6 +779,27 @@ def non_admin_client():
 
 
 @pytest.fixture
+def live_core():
+    """Core's app on a real loopback port: the TestClient buffers whole bodies, so it cannot read an open stream."""
+    import threading
+
+    import uvicorn
+
+    from flowfile_core import change_feed, main
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()  # a request made before uvicorn serves waits in the backlog
+    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    change_feed.close_all()
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture
 def registration():
     """A namespace and a flow registered in it, ``(namespace_id, registration_id)``; their rows go after the test."""
     import uuid

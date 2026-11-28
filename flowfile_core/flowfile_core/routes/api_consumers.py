@@ -38,14 +38,9 @@ router = APIRouter(prefix="/api-consumers", tags=["api_consumers"])
 # Ownership helpers (mirror flow_api._get_owned_endpoint)
 
 
-def _scope(current_user) -> int | None:
-    """Owner filter for queries: None (all rows) for admins, else the user's own id."""
-    return None if getattr(current_user, "is_admin", False) else current_user.id
-
-
 def _get_consumer(db: Session, consumer_id: int, current_user) -> db_models.ApiConsumer:
     try:
-        return api_consumer_manager.get_consumer(db, consumer_id, _scope(current_user))
+        return api_consumer_manager.get_consumer(db, consumer_id, api_consumer_manager.owner_scope(current_user))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="Consumer not found") from exc
 
@@ -96,7 +91,8 @@ def list_consumers(
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    return [_consumer_out(db, c) for c in api_consumer_manager.list_consumers(db, _scope(current_user))]
+    consumers = api_consumer_manager.list_consumers(db, api_consumer_manager.owner_scope(current_user))
+    return [_consumer_out(db, c) for c in consumers]
 
 
 @router.get("/{consumer_id}", response_model=ApiConsumerOut)
