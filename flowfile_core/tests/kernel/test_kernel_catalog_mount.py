@@ -14,7 +14,7 @@ def _manager(monkeypatch, tmp_path, *, catalog_type, catalog_target=None, catalo
     monkeypatch.setattr(storage, "_user_data_dir", tmp_path)
     internal = tmp_path.parent / f"{tmp_path.name}-internal"
     mgr = KernelManager.__new__(KernelManager)
-    mgr._shared_volume = f"{internal}/temp/kernel_shared"
+    mgr._shared_volume = str(internal / "temp" / "kernel_shared")
     mgr._catalog_tables_dir = str(tmp_path / "catalog_tables")
     mgr._kernel_volume = "flowfile-internal-storage"
     mgr._kernel_volume_type = "volume"
