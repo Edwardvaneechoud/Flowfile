@@ -17,14 +17,15 @@ Recipients only read. They see the tables of the shares their consumer is grante
 |-------|--------|
 | Delta table in a catalog on local disk (such as **General**) | Yes. Flowfile serves the files itself through signed links |
 | Delta table in a catalog on S3 or an S3-compatible store | Yes, when the catalog's storage connection holds an access key (presigned S3 links) |
-| Delta table in a catalog on Azure Data Lake | Yes, when the connection uses an account key or a SAS token |
+| Delta table in a catalog on Azure Data Lake | Yes, when the connection uses an account key (a read-only link to each file) |
+| Catalog on an Azure connection that signs in with a SAS token | No: every link would carry that token, with its rights, its scope (often the whole container) and its own expiry |
 | Table on Google Cloud Storage | Not yet |
-| Catalog on a connection that signs in as the server (`env_vars`, `managed_identity`) | No: Flowfile never signs links with the server's own credentials |
+| Catalog on a connection that signs in as the server (`aws-cli`, `iam_role`, `env_vars`, `managed_identity`) | No: Flowfile never signs links with the server's own credentials |
 | Virtual table | No. Write it to a table first |
 | Table in a catalog kept elsewhere (Iceberg) | No |
 | Table with deletion vectors or column mapping | No: the protocol's Parquet format cannot express them |
 
-You can add a table only if you **manage** it. A table that is deleted, or that the share's owner no longer manages, disappears from the share at once. Recipients then get "does not exist".
+You can add a table only if you **manage** it. A table that is deleted, that the share's owner no longer manages, or whose catalog's connection can no longer sign links (switched to a SAS token, say), disappears from the share at once; the share's drawer says why. Recipients then get "does not exist".
 
 ## Create a share
 
@@ -42,7 +43,7 @@ You can also start from a table's own page: **Share → Outside Flowfile (Delta 
 3. Press **Profile file** next to the consumer. Check the endpoint, optionally set an expiry in days, then press **Create profile**.
 4. Press **Save &lt;share&gt;.share** and send the file to the recipient.
 
-The key inside the file is shown only once. Anyone holding the file can read every share the consumer is granted, so treat it like a password. To revoke access, disable or delete the key or the consumer under **Consumers**, or revoke the share in the share's drawer. Revoking takes effect on the next request.
+The key inside the file is shown only once. Anyone holding the file can read every share the consumer is granted, so treat it like a password. To revoke access, disable or delete the key or the consumer under **Consumers**, or revoke the share in the share's drawer. Revoking takes effect on the next request; download links already handed out keep working until they expire (one hour by default, see below).
 
 ### The endpoint
 

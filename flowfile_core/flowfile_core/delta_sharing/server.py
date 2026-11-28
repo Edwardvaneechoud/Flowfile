@@ -126,9 +126,12 @@ def list_all_tables(db, consumer, share_name, max_results, page_token) -> dict[s
 
 def _served(db, consumer, share_name, schema_name, table_name) -> ServedTable:
     share = share_named(db, consumer, share_name)
-    for served in served_tables(db, share):
-        if served.entry.schema_name == schema_name and served.entry.table_name == table_name:
-            return served
+    for entry in queries.share_entries(db, share.id):
+        if entry.schema_name != schema_name or entry.table_name != table_name:
+            continue
+        table, refusal = eligibility.entry_refusal(db, entry, share.owner_id)
+        if refusal is None:
+            return ServedTable(share=share, entry=entry, table=table)
     raise not_found(f"Table {share_name}.{schema_name}.{table_name}")
 
 

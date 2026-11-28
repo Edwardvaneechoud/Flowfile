@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import active_db_user
@@ -11,6 +13,8 @@ from flowfile_core.catalog.storage_backend import CatalogStorageTarget, resolve_
 from flowfile_core.database.models import CatalogTable, DeltaShareTable
 from flowfile_core.delta_sharing import log_reader
 from flowfile_core.delta_sharing.presign import signing_refusal
+
+logger = logging.getLogger(__name__)
 
 
 def row_refusal(table: CatalogTable) -> str | None:
@@ -38,6 +42,9 @@ def _checked_target(table: CatalogTable) -> tuple[CatalogStorageTarget | None, s
         target = storage_target(table)
     except ValueError as exc:
         return None, str(exc)
+    except Exception:
+        logger.exception("Delta Sharing could not resolve the storage of catalog table %s", table.id)
+        return None, "The table's storage connection could not be read."
     return target, signing_refusal(target, table.file_path)
 
 
@@ -69,7 +76,9 @@ def owner_manages(db: Session, owner_id: int, table: CatalogTable) -> bool:
 def entry_refusal(db: Session, entry: DeltaShareTable, owner_id: int) -> tuple[CatalogTable | None, str | None]:
     """The share entry's live table and why it cannot be served now, or ``(table, None)``.
 
-    ``(None, sentence)`` when the row is stale: its table is gone or the id now names another table's storage.
+    ``(None, sentence)`` when the row is stale: its table is gone or the id now names another table's storage. The
+    storage is checked again too, as its connection may have changed since the table was added (a SAS token in place
+    of the account key, say), so the drawer and the recipient's listings say what a query would refuse.
     """
     table = db.get(CatalogTable, entry.table_id)
     if table is None or table.file_path != entry.table_path:
@@ -77,4 +86,6 @@ def entry_refusal(db: Session, entry: DeltaShareTable, owner_id: int) -> tuple[C
     refusal = row_refusal(table)
     if refusal is None and not owner_manages(db, owner_id, table):
         refusal = "The share's owner no longer manages this table."
+    if refusal is None:
+        refusal = _checked_target(table)[1]
     return table, refusal

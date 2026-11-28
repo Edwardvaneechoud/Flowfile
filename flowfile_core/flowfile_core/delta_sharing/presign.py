@@ -2,9 +2,11 @@
 
 A table on local disk gets a signed URL on core's own protocol route (``file_tokens``). A table on S3 gets an S3
 presigned URL signed with the access key held by the catalog's storage connection. A table on ADLS gets a read-only
-blob SAS from the connection's account key, or the connection's own SAS token. A connection without keys of its
-own (one that runs as this server's identity), and GCS, cannot sign here: :func:`signing_refusal` refuses the table
-when it is added to a share, so no link is ever signed with the server's ambient credentials.
+SAS for the one blob, signed with the connection's account key. A connection signing in with a SAS token of its own
+cannot sign here: appending that token would hand recipients the connection's own rights, scope and expiry. Nor can
+a connection that runs as this server's identity (``sharing.SERVER_IDENTITY_AUTH_METHODS``, judged by its method
+since ``aws-cli`` and ``iam_role`` fill in keys that are the server's), or GCS: :func:`signing_refusal` refuses such
+a table, so no link is ever signed with the server's ambient credentials or carries a connection's token.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from flowfile_core.auth.sharing import SERVER_IDENTITY_AUTH_METHODS
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget
 from flowfile_core.delta_sharing import file_tokens
 from shared.cloud_storage.storage_options import build_s3_client
@@ -26,18 +29,28 @@ _KEYLESS = (
     "Its catalog's storage connection holds no access key of its own, so Flowfile cannot hand out "
     "download links for it."
 )
+_ADLS_SAS = (
+    "Its catalog's storage connection signs in with a SAS token, which would reach recipients as it is, with all its "
+    "rights and its own expiry. Use a connection with the account key, which signs a read-only link per file."
+)
 
 
 def signing_refusal(target: CatalogStorageTarget, table_path: str) -> str | None:
     """Why file URLs cannot be signed for a table at *table_path*, or ``None`` when they can."""
     if not target.is_cloud:
         return None
+    # The method, not the options: aws-cli and iam_role fill in keys that are the server's own.
+    auth_method = target.worker_interface.auth_method if target.worker_interface else None
+    if auth_method is None or auth_method in SERVER_IDENTITY_AUTH_METHODS:
+        return _KEYLESS
     options = target.storage_options
     kind = storage_type_for_uri(table_path)
     if kind == "s3":
         return None if options.get("aws_access_key_id") and options.get("aws_secret_access_key") else _KEYLESS
     if kind == "adls":
-        return None if options.get("account_key") or options.get("sas_token") else _KEYLESS
+        if options.get("account_key"):
+            return None
+        return _ADLS_SAS if options.get("sas_token") else _KEYLESS
     if kind == "gcs":
         return "Tables on Google Cloud Storage cannot be shared yet."
     return "Its storage location cannot hand out download links."
@@ -74,17 +87,16 @@ def _adls_url(target: CatalogStorageTarget, table_path: str, rel_path: str, expi
     account, container, prefix = _adls_parts(table_path, options)
     blob = _join_key(prefix, rel_path)
     endpoint = options.get("azure_storage_endpoint") or f"https://{account}.blob.core.windows.net"
-    if options.get("account_key"):
-        sas = generate_blob_sas(
-            account_name=account,
-            container_name=container,
-            blob_name=blob,
-            account_key=options["account_key"],
-            permission=BlobSasPermissions(read=True),
-            expiry=expires,
-        )
-    else:
-        sas = options["sas_token"].lstrip("?")
+    if not options.get("account_key"):
+        raise ValueError(_ADLS_SAS if options.get("sas_token") else _KEYLESS)
+    sas = generate_blob_sas(
+        account_name=account,
+        container_name=container,
+        blob_name=blob,
+        account_key=options["account_key"],
+        permission=BlobSasPermissions(read=True),
+        expiry=expires,
+    )
     return f"{endpoint.rstrip('/')}/{container}/{quote(blob)}?{sas}"
 
 
