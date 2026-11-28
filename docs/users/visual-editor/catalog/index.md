@@ -215,8 +215,10 @@ Click a table to view:
 - **Schema**: column names and data types
 - **Data Preview**: scrollable preview of the first 100 rows
 - **Lineage**: source flow, producing flow, and consumer flows (see [Lineage](#lineage))
+- **Query table** opens the table in the SQL editor
+- **Share**: **With people or groups…** on a multi-user server, and **Outside Flowfile (Delta Sharing)…** to add the table to a [Delta share](delta-sharing.md). When only one applies, the button opens it directly
 - **Favorite** toggle (star icon) to bookmark the table
-- **Delete** button with confirmation
+- **More actions** (⋯): **Optimize…**, **Vacuum…** and **Track changes…** (see [Change tracking](#change-tracking)) for a physical table, and **Delete table** with confirmation
 
 For virtual tables, the detail panel also shows:
 

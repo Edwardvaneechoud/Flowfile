@@ -91,9 +91,12 @@
           </p>
           <div class="row">
             <el-select
-              v-model="tableToAdd"
+              v-model="tablesToAdd"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
               filterable
-              placeholder="Add a catalog table"
+              placeholder="Add catalog tables"
               class="grow"
               :loading="eligibleLoading"
               data-testid="delta-share-table-select"
@@ -112,7 +115,7 @@
             </el-select>
             <el-button
               type="primary"
-              :disabled="tableToAdd === null"
+              :disabled="tablesToAdd.length === 0"
               :loading="busy"
               data-testid="delta-share-table-add"
               @click="addTable"
@@ -240,14 +243,44 @@
         </el-form>
       </div>
       <div v-else class="profile-result" data-testid="delta-share-profile-result">
-        <p>
-          <strong>Save this file now</strong>: the key in it is shown only once (prefix
-          <code>{{ profile.key_prefix }}</code
-          >).
+        <ol class="steps">
+          <li>
+            <strong>Save {{ profile.file_name }}</strong> somewhere fixed. The key in it (prefix
+            <code>{{ profile.key_prefix }}</code
+            >) is shown only once and reads every share this consumer is granted, so keep the file
+            out of code and version control.
+          </li>
+          <li>Install the client: <code>pip install delta-sharing</code></li>
+          <li>Point it at the file's full path and read a table:</li>
+        </ol>
+        <div class="row reader-head">
+          <el-radio-group v-model="readerKind" size="small" data-testid="delta-share-reader-kind">
+            <el-radio-button v-for="k in READER_KINDS" :key="k.key" :value="k.key">
+              {{ k.label }}
+            </el-radio-button>
+          </el-radio-group>
+          <el-select
+            v-if="profile.table_urls.length > 1"
+            v-model="readerTable"
+            size="small"
+            class="reader-table"
+            data-testid="delta-share-reader-table"
+          >
+            <el-option v-for="t in profile.table_urls" :key="t" :label="t" :value="t" />
+          </el-select>
+        </div>
+        <pre class="code-block" data-testid="delta-share-reader-code">{{ snippet }}</pre>
+        <p v-if="readerKind === 'inline'" class="muted">
+          Set <code>{{ TOKEN_ENV_VAR }}</code> to the key in the file before running this.
         </p>
-        <pre class="code-block">{{ profileText }}</pre>
-        <p class="muted">Read it from Python:</p>
-        <pre class="code-block">{{ snippet }}</pre>
+        <p class="muted">
+          {{ profile.table_urls.length }} table(s) readable now:
+          <code v-for="t in profile.table_urls" :key="t" class="table-url">{{ t }}</code>
+        </p>
+        <details class="file-details">
+          <summary>Show the profile file</summary>
+          <pre class="code-block">{{ profileText }}</pre>
+        </details>
       </div>
       <template #footer>
         <template v-if="!profile">
@@ -262,7 +295,7 @@
           </el-button>
         </template>
         <template v-else>
-          <el-button @click="copy(snippet)">Copy snippet</el-button>
+          <el-button @click="copy(snippet)">Copy code</el-button>
           <el-button @click="copy(profileText)">Copy file</el-button>
           <el-button type="primary" data-testid="delta-share-profile-save" @click="saveProfile">
             <i class="fa-solid fa-download btn-icon" /> Save {{ profile.file_name }}
@@ -291,9 +324,13 @@ import { detailOf } from "../../utils/apiDetail";
 import { copyTextEverywhere } from "../../utils/clipboardUtils";
 import { saveFile } from "../../utils/tableExport";
 import {
+  addFailuresMessage,
   apiBase,
   isLoopbackEndpoint,
-  pandasSnippet,
+  READER_KINDS,
+  readerSnippets,
+  TOKEN_ENV_VAR,
+  type ReaderKind,
   profileFileText,
   shareNameError,
   tablesToOffer,
@@ -312,7 +349,7 @@ const drawerOpen = ref(false);
 const active = ref<DeltaShare | null>(null);
 const eligible = ref<DeltaShareEligibleTable[]>([]);
 const eligibleLoading = ref(false);
-const tableToAdd = ref<number | null>(null);
+const tablesToAdd = ref<number[]>([]);
 const consumerToGrant = ref<number | null>(null);
 
 const profileOpen = ref(false);
@@ -330,7 +367,11 @@ const grantableConsumers = computed(() => {
 });
 const endpointIsLoopback = computed(() => isLoopbackEndpoint(profileEndpoint.value));
 const profileText = computed(() => (profile.value ? profileFileText(profile.value) : ""));
-const snippet = computed(() => (profile.value ? pandasSnippet(profile.value) : ""));
+const readerKind = ref<ReaderKind>("pandas");
+const readerTable = ref<string | null>(null);
+const snippet = computed(() =>
+  profile.value ? readerSnippets(profile.value, readerTable.value)[readerKind.value] : "",
+);
 
 async function load() {
   loading.value = true;
@@ -357,7 +398,8 @@ async function load() {
 }
 
 function replaceShare(updated: DeltaShare) {
-  active.value = updated;
+  // An answer for a share the drawer no longer shows only updates the list.
+  if (active.value?.id === updated.id) active.value = updated;
   shares.value = shares.value.map((s) => (s.id === updated.id ? updated : s));
 }
 
@@ -399,9 +441,13 @@ async function deleteShare(share: DeltaShare) {
   }
 }
 
+// Bumped on every Manage, so a late answer never resets the picks of a drawer opened since.
+let drawerOpening = 0;
+
 function openManage(share: DeltaShare) {
+  drawerOpening += 1;
   active.value = share;
-  tableToAdd.value = null;
+  tablesToAdd.value = [];
   consumerToGrant.value = null;
   drawerOpen.value = true;
   loadEligible();
@@ -433,15 +479,24 @@ async function run(action: () => Promise<DeltaShare>, failure: string) {
 
 async function addTable() {
   const share = active.value;
-  const tableId = tableToAdd.value;
-  if (!share || tableId === null) return;
-  if (
-    await run(
-      () => DeltaSharingApi.addTable(share.id, { table_id: tableId }),
-      "Failed to add the table",
-    )
-  ) {
-    tableToAdd.value = null;
+  const ids = [...tablesToAdd.value];
+  if (!share || ids.length === 0) return;
+  const opening = drawerOpening;
+  busy.value = true;
+  try {
+    const { share: updated, failures } = await DeltaSharingApi.addTables(share.id, ids);
+    if (updated) replaceShare(updated);
+    if (opening === drawerOpening) tablesToAdd.value = failures.map((f) => f.tableId);
+    if (failures.length) {
+      ElMessage({
+        type: "error",
+        duration: 8000,
+        message: addFailuresMessage(failures, eligible.value),
+        customClass: "message-lines",
+      });
+    }
+  } finally {
+    busy.value = false;
   }
 }
 
@@ -464,9 +519,12 @@ async function grant() {
   const share = active.value;
   const consumerId = consumerToGrant.value;
   if (!share || consumerId === null) return;
-  if (await run(() => DeltaSharingApi.grant(share.id, consumerId), "Failed to grant the share")) {
-    consumerToGrant.value = null;
-  }
+  const opening = drawerOpening;
+  const granted = await run(
+    () => DeltaSharingApi.grant(share.id, consumerId),
+    "Failed to grant the share",
+  );
+  if (granted && opening === drawerOpening) consumerToGrant.value = null;
 }
 
 async function revoke(row: DeltaShareRecipient) {
@@ -493,6 +551,8 @@ async function createProfile() {
       endpoint: status.value?.endpoint ? undefined : profileEndpoint.value,
       expires_in_days: profileDays.value ?? null,
     });
+    readerKind.value = "pandas";
+    readerTable.value = profile.value.table_urls[0] ?? null;
   } catch (e) {
     ElMessage.error(detailOf(e, "Failed to create the profile"));
   } finally {
@@ -550,6 +610,32 @@ onMounted(load);
   color: var(--color-text-secondary);
   font-size: 12px;
   margin-left: 12px;
+}
+.steps {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.steps code,
+.muted code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+.reader-head {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.reader-table {
+  width: 240px;
+}
+.table-url {
+  margin-left: 6px;
+}
+.file-details summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--color-text-secondary);
 }
 .code-block {
   background-color: var(--color-background-secondary);

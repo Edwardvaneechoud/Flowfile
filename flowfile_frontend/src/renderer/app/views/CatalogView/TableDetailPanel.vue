@@ -76,38 +76,112 @@
           <i class="fa-solid fa-pen-to-square"></i>
           {{ canManage(table) ? "Edit SQL" : "Open SQL" }}
         </button>
-        <button
-          class="action-btn-lg"
-          data-testid="table-favorite"
-          :class="{ active: table.is_favorite }"
-          @click="emit('toggleTableFavorite', table.id)"
+        <el-dropdown
+          v-if="shareChoices.length > 1"
+          trigger="click"
+          placement="bottom-end"
+          popper-class="table-actions-popper"
         >
-          <i :class="table.is_favorite ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
-          {{ table.is_favorite ? "Favorited" : "Favorite" }}
-        </button>
-        <!-- A remote table is optimized, vacuumed and tracked by this machine, as a local one is. -->
-        <TableMaintenance v-if="table.table_type !== 'virtual'" :table="table" />
+          <button class="action-btn-lg" data-testid="table-share" title="Share table">
+            <i class="fa-solid fa-share-nodes"></i>
+            Share
+            <i class="fa-solid fa-angle-down caret"></i>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item
+                v-for="choice in shareChoices"
+                :key="choice.key"
+                :data-testid="`table-share-${choice.key}`"
+                @click="choice.open()"
+              >
+                <i :class="`${choice.icon} menu-icon`"></i> {{ choice.label }}
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <button
-          v-if="canShare(table)"
+          v-else-if="shareChoices.length === 1"
           class="action-btn-lg"
-          title="Share table"
-          @click="showShareDialog = true"
+          data-testid="table-share"
+          :title="shareChoices[0].label"
+          @click="shareChoices[0].open()"
         >
           <i class="fa-solid fa-share-nodes"></i>
           Share
         </button>
         <button
-          v-if="canManage(table)"
-          class="btn btn-danger btn-sm"
-          data-testid="table-delete"
-          title="Delete table"
-          @click="emit('deleteTable', table.id)"
+          class="action-btn-lg icon-only"
+          data-testid="table-favorite"
+          :class="{ active: table.is_favorite }"
+          :title="table.is_favorite ? 'Remove from favorites' : 'Add to favorites'"
+          :aria-label="table.is_favorite ? 'Remove from favorites' : 'Add to favorites'"
+          :aria-pressed="table.is_favorite"
+          @click="emit('toggleTableFavorite', table.id)"
         >
-          <i class="fa-solid fa-trash"></i>
-          Delete
+          <i :class="table.is_favorite ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
         </button>
+        <el-dropdown
+          v-if="hasMoreActions"
+          trigger="click"
+          placement="bottom-end"
+          popper-class="table-actions-popper"
+        >
+          <button
+            class="action-btn-lg icon-only"
+            data-testid="table-more"
+            title="More actions"
+            aria-label="More actions"
+          >
+            <i class="fa-solid fa-ellipsis"></i>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <!-- A remote table is optimized, vacuumed and tracked by this machine, as a local one is. -->
+              <template v-if="isPhysical">
+                <el-dropdown-item
+                  data-testid="table-optimize"
+                  :disabled="!table.file_exists"
+                  @click="maintenance?.openOptimize()"
+                >
+                  <i class="fa-solid fa-compress menu-icon"></i> Optimize…
+                </el-dropdown-item>
+                <el-dropdown-item
+                  data-testid="table-vacuum"
+                  :disabled="!table.file_exists"
+                  @click="maintenance?.openVacuum()"
+                >
+                  <i class="fa-solid fa-broom menu-icon"></i> Vacuum…
+                </el-dropdown-item>
+                <el-dropdown-item
+                  v-if="maintenance?.canEnableTracking"
+                  data-testid="table-track-changes"
+                  :disabled="!table.file_exists || maintenance?.enablingCdc"
+                  title="Record inserts, updates and deletes so readers can read only what changed"
+                  @click="maintenance?.enableTracking()"
+                >
+                  <i class="fa-solid fa-clock-rotate-left menu-icon"></i> Track changes…
+                </el-dropdown-item>
+              </template>
+              <el-dropdown-item
+                v-if="canManage(table)"
+                :divided="isPhysical"
+                data-testid="table-delete"
+                data-action="delete"
+                @click="emit('deleteTable', table.id)"
+              >
+                <span class="menu-danger">
+                  <i class="fa-solid fa-trash menu-icon"></i> Delete table
+                </span>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </div>
+
+    <TableMaintenance v-if="isPhysical" ref="maintenance" :table="table" />
+    <DeltaShareTableDialog v-if="canDeltaShare" v-model="showDeltaShare" :table="table" />
 
     <ShareDialog
       v-model="showShareDialog"
@@ -670,6 +744,7 @@ import { pendingLabel } from "../../utils/catalogCdc";
 import { formatDate, formatNumber, formatSize } from "./catalog-formatters";
 import VisualizationsTab from "./VisualizationsTab.vue";
 import TableMaintenance from "./TableMaintenance.vue";
+import DeltaShareTableDialog from "./DeltaShareTableDialog.vue";
 import TableEditorDialog from "./TableEditorDialog.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import SharedBadge from "../../components/sharing/SharedBadge.vue";
@@ -714,6 +789,33 @@ const emit = defineEmits([
 ]);
 
 const isHub = computed(() => isHubRow(props.table));
+const isPhysical = computed(() => props.table.table_type !== "virtual");
+
+const maintenance = ref<InstanceType<typeof TableMaintenance> | null>(null);
+const showDeltaShare = ref(false);
+const hasMoreActions = computed(() => isPhysical.value || canManage(props.table));
+// Delta Sharing serves this machine's physical tables; core refuses any it cannot serve, with its reason.
+const canDeltaShare = computed(() => !isHub.value && isPhysical.value && canManage(props.table));
+const shareChoices = computed(() => {
+  const choices: { key: string; label: string; icon: string; open: () => void }[] = [];
+  if (canShare(props.table)) {
+    choices.push({
+      key: "people",
+      label: "With people or groups…",
+      icon: "fa-solid fa-user-group",
+      open: () => (showShareDialog.value = true),
+    });
+  }
+  if (canDeltaShare.value) {
+    choices.push({
+      key: "delta",
+      label: "Outside Flowfile (Delta Sharing)…",
+      icon: "fa-solid fa-arrow-up-right-from-square",
+      open: () => (showDeltaShare.value = true),
+    });
+  }
+  return choices;
+});
 
 const catalogStore = useCatalogStore();
 
@@ -748,8 +850,6 @@ async function saveProposal(proposal: SemanticProposal) {
 const hubProducer = computed(
   () => props.table.producer_registration_name ?? props.table.source_registration_name ?? null,
 );
-
-const isPhysical = computed(() => props.table.table_type !== "virtual");
 
 const hasHistory = computed(() => props.tableHistory && props.tableHistory.history.length > 0);
 
@@ -977,6 +1077,22 @@ function formatCell(value: any): string {
 
 <style>
 /* Non-scoped: Element Plus teleports popover content outside the component tree. */
+.table-actions-popper .menu-icon {
+  width: 18px;
+  margin-right: 4px;
+  color: var(--color-text-tertiary);
+  text-align: center;
+}
+.table-actions-popper .menu-danger {
+  color: var(--color-danger);
+}
+.table-actions-popper .menu-danger .menu-icon {
+  color: inherit;
+}
+.table-actions-popper .el-dropdown-menu__item[data-action="delete"]:not(.is-disabled):hover,
+.table-actions-popper .el-dropdown-menu__item[data-action="delete"]:not(.is-disabled):focus {
+  background-color: var(--color-danger-light);
+}
 .scd2-popover .scd2-popover-row {
   display: flex;
   align-items: baseline;
@@ -1190,6 +1306,15 @@ function formatCell(value: any): string {
 .action-btn-lg.active {
   color: var(--color-warning);
   border-color: var(--color-warning);
+}
+.action-btn-lg.icon-only {
+  padding: var(--spacing-1) var(--spacing-2);
+  min-width: 30px;
+  justify-content: center;
+}
+.action-btn-lg .caret {
+  font-size: 10px;
+  opacity: 0.7;
 }
 
 .partition-chips {

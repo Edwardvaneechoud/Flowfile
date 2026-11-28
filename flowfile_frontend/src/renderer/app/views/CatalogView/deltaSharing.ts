@@ -1,6 +1,12 @@
 // Pure helpers for the Delta Sharing panel: names, the profile file and the reader snippets.
-import type { DeltaShareProfile, DeltaShareEligibleTable } from "../../api/deltaSharing.api";
+import type {
+  DeltaShare,
+  DeltaShareAddFailure,
+  DeltaShareEligibleTable,
+  DeltaShareProfile,
+} from "../../api/deltaSharing.api";
 import { isLoopbackUrl } from "../../utils/loopback";
+import { plural } from "../../utils/text";
 
 export const SHARE_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/;
 
@@ -23,17 +29,64 @@ export function profileFileText(profile: DeltaShareProfile): string {
   return JSON.stringify(profile.profile, null, 2) + "\n";
 }
 
-/** Python lines that read the first table of a share with the delta-sharing client. */
-export function pandasSnippet(profile: DeltaShareProfile): string {
-  const table = profile.table_urls[0] ?? "<share>.<schema>.<table>";
-  return [
+export type ReaderKind = "pandas" | "spark" | "inline";
+
+export const READER_KINDS: { key: ReaderKind; label: string }[] = [
+  { key: "pandas", label: "pandas" },
+  { key: "spark", label: "Spark" },
+  { key: "inline", label: "Without a file" },
+];
+
+export const TOKEN_ENV_VAR = "FLOWFILE_SHARE_TOKEN";
+
+/** Code that reads *table* with this profile: from the saved file, in Spark, or with the token from the environment. */
+export function readerSnippets(
+  profile: DeltaShareProfile,
+  table: string | null,
+): Record<ReaderKind, string> {
+  const target = table ?? profile.table_urls[0] ?? "<share>.<schema>.<table>";
+  const path = `/path/to/${profile.file_name}`;
+  const pandas = [
     "# pip install delta-sharing",
     "import delta_sharing",
     "",
-    `profile = "${profile.file_name}"`,
+    "# The file you saved from Flowfile, by its full path.",
+    `profile = ${JSON.stringify(path)}`,
+    "",
     "print(delta_sharing.SharingClient(profile).list_all_tables())",
-    `df = delta_sharing.load_as_pandas(f"{profile}#${table}")`,
+    `df = delta_sharing.load_as_pandas(f"{profile}#${target}")`,
+    "# An earlier version:",
+    `# df = delta_sharing.load_as_pandas(f"{profile}#${target}", version=0)`,
   ].join("\n");
+  const spark = [
+    "# Needs the io.delta:delta-sharing-spark package for your Spark version.",
+    `profile = ${JSON.stringify(path)}`,
+    "",
+    `df = spark.read.format("deltaSharing").load(f"{profile}#${target}")`,
+  ].join("\n");
+  const fields = [
+    `    "shareCredentialsVersion": ${profile.profile.shareCredentialsVersion},`,
+    `    "endpoint": ${JSON.stringify(profile.profile.endpoint)},`,
+    `    "bearerToken": os.environ[${JSON.stringify(TOKEN_ENV_VAR)}],`,
+  ];
+  if (profile.profile.expirationTime) {
+    fields.push(`    "expirationTime": ${JSON.stringify(profile.profile.expirationTime)},`);
+  }
+  const inline = [
+    "# For notebooks and CI: the key comes from an environment variable, never from the code.",
+    "import json, os, tempfile",
+    "import delta_sharing",
+    "",
+    "settings = {",
+    ...fields,
+    "}",
+    'with tempfile.NamedTemporaryFile("w", suffix=".share", delete=False) as f:',
+    "    json.dump(settings, f)",
+    "profile = f.name",
+    "",
+    `df = delta_sharing.load_as_pandas(f"{profile}#${target}")`,
+  ].join("\n");
+  return { pandas, spark, inline };
 }
 
 /** Whether an endpoint is reachable only from this machine, which recipients elsewhere cannot use. */
@@ -53,4 +106,31 @@ export function tablesToOffer(
       if (!a.refusal !== !b.refusal) return a.refusal ? 1 : -1;
       return a.catalog_name.localeCompare(b.catalog_name);
     });
+}
+
+/** The share a table is added to by default: the caller's own first, since an admin also sees everyone's. */
+export function defaultShareTarget(
+  available: DeltaShare[],
+  userId: number | null | undefined,
+): number | null {
+  const own = userId == null ? undefined : available.find((s) => s.owner_id === userId);
+  return (own ?? available[0])?.id ?? null;
+}
+
+/** Why the share's entry for *tableId* is not served, or `null` when it is (or the share has no such entry). */
+export function entryRefusal(share: DeltaShare, tableId: number): string | null {
+  const entry = share.tables.find((t) => t.table_id === tableId);
+  if (!entry || entry.served) return null;
+  return entry.refusal ?? "The table is not served.";
+}
+
+/** One toast for the tables a multi-add could not add, each named with core's reason. */
+export function addFailuresMessage(
+  failures: DeltaShareAddFailure[],
+  eligible: DeltaShareEligibleTable[],
+): string {
+  const names = new Map(eligible.map((t) => [t.table_id, t.catalog_name]));
+  const lines = failures.map((f) => `${names.get(f.tableId) ?? `Table ${f.tableId}`}: ${f.reason}`);
+  const head = `${plural(failures.length, "table")} ${failures.length === 1 ? "was" : "were"} not added.`;
+  return [head, ...lines].join("\n");
 }

@@ -130,12 +130,36 @@ def protocol_line() -> dict[str, Any]:
     return {"protocol": {"minReaderVersion": 1}}
 
 
+def _as_parquet_type(field_type: Any) -> Any:
+    if field_type == "timestamp_ntz":
+        return "timestamp"
+    if not isinstance(field_type, dict):
+        return field_type
+    converted = dict(field_type)
+    for key in ("elementType", "keyType", "valueType"):
+        if key in converted:
+            converted[key] = _as_parquet_type(converted[key])
+    if "fields" in converted:
+        converted["fields"] = [{**f, "type": _as_parquet_type(f["type"])} for f in converted["fields"]]
+    return converted
+
+
+def parquet_schema_string(delta_schema_json: str) -> str:
+    """The table's Delta schema as the parquet response format can carry it.
+
+    ``timestamp_ntz`` is only defined for the delta response format, and parquet-format clients refuse it, so it is
+    reported as ``timestamp``: clients then read the stored wall-clock values labelled UTC.
+    """
+    # TODO: serve responseFormat=delta to clients that ask for it, so timestamp_ntz stays without a time zone.
+    return json.dumps(_as_parquet_type(json.loads(delta_schema_json)), separators=(",", ":"))
+
+
 def metadata_line(table: DeltaTable, files: list[FileEntry] | None = None) -> dict[str, Any]:
     meta = table.metadata()
     body: dict[str, Any] = {
         "id": meta.id,
         "format": {"provider": "parquet"},
-        "schemaString": table.schema().to_json(),
+        "schemaString": parquet_schema_string(table.schema().to_json()),
         "partitionColumns": list(meta.partition_columns or []),
         "configuration": dict(meta.configuration or {}),
         "version": table.version(),

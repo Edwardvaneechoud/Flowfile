@@ -1,5 +1,6 @@
 // Delta Sharing management: shares of catalog tables, the API consumers granted them, and profile files.
 import axios from "../services/axios.config";
+import { detailOf } from "../utils/apiDetail";
 
 export interface DeltaShareTable {
   id: number;
@@ -52,6 +53,11 @@ export interface DeltaShareProfile {
   table_urls: string[];
 }
 
+export interface DeltaShareAddFailure {
+  tableId: number;
+  reason: string;
+}
+
 export interface DeltaSharingStatus {
   enabled: boolean;
   endpoint: string | null;
@@ -92,6 +98,23 @@ export class DeltaSharingApi {
 
   static async addTable(shareId: number, body: DeltaShareTableAdd): Promise<DeltaShare> {
     return (await axios.post<DeltaShare>(`${BASE}/shares/${shareId}/tables`, body)).data;
+  }
+
+  /** Adds each table in turn; one refused table does not stop the rest. */
+  static async addTables(
+    shareId: number,
+    tableIds: number[],
+  ): Promise<{ share: DeltaShare | null; failures: DeltaShareAddFailure[] }> {
+    let share: DeltaShare | null = null;
+    const failures: DeltaShareAddFailure[] = [];
+    for (const tableId of tableIds) {
+      try {
+        share = await DeltaSharingApi.addTable(shareId, { table_id: tableId });
+      } catch (e) {
+        failures.push({ tableId, reason: detailOf(e, "Could not add the table") });
+      }
+    }
+    return { share, failures };
   }
 
   static async updateTable(

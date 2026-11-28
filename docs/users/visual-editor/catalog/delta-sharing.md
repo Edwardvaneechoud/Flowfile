@@ -33,6 +33,8 @@ You can add a table only if you **manage** it. A table that is deleted, or that 
 3. In the share's drawer, pick a table under **Tables** and press **Add**. It is shared as `<schema>.<table>`, using the names it has in the catalog.
 4. **History** (on by default) lets recipients read earlier versions of the table. Turn it off to serve only the current version.
 
+You can also start from a table's own page: **Share → Outside Flowfile (Delta Sharing)…** adds the table to one of your shares or to a new one, and lists the shares that already hold it. In the share's drawer, the table picker takes several tables at once; a table that cannot be shared is left out with its reason, and the rest are added.
+
 ## Give someone access
 
 1. Create a consumer under **APIs → Consumers** if you do not have one, for example `partner-bi`.
@@ -87,6 +89,7 @@ Choose the **Delta Sharing** connector and give it the endpoint and the bearer t
 | Read an earlier `version` or `timestamp` | Yes, unless the table is shared without history |
 | Change data feed (`startingVersion`/`endingVersion`) | Not yet |
 | `responseFormat=delta` | Not yet; Flowfile answers in the Parquet format |
+| A timestamp without a time zone (a Polars `Datetime` with no zone) | Served as a timestamp, so clients read the stored wall-clock values labelled UTC: 10:00 arrives as 10:00 UTC. In Spark, set the session time zone to UTC to see them unchanged. Keeping them without a zone needs `responseFormat=delta` |
 | Filter pushdown (`predicateHints`, `limitHint`) | Hints are ignored, so every file of the version is returned |
 
 Download links last one hour by default (`FLOWFILE_DELTA_SHARING_URL_TTL`, in seconds). Clients request new ones as they need them.

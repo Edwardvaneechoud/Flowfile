@@ -125,6 +125,33 @@ def test_partition_values_travel_with_each_file(anonymous, catalog, share_tables
     assert got.equals(frame)
 
 
+def test_timestamps_without_a_time_zone_are_reported_as_timestamps(anonymous, catalog, share_tables):
+    """The parquet response format has no timestamp_ntz, which clients refuse; it is reported as timestamp."""
+    import datetime as dt
+
+    frame = pl.DataFrame(
+        {
+            "at": [dt.datetime(2026, 1, 1, 10, 0), dt.datetime(2026, 1, 2, 11, 30)],
+            "utc": pl.Series([dt.datetime(2026, 1, 1, 10, 0)] * 2).dt.replace_time_zone("UTC"),
+            "nested": [{"seen": dt.datetime(2026, 1, 1, 9, 0)}, {"seen": dt.datetime(2026, 1, 2, 9, 0)}],
+        }
+    )
+    table_id, _ = catalog.table("rates", frame)
+    shared = share_tables(table_id)
+
+    metadata = _lines(anonymous.get(f"{BASE}/shares/retail/schemas/sales/tables/rates/metadata", headers=shared.headers))
+    response = shared.query(anonymous, "rates")
+    for meta in (metadata[1]["metaData"], _lines(response)[1]["metaData"]):
+        assert "timestamp_ntz" not in meta["schemaString"]
+        fields = {f["name"]: f["type"] for f in json.loads(meta["schemaString"])["fields"]}
+        assert fields["at"] == fields["utc"] == "timestamp"
+        assert fields["nested"]["fields"][0]["type"] == "timestamp"
+
+    got = _frame(anonymous, response).sort("at")
+    assert got["at"].to_list() == frame["at"].to_list()
+    assert got["nested"].struct.field("seen").to_list() == frame["nested"].struct.field("seen").to_list()
+
+
 def test_a_client_reads_the_files_straight_from_their_urls(live_core, designer, catalog, share_tables):
     """Over a real socket, the URLs a query hands out are what Polars (or any client) downloads."""
     import httpx
