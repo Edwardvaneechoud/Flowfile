@@ -98,7 +98,7 @@ export const FLOWFILE_API_ENTRIES: Completion[] = [
   {
     label: "get_shared_location",
     type: "function",
-    info: "Get the shared location to make objects available to other processes.",
+    info: "Get a path in your own files, which all of your kernels share.",
     detail: "flowfile_ctx.get_shared_location() -> str",
     apply: "get_shared_location()",
   },

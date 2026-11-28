@@ -666,7 +666,7 @@ def _hidden_row(catalog: str, schema: str, schema_id: int) -> int:
 def _snapshots(row_id: int) -> list:
     from shared.storage_config import storage
 
-    return list(storage.shared_virtual_results_directory.glob(f"fvt-{row_id}-*.arrow"))
+    return list(storage.shared_directory.glob(f"**/fvt-{row_id}-*.arrow"))
 
 
 @pytest.mark.iceberg_rest

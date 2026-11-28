@@ -24,8 +24,13 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.auth.jwt import get_current_active_user, get_user_or_internal_service, kernel_owner_id
-from flowfile_core.auth.sharing import note_principal
+from flowfile_core.auth.jwt import (
+    get_current_active_user,
+    get_user_or_internal_service,
+    kernel_folder_id,
+    kernel_owner_id,
+)
+from flowfile_core.auth.sharing import is_synthetic_principal, note_principal, sharing_enabled
 from flowfile_core.catalog import (
     KEEP_PREDICTION,
     AmbiguousTableError,
@@ -62,6 +67,7 @@ from flowfile_core.catalog import (
     StaleWriteError,
     TableExistsError,
     TableFavoriteNotFoundError,
+    TableLocationTakenError,
     TableNotFoundError,
     TableVersionUnavailableError,
     VisualizationComputeError,
@@ -73,12 +79,12 @@ from flowfile_core.catalog import (
 )
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.services import external_catalogs
-from flowfile_core.catalog.services.tables import catalog_table_location
+from flowfile_core.catalog.services.tables import catalog_table_location, managed_table_path
 from flowfile_core.catalog.validators import validate_cron_expression, validate_cron_timezone
 from flowfile_core.configs import logger
 from flowfile_core.database.connection import get_db
 from flowfile_core.database.models import RunType, SchedulerLock
-from flowfile_core.fileExplorer import validate_path_under_cwd, workspace
+from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.execution.errors import ComputeUnavailable
 from flowfile_core.flowfile.utils import create_unique_id
 from flowfile_core.scheduler import FlowScheduler, get_scheduler, set_scheduler
@@ -160,7 +166,6 @@ from flowfile_core.schemas.catalog_schema import (
     VisualizationUpdate,
 )
 from flowfile_scheduler.engine import STALE_THRESHOLD
-from shared.path_utils import contained_path
 from shared.storage_config import require_flow_in_storage, storage
 
 _READ_HERE = (
@@ -287,6 +292,7 @@ _CATALOG_EXCEPTION_MAP: dict[type[Exception], tuple[int, str | None]] = {
     WorkerUnavailableError: (503, COMPUTE_UNAVAILABLE_DETAIL),
     ComputeUnavailable: (503, COMPUTE_UNAVAILABLE_DETAIL),
     TableExistsError: (409, "A table with this name already exists in this namespace"),
+    TableLocationTakenError: (409, None),
     AmbiguousTableError: (409, None),
     RunNotFoundError: (404, "Run not found"),
     ScheduleNotFoundError: (404, "Schedule not found"),
@@ -946,12 +952,10 @@ def register_table(
     """Register a new table by materializing a source file as Parquet.
 
     Accepts the kernel's internal token so ``flowfile_ctx.write_catalog_table``
-    can register tables it produced.
+    can register tables it produced. The file must be one the caller may read
+    (``workspace.checked_data_path``), a file in the kernels' shared folder too.
     """
-    if contained_path(storage.shared_directory, body.file_path) is not None:
-        validated_path = validate_path_under_cwd(body.file_path)
-    else:
-        validated_path = workspace.checked_data_path(body.file_path, current_user.id)
+    validated_path = workspace.checked_data_path(body.file_path, current_user.id)
     return service.register_table(
         name=body.name,
         file_path=validated_path,
@@ -966,6 +970,7 @@ def register_table(
 def register_table_from_data(
     body: CatalogTableFromDataCreate,
     current_user=Depends(get_user_or_internal_service),
+    kernel_owner: int | None = Depends(kernel_owner_id),
     service: CatalogService = Depends(get_catalog_service),
 ):
     """Register a new catalog table from already-materialized data.
@@ -974,11 +979,18 @@ def register_table_from_data(
     the Delta directory locally — Core only persists the metadata record (no
     worker-side materialization). The directory must be under the catalog's
     tables directory, where the kernel writes it, or a table directory under
-    the namespace's object-storage root (403 otherwise).
+    the namespace's object-storage root (403 otherwise), and no other table's
+    location, nor inside or around one (409). On a shared server a person's
+    sign-in registers no directory under the catalog's tables directory (403):
+    only a kernel writes one there.
     """
+    location = _kernel_table_path(body.table_path, body.namespace_id)
+    a_person = not is_synthetic_principal(current_user) and kernel_owner is None
+    if a_person and sharing_enabled() and managed_table_path(location) is not None:
+        raise HTTPException(403, "Access denied: on a shared server only a kernel registers a local table directory")
     return service.register_table_from_data(
         name=body.name,
-        table_path=_kernel_table_path(body.table_path, body.namespace_id),
+        table_path=location,
         owner_id=current_user.id,
         namespace_id=body.namespace_id,
         description=body.description,
@@ -987,6 +999,7 @@ def register_table_from_data(
         row_count=body.row_count,
         column_count=body.column_count,
         size_bytes=body.size_bytes,
+        location_from_caller=True,
     )
 
 
@@ -1004,7 +1017,8 @@ def refresh_table_metadata(
     delete modes — the kernel writes new data to the existing Delta directory
     and then reports back the new row_count / size_bytes / schema so Core's
     record stays consistent. A ``table_path`` must be under the catalog's
-    tables directory (403 otherwise).
+    tables directory and be the table's own directory (403 otherwise): this
+    route never moves a table.
     """
     return service.overwrite_table_data(
         table_id=table_id,
@@ -1017,6 +1031,7 @@ def refresh_table_metadata(
         size_bytes=body.size_bytes,
         cdc_enabled_version=body.cdc_enabled_version,
         data_changed=body.data_changed,
+        location_from_caller=True,
     )
 
 
@@ -1126,6 +1141,7 @@ def get_table_preview(
 def materialize_table(
     table_id: int,
     kernel_owner: int | None = Depends(kernel_owner_id),
+    kernel_id: str | None = Depends(kernel_folder_id),
     current_user=Depends(get_user_or_internal_service),
     service: CatalogService = Depends(get_catalog_service),
 ):
@@ -1133,14 +1149,16 @@ def materialize_table(
 
     Resolves the view (SQL, optimized plan, or producer re-run), has the
     worker collect it to an Arrow IPC file under the kernel-shared volume,
-    and returns the host path. Used by ``flowfile_ctx.read_catalog_table``
+    and returns the host path, in the calling kernel's own folder. Used by ``flowfile_ctx.read_catalog_table``
     for views and for physical tables on object storage, which a kernel
     holds no credential for; a physical table on disk is rejected with 400.
     A table of a remote catalog (``resolve_table``) is read as the kernel's
     owner, the person its catalog answers to.
     """
     as_owner = kernel_owner is not None and table_sources.remote_of(table_id) is not None
-    return service.materialize_table(table_id, user_id=kernel_owner if as_owner else current_user.id)
+    return service.materialize_table(
+        table_id, user_id=kernel_owner if as_owner else current_user.id, kernel_id=kernel_id
+    )
 
 
 @router.get(

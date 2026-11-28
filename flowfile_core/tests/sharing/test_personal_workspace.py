@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from flowfile_core.fileExplorer import workspace
-from shared.storage_config import storage
+from shared.storage_config import owner_folder, storage
 
 REFUSED = "is not in your workspace or the shared folder"
 
@@ -325,31 +325,45 @@ class TestProjectExport:
 
 
 class TestDeletedPerson:
-    def test_a_deleted_persons_folder_is_set_aside_and_a_new_account_starts_empty(self, client_for, users, tmp_path):
+    def test_a_deleted_persons_folder_is_set_aside_and_a_new_account_starts_empty(
+        self, client_for, users, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("FLOWFILE_SHARED_DIR", str(tmp_path / "kernel_shared"))
         carol = client_for("carol")
         folder = _workspace(carol)
         (folder / "left.csv").write_text("a\n1\n")
+        kernels_files = Path(owner_folder(tmp_path / "kernel_shared", users["carol"].id))
+        kernels_files.mkdir(parents=True)
+        (kernels_files / "model.csv").write_text("a\n1\n")
         deleted = client_for("admin").delete(f"/auth/users/{users['carol'].id}")
         assert deleted.status_code == 200, deleted.text
-        assert not folder.exists()
+        assert not folder.exists() and not kernels_files.exists()
         [aside] = (tmp_path / "workspaces" / workspace.DELETED_FOLDER).iterdir()
         assert aside.name.startswith(f"{users['carol'].id}-")
         assert (aside / "left.csv").exists()
+        [files_aside] = (kernels_files.parent / workspace.DELETED_FOLDER).iterdir()
+        assert (files_aside / "model.csv").exists(), "a later account with the id gets none of their kernels' files"
         assert list(workspace.workspace_of(users["carol"].id).iterdir()) == []
         assert workspace.data_place(str(aside / "left.csv"), users["carol"].id) is None
 
-    def test_an_account_whose_folder_cannot_be_set_aside_is_kept_with_its_folder(self, client_for, users, tmp_path):
+    def test_an_account_whose_folder_cannot_be_set_aside_is_kept_with_its_folder(
+        self, client_for, users, tmp_path, monkeypatch
+    ):
         from flowfile_core.database import models as db_models
         from flowfile_core.database.connection import get_db_context
 
         carol = client_for("carol")
         folder = _workspace(carol)
         (folder / "left.csv").write_text("a\n1\n")
-        (tmp_path / "workspaces" / workspace.DELETED_FOLDER).write_text("a file where the folder would be made")
+        monkeypatch.setenv("FLOWFILE_SHARED_DIR", str(tmp_path / "kernel_shared"))
+        kernels_files = Path(owner_folder(tmp_path / "kernel_shared", users["carol"].id))
+        kernels_files.mkdir(parents=True)
+        (kernels_files.parent / workspace.DELETED_FOLDER).write_text("a file where the folder would be made")
         deleted = client_for("admin").delete(f"/auth/users/{users['carol'].id}")
         assert deleted.status_code == 500, deleted.text
         assert "kept" in deleted.json()["detail"]
-        assert (folder / "left.csv").exists()
+        assert (folder / "left.csv").exists(), "the workspace set aside first is put back"
+        assert kernels_files.is_dir()
         with get_db_context() as db:
             assert db.get(db_models.User, users["carol"].id) is not None
         assert carol.get("/files/default_path/").status_code == 200
@@ -678,6 +692,19 @@ class TestCatalogTableFromAFile:
         (folder / "part.parquet").symlink_to(private)
         refused = bob.post("/catalog/tables", json={"name": "taken", "file_path": str(folder)})
         assert refused.status_code == 403, refused.text
+
+    def test_a_table_is_not_made_from_a_file_in_another_kernels_folder(self, bob):
+        """The kernels' shared folder is no place of a person's, so its files go through the same check as any."""
+        kernel = storage.shared_directory / "kernels" / "alices-kernel"
+        planted = kernel / "1" / "2" / "outputs" / "main.csv"
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_text("a,b\n1,2\n")
+        try:
+            refused = bob.post("/catalog/tables", json={"name": "taken", "file_path": str(planted)})
+        finally:
+            shutil.rmtree(kernel, ignore_errors=True)
+        assert refused.status_code == 403, refused.text
+        assert REFUSED in refused.json()["detail"]
 
     def test_a_file_with_a_bracket_in_its_name_and_a_pattern_of_ones_own_are_taken(self, bob, users):
         mine = _workspace(bob)

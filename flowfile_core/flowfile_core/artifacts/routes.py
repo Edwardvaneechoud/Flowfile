@@ -29,7 +29,13 @@ from flowfile_core.artifacts.exceptions import (
     NamespaceNotFoundError,
 )
 from flowfile_core.artifacts.service import ArtifactService
-from flowfile_core.auth.jwt import KernelCaller, calling_kernel, get_user_or_internal_service, shared_token_valid
+from flowfile_core.auth.jwt import (
+    KernelCaller,
+    calling_kernel,
+    get_user_or_internal_service,
+    kernel_folder_id,
+    shared_token_valid,
+)
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.exceptions import FlowNotFoundError, NotAuthorizedError
 from flowfile_core.database.connection import get_db
@@ -60,6 +66,7 @@ router = APIRouter(
 def get_artifact_service(
     db: Session = Depends(get_db),
     current_user=Depends(get_user_or_internal_service),
+    kernel_id: str | None = Depends(kernel_folder_id),
 ) -> ArtifactService:
     """FastAPI dependency that provides a configured ``ArtifactService``.
 
@@ -67,10 +74,20 @@ def get_artifact_service(
     path / presigned URL). The ``AccessResolver`` additionally makes reads
     private-by-default in multi-user mode; it is a no-op for admins, the kernel
     internal-service principal, and electron.
+
+    For a kernel the filesystem store works in the kernel's own folder (``SharedFilesystemStorage.for_kernel``):
+    it stages that kernel's uploads there, takes a finalize's file from there only, and copies a download there.
     """
     from flowfile_core.artifacts import get_storage_backend
+    from shared.artifact_storage import SharedFilesystemStorage
+    from shared.storage_config import storage as paths
 
     storage = get_storage_backend()
+    if kernel_id is not None and isinstance(storage, SharedFilesystemStorage):
+        try:
+            storage = storage.for_kernel(paths.kernel_directory(kernel_id))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     return ArtifactService(db, storage, access=AccessResolver(db, current_user))
 
 

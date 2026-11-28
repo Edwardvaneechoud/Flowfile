@@ -25,7 +25,7 @@ def test_a_kernel_mounts_only_the_shared_and_catalog_folders(tmp_path, monkeypat
     kwargs = mgr._build_run_kwargs("k", kernel, {})
     assert {v["bind"] for v in kwargs["volumes"].values()} == {"/shared", "/catalog_tables"}
     assert "mounts" not in kwargs and "tmpfs" not in kwargs
-    assert mgr.to_kernel_path(str(tmp_path / "shared" / "a")) == "/shared/a"
+    assert mgr.to_kernel_path("k", str(tmp_path / "shared" / "kernels" / "k" / "a")) == "/shared/a"
 
 
 def test_env_of_a_notebook_kernel_and_of_a_plain_one(tmp_path, monkeypatch):

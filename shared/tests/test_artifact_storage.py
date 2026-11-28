@@ -397,3 +397,43 @@ class TestErrorHandling:
         storage.finalize_upload(target.storage_key, sample_sha256)
 
         assert storage.exists(target.storage_key) is True
+
+
+class TestForKernel:
+    """The store as one kernel uses it: staged in, and handed copies into, that kernel's own folder."""
+
+    def test_a_download_is_a_copy_in_the_kernels_folder(self, storage, tmp_path, sample_data, sample_sha256):
+        target = storage.prepare_upload(artifact_id=1, filename="m.pkl")
+        Path(target.path).write_bytes(sample_data)
+        storage.finalize_upload(target.storage_key, sample_sha256)
+        kernel = storage.for_kernel(tmp_path / "kernels" / "k1")
+
+        handed = Path(kernel.prepare_download(target.storage_key).path)
+
+        assert handed == tmp_path / "kernels" / "k1" / "global_artifacts" / "1" / "m.pkl"
+        assert handed.read_bytes() == sample_data and not handed.is_symlink()
+        assert kernel.prepare_upload(2, "n.pkl").path == str(tmp_path / "kernels" / "k1" / "artifact_staging" / "2_n.pkl")
+
+    def test_a_handout_folder_the_kernel_made_a_link_is_refused(self, storage, tmp_path, sample_data, sample_sha256):
+        target = storage.prepare_upload(artifact_id=1, filename="m.pkl")
+        Path(target.path).write_bytes(sample_data)
+        storage.finalize_upload(target.storage_key, sample_sha256)
+        elsewhere = tmp_path / "kernels" / "k2" / "global_artifacts"
+        elsewhere.mkdir(parents=True)
+        (tmp_path / "kernels" / "k1").mkdir(parents=True)
+        (tmp_path / "kernels" / "k1" / "global_artifacts").symlink_to(elsewhere, target_is_directory=True)
+
+        with pytest.raises(ValueError):
+            storage.for_kernel(tmp_path / "kernels" / "k1").prepare_download(target.storage_key)
+        assert list(elsewhere.iterdir()) == []
+
+    def test_a_staged_link_is_refused_and_nothing_is_stored(self, storage, tmp_path):
+        secret = tmp_path / "secret.pkl"
+        secret.write_bytes(b"not the kernel's")
+        target = storage.prepare_upload(artifact_id=3, filename="x.pkl")
+        Path(target.path).symlink_to(secret)
+
+        with pytest.raises(ValueError, match="not a regular file"):
+            storage.finalize_upload(target.storage_key, hashlib.sha256(b"not the kernel's").hexdigest())
+        assert not storage.exists(target.storage_key)
+        assert secret.read_bytes() == b"not the kernel's"

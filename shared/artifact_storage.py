@@ -13,6 +13,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
+from shared.path_utils import put_in_folder, take_from_folder
+
 
 @dataclass
 class UploadTarget:
@@ -141,19 +143,31 @@ class SharedFilesystemStorage(ArtifactStorageBackend):
     Layout:
         <staging_root>/                     <- kernel writes here (temp)
         <artifacts_root>/<id>/<filename>    <- permanent storage
+        <handout_root>/<id>/<filename>      <- a kernel's copy to read, when there is a handout root
     """
 
-    def __init__(self, staging_root: Path, artifacts_root: Path):
+    def __init__(self, staging_root: Path, artifacts_root: Path, handout_root: Path | None = None):
         """Initialize filesystem storage backend.
 
         Args:
             staging_root: Directory for temporary uploads (shared with kernel).
             artifacts_root: Directory for permanent artifact storage.
+            handout_root: Directory a download is copied into for one kernel to read; ``None`` hands out the
+                permanent path.
         """
         self.staging = Path(staging_root)
         self.permanent = Path(artifacts_root)
+        self.handout = Path(handout_root) if handout_root is not None else None
         self.staging.mkdir(parents=True, exist_ok=True)
         self.permanent.mkdir(parents=True, exist_ok=True)
+        if self.handout is not None:
+            self.handout.mkdir(parents=True, exist_ok=True)
+
+    def for_kernel(self, folder: Path) -> "SharedFilesystemStorage":
+        """This store as one kernel uses it, all in the kernel's own *folder*: uploads staged in
+        ``artifact_staging``, downloads copied into ``global_artifacts``, the permanent blobs where they are."""
+        folder = Path(folder)
+        return SharedFilesystemStorage(folder / "artifact_staging", self.permanent, folder / "global_artifacts")
 
     def prepare_upload(self, artifact_id: int, filename: str) -> UploadTarget:
         """Prepare a local filesystem path for the kernel to write to."""
@@ -167,36 +181,35 @@ class SharedFilesystemStorage(ArtifactStorageBackend):
         )
 
     def finalize_upload(self, storage_key: str, expected_sha256: str) -> int:
-        """Verify SHA-256 and move staged file to permanent storage."""
+        """Move the staged file into permanent storage, then verify its SHA-256.
+
+        The file is moved first (``take_from_folder``: a regular file only, reached without following a link), so
+        the kernel that staged it cannot change it while it is hashed; a mismatch removes it again.
+        """
         artifact_id, filename = storage_key.split("/", 1)
         staging_path = self.staging / f"{artifact_id}_{filename}"
-
-        if not staging_path.exists():
-            raise FileNotFoundError(f"Staged file not found: {staging_path}")
-
-        actual_sha256 = self._compute_sha256(staging_path)
-        if actual_sha256 != expected_sha256:
-            staging_path.unlink()  # Clean up failed upload
-            raise ValueError(f"SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}")
-
-        # Use rename for atomicity when on same filesystem, fall back to
-        # shutil.move for cross-filesystem moves (e.g., Docker with multiple volumes)
         final_path = self.permanent / storage_key
         final_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            staging_path.rename(final_path)
-        except OSError:
-            # Cross-filesystem move - not atomic but handles different mounts
-            shutil.move(str(staging_path), str(final_path))
+        if not take_from_folder(self.staging, staging_path, final_path):
+            raise FileNotFoundError(f"Staged file not found: {staging_path}")
 
+        actual_sha256 = self._compute_sha256(final_path)
+        if actual_sha256 != expected_sha256:
+            final_path.unlink()
+            raise ValueError(f"SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}")
         return final_path.stat().st_size
 
     def prepare_download(self, storage_key: str) -> DownloadSource:
-        """Return the permanent storage path for download."""
-        return DownloadSource(
-            method="file",
-            path=str(self.permanent / storage_key),
-        )
+        """Return the permanent storage path for download, or with a handout root a copy of the blob there.
+
+        A copy, never a link: a kernel runs as root and could rewrite the stored blob through one.
+        """
+        source = self.permanent / storage_key
+        if self.handout is None:
+            return DownloadSource(method="file", path=str(source))
+        handout = self.handout / storage_key
+        put_in_folder(self.handout, handout, source, copy=True, reuse=True)
+        return DownloadSource(method="file", path=str(handout))
 
     def copy(self, src_key: str, dst_key: str) -> int:
         """Copy a permanent blob to another key on the same filesystem."""

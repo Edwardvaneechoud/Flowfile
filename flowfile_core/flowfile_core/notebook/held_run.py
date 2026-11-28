@@ -14,6 +14,7 @@ is never cached, so a cell run again reads again.
 from __future__ import annotations
 
 import contextlib
+import glob
 import json
 import os
 import re
@@ -49,6 +50,7 @@ from flowfile_core.notebook.validate import MAX_PAYLOAD_BYTES, host_file_paths
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import FlowfileData, FlowfileSettings
 from shared._version import get_version
+from shared.path_utils import contained_path, take_from_folder
 
 HELD_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -110,11 +112,17 @@ def _refusal(node: dict) -> str | None:
     return f"Node {node_id} ({node_type}) cannot run from a cell: Push, then it runs on the canvas."
 
 
-def _input_frames(manager, flow_id: int, inputs: list[HeldInput]) -> dict[int, dict[str, pl.LazyFrame]]:
-    """Source node id -> output handle -> frame: a scan of the named parquet, which must be a file of the session's
-    results folder, or a typed empty frame from the columns."""
-    results = _results_dir(manager, flow_id)
-    kernel_results = manager.to_kernel_path(results).rstrip("/\\")
+def _input_frames(
+    manager, kernel_id: str, flow_id: int, inputs: list[HeldInput], taken_dir: str
+) -> dict[int, dict[str, pl.LazyFrame]]:
+    """Source node id -> output handle -> frame: a scan of the named parquet, which must be a regular file of the
+    session's results folder on ``kernel_id``, or a typed empty frame from the columns.
+
+    Each file is first linked into ``taken_dir``, out of the kernel's folder (``take_from_folder``), and read there:
+    a kernel cannot hand core a link to another person's file, nor swap one in while it is read.
+    """
+    results = _results_dir(manager, kernel_id, flow_id)
+    kernel_results = manager.to_kernel_path(kernel_id, results).rstrip("/\\")
     frames: dict[int, dict[str, pl.LazyFrame]] = {}
     for entry in inputs:
         try:
@@ -123,10 +131,11 @@ def _input_frames(manager, flow_id: int, inputs: list[HeldInput]) -> dict[int, d
             raise HTTPException(422, f"Input {entry.node_id} names an unknown output {entry.handle!r}") from exc
         if entry.path is not None:
             folder, name = os.path.split(entry.path)
-            host = os.path.join(results, name)
-            if folder.rstrip("/\\") != kernel_results or not _FILE_NAME.match(name) or not os.path.isfile(host):
+            taken = os.path.join(taken_dir, name)
+            ours = folder.rstrip("/\\") == kernel_results and _FILE_NAME.match(name)
+            if not ours or not _taken(manager, kernel_id, results, name, taken):
                 raise HTTPException(422, f"Input {entry.path} of node {entry.node_id} is not a file of this session")
-            frame = pl.scan_parquet(host)
+            frame = pl.scan_parquet(taken)
         elif entry.columns is not None:
             try:
                 columns = [
@@ -139,6 +148,16 @@ def _input_frames(manager, flow_id: int, inputs: list[HeldInput]) -> dict[int, d
             raise HTTPException(422, f"Input {entry.node_id} names neither rows nor columns")
         frames.setdefault(entry.node_id, {})[entry.handle] = frame
     return frames
+
+
+def _taken(manager, kernel_id: str, results: str, name: str, taken: str) -> bool:
+    """Whether the regular file ``name`` of the session's results folder is now at ``taken`` too."""
+    try:
+        return os.path.exists(taken) or take_from_folder(
+            manager.kernel_folder(kernel_id), os.path.join(results, name), taken, link=True
+        )
+    except ValueError:
+        return False
 
 
 def _feed_source(node, by_handle: dict[str, pl.LazyFrame]) -> None:
@@ -172,14 +191,20 @@ def _free_flow_id() -> int:
     return flow_id
 
 
-def _release(graph: FlowGraph, manager) -> None:
-    """Drop what the call's graph left: node caches, its flow logger and log file, a kernel node's exchange folder."""
+def _release(graph: FlowGraph, manager, taken_dir: str) -> None:
+    """Drop what the call's graph left: node caches, its flow logger and log file, a kernel node's exchange and
+    taken-outputs folders on any kernel, and the inputs taken out of the session's folder."""
     with contextlib.suppress(Exception):
         graph.close_flow()
     FlowLogger.cleanup_instance(graph.flow_id)
     with contextlib.suppress(OSError):
         get_flow_log_file(graph.flow_id).unlink(missing_ok=True)
-    shutil.rmtree(os.path.join(manager.shared_volume_path, str(graph.flow_id)), ignore_errors=True)
+    shared = glob.escape(manager.shared_volume_path)
+    leftovers = [taken_dir]
+    for top in ("kernels", "node_outputs"):
+        leftovers += glob.glob(os.path.join(shared, top, "*", str(graph.flow_id)))
+    for folder in leftovers:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _handles(node) -> list[str]:
@@ -209,7 +234,6 @@ def run_held_node(kernel_id: str, user, body: NodeRunRequest) -> dict:
     manager, flow = _bound_flow(kernel_id, user, body.flow_id)
     if len(json.dumps(body.node, default=str)) > MAX_PAYLOAD_BYTES:
         raise HTTPException(422, f"The node is larger than {MAX_PAYLOAD_BYTES} bytes")
-    frames = _input_frames(manager, flow.flow_id, body.inputs)
     settings = FlowfileSettings(
         execution_mode="Performance",
         execution_location=flow.flow_settings.execution_location,
@@ -243,7 +267,9 @@ def run_held_node(kernel_id: str, user, body: NodeRunRequest) -> dict:
     graph = FlowGraph(flow_settings=flow_info.flow_settings)
     graph._system_run = True
     graph._owner_user_id = user.id
+    taken_dir = manager.node_outputs_dir(kernel_id, "held", str(graph.flow_id))
     try:
+        frames = _input_frames(manager, kernel_id, flow.flow_id, body.inputs, taken_dir)
         for source_id, by_handle in frames.items():
             port = input_schema.NodeFlowInput(
                 flow_id=graph.flow_id, node_id=source_id, input_name=f"in_{source_id}", is_setup=True
@@ -284,9 +310,13 @@ def run_held_node(kernel_id: str, user, body: NodeRunRequest) -> dict:
             result = node.get_output(handle)
             if result is None:
                 raise HTTPException(422, f"Node {node_id} has no result for output {handle}")
-            path = os.path.join(_results_dir(manager, flow.flow_id), f"held_{node_id}_{handle}_{graph.flow_id}.parquet")
-            _write_result(graph, node_id, result, path)
-            paths[handle] = manager.to_kernel_path(path)
+            name = f"held_{node_id}_{handle}_{graph.flow_id}.parquet"
+            results = _results_dir(manager, kernel_id, flow.flow_id)
+            path = contained_path(manager.kernel_folder(kernel_id), os.path.join(results, name))
+            if path is None:
+                raise HTTPException(422, f"The session's results folder leads out of kernel '{kernel_id}''s folder")
+            _write_result(graph, node_id, result, path, (manager, kernel_id))
+            paths[handle] = manager.to_kernel_path(kernel_id, path)
         return {"paths": paths, "closed": sorted(closed)}
     finally:
-        _release(graph, manager)
+        _release(graph, manager, taken_dir)

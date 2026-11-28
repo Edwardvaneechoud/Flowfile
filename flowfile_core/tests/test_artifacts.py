@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from flowfile_core import main
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogNamespace, FlowRegistration, GlobalArtifact, User
+from tests.kernel.test_kernel_caller_identity import _bearer, kernel_of  # noqa: F401
 
 
 # Helpers
@@ -1729,3 +1730,97 @@ class TestArtifactAuthz:
         assert resp.status_code == 200
         assert resp.json()["download_source"] is not None
         kernel.close()
+
+
+class TestKernelFolders:
+    """A kernel's uploads are staged, and its downloads copied, in the kernel's own folder; nobody else's."""
+
+    @staticmethod
+    def _prepare(headers: dict, reg_id: int, name: str) -> dict:
+        body = {"name": name, "source_registration_id": reg_id, "serialization_format": "pickle"}
+        resp = TestClient(main.app).post("/artifacts/prepare-upload", headers=headers, json=body)
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    @staticmethod
+    def _finalize(headers: dict, prep: dict, payload: bytes, storage_key: str | None = None):
+        import hashlib
+
+        body = {
+            "artifact_id": prep["artifact_id"],
+            "storage_key": storage_key or prep["storage_key"],
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "size_bytes": len(payload),
+        }
+        return TestClient(main.app).post("/artifacts/finalize", headers=headers, json=body)
+
+    def test_a_kernels_upload_is_staged_in_its_folder_and_taken_from_there(self, kernel_of, test_registration):
+        from shared.storage_config import storage
+
+        kernel_id = kernel_of()
+        prep = self._prepare(_bearer(kernel_id), test_registration, "kernel_upload")
+        staged = Path(prep["path"])
+        assert staged.parent == storage.kernel_directory(kernel_id) / "artifact_staging"
+        staged.write_bytes(b"model")
+
+        assert self._finalize(_bearer(kernel_id), prep, b"model").status_code == 200
+        assert not staged.exists()
+        assert (storage.global_artifacts_directory / prep["storage_key"]).read_bytes() == b"model"
+
+    def test_another_kernels_finalize_takes_nothing(self, kernel_of, test_registration):
+        mine, other = kernel_of(), kernel_of()
+        prep = self._prepare(_bearer(mine), test_registration, "kernel_upload_other")
+        Path(prep["path"]).write_bytes(b"model")
+
+        assert self._finalize(_bearer(other), prep, b"model").status_code == 400
+        assert Path(prep["path"]).read_bytes() == b"model"
+
+    def test_a_staged_link_to_another_file_is_refused(self, kernel_of, test_registration, tmp_path):
+        kernel_id = kernel_of()
+        secret = tmp_path / "secret.pkl"
+        secret.write_bytes(b"someone else's")
+        prep = self._prepare(_bearer(kernel_id), test_registration, "kernel_upload_link")
+        Path(prep["path"]).symlink_to(secret)
+
+        assert self._finalize(_bearer(kernel_id), prep, b"someone else's").status_code == 400
+        assert not _blob_exists(prep["storage_key"])
+
+    def test_a_storage_key_other_than_the_artifacts_own_is_refused(self, kernel_of, test_registration):
+        """Finalizing with another version's key would have moved the staged file over that version's blob."""
+        from shared.storage_config import storage
+
+        victim = _publish("victim_blob", test_registration, payload=b"the stored model")
+        kernel_id = kernel_of()
+        prep = self._prepare(_bearer(kernel_id), test_registration, "attacker_blob")
+        forged = victim["storage_key"]
+        (Path(prep["path"]).parent / forged.replace("/", "_", 1)).write_bytes(b"planted")
+
+        resp = self._finalize(_bearer(kernel_id), prep, b"planted", storage_key=forged)
+        assert resp.status_code == 400 and "storage key" in resp.json()["detail"]
+        assert (storage.global_artifacts_directory / forged).read_bytes() == b"the stored model"
+
+    def test_a_download_is_a_copy_in_the_callers_folder(self, kernel_of, test_registration):
+        from shared.storage_config import storage
+
+        published = _publish("kernel_download", test_registration, payload=b"blob")
+        kernel_id = kernel_of()
+
+        resp = TestClient(main.app).get("/artifacts/by-name/kernel_download", headers=_bearer(kernel_id))
+        assert resp.status_code == 200, resp.text
+        handed = Path(resp.json()["download_source"]["path"])
+        assert handed == storage.kernel_directory(kernel_id) / "global_artifacts" / published["storage_key"]
+        assert handed.read_bytes() == b"blob" and not handed.is_symlink()
+        handed.write_bytes(b"rewritten by the kernel")
+        assert (storage.global_artifacts_directory / published["storage_key"]).read_bytes() == b"blob"
+
+    def test_a_persons_sign_in_naming_a_kernel_gets_no_kernel_folder(self, kernel_of, test_registration):
+        from shared.storage_config import storage
+
+        kernel_id = kernel_of()
+        resp = client.post(
+            "/artifacts/prepare-upload",
+            headers={"X-Kernel-Id": kernel_id},
+            json={"name": "forged_kernel", "source_registration_id": test_registration, "serialization_format": "pickle"},
+        )
+        assert resp.status_code == 201, resp.text
+        assert Path(resp.json()["path"]).parent == storage.artifact_staging_directory

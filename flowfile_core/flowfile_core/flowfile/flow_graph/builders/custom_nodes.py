@@ -1,6 +1,5 @@
 """User-defined (custom) nodes: placement, schema prediction, local, worker and kernel execution."""
 
-import os
 import threading
 from collections.abc import Callable
 from copy import deepcopy
@@ -422,10 +421,9 @@ class CustomNodeBuildersMixin(GraphMixinBase):
         )
 
         input_dir, output_dir = manager.exchange_dirs(kernel_id, flow_id, node_id)
-        os.makedirs(input_dir, exist_ok=True)
-        os.makedirs(output_dir, exist_ok=True)
-        clear_stale_parquets(input_dir)
-        clear_stale_parquets(output_dir)
+        taken_dir = manager.node_outputs_dir(kernel_id, str(flow_id), str(node_id))
+        for folder in (input_dir, output_dir, taken_dir):
+            clear_stale_parquets(folder)
 
         node = self.get_node(node_id)
         input_names = self._resolve_input_names(node, len(flow_data_engine)) if named_inputs else None
@@ -436,6 +434,7 @@ class CustomNodeBuildersMixin(GraphMixinBase):
             flow_id,
             node_id,
             input_names=input_names,
+            kernel_id=kernel_id,
             graph=self,
         )
 
@@ -446,6 +445,7 @@ class CustomNodeBuildersMixin(GraphMixinBase):
             output_dir=output_dir,
             flow_id=flow_id,
             manager=manager,
+            kernel_id=kernel_id,
             source_registration_id=self._flow_settings.source_registration_id,
             available_artifacts={name: ref.source_node_id for name, ref in available.items()},
         )
@@ -487,7 +487,14 @@ class CustomNodeBuildersMixin(GraphMixinBase):
                 if name not in observed_names:
                     node_logger.warning(f"Declared artifact '{name}' (in publishes) was not published in this run.")
 
-        primary_result = read_kernel_outputs(output_dir=output_dir, output_names=output_names, result=result, node=node)
+        primary_result = read_kernel_outputs(
+            output_dir=output_dir,
+            output_names=output_names,
+            result=result,
+            node=node,
+            kernel_folder=manager.kernel_folder(kernel_id),
+            taken_dir=taken_dir,
+        )
 
         if primary_result is not None:
             return primary_result

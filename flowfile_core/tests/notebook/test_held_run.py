@@ -109,7 +109,8 @@ def test_a_held_node_between_nodes_this_kernel_computes(coded_flow, client, kern
     [run] = kernel_sim.node_runs
     [written] = run["inputs"]
     assert Path(written["path"]).name.startswith("input_"), written
-    assert Path(written["path"]).parent == Path(kernel_sim.shared_volume_path, "notebook", str(coded_flow.flow_id))
+    folder = kernel_sim.kernel_folder(kernel_sim.kernel.id)
+    assert Path(written["path"]).parent == Path(folder, "notebook", str(coded_flow.flow_id))
 
     again = _execute(client, coded_flow, kernel_sim, "print(out.collect().height)")
     assert again["success"] and again["stdout"].strip() == "2", again
@@ -231,7 +232,8 @@ def test_a_held_run_leaves_no_logger_log_file_or_folder(coded_flow, client, kern
     for scratch_id in ids:
         assert FlowLogger.get_instance(scratch_id) is None
         assert not get_flow_log_file(scratch_id).exists()
-        assert not Path(kernel_sim.shared_volume_path, str(scratch_id)).exists()
+        assert not list(Path(kernel_sim.shared_volume_path).glob(f"*/*/{scratch_id}")), "no exchange folder stays"
+        assert not list(Path(kernel_sim.shared_volume_path).glob(f"node_outputs/*/held/{scratch_id}"))
 
 
 def test_a_database_read_a_cell_built_is_run_by_core_over_the_stored_connection(
@@ -338,7 +340,7 @@ def test_a_node_payload_core_cannot_read_is_refused_not_a_crash(coded_flow, clie
 
     untyped = held_run.HeldInput(node_id=1, columns=[{"name": "a"}])
     with pytest.raises(held_run.HTTPException, match="without a name or data type") as refused:
-        held_run._input_frames(kernel_sim, coded_flow.flow_id, [untyped])
+        held_run._input_frames(kernel_sim, kernel_sim.kernel.id, coded_flow.flow_id, [untyped], "unused")
     assert refused.value.status_code == 422
 
 
@@ -363,7 +365,7 @@ def test_a_held_run_leaves_only_its_live_files_behind(coded_flow, client, kernel
     )
     shown = _execute(client, coded_flow, kernel_sim, cell)
     assert shown["success"] and len(_rows(shown)) == 3, shown
-    results = Path(kernel_sim.shared_volume_path, "notebook", str(coded_flow.flow_id))
+    results = Path(kernel_sim.kernel_folder(kernel_sim.kernel.id), "notebook", str(coded_flow.flow_id))
     [run] = [run for run in kernel_sim.node_runs if not run["schema_only"]]
     [written] = run["inputs"]
     assert Path(written["path"]).name.startswith("input_") and not Path(written["path"]).exists(), written

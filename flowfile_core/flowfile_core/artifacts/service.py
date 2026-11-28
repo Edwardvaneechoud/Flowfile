@@ -53,6 +53,13 @@ logger = logging.getLogger(__name__)
 # reference: "catalog.schema::name". Split on the LAST occurrence.
 REFERENCE_SEPARATOR = "::"
 
+_EXTENSIONS = {"parquet": ".parquet", "joblib": ".joblib", "pickle": ".pkl"}
+
+
+def _blob_filename(name: str, serialization_format: str | None) -> str:
+    """The file name an artifact version's blob is stored under, which its storage key ends in."""
+    return f"{name}{_EXTENSIONS.get(serialization_format, '.bin')}"
+
 
 class ArtifactService:
     """Coordinates all artifact business logic.
@@ -236,15 +243,7 @@ class ArtifactService:
                 ),
             )
 
-        ext_map = {
-            "parquet": ".parquet",
-            "joblib": ".joblib",
-            "pickle": ".pkl",
-        }
-        ext = ext_map.get(request.serialization_format, ".bin")
-        filename = f"{request.name}{ext}"
-
-        target = self.storage.prepare_upload(artifact.id, filename)
+        target = self.storage.prepare_upload(artifact.id, _blob_filename(request.name, request.serialization_format))
 
         return PrepareUploadResponse(
             artifact_id=artifact.id,
@@ -285,6 +284,8 @@ class ArtifactService:
 
         if artifact.status != "pending":
             raise ArtifactStateError(artifact_id, artifact.status, expected_status="pending")
+        if storage_key != f"{artifact.id}/{_blob_filename(artifact.name, artifact.serialization_format)}":
+            raise ArtifactUploadError(artifact_id, "The storage key is not the one prepare-upload gave this artifact")
 
         try:
             verified_size = self.storage.finalize_upload(storage_key, sha256)
