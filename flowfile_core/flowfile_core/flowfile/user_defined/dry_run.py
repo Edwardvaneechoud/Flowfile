@@ -36,7 +36,7 @@ from flowfile_core.flowfile.node_designer.codegen import CodegenError, generate_
 from flowfile_core.flowfile.node_designer.parsing import extract_example_inputs, extract_manifest
 from flowfile_core.flowfile.node_designer.state import DesignerState, SecretSelectorState
 from flowfile_core.schemas.input_schema import RawData
-from shared.path_utils import take_from_folder
+from shared.path_utils import below, take_from_folder
 
 ErrorKind = Literal["syntax", "load", "settings", "execution", "timeout", "no_sample_data"]
 
@@ -416,7 +416,7 @@ def _taken_output(kernel_folder: str, output_dir: str, taken_dir: str, name: str
     ``output_names`` is client-supplied and unvalidated (plain ``list[str]``), so a name with ``..`` segments, or
     an output the kernel made a link, could otherwise read another run's parquet: both read as no output.
     """
-    taken = os.path.join(taken_dir, f"{os.path.basename(name)}.parquet")
+    taken = below(taken_dir, f"{os.path.basename(name)}.parquet")
     try:
         return taken if take_from_folder(kernel_folder, os.path.join(output_dir, f"{name}.parquet"), taken) else None
     except ValueError:

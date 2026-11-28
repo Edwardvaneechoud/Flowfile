@@ -75,16 +75,27 @@ _BY_DESCRIPTOR = hasattr(os, "O_NOFOLLOW") and {os.open, os.rename, os.stat, os.
 )
 
 
+def below(base: str | os.PathLike, *names: str | os.PathLike) -> str:
+    """*base* joined with *names* and normalised, never resolved; ValueError unless that lies strictly below *base*.
+
+    How a path is built from a name a request gave (a kernel id, a flow id, a file name): normalised and then
+    checked against its folder, the form a static analysis reads as checked too. A link on the way is another check.
+    """
+    root = os.path.normpath(os.fspath(base))
+    path = os.path.normpath(os.path.join(root, *names))
+    if not path.startswith(root.rstrip(os.sep) + os.sep):
+        raise ValueError(f"{path} is not below {root}")
+    return path
+
+
 def _inner_parts(root: str | os.PathLike, path: str | os.PathLike) -> list[str]:
-    """The names leading from *root* to *path* as written, refused (ValueError) unless *path* is spelled below it."""
-    root_text, path_text = os.fspath(root).rstrip(os.sep), os.fspath(path)
-    if os.altsep:
-        root_text, path_text = root_text.replace(os.altsep, os.sep), path_text.replace(os.altsep, os.sep)
-    inner = path_text[len(root_text) + 1 :] if path_text.startswith(root_text + os.sep) else ""
-    parts = inner.split(os.sep)
-    if any(part in ("", ".", "..") for part in parts):
-        raise ValueError(f"{path_text} is not a path inside {root_text}")
-    return parts
+    """The names leading from *root* to *path*, refused (ValueError) unless *path* is spelled below it without a
+    ``..``."""
+    spelled = os.fspath(path).replace(os.altsep or os.sep, os.sep).split(os.sep)
+    if ".." in spelled:
+        raise ValueError(f"{os.fspath(path)} is not a path inside {os.fspath(root)}")
+    base = os.path.normpath(os.fspath(root)).rstrip(os.sep)
+    return below(base, os.fspath(path))[len(base) + 1 :].split(os.sep)
 
 
 def _open_folder(name: str | os.PathLike, dir_fd: int | None = None) -> int:

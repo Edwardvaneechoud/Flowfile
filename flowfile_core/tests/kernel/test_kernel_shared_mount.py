@@ -47,7 +47,7 @@ def _mounts(mgr) -> list[dict]:
 
 def _shared(storage_dir, *parts: str) -> str:
     """A folder of the shared folder as core joins it, with the host's separator."""
-    return os.path.join(f"{storage_dir}/temp/kernel_shared", *parts)
+    return os.path.normpath(os.path.join(f"{storage_dir}/temp/kernel_shared", *parts))
 
 
 def test_of_a_named_volume_a_kernel_mounts_its_folder_and_its_owners_files_by_subpath(tmp_path):

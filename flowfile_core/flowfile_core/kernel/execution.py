@@ -25,7 +25,7 @@ from flowfile_core.kernel.manager import KernelManager
 from flowfile_core.kernel.models import ExecuteRequest, ExecuteResult
 from flowfile_core.kernel.urls import core_base_url
 from flowfile_core.schemas.input_schema import OutputParquetTable, OutputSettings
-from shared.path_utils import put_in_folder, take_from_folder
+from shared.path_utils import below, put_in_folder, take_from_folder
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph.graph import FlowGraph
@@ -137,7 +137,7 @@ def write_inputs_to_parquet(
     if input_names is None:
         main_paths: list[str] = []
         for idx, ft in enumerate(flowfile_tables):
-            local_path = os.path.join(input_dir, f"main_{idx}.parquet")
+            local_path = below(input_dir, f"main_{idx}.parquet")
             write_parquet_for_kernel(
                 ft.data_frame,
                 local_path,
@@ -154,7 +154,7 @@ def write_inputs_to_parquet(
     all_paths: list[str] = []
     for idx, (ft, name) in enumerate(zip(flowfile_tables, input_names, strict=True)):
         _assert_safe_name(name)
-        local_path = os.path.join(input_dir, f"{name}_{idx}.parquet")
+        local_path = below(input_dir, f"{name}_{idx}.parquet")
         write_parquet_for_kernel(
             ft.data_frame,
             local_path,
@@ -259,7 +259,7 @@ def read_kernel_outputs(
     primary: FlowDataEngine | None = None
     found = False
     for i, name in enumerate(output_names):
-        taken = os.path.join(taken_dir, f"{name}.parquet")
+        taken = below(taken_dir, f"{name}.parquet")
         try:
             present = take_from_folder(kernel_folder, os.path.join(output_dir, f"{name}.parquet"), taken)
         except ValueError as exc:

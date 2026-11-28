@@ -348,6 +348,14 @@ def test_contained_path_under_the_filesystem_root(tmp_path):
     assert contained_path(root, tmp_path / "x") == os.path.realpath(tmp_path / "x")
 
 
+def test_below_joins_normalises_and_refuses_what_leaves_its_folder(tmp_path):
+    assert path_utils.below(tmp_path, "a", "b") == os.path.join(str(tmp_path), "a", "b")
+    assert path_utils.below(f"{tmp_path}{os.sep}", "a/../b") == os.path.join(str(tmp_path), "b")
+    for names in (("..",), ("a", "..", ".."), (".",), (), (os.path.abspath(os.sep),)):
+        with pytest.raises(ValueError):
+            path_utils.below(tmp_path, *names)
+
+
 @pytest.fixture(params=[True, False], ids=["by descriptor", "by path"])
 def walk(request, monkeypatch):
     """Both ways the folder helpers walk a folder: by descriptor, and by path where a platform has no ``dir_fd``."""

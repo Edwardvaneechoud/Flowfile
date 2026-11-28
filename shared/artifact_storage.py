@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
-from shared.path_utils import put_in_folder, take_from_folder
+from shared.path_utils import below, put_in_folder, take_from_folder
 
 
 @dataclass
@@ -189,8 +189,8 @@ class SharedFilesystemStorage(ArtifactStorageBackend):
         if any(part in ("", ".", "..") for part in storage_key.replace("\\", "/").split("/")):
             raise ValueError("The storage key does not name a file of this store")
         artifact_id, filename = storage_key.split("/", 1)
-        staging_path = self.staging / f"{artifact_id}_{filename}"
-        final_path = self.permanent / storage_key
+        staging_path = below(self.staging, f"{artifact_id}_{filename}")
+        final_path = Path(below(self.permanent, storage_key))
         final_path.parent.mkdir(parents=True, exist_ok=True)
         if not take_from_folder(self.staging, staging_path, final_path):
             raise FileNotFoundError(f"Staged file not found: {staging_path}")

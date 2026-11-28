@@ -50,7 +50,7 @@ from flowfile_core.notebook.validate import MAX_PAYLOAD_BYTES, host_file_paths
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import FlowfileData, FlowfileSettings
 from shared._version import get_version
-from shared.path_utils import contained_path, take_from_folder
+from shared.path_utils import below, contained_path, take_from_folder
 
 HELD_NODE_TYPES: frozenset[str] = frozenset(
     {
@@ -131,8 +131,8 @@ def _input_frames(
             raise HTTPException(422, f"Input {entry.node_id} names an unknown output {entry.handle!r}") from exc
         if entry.path is not None:
             folder, name = os.path.split(entry.path)
-            taken = os.path.join(taken_dir, name)
             ours = folder.rstrip("/\\") == kernel_results and _FILE_NAME.match(name)
+            taken = below(taken_dir, name) if ours else ""
             if not ours or not _taken(manager, kernel_id, results, name, taken):
                 raise HTTPException(422, f"Input {entry.path} of node {entry.node_id} is not a file of this session")
             frame = pl.scan_parquet(taken)
@@ -202,7 +202,7 @@ def _release(graph: FlowGraph, manager, taken_dir: str) -> None:
     shared = glob.escape(manager.shared_volume_path)
     leftovers = [taken_dir]
     for top in ("kernels", "node_outputs"):
-        leftovers += glob.glob(os.path.join(shared, top, "*", str(graph.flow_id)))
+        leftovers += glob.glob(below(os.path.join(shared, top), "*", str(graph.flow_id)))
     for folder in leftovers:
         shutil.rmtree(folder, ignore_errors=True)
 

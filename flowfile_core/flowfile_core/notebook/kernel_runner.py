@@ -31,7 +31,7 @@ from flowfile_core.notebook.bridge import CleanRunRequest, CleanRunResult
 from flowfile_core.notebook.gate import DISABLED_DETAIL, kernel_sessions_allowed
 from flowfile_core.notebook.push import known_schemas, seed_snapshot
 from shared.notebook_display import KERNEL_RESULT_MARKER
-from shared.path_utils import contained_path
+from shared.path_utils import below, contained_path
 from shared.storage_config import kernel_folder
 
 SNIPPET = "from flowfile_frame import notebook_kernel as _nb\n_nb.handle({request!r}, globals())\n"
@@ -381,7 +381,7 @@ def _close_in_kernels(flow_id: int, sessions: dict[str, str | None], kernel_ids:
 
 def _results_dir(manager, kernel_id: str, flow_id: int) -> str:
     """The results folder of the flow's session on ``kernel_id``, in that kernel's own folder."""
-    return os.path.join(manager.kernel_folder(kernel_id), "notebook", str(flow_id))
+    return below(manager.kernel_folder(kernel_id), "notebook", str(flow_id))
 
 
 def forget_kernel(kernel_id: str, shared_dir: str) -> None:

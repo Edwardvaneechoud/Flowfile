@@ -59,7 +59,7 @@ from flowfile_core.kernel.models import (
     ResolvedPackage,
 )
 from flowfile_core.kernel.urls import core_base_url
-from shared.path_utils import contained_path
+from shared.path_utils import below, contained_path
 from shared.run_completion import _pid_is_alive  # cross-platform; os.kill(pid, 0) kills on Windows
 from shared.storage_config import kernel_folder, owner_folder, storage
 
@@ -674,7 +674,7 @@ class KernelManager:
         either leads out of the kernel's folder.
         """
         folder = self.kernel_folder(kernel_id)
-        base = os.path.join(folder, str(flow_id), str(node_id))
+        base = below(folder, str(flow_id), str(node_id))
         dirs = os.path.join(base, "inputs"), os.path.join(base, "outputs")
         for path in dirs:
             os.makedirs(path, exist_ok=True)
@@ -686,7 +686,7 @@ class KernelManager:
         """``<shared>/node_outputs/<kernel id>/<parts>``, made: where core moves what a kernel wrote before reading
         it, out of the kernel's folder, so the kernel cannot swap it for a link to another person's file."""
         self.kernel_folder(kernel_id)
-        path = os.path.join(self._shared_volume, "node_outputs", kernel_id, *parts)
+        path = below(os.path.join(self._shared_volume, "node_outputs"), kernel_id, *parts)
         os.makedirs(path, exist_ok=True)
         return path
 
@@ -717,7 +717,7 @@ class KernelManager:
         folder = binds[0][0]
         _real_folder(self._shared_volume, os.path.join(folder, "artifacts"))
         _adopt_legacy(
-            os.path.join(self._shared_volume, "artifacts", kernel_id), os.path.join(folder, "artifacts", kernel_id)
+            below(os.path.join(self._shared_volume, "artifacts"), kernel_id), below(folder, "artifacts", kernel_id)
         )
         for source, target in binds[1:]:
             _real_folder(self._shared_volume, os.path.dirname(source))
@@ -2238,8 +2238,8 @@ class KernelManager:
             folder = self.kernel_folder(kernel_id)
         except ValueError:
             return
-        aside = os.path.join(os.path.dirname(folder), f".removed-{kernel_id}-{uuid.uuid4().hex}")
-        removed = [os.path.join(self._shared_volume, "artifacts", kernel_id)]
+        aside = below(os.path.dirname(folder), f".removed-{kernel_id}-{uuid.uuid4().hex}")
+        removed = [below(os.path.join(self._shared_volume, "artifacts"), kernel_id)]
         try:
             os.replace(folder, aside)
             removed.insert(0, aside)

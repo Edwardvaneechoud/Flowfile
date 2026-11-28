@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from shared.path_utils import below
+
 _KERNEL_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 DirectoryOptions = Literal[
@@ -47,13 +49,13 @@ def kernel_folder(shared: str | os.PathLike, kernel_id: str) -> str:
     """A kernel's own folder in the shared folder *shared*: ``<shared>/kernels/<kernel id>``, every path core hands
     that kernel lies in it.
 
-    A string join, never resolved, so a Windows host path joins as written. ValueError for an id that could name
-    anything but one folder directly inside ``kernels``: empty, ``.``, ``..`` or any character but letters, digits,
-    ``_``, ``.`` and ``-``.
+    A string join, normalised and never resolved, so a Windows host path joins as written. ValueError for an id
+    that could name anything but one folder directly inside ``kernels``: empty, ``.``, ``..`` or any character but
+    letters, digits, ``_``, ``.`` and ``-``.
     """
     if not isinstance(kernel_id, str) or not _KERNEL_ID.match(kernel_id) or kernel_id in (".", ".."):
         raise ValueError(f"Kernel id {kernel_id!r} does not name a folder of its own")
-    return os.path.join(os.fspath(shared), "kernels", kernel_id)
+    return below(os.path.join(os.fspath(shared), "kernels"), kernel_id)
 
 
 def owner_folder(shared: str | os.PathLike, user_id: int) -> str:
