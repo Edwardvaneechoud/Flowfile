@@ -177,7 +177,7 @@ def _location_key(path: str) -> tuple[str, str]:
         parts = urlsplit(path)
         key = posixpath.normpath(parts.path or "/").rstrip("/")
         return f"{parts.scheme.lower()}://{parts.netloc}{key}", "/"
-    return os.path.realpath(path), os.sep
+    return os.path.normcase(os.path.realpath(path)), os.sep
 
 
 def _overlaps(a: tuple[str, str], b: tuple[str, str]) -> bool:

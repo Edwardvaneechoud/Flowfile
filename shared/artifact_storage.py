@@ -186,6 +186,8 @@ class SharedFilesystemStorage(ArtifactStorageBackend):
         The file is moved first (``take_from_folder``: a regular file only, reached without following a link), so
         the kernel that staged it cannot change it while it is hashed; a mismatch removes it again.
         """
+        if any(part in ("", ".", "..") for part in storage_key.replace("\\", "/").split("/")):
+            raise ValueError("The storage key does not name a file of this store")
         artifact_id, filename = storage_key.split("/", 1)
         staging_path = self.staging / f"{artifact_id}_{filename}"
         final_path = self.permanent / storage_key

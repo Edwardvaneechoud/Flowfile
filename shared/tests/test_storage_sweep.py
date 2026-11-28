@@ -118,6 +118,7 @@ def test_a_kernels_folder_outlives_a_sweep_and_keeps_its_artifacts_and_its_owner
     assert sorted(p.name for p in (shared / "kernels").iterdir()) == ["k1"]
 
 
+@pytest.mark.skipif(os.utime not in os.supports_follow_symlinks, reason="a link's own times cannot be set here")
 def test_a_link_a_kernel_made_is_removed_and_never_followed(shared, tmp_path):
     stored = _write(storage.global_artifacts_directory / "7" / "model.pkl")
     link = shared / "kernels" / "k1" / "catalog_virtual_results"

@@ -437,3 +437,9 @@ class TestForKernel:
             storage.finalize_upload(target.storage_key, hashlib.sha256(b"not the kernel's").hexdigest())
         assert not storage.exists(target.storage_key)
         assert secret.read_bytes() == b"not the kernel's"
+
+    @pytest.mark.parametrize("key", ["7/../../out/x.pkl", "7/..\\x.pkl", "7//x.pkl", "7/./x.pkl"])
+    def test_a_storage_key_that_leads_elsewhere_is_refused_and_makes_no_folder(self, storage, tmp_path, key):
+        with pytest.raises(ValueError, match="does not name a file"):
+            storage.finalize_upload(key, "0" * 64)
+        assert not (tmp_path / "out").exists()

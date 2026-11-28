@@ -4,6 +4,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
+from shared import path_utils
 from shared.path_utils import (
     file_name,
     DIRECTORY_SCAN_FILE_TYPES,
@@ -345,3 +346,69 @@ def test_contained_path_refuses_a_symlink_whose_target_escapes(tmp_path):
 def test_contained_path_under_the_filesystem_root(tmp_path):
     root = tmp_path.anchor
     assert contained_path(root, tmp_path / "x") == os.path.realpath(tmp_path / "x")
+
+
+@pytest.fixture(params=[True, False], ids=["by descriptor", "by path"])
+def walk(request, monkeypatch):
+    """Both ways the folder helpers walk a folder: by descriptor, and by path where a platform has no ``dir_fd``."""
+    if request.param and not path_utils._BY_DESCRIPTOR:
+        pytest.skip("this platform opens no folder by descriptor")
+    monkeypatch.setattr(path_utils, "_BY_DESCRIPTOR", request.param)
+
+
+@pytest.fixture
+def kernel(tmp_path):
+    """A folder a kernel writes, a folder core takes files to, and another person's folder beside them."""
+    for name in ("kernel/out", "taken", "elsewhere"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "elsewhere" / "a").write_text("another person's")
+    (tmp_path / "source").write_text("core's")
+    return tmp_path / "kernel"
+
+
+def test_a_file_is_taken_and_a_missing_or_outside_one_is_not(tmp_path, kernel, walk):
+    (kernel / "out" / "a").write_text("mine")
+
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a") is True
+    assert (tmp_path / "taken" / "a").read_text() == "mine" and not (kernel / "out" / "a").exists()
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "b", tmp_path / "taken" / "b") is False
+    for outside in (tmp_path / "elsewhere" / "a", kernel / ".." / "elsewhere" / "a"):
+        with pytest.raises(ValueError):
+            path_utils.take_from_folder(kernel, outside, tmp_path / "taken" / "c")
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_a_link_to_a_file_is_not_taken(tmp_path, kernel, walk, link):
+    (kernel / "out" / "a").symlink_to(tmp_path / "elsewhere" / "a")
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a", link=link)
+    assert (tmp_path / "elsewhere" / "a").read_text() == "another person's"
+    assert not os.path.lexists(tmp_path / "taken" / "a")
+
+
+def test_a_folder_that_is_a_link_is_not_walked(tmp_path, kernel, walk):
+    (kernel / "in").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        path_utils.take_from_folder(kernel, kernel / "in" / "a", tmp_path / "taken" / "a")
+    with pytest.raises(ValueError):
+        path_utils.put_in_folder(kernel, kernel / "in" / "b", tmp_path / "source", copy=True)
+    assert [p.name for p in (tmp_path / "elsewhere").iterdir()] == ["a"]
+
+
+def test_a_root_that_is_a_link_gets_no_file(tmp_path, kernel, walk):
+    root = tmp_path / "linked"
+    root.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        path_utils.put_in_folder(root, root / "b", tmp_path / "source", copy=True)
+    assert [p.name for p in (tmp_path / "elsewhere").iterdir()] == ["a"]
+
+
+def test_a_file_is_put_through_folders_it_makes(tmp_path, kernel, walk):
+    path_utils.put_in_folder(kernel, kernel / "x" / "y" / "a", tmp_path / "source", copy=True)
+    path_utils.put_in_folder(kernel, kernel / "x" / "b", tmp_path / "source")
+
+    assert (kernel / "x" / "y" / "a").read_text() == (kernel / "x" / "b").read_text() == "core's"
+    assert not (tmp_path / "source").exists()

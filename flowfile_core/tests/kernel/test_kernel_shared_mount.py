@@ -2,6 +2,7 @@
 ``user_files`` in it, and nothing else of the mount those are in. The first tests read the container's run arguments
 (no Docker); the rest run a kernel image over a real volume and a real bind."""
 
+import os
 import subprocess
 import uuid
 from types import SimpleNamespace
@@ -44,8 +45,13 @@ def _mounts(mgr) -> list[dict]:
     return mgr._build_run_kwargs("k", _kernel(), {})["mounts"]
 
 
+def _shared(storage_dir, *parts: str) -> str:
+    """A folder of the shared folder as core joins it, with the host's separator."""
+    return os.path.join(f"{storage_dir}/temp/kernel_shared", *parts)
+
+
 def test_of_a_named_volume_a_kernel_mounts_its_folder_and_its_owners_files_by_subpath(tmp_path):
-    folder = f"{tmp_path}/temp/kernel_shared/kernels/k"
+    folder = _shared(tmp_path, "kernels", "k")
     assert _mounts(_manager(tmp_path)) == [
         {
             "Target": folder,
@@ -55,7 +61,7 @@ def test_of_a_named_volume_a_kernel_mounts_its_folder_and_its_owners_files_by_su
             "VolumeOptions": {"Subpath": "temp/kernel_shared/kernels/k"},
         },
         {
-            "Target": f"{folder}/user_files",
+            "Target": os.path.join(folder, "user_files"),
             "Source": VOLUME,
             "Type": "volume",
             "ReadOnly": False,
@@ -67,9 +73,9 @@ def test_of_a_named_volume_a_kernel_mounts_its_folder_and_its_owners_files_by_su
 def test_of_a_bind_a_kernel_mounts_the_matching_subfolders(tmp_path):
     mounts = _mounts(_manager(tmp_path, source="/srv/flowfile/internal", mount_type="bind"))
     assert [(m["Target"], m["Source"], m["Type"]) for m in mounts] == [
-        (f"{tmp_path}/temp/kernel_shared/kernels/k", "/srv/flowfile/internal/temp/kernel_shared/kernels/k", "bind"),
+        (_shared(tmp_path, "kernels", "k"), "/srv/flowfile/internal/temp/kernel_shared/kernels/k", "bind"),
         (
-            f"{tmp_path}/temp/kernel_shared/kernels/k/user_files",
+            _shared(tmp_path, "kernels", "k", "user_files"),
             "/srv/flowfile/internal/temp/kernel_shared/owners/7",
             "bind",
         ),
@@ -77,7 +83,7 @@ def test_of_a_bind_a_kernel_mounts_the_matching_subfolders(tmp_path):
 
 
 def test_a_kernel_whose_owner_is_unknown_mounts_its_folder_only(tmp_path):
-    assert [m["Target"] for m in _mounts(_manager(tmp_path, owners={}))] == [f"{tmp_path}/temp/kernel_shared/kernels/k"]
+    assert [m["Target"] for m in _mounts(_manager(tmp_path, owners={}))] == [_shared(tmp_path, "kernels", "k")]
 
 
 @pytest.mark.parametrize("kernel_id", ["..", "a/b", ""])
@@ -126,8 +132,8 @@ def test_a_kernel_on_this_machine_binds_its_folders_and_is_replaced_when_its_bin
     kernel = KernelInfo(id="k", name="k", port=19001)
     kwargs = mgr._build_run_kwargs("k", kernel, {})
     assert kwargs["volumes"] == {
-        f"{tmp_path}/temp/kernel_shared/kernels/k": {"bind": "/shared", "mode": "rw"},
-        f"{tmp_path}/temp/kernel_shared/owners/7": {"bind": "/shared/user_files", "mode": "rw"},
+        _shared(tmp_path, "kernels", "k"): {"bind": "/shared", "mode": "rw"},
+        _shared(tmp_path, "owners", "7"): {"bind": "/shared/user_files", "mode": "rw"},
         f"{tmp_path}/catalog_tables": {"bind": "/catalog_tables", "mode": "rw"},
     }
     assert "mounts" not in kwargs

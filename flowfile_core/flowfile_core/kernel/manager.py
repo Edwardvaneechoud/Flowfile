@@ -441,7 +441,7 @@ def _folder_mount(
 
     A bind's matching subfolder or a volume's subpath; the whole mount when *folder* is where it is mounted.
     """
-    inner = posixpath.relpath(folder, mounted_at)
+    inner = Path(os.path.relpath(folder, mounted_at)).as_posix()
     target = target or folder
     if inner == ".":
         return docker.types.Mount(target=target, source=source, type=mount_type, read_only=False)
@@ -891,7 +891,7 @@ class KernelManager:
         if owner is not None:
             folders.append(workspace.workspaces_root() / str(int(owner)))
         return [
-            _folder_mount(self._catalog_volume, self._catalog_volume_type or "volume", target, folder.as_posix())
+            _folder_mount(self._catalog_volume, self._catalog_volume_type or "volume", target, str(folder))
             for folder in folders
             if not os.path.relpath(folder, target).startswith("..")
         ]

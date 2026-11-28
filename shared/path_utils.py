@@ -78,6 +78,8 @@ _BY_DESCRIPTOR = hasattr(os, "O_NOFOLLOW") and {os.open, os.rename, os.stat, os.
 def _inner_parts(root: str | os.PathLike, path: str | os.PathLike) -> list[str]:
     """The names leading from *root* to *path* as written, refused (ValueError) unless *path* is spelled below it."""
     root_text, path_text = os.fspath(root).rstrip(os.sep), os.fspath(path)
+    if os.altsep:
+        root_text, path_text = root_text.replace(os.altsep, os.sep), path_text.replace(os.altsep, os.sep)
     inner = path_text[len(root_text) + 1 :] if path_text.startswith(root_text + os.sep) else ""
     parts = inner.split(os.sep)
     if any(part in ("", ".", "..") for part in parts):
@@ -126,16 +128,30 @@ def _copy_out(fd: int, name: str, dest: str | os.PathLike) -> None:
             shutil.copyfileobj(src, out)
 
 
+def _plain_folder(root: str | os.PathLike, parts: list[str], *, create: bool = False) -> str:
+    """Where ``dir_fd`` is missing (Windows): the folder *parts* name below *root*, refused when *root* or a folder
+    on the way is a link (each made first, with *create*). Checked and then used by path, so best effort."""
+    current = os.fspath(root)
+    for part in ["", *parts]:
+        current = os.path.join(current, part) if part else current
+        if os.path.islink(current):
+            raise ValueError(f"{current} is not a folder of its own")
+        if create:
+            os.makedirs(current, exist_ok=True)
+    return current
+
+
 def take_from_folder(
     root: str | os.PathLike, path: str | os.PathLike, dest: str | os.PathLike, *, link: bool = False
 ) -> bool:
     """Take the regular file at *path*, below a folder *root* someone else writes (a kernel), to *dest*.
 
-    Moved, or with *link* hard-linked and left where it is (copied where a link is not allowed), so the file core
-    then reads at *dest* can no longer be swapped under it. Every folder from *root* to the file is opened by name
-    without following a link, so a link the writer made, to a file or to a folder, never hands core another file.
-    False when no file is there; ValueError when *path* is not spelled below *root*, passes through a link or is
-    not a regular file. *dest*'s folder must exist.
+    Moved, or with *link* hard-linked and left where it is (copied where a link is not allowed), so the path core
+    then reads at *dest* can no longer be pointed at another file; a hard link still shares its bytes with the
+    writer, who can rewrite its own file. Every folder from *root* to the file is opened by name without following
+    a link, so a link the writer made, to a file or to a folder, never hands core another file. False when no file
+    is there; ValueError when *path* is not spelled below *root*, passes through a link or is not a regular file.
+    *dest*'s folder must exist.
     """
     parts = _inner_parts(root, path)
     try:
@@ -153,9 +169,9 @@ def take_from_folder(
                     if not link:
                         os.unlink(parts[-1], dir_fd=fd)
         else:
-            found = contained_path(root, path)
-            if found is None:
-                raise ValueError(f"{os.fspath(path)} leads out of {os.fspath(root)}")
+            found = os.path.join(_plain_folder(root, parts[:-1]), parts[-1])
+            if os.path.islink(found) or (link and os.path.isdir(found)):
+                raise ValueError(f"{os.fspath(path)} is not a regular file")
             if link:
                 shutil.copyfile(found, dest)
             else:
@@ -186,19 +202,17 @@ def put_in_folder(
     is not spelled below *root* or passes through a link.
     """
     parts = _inner_parts(root, path)
-    os.makedirs(root, exist_ok=True)
-    if not _BY_DESCRIPTOR:
-        folder = os.path.dirname(os.fspath(path))
-        os.makedirs(folder, exist_ok=True)
-        if contained_path(root, folder) is None:
-            raise ValueError(f"{os.fspath(path)} leads out of {os.fspath(root)}")
-        if reuse and os.path.isfile(path) and os.path.getsize(path) == os.path.getsize(source):
-            return
-        temporary = f"{os.fspath(path)}.{uuid.uuid4().hex}"
-        (shutil.copyfile if copy else shutil.move)(source, temporary)
-        os.replace(temporary, path)
-        return
     name = parts[-1]
+    if not _BY_DESCRIPTOR:
+        target = os.path.join(_plain_folder(root, parts[:-1], create=True), name)
+        kept = reuse and os.path.isfile(target) and not os.path.islink(target)
+        if kept and os.path.getsize(target) == os.path.getsize(source):
+            return
+        temporary = f"{target}.{uuid.uuid4().hex}"
+        (shutil.copyfile if copy else shutil.move)(source, temporary)
+        os.replace(temporary, target)
+        return
+    os.makedirs(root, exist_ok=True)
     with _folder(root, parts[:-1], create=True) as fd:
         if reuse:
             with contextlib.suppress(FileNotFoundError):
