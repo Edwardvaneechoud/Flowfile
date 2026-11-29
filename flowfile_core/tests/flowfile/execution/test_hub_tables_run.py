@@ -18,7 +18,7 @@ from flowfile_core.flowfile.execution.errors import ComputeUnavailable
 from flowfile_core.flowfile.execution.payloads import CatalogTableIdentity, DeltaWritePayload, unpack
 from flowfile_core.flowfile.execution.protocol import OperationKind, OpResult
 from flowfile_core.flowfile.flow_graph import FlowGraph
-from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+from flowfile_core.flowfile.flow_node.flow_node import FlowNode, schema_prefetch_blocked
 from flowfile_core.hub_client import client, session
 from flowfile_core.hub_client import vend as vend_holder
 from flowfile_core.hub_client.client import HubRefused
@@ -200,15 +200,24 @@ def joined_server(store, monkeypatch) -> SealingHubCatalog:
 
 
 def add_cloud_reader(graph, node_id: int, connection_name: str) -> None:
+    """A cloud storage reader of ``connection_name``, added without its schema prefetch.
+
+    The prefetch asks the hub's list on a thread of its own, which the test does not wait for: reaching the hub client
+    after the test's teardown, it would build a real client over the next test's fake.
+    """
     add_promise(graph, node_id, "cloud_storage_reader")
     read = input_schema.CloudStorageReadSettings(
         resource_path="s3://lake/orders.parquet", connection_name=connection_name
     )
-    graph.add_cloud_storage_reader(
-        input_schema.NodeCloudStorageReader(
-            flow_id=graph.flow_id, node_id=node_id, user_id=1, cloud_storage_settings=read
+    blocked = schema_prefetch_blocked.set(True)
+    try:
+        graph.add_cloud_storage_reader(
+            input_schema.NodeCloudStorageReader(
+                flow_id=graph.flow_id, node_id=node_id, user_id=1, cloud_storage_settings=read
+            )
         )
-    )
+    finally:
+        schema_prefetch_blocked.reset(blocked)
 
 
 def test_on_a_joined_server_a_step_naming_a_connection_the_hub_does_not_list_ends_with_the_hub_s_refusal(
