@@ -37,7 +37,6 @@ from flowfile_worker import (
     pool,
     protocol_routes,
     service,
-    spawner,
     status_dict,
     status_dict_lock,
     streaming,
@@ -371,7 +370,7 @@ def test_a_deferred_submit_whose_plan_hangs_answers_in_time(held, one_member_poo
     sleeper = _SleepWhenLoaded(30)
     plan = _plan().with_columns(pl.col("id").map_batches(lambda s, _=sleeper: s, return_dtype=pl.Int64)).serialize()
     if stop == "time-limit":
-        monkeypatch.setattr(spawner, "_TASK_TIMEOUT", 1.0)
+        monkeypatch.setenv("FLOWFILE_WORKER_TASK_TIMEOUT", "1.0")
     answers = []
     submit = threading.Thread(target=lambda: answers.append(_post(plan, _meta(result_id))))
     submit.start()

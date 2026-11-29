@@ -1306,7 +1306,7 @@ def test_a_sample_above_the_workers_cap_is_refused_before_anything_runs(backend,
 
 @pytest.mark.parametrize("transport", ["rest"], indirect=True)
 def test_a_submit_past_the_poll_deadline_fails_as_a_timeout_and_cancels_its_job(backend, sent, monkeypatch):
-    monkeypatch.setattr(worker_module, "_POLL_DEADLINE_SECONDS", 1.0)
+    monkeypatch.setenv("FLOWFILE_WORKER_POLL_TIMEOUT", "1.0")
     slow = pl.LazyFrame({"a": [1]}).select(
         pl.col("a").map_batches(lambda s: (time.sleep(5), s)[1], return_dtype=pl.Int64)
     )

@@ -57,6 +57,7 @@ from flowfile_core.flowfile.sources.external_sources.sql_source.models import (
 from flowfile_core.schemas.catalog_schema import CatalogTablePreview, DeltaTableHistory
 from flowfile_core.schemas.cloud_storage_schemas import CloudStorageWriteSettingsWorkerInterface
 from flowfile_core.schemas.input_schema import ReceivedTable
+from shared import server_extension
 from shared.compute_protocol import Capabilities
 from shared.viz_protocol import HTTP_TIMEOUT_SECONDS
 
@@ -184,8 +185,11 @@ _JSON_HEADERS = {"Content-Type": "application/json"}
 # (connect, read) for short control calls, so a dead worker cannot hang a request thread.
 _WORKER_TIMEOUT = (5, 30)
 
-# Generous so large offloads aren't killed; 0 disables. Env-tunable.
-_POLL_DEADLINE_SECONDS = float(os.getenv("FLOWFILE_WORKER_POLL_TIMEOUT", "3600"))
+
+def poll_deadline_seconds() -> float:
+    """Generous so large offloads aren't killed; 0 disables. Read at each wait: the variable, else what the server's
+    extension names (``task_time_limit``), else an hour."""
+    return float(os.getenv("FLOWFILE_WORKER_POLL_TIMEOUT") or server_extension.call("task_time_limit") or 3600)
 
 
 def trigger_df_operation(
@@ -1156,10 +1160,10 @@ class BaseFetcher:
                     self._handle_error(2, f"Request failed: {e}")
                     return
 
-                if _POLL_DEADLINE_SECONDS and (monotonic() - start) > _POLL_DEADLINE_SECONDS:
+                if (deadline := poll_deadline_seconds()) and (monotonic() - start) > deadline:
                     self._handle_error(
                         2,
-                        f"Worker task exceeded the {_POLL_DEADLINE_SECONDS:.0f}s poll deadline "
+                        f"Worker task exceeded the {deadline:.0f}s poll deadline "
                         "while still reporting 'Processing'; giving up.",
                     )
                     return

@@ -1897,7 +1897,8 @@ class ExecutionMixin(GraphMixinBase):
         """The servers a vend for this run is sealed to, whether it asks for the exchange store, and the sealed nodes.
 
         A remote server shares neither the master key nor the database with this core, so what it uses is sealed to
-        it. ``((), exchange, [])`` is an unsealed vend, which the run's own worker opens with the master key.
+        it. ``((), exchange, [])`` is an unsealed vend, which the run's own worker opens with the master key. A server
+        joined with keys of its own has its hub tables sealed to it too, which is what lets it renew their keys.
 
         Raises:
             LookupError: On a remote server, a backend that must open a sealed credential is none of its servers.
@@ -1915,7 +1916,7 @@ class ExecutionMixin(GraphMixinBase):
                     raise LookupError(_not_a_hub_server(backend_id))
         on_other_server = any(registry.server_name(backend_id) is not None for backend_id in rows)
         crosses_hub = exchange and any(registry.server_name(backend_id) is not None for backend_id in run_backends)
-        if not steps and not on_other_server and not crosses_hub:
+        if not steps and not on_other_server and not crosses_hub and not (here_is_hub_server and hub_nodes):
             return (), exchange, []
         backends = dict.fromkeys(policy.backend_for(node) for node in [*hub_nodes, *steps])
         sealed_nodes = [*hub_nodes, *steps]
