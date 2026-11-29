@@ -75,7 +75,17 @@ earlier = delta_sharing.load_as_pandas(f"{profile}#retail.default.orders", versi
 df = spark.read.format("deltaSharing").load("retail.share#retail.default.orders")
 ```
 
-### Power BI, Tableau, Databricks
+### Power BI
+
+1. In Power BI Desktop, open **Get data** and search for **Delta Sharing**.
+2. Paste the profile's `endpoint` as the server URL.
+3. When Power BI asks how to sign in, choose **Authentication** in the left column, not **OAuth**, and paste the profile's `bearerToken`.
+
+Flowfile signs recipients in with the bearer token only. With **OAuth** selected, Power BI looks for an OpenID discovery document at the endpoint, finds none, and reports "Invalid JSON format in discovery document". If Power BI keeps using OAuth for the endpoint, select it under **File → Options and settings → Data source settings**, press **Clear Permissions** and connect again.
+
+An endpoint on `localhost` or `127.0.0.1` is reachable only from the machine Flowfile runs on, so give the profile [another address](#the-endpoint) before publishing to the Power BI service. Each preview and refresh lists the share, schema and table again and asks for the file list before downloading, so a refresh takes several seconds even for a small table.
+
+### Tableau, Databricks
 
 Choose the **Delta Sharing** connector and give it the endpoint and the bearer token from the profile file.
 
