@@ -1229,7 +1229,7 @@ async function openFlow() {
           confirmButtonText: trigger === "push" ? "Push" : "Sync and run",
           cancelButtonText: "Cancel",
           type: "warning",
-          customClass: "nb-lines",
+          customClass: "message-lines",
         },
       ).then(
         () => true,
@@ -1299,7 +1299,7 @@ watch(
   () => store.active?.notice,
   (notice) => {
     if (!props.flowId || !notice) return;
-    ElMessage({ type: notice.tone, message: notice.message, customClass: "nb-lines" });
+    ElMessage({ type: notice.tone, message: notice.message, customClass: "message-lines" });
   },
 );
 
@@ -2071,13 +2071,5 @@ async function onDelete() {
 .nb-insert-zone--disabled {
   pointer-events: none;
   opacity: 0;
-}
-</style>
-
-<style>
-/* Sync confirmations and notices list one reason per line. */
-.nb-lines .el-message-box__message p,
-.nb-lines .el-message__content {
-  white-space: pre-line;
 }
 </style>

@@ -19,6 +19,11 @@ export const CATALOG_TAB_KEYS = [
 
 export type CatalogTabKey = (typeof CATALOG_TAB_KEYS)[number];
 
+/** The APIs tab's sub-views, the ?apiView= query values. */
+export const API_VIEWS = ["endpoints", "consumers", "delta-sharing"] as const;
+
+export type ApiView = (typeof API_VIEWS)[number];
+
 export type CatalogTabGroup = "browse" | "analyze" | "operate" | "extend";
 
 /** Sidebar group-header labels (i18n keys), keyed by tab group. */

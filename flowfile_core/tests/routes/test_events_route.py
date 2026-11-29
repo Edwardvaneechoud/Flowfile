@@ -2,13 +2,10 @@
 
 import asyncio
 import json
-import socket
-import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
 from flowfile_core import change_feed, main
@@ -28,21 +25,6 @@ headers = _auth_headers()
 
 def _me() -> int:
     return client.get("/auth/users/me", headers=headers).json()["id"]
-
-
-@pytest.fixture()
-def live_core():
-    """Core's app on a real loopback port: the TestClient buffers whole bodies, so it cannot read an open stream."""
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    sock.listen()
-    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-    change_feed.close_all()
-    server.should_exit = True
-    thread.join(timeout=10)
 
 
 @pytest.fixture()

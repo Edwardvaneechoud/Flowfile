@@ -25,6 +25,8 @@ The module defines the hooks it needs and no others (``HOOKS``):
 - ``caller_claims(token)``: the claims of a token whose holder may call the worker, ``None`` when it is no such
   token, ``Refused`` when it is one this server does not take.
 - ``can_open_sealed()`` and ``open_sealed(sealed, required)``: the claims of this server's entry of a sealed map.
+- ``task_time_limit()``: the seconds a task may run here, the worker's limit and core's wait for one, or ``None``;
+  ``FLOWFILE_WORKER_TASK_TIMEOUT`` and ``FLOWFILE_WORKER_POLL_TIMEOUT`` win when set.
 
 and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by.
 
@@ -61,6 +63,7 @@ HOOKS = frozenset(
         "caller_claims",
         "can_open_sealed",
         "open_sealed",
+        "task_time_limit",
     }
 )
 

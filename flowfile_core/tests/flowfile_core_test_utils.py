@@ -20,6 +20,16 @@ def is_docker_available():
         return False
 
 
+def local_user_token() -> str:
+    """A real JWT for the desktop's local user, signed in through ``POST /auth/token``."""
+    from fastapi.testclient import TestClient
+
+    from flowfile_core import main
+
+    with TestClient(main.app) as client:
+        return client.post("/auth/token").json()["access_token"]
+
+
 def ensure_password_is_available():
     if not get_encrypted_secret(1, 'test_database_pw'):
         secret = SecretInput(name='test_database_pw', value='testpass')
