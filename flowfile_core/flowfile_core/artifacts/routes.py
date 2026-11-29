@@ -160,6 +160,8 @@ def finalize_upload(
         return result
     except ArtifactNotFoundError:
         raise HTTPException(404, "Artifact not found") from None
+    except NotAuthorizedError as e:
+        raise HTTPException(403, "Not authorized to finalize this artifact") from e
     except ArtifactNotActiveError as e:
         raise HTTPException(400, f"Artifact not in pending state: {e.status}") from e
     except ArtifactUploadError as e:

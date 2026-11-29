@@ -17,6 +17,9 @@ Covers:
 import json
 import os
 import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import polars as pl
@@ -32,6 +35,7 @@ from flowfile_core.catalog import (
     TableVersionUnavailableError,
 )
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
+from flowfile_core.catalog.services.tables import TableService
 from flowfile_core.catalog.service import _parse_delta_history
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget
 from flowfile_core.database.connection import get_db_context
@@ -360,6 +364,28 @@ class TestKernelTableRoutes:
         resp = self._register(client, schema_id, str(path))
         assert resp.status_code == 201, resp.text
         assert resp.json()["file_path"] == os.path.realpath(path)
+
+    def test_callers_at_once_never_both_register_one_location(self, client, monkeypatch):
+        """Every caller has checked the location before the first record is written, unless the check waits."""
+        _, schema_id = _make_namespace()
+        path = str(storage.catalog_tables_directory / "kernel_t_raced")
+        start = threading.Barrier(8)
+        write = TableService.register_table_from_data
+
+        def slow_write(*args, **kwargs):
+            time.sleep(0.05)
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(TableService, "register_table_from_data", slow_write)
+
+        def register(number: int) -> int:
+            start.wait()
+            return self._register(client, schema_id, path, name=f"raced_{number}").status_code
+
+        with ThreadPoolExecutor(8) as pool:
+            codes = sorted(pool.map(register, range(8)))
+
+        assert codes == [201] + [409] * 7
 
     @staticmethod
     def _object_storage_schema() -> int:

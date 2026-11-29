@@ -131,7 +131,8 @@ class TestKernelScript:
         except TypeError:
             pass
 
-        assert set(namespace) == {"flowfile_ctx", "__builtins__"}
+        # Python adds __warningregistry__ itself when a warning fires while the script runs.
+        assert set(namespace) - {"__warningregistry__"} == {"flowfile_ctx", "__builtins__"}
 
     @pytest.mark.parametrize(
         "code",

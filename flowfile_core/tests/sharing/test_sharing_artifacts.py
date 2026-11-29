@@ -249,3 +249,31 @@ def test_stranger_cannot_see_or_prune(users, client_for, published, alice_flow):
     assert carol.post(f"/artifacts/{v1}/promote").status_code == 404
     assert carol.delete(f"/artifacts/{v2}").status_code == 404
     assert carol.delete("/artifacts/by-name/hidden_model").status_code == 404
+
+
+def test_a_stranger_cannot_finalize_or_fail_anothers_pending_upload(users, client_for, alice_flow):
+    alice, carol = client_for("alice"), client_for("carol")
+    prep = alice.post(
+        "/artifacts/prepare-upload",
+        json={
+            "name": "pending_model",
+            "source_registration_id": alice_flow,
+            "serialization_format": "pickle",
+            "python_type": "builtins.dict",
+        },
+    ).json()
+    Path(prep["path"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(prep["path"]).write_bytes(b"model")
+    body = {
+        "artifact_id": prep["artifact_id"],
+        "storage_key": prep["storage_key"],
+        "sha256": hashlib.sha256(b"model").hexdigest(),
+        "size_bytes": 5,
+    }
+    try:
+        assert carol.post("/artifacts/finalize", json=body).status_code == 404
+        assert alice.post("/artifacts/finalize", json=body).status_code == 200
+    finally:
+        with get_db_context() as db:
+            db.query(db_models.GlobalArtifact).filter_by(name="pending_model").delete()
+            db.commit()

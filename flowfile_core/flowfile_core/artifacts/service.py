@@ -282,6 +282,8 @@ class ArtifactService:
         if not artifact:
             raise ArtifactNotFoundError(artifact_id=artifact_id)
 
+        self._require_readable(artifact)
+        self._require_manage(artifact)
         if artifact.status != "pending":
             raise ArtifactStateError(artifact_id, artifact.status, expected_status="pending")
         if storage_key != f"{artifact.id}/{_blob_filename(artifact.name, artifact.serialization_format)}":

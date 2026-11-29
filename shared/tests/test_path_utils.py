@@ -1,3 +1,4 @@
+import errno
 import glob
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -420,3 +421,26 @@ def test_a_file_is_put_through_folders_it_makes(tmp_path, kernel, walk):
 
     assert (kernel / "x" / "y" / "a").read_text() == (kernel / "x" / "b").read_text() == "core's"
     assert not (tmp_path / "source").exists()
+
+
+def test_a_folder_where_the_file_should_be_is_not_taken_and_leaves_nothing(tmp_path, kernel, walk):
+    (kernel / "out" / "a").mkdir()
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a")
+    assert not os.path.lexists(tmp_path / "taken" / "a")
+
+
+@pytest.mark.parametrize("refusal", [errno.EPERM, errno.EXDEV])
+def test_a_file_that_cannot_be_linked_is_copied(tmp_path, kernel, monkeypatch, refusal):
+    if not path_utils._BY_DESCRIPTOR:
+        pytest.skip("this platform opens no folder by descriptor")
+    (kernel / "out" / "a").write_text("mine")
+
+    def refuse(*args, **kwargs):
+        raise OSError(refusal, os.strerror(refusal))
+
+    monkeypatch.setattr(path_utils.os, "link", refuse)
+
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a", link=True) is True
+    assert (tmp_path / "taken" / "a").read_text() == (kernel / "out" / "a").read_text() == "mine"
