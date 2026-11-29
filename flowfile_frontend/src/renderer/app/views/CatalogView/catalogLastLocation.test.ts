@@ -113,6 +113,10 @@ describe("sanitizeCatalogQuery", () => {
       tab: "apis",
       apiView: "consumers",
     });
+    expect(sanitizeCatalogQuery({ tab: "apis", apiView: "delta-sharing" })).toEqual({
+      tab: "apis",
+      apiView: "delta-sharing",
+    });
     expect(sanitizeCatalogQuery({ tab: "apis", apiView: "elsewhere" })).toEqual({ tab: "apis" });
   });
 

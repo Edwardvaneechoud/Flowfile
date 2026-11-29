@@ -1,34 +1,5 @@
 <template>
   <span class="maintenance-actions">
-    <button
-      class="action-btn-lg"
-      data-testid="table-optimize"
-      :disabled="!table.file_exists"
-      @click="openOptimize"
-    >
-      <i class="fa-solid fa-compress"></i>
-      Optimize
-    </button>
-    <button
-      class="action-btn-lg"
-      data-testid="table-vacuum"
-      :disabled="!table.file_exists"
-      @click="openVacuum"
-    >
-      <i class="fa-solid fa-broom"></i>
-      Vacuum
-    </button>
-    <button
-      v-if="canEnableTracking"
-      class="action-btn-lg"
-      :disabled="!table.file_exists || enablingCdc"
-      title="Record inserts, updates and deletes so readers can read only what changed"
-      @click="enableTracking"
-    >
-      <i class="fa-solid fa-clock-rotate-left"></i>
-      Track changes
-    </button>
-
     <!-- Optimize dialog -->
     <el-dialog v-model="showOptimize" title="Optimize table" width="460px" append-to-body>
       <p class="dialog-help">
@@ -126,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+// The dialogs behind the table page's maintenance actions; the page's More menu opens them through the exposed API.
 import { ref, computed } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type {
@@ -248,34 +220,13 @@ async function enableTracking() {
     enablingCdc.value = false;
   }
 }
+
+defineExpose({ openOptimize, openVacuum, enableTracking, canEnableTracking, enablingCdc });
 </script>
 
 <style scoped>
 .maintenance-actions {
   display: contents;
-}
-
-/* Match TableDetailPanel's .action-btn-lg (scoped CSS there doesn't reach this child). */
-.action-btn-lg {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  padding: var(--spacing-1) var(--spacing-3);
-  background: transparent;
-  color: var(--color-text-secondary);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-.action-btn-lg:hover {
-  border-color: var(--color-primary);
-  color: var(--color-primary);
-}
-.action-btn-lg:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .dialog-help {

@@ -33,11 +33,13 @@ def build_s3_client(
     *,
     timeouts: tuple[float, float] | None = None,
     path_style: bool = False,
+    signature_version: str | None = None,
 ):
     """A boto3 S3 client from Polars-shaped storage options; only the keys boto3 understands are forwarded.
 
     *timeouts* is ``(connect, read)`` seconds and also caps retries at 2, for interactive listings.
     *path_style* addresses a custom endpoint path-style: S3-compatible stores do not serve virtual-hosted URLs.
+    *signature_version* (``"s3v4"``) is for presigned URLs, which botocore otherwise signs with SigV2.
     Options with a container credentials address and no key sign with the keys that address hands out, fetched
     again before they end, and with nothing else of the machine's.
     """
@@ -65,6 +67,9 @@ def build_s3_client(
     if path_style and kwargs.get("endpoint_url"):
         path_config = Config(s3={"addressing_style": "path"})
         config = path_config if config is None else config.merge(path_config)
+    if signature_version:
+        signing = Config(signature_version=signature_version)
+        config = signing if config is None else config.merge(signing)
     if "aws_access_key_id" not in kwargs and all(options.get(key) for key in _CONTAINER_KEYS):
         session = botocore.session.get_session()
         address = ContainerProvider(environ={name: options[key] for key, name in _CONTAINER_KEYS.items()})

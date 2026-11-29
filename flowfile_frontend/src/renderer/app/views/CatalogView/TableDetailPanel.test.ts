@@ -37,6 +37,7 @@ vi.mock("./TableMaintenance.vue", async () => {
 });
 vi.mock("./TableEditorDialog.vue", () => ({ default: { render: () => null } }));
 vi.mock("../../components/sharing/ShareDialog.vue", () => ({ default: { render: () => null } }));
+vi.mock("./DeltaShareTableDialog.vue", () => ({ default: { render: () => null } }));
 
 import TableDetailPanel from "./TableDetailPanel.vue";
 import { recallHistoryRows } from "./tableHistoryRows";
@@ -45,6 +46,9 @@ const stubs: Record<string, FunctionalComponent> = {
   "el-tooltip": (_, { slots }) => h("span", slots.default?.()),
   "el-popover": (_, { slots }) => h("span", slots.reference?.()),
   "el-button": element("button"),
+  "el-dropdown": (_, { slots }) => h("span", [slots.default?.(), slots.dropdown?.()]),
+  "el-dropdown-menu": (_, { slots }) => h("div", slots.default?.()),
+  "el-dropdown-item": element("button"),
 };
 
 const localTable = table({
@@ -124,11 +128,32 @@ describe("TableDetailPanel", () => {
     expect(favourited).toHaveBeenCalledWith(-3);
     (host.querySelector('[data-testid="table-delete"]') as HTMLButtonElement).click();
     expect(deleted).toHaveBeenCalledWith(-3);
-    expect(host.querySelector('[title="Share table"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="table-share"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="table-share-delta"]')).toBeNull();
     expect(host.querySelector('[data-testid="query-table"]')?.hasAttribute("disabled")).toBe(false);
     expect(host.querySelector('[data-testid="hub-create-viz"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="maintenance"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="edit-data"]')).not.toBeNull();
+  });
+
+  it("keeps Query and Share in the header and puts maintenance and Delete in the More menu", async () => {
+    await mount(localTable);
+    const header = host.querySelector(".header-actions") as HTMLElement;
+    const topLevel = Array.from(header.children).map(
+      (el) => el.getAttribute("data-testid") ?? el.tagName,
+    );
+    expect(topLevel).toContain("query-table");
+    expect(topLevel).toContain("table-favorite");
+    expect(header.querySelector('[data-testid="table-favorite"]')?.textContent?.trim()).toBe("");
+    expect(header.querySelector('[data-testid="table-favorite"]')?.getAttribute("aria-label")).toBe(
+      "Add to favorites",
+    );
+    const more = header.querySelector('[data-testid="table-more"]')?.parentElement as HTMLElement;
+    for (const id of ["table-optimize", "table-vacuum", "table-delete"]) {
+      expect(more.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+    }
+    expect(header.querySelector('[data-testid="table-share-people"]')).not.toBeNull();
+    expect(header.querySelector('[data-testid="table-share-delta"]')).not.toBeNull();
   });
 
   it("lists a hub table's saved charts as a local table's, asked by the id the table has here", async () => {
