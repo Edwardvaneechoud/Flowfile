@@ -38,10 +38,10 @@ from flowfile_worker.configs import logger
 from flowfile_worker.pool import PoolMember
 from flowfile_worker.protocol_routes import parse_submit_meta, require_protocol_version, run_submit
 from flowfile_worker.spawner import (
-    _TASK_TIMEOUT,
     drain_member_envelope,
     drain_result_queue,
     process_manager,
+    task_timeout,
     unpack_result,
 )
 from flowfile_worker.task_errors import FailureKind, describe_exception, split_failure
@@ -195,7 +195,7 @@ async def _monitor_progress(websocket: WebSocket, p: Process, progress, error_me
     last_sent = monotonic()
 
     delay = _MONITOR_INITIAL_DELAY
-    deadline = (monotonic() + _TASK_TIMEOUT) if _TASK_TIMEOUT else None
+    started = monotonic()
     while p.is_alive():
         with progress.get_lock():
             current = progress.value
@@ -218,9 +218,9 @@ async def _monitor_progress(websocket: WebSocket, p: Process, progress, error_me
         if current == 100:
             return False
 
-        if deadline is not None and monotonic() > deadline:
+        if (timeout := task_timeout()) and monotonic() - started > timeout:
             p.terminate()
-            msg = f"Task exceeded the {_TASK_TIMEOUT:.0f}s time limit and was terminated"
+            msg = f"Task exceeded the {timeout:.0f}s time limit and was terminated"
             _set_error_status(task_id, msg, "environment")
             await websocket.send_json(_task_error_frame(msg, "environment"))
             return True

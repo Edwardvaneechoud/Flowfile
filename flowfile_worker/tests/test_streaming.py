@@ -514,7 +514,7 @@ class TestHandleTaskTerminalStatus:
     def test_wedged_child_times_out_to_error(self, monkeypatch):
         # A child that stays alive but never signals completion must be terminated
         # at the wall-clock deadline and reported as a terminal Error.
-        monkeypatch.setattr("flowfile_worker.spawner._TASK_TIMEOUT", 0.5)
+        monkeypatch.setenv("FLOWFILE_WORKER_TASK_TIMEOUT", "0.5")
         task_id = "test-handle-task-timeout"
         progress = mp_context.Value("i", 0)  # never advances
         error_message = mp_context.Array("c", 1024)
@@ -583,7 +583,7 @@ class TestWsMonitorTimeout:
 
     @pytest.mark.asyncio
     async def test_wedged_child_times_out_to_error(self, monkeypatch):
-        monkeypatch.setattr("flowfile_worker.streaming._TASK_TIMEOUT", 0.5)
+        monkeypatch.setenv("FLOWFILE_WORKER_TASK_TIMEOUT", "0.5")
         task_id = "test-ws-monitor-timeout"
         progress = mp_context.Value("i", 0)  # never advances
         error_message = mp_context.Array("c", 1024)
@@ -625,7 +625,7 @@ class TestWsHeartbeat:
     async def test_unchanged_progress_still_heartbeats(self, monkeypatch):
         monkeypatch.setattr("flowfile_worker.streaming._HEARTBEAT_INTERVAL", 0.05)
         # Let the monitor exit via the task deadline after several heartbeats.
-        monkeypatch.setattr("flowfile_worker.streaming._TASK_TIMEOUT", 0.5)
+        monkeypatch.setenv("FLOWFILE_WORKER_TASK_TIMEOUT", "0.5")
         task_id = "test-ws-heartbeat"
         progress = mp_context.Value("i", 0)  # never advances
         error_message = mp_context.Array("c", 1024)
