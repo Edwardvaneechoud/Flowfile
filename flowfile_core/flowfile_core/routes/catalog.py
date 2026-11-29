@@ -10,10 +10,14 @@ This module is a thin HTTP adapter: it delegates all business logic to
 ``CatalogService`` and translates domain exceptions into HTTP responses.
 """
 
+import contextlib
 import json
+import os
+import re
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
+from uuid import uuid4
 
 import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
@@ -85,7 +89,7 @@ from flowfile_core.configs import logger
 from flowfile_core.database.connection import get_db
 from flowfile_core.database.models import RunType, SchedulerLock
 from flowfile_core.fileExplorer import workspace
-from flowfile_core.flowfile.execution.errors import ComputeUnavailable
+from flowfile_core.flowfile.execution.errors import ComputeUnavailable, TaskFailed
 from flowfile_core.flowfile.utils import create_unique_id
 from flowfile_core.scheduler import FlowScheduler, get_scheduler, set_scheduler
 from flowfile_core.schemas.catalog_schema import (
@@ -96,6 +100,7 @@ from flowfile_core.schemas.catalog_schema import (
     CatalogTableEditsRequest,
     CatalogTableEditsResponse,
     CatalogTableFromDataCreate,
+    CatalogTableKernelWrite,
     CatalogTableKeyColumnRequest,
     CatalogTableKeyColumnResponse,
     CatalogTableMaterializeResult,
@@ -165,8 +170,10 @@ from flowfile_core.schemas.catalog_schema import (
     VisualizationSavedComputeRequest,
     VisualizationUpdate,
 )
+from flowfile_core.schemas.delta_write import MERGE_MODES
 from flowfile_scheduler.engine import STALE_THRESHOLD
-from shared.storage_config import require_flow_in_storage, storage
+from shared.path_utils import below, take_from_folder
+from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
 _READ_HERE = (
     "/preview",
@@ -329,6 +336,36 @@ def _kernel_table_path(table_path: str, namespace_id: int | None = None) -> str:
     if resolved is None:
         raise HTTPException(403, "Access denied: table_path must be a table directory in the catalog's storage")
     return resolved
+
+
+KERNEL_WRITES_THROUGH_CORE = "On this server a kernel writes a catalog table through core; update the kernel image."
+"""The refusal of a kernel that registers a table folder it wrote itself on a multi-user server (``from-data`` and
+``refresh``): there a kernel image hands core the frame (``POST /catalog/tables/write``)."""
+
+_STAGED_FILE = re.compile(r"[A-Za-z0-9_-]+\.parquet")
+
+
+def _take_staged_write(kernel_id: str, file: str) -> str:
+    """Move the Parquet file *file* a kernel staged in ``catalog_writes`` of its own folder to a new file in a folder
+    only core writes, ``<shared>/node_outputs/<kernel id>/catalog_writes``, and answer that file's path.
+
+    ``take_from_folder`` opens every folder from the kernel's own on by name without following a link, so the file
+    core then reads cannot be another table's or anything outside the kernel's folder. 422 for a name that is not a
+    bare ``.parquet`` file name, no such file, or anything but a regular file there.
+    """
+    if not _STAGED_FILE.fullmatch(file):
+        raise HTTPException(422, "The staged file must be named as a .parquet file in the kernel's catalog_writes.")
+    folder = os.fspath(storage.kernel_directory(kernel_id))
+    taken_dir = below(os.path.join(os.fspath(storage.shared_directory), "node_outputs"), kernel_id, "catalog_writes")
+    os.makedirs(taken_dir, exist_ok=True)
+    taken = below(taken_dir, f"{uuid4().hex}.parquet")
+    try:
+        present = take_from_folder(folder, below(folder, "catalog_writes", file), taken)
+    except ValueError:
+        raise HTTPException(422, "The staged file is not a regular file in the kernel's catalog_writes.") from None
+    if not present:
+        raise HTTPException(422, "The kernel's catalog_writes folder holds no staged file of that name.")
+    return taken
 
 
 def _show_to_kernel(kernel_id: str | None, table: CatalogTableOut) -> CatalogTableOut:
@@ -990,12 +1027,15 @@ def register_table_from_data(
     the namespace's object-storage root (403 otherwise), and no other table's
     location, nor inside or around one (409). On a shared server a person's
     sign-in registers no directory under the catalog's tables directory (403):
-    only a kernel writes one there.
+    only a kernel writes one there, and on a multi-user server not by itself
+    either (403): it writes through ``POST /catalog/tables/write``.
     """
     location = _kernel_table_path(body.table_path, body.namespace_id)
     a_person = not is_synthetic_principal(current_user) and kernel_owner is None
     if a_person and sharing_enabled() and managed_table_path(location) is not None:
         raise HTTPException(403, "Access denied: on a shared server only a kernel registers a local table directory")
+    if kernel_owner is not None and is_server_mode() and managed_table_path(location) is not None:
+        raise HTTPException(403, KERNEL_WRITES_THROUGH_CORE)
     return service.register_table_from_data(
         name=body.name,
         table_path=location,
@@ -1011,12 +1051,63 @@ def register_table_from_data(
     )
 
 
+@router.post("/tables/write", response_model=CatalogTableOut)
+@handle_catalog_exceptions()
+def write_table_from_kernel(
+    body: CatalogTableKernelWrite,
+    kernel_id: str | None = Depends(kernel_folder_id),
+    current_user=Depends(get_user_or_internal_service),
+    service: CatalogService = Depends(get_catalog_service),
+):
+    """Write a frame a kernel staged as Parquet in its own folder into a catalog table, as the Catalog Writer would.
+
+    Used by ``flowfile_ctx.write_catalog_table`` on a multi-user server, where a kernel cannot write the catalog
+    tables folder. Everything the caller may do is checked before the staged file is touched
+    (``CatalogService.table_write_target``, as the kernel's owner); then core takes the file out of the kernel's
+    folder (``_take_staged_write``), has the compute write it (``catalog_write.write_staged_table``) and removes its
+    copy. 403 for a caller that is no kernel or may not write, 404 for a missing namespace or a missing table an
+    ``update`` or ``delete`` needs, 409 for an existing table in ``error`` mode, 422 for every other refusal. Like
+    ``from-data``, a kernel's request is never relayed to a remote catalog, so a namespace of one (a negative id) is
+    refused.
+    """
+    from flowfile_core.flowfile.flow_graph.catalog_write import write_staged_table
+    from flowfile_core.flowfile.flow_node.models import RemoteExecutionError
+
+    if kernel_id is None:
+        raise HTTPException(403, "Only a kernel writes a catalog table through this route.")
+    if body.namespace_id < 0:
+        raise HTTPException(422, "A kernel writes a table into a schema of this server's catalog, not another one's.")
+    if body.write_mode in MERGE_MODES and not body.merge_keys:
+        raise HTTPException(422, f"Write mode '{body.write_mode}' needs merge keys.")
+    service.table_write_target(body.name, body.namespace_id, body.write_mode)
+    staged = _take_staged_write(kernel_id, body.file)
+    try:
+        table_id = write_staged_table(
+            staged=staged,
+            table_name=body.name,
+            namespace_id=body.namespace_id,
+            write_mode=body.write_mode,
+            merge_keys=body.merge_keys,
+            description=body.description,
+            user_id=current_user.id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except (TaskFailed, RemoteExecutionError) as exc:
+        raise HTTPException(422, f"Writing catalog table '{body.name}' failed: {exc}") from None
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged)
+    return service.get_table(table_id, user_id=current_user.id)
+
+
 @router.post("/tables/{table_id}/refresh", response_model=CatalogTableOut)
 @handle_catalog_exceptions()
 def refresh_table_metadata(
     table_id: int,
     body: CatalogTableRefreshRequest,
     current_user=Depends(get_user_or_internal_service),
+    kernel_owner: int | None = Depends(kernel_owner_id),
     service: CatalogService = Depends(get_catalog_service),
 ):
     """Refresh an existing catalog table's metadata after an in-place data write.
@@ -1026,11 +1117,16 @@ def refresh_table_metadata(
     and then reports back the new row_count / size_bytes / schema so Core's
     record stays consistent. A ``table_path`` must be under the catalog's
     tables directory and be the table's own directory (403 otherwise): this
-    route never moves a table.
+    route never moves a table. On a multi-user server a kernel reports
+    nothing here (403): it writes through ``POST /catalog/tables/write``,
+    and core records what the write made.
     """
+    table_path = _kernel_table_path(body.table_path) if body.table_path is not None else None
+    if kernel_owner is not None and is_server_mode():
+        raise HTTPException(403, KERNEL_WRITES_THROUGH_CORE)
     return service.overwrite_table_data(
         table_id=table_id,
-        table_path=_kernel_table_path(body.table_path) if body.table_path is not None else None,
+        table_path=table_path,
         description=body.description,
         storage_format=body.storage_format,
         schema=body.schema_columns,

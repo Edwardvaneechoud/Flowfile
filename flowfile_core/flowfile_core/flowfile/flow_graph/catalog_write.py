@@ -9,6 +9,7 @@ from uuid import uuid4
 import polars as pl
 
 from flowfile_core.catalog import CatalogService, table_sources
+from flowfile_core.catalog.compute import reads_core_disk
 from flowfile_core.catalog.delta_utils import (
     delete_table_storage,
     is_delta_table,
@@ -24,6 +25,7 @@ from flowfile_core.catalog.services.external_catalogs import (
     table_ref_for_run,
 )
 from flowfile_core.catalog.storage_backend import (
+    CatalogStorageTarget,
     _catalog_table_dir_name,
     _is_cloud_uri,
     join_catalog_uri,
@@ -424,8 +426,9 @@ def _register_catalog_table(
     storage_options: dict[str, str] | None = None,
     is_cloud: bool = False,
     scd2_config: dict | None = None,
-) -> None:
-    """Register or update the catalog table entry, cleaning up orphaned storage on failure for new tables.
+) -> int:
+    """Register or update the catalog table entry, cleaning up orphaned storage on failure for new tables; answers
+    the table's id.
 
     For cloud targets *dest_path* is an object-storage URI; local-only probes are skipped
     and cloud orphans are not auto-cleaned.
@@ -481,6 +484,7 @@ def _register_catalog_table(
             delete_table_storage(Path(old_path))
         except OSError:
             logger.warning("Failed to remove replaced table directory %s", old_path, exc_info=True)
+    return written.id
 
 
 def _ensure_catalog_cdc_enabled(
@@ -853,21 +857,36 @@ def _handle_remote_table_write(
     return df
 
 
-def _handle_physical_table_write(
-    graph: "FlowGraph",
-    node_catalog_writer: input_schema.NodeCatalogWriter,
-    df: FlowDataEngine,
-) -> FlowDataEngine:
-    """Handle physical-mode catalog write: materialize data as a Delta table and register it."""
-    settings = node_catalog_writer.catalog_write_settings
-    user_id = node_catalog_writer.user_id or 1
-    if table_sources.is_remote(settings.source):
-        return _handle_remote_table_write(graph, node_catalog_writer, df, user_id)
-    outside = _outside_target(settings)
-    if outside is not None:
-        return _handle_outside_table_write(graph, node_catalog_writer, df, outside)
-    _refuse_unresolved_schema(settings)
+class PhysicalDestination(NamedTuple):
+    """Where one physical catalog write goes, resolved and authorized before anything is dispatched.
 
+    *existing* is the table's record, ``None`` for a new table; *path* the location its record resolves to, or a new
+    directory under *target*'s root. *connection* and *storage_options* are the catalog's for an object-storage
+    table, ``None`` for a local one. With *by_identity* (``FLOWFILE_COMPUTE_PROTOCOL``, read once per write) the
+    compute names the table by *table*, not by *path*.
+    """
+
+    namespace_id: int | None
+    target: CatalogStorageTarget
+    existing: Any
+    path: str
+    delta_mode: str
+    scd2_config: dict | None
+    is_cloud: bool
+    connection: FullCloudStorageConnectionWorkerInterface | None
+    storage_options: dict[str, str] | None
+    by_identity: bool
+    table: CatalogTableIdentity | None
+
+
+def _physical_destination(
+    settings: input_schema.CatalogWriteSettings, user_id: int | None, df: FlowDataEngine | None
+) -> PhysicalDestination:
+    """Resolve where a physical catalog write of *settings* goes and refuse it when *user_id* may not write there.
+
+    ``user_id`` ``None`` is unrestricted (``_authorize_catalog_write``); *df* gives an SCD2 write the columns it
+    compares and is read for nothing else.
+    """
     with get_db_context() as db:
         repo = SQLAlchemyCatalogRepository(db)
         svc = CatalogService(repo)
@@ -882,7 +901,7 @@ def _handle_physical_table_write(
             target=target,
         )
         # Authorize before any dispatch: no backend may get a destination the principal cannot write.
-        _authorize_catalog_write(db, node_catalog_writer.user_id, existing=existing, namespace_id=namespace_id)
+        _authorize_catalog_write(db, user_id, existing=existing, namespace_id=namespace_id)
         # Both SCD2 gates read the catalog record, so they run inside the session and before dispatch.
         scd2_config = _resolve_scd2_config(settings, df, existing) if settings.write_mode == "scd2" else None
         _reject_non_scd2_write_to_scd2_table(settings, existing)
@@ -909,10 +928,59 @@ def _handle_physical_table_write(
         if by_identity
         else None
     )
+    return PhysicalDestination(
+        namespace_id=namespace_id,
+        target=target,
+        existing=existing,
+        path=dest_path,
+        delta_mode=delta_mode,
+        scd2_config=scd2_config,
+        is_cloud=dest_is_cloud,
+        connection=connection,
+        storage_options=storage_options,
+        by_identity=by_identity,
+        table=table,
+    )
+
+
+def _answered_location(table_name: str, dest: PhysicalDestination, report: dict[str, Any]) -> str:
+    """Where the table written to *dest* now is, from its operation's report.
+
+    By identity a new table is where compute answered; an existing one stays where its record resolved, and an answer
+    naming another location raises ``ValueError``, so nothing is registered.
+    """
+    answered = report.get("table_path") if dest.by_identity else None
+    if answered and dest.existing is None:
+        return answered
+    if answered and not _same_location(answered, dest.path):
+        raise ValueError(
+            f"Catalog table '{table_name}' is stored at {dest.path}, but the compute answered {answered}, "
+            "which is another location; the write is not registered and the table keeps its data."
+        )
+    return dest.path
+
+
+def _handle_physical_table_write(
+    graph: "FlowGraph",
+    node_catalog_writer: input_schema.NodeCatalogWriter,
+    df: FlowDataEngine,
+) -> FlowDataEngine:
+    """Handle physical-mode catalog write: materialize data as a Delta table and register it."""
+    settings = node_catalog_writer.catalog_write_settings
+    user_id = node_catalog_writer.user_id or 1
+    if table_sources.is_remote(settings.source):
+        return _handle_remote_table_write(graph, node_catalog_writer, df, user_id)
+    outside = _outside_target(settings)
+    if outside is not None:
+        return _handle_outside_table_write(graph, node_catalog_writer, df, outside)
+    _refuse_unresolved_schema(settings)
+
+    dest = _physical_destination(settings, node_catalog_writer.user_id, df)
+    existing, delta_mode, scd2_config = dest.existing, dest.delta_mode, dest.scd2_config
 
     if settings.track_changes and existing is not None:
         # Enable before the write so this write's own commit lands above the cursor floor.
-        _ensure_catalog_cdc_enabled(settings.table_name, namespace_id, dest_path, storage_options)
+        _ensure_catalog_cdc_enabled(settings.table_name, dest.namespace_id, dest.path, dest.storage_options)
 
     # One instant per write: the surrogate key depends on valid_from, and the output read selects by it.
     run_timestamp = datetime.datetime.now(datetime.UTC).isoformat()
@@ -922,9 +990,9 @@ def _handle_physical_table_write(
         delta_mode,
         settings,
         plan=df.data_frame,
-        path=None if by_identity else dest_path,
-        table=table,
-        connection=connection,
+        path=None if dest.by_identity else dest.path,
+        table=dest.table,
+        connection=dest.connection,
         scd2_config=scd2_config,
         run_timestamp=run_timestamp,
         flow_id=graph.flow_id,
@@ -934,15 +1002,7 @@ def _handle_physical_table_write(
     written = _catalog_delta_written(report.metadata)
     meta_kwargs = written.meta
     _keep_rows_written(graph, writer_node, delta_mode, meta_kwargs)
-    # By identity a new table is where compute answered; an existing one stays where its record resolved.
-    answered = report.metadata.get("table_path") if by_identity else None
-    if answered and existing is None:
-        dest_path = answered
-    elif answered and not _same_location(answered, dest_path):
-        raise ValueError(
-            f"Catalog table '{settings.table_name}' is stored at {dest_path}, but the compute answered {answered}, "
-            "which is another location; the write is not registered and the table keeps its data."
-        )
+    dest_path = _answered_location(settings.table_name, dest, report.metadata)
 
     def _node_output() -> FlowDataEngine:
         """Only an SCD2 write changes what leaves the node; every other mode passes its input on."""
@@ -955,7 +1015,7 @@ def _handle_physical_table_write(
             (settings.scd2 or input_schema.Scd2Settings()).output_mode,
             written.scd2_version,
             run_timestamp,
-            target.scan_kwargs(None) if dest_is_cloud else {},
+            dest.target.scan_kwargs(None) if dest.is_cloud else {},
         )
 
     if meta_kwargs is None:
@@ -977,10 +1037,81 @@ def _handle_physical_table_write(
         source_registration_id=graph._flow_settings.source_registration_id,
         user_id=user_id,
         meta_kwargs=meta_kwargs,
-        storage_options=storage_options,
-        is_cloud=dest_is_cloud,
+        storage_options=dest.storage_options,
+        is_cloud=dest.is_cloud,
         scd2_config=scd2_config,
     )
     if settings.track_changes:
-        _ensure_catalog_cdc_enabled(settings.table_name, namespace_id, dest_path, storage_options)
+        _ensure_catalog_cdc_enabled(settings.table_name, dest.namespace_id, dest_path, dest.storage_options)
     return _node_output()
+
+
+def write_staged_table(
+    *,
+    staged: str,
+    table_name: str,
+    namespace_id: int,
+    write_mode: str,
+    merge_keys: list[str] | None,
+    description: str | None,
+    user_id: int,
+) -> int:
+    """Write the Parquet file *staged* into catalog table *table_name* of *namespace_id* as a Catalog Writer node in
+    *write_mode* writes its input, and answer the table's id.
+
+    What a kernel of a multi-user server hands core instead of writing the tables folder itself. The destination, the
+    writer's own authorization of *user_id* and SCD2 gate, the operation and the registration are the node's
+    (``_physical_destination``, ``_register_catalog_table``), without a flow: the operation runs on the current
+    context's backend, which must read this server's files since the plan scans *staged*. No SCD2 write and no change
+    tracking; a write the compute skipped registers nothing.
+
+    Raises:
+        PermissionError: *user_id* may not write the table.
+        ValueError: The write is refused, or the backend does not read this server's files.
+    """
+    from flowfile_core.flowfile.flow_node.flow_node import run_operation
+
+    settings = input_schema.CatalogWriteSettings(
+        table_name=table_name,
+        namespace_id=namespace_id,
+        description=description,
+        write_mode=write_mode,
+        merge_keys=list(merge_keys or []),
+    )
+    backend = current_context().backend
+    if not reads_core_disk(backend):
+        raise ValueError(
+            f'Compute backend "{backend.id}" does not read this server\'s files, so it cannot write a frame a kernel '
+            "handed over."
+        )
+    dest = _physical_destination(settings, user_id, None)
+    operation, write = _catalog_delta_op(
+        dest.delta_mode,
+        settings,
+        plan=pl.scan_parquet(staged),
+        path=None if dest.by_identity else dest.path,
+        table=dest.table,
+        connection=dest.connection,
+        scd2_config=None,
+        run_timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
+        flow_id=-1,
+        node_id=-1,
+    )
+    report = run_operation(backend, operation, op_payload(write))
+    meta = _catalog_delta_written(report.metadata).meta
+    dest_path = _answered_location(table_name, dest, report.metadata)
+    if meta is None:
+        if dest.existing is None:
+            raise ValueError(f"The write to catalog table '{table_name}' changed nothing, so no table was made.")
+        return dest.existing.id
+    return _register_catalog_table(
+        existing=dest.existing,
+        dest_path=dest_path,
+        settings=settings,
+        source_registration_id=None,
+        user_id=user_id,
+        meta_kwargs=meta,
+        storage_options=dest.storage_options,
+        is_cloud=dest.is_cloud,
+        scd2_config=None,
+    )
