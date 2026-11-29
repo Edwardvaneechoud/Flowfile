@@ -52,6 +52,105 @@ class _MockCore:
         self.view_host_prefix: str | None = None
         self.materialize_status: int = 200
         self.materialize_calls: list[int] = []
+        # POST /catalog/tables/write: Core writes the table from a Parquet file the kernel staged
+        self.requests: list[tuple[str, str]] = []
+        self.kernel_folder: Path | None = None
+        self.table_data: dict[int, pl.DataFrame] = {}
+        self.write_calls: list[dict[str, Any]] = []
+        self.write_refusal: tuple[int, Any] | None = None
+        self.in_core = False
+
+    def seed_table(self, name: str, data: pl.DataFrame, *, namespace_id: int = SCHEMA_DEFAULT_ID) -> int:
+        """Register a physical table whose rows Core holds, as if written earlier."""
+        table_id = self._next_id
+        self._next_id += 1
+        self.tables[table_id] = {
+            "id": table_id,
+            "name": name,
+            "namespace_id": namespace_id,
+            "file_path": f"/host/catalog_tables/{name}_{table_id}",
+            "table_type": "physical",
+            "description": None,
+        }
+        self._store(table_id, data)
+        return table_id
+
+    def _store(self, table_id: int, data: pl.DataFrame) -> None:
+        self.table_data[table_id] = data
+        self.tables[table_id].update(
+            row_count=data.height,
+            column_count=data.width,
+            size_bytes=data.estimated_size(),
+            schema_columns=[{"name": name, "dtype": str(dtype)} for name, dtype in data.schema.items()],
+        )
+
+    def _write_table(self, request: httpx.Request) -> httpx.Response:
+        import json as _json
+
+        body = _json.loads(request.content)
+        assert self.kernel_folder is not None, "test must set mock_core.kernel_folder"
+        staged = self.kernel_folder / "catalog_writes" / body["file"]
+        existed = staged.is_file()
+        self.write_calls.append(
+            {
+                "body": body,
+                "staged_path": staged,
+                "staged_existed": existed,
+                "staged_rows": pl.read_parquet(staged) if existed else None,
+            }
+        )
+        if self.write_refusal is not None:
+            status, payload = self.write_refusal
+            if isinstance(payload, str):
+                return httpx.Response(status, text=payload)
+            return httpx.Response(status, json=payload)
+        if not existed or Path(body["file"]).name != body["file"]:
+            return httpx.Response(422, json={"detail": "The staged file is not in this kernel's folder."})
+        rows = self.write_calls[-1]["staged_rows"]
+        name, namespace_id = body["name"], body["namespace_id"]
+        if not any(n["id"] == namespace_id and n["parent_id"] is not None for n in self.namespaces):
+            return httpx.Response(404, json={"detail": f"Schema {namespace_id} does not exist."})
+        existing = next(
+            (t for t in self.tables.values() if t["name"] == name and t["namespace_id"] == namespace_id), None
+        )
+        mode, keys = body["write_mode"], body["merge_keys"] or []
+        if existing is None:
+            if mode in ("update", "delete"):
+                return httpx.Response(404, json={"detail": f"Catalog table '{name}' does not exist."})
+            table_id = self._next_id
+            self._next_id += 1
+            self.tables[table_id] = {
+                "id": table_id,
+                "name": name,
+                "namespace_id": namespace_id,
+                "file_path": f"/host/catalog_tables/{name}_{table_id}",
+                "table_type": "physical",
+                "description": body["description"],
+            }
+            data = rows
+        else:
+            if existing.get("table_type") == "virtual":
+                return httpx.Response(422, json={"detail": f"Catalog table '{name}' is a view."})
+            if mode == "error":
+                return httpx.Response(409, json={"detail": f"Catalog table '{name}' already exists."})
+            table_id = existing["id"]
+            current = self.table_data[table_id]
+            kept = current.join(rows, on=keys, how="anti") if keys else current
+            if mode == "overwrite":
+                data = rows
+            elif mode == "append":
+                data = pl.concat([current, rows], how="diagonal_relaxed")
+            elif mode == "upsert":
+                data = pl.concat([kept, rows], how="diagonal_relaxed")
+            elif mode == "update":
+                data = pl.concat([kept, rows.join(current.select(keys), on=keys, how="semi")], how="diagonal_relaxed")
+            else:
+                data = kept
+            if body["description"] is not None:
+                existing["description"] = body["description"]
+        self._store(table_id, data)
+        staged.unlink()  # Core moves the staged file away
+        return httpx.Response(200, json=self.tables[table_id])
 
     def add_schema(self, name: str, *, parent_id: int = CATALOG_GENERAL_ID) -> int:
         """Helper for tests that want extra schemas under a catalog."""
@@ -93,6 +192,13 @@ class _MockCore:
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         params = dict(request.url.params)
+        self.requests.append((request.method, path))
+        if request.method == "POST" and path == "/catalog/tables/write":
+            self.in_core = True
+            try:
+                return self._write_table(request)
+            finally:
+                self.in_core = False
         if request.method == "GET" and path == "/catalog/default-namespace-id":
             return httpx.Response(200, json=self.default_namespace_id)
         if request.method == "GET" and path == "/catalog/namespaces":
@@ -598,6 +704,15 @@ class TestReadCatalogTable:
             with pytest.raises(KeyError):
                 flowfile_client.read_catalog_table("does_not_exist")
 
+    def test_read_a_table_core_refuses_raises_permission_error(self, kernel_catalog_dir: Path):
+        class _Refusing:
+            def handler(self, request: httpx.Request) -> httpx.Response:
+                return httpx.Response(403, json={"detail": "Not authorized to use this catalog_table"})
+
+        with _patch_core_client(_Refusing()):
+            with pytest.raises(PermissionError, match="Not authorized to use this catalog_table"):
+                flowfile_client.read_catalog_table("orders", namespace_id=1)
+
     def test_delta_version_time_travel(
         self, mock_core: _MockCore, kernel_catalog_dir: Path
     ):
@@ -1049,3 +1164,253 @@ class TestReadCatalogView:
             out = flowfile_client.read_catalog_table("orders").collect()
         assert out.height == 1
         assert seen == []
+
+
+# write_catalog_table on a multi-user server: Core writes the table from a staged Parquet file
+
+
+@pytest.fixture()
+def tables_via_core(mock_core: _MockCore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Turn on the hand-over to Core and give the kernel a folder of its own."""
+    kernel_folder = tmp_path / "kernels" / "k1"
+    kernel_folder.mkdir(parents=True)
+    monkeypatch.setenv("FLOWFILE_KERNEL_TABLES_VIA_CORE", "1")
+    monkeypatch.setenv("FLOWFILE_KERNEL_SHARED_DIR", str(kernel_folder))
+    mock_core.kernel_folder = kernel_folder
+    return kernel_folder
+
+
+_DIRECT_WRITE_ROUTES = {"/catalog/tables/resolve", "/catalog/tables/from-data"}
+
+
+def _staged_files(kernel_folder: Path) -> list[Path]:
+    staging = kernel_folder / "catalog_writes"
+    return sorted(staging.iterdir()) if staging.exists() else []
+
+
+def _assert_handed_to_core(mock_core: _MockCore, kernel_catalog_dir: Path, kernel_folder: Path) -> dict[str, Any]:
+    """One write request, a staged file present at request time and gone now, no direct write."""
+    assert len(mock_core.write_calls) == 1
+    call = mock_core.write_calls[0]
+    assert call["staged_existed"]
+    assert call["staged_path"].parent == kernel_folder / "catalog_writes"
+    assert not call["staged_path"].exists()
+    assert _staged_files(kernel_folder) == []
+    paths = {path for _, path in mock_core.requests}
+    assert not paths & _DIRECT_WRITE_ROUTES
+    assert not any(path.endswith("/refresh") for path in paths)
+    assert list(kernel_catalog_dir.iterdir()) == []
+    return call
+
+
+_SEEDED_ROWS = [{"id": 1, "v": "a"}, {"id": 2, "v": "b"}]
+_NEW_ROWS = [{"id": 2, "v": "B"}, {"id": 3, "v": "C"}]
+
+
+class TestWriteCatalogTableViaCore:
+    @pytest.mark.parametrize(
+        ("write_mode", "merge_keys", "seeded", "expected_ids"),
+        [
+            ("overwrite", None, True, [2, 3]),
+            ("append", None, True, [1, 2, 2, 3]),
+            ("upsert", ["id"], True, [1, 2, 3]),
+            ("update", ["id"], True, [1, 2]),
+            ("delete", ["id"], True, [1]),
+            ("error", None, False, [2, 3]),
+        ],
+    )
+    def test_each_mode_posts_one_request_and_returns_cores_answer(
+        self,
+        mock_core: _MockCore,
+        kernel_catalog_dir: Path,
+        tables_via_core: Path,
+        write_mode: str,
+        merge_keys: list[str] | None,
+        seeded: bool,
+        expected_ids: list[int],
+    ):
+        if seeded:
+            mock_core.seed_table("orders", _df(_SEEDED_ROWS))
+        df = _df(_NEW_ROWS)
+        with _patch_core_client(mock_core):
+            result = flowfile_client.write_catalog_table(
+                df, "orders", write_mode=write_mode, merge_keys=merge_keys, description="Orders."
+            )
+        call = _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+        file_name = call["staged_path"].name
+        assert file_name.endswith(".parquet") and len(file_name) == len("0" * 32 + ".parquet")
+        assert call["body"] == {
+            "name": "orders",
+            "namespace_id": mock_core.SCHEMA_DEFAULT_ID,
+            "write_mode": write_mode,
+            "merge_keys": merge_keys,
+            "description": "Orders.",
+            "file": file_name,
+        }
+        assert call["staged_rows"].equals(df)
+        record = mock_core.tables[result.id]
+        assert isinstance(result, TableRef)
+        assert result.name == "orders"
+        assert result.schema == SchemaRef(
+            id=mock_core.SCHEMA_DEFAULT_ID,
+            name="default",
+            catalog=CatalogRef(id=mock_core.CATALOG_GENERAL_ID, name="General"),
+        )
+        assert result.file_path == record["file_path"]
+        assert result.row_count == len(expected_ids)
+        assert result.schema_columns == record["schema_columns"]
+        assert sorted(mock_core.table_data[result.id]["id"].to_list()) == expected_ids
+
+    def test_a_lazy_frame_is_streamed_to_the_file_not_collected(
+        self,
+        mock_core: _MockCore,
+        kernel_catalog_dir: Path,
+        tables_via_core: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        lf = pl.LazyFrame(_NEW_ROWS).with_columns(doubled=pl.col("id") * 2)
+        expected = lf.collect()
+        real_collect = pl.LazyFrame.collect
+        kernel_collects: list[pl.LazyFrame] = []
+
+        def spy(self, *args, **kwargs):
+            if not mock_core.in_core:
+                kernel_collects.append(self)
+            return real_collect(self, *args, **kwargs)
+
+        monkeypatch.setattr(pl.LazyFrame, "collect", spy)
+        with _patch_core_client(mock_core):
+            result = flowfile_client.write_catalog_table(lf, "orders")
+        assert kernel_collects == []
+        call = _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+        assert call["staged_rows"].equals(expected)
+        assert result.row_count == 2
+
+    def test_a_qualified_name_names_the_namespace(
+        self, mock_core: _MockCore, kernel_catalog_dir: Path, tables_via_core: Path
+    ):
+        sales_id = mock_core.add_schema("sales")
+        with _patch_core_client(mock_core):
+            result = flowfile_client.write_catalog_table(_df(_NEW_ROWS), "General.sales.leads", write_mode="append")
+        call = _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+        assert (call["body"]["name"], call["body"]["namespace_id"]) == ("leads", sales_id)
+        assert result.schema.name == "sales"
+
+    def test_table_ref_write_goes_the_same_way(
+        self, mock_core: _MockCore, kernel_catalog_dir: Path, tables_via_core: Path
+    ):
+        schema = SchemaRef(
+            id=mock_core.SCHEMA_DEFAULT_ID,
+            name="default",
+            catalog=CatalogRef(id=mock_core.CATALOG_GENERAL_ID, name="General"),
+        )
+        mock_core.seed_table("orders", _df(_SEEDED_ROWS))
+        with _patch_core_client(mock_core):
+            result = TableRef(name="orders", schema=schema).write(
+                _df(_NEW_ROWS), write_mode="upsert", merge_keys=["id"]
+            )
+        call = _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+        assert mock_core.requests == [("POST", "/catalog/tables/write")]
+        assert call["body"]["namespace_id"] == schema.id
+        assert call["body"]["write_mode"] == "upsert"
+        assert result.schema == schema
+        assert result.row_count == 3
+
+    @pytest.mark.parametrize(
+        ("status", "error"),
+        [(403, PermissionError), (404, FileNotFoundError), (409, FileExistsError), (422, ValueError)],
+    )
+    def test_refusals_raise_with_cores_sentence_and_remove_the_staged_file(
+        self,
+        mock_core: _MockCore,
+        kernel_catalog_dir: Path,
+        tables_via_core: Path,
+        status: int,
+        error: type[Exception],
+    ):
+        sentence = f"Core refused this write ({status})."
+        mock_core.write_refusal = (status, {"detail": sentence})
+        with _patch_core_client(mock_core):
+            with pytest.raises(error) as raised:
+                flowfile_client.write_catalog_table(_df(_NEW_ROWS), "orders")
+        assert type(raised.value) is error
+        assert str(raised.value) == sentence
+        _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+
+    def test_another_failure_raises_runtime_error(
+        self, mock_core: _MockCore, kernel_catalog_dir: Path, tables_via_core: Path
+    ):
+        mock_core.write_refusal = (500, {"detail": "The worker went away."})
+        with _patch_core_client(mock_core):
+            with pytest.raises(RuntimeError, match="Writing catalog table 'orders' failed: .*The worker went away."):
+                flowfile_client.write_catalog_table(_df(_NEW_ROWS), "orders")
+        _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+
+    def test_a_detail_that_is_not_a_sentence_falls_back_to_the_body(
+        self, mock_core: _MockCore, kernel_catalog_dir: Path, tables_via_core: Path
+    ):
+        mock_core.write_refusal = (422, {"detail": [{"loc": ["body", "file"], "msg": "Field required"}]})
+        with _patch_core_client(mock_core):
+            with pytest.raises(ValueError) as raised:
+                flowfile_client.write_catalog_table(_df(_NEW_ROWS), "orders")
+        assert str(raised.value).startswith('{"detail":')
+        assert "Field required" in str(raised.value)
+        _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+
+    def test_core_decides_about_an_existing_table(
+        self, mock_core: _MockCore, kernel_catalog_dir: Path, tables_via_core: Path
+    ):
+        table_id = mock_core.seed_table("orders", _df(_SEEDED_ROWS))
+        with _patch_core_client(mock_core):
+            with pytest.raises(FileExistsError, match="Catalog table 'orders' already exists."):
+                flowfile_client.write_catalog_table(_df(_NEW_ROWS), "orders", write_mode="error")
+        _assert_handed_to_core(mock_core, kernel_catalog_dir, tables_via_core)
+        assert mock_core.table_data[table_id]["id"].to_list() == [1, 2]
+
+    @pytest.mark.parametrize(
+        ("table", "kwargs", "message"),
+        [
+            ("orders", {"write_mode": "bogus"}, "Unknown write_mode"),
+            ("orders", {"write_mode": "upsert"}, "requires merge_keys"),
+            ("General.default.orders", {"namespace_id": 2}, "must be omitted"),
+            ("ref", {"schema": "default"}, "must be omitted"),
+        ],
+    )
+    def test_validation_fires_before_anything_is_staged(
+        self,
+        mock_core: _MockCore,
+        kernel_catalog_dir: Path,
+        tables_via_core: Path,
+        table: str,
+        kwargs: dict[str, Any],
+        message: str,
+    ):
+        if table == "ref":
+            table = TableRef(
+                name="orders",
+                schema=SchemaRef(
+                    id=mock_core.SCHEMA_DEFAULT_ID,
+                    name="default",
+                    catalog=CatalogRef(id=mock_core.CATALOG_GENERAL_ID, name="General"),
+                ),
+            )
+        with _patch_core_client(mock_core):
+            with pytest.raises(ValueError, match=message):
+                flowfile_client.write_catalog_table(_df(_NEW_ROWS), table, **kwargs)
+        assert mock_core.requests == []
+        assert not (tables_via_core / "catalog_writes").exists()
+
+    def test_without_the_variable_the_kernel_writes_the_table_itself(
+        self,
+        mock_core: _MockCore,
+        kernel_catalog_dir: Path,
+        tables_via_core: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        monkeypatch.setenv("FLOWFILE_KERNEL_TABLES_VIA_CORE", "0")
+        with _patch_core_client(mock_core):
+            flowfile_client.write_catalog_table(_df(_NEW_ROWS), "orders")
+        assert mock_core.write_calls == []
+        assert len(mock_core.from_data_calls) == 1
+        assert (Path(mock_core.from_data_calls[0]["table_path"]) / "_delta_log").is_dir()
+        assert not (tables_via_core / "catalog_writes").exists()

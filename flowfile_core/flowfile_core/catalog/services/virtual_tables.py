@@ -33,7 +33,7 @@ from flowfile_core.catalog.services._resolve import resolve_or_log
 from flowfile_core.catalog.services.external_catalogs import snapshot_scan
 from flowfile_core.catalog.services.namespaces import NamespaceService
 from flowfile_core.catalog.services.schedules import ScheduleService
-from flowfile_core.catalog.services.tables import TableService
+from flowfile_core.catalog.services.tables import TableService, plain_table_folder
 from flowfile_core.catalog.storage_backend import (
     CatalogStorageTarget,
     _is_cloud_uri,
@@ -58,7 +58,7 @@ from flowfile_core.flowfile.parameter_resolver import node_parameters_resolved
 from flowfile_core.schemas.catalog_schema import CatalogTableMaterializeResult, CatalogTableOut
 from shared.delta_utils import validate_catalog_path
 from shared.path_utils import put_in_folder
-from shared.storage_config import require_flow_in_storage, storage
+from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
 if TYPE_CHECKING:
     from flowfile_core.catalog.services.sql import SqlService
@@ -161,6 +161,8 @@ def stored_table_scan(
             f"Table '{table.name}' is on local disk, not object storage, and backend \"{backend.id}\" does not read "
             "this server's files"
         )
+    if is_server_mode():
+        plain_table_folder(table.file_path)
     if is_delta_table(Path(table.file_path)):
         return pl.scan_delta(table.file_path)
     return pl.scan_parquet(table.file_path)

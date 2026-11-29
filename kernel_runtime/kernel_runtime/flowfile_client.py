@@ -1904,7 +1904,7 @@ def read_catalog_table(
         KeyError: Table not found.
         ValueError: Both ``schema`` and ``namespace_id`` were passed alongside a
             string, or ``delta_version`` was passed for a view.
-        PermissionError: Not authorized to read the view.
+        PermissionError: Not authorized to read the table or view.
     """
     if isinstance(table, TableRef):
         if schema is not None or namespace_id is not None:
@@ -1920,7 +1920,13 @@ def read_catalog_table(
     with httpx.Client(timeout=30.0, headers=auth_headers) as client:
         if not isinstance(table, TableRef):
             target_ns = _resolve_target_namespace_id(client, schema, namespace_id)
-        row = _resolve_catalog_table(client, table_name, target_ns, strict=False)
+        try:
+            row = _resolve_catalog_table(client, table_name, target_ns, strict=False)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 403:
+                raise
+            refusal = _refusal_detail(exc.response) or f"Not authorized to read catalog table '{table_name}'"
+            raise PermissionError(refusal) from None
         if row is None:
             raise KeyError(f"Catalog table '{table_name}' not found")
         if row.get("table_type") == "virtual":
@@ -2004,7 +2010,10 @@ def write_catalog_table(
     """Write a Polars DataFrame / LazyFrame to a catalog table.
 
     The kernel performs the Delta write locally and reports metadata to Core;
-    Core never materialises the dataset.
+    Core never materialises the dataset. On a multi-user server
+    (``FLOWFILE_KERNEL_TABLES_VIA_CORE=1``) the kernel instead hands the frame to Core as a Parquet file staged
+    in its own folder, and Core checks access before anything is written; its refusals raise
+    ``PermissionError``, ``FileNotFoundError``, ``FileExistsError`` or ``ValueError``.
 
     Args:
         df: Polars ``DataFrame`` or ``LazyFrame`` to write.
@@ -2061,7 +2070,8 @@ def write_catalog_table(
                 )
             schema, _, table_name = table.rpartition(".")
 
-    eager_df = df.collect() if isinstance(df, pl.LazyFrame) else df
+    via_core = _tables_via_core()
+    eager_df = df.collect() if isinstance(df, pl.LazyFrame) and not via_core else df
 
     auth_headers = _get_internal_auth_headers()
     with httpx.Client(timeout=60.0, headers=auth_headers) as client:
@@ -2071,6 +2081,10 @@ def write_catalog_table(
         else:
             target_ns = _resolve_target_namespace_id(client, schema, namespace_id)
             target_schema = _schema_ref_for_namespace_id(client, target_ns)
+        if via_core:
+            return _write_catalog_table_via_core(
+                client, df, table_name, target_ns, target_schema, write_mode, merge_keys, description
+            )
         existing = _resolve_catalog_table(client, table_name, target_ns, strict=False)
 
         if existing is not None and existing.get("table_type") == "virtual":
@@ -2129,6 +2143,82 @@ def write_catalog_table(
             body["description"] = description
         row = _catalog_post(client, f"/catalog/tables/{existing['id']}/refresh", body).json()
         return _table_ref_from_row(row, target_schema)
+
+
+def _tables_via_core() -> bool:
+    """``True`` when Core writes catalog tables for this kernel (a multi-user server); read per call."""
+    return os.environ.get("FLOWFILE_KERNEL_TABLES_VIA_CORE") == "1"
+
+
+_CATALOG_WRITE_REFUSALS: dict[int, type[Exception]] = {
+    403: PermissionError,
+    404: FileNotFoundError,
+    409: FileExistsError,
+    422: ValueError,
+}
+
+
+def _refusal_detail(resp: httpx.Response) -> str | None:
+    """The sentence Core refused a request with, when its answer carries one."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    return detail if isinstance(detail, str) else None
+
+
+def _catalog_write_refusal(resp: httpx.Response, table_name: str) -> Exception:
+    """Turn a refusal of ``POST /catalog/tables/write`` into the exception carrying Core's sentence."""
+    error = _CATALOG_WRITE_REFUSALS.get(resp.status_code)
+    if error is None:
+        return RuntimeError(f"Writing catalog table '{table_name}' failed: {resp.text}")
+    return error(_refusal_detail(resp) or resp.text)
+
+
+def _write_catalog_table_via_core(
+    client: httpx.Client,
+    df: pl.DataFrame | pl.LazyFrame,
+    table_name: str,
+    namespace_id: int,
+    target_schema: SchemaRef,
+    write_mode: str,
+    merge_keys: list[str] | None,
+    description: str | None,
+) -> TableRef:
+    """Stage *df* as Parquet in this kernel's own folder and have Core write it into the catalog.
+
+    Core decides everything about an existing table, checks access and takes the staged file away; a LazyFrame
+    is streamed to the file, never collected here. The file is removed afterwards if Core left it in place.
+    """
+    import uuid
+
+    staging_dir = os.path.join(os.environ.get("FLOWFILE_KERNEL_SHARED_DIR", "/shared"), "catalog_writes")
+    os.makedirs(staging_dir, exist_ok=True)
+    file_name = f"{uuid.uuid4().hex}.parquet"
+    staged_path = os.path.join(staging_dir, file_name)
+    try:
+        if isinstance(df, pl.LazyFrame):
+            df.sink_parquet(staged_path)
+        else:
+            df.write_parquet(staged_path)
+        body = {
+            "name": table_name,
+            "namespace_id": namespace_id,
+            "write_mode": write_mode,
+            "merge_keys": merge_keys,
+            "description": description,
+            "file": file_name,
+        }
+        resp = client.post(f"{_CORE_URL}/catalog/tables/write", json=body, timeout=600.0)
+        if resp.status_code >= 400:
+            raise _catalog_write_refusal(resp, table_name)
+        return _table_ref_from_row(resp.json(), target_schema)
+    finally:
+        try:
+            os.remove(staged_path)
+        except FileNotFoundError:
+            pass
 
 
 def _schema_ref_for_namespace_id(client: httpx.Client, namespace_id: int) -> SchemaRef:

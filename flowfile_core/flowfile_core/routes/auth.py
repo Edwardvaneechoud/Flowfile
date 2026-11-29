@@ -202,6 +202,14 @@ def create_user(
     )
 
 
+def _recheck_kernel_tables() -> None:
+    """Take out of the kernels' folders the catalog tables of a person disabled or deleted, whose kernels keep none
+    (``kernel_tables.recheck``, which logs a failure and never raises)."""
+    from flowfile_core.catalog.services import kernel_tables
+
+    kernel_tables.recheck()
+
+
 @router.put("/users/{user_id}", response_model=User)
 def update_user(
     user_id: int,
@@ -256,6 +264,8 @@ def update_user(
     db.commit()
     db.refresh(user)
     invalidate_user_cache(username_before_update)
+    if user_data.disabled:
+        _recheck_kernel_tables()
 
     return User(
         username=user.username,
@@ -378,6 +388,7 @@ def delete_user(user_id: int, current_user: User = Depends(get_current_admin_use
             detail=f"The account's workspace could not be set aside, so the account is kept: {failed}",
         ) from failed
     invalidate_user_cache(user.username)
+    _recheck_kernel_tables()
 
     return {"message": f"User '{user.username}' deleted successfully"}
 
