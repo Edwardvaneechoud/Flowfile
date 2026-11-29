@@ -1238,7 +1238,13 @@ class CatalogService:
             self._require_use("catalog_table", prediction_table_id)
         if namespace_id is not None:
             self._require_namespace_writable(namespace_id)
-        return self._tables.update_table(table_id, name, description, namespace_id, prediction_table_id)
+        updated = self._tables.update_table(table_id, name, description, namespace_id, prediction_table_id)
+        if namespace_id is not None:
+            # Who reads a table follows its namespace, so the kernels' folders are checked again.
+            from flowfile_core.catalog.services import kernel_tables
+
+            kernel_tables.recheck()
+        return updated
 
     def delete_table(self, table_id: int, delete_file: bool = False) -> None:
         """Delete a catalog table; optionally delete its managed storage (Delta dir / Parquet)."""

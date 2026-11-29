@@ -6,6 +6,7 @@ kernel takes them out again. A table folder that is a link is refused wherever a
 """
 
 import os
+import shutil
 import threading
 import uuid
 from pathlib import Path
@@ -224,6 +225,25 @@ def test_the_next_resolve_shows_what_was_written_and_drops_what_was_vacuumed(sch
     assert _rows(mirror)["a"].to_list() == [9]
 
 
+def test_the_folders_of_a_tables_log_are_shown_with_it(schemas, delta_table, kernel_of):
+    _, path = delta_table("bob", "t")
+    sidecar = path / "_delta_log" / "_sidecars" / "part-0001.parquet"
+    sidecar.parent.mkdir()
+    sidecar.write_bytes(b"PAR1 sidecar")
+    bob = kernel_of("bob")
+
+    assert _resolve(bob, "t", schemas["bob"]).status_code == 200
+    shown = _mirror_of(bob, path) / "_delta_log" / "_sidecars" / "part-0001.parquet"
+    assert shown.read_bytes() == b"PAR1 sidecar"
+    assert _rows(_mirror_of(bob, path)).equals(_rows(path))
+
+    shutil.rmtree(sidecar.parent)
+    FRAME.write_delta(str(path), mode="append")
+    assert _resolve(bob, "t", schemas["bob"]).status_code == 200
+    assert not shown.parent.exists(), "a folder gone from the log goes from the kernel's folder"
+    assert _rows(_mirror_of(bob, path)).equals(_rows(path))
+
+
 def test_resolves_at_once_and_beside_an_append_leave_a_mirror_that_reads(schemas, delta_table, kernel_of):
     _, path = delta_table("bob", "t")
     bob = kernel_of("bob")
@@ -379,6 +399,51 @@ def test_a_removed_grant_takes_the_table_out_of_the_kernels_folder(
     assert resp.status_code == 204, resp.text
     assert _shown(bob) == [own_path.name]
     assert _resolve(bob, "alice_t", schemas["alice"]).status_code in (403, 404)
+
+
+def test_a_table_moved_out_of_a_shared_schema_leaves_the_kernels_folder(
+    users, schemas, delta_table, kernel_of, client_for, group_factory, resource_factory
+):
+    table_id, path = delta_table("alice", "alice_t")
+    _, own_path = delta_table("bob", "bob_t")
+    alice = client_for("alice")
+    group = group_factory("kt_readers", users["alice"].id, {users["alice"].id: "owner", users["bob"].id: "member"})
+    share = {"resource_type": "catalog_namespace", "resource_id": schemas["alice"], "group_id": group}
+    assert alice.post("/shares", json={**share, "permission": "use"}).status_code == 200
+    with get_db_context() as db:
+        catalog = db.get(db_models.CatalogNamespace, schemas["alice"]).parent_id
+    private = resource_factory(
+        db_models.CatalogNamespace, name="kt_alice_private", parent_id=catalog, level=1, owner_id=users["alice"].id
+    )
+    bob = kernel_of("bob")
+    assert _resolve(bob, "alice_t", schemas["alice"]).status_code == 200
+    assert _resolve(bob, "bob_t", schemas["bob"]).status_code == 200
+    assert _shown(bob) == sorted([path.name, own_path.name])
+
+    moved = alice.put(f"/catalog/tables/{table_id}", json={"namespace_id": private})
+
+    assert moved.status_code == 200, moved.text
+    assert _shown(bob) == [own_path.name]
+
+
+def test_a_kernels_reads_recheck_its_folder_at_most_once_in_a_while(monkeypatch, schemas, delta_table, kernel_of):
+    _, first = delta_table("bob", "t")
+    _, second = delta_table("bob", "u")
+    bob = kernel_of("bob")
+    assert _resolve(bob, "t", schemas["bob"]).status_code == 200
+    stray = bob.folder / "stray.parquet"
+    stray.write_bytes(b"PAR1")
+
+    assert _resolve(bob, "u", schemas["bob"]).status_code == 200
+    assert _shown(bob) == sorted([first.name, second.name]), "the first recheck of a kernel is not held back"
+
+    stray.write_bytes(b"PAR1")
+    assert _resolve(bob, "t", schemas["bob"]).status_code == 200
+    assert stray.exists(), "a read soon after a recheck does not recheck again"
+
+    monkeypatch.setattr(kernel_tables, "RECHECK_EVERY_SECONDS", 0)
+    assert _resolve(bob, "t", schemas["bob"]).status_code == 200
+    assert not stray.exists()
 
 
 def test_a_table_deleted_with_its_storage_leaves_the_kernels_folder(schemas, delta_table, kernel_of, client_for):

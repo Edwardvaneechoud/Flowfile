@@ -360,7 +360,12 @@ def test_a_schema_shared_for_use_only_is_not_written(
     assert _rows(path).equals(SEED)
 
 
-@pytest.mark.parametrize("file", ["../x.parquet", "sub/x.parquet", "x.parquet/..", "x.csv", ".parquet"])
+@pytest.mark.parametrize(
+    "file",
+    ["../x.parquet", "sub/x.parquet", "x.parquet/..", "x.csv", ".parquet", "é.parquet", "x y.parquet", "x.parquet\n"]
+    + ["-" * 129 + ".parquet", "-" * 20000],
+    ids=["dots", "folder", "dots after", "csv", "no name", "accent", "space", "newline", "too long", "all dashes"],
+)
 def test_a_staged_file_name_that_is_no_bare_parquet_name_is_refused(schemas, kernel_of, file):
     bob = kernel_of("bob")
     SEED.write_parquet(storage.kernel_directory(bob.id) / "x.parquet")
@@ -371,6 +376,32 @@ def test_a_staged_file_name_that_is_no_bare_parquet_name_is_refused(schemas, ker
     assert _row("t", schemas["bob"]) is None
     assert _taken(bob) == []
     assert (storage.kernel_directory(bob.id) / "x.parquet").is_file()
+
+
+def test_a_kernel_names_only_a_file_of_its_own_folder(schemas, kernel_of):
+    bob, carol = kernel_of("bob"), kernel_of("carol")
+    file = carol.stage(CHANGE)
+
+    resp = _write(bob, "t", schemas["bob"], file)
+
+    assert resp.status_code == 422, resp.text
+    assert _row("t", schemas["bob"]) is None
+    assert (carol.staging / file).is_file(), "the other kernel's file stays where it is"
+    assert _taken(bob) == [] and _taken(carol) == []
+
+
+def test_a_write_the_compute_refuses_is_answered_without_a_path_of_this_server(schemas, kernel_of):
+    bob = kernel_of("bob")
+    assert _write(bob, "t", schemas["bob"], bob.stage(SEED)).status_code == 200
+    without_the_key = CHANGE.drop("a")
+
+    resp = _write(bob, "t", schemas["bob"], bob.stage(without_the_key), mode="upsert", merge_keys=["a"])
+
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail.startswith("Writing catalog table 't' failed: ")
+    assert str(storage.base_directory) not in detail and str(storage.catalog_tables_directory) not in detail
+    assert _taken(bob) == []
 
 
 def _symlink(link: Path, target: Path, *, folder: bool = False) -> None:

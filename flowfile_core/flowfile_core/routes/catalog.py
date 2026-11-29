@@ -13,7 +13,6 @@ This module is a thin HTTP adapter: it delegates all business logic to
 import contextlib
 import json
 import os
-import re
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
@@ -84,6 +83,7 @@ from flowfile_core.catalog import (
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.services import external_catalogs, kernel_tables
 from flowfile_core.catalog.services.tables import catalog_table_location, managed_table_path
+from flowfile_core.catalog.services.virtual_tables import _scrub_abs_paths
 from flowfile_core.catalog.validators import validate_cron_expression, validate_cron_timezone
 from flowfile_core.configs import logger
 from flowfile_core.database.connection import get_db
@@ -342,7 +342,13 @@ KERNEL_WRITES_THROUGH_CORE = "On this server a kernel writes a catalog table thr
 """The refusal of a kernel that registers a table folder it wrote itself on a multi-user server (``from-data`` and
 ``refresh``): there a kernel image hands core the frame (``POST /catalog/tables/write``)."""
 
-_STAGED_FILE = re.compile(r"[A-Za-z0-9_-]+\.parquet")
+_STAGED_NAME = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+
+
+def _staged_file_name(file: str) -> bool:
+    """Whether *file* is a bare ``.parquet`` file name: letters, digits, ``_`` and ``-`` before the extension."""
+    stem = file.removesuffix(".parquet")
+    return stem != file and 0 < len(stem) <= 128 and _STAGED_NAME.issuperset(stem)
 
 
 def _take_staged_write(kernel_id: str, file: str) -> str:
@@ -353,7 +359,7 @@ def _take_staged_write(kernel_id: str, file: str) -> str:
     core then reads cannot be another table's or anything outside the kernel's folder. 422 for a name that is not a
     bare ``.parquet`` file name, no such file, or anything but a regular file there.
     """
-    if not _STAGED_FILE.fullmatch(file):
+    if not _staged_file_name(file):
         raise HTTPException(422, "The staged file must be named as a .parquet file in the kernel's catalog_writes.")
     folder = os.fspath(storage.kernel_directory(kernel_id))
     taken_dir = below(os.path.join(os.fspath(storage.shared_directory), "node_outputs"), kernel_id, "catalog_writes")
@@ -1094,7 +1100,7 @@ def write_table_from_kernel(
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from None
     except (TaskFailed, RemoteExecutionError) as exc:
-        raise HTTPException(422, f"Writing catalog table '{body.name}' failed: {exc}") from None
+        raise HTTPException(422, f"Writing catalog table '{body.name}' failed: {_scrub_abs_paths(str(exc))}") from None
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(staged)
