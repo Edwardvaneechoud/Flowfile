@@ -5,9 +5,12 @@ and answered with rows, the writer's operation is recorded and answered with a D
 hub session, or one the hub refuses, ends before any node starts, each node on a hub table failed with the sentence.
 """
 
+from types import SimpleNamespace
+
 import polars as pl
 import pytest
 
+from flowfile_core.configs import exchange_config
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogTable
 from flowfile_core.flowfile.execution import registry
@@ -22,6 +25,8 @@ from flowfile_core.hub_client.client import HubRefused
 from flowfile_core.hub_client.report import build_run_report
 from flowfile_core.schemas import input_schema
 from shared.cloud_credential_provider import PROVIDER_CREDENTIAL_KEYS, EncryptedCredentialProvider
+from shared.server_extension import Identity
+from shared.tests import toy_server_extension
 from tests.conftest import protocol_states
 from tests.flowfile.execution.graph_helpers import (
     add_filter_on,
@@ -32,7 +37,7 @@ from tests.flowfile.execution.graph_helpers import (
     make_graph,
 )
 from tests.hub_client import conftest as hub_conftest
-from tests.hub_client.conftest import HUB_URL, FakeHubWithCatalog
+from tests.hub_client.conftest import HUB_URL, FakeHubWithCatalog, SealingHubCatalog, StandInSigner, sign_in_through_hub
 
 store = hub_conftest.store
 flag = protocol_states()
@@ -181,6 +186,68 @@ def assert_ended_before_any_node(run_info, graph, refused: dict[int, str]) -> No
     assert run_info.success is False and run_info.nodes_completed == 0
     assert graph.run_grant is None and graph.last_run_grant is None
     assert graph.flow_settings.is_running is False
+
+
+@pytest.fixture
+def joined_server(store, monkeypatch) -> SealingHubCatalog:
+    """This process as the server ``team``, joined with keys of its own to a hub that keeps no connection."""
+    monkeypatch.delenv(exchange_config.URI_VAR, raising=False)
+    fake = SealingHubCatalog(StandInSigner(), issuer=HUB_URL)
+    monkeypatch.setattr(client, "_module_http", fake.http())
+    own = Identity(name="team", url=None, issuer=None, joined=True)
+    toy_server_extension.use(monkeypatch, SimpleNamespace(identity=lambda: own))
+    return fake
+
+
+def add_cloud_reader(graph, node_id: int, connection_name: str) -> None:
+    add_promise(graph, node_id, "cloud_storage_reader")
+    read = input_schema.CloudStorageReadSettings(
+        resource_path="s3://lake/orders.parquet", connection_name=connection_name
+    )
+    graph.add_cloud_storage_reader(
+        input_schema.NodeCloudStorageReader(
+            flow_id=graph.flow_id, node_id=node_id, user_id=1, cloud_storage_settings=read
+        )
+    )
+
+
+def test_on_a_joined_server_a_step_naming_a_connection_the_hub_does_not_list_ends_with_the_hub_s_refusal(
+    joined_server, flag
+):
+    sign_in_through_hub(joined_server, 1)
+    graph = make_graph(8740 + 100 * flag, execution_location="worker")
+    add_manual_input(graph, 1, [{"id": 1}])
+    add_cloud_reader(graph, 2, "kept-elsewhere")
+
+    run_info = graph.run_graph()
+
+    assert_ended_before_any_node(run_info, graph, {2: "You have no connection named kept-elsewhere on the hub"})
+    assert ("POST", "/hub/vend") in joined_server.calls
+
+
+def test_on_a_joined_server_with_no_session_the_reader_fails_as_before(joined_server, flag):
+    graph = make_graph(8741 + 100 * flag, execution_location="local")
+    add_cloud_reader(graph, 1, "kept-elsewhere")
+
+    run_info = graph.run_graph()
+
+    errors = {result.node_id: result.error for result in run_info.node_step_result}
+    assert errors == {1: "400: Cloud connection settings not found"}
+    assert joined_server.calls == []
+
+
+def test_on_a_joined_server_with_no_exchange_store_a_local_step_naming_a_connection_nobody_has_is_told_so(
+    joined_server, flag
+):
+    sign_in_through_hub(joined_server, 1)
+    graph = make_graph(8742 + 100 * flag, execution_location="local")
+    add_cloud_reader(graph, 1, "kept-elsewhere")
+
+    run_info = graph.run_graph()
+
+    said = "There is no connection named kept-elsewhere on this machine, and the hub lists none for you"
+    assert_ended_before_any_node(run_info, graph, {1: said})
+    assert ("POST", "/hub/vend") not in joined_server.calls
 
 
 def test_a_hub_reader_predicts_the_hub_s_schema_and_reads_only_in_a_run(connected):

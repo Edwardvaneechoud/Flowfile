@@ -292,11 +292,11 @@ def _may_cross(policy: MixedPlacementPolicy | SingleBackendPolicy, nodes: list[F
     return len(backends) > 1
 
 
-def _stranded(step: tuple[list[str], list[tuple[str, str]]], why: str | None) -> str:
+def _stranded(step: tuple[list[str], list[tuple[str, str]]], why: str | None, user_id: int) -> str:
     """The refusal of a step using a remote secret or connection that is on no server able to open it."""
     names, refs = step
     if refs:
-        return run_secrets.refusal(refs[0][1], why=why)
+        return run_secrets.connection_refusal(user_id, *refs[0], why=why)
     return run_secrets.refusal(names[0], secret=True, why=why)
 
 
@@ -1949,7 +1949,7 @@ class ExecutionMixin(GraphMixinBase):
         stranded = [node for node in steps if not self._on_hub_server(node, policy)]
         if stranded:
             why = run_secrets.NO_STORE if isinstance(policy, SingleBackendPolicy) else exchange_run.unmoved
-            return [(node, _stranded(steps[node], why)) for node in stranded]
+            return [(node, _stranded(steps[node], why, node.setting_input.user_id)) for node in stranded]
         try:
             targets, exchange, sealed_nodes = self._seal_targets(nodes, hub_nodes, exchange_run, list(steps))
         except LookupError as e:
