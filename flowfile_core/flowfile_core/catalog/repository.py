@@ -239,6 +239,8 @@ class CatalogRepository(Protocol):
 
     def list_tables_for_namespace(self, namespace_id: int) -> list[CatalogTable]: ...
 
+    def list_table_locations(self) -> list[tuple[int, str]]: ...
+
     def create_table(self, table: CatalogTable) -> CatalogTable: ...
 
     def update_table(self, table: CatalogTable) -> CatalogTable: ...
@@ -1046,6 +1048,11 @@ class SQLAlchemyCatalogRepository:
             .order_by(CatalogTable.name)
             .all()
         )
+
+    def list_table_locations(self) -> list[tuple[int, str]]:
+        """Every table row's id and stored location, hidden rows included, for the rows that have one."""
+        rows = self._db.query(CatalogTable.id, CatalogTable.file_path).filter(CatalogTable.file_path.isnot(None))
+        return [(row.id, row.file_path) for row in rows if row.file_path]
 
     def create_table(self, table: CatalogTable) -> CatalogTable:
         self._db.add(table)

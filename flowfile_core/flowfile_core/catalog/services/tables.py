@@ -34,9 +34,11 @@ from flowfile_core.catalog.exceptions import (
     CdcNotSupportedError,
     InvalidNamespaceStorageError,
     NamespaceNotFoundError,
+    NotAuthorizedError,
     StaleWriteError,
     TableExistsError,
     TableFavoriteNotFoundError,
+    TableLocationTakenError,
     TableNotFoundError,
 )
 from flowfile_core.catalog.repository import CatalogRepository
@@ -166,6 +168,22 @@ def _is_managed_table_path(file_path: str) -> bool:
     URIs are never managed locally, so cloud tables are not auto-deleted.
     """
     return managed_table_path(file_path) is not None
+
+
+def _location_key(path: str) -> tuple[str, str]:
+    """*path* as table locations are compared, with its separator: an object-storage URI with its key normalised, a
+    local path resolved."""
+    if _is_cloud_uri(path):
+        parts = urlsplit(path)
+        key = posixpath.normpath(parts.path or "/").rstrip("/")
+        return f"{parts.scheme.lower()}://{parts.netloc}{key}", "/"
+    return os.path.normcase(os.path.realpath(path)), os.sep
+
+
+def _overlaps(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """Whether two locations (``_location_key``) are one, or one lies inside the other."""
+    (x, sep), (y, _) = a, b
+    return x == y or x.startswith(y.rstrip(sep) + sep) or y.startswith(x.rstrip(sep) + sep)
 
 
 @dataclass(frozen=True)
@@ -1471,6 +1489,33 @@ class TableService:
 
     # Path resolution
 
+    def location_taken(self, location: str, except_table_id: int | None = None) -> bool:
+        """Whether a table's record other than *except_table_id*'s names *location*, a folder inside it, or one that
+        holds it."""
+        mine = _location_key(location)
+        return any(
+            _overlaps(mine, _location_key(path))
+            for table_id, path in self.repo.list_table_locations()
+            if table_id != except_table_id
+        )
+
+    def require_reported_location(self, table_id: int, table_path: str, user_id: int) -> None:
+        """Refuse *table_path* as the location a caller reports for *table_id* after writing it.
+
+        The table's own location passes. Another local folder is refused (``NotAuthorizedError``): what a caller
+        writes never moves a table on disk. Another object-storage location passes unless another table's record
+        holds it, lies in it or contains it (``TableLocationTakenError``).
+        """
+        table = self.repo.get_table(table_id)
+        if table is None:
+            raise TableNotFoundError(table_id=table_id)
+        if table.file_path and _location_key(table.file_path) == _location_key(table_path):
+            return
+        if not _is_cloud_uri(table_path):
+            raise NotAuthorizedError(user_id, "move this table to another folder")
+        if self.location_taken(table_path, except_table_id=table_id):
+            raise TableLocationTakenError()
+
     def resolve_write_destination(
         self,
         table_name: str,
@@ -1628,6 +1673,7 @@ class TableService:
         Flowfile-managed (under the local catalog tables dir) — external/user-owned
         files are never touched. Virtual tables have no file to delete. Object-storage
         tables are not auto-deleted: the row is removed but the Delta objects remain.
+        Storage another table's record still names, lies in or contains is kept too.
         """
         table = self.repo.get_table(table_id)
         if table is None:
@@ -1639,6 +1685,9 @@ class TableService:
         semantic.on_table_deleted(key)
 
         if delete_file and file_path and _is_managed_table_path(file_path):
+            if self.location_taken(file_path, except_table_id=table_id):
+                logger.warning("Kept the storage of deleted catalog table %s: another table uses it", table_id)
+                return
             try:
                 storage_path = Path(file_path)
                 if storage_path.exists():

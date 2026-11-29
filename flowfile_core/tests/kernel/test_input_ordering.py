@@ -50,7 +50,7 @@ def in_core():
 
 
 def _input_dir(shared_volume: Path, flow_id: int, node_id: int) -> Path:
-    path = shared_volume / str(flow_id) / str(node_id) / "inputs"
+    path = shared_volume / "kernels" / "k1" / str(flow_id) / str(node_id) / "inputs"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -86,7 +86,7 @@ class TestInteractiveRequestMain:
             (input_dir / name).write_bytes(b"")
 
         req = ExecuteRequest(node_id=2, code="", flow_id=1)
-        _local_manager(tmp_path).resolve_node_paths(req)
+        _local_manager(tmp_path).resolve_node_paths("k1", req)
 
         assert req.input_paths["main"] == [f"/shared/1/2/inputs/{name}" for name in names]
         assert req.input_paths["df_11"] == ["/shared/1/2/inputs/df_11_10.parquet"]
@@ -97,7 +97,7 @@ class TestInteractiveRequestMain:
             (input_dir / name).write_bytes(b"")
 
         req = ExecuteRequest(node_id=2, code="", flow_id=1)
-        _local_manager(tmp_path).resolve_node_paths(req)
+        _local_manager(tmp_path).resolve_node_paths("k1", req)
 
         assert req.input_paths["main"] == [
             "/shared/1/2/inputs/orders_0.parquet",
@@ -112,12 +112,12 @@ class TestInteractiveRequestMain:
         tables = tuple(FlowDataEngine(pl.LazyFrame({"position": [i]})) for i in range(11))
         names = [f"df_{i + 1}" for i in range(11)]
 
-        written = write_inputs_to_parquet(tables, mgr, str(input_dir), 1, 2, input_names=names)
+        written = write_inputs_to_parquet(tables, mgr, str(input_dir), 1, 2, input_names=names, kernel_id="k1")
         req = ExecuteRequest(node_id=2, code="", flow_id=1)
-        mgr.resolve_node_paths(req)
+        mgr.resolve_node_paths("k1", req)
 
         assert req.input_paths == written
-        local_files = [tmp_path / p.removeprefix("/shared/") for p in req.input_paths["main"]]
+        local_files = [tmp_path / "kernels" / "k1" / p.removeprefix("/shared/") for p in req.input_paths["main"]]
         assert [pl.read_parquet(f)["position"][0] for f in local_files] == list(range(11))
 
 
@@ -136,24 +136,24 @@ class TestReservedMainName:
 
         with pytest.raises(ValueError, match="'main' is reserved"):
             write_inputs_to_parquet(
-                tables, _local_manager(tmp_path), str(input_dir), 1, 2, input_names=["orders", "main"]
+                tables, _local_manager(tmp_path), str(input_dir), 1, 2, input_names=["orders", "main"], kernel_id="k1"
             )
 
     def test_unnamed_inputs_still_use_main(self, tmp_path: Path, in_core):
         input_dir = _input_dir(tmp_path, 1, 2)
         tables = (FlowDataEngine(pl.LazyFrame({"a": [1]})), FlowDataEngine(pl.LazyFrame({"b": [2]})))
 
-        result = write_inputs_to_parquet(tables, _local_manager(tmp_path), str(input_dir), 1, 2)
+        result = write_inputs_to_parquet(tables, _local_manager(tmp_path), str(input_dir), 1, 2, kernel_id="k1")
 
         assert result == {"main": ["/shared/1/2/inputs/main_0.parquet", "/shared/1/2/inputs/main_1.parquet"]}
 
 
 class TestExchangeDirs:
-    def test_a_nodes_folders_are_under_the_shared_folder(self, tmp_path: Path):
+    def test_a_nodes_folders_are_in_the_kernels_own_folder(self, tmp_path: Path):
         inputs, outputs = _local_manager(tmp_path).exchange_dirs("k1", 1, 2)
 
-        assert Path(inputs) == tmp_path / "1" / "2" / "inputs"
-        assert Path(outputs) == tmp_path / "1" / "2" / "outputs"
+        assert Path(inputs) == tmp_path / "kernels" / "k1" / "1" / "2" / "inputs"
+        assert Path(outputs) == tmp_path / "kernels" / "k1" / "1" / "2" / "outputs"
 
 
 class TestPositionalInputs:
@@ -189,8 +189,11 @@ class TestPositionalInputs:
 
         (request,) = manager.requests
         assert request.input_paths == {
-            "main": ["/shared/91432/3/inputs/main_0.parquet", "/shared/91432/3/inputs/main_1.parquet"]
+            "main": [
+                "/shared/91432/3/inputs/main_0.parquet",
+                "/shared/91432/3/inputs/main_1.parquet",
+            ]
         }
         assert request.output_dir == "/shared/91432/3/outputs"
-        written = [tmp_path / "91432" / "3" / "inputs" / f"main_{i}.parquet" for i in range(2)]
+        written = [tmp_path / "kernels" / "k1" / "91432" / "3" / "inputs" / f"main_{i}.parquet" for i in range(2)]
         assert [pl.read_parquet(path).columns for path in written] == [["a"], ["b"]]

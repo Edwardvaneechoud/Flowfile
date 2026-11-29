@@ -56,18 +56,16 @@ This is configured automatically — no manual setup required beyond mounting th
 
 | Core runs | A kernel mounts |
 |-----------|-----------------|
-| On the host (desktop, Python package, `FLOWFILE_MODE=server`) | The shared folder at `/shared` and the catalog tables folder at `/catalog_tables` |
-| In a container (`FLOWFILE_MODE=docker`) | The shared folder and, of the user data folder, the catalog tables, `uploads`, `outputs` and the owner's workspace (all of it on a named volume), each at the path Core has it |
+| On the host (desktop, Python package, `FLOWFILE_MODE=server`) | Its own folder at `/shared`, its owner's files at `/shared/user_files` and the catalog tables folder at `/catalog_tables` |
+| In a container (`FLOWFILE_MODE=docker`) | Its own folder with its owner's files in it and, of the user data folder, the catalog tables, `uploads`, `outputs` and the owner's workspace, each at the path Core has it |
 
-The shared folder is `<internal storage>/temp/kernel_shared`: node inputs and outputs, artifacts, view snapshots and the files of `flowfile_ctx.get_shared_location()`.
+The shared folder is `<internal storage>/temp/kernel_shared`, and a kernel mounts two folders of it. Its own folder, `kernels/<kernel id>`, holds its node inputs and outputs, notebook session results, persisted artifacts, artifact staging, the global artifacts it downloads and the view snapshots it reads; every path Core hands the kernel lies in it. Its owner's folder, `owners/<user id>`, mounted at `user_files` in it, holds the files of `flowfile_ctx.get_shared_location()`: all of one person's kernels share them, and no one else's kernel sees them.
 
-In a container, Core finds the mount that holds the shared folder (`_discover_volume_for_path`) and gives the kernel that folder and nothing else of the mount (`_folder_mount`): the subpath of a named volume, the matching subfolder of a bind, or the whole mount when it is the shared folder itself. The path is the same in Core, the worker and the kernel, so no path is translated.
+In a container, Core finds the mount that holds the shared folder (`_discover_volume_for_path`) and gives the kernel those two folders and nothing else of the mount (`_folder_mount`): subpaths of a named volume or the matching subfolders of a bind. The path is the same in Core, the worker and the kernel, so no path is translated. Of the user data mount the kernel gets the catalog tables folder, `uploads`, `outputs` and its owner's workspace the same way (`_user_data_mounts`).
 
-Of the user data mount, a bind gives the kernel the catalog tables folder, `uploads`, `outputs` and its owner's workspace, each the matching subfolder of the bind (`_user_data_mounts`); a named volume is still mounted whole.
+A subpath needs Docker Engine 26.0 (API 1.45). On an older Docker a kernel whose folders are inside a named volume does not start (`KernelMountRefused`); Core never mounts the whole volume instead.
 
-A subpath needs Docker Engine 26.0 (API 1.45). On an older Docker a kernel whose shared folder is inside a named volume does not start (`KernelMountRefused`); Core never mounts the whole volume instead.
-
-A kernel's container carries a digest of its mounts as the label `flowfile_mounts`. Core removes a container whose label differs when it starts or when it adopts the container, so a kernel that an earlier release left running starts again with today's mounts.
+Core makes the folders before a start (`_prepare_kernel_folder`) and takes in what an earlier release kept: `artifacts/<kernel id>`, and on a desktop `user_files`. A kernel's container carries a digest of its mounts as the label `flowfile_mounts`, in every mode. Core removes a container of its own install whose label differs when it starts or when it adopts the container, so a kernel that an earlier release left running starts again with today's mounts.
 
 ### Environment Variables Passed to Kernels
 
@@ -76,10 +74,10 @@ KERNEL_PACKAGES="{space-separated packages}"
 FLOWFILE_CORE_URL="{core service URL}"
 FLOWFILE_KERNEL_TOKEN="{this kernel's own token}"
 FLOWFILE_KERNEL_ID="{kernel_id}"
-FLOWFILE_HOST_SHARED_DIR="{host path}"          # local mode only
-FLOWFILE_KERNEL_SHARED_DIR="{container path}"
+FLOWFILE_HOST_SHARED_DIR="{the kernel's own folder}"   # local mode only
+FLOWFILE_KERNEL_SHARED_DIR="{that folder as the kernel sees it}"
 PERSISTENCE_ENABLED="true|false"
-PERSISTENCE_PATH="{path to artifact storage}"
+PERSISTENCE_PATH="{that folder's artifacts}"
 RECOVERY_MODE="lazy|eager|clear"
 ```
 
@@ -244,20 +242,20 @@ This module provides the `flowfile` namespace available to user code. It uses `c
 
 ### Path Translation
 
-In local Docker mode, the Core API returns paths using the host filesystem. The client translates these to the container's `/shared` mount:
+In local Docker mode, the Core API returns paths using the host filesystem, all of them in the kernel's own folder, which `FLOWFILE_HOST_SHARED_DIR` names. The client translates these to the container's `/shared` mount:
 
 ```
-Host:      /Users/you/.flowfile/shared/data/input.parquet
-Container: /shared/data/input.parquet
+Host:      /Users/you/.flowfile/temp/kernel_shared/kernels/my-kernel/12/3/inputs/main_0.parquet
+Container: /shared/12/3/inputs/main_0.parquet
 ```
 
-In Docker-in-Docker mode, paths are identical: the kernel mounts the shared folder at the path Core has it (see [Mounts](#mounts)).
+In Docker-in-Docker mode, paths are identical: the kernel mounts its folders at the paths Core has them (see [Mounts](#mounts)).
 
 ### Global Artifact Flow
 
 Publishing to the global catalog follows a three-step protocol:
 
-1. **Prepare** — Kernel calls `POST /artifacts/prepare-upload` to get a staging path (shared filesystem) or presigned URL (S3)
+1. **Prepare** — Kernel calls `POST /artifacts/prepare-upload` to get a staging path in its own folder (shared filesystem) or presigned URL (S3); a download on the shared filesystem is a copy Core places in the kernel's folder
 2. **Serialize** — Object is written directly to the staging location
 3. **Finalize** — Kernel calls `POST /artifacts/finalize` with checksum and size; Core moves the file to permanent storage
 
@@ -336,7 +334,7 @@ The kernel sends its token in `X-Internal-Token`, the header a kernel has always
 
 - **Process isolation** — Each kernel runs in its own Docker container
 - **Resource limits** — Memory (`mem_limit`) and CPU (`nano_cpus`) are enforced by Docker
-- **Filesystem isolation** — A kernel mounts the shared folder and the catalog tables folder (with Core in a container, also `uploads`, `outputs` and its owner's workspace, or all of user data on a named volume) and no other host folder, see [Mounts](#mounts); a notebook kernel reads files, catalog tables, flow files and custom node sources through core
+- **Filesystem isolation** — A kernel mounts its own folder of the shared folder, its owner's files and the catalog tables folder (with Core in a container, also `uploads`, `outputs` and its owner's workspace) and no other host folder, see [Mounts](#mounts); a notebook kernel reads files, catalog tables, flow files and custom node sources through core
 - **User ownership** — Each kernel is owned by the user who created it; other users cannot access it
 
 ### Trust Boundaries

@@ -239,6 +239,16 @@ class TableExistsError(CatalogError):
         super().__init__(f"Catalog table '{name}' already exists in namespace_id={namespace_id}")
 
 
+class TableLocationTakenError(CatalogError):
+    """Raised when a caller names a table location that another table's record holds, lies in or contains.
+
+    The message names neither the other table nor its location.
+    """
+
+    def __init__(self):
+        super().__init__("Another catalog table already uses this location")
+
+
 class AmbiguousTableError(CatalogError):
     """Raised (in strict mode) when a bare table name matches multiple catalog rows
     across namespaces and the caller has not supplied a disambiguating namespace.

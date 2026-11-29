@@ -7,8 +7,9 @@ import json
 import logging
 import re
 import secrets
+import time
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -56,6 +57,7 @@ from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_op
 from flowfile_core.flowfile.parameter_resolver import node_parameters_resolved
 from flowfile_core.schemas.catalog_schema import CatalogTableMaterializeResult, CatalogTableOut
 from shared.delta_utils import validate_catalog_path
+from shared.path_utils import put_in_folder
 from shared.storage_config import require_flow_in_storage, storage
 
 if TYPE_CHECKING:
@@ -103,6 +105,20 @@ def _scrub_paths_not_urls(text: str) -> str:
     """``_scrub_abs_paths`` outside the ``http(s)://`` addresses in ``text``, so a catalog's address stays whole."""
     pieces = _URL_RE.split(text)
     return "".join(piece if index % 2 else _scrub_abs_paths(piece) for index, piece in enumerate(pieces))
+
+
+def _hand_to_kernel(kernel_id: str, table_id: int, snapshot: Path) -> Path:
+    """Move a view snapshot the worker wrote into the kernel's own ``catalog_virtual_results`` folder, dropping that
+    folder's snapshots of the table that are an hour old (a cell may still scan a newer one)."""
+    folder = storage.kernel_directory(kernel_id)
+    handed = folder / "catalog_virtual_results" / snapshot.name
+    put_in_folder(folder, handed, snapshot)
+    cutoff = time.time() - 3600
+    for stale in handed.parent.glob(f"fvt-{table_id}-*.arrow"):
+        with suppress(OSError):
+            if stale.name != handed.name and stale.lstat().st_mtime < cutoff:
+                stale.unlink()
+    return handed
 
 
 def scan_object_storage_table(
@@ -607,7 +623,9 @@ class VirtualTableService:
             return secrets.token_hex(32)
         return hash_source_versions(json.dumps(live))
 
-    def materialize_virtual_table(self, table_id: int, user_id: int | None = None) -> CatalogTableMaterializeResult:
+    def materialize_virtual_table(
+        self, table_id: int, user_id: int | None = None, kernel_id: str | None = None
+    ) -> CatalogTableMaterializeResult:
         """Resolve a virtual table and have the worker materialise it to a kernel-readable IPC file. A physical
         table on object storage, this catalog's or a remote one's, is written the same way from a scan with its
         storage target: a kernel holds no credential for it. So is a table a catalog kept elsewhere keeps, from
@@ -618,6 +636,10 @@ class VirtualTableService:
         not data, so its sha256 stays constant when referenced data changes.
         The plan hash therefore only names the snapshot file (the worker skips
         its idempotency cache for the kernel_shared target).
+
+        For a kernel (``kernel_id``) the name also holds the kernel's id and core moves the file into the kernel's
+        own folder, ``<kernel folder>/catalog_virtual_results``, and answers that path; superseded snapshots of the
+        table there older than an hour go, as the worker prunes its own. Anyone else gets the worker's file.
         """
         table = table_row(self.repo, table_id, user_id)
         on_storage = bool(table.table_type != "virtual" and table.file_path and _is_cloud_uri(table.file_path))
@@ -641,7 +663,8 @@ class VirtualTableService:
 
         # A scan's encrypted credential differs on every build, so a table on object storage names its own file.
         named = on_storage or kept_elsewhere
-        key = hashlib.sha256(f"{table_id}:{user_id}".encode() if named else plan_bytes).hexdigest()
+        seed = f"{table_id}:{user_id}".encode() if named else plan_bytes
+        key = hashlib.sha256(f"{kernel_id}:".encode() + seed if kernel_id else seed).hexdigest()
         try:
             result = trigger_resolve_virtual_table(
                 table_id, plan_bytes, key, target="kernel_shared", worker_url=registry.worker_url()
@@ -654,6 +677,8 @@ class VirtualTableService:
                 raise ValueError(refusal) from None
             raise WorkerUnavailableError(_scrub_abs_paths(str(e))) from e
         ipc_path = validate_catalog_path(result["ipc_path"], storage.shared_virtual_results_directory)
+        if kernel_id is not None:
+            ipc_path = _hand_to_kernel(kernel_id, table_id, ipc_path)
         return CatalogTableMaterializeResult(
             path=str(ipc_path),
             row_count=result["row_count"],

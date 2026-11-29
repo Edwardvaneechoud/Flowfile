@@ -8,7 +8,10 @@ raises ``HTTPException`` — only domain-specific exceptions from
 
 from __future__ import annotations
 
+import functools
 import logging
+import threading
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -33,6 +36,7 @@ from flowfile_core.catalog.exceptions import (
     NamespaceNotFoundError,
     NotAuthorizedError,
     NotebookNotFoundError,
+    TableLocationTakenError,
     VisualizationNotFoundError,
 )
 from flowfile_core.catalog.repository import CatalogRepository
@@ -153,6 +157,22 @@ from flowfile_core.schemas.sharing_schema import AccessInfo
 from shared.storage_config import registered_flow_path, storage
 
 logger = logging.getLogger(__name__)
+
+_TABLE_LOCATIONS = threading.Lock()
+
+
+def _one_location_at_a_time(method):
+    """Run *method* under one lock per core process when its caller names the table location
+    (``location_from_caller``), so no second caller checks a location between the first one's check and its write."""
+
+    @functools.wraps(method)
+    def locked(self, *args, location_from_caller: bool = False, **kwargs):
+        with _TABLE_LOCATIONS if location_from_caller else nullcontext():
+            return method(self, *args, location_from_caller=location_from_caller, **kwargs)
+
+    return locked
+
+
 viz_logger = logger.getChild("viz")
 
 _OWNER_ACCESS = AccessInfo(is_owner=True, access_level="owner")
@@ -1007,6 +1027,7 @@ class CatalogService:
             name, file_path, owner_id, namespace_id, description, source_registration_id, source_run_id
         )
 
+    @_one_location_at_a_time
     def register_table_from_data(
         self,
         name: str,
@@ -1023,9 +1044,16 @@ class CatalogService:
         size_bytes: int | None = None,
         partition_columns: list[str] | None = None,
         scd2_config: dict | None = None,
+        location_from_caller: bool = False,
     ) -> CatalogTableOut:
-        """Register an already-materialized table (Delta or Parquet) without copying its data."""
+        """Register an already-materialized table (Delta or Parquet) without copying its data.
+
+        With ``location_from_caller`` (a route's caller names the location) a location another table's record
+        holds, lies in or contains is refused (``TableLocationTakenError``).
+        """
         self._require_namespace_writable(namespace_id)
+        if location_from_caller and self._tables.location_taken(table_path):
+            raise TableLocationTakenError()
         return self._tables.register_table_from_data(
             name,
             table_path,
@@ -1066,6 +1094,7 @@ class CatalogService:
             storage_format="parquet",
         )
 
+    @_one_location_at_a_time
     def overwrite_table_data(
         self,
         table_id: int,
@@ -1083,9 +1112,15 @@ class CatalogService:
         scd2_config: dict | None | object = _KEEP_SCD2,
         cdc_enabled_version: int | None = None,
         data_changed: bool = True,
+        location_from_caller: bool = False,
     ) -> CatalogTableOut:
-        """Replace the data of an existing catalog table in-place, preserving its ID."""
+        """Replace the data of an existing catalog table in-place, preserving its ID.
+
+        With ``location_from_caller`` a reported ``table_path`` is checked by ``require_reported_location``.
+        """
         self._require_manage("catalog_table", table_id)
+        if location_from_caller and table_path is not None:
+            self._tables.require_reported_location(table_id, table_path, self._access_user_id())
         return self._tables.overwrite_table_data(
             table_id,
             table_path,
@@ -1295,10 +1330,13 @@ class CatalogService:
             table_id, user_id=user_id, run_location=run_location, node_logger=node_logger
         )
 
-    def materialize_table(self, table_id: int, user_id: int | None = None) -> CatalogTableMaterializeResult:
-        """Materialise a virtual table to a kernel-readable IPC file (worker-executed)."""
+    def materialize_table(
+        self, table_id: int, user_id: int | None = None, kernel_id: str | None = None
+    ) -> CatalogTableMaterializeResult:
+        """Materialise a virtual table to a kernel-readable IPC file (worker-executed), in ``kernel_id``'s own
+        folder when a kernel asks."""
         self._require_use("catalog_table", table_id)
-        return self._virtual_tables.materialize_virtual_table(table_id, user_id=user_id)
+        return self._virtual_tables.materialize_virtual_table(table_id, user_id=user_id, kernel_id=kernel_id)
 
     def get_table_preview(
         self,

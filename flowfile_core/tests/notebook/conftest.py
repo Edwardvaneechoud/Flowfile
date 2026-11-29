@@ -20,6 +20,7 @@ from flowfile_core.auth.jwt import get_current_active_user, get_current_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.manage.io_flowfile import open_flow
+from flowfile_core.kernel.manager import KernelManager
 from flowfile_core.kernel.models import ExecuteResult, ImageFlavour, KernelInfo, KernelState
 from flowfile_core.notebook import bridge
 from flowfile_core.notebook.interpret import CellInterpreter
@@ -369,7 +370,8 @@ class KernelSimManager:
     calling context and in ``namespaces[request.flow_id]`` (the kernel's per-flow namespace), with stdout and
     stderr captured, as the kernel runtime runs a call, and returns an
     ``ExecuteResult``; so ``notebook.kernel_runner`` and the frame's ``notebook_kernel`` session run for real.
-    The shared folder is ``shared_volume_path`` and paths are the same on both sides. :meth:`node_result` and
+    The shared folder is ``shared_volume_path``, the kernel's own folder ``<shared>/kernels/<id>`` as the real
+    manager's, and paths are the same on both sides. :meth:`node_result` and
     :meth:`node_run` are the session's transports to core: ``kernel_runner.node_result`` and
     ``held_run.run_held_node`` in a fresh context, as the kernel's owner, with their ``HTTPException`` detail
     raised as the kernel would see it.
@@ -383,19 +385,20 @@ class KernelSimManager:
         )
         self.owner_id = owner_id
         self.requests = []
-        self.shared_volume_path = str(shared)
+        self.shared_volume_path = self._shared_volume = str(shared)
+        self._catalog_tables_dir = str(Path(str(shared), "catalog_tables"))
+        self._kernel_volume = "kernel-sim"
         self.node_results: list[dict] = []
         self.node_runs: list[dict] = []
         self.lookups: list[dict] = []
         self.namespaces: dict[int, dict] = {}
         self._docker_network = None
 
-    def to_kernel_path(self, local_path):
-        return local_path
-
-    def exchange_dirs(self, kernel_id, flow_id, node_id):
-        base = Path(self.shared_volume_path, str(flow_id), str(node_id))
-        return str(base / "inputs"), str(base / "outputs")
+    kernel_folder = KernelManager.kernel_folder
+    exchange_dirs = KernelManager.exchange_dirs
+    node_outputs_dir = KernelManager.node_outputs_dir
+    to_kernel_path = KernelManager.to_kernel_path
+    _kernel_view = KernelManager._kernel_view
 
     def _as_owner(self, call, *args):
         from fastapi import HTTPException

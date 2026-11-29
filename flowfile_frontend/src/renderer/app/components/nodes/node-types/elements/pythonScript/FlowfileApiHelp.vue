@@ -162,8 +162,8 @@
           <section class="api-section">
             <h4>File Utilities</h4>
             <p class="section-description">
-              Convenience helpers for working with files on the shared volume. Files written here
-              are accessible from all FlowFile services and persist across kernel executions.
+              Convenience helpers for working with your own files. Files written here are shared by
+              all of your kernels, no one else's, and persist across kernel executions.
             </p>
             <div class="api-item">
               <code>flowfile_ctx.get_shared_location("test_file.csv")</code>

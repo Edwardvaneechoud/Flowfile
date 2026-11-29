@@ -5,11 +5,17 @@ Dependency-free on purpose: imported by hot core/worker schema modules.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import glob
 import gzip
 import io
 import os
 import re
+import shutil
+import stat
+import uuid
+from collections.abc import Iterator
 from pathlib import PureWindowsPath
 
 
@@ -61,6 +67,188 @@ def contained_path(base: str | os.PathLike, candidate: str | os.PathLike) -> str
     if candidate_real.startswith(prefix):
         return candidate_real
     return None
+
+
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_BY_DESCRIPTOR = hasattr(os, "O_NOFOLLOW") and {os.open, os.rename, os.stat, os.link, os.mkdir, os.unlink} <= set(
+    os.supports_dir_fd
+)
+
+
+def below(base: str | os.PathLike, *names: str | os.PathLike) -> str:
+    """*base* joined with *names* and normalised, never resolved; ValueError unless that lies strictly below *base*.
+
+    How a path is built from a name a request gave (a kernel id, a flow id, a file name): normalised and then
+    checked against its folder, the form a static analysis reads as checked too. A link on the way is another check.
+    """
+    root = os.path.normpath(os.fspath(base))
+    path = os.path.normpath(os.path.join(root, *names))
+    if not path.startswith(root.rstrip(os.sep) + os.sep):
+        raise ValueError(f"{path} is not below {root}")
+    return path
+
+
+def _inner_parts(root: str | os.PathLike, path: str | os.PathLike) -> list[str]:
+    """The names leading from *root* to *path*, refused (ValueError) unless *path* is spelled below it without a
+    ``..``."""
+    spelled = os.fspath(path).replace(os.altsep or os.sep, os.sep).split(os.sep)
+    if ".." in spelled:
+        raise ValueError(f"{os.fspath(path)} is not a path inside {os.fspath(root)}")
+    base = os.path.normpath(os.fspath(root)).rstrip(os.sep)
+    return below(base, os.fspath(path))[len(base) + 1 :].split(os.sep)
+
+
+def _open_folder(name: str | os.PathLike, dir_fd: int | None = None) -> int:
+    try:
+        return os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"{os.fspath(name)} is not a folder of its own") from exc
+
+
+@contextlib.contextmanager
+def _folder(root: str | os.PathLike, parts: list[str], *, create: bool = False) -> Iterator[int]:
+    """A descriptor of the folder *parts* name below *root*, each opened by name in the one before it without
+    following a link (and made first, with *create*)."""
+    fd = _open_folder(root)
+    try:
+        for part in parts:
+            if create:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=fd)
+            inner = _open_folder(part, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _copy_out(fd: int, name: str, dest: str | os.PathLike) -> None:
+    try:
+        source = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0), dir_fd=fd)
+    except FileNotFoundError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"{name} is not a regular file") from exc
+    with open(source, "rb") as src:
+        if not stat.S_ISREG(os.fstat(src.fileno()).st_mode):
+            raise ValueError(f"{name} is not a regular file")
+        with open(dest, "wb") as out:
+            shutil.copyfileobj(src, out)
+
+
+def _plain_folder(root: str | os.PathLike, parts: list[str], *, create: bool = False) -> str:
+    """Where ``dir_fd`` is missing (Windows): the folder *parts* name below *root*, refused when *root* or a folder
+    on the way is a link (each made first, with *create*). Checked and then used by path, so best effort."""
+    current = os.fspath(root)
+    for part in ["", *parts]:
+        current = os.path.join(current, part) if part else current
+        if os.path.islink(current):
+            raise ValueError(f"{current} is not a folder of its own")
+        if create:
+            os.makedirs(current, exist_ok=True)
+    return current
+
+
+def take_from_folder(
+    root: str | os.PathLike, path: str | os.PathLike, dest: str | os.PathLike, *, link: bool = False
+) -> bool:
+    """Take the regular file at *path*, below a folder *root* someone else writes (a kernel), to *dest*.
+
+    Moved, or with *link* hard-linked and left where it is (copied where a link is not allowed), so the path core
+    then reads at *dest* can no longer be pointed at another file; a hard link still shares its bytes with the
+    writer, who can rewrite its own file. Every folder from *root* to the file is opened by name without following
+    a link, so a link the writer made, to a file or to a folder, never hands core another file. False when no file
+    is there; ValueError when *path* is not spelled below *root*, passes through a link or is not a regular file.
+    *dest*'s folder must exist.
+    """
+    parts = _inner_parts(root, path)
+    try:
+        if _BY_DESCRIPTOR:
+            with _folder(root, parts[:-1]) as fd:
+                try:
+                    if link:
+                        os.link(parts[-1], dest, src_dir_fd=fd, follow_symlinks=False)
+                    else:
+                        os.replace(parts[-1], dest, src_dir_fd=fd)
+                except OSError as exc:
+                    if exc.errno not in (errno.EPERM, errno.EACCES, errno.EXDEV):
+                        raise
+                    _copy_out(fd, parts[-1], dest)
+                    if not link:
+                        os.unlink(parts[-1], dir_fd=fd)
+        else:
+            found = os.path.join(_plain_folder(root, parts[:-1]), parts[-1])
+            if os.path.islink(found) or (link and os.path.isdir(found)):
+                raise ValueError(f"{os.fspath(path)} is not a regular file")
+            if link:
+                shutil.copyfile(found, dest)
+            else:
+                shutil.move(found, dest)
+    except FileNotFoundError:
+        return False
+    taken = os.lstat(dest).st_mode
+    if not stat.S_ISREG(taken):
+        # What was moved is in core's folder now, a folder the writer made included.
+        shutil.rmtree(dest, ignore_errors=True) if stat.S_ISDIR(taken) else os.unlink(dest)
+        raise ValueError(f"{os.fspath(path)} is not a regular file")
+    return True
+
+
+def put_in_folder(
+    root: str | os.PathLike,
+    path: str | os.PathLike,
+    source: str | os.PathLike,
+    *,
+    copy: bool = False,
+    reuse: bool = False,
+) -> None:
+    """Put the file *source* at *path*, below a folder *root* someone else writes (a kernel).
+
+    Moved, or with *copy* copied through a temporary file beside *path*; with *reuse* a regular file of
+    *source*'s size already at *path* is kept. The folders on the way are made and opened by name without
+    following a link, so a link the writer made never leads core to write anywhere else. ValueError when *path*
+    is not spelled below *root* or passes through a link.
+    """
+    parts = _inner_parts(root, path)
+    name = parts[-1]
+    if not _BY_DESCRIPTOR:
+        target = os.path.join(_plain_folder(root, parts[:-1], create=True), name)
+        kept = reuse and os.path.isfile(target) and not os.path.islink(target)
+        if kept and os.path.getsize(target) == os.path.getsize(source):
+            return
+        temporary = f"{target}.{uuid.uuid4().hex}"
+        (shutil.copyfile if copy else shutil.move)(source, temporary)
+        os.replace(temporary, target)
+        return
+    os.makedirs(root, exist_ok=True)
+    with _folder(root, parts[:-1], create=True) as fd:
+        if reuse:
+            with contextlib.suppress(FileNotFoundError):
+                held = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISREG(held.st_mode) and held.st_size == os.stat(source).st_size:
+                    return
+        if not copy:
+            try:
+                os.replace(source, name, dst_dir_fd=fd)
+                return
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+        temporary = f".{name}.{uuid.uuid4().hex}"
+        out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        try:
+            with open(source, "rb") as src, open(out, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary, dir_fd=fd)
+            raise
+    if not copy:
+        os.unlink(source)
 
 
 def file_name(path: str | os.PathLike) -> str:

@@ -59,9 +59,9 @@ from flowfile_core.kernel.models import (
     ResolvedPackage,
 )
 from flowfile_core.kernel.urls import core_base_url
-from shared.path_utils import contained_path
+from shared.path_utils import below, contained_path
 from shared.run_completion import _pid_is_alive  # cross-platform; os.kill(pid, 0) kills on Windows
-from shared.storage_config import storage
+from shared.storage_config import kernel_folder, owner_folder, storage
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +98,14 @@ class _NoKernelToken(RuntimeError):
 
 
 class KernelMountRefused(ValueError):
-    """Docker here cannot mount only a kernel's shared folder. Such a kernel does not start: it would see all of
-    the volume the folder is in."""
+    """Docker here cannot mount only a kernel's own folders, or the kernel's id names no folder of its own. Such a
+    kernel does not start: it would see all of the volume its folders are in."""
+
+
+_OLD_DOCKER = (
+    "Docker on this server is older than 26.0, so a kernel cannot mount only its own folders; upgrade Docker, or "
+    "bind-mount core's storage and user data from host folders."
+)
 
 
 def _resolve_image(
@@ -427,22 +433,57 @@ def _rebase_to_posix(local_path: str, host_prefix: str, container_prefix: str) -
     return None
 
 
-def _folder_mount(source: str, mount_type: str, mounted_at: str, folder: str) -> docker.types.Mount:
-    """*folder* of the mount core has at *mounted_at*, at the path core sees it, and nothing else of that mount.
+def _folder_mount(
+    source: str, mount_type: str, mounted_at: str, folder: str, target: str | None = None
+) -> docker.types.Mount:
+    """*folder* of the mount core has at *mounted_at*, at *target* (the path core sees *folder* at by default), and
+    nothing else of that mount.
 
     A bind's matching subfolder or a volume's subpath; the whole mount when *folder* is where it is mounted.
     """
-    inner = posixpath.relpath(folder, mounted_at)
+    inner = Path(os.path.relpath(folder, mounted_at)).as_posix()
+    target = target or folder
     if inner == ".":
-        return docker.types.Mount(target=folder, source=source, type=mount_type, read_only=False)
+        return docker.types.Mount(target=target, source=source, type=mount_type, read_only=False)
     if mount_type == "bind":
-        return docker.types.Mount(target=folder, source=posixpath.join(source, inner), type="bind", read_only=False)
-    return docker.types.Mount(target=folder, source=source, type=mount_type, read_only=False, subpath=inner)
+        return docker.types.Mount(target=target, source=posixpath.join(source, inner), type="bind", read_only=False)
+    return docker.types.Mount(target=target, source=source, type=mount_type, read_only=False, subpath=inner)
 
 
-def _mounts_label(mounts: list[docker.types.Mount]) -> str:
-    """A digest of a container's mounts, kept as a label so a container with other mounts is told apart."""
+def _mounts_label(mounts: list[docker.types.Mount] | dict) -> str:
+    """A digest of a container's mounts or binds, kept as a label so a container with other mounts is told apart."""
     return hashlib.sha256(json.dumps(mounts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _real_folder(root: str, path: str) -> None:
+    """Make *path*, below *root*, with every folder on the way a folder and not a link: Docker follows a link it
+    mounts, and a kernel from before a folder per kernel, which had all of *root*, could have left one."""
+    current = root
+    for part in os.path.relpath(path, root).split(os.sep):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            logger.warning("Removing %s, a link core did not make", current)
+            os.unlink(current)
+        os.makedirs(current, exist_ok=True)
+
+
+def _adopt_legacy(old: str, new: str) -> None:
+    """Move *old*, a folder a core from before a folder per kernel kept, to *new*, when *new* is not there yet.
+
+    Nothing is taken through a link. Copied where it cannot be moved (a kernel made it as root), and the old copy
+    left; a failure is logged and the kernel starts without it.
+    """
+    if os.path.realpath(old) != old or not os.path.isdir(old) or os.path.lexists(new):
+        return
+    try:
+        os.replace(old, new)
+        return
+    except OSError as exc:
+        logger.warning("Could not move %s to %s (%s); copying it and leaving the old copy", old, new, exc)
+    try:
+        shutil.copytree(old, new, symlinks=True)
+    except OSError as exc:
+        logger.warning("Could not copy %s to %s: %s", old, new, exc)
 
 
 def _notebook_env(kernel: KernelInfo) -> dict[str, str]:
@@ -509,8 +550,8 @@ def bake_failure_summary(packages: list[str], log_lines: list[str], reason: str 
 
 
 class KernelManager:
-    # Why no kernel starts here, when Docker cannot mount only the shared folder; None when it can.
-    _mount_refusal: str | None = None
+    # Docker before 26.0 mounts no folder of a named volume by itself, so a kernel that would need one does not start.
+    _subpaths_unsupported: bool = False
 
     def __init__(self, shared_volume_path: str | None = None):
         _probe_docker()
@@ -554,7 +595,7 @@ class KernelManager:
         # When core runs in a container, kernels join its network for service discovery.
         self._docker_network: str | None = os.environ.get("FLOWFILE_DOCKER_NETWORK") or self._detect_docker_network()
 
-        # In Docker mode kernels mount _shared_volume, out of the volume covering it, at the same path, so paths match.
+        # In Docker mode a kernel mounts its folders of the volume covering _shared_volume at core's paths.
         self._kernel_volume: str | None = None
         self._kernel_volume_type: str | None = None
         self._kernel_mount_target: str | None = None  # mount point inside containers
@@ -576,9 +617,6 @@ class KernelManager:
                     self._shared_volume,
                     self._docker_network,
                 )
-                self._mount_refusal = self._shared_mount_refusal()
-                if self._mount_refusal:
-                    logger.error("No kernel can start: %s", self._mount_refusal)
             else:
                 logger.warning(
                     "Could not discover volume for shared_path=%s; "
@@ -587,7 +625,7 @@ class KernelManager:
                 )
 
             cvol_name, cvol_type, cmount_dest = self._discover_volume_for_path(self._catalog_tables_dir)
-            if cvol_name and cvol_name != self._kernel_volume:
+            if cvol_name:
                 self._catalog_volume = cvol_name
                 self._catalog_volume_type = cvol_type
                 self._catalog_mount_target = cmount_dest
@@ -598,6 +636,10 @@ class KernelManager:
                     cmount_dest,
                     self._catalog_tables_dir,
                 )
+            # The SDK does not check: an older daemon would mount the whole volume at the narrower path.
+            self._subpaths_unsupported = docker.utils.version_lt(self._docker.api.api_version, _SUBPATH_MIN_API)
+            if self._subpaths_unsupported and self._kernel_volume and "volume" in (vol_type, cvol_type):
+                logger.error("No kernel can start: %s", _OLD_DOCKER)
 
         # GC asks "is this in the registry?", so a registry that failed to load is not an answer.
         restored = self._restore_kernels_from_db()
@@ -618,11 +660,79 @@ class KernelManager:
     def shared_volume_path(self) -> str:
         return self._shared_volume
 
+    def kernel_folder(self, kernel_id: str) -> str:
+        """The kernel's own folder, ``<shared>/kernels/<kernel id>``, as core's path; every path core hands the
+        kernel lies in it. ValueError for an id that names no folder of its own (``shared.storage_config``)."""
+        return kernel_folder(self._shared_volume, kernel_id)
+
     def exchange_dirs(self, kernel_id: str, flow_id: int, node_id: int) -> tuple[str, str]:
         """The folders a node exchanges data with *kernel_id* through, as core's paths: where its inputs are written
-        and where the kernel writes its outputs. Every kernel uses the shared folder."""
-        base = os.path.join(self._shared_volume, str(flow_id), str(node_id))
-        return os.path.join(base, "inputs"), os.path.join(base, "outputs")
+        and where the kernel writes its outputs, ``<kernel folder>/<flow id>/<node id>/{inputs,outputs}``.
+
+        Core makes both before the kernel runs: a kernel runs as root, and on a Linux bind mount a folder it makes
+        stays root-owned, so a later run, as core's user, could not write the node's inputs there. ValueError when
+        either leads out of the kernel's folder.
+        """
+        folder = self.kernel_folder(kernel_id)
+        base = below(folder, str(flow_id), str(node_id))
+        dirs = os.path.join(base, "inputs"), os.path.join(base, "outputs")
+        for path in dirs:
+            os.makedirs(path, exist_ok=True)
+            if contained_path(folder, path) is None:
+                raise ValueError(f"{path} leads out of kernel '{kernel_id}''s folder")
+        return dirs
+
+    def node_outputs_dir(self, kernel_id: str, *parts: str) -> str:
+        """``<shared>/node_outputs/<kernel id>/<parts>``, made: where core moves what a kernel wrote before reading
+        it, out of the kernel's folder, so the kernel cannot swap it for a link to another person's file."""
+        self.kernel_folder(kernel_id)
+        path = below(os.path.join(self._shared_volume, "node_outputs"), kernel_id, *parts)
+        os.makedirs(path, exist_ok=True)
+        return path
+
+    def _kernel_binds(self, kernel_id: str) -> list[tuple[str, str]]:
+        """What a kernel mounts of the shared folder, as ``(folder, where in the kernel's folder)`` in core's paths:
+        its own folder, and its owner's files (``owner_folder``) at ``user_files``, when the owner is known.
+
+        KernelMountRefused for an id that names no folder of its own.
+        """
+        try:
+            folder = self.kernel_folder(kernel_id)
+        except ValueError as exc:
+            raise KernelMountRefused(str(exc)) from exc
+        binds = [(folder, folder)]
+        owner = getattr(self, "_kernel_owners", {}).get(kernel_id)
+        if owner is not None:
+            binds.append((owner_folder(self._shared_volume, owner), os.path.join(folder, "user_files")))
+        return binds
+
+    def _prepare_kernel_folder(self, kernel_id: str) -> None:
+        """Make every folder *kernel_id*'s container mounts, before it starts: a folder Docker makes for a mount
+        is root's, and a link on the way is removed (``_real_folder``).
+
+        Takes in what a core from before a folder per kernel kept in the shared folder: the kernel's persisted
+        artifacts, and on a desktop (one person) the files of ``get_shared_location`` (``_adopt_legacy``).
+        """
+        binds = self._kernel_binds(kernel_id)
+        folder = binds[0][0]
+        _real_folder(self._shared_volume, os.path.join(folder, "artifacts"))
+        _adopt_legacy(
+            below(os.path.join(self._shared_volume, "artifacts"), kernel_id), below(folder, "artifacts", kernel_id)
+        )
+        for source, target in binds[1:]:
+            _real_folder(self._shared_volume, os.path.dirname(source))
+            if not sharing.sharing_enabled():
+                _adopt_legacy(os.path.join(self._shared_volume, "user_files"), source)
+            _real_folder(self._shared_volume, source)
+            _real_folder(self._shared_volume, target)
+        if not self._kernel_volume:
+            os.makedirs(self._catalog_tables_dir, exist_ok=True)
+        elif self._catalog_volume:
+            owner = getattr(self, "_kernel_owners", {}).get(kernel_id)
+            if owner is not None:
+                workspace.workspace_of(owner)
+            for mount in self._user_data_mounts(kernel_id):
+                os.makedirs(mount["Target"], exist_ok=True)
 
     # Docker-in-Docker helpers
 
@@ -680,26 +790,11 @@ class KernelManager:
             logger.warning("Could not inspect container mounts: %s", exc)
         return None, None, None
 
-    def _shared_mount_refusal(self) -> str | None:
-        """Why Docker here cannot give a kernel the shared folder without the rest of its volume, or None.
-
-        A folder inside a named volume is mounted by subpath, which Docker has from 26.0 on. A bind's subfolder,
-        or a volume that is the shared folder, mounts on any Docker.
-        """
-        mounted_at = self._kernel_mount_target or "/app/internal_storage"
-        if self._kernel_volume_type == "bind" or posixpath.relpath(self._shared_volume, mounted_at) == ".":
-            return None
-        if not docker.utils.version_lt(self._docker.api.api_version, _SUBPATH_MIN_API):
-            return None
-        return (
-            "Docker on this server is older than 26.0, so a kernel cannot mount only its shared folder; upgrade "
-            f"Docker, or mount a separate volume at {self._shared_volume} in core and the worker."
-        )
-
     def _mounts_changed(self, kernel_id: str, kernel: KernelInfo, container) -> bool:
-        """Whether *container*, started by a core in a container, mounts something else than the kernel gets now,
-        as one from before a kernel mounted only its shared folder does."""
-        if not self._kernel_volume:
+        """Whether *container*, of this install, mounts something else than the kernel gets now, as one from before
+        a kernel mounted only its own folders does. Another install's container under the name (a desktop and a
+        compose stack on one Docker) is never taken for one to replace."""
+        if not self._is_our_install_container(container):
             return False
         try:
             wanted = self._build_run_kwargs(kernel_id, kernel, {})["labels"][_CONTAINER_LABEL_MOUNTS]
@@ -720,12 +815,22 @@ class KernelManager:
             return f"http://flowfile-kernel-{kernel.id}:9999"
         return f"http://{_KERNEL_PUBLISH_HOST}:{kernel.port}"
 
-    def to_kernel_path(self, local_path: str) -> str:
-        """Translate a local filesystem path to the path visible inside a kernel container.
+    def to_kernel_path(self, kernel_id: str, local_path: str) -> str:
+        """Where *kernel_id*'s container sees *local_path* (:meth:`_kernel_view`), core's path of a file in the
+        kernel's own folder or in the catalog tables folder.
 
-        In Docker-in-Docker mode the volume is mounted at the same path in all
-        containers, so paths are identical.  In local mode the host shared dir is
-        bind-mounted at ``/shared`` and the host catalog_tables dir at
+        ValueError for any other path: core hands a kernel no path outside its own folder.
+        """
+        for prefix in (self.kernel_folder(kernel_id), self._catalog_tables_dir):
+            if _rebase_to_posix(local_path, prefix, prefix) is not None:
+                return self._kernel_view(kernel_id, local_path)
+        raise ValueError(f"{local_path} is not in kernel '{kernel_id}''s folder")
+
+    def _kernel_view(self, kernel_id: str, local_path: str) -> str:
+        """Translate a local filesystem path to the path visible inside *kernel_id*'s container.
+
+        In Docker-in-Docker mode the kernel's folders are mounted at core's paths, so paths are identical. In
+        local mode the kernel's own folder is bind-mounted at ``/shared`` and the host catalog_tables dir at
         ``/catalog_tables``; we swap whichever prefix matches, always producing
         a pure-POSIX path (Windows host paths contain backslashes the Linux
         container would treat as literal filename characters).
@@ -736,43 +841,26 @@ class KernelManager:
         # Local mode: try each known prefix
         for host_prefix, container_prefix in (
             (self._catalog_tables_dir, "/catalog_tables"),
-            (self._shared_volume, "/shared"),
+            (self.kernel_folder(kernel_id), "/shared"),
         ):
             rebased = _rebase_to_posix(local_path, host_prefix, container_prefix)
             if rebased is not None:
                 return rebased
         return local_path
 
-    def resolve_node_paths(self, request: "ExecuteRequest") -> None:
+    def resolve_node_paths(self, kernel_id: str, request: "ExecuteRequest") -> None:
         """Populate ``input_paths`` and ``output_dir`` from ``flow_id``/``node_id``.
 
         When the frontend sends only ``flow_id`` and ``node_id`` (without
         pre-built filesystem paths), this method resolves the actual paths
-        on the shared volume and translates them for the kernel container.
-        If ``input_paths`` is already populated (e.g. from the ``flow_graph`` package),
+        in *kernel_id*'s folder (:meth:`exchange_dirs`, which makes them) and translates them for the kernel
+        container. If ``input_paths`` is already populated (e.g. from the ``flow_graph`` package),
         this is a no-op.
-
-        Core makes both folders itself before the kernel runs. A kernel container runs as root, and on a Linux
-        bind mount a folder it makes stays root-owned, so a later flow run, which runs as core's user, could not
-        write the node's inputs there.
         """
         if request.input_paths or not request.flow_id or not request.node_id:
             return
 
-        input_dir = os.path.join(
-            self._shared_volume,
-            str(request.flow_id),
-            str(request.node_id),
-            "inputs",
-        )
-        output_dir = os.path.join(
-            self._shared_volume,
-            str(request.flow_id),
-            str(request.node_id),
-            "outputs",
-        )
-        os.makedirs(input_dir, exist_ok=True)
-        os.makedirs(output_dir, exist_ok=True)
+        input_dir, output_dir = self.exchange_dirs(kernel_id, request.flow_id, request.node_id)
 
         # Inputs are {name}_{index}.parquet (e.g. orders_0.parquet), grouped by name.
         if os.path.isdir(input_dir):
@@ -781,7 +869,7 @@ class KernelManager:
                 input_paths: dict[str, list[str]] = {}
                 all_paths: list[str] = []
                 for f in parquet_files:
-                    kernel_path = self.to_kernel_path(os.path.join(input_dir, f))
+                    kernel_path = self.to_kernel_path(kernel_id, os.path.join(input_dir, f))
                     all_paths.append(kernel_path)
                     # Extract name from filename pattern: name_index.parquet
                     stem = f[: -len(".parquet")]
@@ -791,44 +879,33 @@ class KernelManager:
                 input_paths["main"] = all_paths
                 request.input_paths = input_paths
 
-        request.output_dir = self.to_kernel_path(output_dir)
+        request.output_dir = self.to_kernel_path(kernel_id, output_dir)
 
     def _user_data_mounts(self, kernel_id: str) -> list["docker.types.Mount"]:
-        """The user data folders a kernel mounts, at the paths core sees them.
-
-        Of a bind: the catalog's tables folder, the uploads and outputs folders and the workspace of the kernel's
-        owner, each the matching folder of the bind's source. Of a named volume: the volume where core mounts it.
-        """
+        """The user data folders a kernel mounts, at the paths core sees them: the catalog's tables folder, the
+        uploads and outputs folders and the workspace of the kernel's owner, each a bind's matching folder or a
+        named volume's subpath (``_folder_mount``), those inside the mount that holds the tables folder."""
         target = self._catalog_mount_target or "/app/user_data"
-        mount_type = self._catalog_volume_type or "volume"
-        if mount_type != "bind":
-            return [docker.types.Mount(target=target, source=self._catalog_volume, type=mount_type, read_only=False)]
         folders = [Path(self._catalog_tables_dir), storage.uploads_directory, storage.outputs_directory]
         owner = getattr(self, "_kernel_owners", {}).get(kernel_id)
         if owner is not None:
-            folders.append(workspace.workspace_of(owner))
-        mounts = []
-        for folder in folders:
-            inner = os.path.relpath(folder, target)
-            if inner.startswith(".."):
-                continue
-            folder.mkdir(parents=True, exist_ok=True)
-            source = (
-                self._catalog_volume if inner == "." else posixpath.join(self._catalog_volume, Path(inner).as_posix())
-            )
-            mounts.append(docker.types.Mount(target=str(folder), source=source, type="bind", read_only=False))
-        return mounts
+            folders.append(workspace.workspaces_root() / str(int(owner)))
+        return [
+            _folder_mount(self._catalog_volume, self._catalog_volume_type or "volume", target, str(folder))
+            for folder in folders
+            if not os.path.relpath(folder, target).startswith("..")
+        ]
 
     def _build_run_kwargs(self, kernel_id: str, kernel: KernelInfo, env: dict) -> dict:
         """Build Docker ``containers.run()`` keyword arguments.
 
-        Adapts volume mounts and networking for local vs Docker-in-Docker.
-        Always mounts the catalog_tables directory so kernel cells can read
-        and write Delta-format catalog tables directly; no other host folder
-        is ever mounted (a notebook kernel reads files through core).
+        Adapts volume mounts and networking for local vs Docker-in-Docker. Of the shared folder a kernel mounts
+        only its own folders (``_kernel_binds``), and always the catalog_tables directory so kernel cells can read
+        and write Delta-format catalog tables directly. Makes nothing: ``_prepare_kernel_folder`` does, so
+        ``_mounts_changed`` can ask for the label.
 
         Raises:
-            KernelMountRefused: Core runs in a container and Docker cannot mount only the shared folder.
+            KernelMountRefused: The kernel's id names no folder of its own, or Docker cannot mount only its folders.
         """
         run_kwargs: dict = {
             "detach": True,
@@ -845,33 +922,34 @@ class KernelManager:
             },
         }
 
+        binds = self._kernel_binds(kernel_id)
         if self._kernel_volume:
-            if self._mount_refusal:
-                raise KernelMountRefused(self._mount_refusal)
-            os.makedirs(self._shared_volume, exist_ok=True)
-            # Only the shared folder of its volume, at the same path, so file paths match in core, worker and kernel.
+            # Only the kernel's folders of its volume, at core's paths, so file paths match in core, worker and kernel.
             mounts = [
                 _folder_mount(
                     self._kernel_volume,
                     self._kernel_volume_type or "volume",
                     self._kernel_mount_target or "/app/internal_storage",
-                    self._shared_volume,
+                    source,
+                    target,
                 )
+                for source, target in binds
             ]
             # Catalog tables sit under the user data directory, usually a volume of its own.
             if self._catalog_volume:
                 mounts.extend(self._user_data_mounts(kernel_id))
+            if self._subpaths_unsupported and any(mount.get("VolumeOptions", {}).get("Subpath") for mount in mounts):
+                raise KernelMountRefused(_OLD_DOCKER)
             run_kwargs["mounts"] = mounts
             run_kwargs["labels"][_CONTAINER_LABEL_MOUNTS] = _mounts_label(mounts)
             if self._docker_network:
                 run_kwargs["network"] = self._docker_network
         else:
-            # Local: bind-mount the shared dir + the catalog_tables dir, and map ports.
-            os.makedirs(self._catalog_tables_dir, exist_ok=True)
-            run_kwargs["volumes"] = {
-                self._shared_volume: {"bind": "/shared", "mode": "rw"},
-                self._catalog_tables_dir: {"bind": "/catalog_tables", "mode": "rw"},
-            }
+            # Local: bind-mount the kernel's folders at /shared + the catalog_tables dir, and map ports.
+            volumes = {source: {"bind": self._kernel_view(kernel_id, target), "mode": "rw"} for source, target in binds}
+            volumes[self._catalog_tables_dir] = {"bind": "/catalog_tables", "mode": "rw"}
+            run_kwargs["volumes"] = volumes
+            run_kwargs["labels"][_CONTAINER_LABEL_MOUNTS] = _mounts_label(volumes)
             # Loopback only: core on this machine is the kernel's one client.
             run_kwargs["ports"] = {"9999/tcp": (_KERNEL_PUBLISH_HOST, kernel.port)}
             run_kwargs["extra_hosts"] = {"host.docker.internal": "host-gateway"}
@@ -1759,18 +1837,20 @@ class KernelManager:
             env["FLOWFILE_KERNEL_TOKEN"] = kernel_token
         # FLOWFILE_KERNEL_ID: pass kernel ID for lineage tracking
         env["FLOWFILE_KERNEL_ID"] = kernel_id
-        # Lets the kernel translate core's paths to /shared; in Docker-in-Docker the paths already match.
+        folder = self.kernel_folder(kernel_id)
+        # Lets the kernel translate core's paths in its folder to /shared; in Docker-in-Docker the paths already match.
         if not self._kernel_volume:
-            env["FLOWFILE_HOST_SHARED_DIR"] = self._shared_volume
-        # The shared directory as the kernel sees it, for flowfile_ctx.get_shared_location().
-        env["FLOWFILE_KERNEL_SHARED_DIR"] = self.to_kernel_path(self._shared_volume)
+            env["FLOWFILE_HOST_SHARED_DIR"] = folder
+        # The kernel's folder as it sees it, for flowfile_ctx.get_shared_location() (its user_files).
+        env["FLOWFILE_KERNEL_SHARED_DIR"] = self._kernel_view(kernel_id, folder)
         # Catalog table paths translate like the shared dir: the host path (local mode only), the kernel's view.
         if not self._kernel_volume:
             env["FLOWFILE_HOST_CATALOG_TABLES_DIR"] = self._catalog_tables_dir
-        env["FLOWFILE_KERNEL_CATALOG_TABLES_DIR"] = self.to_kernel_path(self._catalog_tables_dir)
+        env["FLOWFILE_KERNEL_CATALOG_TABLES_DIR"] = self._kernel_view(kernel_id, self._catalog_tables_dir)
         env["KERNEL_ID"] = kernel_id
         env["PERSISTENCE_ENABLED"] = "true" if kernel.persistence_enabled else "false"
-        env["PERSISTENCE_PATH"] = self.to_kernel_path(os.path.join(self._shared_volume, "artifacts"))
+        # The runtime keeps a kernel's artifacts in <PERSISTENCE_PATH>/<KERNEL_ID>.
+        env["PERSISTENCE_PATH"] = self._kernel_view(kernel_id, os.path.join(folder, "artifacts"))
         env["RECOVERY_MODE"] = kernel.recovery_mode.value
         if not self._kernel_volume:
             env.update(_notebook_env(kernel))
@@ -1948,6 +2028,7 @@ class KernelManager:
         # The failure path may only remove a container this flight obtained.
         created_id: str | None = None
         try:
+            self._prepare_kernel_folder(kernel_id)
             token_id, token = self._kernel_run(kernel_id, uuid.uuid4().hex)
             if token is None:
                 raise _NoKernelToken(f"Could not mint a token for kernel '{kernel_id}'; see core's log")
@@ -2140,25 +2221,40 @@ class KernelManager:
             del self._kernels[kernel_id]
             self._kernel_owners.pop(kernel_id, None)
         self._remove_kernel_from_db(kernel_id)
-        self._remove_persisted_artifacts(kernel_id)
+        self._remove_kernel_folder(kernel_id)
         if had_packages:
             self._remove_derived_image(kernel_id)
         logger.info("Deleted kernel '%s'", kernel_id)
 
-    def _remove_persisted_artifacts(self, kernel_id: str) -> None:
-        """Remove the folder a deleted kernel persisted its artifacts in, which only that kernel read.
+    def _remove_kernel_folder(self, kernel_id: str) -> None:
+        """Remove a deleted kernel's own folder, its persisted artifacts with it, and what a core from before a
+        folder per kernel kept of it (``<shared>/artifacts/<kernel id>``).
 
-        Only a folder of its own directly inside the shared folder's ``artifacts``: an id that names anything else
-        removes nothing. Best effort, since a kernel writes as root and core may run as another user.
+        The folder is first renamed to ``kernels/.removed-<kernel id>-<random>``, so a kernel made again with the id
+        starts empty. An id that names no folder of its own removes nothing. Best effort, since a kernel writes as
+        root and core may run as another user; the temp sweep takes what is left aside.
         """
-        root = os.path.realpath(os.path.join(self._shared_volume, "artifacts"))
-        folder = contained_path(root, os.path.join(root, kernel_id))
-        if folder is None or os.path.dirname(folder) != root or not os.path.isdir(folder):
-            return
         try:
-            shutil.rmtree(folder)
+            folder = self.kernel_folder(kernel_id)
+        except ValueError:
+            return
+        aside = below(os.path.dirname(folder), f".removed-{kernel_id}-{uuid.uuid4().hex}")
+        removed = [below(os.path.join(self._shared_volume, "artifacts"), kernel_id)]
+        try:
+            os.replace(folder, aside)
+            removed.insert(0, aside)
+        except FileNotFoundError:
+            pass
         except OSError as exc:
-            logger.warning("Could not remove the persisted artifacts of kernel '%s' at %s: %s", kernel_id, folder, exc)
+            logger.warning("Could not set the folder of kernel '%s' aside at %s: %s", kernel_id, aside, exc)
+            removed.insert(0, folder)
+        for path in removed:
+            if os.path.realpath(path) != path or not os.path.isdir(path):
+                continue
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                logger.warning("Could not remove the folder of kernel '%s' at %s: %s", kernel_id, path, exc)
 
     def shutdown_all(self) -> None:
         """Stop and remove all running kernel containers. Called on core shutdown."""

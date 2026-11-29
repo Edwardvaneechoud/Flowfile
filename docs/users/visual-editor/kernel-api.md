@@ -307,7 +307,7 @@ flowfile_ctx.write_catalog_table(new_data, "customers", write_mode="overwrite")
 
 ## Shared Files
 
-Use `flowfile_ctx.get_shared_location()` to write files that are accessible across all Flowfile services and survive container restarts:
+Use `flowfile_ctx.get_shared_location()` to write files that survive container restarts. They are shared by all of your own kernels, and no one else's kernel sees them:
 
 ```python
 # Write a CSV to the shared directory

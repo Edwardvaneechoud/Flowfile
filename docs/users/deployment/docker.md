@@ -293,21 +293,17 @@ Leave `FLOWFILE_KERNEL_IMAGE` empty to use the registry default, or set it to po
 
 A kernel mounts these folders, at the paths `flowfile-core` has them:
 
-- the kernels' shared folder, `/app/internal_storage/temp/kernel_shared`: node inputs and outputs, artifacts and the files written with `flowfile_ctx.get_shared_location()`;
-- of the user data folder, `/app/user_data`: the catalog's tables, the `uploads` and `outputs` folders and its owner's own workspace (`workspaces/<user id>`) when user data is bind-mounted from a host folder, as in the bundled compose, and all of it when user data is a named volume.
+- its own folder of the kernels' shared folder, `/app/internal_storage/temp/kernel_shared/kernels/<kernel id>`: its node inputs and outputs, its persisted artifacts and the files core hands it;
+- its owner's files, `temp/kernel_shared/owners/<user id>`, at `user_files` in that folder: what `flowfile_ctx.get_shared_location()` writes, shared by that person's kernels only;
+- of the user data folder, `/app/user_data`: the catalog's tables, the `uploads` and `outputs` folders and its owner's own workspace (`workspaces/<user id>`).
 
-It mounts nothing else of the internal storage volume. A file elsewhere in user data is read with a Read node.
+It mounts nothing else of either volume, so one person's kernel cannot read another person's kernel folder or files. A file elsewhere in user data is read with a Read node.
 
-!!! warning "A named internal-storage volume needs Docker 26.0"
-    Mounting one folder of a named volume needs Docker Engine 26.0 or newer. On an older Docker, with internal storage on a named volume as in the bundled compose, a kernel does not start and its error says so. Upgrade Docker, or give the shared folder a volume of its own, at the same path in `flowfile-core` and `flowfile-worker`:
+!!! warning "A named volume needs Docker 26.0"
+    Mounting one folder of a named volume needs Docker Engine 26.0 or newer. On an older Docker, with internal storage or user data on a named volume as in the bundled compose, a kernel does not start and its error says so. Upgrade Docker, or bind-mount core's internal storage and user data from host folders, which works on any Docker.
 
-    ```yaml
-    volumes:
-      - flowfile-internal-storage:/app/internal_storage
-      - flowfile-kernel-shared:/app/internal_storage/temp/kernel_shared
-    ```
-
-    Copy what is in `temp/kernel_shared` into the new volume first, because stored artifacts live there. Internal storage that is bind-mounted from a host folder works on any Docker.
+!!! note "Upgrading from a release with one shared kernel folder"
+    A kernel's persisted artifacts move into its own folder the first time it starts. Files written with `get_shared_location()` stay in `temp/kernel_shared/user_files`, which no kernel mounts any more: an administrator moves each person's files into `temp/kernel_shared/owners/<user id>`.
 
 ### Adding extra packages
 
