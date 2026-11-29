@@ -79,7 +79,7 @@ from flowfile_core.schemas.catalog_schema import (
     scd2_system_columns_missing,
 )
 from shared.path_utils import contained_path
-from shared.storage_config import require_flow_in_storage, storage
+from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
 if TYPE_CHECKING:
     from flowfile_core.catalog.access import AccessResolver
@@ -131,6 +131,53 @@ def managed_table_path(file_path: str) -> str | None:
     if resolved is None or resolved == base:
         return None
     return resolved
+
+
+def table_storage_folders() -> tuple[str, str]:
+    """The catalog tables folder as configured and as it resolves, both normalised."""
+    spelled = os.path.normpath(os.path.abspath(storage.catalog_tables_directory))
+    return spelled, os.path.realpath(spelled)
+
+
+def relative_table_path(file_path: str | None, folders: tuple[str, str] | None = None) -> str | None:
+    """Where *file_path* lies below the catalog tables folder, relative to it, spelled and never resolved; ``None``
+    for the folder itself, a path elsewhere or an object-storage URI. *folders* is ``table_storage_folders()``,
+    passed when many paths are placed at once."""
+    if not file_path or _is_cloud_uri(file_path):
+        return None
+    path = os.path.normpath(os.path.abspath(file_path))
+    for folder in folders or table_storage_folders():
+        prefix = folder.rstrip(os.sep) + os.sep
+        if os.path.normcase(path).startswith(os.path.normcase(prefix)):
+            return path[len(prefix) :]
+    return None
+
+
+def plain_table_folder(file_path: str | None) -> str | None:
+    """*file_path* resolved, when it lies strictly under the catalog tables folder; ``None`` when it does not (an
+    object-storage URI, a path elsewhere).
+
+    The tables folder itself may be reached through a link; no folder from there to the table may be one, as a
+    table folder that links elsewhere would hand its reader or writer another table's files.
+
+    Raises:
+        ValueError: The table's folder, or a folder between the tables folder and it, is a symbolic link.
+    """
+    folders = table_storage_folders()
+    relative = relative_table_path(file_path, folders)
+    if relative is None:
+        return None
+    refused = ValueError(
+        f"Catalog table storage {relative} is a link, not a folder of its own; an administrator must replace it."
+    )
+    current = folders[1]
+    for part in relative.split(os.sep):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise refused
+    if os.path.normcase(os.path.realpath(file_path)) != os.path.normcase(current):
+        raise refused
+    return current
 
 
 def catalog_table_location(table_path: str, namespace_id: int | None) -> str | None:
@@ -1535,6 +1582,8 @@ class TableService:
         if existing is not None:
             if write_mode == "error":
                 raise TableExistsError(name=table_name, namespace_id=namespace_id)
+            if is_server_mode():
+                plain_table_folder(existing.file_path)
 
             if write_mode == "overwrite" and getattr(existing, "scd2_config", None):
                 dir_name = f"{table_name}_{uuid4().hex[:8]}"
@@ -1673,7 +1722,8 @@ class TableService:
         Flowfile-managed (under the local catalog tables dir) — external/user-owned
         files are never touched. Virtual tables have no file to delete. Object-storage
         tables are not auto-deleted: the row is removed but the Delta objects remain.
-        Storage another table's record still names, lies in or contains is kept too.
+        Storage another table's record still names, lies in or contains is kept too. A table deleted without its
+        storage is taken out of the kernels' folders (``kernel_tables.forget``), as deleting the storage does.
         """
         table = self.repo.get_table(table_id)
         if table is None:
@@ -1694,6 +1744,10 @@ class TableService:
                     delete_table_storage(storage_path)
             except OSError:
                 logger.warning("Failed to delete materialized storage %s", file_path, exc_info=True)
+        elif file_path:
+            from flowfile_core.catalog.services import kernel_tables
+
+            kernel_tables.forget(file_path)
 
     # Favourites
 

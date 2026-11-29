@@ -157,6 +157,7 @@ def _app_folders() -> list[Path]:
     return [
         storage.ai_sessions_directory,
         storage.catalog_tables_directory,
+        storage.kernel_tables_directory,
         storage.catalog_virtual_results_directory,
         storage.notebooks_directory,
         storage.user_defined_nodes_directory,

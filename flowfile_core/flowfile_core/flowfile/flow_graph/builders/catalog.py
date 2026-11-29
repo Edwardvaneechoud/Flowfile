@@ -11,6 +11,7 @@ from flowfile_core.catalog.delta_utils import (
 )
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
 from flowfile_core.catalog.services.external_catalogs import outside_read_refusal
+from flowfile_core.catalog.services.tables import plain_table_folder
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget, _is_cloud_uri, resolve_for_table
 from flowfile_core.configs.settings import FLOWFILE_COMPUTE_PROTOCOL
 from flowfile_core.database.connection import get_db_context
@@ -62,6 +63,7 @@ from shared.delta_utils import (
     get_delta_head_version,
     scan_delta_changes,
 )
+from shared.storage_config import is_server_mode
 
 PICK_REMOTE_TABLE = "No table on the hub is picked for this reader; pick one."
 
@@ -524,6 +526,8 @@ class CatalogBuildersMixin(GraphMixinBase):
             if _is_cloud_uri(resolved_path):
                 # Cloud catalog table: scan directly (stays lazy ⇒ no collect in core).
                 return self._scan_stored_table(_reader_target, resolved_path, _user_id, _scd2_filter, **scan_kwargs)
+            if is_server_mode():
+                plain_table_folder(resolved_path)
             if is_delta_table(resolved_path):
                 return _apply_scd2_filter(pl.scan_delta(resolved_path, **scan_kwargs))
             return _apply_scd2_filter(pl.scan_parquet(resolved_path))

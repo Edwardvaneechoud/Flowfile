@@ -1,6 +1,7 @@
 """A kernel mounts its own folder of the shared folder, ``kernels/<kernel id>``, and its owner's files at
-``user_files`` in it, and nothing else of the mount those are in. The first tests read the container's run arguments
-(no Docker); the rest run a kernel image over a real volume and a real bind."""
+``user_files`` in it, and nothing else of the mount those are in; on a server, where it saw the catalog tables folder,
+only the tables core showed it, read-only. The first tests read the container's run arguments (no Docker); the rest
+run a kernel image over a real volume and a real bind."""
 
 import os
 import subprocess
@@ -12,6 +13,7 @@ import pytest
 
 from flowfile_core.kernel.manager import _OLD_DOCKER, _SUBPATH_MIN_API, KernelManager, KernelMountRefused
 from flowfile_core.kernel.models import KernelInfo, KernelState
+from shared.storage_config import storage
 
 VOLUME = "flowfile-internal-storage"
 
@@ -139,6 +141,81 @@ def test_a_kernel_on_this_machine_binds_its_folders_and_is_replaced_when_its_bin
     assert "mounts" not in kwargs
     assert not mgr._mounts_changed("k", kernel, SimpleNamespace(labels=dict(kwargs["labels"])))
     assert mgr._mounts_changed("k", kernel, SimpleNamespace(labels={}))
+
+
+def _storage_at(monkeypatch, folder) -> None:
+    """Core's storage and user data at *folder*, so the catalog tables are ``<folder>/catalog_tables`` in every mode."""
+    monkeypatch.setattr(storage, "_base_dir", folder)
+    monkeypatch.setattr(storage, "_user_data_dir", folder)
+
+
+def test_a_kernel_of_a_server_on_this_machine_binds_the_tables_core_shows_it_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "server")
+    _storage_at(monkeypatch, tmp_path)
+    mgr = _manager(tmp_path)
+    mgr._kernel_volume = None
+    kwargs = mgr._build_run_kwargs("k", KernelInfo(id="k", name="k", port=19001), {})
+    assert kwargs["volumes"] == {
+        _shared(tmp_path, "kernels", "k"): {"bind": "/shared", "mode": "rw"},
+        _shared(tmp_path, "owners", "7"): {"bind": "/shared/user_files", "mode": "rw"},
+        os.path.join(str(tmp_path), "kernel_tables", "k"): {"bind": "/catalog_tables", "mode": "ro"},
+    }
+
+
+def test_a_kernel_of_a_server_in_a_container_mounts_the_tables_core_shows_it_read_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    _storage_at(monkeypatch, tmp_path)
+    mounts = _mounts(_manager(tmp_path))
+    assert [m["Target"] for m in mounts] == [
+        _shared(tmp_path, "kernels", "k"),
+        _shared(tmp_path, "kernels", "k", "user_files"),
+        f"{tmp_path}/catalog_tables",
+    ]
+    assert mounts[2] == {
+        "Target": f"{tmp_path}/catalog_tables",
+        "Source": VOLUME,
+        "Type": "volume",
+        "ReadOnly": True,
+        "VolumeOptions": {"Subpath": "kernel_tables/k"},
+    }
+    assert [m["ReadOnly"] for m in mounts[:2]] == [False, False]
+
+
+@pytest.mark.parametrize(
+    ("mode", "via_core"), [("docker", True), ("server", True), ("electron", False), ("package", False)]
+)
+@pytest.mark.parametrize("kernel_volume", [VOLUME, None], ids=["core in a container", "core on this machine"])
+def test_a_kernel_is_told_when_core_shows_it_the_tables(tmp_path, monkeypatch, mode, via_core, kernel_volume):
+    """The tables keep their path in every mode, so the kernel's translation of core's paths is unchanged."""
+    monkeypatch.setenv("FLOWFILE_MODE", mode)
+    mgr = _manager(tmp_path)
+    mgr._kernel_volume = kernel_volume
+    env = mgr._build_kernel_env("k", _kernel())
+    assert env.get("FLOWFILE_KERNEL_TABLES_VIA_CORE") == ("1" if via_core else None)
+    if kernel_volume:
+        assert "FLOWFILE_HOST_CATALOG_TABLES_DIR" not in env
+        assert env["FLOWFILE_KERNEL_CATALOG_TABLES_DIR"] == f"{tmp_path}/catalog_tables"
+    else:
+        assert env["FLOWFILE_HOST_CATALOG_TABLES_DIR"] == f"{tmp_path}/catalog_tables"
+        assert env["FLOWFILE_KERNEL_CATALOG_TABLES_DIR"] == "/catalog_tables"
+
+
+@pytest.mark.parametrize(
+    ("kernel_volume", "server"), [(VOLUME, "docker"), (None, "server")], ids=["core in a container", "on this machine"]
+)
+def test_a_kernel_started_off_a_server_is_started_again_on_one(tmp_path, monkeypatch, kernel_volume, server):
+    _storage_at(monkeypatch, tmp_path)
+    mgr = _manager(tmp_path)
+    mgr._kernel_volume = kernel_volume
+    kernel = KernelInfo(id="k", name="k", port=19001)
+    monkeypatch.setenv("FLOWFILE_MODE", "package")
+    before = SimpleNamespace(labels=dict(mgr._build_run_kwargs("k", kernel, {})["labels"]))
+    assert not mgr._mounts_changed("k", kernel, before)
+
+    monkeypatch.setenv("FLOWFILE_MODE", server)
+    assert mgr._mounts_changed("k", kernel, before)
+    now = SimpleNamespace(labels=dict(mgr._build_run_kwargs("k", kernel, {})["labels"]))
+    assert not mgr._mounts_changed("k", kernel, now)
 
 
 def _docker_ready() -> bool:
@@ -357,3 +434,132 @@ def test_a_kernel_persists_its_artifacts_in_the_folder_its_delete_removes(tmp_pa
         container.remove(force=True)
     mgr._remove_kernel_folder(kernel_id)
     assert not (shared / "kernels" / kernel_id).exists() and not (shared / "artifacts" / kernel_id).exists()
+
+
+def _showable_tables(tables, mirror, mine: str, theirs: str) -> None:
+    """Two tables in the catalog's tables folder, and *mine* shown in a kernel's folder of tables as core shows one:
+    its files hard-linked there. *theirs* is shown to another kernel."""
+    for name in (mine, theirs):
+        (tables / name).mkdir(parents=True)
+        (tables / name / "part-0.parquet").write_text(f"rows of {name}\n")
+    for folder, name in ((mirror, mine), (mirror.parent / "another-kernel", theirs)):
+        (folder / name).mkdir(parents=True)
+        os.link(tables / name / "part-0.parquet", folder / name / "part-0.parquet")
+
+
+def _sees_only_the_tables_core_showed(container, tables: str, own_folder: str, mine: str, theirs: str) -> None:
+    """At *tables* the kernel lists what core showed it and can change nothing of it; *theirs* is nowhere."""
+    assert _ls(container, tables) == [mine]
+    assert container.exec_run(["cat", f"{tables}/{mine}/part-0.parquet"]).output.decode() == f"rows of {mine}\n"
+    def found(name: str) -> list[str]:
+        command = f"find / \\( -path /proc -o -path /sys \\) -prune -o -name '{name}' -print"
+        return container.exec_run(["sh", "-c", command]).output.decode().split()
+
+    assert found(mine) == [f"{tables}/{mine}"]
+    assert found(f"{theirs}*") == []
+    mounts = container.exec_run(["cat", "/proc/mounts"]).output.decode().splitlines()
+    assert not [line for line in mounts if theirs in line]
+    [mounted] = [line.split() for line in mounts if line.split()[1] == tables]
+    assert "ro" in mounted[3].split(","), mounted
+    for command in (
+        ["touch", f"{tables}/planted"],
+        ["rm", f"{tables}/{mine}/part-0.parquet"],
+        ["ln", f"{tables}/{mine}/part-0.parquet", f"{tables}/{mine}/again"],
+        ["ln", f"{tables}/{mine}/part-0.parquet", f"{own_folder}/taken"],
+    ):
+        assert container.exec_run(command).exit_code != 0, command
+    assert _ls(container, f"{tables}/{mine}") == ["part-0.parquet"]
+
+
+def _ffk2_ids() -> tuple[str, str, str]:
+    suffix = uuid.uuid4().hex[:8]
+    return f"ffk2-{suffix}", f"mine-{suffix}", f"theirs-{suffix}"
+
+
+@pytest.mark.kernel
+@pytest.mark.parametrize("core_in_a_container", [False, True], ids=["core on this machine", "core in a container"])
+def test_on_a_server_a_kernel_over_a_bind_sees_only_the_tables_core_showed_it(
+    tmp_path, docker_client, image, monkeypatch, core_in_a_container
+):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker" if core_in_a_container else "server")
+    internal, user = tmp_path / "internal", tmp_path / "user"
+    _storage_at(monkeypatch, user)
+    kernel_id, mine, theirs = _ffk2_ids()
+    mgr = _manager(internal, source=str(internal), mount_type="bind", client=docker_client, owners={kernel_id: 7})
+    mgr._catalog_tables_dir = str(user / "catalog_tables")
+    if core_in_a_container:
+        mgr._catalog_volume, mgr._catalog_volume_type, mgr._catalog_mount_target = str(user), "bind", str(user)
+    else:
+        mgr._kernel_volume = None
+    kernel = _kernel(kernel_id)
+    mgr._kernels = {kernel_id: kernel}
+    if not core_in_a_container:
+        kernel.port = mgr._allocate_port()
+    mgr._prepare_kernel_folder(kernel_id)
+    _showable_tables(user / "catalog_tables", user / "kernel_tables" / kernel_id, mine, theirs)
+    run_kwargs = {**mgr._build_run_kwargs(kernel_id, kernel, {}), "name": kernel_id}
+    container = docker_client.containers.run(image, **run_kwargs)
+    try:
+        tables = str(user / "catalog_tables") if core_in_a_container else "/catalog_tables"
+        own_folder = mgr._kernel_view(kernel_id, mgr.kernel_folder(kernel_id))
+        _sees_only_the_tables_core_showed(container, tables, own_folder, mine, theirs)
+        assert (user / "catalog_tables" / theirs / "part-0.parquet").exists()
+    finally:
+        container.remove(force=True)
+
+
+def _in_ffk2_volume(client, image: str, volume: str, command: str) -> None:
+    """Run *command* over the whole of *volume* at ``/v``, in a container named for this test and removed after."""
+    from docker.types import Mount
+
+    client.containers.run(
+        image,
+        name=f"ffk2-prep-{uuid.uuid4().hex[:8]}",
+        entrypoint=["sh", "-c", command],
+        mounts=[Mount(target="/v", source=volume, type="volume")],
+        remove=True,
+    )
+
+
+@pytest.mark.kernel
+def test_on_a_server_a_kernel_over_a_named_volume_sees_only_the_tables_core_showed_it(
+    tmp_path, docker_client, image, monkeypatch
+):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    internal, user = tmp_path / "internal", tmp_path / "user"
+    _storage_at(monkeypatch, user)
+    kernel_id, mine, theirs = _ffk2_ids()
+    volumes = [docker_client.volumes.create(f"{kernel_id}-{name}") for name in ("internal", "user")]
+    try:
+        mgr = _manager(internal, source=volumes[0].name, client=docker_client, owners={kernel_id: 7})
+        if mgr._subpaths_unsupported:
+            pytest.skip("Docker before 26.0 mounts no folder of a volume")
+        mgr._catalog_tables_dir = str(user / "catalog_tables")
+        mgr._catalog_volume, mgr._catalog_volume_type, mgr._catalog_mount_target = volumes[1].name, "volume", str(user)
+        _in_ffk2_volume(
+            docker_client, image, volumes[0].name, f"mkdir -p /v/temp/kernel_shared/kernels/{kernel_id}/user_files"
+            " /v/temp/kernel_shared/owners/7"
+        )
+        tables, shown, other = "/v/catalog_tables", f"/v/kernel_tables/{kernel_id}", "/v/kernel_tables/another-kernel"
+        _in_ffk2_volume(
+            docker_client,
+            image,
+            volumes[1].name,
+            f"mkdir -p /v/uploads /v/outputs /v/workspaces/7 {tables}/{mine} {tables}/{theirs} {shown}/{mine}"
+            f" {other}/{theirs} && echo 'rows of {mine}' > {tables}/{mine}/part-0.parquet"
+            f" && echo 'rows of {theirs}' > {tables}/{theirs}/part-0.parquet"
+            f" && ln {tables}/{mine}/part-0.parquet {shown}/{mine}/part-0.parquet"
+            f" && ln {tables}/{theirs}/part-0.parquet {other}/{theirs}/part-0.parquet",
+        )
+        kernel = _kernel(kernel_id)
+        run_kwargs = {**mgr._build_run_kwargs(kernel_id, kernel, {}), "name": kernel_id}
+        container = docker_client.containers.run(image, **run_kwargs)
+        try:
+            _sees_only_the_tables_core_showed(
+                container, str(user / "catalog_tables"), mgr.kernel_folder(kernel_id), mine, theirs
+            )
+        finally:
+            container.remove(force=True)
+    finally:
+        for volume in volumes:
+            volume.remove(force=True)

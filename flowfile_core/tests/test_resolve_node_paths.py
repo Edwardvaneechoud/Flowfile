@@ -267,11 +267,27 @@ class TestToKernelPathWindows:
         assert mgr._kernel_view(KID, _WIN_SHARED) == _WIN_SHARED
         assert mgr.to_kernel_path(KID, _WIN_SHARED + r"\kernels\k1") == "/shared"
 
-    def test_windows_catalog_prefix_wins(self):
+    @pytest.mark.parametrize("mode", ["electron", "package"])
+    def test_windows_catalog_prefix_wins(self, monkeypatch, mode):
+        monkeypatch.setenv("FLOWFILE_MODE", mode)
         mgr = _make_manager(_WIN_SHARED)
         mgr._catalog_tables_dir = _WIN_CATALOG
         assert mgr.to_kernel_path(KID, _WIN_CATALOG + r"\orders_ab12") == "/catalog_tables/orders_ab12"
         assert mgr.to_kernel_path(KID, _WIN_CATALOG) == "/catalog_tables"
+
+    @pytest.mark.parametrize("mode", ["docker", "server"])
+    @pytest.mark.parametrize("kernel_volume", [None, "flowfile-internal-storage"])
+    def test_on_a_server_the_catalog_tables_folder_is_no_path_of_the_kernels(self, monkeypatch, mode, kernel_volume):
+        """There a kernel sees only the tables core showed it, in a folder core fills; no path into the tables."""
+        monkeypatch.setenv("FLOWFILE_MODE", mode)
+        mgr = _make_manager("/app/internal_storage/temp/kernel_shared")
+        mgr._kernel_volume = kernel_volume
+        mgr._catalog_tables_dir = "/app/user_data/catalog_tables"
+        for path in ("/app/user_data/catalog_tables/orders_ab12", "/app/user_data/catalog_tables"):
+            with pytest.raises(ValueError, match="is not in kernel 'k1''s folder"):
+                mgr.to_kernel_path(KID, path)
+        outputs = "/app/internal_storage/temp/kernel_shared/kernels/k1/1/5/outputs"
+        assert mgr.to_kernel_path(KID, outputs) == (outputs if kernel_volume else "/shared/1/5/outputs")
 
     def test_windows_unknown_prefix_refused(self):
         mgr = _make_manager(_WIN_SHARED)

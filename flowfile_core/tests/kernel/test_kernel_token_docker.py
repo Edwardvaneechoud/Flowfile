@@ -18,6 +18,7 @@ from cryptography.fernet import Fernet
 from flowfile_core.auth.jwt import get_internal_token
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.kernel import manager as kernel_manager_module
 from flowfile_core.kernel.manager import KernelManager
 from flowfile_core.kernel.models import ExecuteRequest, KernelConfig, KernelState
 from tests.kernel_fixtures import CORE_TEST_PORT
@@ -94,7 +95,7 @@ def _as_an_older_image(kernel_id: str | None) -> str:
 
 
 @pytest.fixture(scope="module")
-def server(kernel_manager_with_core):
+def server(kernel_manager_with_core, tmp_path_factory):
     """A multi-user server with two people: ``owner`` runs a kernel, ``other`` owns a kernel row and a private
     catalog. Yields the manager, the running kernel's id and the names to look for."""
     manager, _ = kernel_manager_with_core
@@ -103,6 +104,8 @@ def server(kernel_manager_with_core):
     names = SimpleNamespace(mine=f"kt_mine_{suffix}", theirs=f"kt_theirs_{suffix}", other_kernel=other_kernel_id)
     patch = pytest.MonkeyPatch()
     patch.setenv("FLOWFILE_MODE", "docker")
+    # A start on a server makes the kernel's folder of tables in the user data folder, here a test folder.
+    patch.setattr(kernel_manager_module.storage, "_user_data_dir", tmp_path_factory.mktemp("user_data"))
     patch.setenv("JWT_SECRET_KEY", "kernel-token-test-secret-key")
     patch.setenv("FLOWFILE_MASTER_KEY", Fernet.generate_key().decode())
     with get_db_context() as db:

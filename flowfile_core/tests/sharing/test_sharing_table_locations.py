@@ -1,8 +1,8 @@
 """A table location named by a caller of ``/catalog/tables/from-data`` or ``/refresh`` is never another person's.
 
 Bob may write his own schema and manage his own table; he still cannot register Alice's table folder, repoint his
-table at it, or have it deleted with his table. A person's sign-in registers no local folder on a shared server; a
-kernel's token, which is how the kernel runtime calls these routes, still does.
+table at it, or have it deleted with his table. A person's sign-in registers no local folder on a shared server, and
+neither does a kernel's token there: a kernel writes a table through core (``POST /catalog/tables/write``).
 """
 
 import uuid
@@ -14,6 +14,7 @@ from flowfile_core import main
 from flowfile_core.auth.jwt import create_kernel_token
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.routes.catalog import KERNEL_WRITES_THROUGH_CORE
 from shared.storage_config import storage
 
 META = {
@@ -93,16 +94,17 @@ def test_a_kernel_cannot_register_another_persons_table_folder(schemas, table_at
 
     resp = _from_data(TestClient(main.app), bob_kernel, schemas["bob"], asked)
 
-    assert resp.status_code == 409
-    assert resp.json()["detail"] == "Another catalog table already uses this location"
+    assert resp.status_code == 403
+    assert resp.json()["detail"] == KERNEL_WRITES_THROUGH_CORE
     assert _registered("bob_t") == 0
 
 
-def test_a_kernel_registers_a_fresh_folder(users, schemas, table_at, bob_kernel):
+def test_a_kernel_registers_no_fresh_folder_on_a_shared_server(users, schemas, table_at, bob_kernel):
     resp = _from_data(TestClient(main.app), bob_kernel, schemas["bob"], storage.catalog_tables_directory / "bob_new")
 
-    assert resp.status_code == 201, resp.text
-    assert resp.json()["owner_id"] == users["bob"].id
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == KERNEL_WRITES_THROUGH_CORE
+    assert _registered("bob_t") == 0
 
 
 def test_a_persons_sign_in_registers_no_local_folder_on_a_shared_server(schemas, table_at, client_for):
@@ -145,13 +147,16 @@ def test_no_one_repoints_their_table_at_another_persons_folder(table_at, client_
     )
 
     assert resp.status_code == 403
-    assert resp.json()["detail"] == "Not authorized to move this table to another folder"
+    expected = (
+        "Not authorized to move this table to another folder" if caller == "person" else KERNEL_WRITES_THROUGH_CORE
+    )
+    assert resp.json()["detail"] == expected
     with get_db_context() as db:
         assert db.get(db_models.CatalogTable, bob_table).file_path == str(bob_dir)
     assert (alice_dir / "_delta_log").is_dir() and (bob_dir / "_delta_log").is_dir()
 
 
-def test_a_kernel_refreshes_its_tables_own_folder(table_at, bob_kernel):
+def test_a_kernel_reports_not_even_its_tables_own_folder_on_a_shared_server(table_at, bob_kernel):
     bob_dir = storage.catalog_tables_directory / "bob_t"
     bob_table = table_at("bob", bob_dir, "bob_t")
 
@@ -159,7 +164,8 @@ def test_a_kernel_refreshes_its_tables_own_folder(table_at, bob_kernel):
         f"/catalog/tables/{bob_table}/refresh", json={"table_path": str(bob_dir), **META}, headers=bob_kernel
     )
 
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == KERNEL_WRITES_THROUGH_CORE
     assert (bob_dir / "_delta_log").is_dir()
 
 

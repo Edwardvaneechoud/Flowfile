@@ -56,16 +56,31 @@ This is configured automatically — no manual setup required beyond mounting th
 
 | Core runs | A kernel mounts |
 |-----------|-----------------|
-| On the host (desktop, Python package, `FLOWFILE_MODE=server`) | Its own folder at `/shared`, its owner's files at `/shared/user_files` and the catalog tables folder at `/catalog_tables` |
-| In a container (`FLOWFILE_MODE=docker`) | Its own folder with its owner's files in it and, of the user data folder, the catalog tables, `uploads`, `outputs` and the owner's workspace, each at the path Core has it |
+| On the host, off a server (desktop, Python package) | Its own folder at `/shared`, its owner's files at `/shared/user_files` and the catalog tables folder at `/catalog_tables`, read-write |
+| On the host, as a server (`FLOWFILE_MODE=server`) | Its own folder at `/shared`, its owner's files at `/shared/user_files` and, read-only at `/catalog_tables`, its own folder of tables (see [Catalog tables on a multi-user server](#catalog-tables-on-a-multi-user-server)) |
+| In a container (`FLOWFILE_MODE=docker`) | Its own folder with its owner's files in it and, of the user data folder, `uploads`, `outputs` and the owner's workspace, each at the path Core has it; read-only at the path Core has the catalog tables folder, its own folder of tables |
 
 The shared folder is `<internal storage>/temp/kernel_shared`, and a kernel mounts two folders of it. Its own folder, `kernels/<kernel id>`, holds its node inputs and outputs, notebook session results, persisted artifacts, artifact staging, the global artifacts it downloads and the view snapshots it reads; every path Core hands the kernel lies in it. Its owner's folder, `owners/<user id>`, mounted at `user_files` in it, holds the files of `flowfile_ctx.get_shared_location()`: all of one person's kernels share them, and no one else's kernel sees them.
 
-In a container, Core finds the mount that holds the shared folder (`_discover_volume_for_path`) and gives the kernel those two folders and nothing else of the mount (`_folder_mount`): subpaths of a named volume or the matching subfolders of a bind. The path is the same in Core, the worker and the kernel, so no path is translated. Of the user data mount the kernel gets the catalog tables folder, `uploads`, `outputs` and its owner's workspace the same way (`_user_data_mounts`).
+In a container, Core finds the mount that holds the shared folder (`_discover_volume_for_path`) and gives the kernel those two folders and nothing else of the mount (`_folder_mount`): subpaths of a named volume or the matching subfolders of a bind. The path is the same in Core, the worker and the kernel, so no path is translated. Of the user data mount the kernel gets `uploads`, `outputs`, its owner's workspace and, off a server, the catalog tables folder the same way (`_user_data_mounts`).
 
 A subpath needs Docker Engine 26.0 (API 1.45). On an older Docker a kernel whose folders are inside a named volume does not start (`KernelMountRefused`); Core never mounts the whole volume instead.
 
 Core makes the folders before a start (`_prepare_kernel_folder`) and takes in what an earlier release kept: `artifacts/<kernel id>`, and on a desktop `user_files`. A kernel's container carries a digest of its mounts as the label `flowfile_mounts`, in every mode. Core removes a container of its own install whose label differs when it starts or when it adopts the container, so a kernel that an earlier release left running starts again with today's mounts.
+
+### Catalog tables on a multi-user server
+
+On a multi-user server (`FLOWFILE_MODE` `docker` or `server`, `shared.storage_config.is_server_mode()`) a kernel does not mount the catalog tables folder. Core keeps a folder of tables per kernel, `storage.kernel_tables_folder(<kernel id>)` in `storage.kernel_tables_directory`: `kernel_tables` beside the tables folder, or `kernel_tables` in the kernels' shared folder when the tables folder is a mount of its own (`is_mount_point`). The kernel mounts its folder read-only where the tables folder would be (`_kernel_tables_mount` in a container, a read-only bind at `/catalog_tables` on the host), and its container gets `FLOWFILE_KERNEL_TABLES_VIA_CORE=1`. The folder is one of the app's own folders (`workspace._app_folders`), so no one reaches it through the Shared folder of the file browser or a Read node.
+
+**Reading.** When a kernel asks the catalog for a table (`GET /catalog/tables/resolve`, `GET /catalog/tables/{id}`) and its owner may use it, Core puts the table's files into the kernel's folder (`catalog/services/kernel_tables.py::show`, through `shared.path_utils.mirror_folder`): hard links, or copies where the filesystem refuses a link, at the table's place relative to the tables folder, so the path the catalog answers is the path the kernel reads. A Delta table's data files and the folders of its log go in before the log files that name them, and `_last_checkpoint` is left out. `read_catalog_table` scans the folder lazily and `delta_version` reads an earlier commit, as on a desktop. A table outside the tables folder (on object storage) is read as on any core. A catalog page's SQL cell asks `GET /catalog/tables/{id}` for each table its query names (`catalog_lookup.catalog_sql_tables`).
+
+**What leaves the folder.** Core empties it when the kernel's container starts anew (`_empty_kernel_tables`) and removes it with the kernel (`_remove_kernel_folder`). A table leaves every kernel's folder when its storage or its record is deleted (`kernel_tables.forget`). `kernel_tables.recheck` takes out each table the owner may not read now: at once when a share, a group membership, a group or an account is removed or disabled or a table moves to another schema, and after a show at most once per 30 seconds for a kernel (`RECHECK_EVERY_SECONDS`); the kernel of an owner who is gone or disabled keeps nothing.
+
+**Writing.** `flowfile_ctx.write_catalog_table` writes the frame as Parquet into `catalog_writes` in the kernel's own folder (a LazyFrame is streamed to the file with `sink_parquet`) and calls `POST /catalog/tables/write` with the table name, namespace id, write mode, merge keys, description and the file's name (`CatalogTableKernelWrite`). Only a kernel calls the route (403 for anyone else). Core checks access first (`CatalogService.table_write_target`: manage on an existing table, a writable schema for a new one), takes the file out of the kernel's folder to `node_outputs/<kernel id>/catalog_writes` in the shared folder (`shared.path_utils.take_from_folder`, no link followed) and has the compute backend write the Delta table with the operations the Write to Catalog node uses (`delta_write`, `delta_merge`; `flow_graph/catalog_write.py::write_staged_table`), then registers or updates the table's record. The backend must read this server's files, since the plan scans the staged file. A refusal reaches the cell as `PermissionError` (403), `FileNotFoundError` (404), `FileExistsError` (409) or `ValueError` (422). `POST /catalog/tables/from-data` answers a kernel that names a folder under the tables folder with 403, and `/refresh` answers every kernel with 403.
+
+**Links.** On a server Core refuses a table whose folder is a symbolic link, or lies below one, wherever it uses the table's path (`catalog/services/tables.py::plain_table_folder`): the Catalog Reader, the Write to Catalog node's destination, a stored table's scan (`virtual_tables.stored_table_scan`) and the kernel's folder of tables.
+
+A kernel image older than 0.7.2 on such a server reads a table it names and cannot write one: its write stops on the read-only folder.
 
 ### Environment Variables Passed to Kernels
 
@@ -76,6 +91,7 @@ FLOWFILE_KERNEL_TOKEN="{this kernel's own token}"
 FLOWFILE_KERNEL_ID="{kernel_id}"
 FLOWFILE_HOST_SHARED_DIR="{the kernel's own folder}"   # local mode only
 FLOWFILE_KERNEL_SHARED_DIR="{that folder as the kernel sees it}"
+FLOWFILE_KERNEL_TABLES_VIA_CORE="1"   # multi-user server only
 PERSISTENCE_ENABLED="true|false"
 PERSISTENCE_PATH="{that folder's artifacts}"
 RECOVERY_MODE="lazy|eager|clear"
@@ -334,7 +350,7 @@ The kernel sends its token in `X-Internal-Token`, the header a kernel has always
 
 - **Process isolation** — Each kernel runs in its own Docker container
 - **Resource limits** — Memory (`mem_limit`) and CPU (`nano_cpus`) are enforced by Docker
-- **Filesystem isolation** — A kernel mounts its own folder of the shared folder, its owner's files and the catalog tables folder (with Core in a container, also `uploads`, `outputs` and its owner's workspace) and no other host folder, see [Mounts](#mounts); a notebook kernel reads files, catalog tables, flow files and custom node sources through core
+- **Filesystem isolation** — A kernel mounts its own folder of the shared folder, its owner's files and the catalog tables folder, or on a multi-user server, read-only in its place, a folder holding only the tables Core showed it (with Core in a container, also `uploads`, `outputs` and its owner's workspace), and no other host folder, see [Mounts](#mounts) and [Catalog tables on a multi-user server](#catalog-tables-on-a-multi-user-server); a notebook kernel reads files, catalog tables, flow files and custom node sources through core
 - **User ownership** — Each kernel is owned by the user who created it; other users cannot access it
 
 ### Trust Boundaries

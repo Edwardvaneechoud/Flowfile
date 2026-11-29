@@ -15,7 +15,7 @@ import re
 import shutil
 import stat
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import PureWindowsPath
 
 
@@ -249,6 +249,186 @@ def put_in_folder(
             raise
     if not copy:
         os.unlink(source)
+
+
+_MIRROR_TEMPORARY = ".ffmirror-"
+_LINK_REFUSED = frozenset(
+    {errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EPERM)}
+)
+_LINK_KWARGS = {"follow_symlinks": False} if hasattr(os, "link") and os.link in os.supports_follow_symlinks else {}
+
+
+def mirror_folder(
+    source: str | os.PathLike,
+    dest: str | os.PathLike,
+    *,
+    leave_out: Collection[str] = (),
+    only: Collection[str] | None = None,
+) -> None:
+    """Make *dest*, a folder only core writes, hold the regular files of *source*, a file or a folder tree.
+
+    Each file is a hard link to the source's or, where the link is refused (another filesystem, one without links,
+    too many links, no ``os.link``), a copy keeping its mtime. A file already there with the source's inode, or a
+    copy with its size and mtime, is kept; anything else is linked or copied to a temporary name beside it and moved
+    into place, so a reader never sees half a file. Nothing in *source* is followed: a link, to a file or a folder,
+    and anything that is neither a regular file nor a real folder is skipped. A mirrored entry is removed once its
+    source holds nothing to mirror there, looked at again just before it goes, so a pass running beside this one
+    keeps what it just mirrored; a source file gone during the walk (a vacuum) is skipped. Plain paths throughout,
+    so it works where ``dir_fd`` is missing (Windows).
+
+    *leave_out* names top-level entries of *source* that are not mirrored and stay in *dest* as they are. With
+    *only*, exactly those regular files of the folder *source* (no subfolder) are mirrored and every other entry of
+    *dest* is removed. A missing *source* removes *dest*. ValueError when *source* is a link, or neither a file nor
+    a folder (a folder, with *only*).
+    """
+    source, dest = os.fspath(source), os.fspath(dest)
+    held = _lstat_or_none(source)
+    if held is None:
+        _remove_entry(dest)
+        return
+    if stat.S_ISREG(held.st_mode) and only is None:
+        os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
+        _mirror_file(source, dest)
+        return
+    if not stat.S_ISDIR(held.st_mode):
+        raise ValueError(f"{source} is not a folder of its own")
+    _mirror_entries(source, dest, frozenset(leave_out), None if only is None else frozenset(only))
+
+
+def _lstat_or_none(path: str) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _remove_entry(path: str) -> None:
+    """Remove the file, link or folder tree at *path*, if anything is there."""
+    held = _lstat_or_none(path)
+    if held is None:
+        return
+    if stat.S_ISDIR(held.st_mode):
+        shutil.rmtree(path, ignore_errors=True)
+        return
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+
+
+def _scanned(folder: str) -> list[os.DirEntry]:
+    try:
+        with os.scandir(folder) as entries:
+            return list(entries)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _mirrorable(path: str) -> bool:
+    held = _lstat_or_none(path)
+    return held is not None and (stat.S_ISREG(held.st_mode) or stat.S_ISDIR(held.st_mode))
+
+
+def _mirror_entries(source: str, dest: str, leave_out: frozenset[str], only: frozenset[str] | None) -> bool:
+    """Mirror the real folder *source* into *dest* (``mirror_folder``); False when *source* was gone by then."""
+    folder = _lstat_or_none(source)
+    if folder is None or not stat.S_ISDIR(folder.st_mode):
+        return False
+    held = _lstat_or_none(dest)
+    if held is not None and not stat.S_ISDIR(held.st_mode):
+        os.unlink(dest)
+    os.makedirs(dest, exist_ok=True)
+    mirrored = set(leave_out)
+    for entry in _scanned(source):
+        if entry.name in leave_out or (only is not None and entry.name not in only):
+            continue
+        target = os.path.join(dest, entry.name)
+        try:
+            if entry.is_symlink():
+                continue
+            if only is None and entry.is_dir(follow_symlinks=False):
+                if _mirror_entries(entry.path, target, frozenset(), None):
+                    mirrored.add(entry.name)
+            elif entry.is_file(follow_symlinks=False) and _mirror_file(entry.path, target):
+                mirrored.add(entry.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    for name in os.listdir(dest):
+        if name in mirrored or (only is None and _mirrorable(os.path.join(source, name))):
+            continue
+        _remove_entry(os.path.join(dest, name))
+    return True
+
+
+def _same_file(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
+def _link(source: str, temporary: str) -> bool:
+    """Hard-link *source* to *temporary*; False when the filesystem refuses a link or the platform has none."""
+    if not hasattr(os, "link"):
+        return False
+    try:
+        os.link(source, temporary, **_LINK_KWARGS)
+    except OSError as exc:
+        if exc.errno in _LINK_REFUSED:
+            return False
+        raise
+    return True
+
+
+def _copy_regular(source: str, temporary: str) -> bool:
+    """Copy the regular file *source* to the new file *temporary* with its mtime; False when it is no regular file."""
+    binary = getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | binary)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return False
+        raise
+    with open(fd, "rb") as src:
+        held = os.fstat(src.fileno())
+        if not stat.S_ISREG(held.st_mode):
+            return False
+        mode = stat.S_IMODE(held.st_mode) | stat.S_IWUSR
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, mode), "wb") as out:
+            shutil.copyfileobj(src, out)
+    os.utime(temporary, ns=(held.st_atime_ns, held.st_mtime_ns))
+    return True
+
+
+def _mirror_file(source: str, target: str) -> bool:
+    """Put the regular file *source* at *target* (``mirror_folder``); False when it is gone or no regular file."""
+    held = _lstat_or_none(source)
+    if held is None or not stat.S_ISREG(held.st_mode):
+        return False
+    present = _lstat_or_none(target)
+    if present is not None and stat.S_ISREG(present.st_mode) and _same_file(present, held):
+        return True
+    temporary = os.path.join(os.path.dirname(target), f"{_MIRROR_TEMPORARY}{uuid.uuid4().hex}")
+    try:
+        if _link(source, temporary):
+            if not _same_file(os.lstat(temporary), held):
+                os.unlink(temporary)
+                return False
+        elif (
+            present is not None
+            and stat.S_ISREG(present.st_mode)
+            and (present.st_size, present.st_mtime_ns) == (held.st_size, held.st_mtime_ns)
+        ):
+            return True
+        elif not _copy_regular(source, temporary):
+            return False
+        if present is not None and stat.S_ISDIR(present.st_mode):
+            shutil.rmtree(target, ignore_errors=True)
+        os.replace(temporary, target)
+    except FileNotFoundError:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        return False
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    return True
 
 
 def file_name(path: str | os.PathLike) -> str:

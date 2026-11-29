@@ -534,6 +534,22 @@ class CatalogTableFromDataCreate(BaseModel):
     size_bytes: int | None = None
 
 
+class CatalogTableKernelWrite(BaseModel):
+    """A frame a kernel of a multi-user server staged for core to write into a catalog table.
+
+    Used by the kernel runtime's ``flowfile_ctx.write_catalog_table`` where a kernel cannot write the catalog tables
+    folder: the kernel writes the frame as Parquet in ``catalog_writes`` of its own folder and names it by ``file``,
+    a bare file name; core checks access, takes the file and writes it as the Catalog Writer node would.
+    """
+
+    name: str
+    namespace_id: int
+    write_mode: Literal["overwrite", "append", "upsert", "update", "delete", "error"] = "overwrite"
+    merge_keys: list[str] | None = None
+    description: str | None = None
+    file: str
+
+
 class CatalogTableRefreshRequest(BaseModel):
     """Refresh the metadata of an existing catalog table after an in-place data write.
 

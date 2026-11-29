@@ -11,6 +11,7 @@ from typing import Literal
 from shared.path_utils import below
 
 _KERNEL_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
+_MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 DirectoryOptions = Literal[
     "temp_directory",
@@ -56,6 +57,34 @@ def kernel_folder(shared: str | os.PathLike, kernel_id: str) -> str:
     if not isinstance(kernel_id, str) or not _KERNEL_ID.match(kernel_id) or kernel_id in (".", ".."):
         raise ValueError(f"Kernel id {kernel_id!r} does not name a folder of its own")
     return below(os.path.join(os.fspath(shared), "kernels"), kernel_id)
+
+
+def _mount_points() -> set[str] | None:
+    """Every mount point this process sees (Linux, ``/proc/self/mountinfo``); ``None`` where that file is missing."""
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as lines:
+            fields = [line.split(" ") for line in lines]
+    except OSError:
+        return None
+    return {_MOUNT_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), row[4]) for row in fields if len(row) > 4}
+
+
+def is_mount_point(path: str | os.PathLike) -> bool:
+    """Whether *path* is a mount of its own, a bind of a folder of its parent's filesystem included, which
+    ``os.path.ismount`` cannot tell; that is the answer where the process has no mount table to read."""
+    points = _mount_points()
+    if points is None:
+        return os.path.ismount(path)
+    return os.path.realpath(path) in points
+
+
+def kernel_tables_folder(root: str | os.PathLike, kernel_id: str) -> str:
+    """The folder of *root* that holds the catalog tables core showed one kernel: ``<root>/<kernel id>``, mounted
+    read-only into that kernel at the tables folder's path. ValueError for an id :func:`kernel_folder`
+    refuses."""
+    if not isinstance(kernel_id, str) or not _KERNEL_ID.match(kernel_id) or kernel_id in (".", ".."):
+        raise ValueError(f"Kernel id {kernel_id!r} does not name a folder of its own")
+    return below(os.fspath(root), kernel_id)
 
 
 def owner_folder(shared: str | os.PathLike, user_id: int) -> str:
@@ -284,6 +313,22 @@ class FlowfileStorage:
         return self.base_directory / "catalog_tables"
 
     @property
+    def kernel_tables_directory(self) -> Path:
+        """Where core keeps, per kernel of a multi-user server, the catalog tables it showed that kernel.
+
+        Beside the tables folder, so a table's files are shown as hard links; in the kernels' shared folder when
+        the tables folder is a mount of its own, where they are copied.
+        """
+        tables = self.catalog_tables_directory
+        if is_mount_point(tables):
+            return self.shared_directory / "kernel_tables"
+        return tables.parent / "kernel_tables"
+
+    def kernel_tables_folder(self, kernel_id: str) -> Path:
+        """One kernel's folder in :attr:`kernel_tables_directory` (:func:`kernel_tables_folder`)."""
+        return Path(kernel_tables_folder(self.kernel_tables_directory, kernel_id))
+
+    @property
     def catalog_virtual_results_directory(self) -> Path:
         """Worker-side IPC cache for materialised flow-virtual tables."""
         if _is_docker_mode():
@@ -431,7 +476,7 @@ class FlowfileStorage:
         shared = self.shared_directory
         _sweep_inside(
             shared,
-            {"global_artifacts", "artifacts", "user_files", "owners", "kernels"},
+            {"global_artifacts", "artifacts", "user_files", "owners", "kernels", "kernel_tables"},
             {"artifact_staging", "catalog_virtual_results", "node_outputs"},
             cutoff_time,
         )
@@ -445,7 +490,7 @@ class FlowfileStorage:
                 _sweep_inside(
                     folder,
                     {"artifacts", "user_files"},
-                    {"artifact_staging", "catalog_virtual_results", "global_artifacts"},
+                    {"artifact_staging", "catalog_virtual_results", "global_artifacts", "catalog_writes"},
                     cutoff_time,
                 )
 

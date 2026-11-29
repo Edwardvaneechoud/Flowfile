@@ -37,7 +37,11 @@ def test_a_kernel_on_this_machine_is_published_on_the_loopback_only(tmp_path, mo
 
 
 def test_a_kernel_on_cores_docker_network_publishes_no_port(tmp_path, monkeypatch):
+    from shared.storage_config import storage
+
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    # The folder of tables core shows the kernel on a server, in the volume core has at tmp_path.
+    monkeypatch.setattr(storage, "_user_data_dir", tmp_path)
     mgr = _manager(tmp_path, volume="flowfile-storage", network="flowfile-network")
     kernel = KernelInfo(id="k", name="k")
     mgr._kernels = {"k": kernel}
