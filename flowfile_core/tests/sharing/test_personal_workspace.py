@@ -201,7 +201,15 @@ class TestTheServersOwnFolders:
 
     @pytest.mark.parametrize(
         "folder",
-        ["ai_sessions", "catalog_tables", "catalog_virtual_results", "notebooks", "projects", "user_defined_nodes"],
+        [
+            "ai_sessions",
+            "catalog_tables",
+            "catalog_virtual_results",
+            "kernel_tables",
+            "notebooks",
+            "projects",
+            "user_defined_nodes",
+        ],
     )
     def test_the_apps_own_folders_are_not_in_the_shared_folder(self, alice, users, tmp_path, folder):
         (tmp_path / folder / "7").mkdir(parents=True)

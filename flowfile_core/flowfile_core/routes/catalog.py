@@ -78,7 +78,7 @@ from flowfile_core.catalog import (
     table_sources,
 )
 from flowfile_core.catalog.access import AccessResolver
-from flowfile_core.catalog.services import external_catalogs
+from flowfile_core.catalog.services import external_catalogs, kernel_tables
 from flowfile_core.catalog.services.tables import catalog_table_location, managed_table_path
 from flowfile_core.catalog.validators import validate_cron_expression, validate_cron_timezone
 from flowfile_core.configs import logger
@@ -329,6 +329,14 @@ def _kernel_table_path(table_path: str, namespace_id: int | None = None) -> str:
     if resolved is None:
         raise HTTPException(403, "Access denied: table_path must be a table directory in the catalog's storage")
     return resolved
+
+
+def _show_to_kernel(kernel_id: str | None, table: CatalogTableOut) -> CatalogTableOut:
+    """*table*, after the calling kernel of a multi-user server was shown its files (``kernel_tables.show``) when it
+    is a physical table on this server's disk."""
+    if kernel_id is not None and table.table_type == "physical" and table.file_path:
+        kernel_tables.show(kernel_id, table.file_path)
+    return table
 
 
 def _stale_token(value):
@@ -1042,6 +1050,7 @@ def resolve_table(
     namespace_id: int | None = None,
     strict: bool = False,
     kernel_owner: int | None = Depends(kernel_owner_id),
+    kernel_id: str | None = Depends(kernel_folder_id),
     current_user=Depends(get_user_or_internal_service),
     service: CatalogService = Depends(get_catalog_service),
     db: Session = Depends(get_db),
@@ -1053,6 +1062,7 @@ def resolve_table(
     For a kernel, a name this machine's catalog does not hold is looked up next in the catalogs kept elsewhere
     (``external_catalogs.kernel_table``: a view, or a 422 with the refusal's sentence), then among the tables of its
     owner's remote catalogs, where a negative ``namespace_id`` names a namespace (``table_sources.kernel_table``).
+    A table of this catalog is shown to the calling kernel (``_show_to_kernel``).
     """
     if kernel_owner is not None and namespace_id is not None and namespace_id < 0:
         in_namespace = table_sources.kernel_table(kernel_owner, q, namespace_id)
@@ -1075,17 +1085,18 @@ def resolve_table(
         if elsewhere is None:
             raise
         return ResolveTableResult(table=elsewhere)
-    return ResolveTableResult(table=table_out, warnings=warnings)
+    return ResolveTableResult(table=_show_to_kernel(kernel_id, table_out), warnings=warnings)
 
 
 @router.get("/tables/{table_id}", response_model=CatalogTableOut)
 @handle_catalog_exceptions()
 def get_table(
     table_id: int,
+    kernel_id: str | None = Depends(kernel_folder_id),
     current_user=Depends(get_user_or_internal_service),
     service: CatalogService = Depends(get_catalog_service),
 ):
-    return service.get_table(table_id, user_id=current_user.id)
+    return _show_to_kernel(kernel_id, service.get_table(table_id, user_id=current_user.id))
 
 
 @router.put("/tables/{table_id}", response_model=CatalogTableOut)

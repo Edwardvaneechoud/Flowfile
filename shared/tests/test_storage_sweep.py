@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from shared import storage_config
 from shared.storage_config import storage
 
 DAYS = 24 * 3600
@@ -118,6 +119,34 @@ def test_a_kernels_folder_outlives_a_sweep_and_keeps_its_artifacts_and_its_owner
     assert sorted(p.name for p in (shared / "kernels").iterdir()) == ["k1"]
 
 
+def test_the_tables_core_showed_kernels_outlive_a_sweep_with_what_is_in_them(shared):
+    """Where the tables folder is a mount of its own, core shows a kernel its tables in the shared folder."""
+    folder = shared / "kernel_tables" / "k1"
+    kept = _write(folder / "orders" / "part-0.parquet")
+    inode = folder.stat().st_ino
+    _age_tree(shared, 30)
+
+    storage.cleanup_directories()
+
+    assert kept.exists()
+    assert folder.stat().st_ino == inode
+
+
+def test_a_kernels_catalog_writes_folder_stays_while_an_old_write_in_it_goes(shared):
+    folder = shared / "kernels" / "k1" / "catalog_writes"
+    old = _write(folder / "orders-1" / "part-0.parquet")
+    _age_tree(shared, 2)
+    fresh = _write(folder / "orders-2" / "part-0.parquet")
+    _age(folder, 2)
+    inode = folder.stat().st_ino
+
+    storage.cleanup_directories()
+
+    assert folder.stat().st_ino == inode
+    assert not old.exists() and not old.parent.exists()
+    assert fresh.exists()
+
+
 @pytest.mark.skipif(os.utime not in os.supports_follow_symlinks, reason="a link's own times cannot be set here")
 def test_a_link_a_kernel_made_is_removed_and_never_followed(shared, tmp_path):
     stored = _write(storage.global_artifacts_directory / "7" / "model.pkl")
@@ -141,3 +170,26 @@ def test_the_rest_of_the_temp_folder_is_swept_as_before(shared):
 
     assert not stale.exists()
     assert fresh.exists()
+
+
+def test_the_tables_shown_to_kernels_lie_beside_the_tables_folder_unless_it_is_a_mount_of_its_own(shared, monkeypatch):
+    tables = storage.catalog_tables_directory
+    monkeypatch.setattr(storage_config, "_mount_points", lambda: {"/", os.path.realpath(shared)})
+    assert storage.kernel_tables_directory == tables.parent / "kernel_tables"
+    assert storage.kernel_tables_folder("k1") == tables.parent / "kernel_tables" / "k1"
+
+    tables.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(storage_config, "_mount_points", lambda: {"/", os.path.realpath(tables)})
+    assert storage.kernel_tables_directory == shared / "kernel_tables"
+
+
+def test_without_a_mount_table_the_platform_says_what_a_mount_is(shared, monkeypatch):
+    monkeypatch.setattr(storage_config, "_mount_points", lambda: None)
+    assert storage_config.is_mount_point(os.path.abspath(os.sep))
+    assert not storage_config.is_mount_point(shared)
+
+
+@pytest.mark.parametrize("kernel_id", ["", ".", "..", "a/b", "a\\b"])
+def test_an_id_that_names_no_folder_of_its_own_gets_no_tables_folder(shared, kernel_id):
+    with pytest.raises(ValueError):
+        storage.kernel_tables_folder(kernel_id)

@@ -42,6 +42,7 @@ from flowfile_core.kernel.models import (
     KernelState,
     ResolvedPackage,
 )
+from shared.storage_config import storage
 
 
 def _bare_manager() -> KernelManager:
@@ -995,6 +996,12 @@ class TestKernelFolder:
     """A kernel's own folder: made before it starts, with what a core from before a folder per kernel kept taken
     in, named in its environment, and removed with the kernel, nothing else. Real files."""
 
+    @pytest.fixture(autouse=True)
+    def _storage_here(self, tmp_path, monkeypatch):
+        """Core's storage and user data in *tmp_path*, where a start on a server makes the folder of tables."""
+        monkeypatch.setattr(storage, "_base_dir", tmp_path / "storage")
+        monkeypatch.setattr(storage, "_user_data_dir", tmp_path / "storage")
+
     @staticmethod
     def _manager(tmp_path) -> KernelManager:
         mgr = _bare_manager()
@@ -1143,6 +1150,159 @@ class TestKernelFolder:
         assert env["FLOWFILE_KERNEL_SHARED_DIR"] == str(tmp_path / "kernels" / "k1")
         assert env["PERSISTENCE_PATH"] == str(tmp_path / "kernels" / "k1" / "artifacts")
         assert env["KERNEL_ID"] == env["FLOWFILE_KERNEL_ID"] == "k1"
+
+    @pytest.mark.parametrize(
+        ("mode", "via_core"), [("server", "1"), ("docker", "1"), ("electron", None), ("package", None)]
+    )
+    def test_a_kernel_on_this_machine_sees_the_tables_at_one_path_and_is_told_who_fills_it(
+        self, tmp_path, monkeypatch, mode, via_core
+    ):
+        monkeypatch.setenv("FLOWFILE_MODE", mode)
+        env = self._manager(tmp_path)._build_kernel_env("k1", _kernel("k1"))
+
+        assert env["FLOWFILE_HOST_CATALOG_TABLES_DIR"] == str(tmp_path / "catalog_tables")
+        assert env["FLOWFILE_KERNEL_CATALOG_TABLES_DIR"] == "/catalog_tables"
+        assert env.get("FLOWFILE_KERNEL_TABLES_VIA_CORE") == via_core
+
+    def test_a_start_on_a_server_makes_the_folder_of_tables_and_catalog_writes(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("FLOWFILE_MODE", "server")
+        mgr = self._manager(tmp_path)
+
+        mgr._prepare_kernel_folder("k1")
+
+        assert (tmp_path / "storage" / "kernel_tables" / "k1").is_dir()
+        assert (tmp_path / "kernels" / "k1" / "catalog_writes").is_dir()
+
+    @pytest.mark.parametrize("mode", ["electron", "package"])
+    def test_a_start_off_a_server_makes_neither(self, tmp_path, monkeypatch, mode):
+        monkeypatch.setenv("FLOWFILE_MODE", mode)
+        mgr = self._manager(tmp_path)
+
+        mgr._prepare_kernel_folder("k1")
+
+        assert not (tmp_path / "storage" / "kernel_tables").exists()
+        assert not (tmp_path / "kernels" / "k1" / "catalog_writes").exists()
+
+    def test_a_link_where_catalog_writes_goes_is_removed(self, tmp_path, monkeypatch):
+        """The kernel writes in its own folder, so core makes ``catalog_writes`` there itself, a folder of its own."""
+        monkeypatch.setenv("FLOWFILE_MODE", "server")
+        mgr = self._manager(tmp_path)
+        elsewhere = self._file(tmp_path.parent / f"{tmp_path.name}-elsewhere" / "secret.txt").parent
+        (tmp_path / "kernels" / "k1").mkdir(parents=True)
+        (tmp_path / "kernels" / "k1" / "catalog_writes").symlink_to(elsewhere, target_is_directory=True)
+
+        mgr._prepare_kernel_folder("k1")
+
+        made = tmp_path / "kernels" / "k1" / "catalog_writes"
+        assert made.is_dir() and not made.is_symlink()
+        assert [p.name for p in elsewhere.iterdir()] == ["secret.txt"]
+
+    def test_delete_removes_the_folder_of_tables_core_showed_the_kernel(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("FLOWFILE_MODE", "server")
+        mgr = self._manager(tmp_path)
+        mgr._kernels["k1"] = _kernel("k1")
+        table = self._file(tmp_path / "storage" / "catalog_tables" / "t" / "part-0.parquet")
+        shown = tmp_path / "storage" / "kernel_tables" / "k1" / "t" / "part-0.parquet"
+        shown.parent.mkdir(parents=True)
+        os.link(table, shown)
+        kept = self._file(tmp_path / "storage" / "kernel_tables" / "k2" / "t" / "part-0.parquet")
+
+        _run(mgr.delete_kernel("k1"))
+
+        assert not (tmp_path / "storage" / "kernel_tables" / "k1").exists()
+        assert table.read_text() == "x" and kept.exists()
+
+
+def _api_error(status_code: int) -> docker.errors.APIError:
+    response = MagicMock()
+    response.status_code = status_code
+    return docker.errors.APIError("conflict", response=response, explanation="conflict")
+
+
+class TestTheFolderOfTablesAtAStart:
+    """On a server the folder of tables core shows a kernel is emptied when a kernel process starts anew (a container
+    made, or a stopped one started again) and left as it is for a container found running. Real files; Docker is a
+    fake, and the kernel has no row, so the token calls are stubbed."""
+
+    @staticmethod
+    def _manager(tmp_path, monkeypatch, mode: str = "server") -> KernelManager:
+        monkeypatch.setenv("FLOWFILE_MODE", mode)
+        monkeypatch.setattr(storage, "_base_dir", tmp_path / "storage")
+        mgr = _bare_manager()
+        mgr._shared_volume = str(tmp_path / "shared")
+        mgr._catalog_tables_dir = str(tmp_path / "storage" / "catalog_tables")
+        kernel = _kernel("k1")
+        kernel.port = 19005
+        mgr._kernels["k1"] = kernel
+        mgr._kernel_owners["k1"] = 7
+        mgr._kernel_run = MagicMock(return_value=("run-id", "run-token"))
+        mgr._begin_kernel_run = MagicMock(return_value=True)
+        mgr._wait_for_healthy_sync = MagicMock()
+        mgr._docker.images.get.return_value = MagicMock(id="sha256:desired")
+        return mgr
+
+    @staticmethod
+    def _shown(tmp_path):
+        """What core showed k1's run before: a table's file hard-linked, a stray file, and a link out."""
+        table = tmp_path / "storage" / "catalog_tables" / "t" / "part-0.parquet"
+        table.parent.mkdir(parents=True)
+        table.write_text("rows")
+        folder = tmp_path / "storage" / "kernel_tables" / "k1"
+        (folder / "t").mkdir(parents=True)
+        os.link(table, folder / "t" / "part-0.parquet")
+        (folder / "stray.txt").write_text("x")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "kept.txt").write_text("kept")
+        (folder / "planted").symlink_to(elsewhere, target_is_directory=True)
+        return folder, table, elsewhere
+
+    @staticmethod
+    def _container(status: str):
+        container = MagicMock()
+        container.id = container.short_id = f"c-{status}"
+        container.status = status
+        ports = {"9999/tcp": [{"HostPort": "19005"}]}
+        container.attrs = {"Image": "sha256:desired", "NetworkSettings": {"Ports": ports}}
+        container.labels = {"flowfile_core_instance": "test-core-id", **_MOUNTS}
+        return container
+
+    @pytest.mark.parametrize("holder", [None, "exited"], ids=["a new container", "a stopped one started again"])
+    def test_a_kernel_process_that_starts_anew_finds_the_folder_empty(self, tmp_path, monkeypatch, holder):
+        mgr = self._manager(tmp_path, monkeypatch)
+        folder, table, elsewhere = self._shown(tmp_path)
+        inode = folder.stat().st_ino
+        if holder is None:
+            mgr._docker.containers.run.return_value = self._container("running")
+        else:
+            mgr._docker.containers.run.side_effect = _api_error(409)
+            mgr._docker.containers.get.return_value = self._container(holder)
+
+        mgr.start_kernel_sync("k1")
+
+        assert mgr._kernels["k1"].state == KernelState.IDLE
+        assert list(folder.iterdir()) == []
+        assert folder.stat().st_ino == inode, "the folder the kernel's mount is on stays"
+        assert table.read_text() == "rows" and (elsewhere / "kept.txt").exists(), "a link is never followed"
+
+    def test_a_container_found_running_keeps_what_core_showed_it(self, tmp_path, monkeypatch):
+        mgr = self._manager(tmp_path, monkeypatch)
+        folder, _, _ = self._shown(tmp_path)
+        mgr._docker.containers.run.side_effect = _api_error(409)
+        mgr._docker.containers.get.return_value = self._container("running")
+
+        mgr.start_kernel_sync("k1")
+
+        assert sorted(p.name for p in folder.iterdir()) == ["planted", "stray.txt", "t"]
+
+    def test_off_a_server_nothing_is_emptied(self, tmp_path, monkeypatch):
+        mgr = self._manager(tmp_path, monkeypatch, mode="package")
+        folder, _, _ = self._shown(tmp_path)
+        mgr._docker.containers.run.return_value = self._container("running")
+
+        mgr.start_kernel_sync("k1")
+
+        assert sorted(p.name for p in folder.iterdir()) == ["planted", "stray.txt", "t"]
 
 
 class TestStartupSequence:

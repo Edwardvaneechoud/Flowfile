@@ -53,9 +53,14 @@ def get_delta_table_size_bytes(path: str | Path) -> int:
 
 
 def delete_table_storage(path: str | Path) -> None:
-    """Delete either a Delta directory or a single Parquet file."""
+    """Delete either a Delta directory or a single Parquet file, and what the kernels were shown of it."""
+    from flowfile_core.catalog.services import kernel_tables
+
     p = Path(path)
-    if p.is_dir():
-        shutil.rmtree(p)
-    elif p.is_file():
-        p.unlink()
+    try:
+        if p.is_dir():
+            shutil.rmtree(p)
+        elif p.is_file():
+            p.unlink()
+    finally:
+        kernel_tables.forget(p)
