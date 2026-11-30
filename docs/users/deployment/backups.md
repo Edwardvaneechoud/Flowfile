@@ -45,10 +45,11 @@ The page is admin-only. There is no delete or download button.
 Click **Restore** on the snapshot's row and confirm. Flowfile then:
 
 1. checks the snapshot can be read and was made by this version of Flowfile or an older one;
-2. snapshots the current database first, listed afterwards as **Before restore**, so you can undo the restore by restoring that one;
-3. restarts, and puts the snapshot in place before anything opens the database.
+2. restarts, and as it starts, before anything opens the database, snapshots the current database, listed afterwards as **Before restore**, then puts the chosen snapshot in place. Undo the restore by restoring **Before restore**; Flowfile keeps the newest one until a later restore replaces it.
 
-After the restart the Backups page says which snapshot was restored. If the restore could not be applied, it says so and Flowfile keeps the database it had. A restore waiting for a restart (for example, when the restart failed) shows on the page with **Restart now** and **Cancel restore**.
+The restart stops a flow running in the designer, and unsaved changes to open flows are lost, so save first. A restore is refused while a scheduled or **Run now** run is still going: wait for it to finish or cancel it.
+
+After the restart the Backups page says which snapshot was restored. If the restore could not be applied, it says so and Flowfile keeps the database it had. A restore waiting for a restart (for example, when the restart failed, or a run was still going when Flowfile started) shows on the page with **Restart now** and **Cancel restore**.
 
 ### On a server
 

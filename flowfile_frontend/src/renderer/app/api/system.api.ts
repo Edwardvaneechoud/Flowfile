@@ -106,7 +106,6 @@ export interface DbBackup {
 export interface PendingRestore {
   fileName: string | null;
   stagedAt: string | null;
-  preRestore: string | null;
 }
 
 export interface LastRestore {
@@ -114,6 +113,8 @@ export interface LastRestore {
   appliedAt: string | null;
   ok: boolean;
   error: string | null;
+  /** The snapshot taken just before the restore, to undo it. */
+  preRestore: string | null;
 }
 
 export interface DbBackupsStatus {
@@ -140,7 +141,6 @@ interface PyDbBackup {
 interface PyPendingRestore {
   file_name: string | null;
   staged_at: string | null;
-  pre_restore: string | null;
 }
 
 interface PyLastRestore {
@@ -148,6 +148,7 @@ interface PyLastRestore {
   applied_at: string | null;
   ok: boolean;
   error: string | null;
+  pre_restore?: string | null;
 }
 
 interface PyDbBackupsStatus {
@@ -174,7 +175,6 @@ const fromPyBackup = (raw: PyDbBackup): DbBackup => ({
 const fromPyPendingRestore = (raw: PyPendingRestore): PendingRestore => ({
   fileName: raw.file_name,
   stagedAt: raw.staged_at,
-  preRestore: raw.pre_restore,
 });
 
 const fromPyBackups = (raw: PyDbBackupsStatus): DbBackupsStatus => ({
@@ -190,6 +190,7 @@ const fromPyBackups = (raw: PyDbBackupsStatus): DbBackupsStatus => ({
         appliedAt: raw.last_restore.applied_at,
         ok: raw.last_restore.ok,
         error: raw.last_restore.error,
+        preRestore: raw.last_restore.pre_restore ?? null,
       }
     : null,
 });

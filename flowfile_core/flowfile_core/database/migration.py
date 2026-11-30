@@ -350,11 +350,12 @@ def run_startup_migration() -> None:
     2. ``flowfile.db`` exists (legacy) → create schema, copy data
     3. Neither exists (fresh install) → create schema from scratch
 
-    A restore staged from the Backups page is put in place first, so the scenarios
-    below (and the pre-migration snapshot) see the restored database.
+    In the process that serves core, a restore staged from the Backups page is put
+    in place first, so the scenarios below (and the pre-migration snapshot) see the
+    restored database.
     """
     restore_target = sqlite_database_path(_storage_config.get_database_url())
-    if restore_target is not None:
+    if restore_target is not None and _backup.applies_staged_restore_at_startup():
         _backup.apply_pending_restore(restore_target)
 
     catalog_exists = _catalog_db_exists()

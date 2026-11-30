@@ -6,9 +6,9 @@ a trailing slash would 307 and drop the POST body in Docker). Errors carry a
 typed ``{error_code, message}`` detail and never 401, which the axios interceptor
 would treat as JWT expiry.
 
-A restore is staged here and applied by the next startup
-(:func:`flowfile_core.database.backup.stage_restore`); the desktop app relaunches
-right after staging. Desktop only for now: on a multi-user server a restore rolls
+A restore is staged here and applied by the next startup of the process that
+serves core (:func:`flowfile_core.database.backup.stage_restore`); the desktop app
+relaunches right after staging. Desktop only for now: on a multi-user server a restore rolls
 back every user's data, and only the desktop shell can restart core. No delete or
 download here.
 """
@@ -61,16 +61,16 @@ class PendingRestoreOut(BaseModel):
 
     file_name: str | None = None
     staged_at: str | None = None
-    pre_restore: str | None = None
 
 
 class LastRestoreOut(BaseModel):
-    """What the last startup did with a staged restore."""
+    """What the last startup did with a staged restore; ``pre_restore`` is the snapshot taken just before it."""
 
     file_name: str | None = None
     applied_at: str | None = None
     ok: bool
     error: str | None = None
+    pre_restore: str | None = None
 
 
 class DbBackupsOut(BaseModel):
@@ -90,6 +90,7 @@ _RESTORE_REFUSAL_STATUS = {
     "SNAPSHOT_UNREADABLE": 422,
     "NOT_A_CATALOG": 422,
     "NEWER_SNAPSHOT": 422,
+    "RUNS_IN_PROGRESS": 409,
     "BACKUP_FAILED": 503,
     "RESTORE_FAILED": 503,
 }
@@ -172,7 +173,8 @@ def stage_db_restore(
 ) -> PendingRestoreOut:
     """Stage a snapshot to replace the catalog database at the next startup.
 
-    A ``pre-restore`` snapshot of the current database is taken first. The caller restarts the app.
+    A ``pre-restore`` snapshot of the current database is taken just before it is applied, and it is refused
+    while a spawned flow run is still running. The caller restarts the app.
     """
     if not _restore_allowed():
         raise HTTPException(

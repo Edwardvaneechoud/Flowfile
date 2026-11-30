@@ -81,7 +81,7 @@
         {{ lastRestore.error }}
       </span>
     </div>
-    <p v-else-if="lastRestore" class="backup-retention" data-testid="db-restore-done">
+    <p v-else-if="undoListed" class="backup-retention" data-testid="db-restore-done">
       Restored {{ lastRestoreLabel }}. The database from before it is listed as
       <em>Before restore</em>.
     </p>
@@ -187,8 +187,14 @@ const pendingLabel = computed(() => snapshotLabel(pending.value?.fileName ?? nul
 const lastRestoreLabel = computed(() => {
   const restored = lastRestore.value;
   if (!restored) return "";
-  const from = restored.fileName ?? "a snapshot";
+  const entry = backups.value.find((b) => b.fileName === restored.fileName);
+  const from = entry ? `the snapshot from ${formatCreated(entry.createdAt)}` : "a snapshot";
   return restored.appliedAt ? `${from} on ${formatCreated(restored.appliedAt)}` : from;
+});
+// the message points at the undo snapshot, so it goes once that snapshot is pruned
+const undoListed = computed(() => {
+  const restored = lastRestore.value;
+  return !!restored?.ok && backups.value.some((b) => b.fileName === restored.preRestore);
 });
 
 const load = async () => {
@@ -263,6 +269,12 @@ const restoreMessage = (entry: DbBackup) =>
         "li",
         "The current database is kept first as a “Before restore” snapshot, so you can undo this.",
       ),
+      isDesktop
+        ? h(
+            "li",
+            "Flowfile restarts right away: a flow running in the designer stops, and unsaved changes to open flows are lost. Save your flows first.",
+          )
+        : null,
     ]),
   ]);
 
@@ -301,8 +313,12 @@ const restore = async (entry: DbBackup) => {
 const cancelPending = async () => {
   restoring.value = true;
   try {
-    await cancelDbRestore();
-    ElMessage.success("Restore cancelled");
+    const cancelled = await cancelDbRestore();
+    if (cancelled) {
+      ElMessage.success("Restore cancelled");
+    } else {
+      ElMessage.info("No restore was waiting: it was already applied or removed.");
+    }
   } catch (e) {
     ElMessage.error(backendMessage(e, "Couldn't cancel the restore"));
   } finally {

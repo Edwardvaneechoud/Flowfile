@@ -80,7 +80,7 @@ beforeEach(() => {
   mocks.listDbBackups.mockReset().mockResolvedValue(status());
   mocks.stageDbRestore.mockReset().mockImplementation(async (fileName: string) => {
     mocks.calls.push(`stage:${fileName}`);
-    return { fileName, stagedAt: "2026-09-02T00:00:00+00:00", preRestore: "x.db" };
+    return { fileName, stagedAt: "2026-09-02T00:00:00+00:00" };
   });
   mocks.cancelDbRestore.mockReset().mockResolvedValue(true);
   mocks.relaunchApp.mockReset().mockImplementation(async () => void mocks.calls.push("relaunch"));
@@ -145,7 +145,7 @@ describe("DbBackupsCard restore", () => {
   it("off the desktop shows a staged restore as waiting and cancels it", async () => {
     mocks.isDesktop = false;
     mocks.listDbBackups.mockResolvedValue(
-      status({ pendingRestore: { fileName: SNAPSHOT, stagedAt: null, preRestore: null } }),
+      status({ pendingRestore: { fileName: SNAPSHOT, stagedAt: null } }),
     );
     const host = await mount();
 
@@ -167,7 +167,7 @@ describe("DbBackupsCard restore", () => {
     mocks.isDesktop = false;
     const host = await mount();
     mocks.listDbBackups.mockResolvedValue(
-      status({ pendingRestore: { fileName: SNAPSHOT, stagedAt: null, preRestore: null } }),
+      status({ pendingRestore: { fileName: SNAPSHOT, stagedAt: null } }),
     );
 
     restoreButton(host)!.click();
@@ -199,11 +199,59 @@ describe("DbBackupsCard restore", () => {
   it("says when the last restore could not be applied", async () => {
     mocks.listDbBackups.mockResolvedValue(
       status({
-        lastRestore: { fileName: SNAPSHOT, appliedAt: null, ok: false, error: "disk full" },
+        lastRestore: {
+          fileName: SNAPSHOT,
+          appliedAt: null,
+          ok: false,
+          error: "disk full",
+          preRestore: null,
+        },
       }),
     );
     const host = await mount();
 
     expect(text(host.querySelector('[data-testid="db-restore-failed"]'))).toContain("disk full");
+  });
+
+  it("says the restore is done only while its undo snapshot is listed", async () => {
+    const restored = {
+      fileName: SNAPSHOT,
+      appliedAt: "2026-09-03T08:00:00+00:00",
+      ok: true,
+      error: null,
+      preRestore: "flowfile_catalog.pre-restore.20260903T080000Z.db",
+    };
+    mocks.listDbBackups.mockResolvedValue(status({ lastRestore: restored }));
+    const pruned = await mount();
+    expect(pruned.querySelector('[data-testid="db-restore-done"]')).toBeNull();
+
+    const listed = status({ lastRestore: restored });
+    listed.backups.unshift({
+      ...listed.backups[0],
+      fileName: restored.preRestore,
+      kind: "pre_restore",
+    });
+    mocks.listDbBackups.mockResolvedValue(listed);
+    const host = await mount();
+    const done = text(host.querySelector('[data-testid="db-restore-done"]'));
+    expect(done).toContain("Restored the snapshot from");
+    expect(done).not.toContain(SNAPSHOT);
+  });
+
+  it("says so when there was no restore left to cancel", async () => {
+    mocks.cancelDbRestore.mockResolvedValue(false);
+    mocks.listDbBackups.mockResolvedValue(
+      status({ pendingRestore: { fileName: SNAPSHOT, stagedAt: null } }),
+    );
+    const host = await mount();
+    const cancel = Array.from(
+      host.querySelector('[data-testid="db-restore-pending"]')!.querySelectorAll("button"),
+    ).find((b) => text(b) === "Cancel restore");
+
+    cancel!.click();
+    await settle();
+
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledWith(expect.stringContaining("No restore was waiting"));
   });
 });
