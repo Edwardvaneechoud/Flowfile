@@ -259,6 +259,21 @@ def test_on_a_joined_server_with_no_exchange_store_a_local_step_naming_a_connect
     assert ("POST", "/hub/vend") not in joined_server.calls
 
 
+def test_on_a_joined_server_with_no_exchange_store_a_local_step_naming_a_connection_the_hub_lists_keeps_its_sentence(
+    joined_server, flag
+):
+    sign_in_through_hub(joined_server, 1)
+    joined_server.stored_connections[("cloud", "lake")] = ({"storage_type": "s3", "auth_method": "access_key"}, ())
+    graph = make_graph(8743 + 100 * flag, execution_location="local")
+    add_cloud_reader(graph, 1, "lake")
+
+    run_info = graph.run_graph()
+
+    said = "lake is a hub connection, which only a hub server opens, and the hub has no exchange store set to bring its rows back"
+    assert_ended_before_any_node(run_info, graph, {1: said})
+    assert ("POST", "/hub/vend") not in joined_server.calls
+
+
 def test_a_hub_reader_predicts_the_hub_s_schema_and_reads_only_in_a_run(connected):
     graph = make_graph(8701, execution_location="local")
     add_hub_reader(graph, 1, connected)
