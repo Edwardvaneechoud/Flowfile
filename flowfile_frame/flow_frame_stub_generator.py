@@ -334,6 +334,7 @@ def generate_improved_type_stub(
         "from flowfile_core.flowfile.flow_node.flow_node import FlowNode",
         "from flowfile_frame import group_frame",
         "from flowfile_frame.expr import Expr",
+        "from flowfile_frame.parameters import Parameter",
         "from flowfile_frame.run_flow import FlowOutput",
         "from flowfile_frame.trained_model import TrainedModel",
         "from flowfile_core.schemas import transform_schema",
@@ -427,7 +428,7 @@ def generate_improved_type_stub(
         if name == "with_columns":
             return (
                 "    def with_columns(self, *exprs: Union[Expr, Iterable[Expr], Any], "
-                "flowfile_formulas: Optional[List[str]] = None, "
+                "flowfile_formulas: Optional[List[Union[str, Parameter]]] = None, "
                 "output_column_names: Optional[List[str]] = None, "
                 "output_column_datatypes: Optional[List[str]] = None, "
                 "description: Optional[str] = None, "
