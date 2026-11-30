@@ -37,6 +37,46 @@
       with <code>FLOWFILE_DB_BACKUP_KEEP</code>.
     </p>
 
+    <div v-if="pending" class="backup-banner backup-banner--info" data-testid="db-restore-pending">
+      <i class="fa-solid fa-clock-rotate-left"></i>
+      <span class="backup-banner__text">
+        A restore of the snapshot from {{ pendingLabel }} is waiting.
+        {{
+          isDesktop
+            ? "It is applied when Flowfile restarts."
+            : "Restart Flowfile to apply it; nothing changes until then."
+        }}
+      </span>
+      <span class="backup-banner__actions">
+        <el-button
+          v-if="isDesktop"
+          size="small"
+          type="primary"
+          :disabled="busy"
+          @click="restartNow"
+        >
+          Restart now
+        </el-button>
+        <el-button size="small" :disabled="busy" @click="cancelPending">Cancel restore</el-button>
+      </span>
+    </div>
+
+    <div
+      v-else-if="lastRestore && !lastRestore.ok"
+      class="backup-banner backup-banner--error backup-banner--inline"
+      data-testid="db-restore-failed"
+    >
+      <i class="fa-solid fa-circle-exclamation"></i>
+      <span>
+        The last restore could not be applied, so Flowfile kept the database it had.
+        {{ lastRestore.error }}
+      </span>
+    </div>
+    <p v-else-if="lastRestore" class="backup-retention" data-testid="db-restore-done">
+      Restored {{ lastRestoreLabel }}. The database from before it is listed as
+      <em>Before restore</em>.
+    </p>
+
     <p v-if="loading && !status" class="backup-loading">Loading snapshots…</p>
 
     <table v-if="backups.length" class="backup-table">
@@ -46,7 +86,7 @@
           <th>Made by</th>
           <th>Reason</th>
           <th>Size</th>
-          <th v-if="isDesktop"></th>
+          <th v-if="showActions"></th>
         </tr>
       </thead>
       <tbody>
@@ -55,8 +95,18 @@
           <td>{{ entry.appVersion ? `v${entry.appVersion}` : "—" }}</td>
           <td>{{ describeReason(entry) }}</td>
           <td>{{ formatSize(entry.sizeBytes) }}</td>
-          <td v-if="isDesktop">
-            <button class="link-btn" type="button" @click="reveal(entry.path)">
+          <td v-if="showActions" class="backup-actions">
+            <button
+              v-if="canRestore"
+              class="link-btn"
+              type="button"
+              :disabled="busy"
+              :data-testid="`db-restore-${entry.fileName}`"
+              @click="restore(entry)"
+            >
+              Restore
+            </button>
+            <button v-if="isDesktop" class="link-btn" type="button" @click="reveal(entry.path)">
               Show in folder
             </button>
           </td>
@@ -73,9 +123,15 @@
     </div>
 
     <p class="backup-footer">
-      To restore one, quit Flowfile and copy the snapshot over
-      <code>flowfile_catalog.db</code>, then start Flowfile again. This restores catalog metadata
-      only — not your table data or flow files.
+      <template v-if="canRestore">
+        Restore puts a snapshot back and restarts Flowfile. It restores catalog metadata only — not
+        your table data or flow files.
+      </template>
+      <template v-else>
+        To restore one, quit Flowfile and copy the snapshot over
+        <code>flowfile_catalog.db</code>, then start Flowfile again. This restores catalog metadata
+        only — not your table data or flow files.
+      </template>
       <button class="link-btn" type="button" @click="openDocs">
         <i class="fa-solid fa-arrow-up-right-from-square"></i>
         Read the restore guide
@@ -85,12 +141,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, h, onMounted, ref } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { desktop, isDesktop } from "../../../lib/desktop";
 import {
+  cancelDbRestore,
   createDbBackup,
   listDbBackups,
+  stageDbRestore,
   type DbBackup,
   type DbBackupsStatus,
 } from "../../api/system.api";
@@ -101,10 +159,28 @@ const BACKUPS_DOCS_URL = docsUrl("users/deployment/backups.html");
 const status = ref<DbBackupsStatus | null>(null);
 const loading = ref(true);
 const creating = ref(false);
+const restoring = ref(false);
 const loadError = ref("");
 
 const backups = computed<DbBackup[]>(() => status.value?.backups ?? []);
-const busy = computed(() => loading.value || creating.value);
+const busy = computed(() => loading.value || creating.value || restoring.value);
+const canRestore = computed(() => status.value?.restoreAvailable ?? false);
+const showActions = computed(() => isDesktop || canRestore.value);
+const pending = computed(() => status.value?.pendingRestore ?? null);
+const lastRestore = computed(() => status.value?.lastRestore ?? null);
+
+const snapshotLabel = (fileName: string | null): string => {
+  const entry = backups.value.find((b) => b.fileName === fileName);
+  return entry ? formatCreated(entry.createdAt) : (fileName ?? "an earlier snapshot");
+};
+
+const pendingLabel = computed(() => snapshotLabel(pending.value?.fileName ?? null));
+const lastRestoreLabel = computed(() => {
+  const restored = lastRestore.value;
+  if (!restored) return "";
+  const from = restored.fileName ?? "a snapshot";
+  return restored.appliedAt ? `${from} on ${formatCreated(restored.appliedAt)}` : from;
+});
 
 const load = async () => {
   loading.value = true;
@@ -138,6 +214,78 @@ const backupNow = async () => {
   }
 };
 
+const restartNow = async () => {
+  restoring.value = true;
+  ElMessage.info("Restarting Flowfile…");
+  try {
+    await desktop.relaunchApp();
+  } catch {
+    restoring.value = false;
+    ElMessage.error("Couldn't restart Flowfile. Quit and start it again to apply the restore.");
+  }
+};
+
+const restoreMessage = (entry: DbBackup) =>
+  h("div", { class: "restore-confirm" }, [
+    h(
+      "p",
+      `Flowfile restarts and the catalog database goes back to how it was on ${formatCreated(entry.createdAt)}.`,
+    ),
+    h("ul", [
+      h(
+        "li",
+        "Connections, secrets, schedules, users, catalog entries and run history added or changed since then are lost.",
+      ),
+      h(
+        "li",
+        "Table data and flow files stay as they are on disk, so the catalog can list tables that have changed or are gone.",
+      ),
+      h(
+        "li",
+        "The current database is kept first as a “Before restore” snapshot, so you can undo this.",
+      ),
+    ]),
+  ]);
+
+const restore = async (entry: DbBackup) => {
+  try {
+    await ElMessageBox.confirm(restoreMessage(entry), "Restore this snapshot?", {
+      confirmButtonText: isDesktop ? "Restore and restart" : "Restore",
+      cancelButtonText: "Cancel",
+      type: "warning",
+    });
+  } catch {
+    return;
+  }
+  restoring.value = true;
+  try {
+    await stageDbRestore(entry.fileName);
+  } catch (e) {
+    restoring.value = false;
+    ElMessage.error(backendMessage(e, "Couldn't restore this snapshot"));
+    return;
+  }
+  if (isDesktop) {
+    await restartNow();
+    return;
+  }
+  restoring.value = false;
+  await load();
+};
+
+const cancelPending = async () => {
+  restoring.value = true;
+  try {
+    await cancelDbRestore();
+    ElMessage.success("Restore cancelled");
+  } catch (e) {
+    ElMessage.error(backendMessage(e, "Couldn't cancel the restore"));
+  } finally {
+    restoring.value = false;
+  }
+  await load();
+};
+
 const formatCreated = (iso: string): string =>
   new Date(iso).toLocaleString(undefined, {
     year: "numeric",
@@ -156,6 +304,8 @@ const formatSize = (bytes: number): string => {
 const describeReason = (entry: DbBackup): string => {
   if (entry.kind === "pre_update") return "Before update";
   if (entry.kind === "manual") return "Manual";
+  if (entry.kind === "pre_restore") return "Before restore";
+  if (entry.kind === "pre_apply") return "Before project restore";
   return `Before migration ${entry.fromRevision ?? "?"} → ${entry.toRevision ?? "?"}`;
 };
 
@@ -198,6 +348,38 @@ onMounted(() => {
 .backup-banner--error i {
   margin-top: 2px;
   flex-shrink: 0;
+}
+
+.backup-banner--info {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--border-radius-md);
+  font-size: var(--font-size-sm);
+  background-color: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-light);
+  margin-top: var(--spacing-3);
+}
+
+.backup-banner--inline {
+  margin: var(--spacing-3) 0 0;
+}
+
+.backup-banner__text {
+  flex: 1;
+}
+
+.backup-banner__actions {
+  display: flex;
+  gap: var(--spacing-1);
+  flex-shrink: 0;
+}
+
+.backup-actions {
+  white-space: nowrap;
+  text-align: right;
 }
 
 .backup-card__header {
@@ -328,7 +510,12 @@ onMounted(() => {
   margin-left: var(--spacing-1);
 }
 
-.link-btn:hover {
+.link-btn:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.link-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 </style>

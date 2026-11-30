@@ -90,15 +90,30 @@ export async function setWorkerPool(size: number): Promise<WorkerPoolState> {
   return fromPy(response.data);
 }
 
+export type DbBackupKind = "migration" | "pre_update" | "manual" | "pre_apply" | "pre_restore";
+
 export interface DbBackup {
   fileName: string;
   path: string;
   sizeBytes: number;
   createdAt: string;
-  kind: "migration" | "pre_update" | "manual";
+  kind: DbBackupKind;
   fromRevision: string | null;
   toRevision: string | null;
   appVersion: string | null;
+}
+
+export interface PendingRestore {
+  fileName: string | null;
+  stagedAt: string | null;
+  preRestore: string | null;
+}
+
+export interface LastRestore {
+  fileName: string | null;
+  appliedAt: string | null;
+  ok: boolean;
+  error: string | null;
 }
 
 export interface DbBackupsStatus {
@@ -106,6 +121,9 @@ export interface DbBackupsStatus {
   keep: number;
   enabled: boolean;
   backups: DbBackup[];
+  restoreAvailable: boolean;
+  pendingRestore: PendingRestore | null;
+  lastRestore: LastRestore | null;
 }
 
 interface PyDbBackup {
@@ -113,10 +131,23 @@ interface PyDbBackup {
   path: string;
   size_bytes: number;
   created_at: string;
-  kind: "migration" | "pre_update" | "manual";
+  kind: DbBackupKind;
   from_revision: string | null;
   to_revision: string | null;
   app_version: string | null;
+}
+
+interface PyPendingRestore {
+  file_name: string | null;
+  staged_at: string | null;
+  pre_restore: string | null;
+}
+
+interface PyLastRestore {
+  file_name: string | null;
+  applied_at: string | null;
+  ok: boolean;
+  error: string | null;
 }
 
 interface PyDbBackupsStatus {
@@ -124,6 +155,9 @@ interface PyDbBackupsStatus {
   keep: number;
   enabled: boolean;
   backups: PyDbBackup[];
+  restore_available?: boolean;
+  pending_restore?: PyPendingRestore | null;
+  last_restore?: PyLastRestore | null;
 }
 
 const fromPyBackup = (raw: PyDbBackup): DbBackup => ({
@@ -137,11 +171,27 @@ const fromPyBackup = (raw: PyDbBackup): DbBackup => ({
   appVersion: raw.app_version,
 });
 
+const fromPyPendingRestore = (raw: PyPendingRestore): PendingRestore => ({
+  fileName: raw.file_name,
+  stagedAt: raw.staged_at,
+  preRestore: raw.pre_restore,
+});
+
 const fromPyBackups = (raw: PyDbBackupsStatus): DbBackupsStatus => ({
   directory: raw.directory,
   keep: raw.keep,
   enabled: raw.enabled,
   backups: raw.backups.map(fromPyBackup),
+  restoreAvailable: raw.restore_available ?? false,
+  pendingRestore: raw.pending_restore ? fromPyPendingRestore(raw.pending_restore) : null,
+  lastRestore: raw.last_restore
+    ? {
+        fileName: raw.last_restore.file_name,
+        appliedAt: raw.last_restore.applied_at,
+        ok: raw.last_restore.ok,
+        error: raw.last_restore.error,
+      }
+    : null,
 });
 
 export async function listDbBackups(): Promise<DbBackupsStatus> {
@@ -152,6 +202,19 @@ export async function listDbBackups(): Promise<DbBackupsStatus> {
 export async function createDbBackup(reason: "manual" | "pre_update"): Promise<DbBackup> {
   const response = await axios.post<PyDbBackup>(DB_BACKUPS_URL, { reason });
   return fromPyBackup(response.data);
+}
+
+/** Stage a snapshot to replace the catalog database when core next starts; the caller restarts. */
+export async function stageDbRestore(fileName: string): Promise<PendingRestore> {
+  const response = await axios.post<PyPendingRestore>(`${DB_BACKUPS_URL}/restore`, {
+    file_name: fileName,
+  });
+  return fromPyPendingRestore(response.data);
+}
+
+export async function cancelDbRestore(): Promise<boolean> {
+  const response = await axios.delete<{ cancelled: boolean }>(`${DB_BACKUPS_URL}/restore`);
+  return response.data.cancelled;
 }
 
 // The exchange store, where results cross between compute backends: `/system/exchange_store` (admin-only).

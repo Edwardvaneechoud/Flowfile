@@ -34,17 +34,32 @@ Flowfile keeps the newest ten and prunes the rest. `FLOWFILE_DB_BACKUP_KEEP` cha
 
 ## The Backups page
 
-**Settings → Preferences → Backups** lists the snapshots for the running deployment — when each was taken, the app version that wrote it, why, and how large it is. **Back up now** adds one. On the desktop app, each row can be revealed in your file manager.
+**Settings → Preferences → Backups** lists the snapshots for the running deployment — when each was taken, the app version that wrote it, why, and how large it is. **Back up now** adds one. On the desktop app, each row can be revealed in your file manager and restored.
 
-The page is admin-only and lists snapshots only: there is no restore, delete or download button. Restoring is a deliberate act with the app stopped, described next.
+The page is admin-only. There is no delete or download button.
 
 ## Restoring one
 
-1. Quit Flowfile (or stop the Docker stack).
-2. Copy the snapshot over `flowfile_catalog.db`, keeping the original name.
-3. Start Flowfile again.
+### On the desktop app
 
-Three things to know before you do:
+Click **Restore** on the snapshot's row and confirm. Flowfile then:
+
+1. checks the snapshot can be read and was made by this version of Flowfile or an older one;
+2. snapshots the current database first, listed afterwards as **Before restore**, so you can undo the restore by restoring that one;
+3. restarts, and puts the snapshot in place before anything opens the database.
+
+After the restart the Backups page says which snapshot was restored. If the restore could not be applied, it says so and Flowfile keeps the database it had. A restore waiting for a restart (for example, when the restart failed) shows on the page with **Restart now** and **Cancel restore**.
+
+### On a server or the Python package
+
+On a multi-user server a restore rolls back every user's data, so it stays a deliberate act with the app stopped:
+
+1. Quit Flowfile (or stop the Docker stack).
+2. Delete any `flowfile_catalog.db-wal` and `flowfile_catalog.db-shm` files beside the database. They exist only when Flowfile did not shut down cleanly, and would otherwise be applied on top of the restored file.
+3. Copy the snapshot over `flowfile_catalog.db`, keeping the original name.
+4. Start Flowfile again.
+
+Three things to know before you restore, either way:
 
 - You are restoring catalog metadata only. Table data and flow files are whatever is on disk right now, so a restore can leave the catalog describing tables that have since changed.
 - If the snapshot came from an older version of Flowfile, the version you start will migrate the restored database up to its own schema — and snapshot it first, so the restored copy is preserved.
