@@ -105,7 +105,7 @@ def file_url(
     target: CatalogStorageTarget,
     table_path: str,
     rel_path: str,
-    share_table_id: int,
+    share_table_id: int | None,
     protocol_base_url: str,
     ttl: int,
     now: float,
@@ -113,6 +113,8 @@ def file_url(
     """``(url, expiration in epoch milliseconds)`` for one file of a shared table."""
     expires_at = int(now) + ttl
     if not target.is_cloud:
+        if share_table_id is None:
+            raise ValueError("A table on local disk gets file URLs only as a table of a share.")
         token = file_tokens.mint(share_table_id, rel_path, table_path, expires_at)
         return f"{protocol_base_url.rstrip('/')}/{FILES_ROUTE}/{token}", expires_at * 1000
     refusal = signing_refusal(target, table_path)
