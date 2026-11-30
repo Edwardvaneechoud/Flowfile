@@ -38,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 
 /** A select drawn as a plain button until clicked, since a grid holds hundreds of them. */
 export interface ChoiceOption {
@@ -74,10 +74,18 @@ function pick(value: string | undefined) {
   emit("update:modelValue", value || undefined);
 }
 
-let open = false;
+const open = ref(false);
+let blurTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearBlurTimer() {
+  clearTimeout(blurTimer);
+  blurTimer = undefined;
+}
+
 // Closing from the keyboard or a pick hands focus back to the button that replaces the select.
 async function onVisible(shown: boolean) {
-  open = shown;
+  open.value = shown;
+  clearBlurTimer();
   if (shown) return;
   const hadFocus = !!selectRef.value?.$el?.contains(document.activeElement);
   active.value = false;
@@ -86,11 +94,16 @@ async function onVisible(shown: boolean) {
   buttonRef.value?.focus();
 }
 
+/** Leaving a closed select reverts it to the button; an open one reverts when its dropdown closes. */
 function onBlur() {
-  setTimeout(() => {
-    if (!open) active.value = false;
+  clearBlurTimer();
+  blurTimer = setTimeout(() => {
+    blurTimer = undefined;
+    if (!open.value) active.value = false;
   }, 150);
 }
+
+onBeforeUnmount(clearBlurTimer);
 </script>
 
 <style scoped>

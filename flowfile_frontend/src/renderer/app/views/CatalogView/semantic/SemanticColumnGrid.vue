@@ -33,6 +33,8 @@
         v-if="field.dtype && shortDtype(field.dtype) !== field.dtype"
         class="col-type has-more"
         tabindex="0"
+        role="note"
+        :aria-label="field.dtype"
         @mouseenter="showType($event, field.dtype)"
         @focus="showType($event, field.dtype)"
         @mouseleave="hideType"
@@ -219,6 +221,7 @@ const saveField = (column: string, attribute: string, value: unknown) => {
 .grid-row:hover :deep(.synonyms-badge.empty),
 .grid-row:focus-within :deep(.synonyms-badge.empty) {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .grid-row {

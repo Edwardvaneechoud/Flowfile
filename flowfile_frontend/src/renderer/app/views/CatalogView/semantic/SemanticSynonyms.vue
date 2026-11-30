@@ -23,32 +23,32 @@
       placement="bottom-start"
       :width="260"
     >
-    <div class="synonyms-panel">
-      <div class="synonyms-title">Also called</div>
-      <div v-if="words.length" class="synonym-pills">
-        <span v-for="word in words" :key="word" class="synonym-pill">
-          {{ word }}
-          <button
-            v-if="!disabled"
-            type="button"
-            class="synonym-remove"
-            :aria-label="`Remove ${word}`"
-            @click="remove(word)"
-          >
-            <i class="fa-solid fa-xmark"></i>
-          </button>
-        </span>
+      <div class="synonyms-panel">
+        <div class="synonyms-title">Also called</div>
+        <div v-if="words.length" class="synonym-pills">
+          <span v-for="word in words" :key="word" class="synonym-pill">
+            {{ word }}
+            <button
+              v-if="!disabled"
+              type="button"
+              class="synonym-remove"
+              :aria-label="`Remove ${word}`"
+              @click="remove(word)"
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </span>
+        </div>
+        <p v-else class="synonyms-empty">Other names people use for this column.</p>
+        <el-input
+          v-if="!disabled"
+          ref="inputRef"
+          v-model="draft"
+          size="small"
+          placeholder="Add a name, then Enter"
+          @keydown.enter.exact.prevent="add"
+        />
       </div>
-      <p v-else class="synonyms-empty">Other names people use for this column.</p>
-      <el-input
-        v-if="!disabled"
-        ref="inputRef"
-        v-model="draft"
-        size="small"
-        placeholder="Add a name, then Enter"
-        @keydown.enter.exact.prevent="add"
-      />
-    </div>
     </el-popover>
   </template>
 </template>
@@ -140,16 +140,19 @@ function remove(word: string) {
   background: var(--color-background-primary);
   color: var(--color-text-muted);
   opacity: 0;
+  pointer-events: none;
 }
 
 .synonyms-badge.empty:focus-visible,
 .synonyms-badge.empty.open {
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (hover: none) {
   .synonyms-badge.empty {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
