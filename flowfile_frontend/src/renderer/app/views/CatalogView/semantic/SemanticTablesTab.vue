@@ -17,6 +17,8 @@
       :id="`semantic-table-${table.table_id}`"
       :key="table.table_id"
       class="box table-card"
+      :ref="observeCard"
+      :data-table-id="table.table_id"
       :class="{ focused: focusedId === table.table_id }"
     >
       <header class="line">
@@ -65,12 +67,19 @@
         />
       </div>
 
-      <SemanticColumnGrid
-        v-if="isOpen(table.table_id)"
-        :table="table"
-        :rule-results="store.ruleResults[table.table_id]"
-        @propose="send"
-      />
+      <template v-if="isOpen(table.table_id)">
+        <SemanticColumnGrid
+          v-if="seen.has(table.table_id)"
+          :table="table"
+          :rule-results="store.ruleResults[table.table_id]"
+          @propose="send"
+        />
+        <div
+          v-else
+          class="grid-placeholder"
+          :style="{ height: `${(table.fields.length + 1) * ROW_HEIGHT}px` }"
+        ></div>
+      </template>
     </section>
   </div>
 </template>
@@ -108,6 +117,7 @@ async function focusRequested() {
   store.focusTableId = null;
   if (!props.model.tables.some((t) => t.table_id === id)) return;
   if (closed.value.has(id)) toggle(id);
+  markSeen(id);
   focusedId.value = id;
   await nextTick();
   document
@@ -119,8 +129,38 @@ async function focusRequested() {
   }, 2000);
 }
 
+// A grid mounts once its card nears the viewport and stays mounted after.
+const ROW_HEIGHT = 40;
+const seen = ref(new Set<number>(props.model.tables.slice(0, 2).map((t) => t.table_id)));
+const markSeen = (id: number) => {
+  if (seen.value.has(id)) return;
+  seen.value = new Set(seen.value).add(id);
+};
+const observer =
+  typeof IntersectionObserver === "undefined"
+    ? null
+    : new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            markSeen(Number((entry.target as HTMLElement).dataset.tableId));
+            observer?.unobserve(entry.target);
+          }
+        },
+        { rootMargin: "800px 0px" },
+      );
+const observeCard = (el: unknown) => {
+  if (!(el instanceof HTMLElement)) return;
+  if (observer) observer.observe(el);
+  else markSeen(Number(el.dataset.tableId));
+};
+
 watch([() => store.focusTableId, () => props.model], focusRequested, { immediate: true });
-onBeforeUnmount(() => clearTimeout(focusTimer));
+
+onBeforeUnmount(() => {
+  clearTimeout(focusTimer);
+  observer?.disconnect();
+});
 
 watch(() => store.namespaceId, store.loadRuleResults, { immediate: true });
 
@@ -211,6 +251,10 @@ const saveTable = (table: SemanticTable, value: string) =>
 .rule-summary {
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
+}
+
+.grid-placeholder {
+  border-top: 1px solid var(--color-border-light);
 }
 
 .table-description {

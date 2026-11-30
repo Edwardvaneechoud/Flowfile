@@ -1,0 +1,150 @@
+<template>
+  <el-select
+    v-if="active"
+    ref="selectRef"
+    :model-value="modelValue"
+    size="small"
+    :placeholder="placeholder"
+    clearable
+    automatic-dropdown
+    :fit-input-width="false"
+    @update:model-value="pick"
+    @visible-change="onVisible"
+    @blur="onBlur"
+  >
+    <el-option
+      v-for="o in options"
+      :key="o.value"
+      :label="o.label"
+      :value="o.value"
+      class="choice-option"
+    >
+      <span class="choice-label">{{ o.label }}</span>
+      <span class="choice-hint">{{ o.hint }}</span>
+    </el-option>
+  </el-select>
+  <button
+    v-else
+    type="button"
+    class="choice-display"
+    :class="{ empty: !current }"
+    :disabled="disabled"
+    @click="activate"
+  >
+    <span class="choice-text">{{ current?.label ?? placeholder }}</span>
+    <i class="fa-solid fa-chevron-down"></i>
+  </button>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, ref } from "vue";
+
+/** A select drawn as a plain button until clicked, since a grid holds hundreds of them. */
+export interface ChoiceOption {
+  value: string;
+  label: string;
+  hint: string;
+}
+
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    options: ChoiceOption[];
+    disabled?: boolean;
+    placeholder?: string;
+  }>(),
+  { modelValue: undefined, disabled: false, placeholder: "Not set" },
+);
+const emit = defineEmits<(e: "update:modelValue", value: string | undefined) => void>();
+
+const active = ref(false);
+const selectRef = ref<{ focus: () => void; toggleMenu?: () => void } | null>(null);
+const current = computed(() => props.options.find((o) => o.value === props.modelValue));
+
+async function activate() {
+  if (props.disabled) return;
+  active.value = true;
+  await nextTick();
+  selectRef.value?.focus();
+}
+
+function pick(value: string | undefined) {
+  emit("update:modelValue", value || undefined);
+}
+
+let open = false;
+function onVisible(shown: boolean) {
+  open = shown;
+  if (!shown) active.value = false;
+}
+
+function onBlur() {
+  setTimeout(() => {
+    if (!open) active.value = false;
+  }, 150);
+}
+</script>
+
+<style scoped>
+.choice-display {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  width: 100%;
+  height: 24px;
+  padding: 0 var(--spacing-2) 0 11px;
+  border: 1px solid var(--el-border-color, var(--color-border-primary));
+  border-radius: var(--el-border-radius-base, 4px);
+  background: var(--el-fill-color-blank, transparent);
+  color: var(--el-text-color-regular, var(--color-text-primary));
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice-display:hover:not(:disabled) {
+  border-color: var(--el-border-color-hover, var(--color-border-secondary));
+}
+
+.choice-display:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.choice-display.empty .choice-text {
+  color: var(--el-text-color-placeholder, var(--color-text-muted));
+}
+
+.choice-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.choice-display i {
+  font-size: 9px;
+  color: var(--el-text-color-placeholder, var(--color-text-muted));
+}
+
+.choice-option {
+  height: auto;
+  line-height: 1.3;
+  padding-top: var(--spacing-1);
+  padding-bottom: var(--spacing-1);
+}
+
+.choice-label {
+  display: block;
+  font-size: var(--font-size-sm);
+}
+
+.choice-hint {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: normal;
+}
+</style>

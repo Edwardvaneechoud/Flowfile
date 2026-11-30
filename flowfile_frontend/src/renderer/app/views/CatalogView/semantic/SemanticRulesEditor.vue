@@ -1,5 +1,17 @@
 <template>
-  <el-popover trigger="click" placement="bottom-start" :width="360">
+  <button
+    v-if="!armed"
+    class="rules-edit"
+    :class="{ 'is-empty': rules.length === 0 }"
+    type="button"
+    :aria-label="`Edit data rules of ${column}`"
+    data-testid="rules-edit"
+    @click="arm"
+  >
+    <i class="fa-solid" :class="rules.length === 0 ? 'fa-plus' : 'fa-pen'"></i>
+    <span v-if="rules.length === 0">Add rule</span>
+  </button>
+  <el-popover v-else v-model:visible="open" trigger="click" placement="bottom-start" :width="360">
     <template #reference>
       <button
         class="rules-edit"
@@ -84,7 +96,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, ref, watch } from "vue";
 import type { DataRule } from "../../../types/semantic.types";
 import { buildRule, describeRule, ruleKey, ruleKindsFor } from "./dataRules";
 
@@ -105,6 +117,15 @@ const props = withDefaults(
 );
 /** The column's whole list after the change; an empty list removes its rules. */
 const emit = defineEmits<(e: "save", rules: DataRule[]) => void>();
+
+// The popover mounts on the first click, since a grid holds one of these per column.
+const armed = ref(false);
+const open = ref(false);
+async function arm() {
+  armed.value = true;
+  await nextTick();
+  open.value = true;
+}
 
 const kind = ref("");
 const draft = ref<Record<string, string>>({});

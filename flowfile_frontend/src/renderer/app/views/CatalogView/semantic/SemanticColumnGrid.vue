@@ -29,48 +29,38 @@
     </div>
     <div v-for="field in table.fields" :key="field.name" class="grid-row" role="row">
       <span class="col-name" :title="field.name">{{ field.name }}</span>
-      <span class="col-type">{{ field.dtype ?? "" }}</span>
-      <div class="cell cell-stack">
-        <div class="cell">
-          <SemanticInlineText
-            :value="factText(field.facts.description)"
-            :disabled="!editable"
-            @commit="saveField(field.name, 'description', $event)"
-          />
-          <SemanticStatusChip :fact="field.facts.description" />
-        </div>
-        <div class="cell also">
-          <SemanticInlineText
-            :value="wordsOf(field.facts.synonyms?.value)"
-            placeholder="Also called…"
-            :disabled="!editable"
-            data-testid="column-synonyms"
-            @commit="saveField(field.name, 'synonyms', splitWords($event))"
-          />
-          <SemanticStatusChip :fact="field.facts.synonyms" />
-        </div>
+      <span
+        v-if="field.dtype && shortDtype(field.dtype) !== field.dtype"
+        class="col-type has-more"
+        tabindex="0"
+        @mouseenter="showType($event, field.dtype)"
+        @focus="showType($event, field.dtype)"
+        @mouseleave="hideType"
+        @blur="hideType"
+        >{{ shortDtype(field.dtype) }}</span
+      >
+      <span v-else class="col-type">{{ field.dtype ?? "" }}</span>
+      <div class="cell">
+        <SemanticInlineText
+          :value="factText(field.facts.description)"
+          :disabled="!editable"
+          @commit="saveField(field.name, 'description', $event)"
+        />
+        <SemanticStatusChip :fact="field.facts.description" />
+        <SemanticSynonyms
+          :words="wordsOf(field.facts.synonyms?.value)"
+          :disabled="!editable"
+          @commit="saveField(field.name, 'synonyms', splitWords($event))"
+        />
+        <SemanticStatusChip :fact="field.facts.synonyms" />
       </div>
       <div v-for="choice in CHOICES" :key="choice.attribute" class="cell">
-        <el-select
+        <SemanticChoice
           :model-value="factText(field.facts[choice.attribute]) || undefined"
-          size="small"
-          placeholder="Not set"
-          clearable
+          :options="choice.options"
           :disabled="!editable"
-          :fit-input-width="false"
           @update:model-value="saveField(field.name, choice.attribute, $event)"
-        >
-          <el-option
-            v-for="o in choice.options"
-            :key="o.value"
-            :label="o.label"
-            :value="o.value"
-            class="role-option"
-          >
-            <span class="role-label">{{ o.label }}</span>
-            <span class="role-hint">{{ o.hint }}</span>
-          </el-option>
-        </el-select>
+        />
         <SemanticStatusChip :fact="field.facts[choice.attribute]" />
       </div>
       <div class="cell rules-cell" data-testid="column-rules">
@@ -102,6 +92,19 @@
         <SemanticStatusChip :fact="field.facts.checks" />
       </div>
     </div>
+    <el-tooltip
+      :visible="typeShown.text !== ''"
+      virtual-triggering
+      :virtual-ref="typeShown.el ?? undefined"
+      placement="top-start"
+      effect="light"
+      popper-class="semantic-type-popover"
+    >
+      <template #content>
+        <div class="type-pop-title">Type</div>
+        <code class="type-pop-full">{{ typeShown.text }}</code>
+      </template>
+    </el-tooltip>
   </div>
 </template>
 
@@ -112,9 +115,12 @@ import type {
   SemanticProposal,
   SemanticTable,
 } from "../../../types/semantic.types";
+import { shallowReactive } from "vue";
+import SemanticChoice from "./SemanticChoice.vue";
 import SemanticInlineText from "./SemanticInlineText.vue";
 import SemanticRulesEditor from "./SemanticRulesEditor.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
+import SemanticSynonyms from "./SemanticSynonyms.vue";
 import { describeRule, outcomeOf, ranText, resultText, ruleKey, rulesOf } from "./dataRules";
 import {
   CONFIDENTIALITY_HELP,
@@ -122,6 +128,7 @@ import {
   ROLE_HELP,
   ROLE_OPTIONS,
   factText,
+  shortDtype,
   splitWords,
 } from "./semanticFormat";
 
@@ -164,8 +171,18 @@ const chipHint = (column: string, rule: DataRule) => {
   return [describeRule(rule), resultText(found), ranText(found.ran_at)].filter(Boolean).join(" · ");
 };
 
-const wordsOf = (value: unknown): string =>
-  Array.isArray(value) ? value.filter((w) => typeof w === "string").join(", ") : "";
+// One popover for every type cell, pointed at the cell under the pointer or focus.
+const typeShown = shallowReactive<{ el: HTMLElement | null; text: string }>({ el: null, text: "" });
+const showType = (event: Event, dtype: string) => {
+  typeShown.el = event.currentTarget as HTMLElement;
+  typeShown.text = dtype;
+};
+const hideType = () => {
+  typeShown.text = "";
+};
+
+const wordsOf =(value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((w): w is string => typeof w === "string") : [];
 
 const CHOICES = [
   { attribute: "role", title: "Used as", help: ROLE_HELP, options: ROLE_OPTIONS },
@@ -199,15 +216,9 @@ const saveField = (column: string, attribute: string, value: unknown) => {
   overflow-x: auto;
 }
 
-.cell.cell-stack {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-}
-
-.also {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
+.grid-row:hover :deep(.synonyms-badge.empty),
+.grid-row:focus-within :deep(.synonyms-badge.empty) {
+  opacity: 1;
 }
 
 .grid-row {
@@ -291,25 +302,6 @@ const saveField = (column: string, attribute: string, value: unknown) => {
   font-size: var(--font-size-xs);
 }
 
-.role-option {
-  height: auto;
-  line-height: 1.3;
-  padding-top: var(--spacing-1);
-  padding-bottom: var(--spacing-1);
-}
-
-.role-label {
-  display: block;
-  font-size: var(--font-size-sm);
-}
-
-.role-hint {
-  display: block;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  white-space: normal;
-}
-
 .col-name {
   font-family: var(--font-family-mono, monospace);
   font-size: var(--font-size-sm);
@@ -319,8 +311,17 @@ const saveField = (column: string, attribute: string, value: unknown) => {
 }
 
 .col-type {
+  min-width: 0;
   font-size: var(--font-size-xs);
   color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.col-type.has-more {
+  justify-self: start;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
 }
 
 .cell {
@@ -341,5 +342,24 @@ const saveField = (column: string, attribute: string, value: unknown) => {
 .semantic-help-tooltip {
   max-width: 320px;
   line-height: 1.4;
+}
+
+.semantic-type-popover {
+  max-width: 360px;
+}
+
+.semantic-type-popover .type-pop-title {
+  margin-bottom: 4px;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.semantic-type-popover .type-pop-full {
+  font-family: var(--font-family-mono, monospace);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
 }
 </style>
