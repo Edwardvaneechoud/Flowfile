@@ -995,6 +995,14 @@ def test_add_pivot_null_pivot_value(aggregation, expected_null_bucket):
     assert result['null'].to_list() == expected_null_bucket
 
 
+def test_pivot_null_bucket_excludes_truncated_literal_null():
+    keys = [None, *(f'k{i:03}' for i in range(199)), 'null']
+    data = FlowDataEngine(pl.DataFrame({'g': ['a'] * 200 + ['b'], 'p': keys, 'v': [1] * 201}).lazy())
+    pivot = transform_schema.PivotInput(index_columns=['g'], pivot_column='p', value_col='v', aggregations=['sum'])
+    result = data.do_pivot(pivot).data_frame.collect().sort('g')
+    assert result['null'].to_list() == [1, 0]
+
+
 def test_pivot_schema_callback():
     graph = create_graph()
     input_data = (FlowDataEngine.create_random(10000).apply_flowfile_formula('random_int(0, 4)', 'groups')
