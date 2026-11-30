@@ -104,6 +104,29 @@ def test_a_local_table_without_a_share_row_answers_its_log_but_hands_out_no_link
     assert missing.value.status == 500
 
 
+def test_object_storage_whose_keys_no_auth_method_vouches_for_is_refused_before_its_log_is_read():
+    keys = {
+        "aws_access_key_id": "AKIAEXAMPLEONLY",
+        "aws_secret_access_key": "example-secret",
+        "aws_endpoint_url": "http://127.0.0.1:1",  # a closed port, so a read that slips through fails here
+        "aws_allow_http": "true",
+    }
+    target = CatalogStorageTarget(is_cloud=True, base="s3://bucket", storage_options=keys)
+    source = server.TableSource(
+        name="lake.orders", path="s3://bucket/orders", target=target, share_history=True, url_ttl=120
+    )
+
+    answers = (
+        lambda: server.source_version(source),
+        lambda: server.source_metadata(source),
+        lambda: server.source_query(source, {}, PROTOCOL),
+    )
+    for answer in answers:
+        with pytest.raises(SharingError) as refused:
+            answer()
+        assert refused.value.status == 404 and "lake.orders" in refused.value.message
+
+
 @pytest.mark.skipif(not wait_for_minio(max_retries=1), reason="MinIO is not running (poetry run start_minio)")
 def test_an_s3_table_is_signed_with_keys_that_carry_a_session_token():
     path = f"s3://flowfile-test/delta-sharing/source_{uuid.uuid4().hex[:8]}"

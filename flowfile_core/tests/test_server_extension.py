@@ -40,7 +40,6 @@ RELIED_ON = {
     "flowfile_core.configs.settings": ("SERVER_HOST", "SERVER_PORT", "WORKER_PORT"),
     "flowfile_core.database.connection": ("engine", "get_db", "get_db_context"),
     "flowfile_core.database.models": ("Base", "FlowRun", "User"),
-    "flowfile_core.delta_sharing.errors": ("SharingError",),
     "flowfile_core.delta_sharing.server": (
         "TableSource",
         "ndjson",

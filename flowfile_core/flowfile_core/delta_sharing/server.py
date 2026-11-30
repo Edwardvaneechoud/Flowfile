@@ -1,8 +1,8 @@
 """The recipient's side of Delta Sharing: what an API consumer's token may list and read, and the answers.
 
-Every request resolves from the token again: the consumer must hold a grant on the share, the share's owner must
-be active and still manage the table, and the table must still be one that can be served. Anything else is the
-same 404 an unknown name gets, so a recipient learns of nothing it may not read.
+Every request a route answers resolves from the token again: the consumer must hold a grant on the share, the
+share's owner must be active and still manage the table, and the table must still be one that can be served.
+Anything else is the same 404 an unknown name gets, so a recipient learns of nothing it may not read.
 """
 
 from __future__ import annotations
@@ -39,6 +39,9 @@ class ServedTable:
 @dataclass(frozen=True)
 class TableSource:
     """A Delta table given by its storage: what the answers read from its log need, for a share's table or any other.
+
+    Whoever builds one has decided that the table may be served: the functions taking it check no token, grant or
+    owner.
 
     ``name`` is how refusals call it. ``share_table_id`` is the share row this server's ``files`` route serves a
     table on local disk through; without one such a table gets no file URLs, while object storage signs its own.

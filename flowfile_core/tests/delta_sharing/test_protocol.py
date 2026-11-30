@@ -102,6 +102,8 @@ def test_a_version_and_a_timestamp_read_the_table_as_it_was(anonymous, catalog, 
 
     cdf = shared.query(anonymous, "orders", {"startingVersion": 0})
     assert cdf.status_code == 400
+    unknown = shared.query(anonymous, "no_such_table", {"startingVersion": 0})
+    assert unknown.status_code == 400, "a malformed body is refused before the table is looked up"
 
 
 def test_a_table_shared_without_history_reads_only_its_head(anonymous, catalog, share_tables):
