@@ -37,10 +37,19 @@ class ServedTable:
 
 
 @dataclass(frozen=True)
-class OpenedTable:
-    served: ServedTable
+class TableSource:
+    """A Delta table given by its storage: what the answers read from its log need, for a share's table or any other.
+
+    ``name`` is how refusals call it. ``share_table_id`` is the share row this server's ``files`` route serves a
+    table on local disk through; without one such a table gets no file URLs, while object storage signs its own.
+    """
+
+    name: str
+    path: str
     target: CatalogStorageTarget
-    delta: Any
+    share_history: bool
+    url_ttl: int
+    share_table_id: int | None = None
 
 
 def _page(items: list[dict], max_results: int | None, page_token: str | None) -> dict[str, Any]:
@@ -135,46 +144,68 @@ def _served(db, consumer, share_name, schema_name, table_name) -> ServedTable:
     raise not_found(f"Table {share_name}.{schema_name}.{table_name}")
 
 
-def open_served(db, consumer, share_name, schema_name, table_name, version: int | None = None) -> OpenedTable:
-    """The served table opened at *version* (head when ``None``); a table that can no longer be served is a 404."""
+def _served_source(db, consumer, share_name, schema_name, table_name) -> TableSource:
+    """The share's table as a :class:`TableSource`; a table that can no longer be served is a 404."""
+    name = f"{share_name}.{schema_name}.{table_name}"
     served = _served(db, consumer, share_name, schema_name, table_name)
-    table = served.table
     try:
-        target = eligibility.storage_target(table)
+        target = eligibility.storage_target(served.table)
     except ValueError as exc:
-        raise not_found(f"Table {share_name}.{schema_name}.{table_name}") from exc
-    if presign.signing_refusal(target, table.file_path) is not None:
-        raise not_found(f"Table {share_name}.{schema_name}.{table_name}")
+        raise not_found(f"Table {name}") from exc
+    return TableSource(
+        name=name,
+        path=served.table.file_path,
+        target=target,
+        share_history=served.entry.share_history,
+        url_ttl=config.url_ttl_seconds(),
+        share_table_id=served.entry.id,
+    )
+
+
+def _open(source: TableSource, version: int | None = None) -> Any:
+    """The source's Delta log at *version* (head when ``None``); one that cannot be served is a 404."""
+    if presign.signing_refusal(source.target, source.path) is not None:
+        raise not_found(f"Table {source.name}")
     try:
-        delta = log_reader.open_table(table.file_path, target.storage_options, version)
+        delta = log_reader.open_table(source.path, source.target.storage_options, version)
     except Exception as exc:
         if version is not None:
             raise invalid(f"Version {version} of the table is not available.") from exc
         raise SharingError(500, "INTERNAL_ERROR", "The table's Delta log could not be read.") from exc
     if log_reader.reader_refusal(delta) is not None:
-        raise not_found(f"Table {share_name}.{schema_name}.{table_name}")
-    return OpenedTable(served=served, target=target, delta=delta)
+        raise not_found(f"Table {source.name}")
+    return delta
 
 
-def _require_history(served: ServedTable) -> None:
-    if not served.entry.share_history:
+def _require_history(source: TableSource) -> None:
+    if not source.share_history:
         raise SharingError(403, "PERMISSION_DENIED", "This table is shared without its history.")
 
 
 def table_version(db, consumer, share_name, schema_name, table_name, starting_timestamp: str | None) -> int:
-    opened = open_served(db, consumer, share_name, schema_name, table_name)
+    return source_version(_served_source(db, consumer, share_name, schema_name, table_name), starting_timestamp)
+
+
+def source_version(source: TableSource, starting_timestamp: str | None = None) -> int:
+    """The ``/version`` answer: the head, or the first version at or after *starting_timestamp*."""
+    delta = _open(source)
     if starting_timestamp is None:
-        return opened.delta.version()
-    _require_history(opened.served)
-    resolved = delta_table_version_at_or_after(opened.delta, log_reader.parse_timestamp(starting_timestamp))
+        return delta.version()
+    _require_history(source)
+    resolved = delta_table_version_at_or_after(delta, log_reader.parse_timestamp(starting_timestamp))
     if resolved is None:
         raise invalid(f"The table has no version at or after {starting_timestamp}.")
     return resolved
 
 
 def metadata_lines(db, consumer, share_name, schema_name, table_name) -> tuple[int, list[dict]]:
-    opened = open_served(db, consumer, share_name, schema_name, table_name)
-    return opened.delta.version(), [log_reader.protocol_line(), log_reader.metadata_line(opened.delta)]
+    return source_metadata(_served_source(db, consumer, share_name, schema_name, table_name))
+
+
+def source_metadata(source: TableSource) -> tuple[int, list[dict]]:
+    """``(version, lines)`` answering a ``/metadata``."""
+    delta = _open(source)
+    return delta.version(), [log_reader.protocol_line(), log_reader.metadata_line(delta)]
 
 
 def ndjson(lines: list[dict]) -> Iterator[bytes]:
@@ -192,35 +223,44 @@ def query_lines(
     protocol_base_url: str,
 ) -> tuple[int, list[dict]]:
     """``(version, lines)`` answering a ``/query`` for a snapshot of the table."""
+    _snapshot_asked(body)  # a malformed body is refused before the table is looked up
+    return source_query(_served_source(db, consumer, share_name, schema_name, table_name), body, protocol_base_url)
+
+
+def _snapshot_asked(body: dict[str, Any]) -> tuple[int | None, Any]:
+    """The ``version`` and ``timestamp`` a ``/query`` body asks for; a range of versions is refused."""
     if body.get("startingVersion") is not None or body.get("endingVersion") is not None:
         raise invalid("Reading a range of versions (change data feed) is not served yet; query one version.")
     version = body.get("version")
-    timestamp = body.get("timestamp")
     if version is not None and not isinstance(version, int):
         raise invalid("version must be an integer.")
+    return version, body.get("timestamp")
+
+
+def source_query(source: TableSource, body: dict[str, Any], protocol_base_url: str) -> tuple[int, list[dict]]:
+    """``(version, lines)`` answering a ``/query`` for a snapshot of the table."""
+    version, timestamp = _snapshot_asked(body)
     pinned = version is not None or timestamp is not None
-    opened = open_served(db, consumer, share_name, schema_name, table_name)
+    delta = _open(source)
     if pinned:
-        _require_history(opened.served)
-        resolved = log_reader.resolve_version(opened.delta, version, timestamp)
-        if resolved != opened.delta.version():
-            opened = open_served(db, consumer, share_name, schema_name, table_name, resolved)
-    delta = opened.delta
+        _require_history(source)
+        resolved = log_reader.resolve_version(delta, version, timestamp)
+        if resolved != delta.version():
+            delta = _open(source, resolved)
     files = log_reader.snapshot_files(delta)
     meta = log_reader.metadata_line(delta, files)
     table_uuid = meta["metaData"]["id"]
-    ttl = config.url_ttl_seconds()
     now = time.time()
     lines: list[dict] = [log_reader.protocol_line(), meta]
     for entry in files:
         try:
             url, expires_ms = presign.file_url(
-                target=opened.target,
-                table_path=opened.served.table.file_path,
+                target=source.target,
+                table_path=source.path,
                 rel_path=entry.rel_path,
-                share_table_id=opened.served.entry.id,
+                share_table_id=source.share_table_id,
                 protocol_base_url=protocol_base_url,
-                ttl=ttl,
+                ttl=source.url_ttl,
                 now=now,
             )
         except ValueError as exc:
