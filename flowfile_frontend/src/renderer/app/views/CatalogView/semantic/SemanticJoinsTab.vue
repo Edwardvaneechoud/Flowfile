@@ -29,14 +29,17 @@
         :nodes-connectable="false"
         :elements-selectable="false"
         :zoom-on-scroll="false"
-        :pan-on-drag="false"
-        :zoom-on-double-click="false"
+        :zoom-on-pinch="true"
+        :pan-on-drag="true"
+        :zoom-on-double-click="true"
         :min-zoom="0.2"
-        :max-zoom="1"
+        :max-zoom="2"
         fit-view-on-init
         @pane-ready="onPaneReady"
         @nodes-initialized="fitDiagram"
-      />
+      >
+        <Controls :show-interactive="false" position="top-right" @fit-view="fitDiagram" />
+      </VueFlow>
     </div>
 
     <p v-if="model.joins.length === 0" class="hint">No joins yet.</p>
@@ -71,6 +74,7 @@ import {
   type Node,
   type VueFlowStore,
 } from "@vue-flow/core";
+import { Controls } from "@vue-flow/controls";
 import { errorText, type SemanticJoin, type SemanticModel } from "../../../types/semantic.types";
 import { useSemanticModelStore } from "../../../stores/semantic-model-store";
 import SemanticJoinDialog from "./SemanticJoinDialog.vue";
@@ -219,6 +223,7 @@ const edges = computed<Edge[]>(() =>
 /* Unscoped: a scoped import never reaches VueFlow's own elements, and the diagram stays blank. */
 @import "@vue-flow/core/dist/style.css";
 @import "@vue-flow/core/dist/theme-default.css";
+@import "@vue-flow/controls/dist/style.css";
 
 .semantic-diagram-node.vue-flow__node-default {
   width: auto;
@@ -231,6 +236,14 @@ const edges = computed<Edge[]>(() =>
   font-size: var(--font-size-sm, 13px);
   font-weight: var(--font-weight-semibold, 600);
   cursor: default;
+}
+
+[data-testid="semantic-join-diagram"] .vue-flow__pane {
+  cursor: grab;
+}
+
+[data-testid="semantic-join-diagram"] .vue-flow__pane.dragging {
+  cursor: grabbing;
 }
 </style>
 

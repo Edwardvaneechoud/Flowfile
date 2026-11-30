@@ -165,7 +165,7 @@
         <span class="meta-label">Status</span>
         <span class="meta-value" :class="statusClass">{{ statusText }}</span>
       </div>
-      <div class="meta-card">
+      <div class="meta-card meta-card--wide">
         <span class="meta-label">Path</span>
         <span class="meta-value mono">{{ flow.flow_path }}</span>
       </div>
@@ -616,7 +616,7 @@ async function handleDeleteSchedule(id: number) {
 }
 
 .flow-detail {
-  max-width: 1000px;
+  max-width: 1800px;
   margin: 0 auto;
 }
 
@@ -709,7 +709,19 @@ async function handleDeleteSchedule(id: number) {
 
 /* ========== Meta Grid (override breakpoint) ========== */
 .meta-grid {
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  container-type: inline-size;
+}
+
+.meta-card--wide {
+  grid-column: span 2;
+}
+
+/* Below two 180px columns a span of 2 would add a column and scroll the page sideways. */
+@container (max-width: 371px) {
+  .meta-card--wide {
+    grid-column: auto;
+  }
 }
 
 /* ========== Artifacts Table (extends .styled-table) ========== */

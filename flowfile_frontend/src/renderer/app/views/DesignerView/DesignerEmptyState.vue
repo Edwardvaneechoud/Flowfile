@@ -1,7 +1,21 @@
 <template>
   <div class="designer-empty-state">
     <div class="empty-content">
-      <span class="material-icons empty-icon">account_tree</span>
+      <svg class="empty-illustration" viewBox="0 0 132 76" aria-hidden="true">
+        <path class="ill-edge" d="M40 38 C 62 38, 62 17, 84 17" />
+        <path class="ill-edge ill-edge--next" d="M40 38 C 62 38, 62 59, 84 59" />
+        <rect class="ill-node" x="4" y="26" width="36" height="24" rx="7" />
+        <rect class="ill-bar" x="12" y="34" width="14" height="3" rx="1.5" />
+        <rect class="ill-bar ill-bar--soft" x="12" y="40" width="20" height="3" rx="1.5" />
+        <rect class="ill-node" x="84" y="5" width="44" height="24" rx="7" />
+        <rect class="ill-bar" x="92" y="13" width="18" height="3" rx="1.5" />
+        <rect class="ill-bar ill-bar--soft" x="92" y="19" width="26" height="3" rx="1.5" />
+        <rect class="ill-node ill-node--next" x="84" y="47" width="44" height="24" rx="7" />
+        <path class="ill-plus" d="M106 54.5v9M101.5 59h9" />
+        <circle class="ill-handle" cx="40" cy="38" r="2.5" />
+        <circle class="ill-handle" cx="84" cy="17" r="2.5" />
+        <circle class="ill-handle ill-handle--next" cx="84" cy="59" r="2.5" />
+      </svg>
       <h3 class="empty-title">No flow open</h3>
       <p class="empty-description">Create a new flow or open an existing one.</p>
       <div class="empty-actions">
@@ -120,10 +134,59 @@ onMounted(() => {
   padding: var(--spacing-6);
 }
 
-.empty-icon {
-  font-size: 56px;
-  color: var(--color-text-muted);
-  margin-bottom: var(--spacing-3);
+.empty-illustration {
+  width: 132px;
+  height: 76px;
+  margin-bottom: var(--spacing-4);
+  overflow: visible;
+}
+
+.ill-node {
+  fill: var(--color-background-secondary);
+  stroke: var(--color-border-primary);
+  stroke-width: 1.25;
+}
+
+.ill-node--next {
+  fill: var(--color-accent-subtle);
+  stroke: var(--color-accent);
+  stroke-dasharray: 4 3;
+}
+
+.ill-bar {
+  fill: var(--color-text-muted);
+}
+
+.ill-bar--soft {
+  opacity: 0.45;
+}
+
+.ill-edge {
+  fill: none;
+  stroke: var(--color-border-secondary, var(--color-border-primary));
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.ill-edge--next {
+  stroke: var(--color-accent);
+  stroke-dasharray: 3 3;
+}
+
+.ill-handle {
+  fill: var(--color-background-primary);
+  stroke: var(--color-text-muted);
+  stroke-width: 1.25;
+}
+
+.ill-handle--next {
+  stroke: var(--color-accent);
+}
+
+.ill-plus {
+  stroke: var(--color-accent);
+  stroke-width: 1.75;
+  stroke-linecap: round;
 }
 
 .empty-title {
