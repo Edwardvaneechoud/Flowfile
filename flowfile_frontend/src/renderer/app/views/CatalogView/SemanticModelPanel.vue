@@ -430,7 +430,7 @@ watch(
 
 <style scoped>
 .semantic-panel {
-  max-width: 1100px;
+  max-width: 1800px;
   margin: 0 auto;
 }
 

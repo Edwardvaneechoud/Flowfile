@@ -1,5 +1,5 @@
 <template>
-  <div class="notebook-panel">
+  <div class="notebook-panel" :class="{ 'notebook-panel--framed': props.flowId == null }">
     <!-- One header row: catalog tabs and "+" in catalog mode, then the tools. -->
     <div class="nb-header">
       <div class="nb-toolbar">
@@ -1473,6 +1473,12 @@ async function onDelete() {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+}
+/* On the catalog page the notebook is one card: the header is its top bar. */
+.notebook-panel--framed {
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
 }
 .nb-header {
   position: relative;
