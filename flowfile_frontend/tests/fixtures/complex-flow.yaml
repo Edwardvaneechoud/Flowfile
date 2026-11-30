@@ -1,5 +1,10 @@
+flow_uuid: f7c871d6-bb7c-4e9b-b7ed-b11728e6541b
+catalog_name: complex-flow
+namespace:
+  catalog: General
+  schema: Local Flows
 flowfile_version: 0.5.0
-flowfile_id: 1
+flowfile_id: 1714511071729601
 flowfile_name: complex_elaborate_flow
 flowfile_settings:
   description: null
@@ -7,6 +12,7 @@ flowfile_settings:
   execution_location: remote
   auto_save: false
   show_detailed_progress: true
+  source_registration_id: null
 nodes:
 - id: 1
   type: manual_input
@@ -72,30 +78,17 @@ nodes:
       - name: City
         data_type: String
       data:
-      - [465 Michael Orchard, 527 Michael Orchard, 340 Glenn Canyon, 294 Sydney Brooks,
-        964 Glenn Canyon, 600 Ryan Place, 386 Paula Forest, 999 Dixon Parks, 860 Michael
-          Orchard, 545 Moody Street]
-      - [Cynthia Reyes, Amanda Jackson, Alexander Gibbs, Derek Gibbs, Larry Jackson,
-        Crystal Nguyen, Rachel Jackson, Allison Cole, Brittany Ward, Alexander Gibbs]
-      - ['83433', '70782', '70782', '39644', '53538', '83433', '83433', '48414', '32687',
-        '96215']
-      - ['1943-10-28', '1911-05-27', '1995-12-09', '2001-04-03', '1943-10-28', '1972-02-10',
-        '1972-02-10', '1954-01-12', '1943-10-28', '1995-12-09']
-      - [+1-734-343-7055x7441, 001-575-449-0513, (762)278-6814x429, 816.850.1271x748,
-        +1-210-616-1464x482, 209.395.9974x11595, 789.415.9757, 284-642-5689x84265,
-        001-962-365-5838x43825, 001-697-439-3146x2759]
-      - [Clayton-Brooks, Rogers Ltd, Kent Group, Williams Inc, 'Wright, Williams and
-          Dominguez', Lee Group, Kent Group, Clayton-Brooks, Mcintyre PLC, Kent Group]
+      - [465 Michael Orchard, 527 Michael Orchard, 340 Glenn Canyon, 294 Sydney Brooks, 964 Glenn Canyon, 600 Ryan Place, 386 Paula Forest, 999 Dixon Parks, 860 Michael Orchard, 545 Moody Street]
+      - [Cynthia Reyes, Amanda Jackson, Alexander Gibbs, Derek Gibbs, Larry Jackson, Crystal Nguyen, Rachel Jackson, Allison Cole, Brittany Ward, Alexander Gibbs]
+      - ['83433', '70782', '70782', '39644', '53538', '83433', '83433', '48414', '32687', '96215']
+      - ['1943-10-28', '1911-05-27', '1995-12-09', '2001-04-03', '1943-10-28', '1972-02-10', '1972-02-10', '1954-01-12', '1943-10-28', '1995-12-09']
+      - [+1-734-343-7055x7441, 001-575-449-0513, (762)278-6814x429, 816.850.1271x748, +1-210-616-1464x482, 209.395.9974x11595, 789.415.9757, 284-642-5689x84265, 001-962-365-5838x43825, 001-697-439-3146x2759]
+      - [Clayton-Brooks, Rogers Ltd, Kent Group, Williams Inc, 'Wright, Williams and Dominguez', Lee Group, Kent Group, Clayton-Brooks, Mcintyre PLC, Kent Group]
       - [128311, 421884, 337823, 406164, 635951, 396629, 385026, 775448, 744622, 823012]
-      - [cynthia_reyes.37@edwards.com, amanda_jackson.42@gibbs-white.com, alexander_gibbs.33@gibbs-white.com,
-        derek_gibbs.55@williams-livingston.info, larry_jackson.73@gregory.com, crystal_nguyen.29@gregory.com,
-        rachel_jackson.12@hunter-mason.com, allison_cole.15@gibbs-white.com, brittany_ward.78@sherman-carroll.com,
-        alexander_gibbs.33@gibbs-white.com]
+      - [cynthia_reyes.37@edwards.com, amanda_jackson.42@gibbs-white.com, alexander_gibbs.33@gibbs-white.com, derek_gibbs.55@williams-livingston.info, larry_jackson.73@gregory.com, crystal_nguyen.29@gregory.com, rachel_jackson.12@hunter-mason.com, allison_cole.15@gibbs-white.com, brittany_ward.78@sherman-carroll.com, alexander_gibbs.33@gibbs-white.com]
       - [846, 846, 846, 702, 911, 504, 375, 911, 702, 564]
-      - [French Polynesia, Kenya, Kenya, Algeria, Algeria, Zimbabwe, Singapore, Zimbabwe,
-        Azerbaijan, Zimbabwe]
-      - [Los Angeles, Chicago, Los Angeles, Chicago, New York, Chicago, Chicago, Los
-          Angeles, Chicago, Chicago]
+      - [French Polynesia, Kenya, Kenya, Algeria, Algeria, Zimbabwe, Singapore, Zimbabwe, Azerbaijan, Zimbabwe]
+      - [Los Angeles, Chicago, Los Angeles, Chicago, New York, Chicago, Chicago, Los Angeles, Chicago, Chicago]
 - id: 3
   type: manual_input
   is_start_node: true
@@ -332,8 +325,7 @@ nodes:
         data_type: Int64
       data:
       - [1, 1, 1, 0, 2, 1, 2, 0, 1, 2]
-      - [Equatorial Guinea, Cyprus, Kazakhstan, Turkey, Turkey, Equatorial Guinea,
-        Equatorial Guinea, Cyprus, Yemen, Turkey]
+      - [Equatorial Guinea, Cyprus, Kazakhstan, Turkey, Turkey, Equatorial Guinea, Equatorial Guinea, Cyprus, Yemen, Turkey]
       - [762, 631, 750, 485, 762, 762, 358, 750, 5, 750]
 - id: 28
   type: pivot
@@ -438,9 +430,7 @@ nodes:
   setting_input:
     cache_results: false
     polars_code_input:
-      polars_code: "\n# Custom Polars code to add derived columns\noutput_df = input_df.with_columns([\n\
-        \    (pl.col('total_sales') / pl.col('num_transactions')).alias('sales_per_transaction'),\n\
-        \    (pl.col('total_sales') * 1.1).alias('total_sales_with_tax')\n])\n"
+      polars_code: "\n# Custom Polars code to add derived columns\noutput_df = input_df.with_columns([\n    (pl.col('total_sales') / pl.col('num_transactions')).alias('sales_per_transaction'),\n    (pl.col('total_sales') * 1.1).alias('total_sales_with_tax')\n])\n"
 - id: 41
   type: join
   is_start_node: false
