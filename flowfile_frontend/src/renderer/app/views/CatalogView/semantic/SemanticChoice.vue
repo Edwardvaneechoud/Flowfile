@@ -25,6 +25,7 @@
   </el-select>
   <button
     v-else
+    ref="buttonRef"
     type="button"
     class="choice-display"
     :class="{ empty: !current }"
@@ -58,7 +59,8 @@ const props = withDefaults(
 const emit = defineEmits<(e: "update:modelValue", value: string | undefined) => void>();
 
 const active = ref(false);
-const selectRef = ref<{ focus: () => void; toggleMenu?: () => void } | null>(null);
+const selectRef = ref<{ focus: () => void; $el?: HTMLElement } | null>(null);
+const buttonRef = ref<HTMLButtonElement | null>(null);
 const current = computed(() => props.options.find((o) => o.value === props.modelValue));
 
 async function activate() {
@@ -73,9 +75,15 @@ function pick(value: string | undefined) {
 }
 
 let open = false;
-function onVisible(shown: boolean) {
+// Closing from the keyboard or a pick hands focus back to the button that replaces the select.
+async function onVisible(shown: boolean) {
   open = shown;
-  if (!shown) active.value = false;
+  if (shown) return;
+  const hadFocus = !!selectRef.value?.$el?.contains(document.activeElement);
+  active.value = false;
+  if (!hadFocus) return;
+  await nextTick();
+  buttonRef.value?.focus();
 }
 
 function onBlur() {

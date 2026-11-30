@@ -1,40 +1,28 @@
 <template>
-  <button
-    v-if="!armed && (words.length || !disabled)"
-    type="button"
-    class="synonyms-badge"
-    data-testid="column-synonyms"
-    :class="{ empty: !words.length }"
-    :title="words.length ? `Also called ${words.join(', ')}` : 'Add other names'"
-    :aria-label="words.length ? `Also called: ${words.join(', ')}` : 'Add other names'"
-    @click="arm"
-  >
-    <i class="fa-solid fa-tag"></i>
-    <span v-if="words.length">{{ words.length }}</span>
-    <span v-else>Synonym</span>
-  </button>
-  <el-popover
-    v-else-if="words.length || !disabled"
-    v-model:visible="open"
-    trigger="click"
-    placement="bottom-start"
-    :width="260"
-  >
-    <template #reference>
-      <button
-        type="button"
-        class="synonyms-badge"
-        data-testid="column-synonyms"
-        :class="{ empty: !words.length, open }"
-        :title="words.length ? `Also called ${words.join(', ')}` : 'Add other names'"
-        :aria-label="words.length ? `Also called: ${words.join(', ')}` : 'Add other names'"
-      >
-        <i class="fa-solid fa-tag"></i>
-        <span v-if="words.length">{{ words.length }}</span>
-        <span v-else>Synonym</span>
-      </button>
-    </template>
-
+  <template v-if="words.length || !disabled">
+    <button
+      ref="badgeRef"
+      type="button"
+      class="synonyms-badge"
+      data-testid="column-synonyms"
+      :class="{ empty: !words.length, open }"
+      :title="words.length ? `Also called ${words.join(', ')}` : 'Add other names'"
+      :aria-label="words.length ? `Also called: ${words.join(', ')}` : 'Add other names'"
+      @click="arm"
+    >
+      <i class="fa-solid fa-tag"></i>
+      <span v-if="words.length">{{ words.length }}</span>
+      <span v-else>Synonym</span>
+    </button>
+    <el-popover
+      v-if="armed"
+      v-model:visible="open"
+      virtual-triggering
+      :virtual-ref="badgeRef ?? undefined"
+      trigger="click"
+      placement="bottom-start"
+      :width="260"
+    >
     <div class="synonyms-panel">
       <div class="synonyms-title">Also called</div>
       <div v-if="words.length" class="synonym-pills">
@@ -61,7 +49,8 @@
         @keydown.enter.exact.prevent="add"
       />
     </div>
-  </el-popover>
+    </el-popover>
+  </template>
 </template>
 
 <script setup lang="ts">
@@ -76,7 +65,9 @@ const emit = defineEmits<(e: "commit", value: string) => void>();
 const open = ref(false);
 // The popover mounts on the first click, since a grid holds one of these per column.
 const armed = ref(false);
+const badgeRef = ref<HTMLButtonElement | null>(null);
 async function arm() {
+  if (armed.value) return;
   armed.value = true;
   await nextTick();
   open.value = true;
@@ -139,8 +130,14 @@ function remove(word: string) {
   color: var(--color-primary);
 }
 
+/* Out of the flow while hidden, so a column without synonyms keeps the description's full width. */
 .synonyms-badge.empty {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
   border-style: dashed;
+  background: var(--color-background-primary);
   color: var(--color-text-muted);
   opacity: 0;
 }

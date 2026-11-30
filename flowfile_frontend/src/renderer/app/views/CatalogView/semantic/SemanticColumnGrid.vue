@@ -40,7 +40,7 @@
         >{{ shortDtype(field.dtype) }}</span
       >
       <span v-else class="col-type">{{ field.dtype ?? "" }}</span>
-      <div class="cell">
+      <div class="cell description-cell">
         <SemanticInlineText
           :value="factText(field.facts.description)"
           :disabled="!editable"
@@ -181,7 +181,7 @@ const hideType = () => {
   typeShown.text = "";
 };
 
-const wordsOf =(value: unknown): string[] =>
+const wordsOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((w): w is string => typeof w === "string") : [];
 
 const CHOICES = [
@@ -322,6 +322,10 @@ const saveField = (column: string, attribute: string, value: unknown) => {
   text-decoration: underline dotted;
   text-underline-offset: 3px;
   cursor: help;
+}
+
+.description-cell {
+  position: relative;
 }
 
 .cell {

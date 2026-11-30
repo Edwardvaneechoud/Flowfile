@@ -28,7 +28,7 @@
         :nodes-draggable="false"
         :nodes-connectable="false"
         :elements-selectable="false"
-        :zoom-on-scroll="true"
+        :zoom-on-scroll="false"
         :zoom-on-pinch="true"
         :pan-on-drag="true"
         :zoom-on-double-click="true"

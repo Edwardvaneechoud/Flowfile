@@ -710,10 +710,18 @@ async function handleDeleteSchedule(id: number) {
 /* ========== Meta Grid (override breakpoint) ========== */
 .meta-grid {
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  container-type: inline-size;
 }
 
 .meta-card--wide {
   grid-column: span 2;
+}
+
+/* Below two 180px columns a span of 2 would add a column and scroll the page sideways. */
+@container (max-width: 371px) {
+  .meta-card--wide {
+    grid-column: auto;
+  }
 }
 
 /* ========== Artifacts Table (extends .styled-table) ========== */

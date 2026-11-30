@@ -1618,16 +1618,16 @@ async function onDelete() {
 }
 /* Run all mirrors the designer header's Run button (accent purple). */
 .nb-btn--run {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
+  border-color: var(--color-accent-purple);
+  background: var(--color-accent-purple);
   color: #fff;
 }
 .nb-btn--run > i {
   color: inherit;
 }
 .nb-btn--run:hover:not(:disabled) {
-  border-color: var(--color-accent-hover);
-  background: var(--color-accent-hover);
+  border-color: var(--color-accent-purple-hover);
+  background: var(--color-accent-purple-hover);
 }
 .nb-batch-progress {
   font-size: var(--font-size-xs);

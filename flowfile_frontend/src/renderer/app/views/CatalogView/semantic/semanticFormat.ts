@@ -136,11 +136,11 @@ export function notePending(facts: SemanticFact[], text = "Proposed. It waits in
   return waits;
 }
 
-/** A type short enough for the grid: the name, plus the time zone of a zoned datetime. */
+/** A type short enough for the grid: the name, plus the time zone of a zoned datetime itself. */
 export function shortDtype(dtype: string): string {
   const full = dtype.trim();
   if (full.length <= 16 || !full.includes("(")) return full;
   const base = full.slice(0, full.indexOf("("));
-  const zone = /time_zone='([^']+)'/.exec(full)?.[1];
+  const zone = base === "Datetime" ? /time_zone='([^']+)'/.exec(full)?.[1] : undefined;
   return zone ? `${base} · ${zone}` : base;
 }

@@ -475,8 +475,8 @@ onBeforeUnmount(() => {
 /* Floating toolbar on the card's top-right edge, clear of the code. */
 .nb-cell-actions {
   position: absolute;
-  top: calc(var(--spacing-2) + 2px);
-  right: calc(var(--spacing-2) + 2px);
+  top: -12px;
+  right: var(--spacing-3);
   z-index: 2;
   display: flex;
   align-items: center;

@@ -1,6 +1,6 @@
 <template>
   <button
-    v-if="!armed"
+    ref="triggerRef"
     class="rules-edit"
     :class="{ 'is-empty': rules.length === 0 }"
     type="button"
@@ -11,19 +11,15 @@
     <i class="fa-solid" :class="rules.length === 0 ? 'fa-plus' : 'fa-pen'"></i>
     <span v-if="rules.length === 0">Add rule</span>
   </button>
-  <el-popover v-else v-model:visible="open" trigger="click" placement="bottom-start" :width="360">
-    <template #reference>
-      <button
-        class="rules-edit"
-        :class="{ 'is-empty': rules.length === 0 }"
-        type="button"
-        :aria-label="`Edit data rules of ${column}`"
-        data-testid="rules-edit"
-      >
-        <i class="fa-solid" :class="rules.length === 0 ? 'fa-plus' : 'fa-pen'"></i>
-        <span v-if="rules.length === 0">Add rule</span>
-      </button>
-    </template>
+  <el-popover
+    v-if="armed"
+    v-model:visible="open"
+    virtual-triggering
+    :virtual-ref="triggerRef ?? undefined"
+    trigger="click"
+    placement="bottom-start"
+    :width="360"
+  >
     <div class="rules-editor" data-testid="rules-editor">
       <p class="group-title">Data rules · {{ column }}</p>
       <ul v-if="rules.length > 0" class="rule-list">
@@ -121,7 +117,9 @@ const emit = defineEmits<(e: "save", rules: DataRule[]) => void>();
 // The popover mounts on the first click, since a grid holds one of these per column.
 const armed = ref(false);
 const open = ref(false);
+const triggerRef = ref<HTMLButtonElement | null>(null);
 async function arm() {
+  if (armed.value) return;
   armed.value = true;
   await nextTick();
   open.value = true;

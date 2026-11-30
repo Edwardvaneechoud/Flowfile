@@ -1,5 +1,5 @@
 <template>
-  <div class="stack">
+  <div ref="rootEl" class="stack">
     <SemanticSuggestMore
       v-if="model.tables.length > 0"
       :kinds="['description', 'role']"
@@ -85,7 +85,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useSemanticModelStore } from "../../../stores/semantic-model-store";
@@ -136,24 +136,35 @@ const markSeen = (id: number) => {
   if (seen.value.has(id)) return;
   seen.value = new Set(seen.value).add(id);
 };
-const observer =
-  typeof IntersectionObserver === "undefined"
-    ? null
-    : new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            markSeen(Number((entry.target as HTMLElement).dataset.tableId));
-            observer?.unobserve(entry.target);
-          }
-        },
-        { rootMargin: "800px 0px" },
-      );
-const observeCard = (el: unknown) => {
-  if (!(el instanceof HTMLElement)) return;
-  if (observer) observer.observe(el);
-  else markSeen(Number(el.dataset.tableId));
+// The cards scroll inside the catalog pane, so that pane is the root: a viewport root ignores the margin.
+let observer: IntersectionObserver | null = null;
+const rootEl = ref<HTMLElement | null>(null);
+const scrollPane = (el: HTMLElement): Element | null => {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return p;
+  }
+  return null;
 };
+const observeCard = (el: unknown) => {
+  if (!(el instanceof HTMLElement) || seen.value.has(Number(el.dataset.tableId))) return;
+  if (observer) observer.observe(el);
+  else if (typeof IntersectionObserver === "undefined") markSeen(Number(el.dataset.tableId));
+};
+onMounted(() => {
+  if (typeof IntersectionObserver === "undefined" || !rootEl.value) return;
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        markSeen(Number((entry.target as HTMLElement).dataset.tableId));
+        observer?.unobserve(entry.target);
+      }
+    },
+    { root: scrollPane(rootEl.value), rootMargin: "800px 0px" },
+  );
+  rootEl.value.querySelectorAll<HTMLElement>(".table-card").forEach(observeCard);
+});
 
 watch([() => store.focusTableId, () => props.model], focusRequested, { immediate: true });
 
