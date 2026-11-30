@@ -2314,7 +2314,7 @@ onUnmounted(() => {
 /* ========== Meta Grid ========== */
 .catalog-view .meta-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--spacing-3);
   margin-bottom: var(--spacing-5);
 }

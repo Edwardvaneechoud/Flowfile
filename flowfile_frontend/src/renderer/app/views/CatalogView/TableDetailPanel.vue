@@ -1336,7 +1336,7 @@ function formatCell(value: any): string {
 
 /* ========== Meta Grid (override minmax for table) ========== */
 .meta-grid {
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   margin-bottom: var(--spacing-6);
 }
 

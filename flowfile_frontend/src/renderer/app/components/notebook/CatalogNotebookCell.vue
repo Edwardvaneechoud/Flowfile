@@ -348,10 +348,9 @@ onBeforeUnmount(() => {
 .nb-cell {
   position: relative;
   display: flex;
-  border: 1px solid var(--color-border-primary);
+  border: 1px solid var(--color-border-light);
   border-radius: var(--border-radius-lg);
-  background: var(--color-background-primary);
-  box-shadow: var(--shadow-xs);
+  background: var(--color-background-secondary);
   transition:
     border-color var(--transition-base),
     box-shadow var(--transition-base);
@@ -476,8 +475,8 @@ onBeforeUnmount(() => {
 /* Floating toolbar on the card's top-right edge, clear of the code. */
 .nb-cell-actions {
   position: absolute;
-  top: -12px;
-  right: var(--spacing-3);
+  top: calc(var(--spacing-2) + 2px);
+  right: calc(var(--spacing-2) + 2px);
   z-index: 2;
   display: flex;
   align-items: center;
@@ -540,6 +539,7 @@ onBeforeUnmount(() => {
 }
 .nb-cell-editor :deep(.cm-editor) {
   border: 1px solid var(--color-border-light);
+  background: var(--color-background-primary);
   border-radius: var(--border-radius-md);
   overflow: hidden;
 }

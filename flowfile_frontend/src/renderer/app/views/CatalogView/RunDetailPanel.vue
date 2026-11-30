@@ -385,7 +385,7 @@ const formattedSnapshot = computed(() => {
 
 /* Meta Grid (override for run detail) */
 .meta-grid {
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
 }
 
 .flow-link {
