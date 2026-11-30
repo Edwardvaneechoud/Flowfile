@@ -1536,7 +1536,7 @@ class FlowDataEngine:
             A new, pivoted `FlowDataEngine` instance.
         """
         max_unique_vals = 200
-        # TODO: a null pivot value ends up as a column name and raises; give it its own bucket instead.
+        # A null pivot value gets a column named "null", as polars' native pivot does.
         new_cols_unique = (
             unique_values(
                 current_context().backend,
@@ -1545,6 +1545,7 @@ class FlowDataEngine:
                 column=pivot_input.pivot_column,
             )
             .cast(pl.String)
+            .fill_null("null")
             .to_list()
         )
         if len(new_cols_unique) >= max_unique_vals:
@@ -1571,7 +1572,9 @@ class FlowDataEngine:
         _zero_fill_aggs = {"sum", "count", "len"}
 
         def pivoted(frame: pl.LazyFrame | pl.DataFrame) -> pl.LazyFrame | pl.DataFrame:
-            input_df = frame.with_columns(pivot_column.cast(pl.String).alias(pivot_input.pivot_column))
+            input_df = frame.with_columns(
+                pivot_column.cast(pl.String).fill_null("null").alias(pivot_input.pivot_column)
+            )
             df = (
                 input_df.select(*index_columns, pivot_column, pivot_input.get_values_expr())
                 .group_by(*index_columns)
