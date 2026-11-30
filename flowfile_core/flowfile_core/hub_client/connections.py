@@ -10,9 +10,10 @@ from __future__ import annotations
 from typing import Literal
 
 from flowfile_core.hub_client import secrets as hub_secrets
+from flowfile_core.hub_client import session
 from flowfile_core.hub_client.secrets import listed_once, rows_at
 from flowfile_core.secret_manager import credential_sources
-from shared import sealed
+from shared import sealed, server_extension
 
 Kind = Literal["cloud", "kafka", "database"]
 
@@ -40,6 +41,13 @@ class _HubCredentials:
 
     def connection_rows(self, user_id: int, kind: Kind) -> list[dict]:
         return hub_rows(user_id, kind)
+
+    def decides(self, user_id: int) -> bool:
+        """On a server joined with keys of its own, for a person signed in through the hub; never on a desktop."""
+        if server_extension.joined() is None:
+            return False
+        stored = session.load(user_id)
+        return stored is not None and stored.get("kind") == "delegation"
 
     carried = staticmethod(sealed.sealed_connection_secret)
     storage_provider = staticmethod(sealed.SealedConnectionProvider)

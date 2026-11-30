@@ -61,6 +61,14 @@ def refusal(name: str | None, *, secret: bool = False, why: str | None = None) -
     return credential_sources.source().refusal(name, secret=secret, why=why)
 
 
+def connection_refusal(user_id: int, kind: str, name: str, *, why: str | None = None) -> str:
+    """``refusal``'s sentence for a step using the ``kind`` connection ``name``; for one the provider does not list,
+    which only its deciding asked of it, that neither this machine nor the provider has it."""
+    if credential_sources.connection(user_id, kind, name) is None:
+        return f"There is no connection named {name} on this machine, and the hub lists none for you"
+    return refusal(name, why=why)
+
+
 def granted_connection(kind: str, name: str | None) -> Mapping[str, str]:
     """The granted map of a provider's ``kind`` connection ``name`` for the step running now.
 
@@ -97,22 +105,25 @@ def granted_fields(kind: str, name: str | None) -> dict[str, str]:
     return {field: granted_value(name, kind=kind, field=field) for field in _fields.get().get((kind, name), ())}
 
 
-def provider_row(kind: str, name: str | None, user_id: int) -> dict | None:
-    """A provider's row for the ``kind`` connection ``name``; ``None`` when this machine has its own or none."""
+def _machines_own(kind: str, name: str, user_id: int) -> bool:
+    """Whether this machine has a ``kind`` connection ``name`` for ``user_id``, its own or granted to them."""
     from flowfile_core.database.connection import get_db_context
     from flowfile_core.flowfile.database_connection_manager import db_connections
     from flowfile_core.kafka.connection_manager import get_kafka_connection_by_name
 
-    if not name:
-        return None
     lookups = {
         "cloud": db_connections.get_cloud_connection,
         "database": db_connections.get_database_connection,
         "kafka": get_kafka_connection_by_name,
     }
     with get_db_context() as db:
-        if lookups[kind](db, name, user_id) is not None:
-            return None
+        return lookups[kind](db, name, user_id) is not None
+
+
+def provider_row(kind: str, name: str | None, user_id: int) -> dict | None:
+    """A provider's row for the ``kind`` connection ``name``; ``None`` when this machine has its own or none."""
+    if not name or _machines_own(kind, name, user_id):
+        return None
     return credential_sources.connection(user_id, kind, name)
 
 
@@ -225,7 +236,10 @@ def provider_secret_names(node: FlowNode) -> list[str]:
 
 
 def connections_for(node: FlowNode) -> list[tuple[str, str]]:
-    """The ``(kind, name)`` of the provider's connection ``node``'s settings use, when none of this machine's has it."""
+    """The ``(kind, name)`` of the provider's connection ``node``'s settings use, when none of this machine's has it:
+    one the provider lists, or any name where the provider decides (``credential_sources.decides``), so the run's vend
+    names it and the provider's refusal is the step's. A step that resolves here otherwise, a Kafka source by its
+    connection id, is asked only for a name the provider lists, as its builder reads it."""
     settings = node.setting_input
     user_id = getattr(settings, "user_id", None)
     if user_id is None:
@@ -242,6 +256,20 @@ def connections_for(node: FlowNode) -> list[tuple[str, str]]:
         ref = ("cloud", settings.cloud_storage_settings.connection_name)
     elif isinstance(settings, input_schema.NodeKafkaSource):
         ref = ("kafka", settings.kafka_settings.kafka_connection_name)
-    if ref is None or provider_row(ref[0], ref[1], user_id) is None:
+    if ref is None or not ref[1] or _machines_own(ref[0], ref[1], user_id):
         return []
-    return [ref]
+    if credential_sources.decides(user_id) and not _kafka_renamed_here(settings, user_id):
+        return [ref]
+    return [ref] if credential_sources.connection(user_id, *ref) is not None else []
+
+
+def _kafka_renamed_here(settings, user_id: int) -> bool:
+    """Whether ``settings`` is a Kafka source whose connection id is this machine's for ``user_id``, which its builder
+    takes when the saved name resolves nowhere (``_kafka_consumer_config``), as one renamed since the node was saved."""
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.kafka.connection_manager import get_kafka_connection
+
+    if not isinstance(settings, input_schema.NodeKafkaSource) or settings.kafka_settings.kafka_connection_id is None:
+        return False
+    with get_db_context() as db:
+        return get_kafka_connection(db, settings.kafka_settings.kafka_connection_id, user_id) is not None

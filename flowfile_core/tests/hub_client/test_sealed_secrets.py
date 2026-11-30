@@ -8,6 +8,7 @@ with that node's key, from what core's worker backend would send.
 
 import json
 import uuid
+from types import SimpleNamespace
 
 import polars as pl
 import pytest
@@ -19,28 +20,36 @@ from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.flowfile.database_connection_manager.db_connections import (
     get_all_database_connections_interface,
+    store_cloud_connection,
     store_database_connection,
 )
 from flowfile_core.flowfile.execution import run_secrets
 from flowfile_core.flowfile.execution.backends import worker as worker_backend
 from flowfile_core.flowfile.execution.payloads import DatabaseReadPayload, KafkaReadPayload, RestApiReadPayload
-from flowfile_core.flowfile.flow_graph.builders.connectors import _step_database_credentials, _step_kafka_settings
+from flowfile_core.flowfile.flow_graph.builders.connectors import (
+    _kafka_consumer_config,
+    _step_database_credentials,
+    _step_kafka_settings,
+)
 from flowfile_core.flowfile.node_designer import CustomNodeBase, NodeSettings, SecretSelector, Section
 from flowfile_core.flowfile.sources.external_sources.rest_api_source import resolve_auth_secret_encrypted
 from flowfile_core.flowfile.user_defined.dispatch import resolve_secret_payload
-from flowfile_core.hub_client import client, vend
+from flowfile_core.hub_client import client, session, vend
 from flowfile_core.hub_client import connections as hub_connections
 from flowfile_core.hub_client import secrets as hub_secrets
 from flowfile_core.hub_client.client import HubRefused
 from flowfile_core.kafka.connection_manager import list_kafka_connections, store_kafka_connection
 from flowfile_core.schemas import input_schema
-from flowfile_core.schemas.cloud_storage_schemas import FullCloudStorageConnectionInterface
+from flowfile_core.schemas.cloud_storage_schemas import FullCloudStorageConnection, FullCloudStorageConnectionInterface
 from flowfile_core.schemas.kafka_schemas import KafkaConnectionCreate, KafkaConnectionOut
+from flowfile_core.secret_manager import credential_sources
 from flowfile_core.secret_manager.secret_manager import store_secret
 from shared import sealed as carriers
 from shared.kafka.models import KafkaReadSettings
+from shared.server_extension import Identity
+from shared.tests import toy_server_extension
 from tests.hub_client import test_sealed_vend
-from tests.hub_client.conftest import HUB_URL, SealingHubCatalog
+from tests.hub_client.conftest import HUB_URL, SealingHubCatalog, sign_in_through_hub
 
 store = test_sealed_vend.store
 signer = test_sealed_vend.signer
@@ -442,3 +451,155 @@ def test_an_iceberg_nodes_hub_sign_in_moves_and_vends_nothing_and_a_local_one_ru
     resolved = _iceberg_table_ref(mine.cloud_storage_settings, user_id).token
     ciphertext, its_own = resolved.startswith("$ffsec$"), resolved == stored
     assert (ciphertext, its_own) == (True, True)
+
+
+def join(monkeypatch) -> None:
+    """Make this process a server joined with keys of its own."""
+    own = Identity(name="worker", url=None, issuer=None, joined=True)
+    toy_server_extension.use(monkeypatch, SimpleNamespace(identity=lambda: own))
+
+
+@pytest.fixture
+def own_cloud(user_id):
+    """A cloud storage connection of ``local_user``'s on this server only, holding no secret; removed afterwards."""
+    name = f"lake_{uuid.uuid4().hex[:8]}"
+    with get_db_context() as db:
+        connection = FullCloudStorageConnection(
+            connection_name=name, storage_type="s3", auth_method="access_key", aws_access_key_id="k"
+        )
+        store_cloud_connection(db, connection, user_id)
+    yield name
+    with get_db_context() as db:
+        db.query(db_models.CloudStorageConnection).filter_by(connection_name=name).delete()
+        db.commit()
+
+
+def connection_steps(user_id: int, cloud: str, database: str, kafka: str) -> list[Step]:
+    """A cloud storage reader, a database reader by reference and a Kafka source by name, naming these connections."""
+    read = input_schema.CloudStorageReadSettings(resource_path="s3://lake/orders.parquet", connection_name=cloud)
+    by_reference = input_schema.DatabaseSettings(
+        connection_mode="reference", database_connection_name=database, table_name="movies"
+    )
+    by_name = input_schema.KafkaSourceSettings(kafka_connection_name=kafka)
+    return [
+        Step(input_schema.NodeCloudStorageReader(flow_id=1, node_id=1, user_id=user_id, cloud_storage_settings=read)),
+        Step(input_schema.NodeDatabaseReader(flow_id=1, node_id=2, user_id=user_id, database_settings=by_reference)),
+        Step(input_schema.NodeKafkaSource(flow_id=1, node_id=3, user_id=user_id, kafka_settings=by_name)),
+    ]
+
+
+def test_on_a_joined_server_a_name_the_hub_does_not_list_is_asked_of_it_for_a_person_signed_in_through_it(
+    hub, user_id, monkeypatch
+):
+    join(monkeypatch)
+    sign_in_through_hub(hub, user_id)
+
+    assert credential_sources.decides(user_id) is True
+    assert [run_secrets.connections_for(step) for step in connection_steps(user_id, *["nowhere"] * 3)] == [
+        [("cloud", "nowhere")],
+        [("database", "nowhere")],
+        [("kafka", "nowhere")],
+    ]
+
+
+def test_on_a_connected_desktop_only_a_name_the_hub_lists_is_asked_of_it(hub, user_id):
+    hub.stored_connections[("cloud", "lake")] = ({"storage_type": "s3", "auth_method": "access_key"}, ())
+
+    assert credential_sources.decides(user_id) is False
+    assert [run_secrets.connections_for(step) for step in connection_steps(user_id, *["nowhere"] * 3)] == [[]] * 3
+    assert run_secrets.connections_for(connection_steps(user_id, "lake", "x", "x")[0]) == [("cloud", "lake")]
+
+
+@pytest.mark.parametrize(
+    "where", ["desktop", "joined server, no session", "joined server, a desktop's session", "joined server, no source"]
+)
+def test_a_name_nothing_lists_is_asked_of_no_one_where_the_hub_does_not_decide(hub, user_id, monkeypatch, where):
+    if where != "desktop":
+        join(monkeypatch)
+    if where == "joined server, no source":
+        sign_in_through_hub(hub, user_id)
+        monkeypatch.setattr(credential_sources, "_source", None)
+    elif where == "joined server, a desktop's session":
+        assert session.load(user_id).get("kind") is None
+    else:
+        session.clear(user_id)
+
+    assert credential_sources.decides(user_id) is False
+    assert [run_secrets.connections_for(step) for step in connection_steps(user_id, *["nowhere"] * 3)] == [[]] * 3
+
+
+def test_on_a_joined_server_a_name_of_the_machine_s_own_is_asked_of_no_one(
+    hub, user_id, stored_connections, own_cloud, monkeypatch
+):
+    database, kafka, _ = stored_connections
+    join(monkeypatch)
+    sign_in_through_hub(hub, user_id)
+
+    assert [run_secrets.connections_for(step) for step in connection_steps(user_id, own_cloud, database, kafka)] == [
+        []
+    ] * 3
+
+
+def test_on_a_joined_server_a_kafka_source_whose_own_connection_was_renamed_is_asked_of_no_one(
+    hub, user_id, stored_connections, monkeypatch
+):
+    """The builder takes the id's connection when the saved name resolves nowhere; an id of none here is asked."""
+    _, _, kafka_id = stored_connections
+    renamed = input_schema.KafkaSourceSettings(kafka_connection_id=kafka_id, kafka_connection_name="name_it_had")
+    elsewhere = input_schema.KafkaSourceSettings(kafka_connection_id=kafka_id + 10_000, kafka_connection_name="gone")
+    join(monkeypatch)
+    sign_in_through_hub(hub, user_id)
+
+    steps = [
+        Step(input_schema.NodeKafkaSource(flow_id=1, node_id=3, user_id=user_id, kafka_settings=settings))
+        for settings in (renamed, elsewhere)
+    ]
+    assert _kafka_consumer_config(renamed, user_id)["bootstrap.servers"] == "broker:9092"
+    assert [run_secrets.connections_for(step) for step in steps] == [[], [("kafka", "gone")]]
+
+
+def writer_steps(user_id: int, cloud: str, database: str) -> list[Step]:
+    """A cloud storage writer and a database writer by reference, naming these connections."""
+    write = input_schema.CloudStorageWriteSettings(resource_path="s3://lake/out.parquet", connection_name=cloud)
+    by_reference = input_schema.DatabaseWriteSettings(
+        connection_mode="reference", database_connection_name=database, table_name="out"
+    )
+    return [
+        Step(input_schema.NodeCloudStorageWriter(flow_id=1, node_id=4, user_id=user_id, cloud_storage_settings=write)),
+        Step(
+            input_schema.NodeDatabaseWriter(
+                flow_id=1, node_id=5, user_id=user_id, database_write_settings=by_reference
+            )
+        ),
+    ]
+
+
+def test_where_the_hub_decides_a_writer_s_name_is_asked_of_it_and_a_step_naming_no_connection_is_not(
+    hub, user_id, monkeypatch
+):
+    join(monkeypatch)
+    sign_in_through_hub(hub, user_id)
+    no_name = connection_steps(user_id, None, "x", "x")[0]
+
+    assert [run_secrets.connections_for(step) for step in writer_steps(user_id, "nowhere", "nowhere")] == [
+        [("cloud", "nowhere")],
+        [("database", "nowhere")],
+    ]
+    assert run_secrets.connections_for(no_name) == []
+    assert run_secrets.connections_for(Step(inline_reader(user_id, "on_the_hub"))) == []
+
+
+def test_a_source_without_decides_names_a_connection_it_lists_and_decides_nothing(hub, user_id, monkeypatch):
+    join(monkeypatch)
+    sign_in_through_hub(hub, user_id)
+    hub.stored_connections[("cloud", "lake")] = ({"storage_type": "s3", "auth_method": "access_key"}, ())
+    listing = credential_sources.source()
+    older = SimpleNamespace(secret_rows=listing.secret_rows, connection_rows=listing.connection_rows)
+    monkeypatch.setattr(credential_sources, "_source", older)
+
+    assert credential_sources.decides(user_id) is False
+    assert [run_secrets.connections_for(step) for step in connection_steps(user_id, "lake", "nowhere", "nowhere")] == [
+        [("cloud", "lake")],
+        [],
+        [],
+    ]
