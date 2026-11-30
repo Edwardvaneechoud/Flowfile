@@ -132,6 +132,30 @@ def test_a_data_type_unpivot_rebuilds_exactly(data_type, runner_kind):
     assert set(grade(graph, result).values()) == {"EXACT"}
 
 
+def test_a_formula_that_is_one_parameter_renders_as_the_parameter_and_rebuilds_exactly(runner_kind):
+    source = ff.from_dict({"a": [1, 2]})
+    graph = source.flow_graph
+    ff.add_flow_parameter(graph, ff.Parameter("Name", default="x"))
+    ff.add_flow_parameter(graph, ff.Parameter("flag", default=True, type="boolean"))
+    named = source.with_columns(flowfile_formulas=["${Name}"], output_column_names=["out"])
+    kept = named.filter(flowfile_formula="${flag}")
+    ff.Gate(kept, "${flag}")
+    rendering = render(graph)
+    code = "\n".join(cell.code for cell in rendering.cells)
+    assert "flowfile_formulas=[Name]" in code and "flowfile_formula=flag" in code and "ff.Gate(" in code
+    provenance = {c.cell_id: [(graph.get_node(n).node_type, n) for n in c.node_ids] for c in rendering.cells}
+    try:
+        cells = [(c.cell_id, c.code) for c in rendering.cells]
+        ceiling = max(n.node_id for n in graph.nodes)
+        executor = RUNNERS[runner_kind].executor()
+        result = clean_run(cells, ceiling, provenance, user_id=NOTEBOOK_OWNER_ID, executor=executor)
+    finally:
+        if notebook.current() is not None:
+            notebook.exit()
+    assert result["ok"], result.get("error")
+    assert set(grade(graph, result).values()) == {"EXACT"}
+
+
 def _drawer_row(name: str, data_type: str, position: int, keep: bool = True) -> dict:
     """A select row as the Select drawer saves it: every input column listed, positioned and typed."""
     return {
