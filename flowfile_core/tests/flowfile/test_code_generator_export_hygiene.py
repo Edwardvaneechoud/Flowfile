@@ -142,6 +142,19 @@ def test_parameterised_export_still_emits_function_arguments(export):
         assert frame.collect()["scaled"].to_list() == expected
 
 
+@pytest.mark.parametrize("export", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+def test_keyword_parameter_name_still_compiles(export):
+    flow = _parameterised_flow()
+    flow.flow_settings.parameters.append(FlowParameter(name="class", default_value="2", type="integer"))
+    _formula(flow, 5, 4, "classy", "[a] * ${class}", "Integer")
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(4, 5))
+
+    code = export(flow)
+
+    compile(code, "export", "exec")
+    assert "class:" not in code
+
+
 def test_formula_translation_is_memoised_across_exports():
     flow = create_basic_flow(name="export_hygiene")
     _manual_input(flow)
