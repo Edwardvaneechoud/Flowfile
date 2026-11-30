@@ -86,6 +86,8 @@ PARAM_TYPE_TO_ANNOTATION = {
 def param_arg(parameter: FlowParameter) -> str:
     """``name: type = default`` for a generated function signature."""
     annotation = PARAM_TYPE_TO_ANNOTATION.get(parameter.type, "str")
+    if parameter.default_value == "" and parameter.type in ("integer", "float"):
+        return f"{parameter.name}: {annotation}"
     return f"{parameter.name}: {annotation} = {parameter_default_repr(parameter)}"
 
 
