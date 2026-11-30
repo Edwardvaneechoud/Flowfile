@@ -50,9 +50,9 @@ Click **Restore** on the snapshot's row and confirm. Flowfile then:
 
 After the restart the Backups page says which snapshot was restored. If the restore could not be applied, it says so and Flowfile keeps the database it had. A restore waiting for a restart (for example, when the restart failed) shows on the page with **Restart now** and **Cancel restore**.
 
-### On a server or the Python package
+### On a server
 
-On a multi-user server a restore rolls back every user's data, so it stays a deliberate act with the app stopped:
+On a multi-user server a restore rolls back every user's data, so it stays a deliberate act with the app stopped (`flowfile run ui` on your own machine has the Restore button: stop it and start it again to apply the restore):
 
 1. Quit Flowfile (or stop the Docker stack).
 2. Delete any `flowfile_catalog.db-wal` and `flowfile_catalog.db-shm` files beside the database. They exist only when Flowfile did not shut down cleanly, and would otherwise be applied on top of the restored file.

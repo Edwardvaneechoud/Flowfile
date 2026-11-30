@@ -37,15 +37,24 @@
       with <code>FLOWFILE_DB_BACKUP_KEEP</code>.
     </p>
 
-    <div v-if="pending" class="backup-banner backup-banner--info" data-testid="db-restore-pending">
-      <i class="fa-solid fa-clock-rotate-left"></i>
+    <div
+      v-if="pending"
+      class="backup-banner backup-banner--warning"
+      data-testid="db-restore-pending"
+    >
+      <i class="fa-solid fa-triangle-exclamation"></i>
       <span class="backup-banner__text">
-        A restore of the snapshot from {{ pendingLabel }} is waiting.
-        {{
-          isDesktop
-            ? "It is applied when Flowfile restarts."
-            : "Restart Flowfile to apply it; nothing changes until then."
-        }}
+        <strong>Restart Flowfile to finish the restore.</strong>
+        The snapshot from {{ pendingLabel }} is not restored yet, and Flowfile keeps using the
+        current database until it restarts.
+        <template v-if="isDesktop">
+          Please make sure you restart Flowfile: click Restart now, or quit Flowfile and open it
+          again.
+        </template>
+        <template v-else>
+          Please make sure you restart the Flowfile service: stop it (for
+          <code>flowfile run ui</code>, press Ctrl+C in its terminal) and start it again.
+        </template>
       </span>
       <span class="backup-banner__actions">
         <el-button
@@ -221,7 +230,10 @@ const restartNow = async () => {
     await desktop.relaunchApp();
   } catch {
     restoring.value = false;
-    ElMessage.error("Couldn't restart Flowfile. Quit and start it again to apply the restore.");
+    ElMessage.error(
+      "Couldn't restart Flowfile. Please make sure you quit Flowfile and open it again to apply the restore.",
+    );
+    await load();
   }
 };
 
@@ -229,8 +241,15 @@ const restoreMessage = (entry: DbBackup) =>
   h("div", { class: "restore-confirm" }, [
     h(
       "p",
-      `Flowfile restarts and the catalog database goes back to how it was on ${formatCreated(entry.createdAt)}.`,
+      `${isDesktop ? "Flowfile restarts and the" : "The next time Flowfile starts, the"} catalog database goes back to how it was on ${formatCreated(entry.createdAt)}.`,
     ),
+    isDesktop
+      ? null
+      : h(
+          "p",
+          { style: { fontWeight: "600" } },
+          "Flowfile does not restart by itself here. After this, please make sure you restart the Flowfile service, or nothing is restored.",
+        ),
     h("ul", [
       h(
         "li",
@@ -270,6 +289,12 @@ const restore = async (entry: DbBackup) => {
     return;
   }
   restoring.value = false;
+  ElMessage({
+    type: "warning",
+    message: "Restore staged. Please make sure you restart the Flowfile service to apply it.",
+    duration: 10000,
+    showClose: true,
+  });
   await load();
 };
 
@@ -350,17 +375,23 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.backup-banner--info {
+.backup-banner--warning {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--spacing-2);
-  padding: var(--spacing-2) var(--spacing-3);
+  padding: var(--spacing-3);
   border-radius: var(--border-radius-md);
   font-size: var(--font-size-sm);
-  background-color: var(--color-background-secondary);
-  color: var(--color-text-primary);
-  border: 1px solid var(--color-border-light);
+  line-height: var(--line-height-normal);
+  background-color: var(--color-warning-light);
+  color: var(--color-warning-dark);
+  border: 1px solid var(--color-warning-dark);
   margin-top: var(--spacing-3);
+}
+
+.backup-banner--warning i {
+  margin-top: 3px;
+  flex-shrink: 0;
 }
 
 .backup-banner--inline {
