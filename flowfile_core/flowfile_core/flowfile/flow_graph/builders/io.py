@@ -517,65 +517,66 @@ class FileIoBuildersMixin(GraphMixinBase):
                 schema.append(FlowfileColumn.from_input(received_file.include_file_paths, "String"))
             return schema
 
-        directory_schema_callback = None
-        if received.scan_mode == "directory":
+        def schema_reader() -> Callable | None:
+            """The cheap reader of this file's columns, ``None`` for a type that has none."""
+            if received.scan_mode == "directory":
+                if len(received_file.fields) > 0:
+                    return schema_from_fields
+                return get_directory_schema_callback(received_file, input_file.user_id)
             if len(received_file.fields) > 0:
-                directory_schema_callback = schema_from_fields
-            else:
-                directory_schema_callback = get_directory_schema_callback(received_file, input_file.user_id)
+                return schema_from_fields
+            if received_file.file_type == "csv" and not is_utf8_encoding(received_file.table_settings.encoding):
+
+                def transcoded_csv_schema():
+                    _require_readable(input_file.received_file, input_file.user_id)
+                    return pl_schema_to_flowfile_columns(create_funcs.probe_transcoded_csv_schema(received_file))
+
+                return transcoded_csv_schema
+            if received_file.file_type in ("csv", "json", "parquet", "ipc", "ndjson"):
+
+                def scanned_schema():
+                    _require_readable(input_file.received_file, input_file.user_id)
+                    input_data = FlowDataEngine.create_from_path(input_file.received_file)
+                    return input_data.schema
+
+                return scanned_schema
+            if received_file.file_type in ("avro", "ipc_stream"):
+
+                def probed_schema():
+                    _require_readable(input_file.received_file, input_file.user_id)
+                    return pl_schema_to_flowfile_columns(create_funcs.probe_eager_schema(input_file.received_file))
+
+                return probed_schema
+            if received_file.file_type in ("xlsx", "excel"):
+                return get_xlsx_schema_callback(
+                    engine="openpyxl",
+                    file_path=received_file.file_path,
+                    sheet_name=received_file.table_settings.sheet_name,
+                    start_row=received_file.table_settings.start_row,
+                    end_row=received_file.table_settings.end_row,
+                    start_column=received_file.table_settings.start_column,
+                    end_column=received_file.table_settings.end_column,
+                    has_headers=received_file.table_settings.has_headers,
+                    user_id=input_file.user_id,
+                )
+            return None
 
         node = self.get_node(input_file.node_id)
         is_new = node is None
-        schema_callback = None
         if node:
-            start_hash = node.hash
+            hash_changes = node.hash != node.calculate_hash(input_file)
             node.node_type = "read"
             node.name = "read"
             node.function = _func
-            if directory_schema_callback is not None:
-                # Before setting_input, so reset()'s eager prefetch runs this instead of a throwaway full _func build.
-                node.user_provided_schema_callback = directory_schema_callback
-            else:
-                previous_file = getattr(node.setting_input, "received_file", None)
-                if getattr(previous_file, "scan_mode", "single_file") == "directory":
-                    # Leaving directory mode: the directory callback must not outlive it.
-                    node.user_provided_schema_callback = None
+            # Before setting_input: reset()'s eager prefetch then runs the reader, not a full read through _func.
+            if hash_changes:
+                logger.info("Hash changed, updating schema")
+                node.user_provided_schema_callback = schema_reader()
+                node._schema_callback = None
+            elif received.scan_mode == "directory":
+                node.user_provided_schema_callback = schema_reader()
             node.setting_input = input_file
             self.add_node_to_starting_list(node)
-
-            if start_hash != node.hash:
-                logger.info("Hash changed, updating schema")
-                if directory_schema_callback is not None:
-                    pass  # installed above; reinstalling would discard the started prefetch
-                elif len(received_file.fields) > 0:
-                    schema_callback = schema_from_fields
-                elif input_file.received_file.file_type in ("csv", "json", "parquet", "ipc", "ndjson"):
-
-                    def schema_callback():
-                        _require_readable(input_file.received_file, input_file.user_id)
-                        input_data = FlowDataEngine.create_from_path(input_file.received_file)
-                        return input_data.schema
-
-                elif input_file.received_file.file_type in ("avro", "ipc_stream"):
-
-                    def schema_callback():
-                        _require_readable(input_file.received_file, input_file.user_id)
-                        return pl_schema_to_flowfile_columns(create_funcs.probe_eager_schema(input_file.received_file))
-
-                elif input_file.received_file.file_type in ("xlsx", "excel"):
-                    schema_callback = get_xlsx_schema_callback(
-                        engine="openpyxl",
-                        file_path=received_file.file_path,
-                        sheet_name=received_file.table_settings.sheet_name,
-                        start_row=received_file.table_settings.start_row,
-                        end_row=received_file.table_settings.end_row,
-                        start_column=received_file.table_settings.start_column,
-                        end_column=received_file.table_settings.end_column,
-                        has_headers=received_file.table_settings.has_headers,
-                        user_id=input_file.user_id,
-                    )
-                else:
-                    schema_callback = None
         else:
             node = FlowNode(
                 input_file.node_id,
@@ -585,15 +586,12 @@ class FileIoBuildersMixin(GraphMixinBase):
                 node_type="read",
                 parent_uuid=self.uuid,
                 # update_node installs this before setting_input, so the eager prefetch skips the full _func build.
-                schema_callback=directory_schema_callback,
+                schema_callback=schema_reader(),
             )
             self._node_db[input_file.node_id] = node
             self.add_node_to_starting_list(node)
             self._node_ids.append(input_file.node_id)
 
-        if schema_callback is not None:
-            node.schema_callback = schema_callback
-            node.user_provided_schema_callback = schema_callback
         self._notify_node_observers(node, is_new=is_new)
         return self
 
