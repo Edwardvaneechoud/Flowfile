@@ -63,18 +63,20 @@
       </div>
     </div>
 
-    <el-alert v-if="largeScale && !installed" type="warning" :closable="false" show-icon>
-      {{ scaleName(selectedScale) }} is large: about {{ compactCount(estimate.rows) }} rows and ~{{
-        approxBytes(estimate.bytes)
-      }}
-      on disk. It loads in the background in chunks, so memory stays low, but it takes a while, and
-      the benchmark flows over it need a machine with plenty of memory.
-    </el-alert>
-
-    <el-alert v-if="installed?.legacy" type="info" :closable="false" show-icon>
-      An older Flowfile loaded this into the {{ installed.catalog }} catalog with a few hundred
-      rows. Remove it to load the new {{ compactCount(dataset.estimated_rows) }}-row version.
-    </el-alert>
+    <el-alert
+      v-if="largeScale && !installed"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="largeScaleNote"
+    />
+    <el-alert
+      v-if="installed?.legacy"
+      type="info"
+      :closable="false"
+      show-icon
+      :title="`An older Flowfile loaded this into the ${installed.catalog} catalog with a few hundred rows. Remove it to load the new ${compactCount(dataset.estimated_rows)}-row version.`"
+    />
 
     <div v-if="job && job.status === 'running'" class="sd-field" data-testid="sample-progress">
       <el-progress
@@ -215,6 +217,13 @@ const estimate = computed(() =>
 );
 
 const largeScale = computed(() => (selectedScale.value ?? 0) >= 100);
+const largeScaleNote = computed(
+  () =>
+    `${scaleName(selectedScale.value)} is large: about ${compactCount(estimate.value.rows)} rows ` +
+    `and ~${approxBytes(estimate.value.bytes)} on disk. It loads in the background in chunks, so ` +
+    "memory stays low, but it takes a while, and the benchmark flows over it need a machine with " +
+    "plenty of memory.",
+);
 
 const loadBlocked = computed((): string | null => {
   if (!props.canManage) return "Only an administrator can load sample data on this server.";
