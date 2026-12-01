@@ -21,7 +21,7 @@ Click the **Catalog** icon in the left sidebar menu to open the Catalog page.
 
 ## Start with a populated catalog
 
-A fresh install starts with an empty catalog (only the `General > default` namespace). To explore it with real content, or to benchmark your flows, load a **sample dataset**: open **Catalog** and click **Browse sample data**. An empty catalog offers it in the catalog tree and on the overview; it is always under **New → Sample data…** and on the home page's *Browse templates* tile.
+A fresh install starts with an empty catalog (only the `General > default` namespace). To explore it with real content, or to benchmark your flows, load a **sample dataset**: open **Catalog** and choose **New → Sample data…**, or **Load sample data…** on the home page's *Browse templates* tile.
 
 Sample data is generated on your machine in seconds, so nothing is downloaded. Everything lands in a `Samples` catalog, one schema per dataset:
 
@@ -32,9 +32,9 @@ Sample data is generated on your machine in seconds, so nothing is downloaded. E
 
 The gallery shows each scale's row count and disk size before you load it, a live progress bar while it loads (closing the window doesn't stop it), and **Remove** to take a dataset out again with its tables, flows and schedules.
 
-Each TPC-H scale also gets ten **benchmark flows** in its schema, one per query below (*TPC-H Q1 · Pricing summary* to *TPC-H Q19 · Discounted revenue*). They are built from the designer's own nodes (catalog readers, filters, joins, formulas, group-bys, sorts and a catalog writer), run in Performance mode and write their answer to a `bench_*` table. They aren't run when the data loads: run one from its catalog page or open it in the designer, and the run history shows how long it took on that scale. In Performance mode the steps before the writer only build the query, so nearly all of the time shows on the Catalog Writer, which runs it.
+Each TPC-H scale also gets four **benchmark flows** in its schema, a mix of the queries below: *TPC-H Q1 · Pricing summary* (a full scan with heavy aggregation), *Q3 · Shipping priority* (a three-way join and top 10), *Q6 · Forecasting revenue change* (a selective scan) and *Q9 · Product type profit* (a six-way join). They are built from the designer's own nodes (catalog readers, filters, joins, formulas, group-bys, sorts and a catalog writer), run in Performance mode and write their answer to a `bench_*` table. They aren't run when the data loads: run one from its catalog page or open it in the designer, and the run history shows how long it took on that scale. In Performance mode the steps before the writer only build the query, so nearly all of the time shows on the Catalog Writer, which runs it.
 
-TPC-H queries 1, 3, 5, 6, 7, 9, 10, 12, 14 and 19 come with each scale as [virtual tables](virtual-tables.md) beside the data (`q01_pricing_summary_report`, `q03_shipping_priority`, ...), so you can preview them or read them in a flow, and **Benchmark queries** in the gallery opens each in the [SQL editor](sql-editor.md). The other twelve need correlated subqueries, which the SQL editor doesn't run.
+TPC-H queries 1, 3, 5, 6, 7, 9, 10, 12, 14 and 19 come with each scale as [virtual tables](virtual-tables.md) beside the data (`q01_pricing_summary_report`, `q03_shipping_priority`, ...), so you can preview them, read them in a flow or open their SQL. The other twelve need correlated subqueries, which the SQL editor doesn't run.
 
 !!! note "TPC-H-shaped, not dbgen output"
     The TPC-H tables follow the specification's keys, cardinalities, value domains and dependencies, and the same scale gives the same rows on every machine. The text columns and some distributions differ from the official `dbgen` tool, and prices are floating-point numbers, so timings on this data are useful for comparing your own setups but are not comparable with published TPC-H results.

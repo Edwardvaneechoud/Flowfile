@@ -13,7 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from flowfile_core.catalog import CatalogService
@@ -47,6 +47,10 @@ class SampleError(ValueError):
 
 class SampleConflict(SampleError):
     """The dataset is loaded already, or another load is running."""
+
+
+class SampleRemovalIncomplete(SampleError):
+    """A removal stopped partway; table files already deleted cannot come back, so it names what went."""
 
 
 class _Cancelled(Exception):
@@ -165,9 +169,10 @@ def _scale_of(schema: str) -> float | None:
     if not schema.startswith("tpch_sf"):
         return None
     try:
-        return float(schema.removeprefix("tpch_sf").replace("_", "."))
+        scale = float(schema.removeprefix("tpch_sf").replace("_", "."))
     except ValueError:
         return None
+    return scale if tpch.is_valid_scale(scale) and tpch.schema_name(scale) == schema else None
 
 
 def installed() -> list[Installed]:
@@ -217,21 +222,25 @@ def jobs() -> list[Job]:
     with _jobs_lock:
         for job_id in [j.id for j in _jobs.values() if j.finished_at and now - j.finished_at > _KEEP_FINISHED_SECONDS]:
             del _jobs[job_id]
-        return sorted(_jobs.values(), key=lambda j: j.started_at, reverse=True)
+        return sorted((replace(j) for j in _jobs.values()), key=lambda j: j.started_at, reverse=True)
 
 
 def get_job(job_id: str) -> Job | None:
+    """A copy of the job, so a reader never holds the object the loading thread writes."""
     with _jobs_lock:
-        return _jobs.get(job_id)
+        job = _jobs.get(job_id)
+        return replace(job) if job is not None else None
 
 
 def cancel(job_id: str) -> Job | None:
     with _jobs_lock:
         job = _jobs.get(job_id)
-        if job is not None and job.status == "running":
+        if job is None:
+            return None
+        if job.status == "running":
             job.cancel_requested = True
             job.step = "Cancelling"
-        return job
+        return replace(job)
 
 
 def _new_job(dataset: str, scale: float | None) -> Job:
@@ -239,9 +248,6 @@ def _new_job(dataset: str, scale: float | None) -> Job:
     if dataset not in DATASETS:
         raise SampleError(f"There is no sample dataset named '{dataset}'.")
     scale = None if dataset == RETAIL else _checked_scale(scale)
-    if is_installed(dataset, scale):
-        label = DATASETS[dataset].title + (f" at scale factor {tpch.scale_label(scale)}" if scale else "")
-        raise SampleConflict(f"{label} is loaded already.")
     rows, size = estimate(dataset, scale)
     available = free_bytes()
     if available is not None and size * 1.25 > available:
@@ -255,6 +261,9 @@ def _new_job(dataset: str, scale: float | None) -> Job:
         running = next((j for j in _jobs.values() if j.status == "running"), None)
         if running is not None:
             raise SampleConflict(f"{DATASETS[running.dataset].title} is loading; wait for it to finish.")
+        if is_installed(dataset, scale):
+            label = DATASETS[dataset].title + (f" at scale factor {tpch.scale_label(scale)}" if scale else "")
+            raise SampleConflict(f"{label} is loaded already.")
         _jobs[job.id] = job
     return job
 
@@ -282,23 +291,27 @@ def install(dataset: str, scale: float | None, user_id: int, on_progress: Callab
 
 
 def _run(job: Job, user_id: int, on_progress: Callable[[Job], None] | None = None) -> None:
+    """Load, and on a cancel or failure drop what was created; the job ends only once that is done."""
     created: list[int] = []
+    status, step, error = "failed", "Failed", "The load stopped unexpectedly."
     try:
-        if job.dataset == RETAIL:
-            _load_retail(job, user_id, created, on_progress)
-        else:
-            _load_tpch(job, user_id, created, on_progress)
-        job.status, job.step = "done", "Loaded"
-    except _Cancelled:
-        job.status, job.step = "cancelled", "Cancelled"
-        _drop_namespaces(created, user_id)
-    except Exception as exc:
-        logger.warning("Loading sample dataset %s failed", job.dataset, exc_info=True)
-        job.status, job.step, job.error = "failed", "Failed", str(exc) or exc.__class__.__name__
-        _drop_namespaces(created, user_id)
+        try:
+            if job.dataset == RETAIL:
+                _load_retail(job, user_id, created, on_progress)
+            else:
+                _load_tpch(job, user_id, created, on_progress)
+            status, step, error = "done", "Loaded", None
+        except _Cancelled:
+            status, step, error = "cancelled", "Cancelled", None
+        except Exception as exc:
+            logger.warning("Loading sample dataset %s failed", job.dataset, exc_info=True)
+            error = str(exc) or exc.__class__.__name__
+        if status != "done":
+            job.step = "Removing what was written"
+            _drop_namespaces(created, user_id)
     finally:
-        job.table = None
-        job.finished_at = time.time()
+        with _jobs_lock:
+            job.status, job.step, job.error, job.table, job.finished_at = status, step, error, None, time.time()
         if on_progress is not None:
             on_progress(job)
 
@@ -480,6 +493,18 @@ def _load_retail(job: Job, user_id: int, created: list[int], on_progress) -> Non
     job.rows_total = job.rows_written
 
 
+def _removal_blocker(service, repo, namespace, user_id: int) -> str | None:
+    """What in ``namespace`` a removal would not delete, so it is refused before anything goes."""
+    if repo.count_children(namespace.id):
+        return f"{namespace.name} holds schemas of its own"
+    if repo.count_notebooks_in_namespace(namespace.id):
+        return f"{namespace.name} holds a notebook"
+    for flow in service.list_flows(user_id, namespace_id=namespace.id):
+        if repo.count_active_artifacts_for_flow(flow.id):
+            return f"the flow {flow.name} in {namespace.name} has artifacts"
+    return None
+
+
 def _drop_namespace(service, repo, namespace, user_id: int, summary: dict) -> None:
     for flow in service.list_flows(user_id, namespace_id=namespace.id):
         for schedule in service.list_schedules(registration_id=flow.id):
@@ -534,14 +559,26 @@ def remove(dataset: str, scale: float | None, user_id: int) -> dict:
         repo = SQLAlchemyCatalogRepository(db)
         service = CatalogService(repo)
         _, schemas = _catalog_rows(repo, SAMPLES_CATALOG)
-        for schema in schemas:
-            if schema.name in wanted:
+        targets = [schema for schema in schemas if schema.name in wanted]
+        if dataset == RETAIL:
+            targets += _catalog_rows(repo, LEGACY_CATALOG)[1]
+        for schema in targets:
+            blocker = _removal_blocker(service, repo, schema, user_id)
+            if blocker is not None:
+                raise SampleConflict(f"Nothing was removed: {blocker}. Move or delete it first.")
+        removed: list[str] = []
+        for schema in targets:
+            try:
                 _drop_namespace(service, repo, schema, user_id, summary)
+            except Exception as exc:
+                logger.warning("Removing sample schema %s failed", schema.name, exc_info=True)
+                done = f"Removed {', '.join(removed)}; " if removed else ""
+                raise SampleRemovalIncomplete(
+                    f"{done}stopped at {schema.name}: {exc}. Remove the dataset again to finish."
+                ) from exc
+            removed.append(schema.name)
         _drop_empty_catalog(service, repo, SAMPLES_CATALOG, summary)
         if dataset == RETAIL:
-            _, legacy_schemas = _catalog_rows(repo, LEGACY_CATALOG)
-            for schema in legacy_schemas:
-                _drop_namespace(service, repo, schema, user_id, summary)
             _drop_empty_catalog(service, repo, LEGACY_CATALOG, summary)
     summary["removed"] = summary["namespaces"] > 0
     logger.info("Sample dataset %s removed: %s", dataset, summary)
@@ -553,6 +590,7 @@ __all__ = [
     "Job",
     "SampleConflict",
     "SampleError",
+    "SampleRemovalIncomplete",
     "TPCH_SCALES",
     "cancel",
     "estimate",

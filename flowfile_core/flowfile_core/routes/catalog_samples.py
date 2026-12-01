@@ -21,7 +21,6 @@ from flowfile_core.catalog.samples import (
     tpch,
 )
 from flowfile_core.catalog.samples.tpch_flows import FLOWS
-from flowfile_core.catalog.samples.tpch_queries import QUERIES
 from flowfile_core.schemas import samples_schema as s
 
 router = APIRouter(prefix="/catalog/samples", tags=["catalog"], dependencies=[Depends(get_current_active_user)])
@@ -59,6 +58,19 @@ def _job_out(job: installer.Job) -> s.SampleJobOut:
 
 def _tpch_tables(scale: float) -> list[s.SampleTableOut]:
     return [s.SampleTableOut(name=t.name, description=t.description, rows=t.estimated_rows(scale)) for t in tpch.TABLES]
+
+
+def _scale_out(scale: float, loaded: set[str]) -> s.SampleScaleOut:
+    rows, size = installer.estimate(TPCH, scale)
+    return s.SampleScaleOut(
+        scale=scale,
+        label=tpch.scale_label(scale),
+        schema_name=tpch.schema_name(scale),
+        rows=rows,
+        estimated_bytes=size,
+        tables=_tpch_tables(scale),
+        installed=tpch.schema_name(scale) in loaded,
+    )
 
 
 def _dataset_out(key: str, found: list[installer.Installed]) -> s.SampleDatasetOut:
@@ -106,18 +118,7 @@ def _dataset_out(key: str, found: list[installer.Installed]) -> s.SampleDatasetO
         flows=[flow.name.removeprefix("TPC-H ") for flow in FLOWS],
         estimated_rows=rows,
         estimated_bytes=size,
-        scales=[
-            s.SampleScaleOut(
-                scale=scale,
-                label=tpch.scale_label(scale),
-                schema_name=tpch.schema_name(scale),
-                rows=installer.estimate(TPCH, scale)[0],
-                estimated_bytes=installer.estimate(TPCH, scale)[1],
-                tables=_tpch_tables(scale),
-                installed=tpch.schema_name(scale) in loaded,
-            )
-            for scale in scales
-        ],
+        scales=[_scale_out(scale, loaded) for scale in scales],
         default_scale=TPCH_DEFAULT_SCALE,
         installed=installed,
     )
@@ -178,19 +179,9 @@ def remove_sample(
         raise HTTPException(404, f"There is no sample dataset named '{dataset}'.")
     try:
         return s.SampleRemovedOut(**installer.remove(dataset, scale, current_user.id))
+    except installer.SampleRemovalIncomplete as exc:
+        raise HTTPException(500, str(exc)) from None
     except installer.SampleConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except installer.SampleError as exc:
         raise HTTPException(422, str(exc)) from None
-
-
-@router.get("/tpch/queries", response_model=list[s.BenchmarkQueryOut])
-def benchmark_queries(scale: float = Query(TPCH_DEFAULT_SCALE)) -> list[s.BenchmarkQueryOut]:
-    """The TPC-H queries the SQL editor runs, written for ``scale``'s schema."""
-    if not tpch.is_valid_scale(scale):
-        raise HTTPException(422, "A TPC-H scale factor is between 0.001 and 1000.")
-    schema = tpch.schema_name(scale)
-    return [
-        s.BenchmarkQueryOut(number=q.number, title=q.title, description=q.description, sql=q.for_schema(schema))
-        for q in QUERIES
-    ]

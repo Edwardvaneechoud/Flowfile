@@ -81,10 +81,3 @@ class SampleRemovedOut(BaseModel):
     flows: int
     schedules: int
     namespaces: int
-
-
-class BenchmarkQueryOut(BaseModel):
-    number: int
-    title: str
-    description: str
-    sql: str

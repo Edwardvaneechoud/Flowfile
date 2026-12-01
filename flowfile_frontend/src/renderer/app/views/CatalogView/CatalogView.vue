@@ -210,31 +210,6 @@
                 @select-external-table="selectExternalTable($event)"
               />
             </template>
-            <div
-              v-if="catalogIsEmpty && !treeSearchFilter.query && !sampleDataStore.offerDismissed"
-              class="tree-samples"
-              data-testid="catalog-empty-samples-card"
-            >
-              <button
-                type="button"
-                class="tree-samples-dismiss"
-                aria-label="Dismiss"
-                title="Hide; sample data stays under New"
-                @click="sampleDataStore.dismissOffer()"
-              >
-                <i class="fa-solid fa-xmark"></i>
-              </button>
-              <span class="tree-samples-icon" aria-hidden="true">
-                <i class="fa-solid fa-flask"></i>
-              </span>
-              <p class="tree-samples-title">Your catalog is empty</p>
-              <p class="tree-samples-sub">
-                Load a retail starter set or the TPC-H benchmark to explore with real data.
-              </p>
-              <button class="btn btn-primary btn-sm" @click="sampleDataStore.open()">
-                Browse sample data
-              </button>
-            </div>
           </div>
         </div>
       </div>
@@ -496,7 +471,6 @@
           @cancel-schedule-run="handleCancelScheduleRun"
           @select-schedule="selectSchedule"
           @open-tab="handleTabClick($event)"
-          @open-namespace="selectNamespace"
         />
       </div>
     </div>
@@ -622,7 +596,7 @@
       />
     </Teleport>
 
-    <SampleDataDialog @open-namespace="selectNamespace" @open-sql="openSampleQuery" />
+    <SampleDataDialog @open-namespace="selectNamespace" />
   </div>
 </template>
 
@@ -1117,21 +1091,6 @@ async function handleRestoreVersion(version: number) {
 // --- Sample data ---
 
 const sampleDataStore = useSampleDataStore();
-
-// Only the seeded General catalog: nothing of the user's own yet.
-const catalogIsEmpty = computed(
-  () =>
-    !!catalogStore.stats &&
-    catalogStore.stats.total_tables === 0 &&
-    catalogStore.stats.total_flows === 0 &&
-    !sampleDataStore.runningJob,
-);
-
-function openSampleQuery(sql: string, name: string) {
-  sqlEditorStore.openQuery(sql, name);
-  catalogStore.clearTableSelection();
-  router.push({ name: "catalog", query: { tab: "sql" } });
-}
 
 // `?samples=1` (the home page's Sample data tile) opens the gallery once, then leaves the URL.
 watch(
@@ -3419,68 +3378,5 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-1);
-}
-
-/* ========== Empty catalog: sample data ========== */
-.tree-samples {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--spacing-1);
-  margin: var(--spacing-4) var(--spacing-2) var(--spacing-2);
-  padding: var(--spacing-4);
-  border: 1px dashed var(--color-border-primary);
-  border-radius: var(--border-radius-lg);
-  background: var(--color-background-secondary);
-}
-
-.tree-samples-dismiss {
-  position: absolute;
-  top: var(--spacing-2);
-  right: var(--spacing-2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: var(--border-radius-full);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-}
-
-.tree-samples-dismiss:hover {
-  background: var(--color-background-tertiary);
-  color: var(--color-text-primary);
-}
-
-.tree-samples-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  margin-bottom: var(--spacing-1);
-  border-radius: var(--border-radius-md);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
-  font-size: 13px;
-}
-
-.tree-samples-title {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
-}
-
-.tree-samples-sub {
-  margin: 0 0 var(--spacing-2);
-  font-size: var(--font-size-xs);
-  line-height: 1.5;
-  color: var(--color-text-secondary);
 }
 </style>

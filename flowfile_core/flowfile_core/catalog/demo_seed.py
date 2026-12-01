@@ -1,6 +1,6 @@
 """The ``flowfile seed-demo`` / ``remove-demo`` entry points, now the retail sample dataset.
 
-Kept for the CLI verbs and the ``/catalog/seed-demo`` routes; the datasets live in ``catalog/samples``.
+Kept for the CLI verbs; the datasets live in ``catalog/samples``.
 """
 
 from flowfile_core.catalog.samples import RETAIL

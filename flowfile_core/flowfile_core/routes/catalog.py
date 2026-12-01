@@ -450,27 +450,6 @@ def handle_catalog_exceptions(**overrides: str):
     return decorator
 
 
-# Retail sample dataset (the older one-call seed/teardown; sample data now lives in routes/catalog_samples.py)
-
-
-@router.post("/seed-demo", tags=["demo"])
-@handle_catalog_exceptions()
-def seed_demo(current_user=Depends(get_current_active_user)):
-    """Load the retail sample dataset in this request (``/catalog/samples/retail/load`` runs it in the background)."""
-    from flowfile_core.catalog.demo_seed import seed_demo_catalog
-
-    return seed_demo_catalog(user_id=current_user.id)
-
-
-@router.post("/remove-demo", tags=["demo"])
-@handle_catalog_exceptions()
-def remove_demo(current_user=Depends(get_current_active_user)):
-    """Remove the retail sample dataset, and a ``Demo`` catalog an older Flowfile made."""
-    from flowfile_core.catalog.demo_seed import remove_demo_catalog
-
-    return remove_demo_catalog(user_id=current_user.id)
-
-
 @router.get("/namespaces", response_model=list[NamespaceOut])
 def list_namespaces(
     parent_id: int | None = None,
