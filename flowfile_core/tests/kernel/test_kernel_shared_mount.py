@@ -130,6 +130,7 @@ def test_a_polars_code_kernel_of_a_core_on_this_machine_binds_its_own_folder_onl
 
 
 def test_a_polars_code_kernel_that_runs_with_its_owners_files_is_started_again(tmp_path, monkeypatch):
+    _storage_at(monkeypatch, tmp_path)
     mgr = _polars_code_manager(tmp_path)
     kernel = _kernel(POLARS_CODE)
     with monkeypatch.context() as before:
