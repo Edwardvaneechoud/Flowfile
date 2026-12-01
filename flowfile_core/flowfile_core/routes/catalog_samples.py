@@ -179,6 +179,8 @@ def remove_sample(
         raise HTTPException(404, f"There is no sample dataset named '{dataset}'.")
     try:
         return s.SampleRemovedOut(**installer.remove(dataset, scale, current_user.id))
+    except installer.SampleRemovalIncomplete as exc:
+        raise HTTPException(500, str(exc)) from None
     except installer.SampleConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except installer.SampleError as exc:

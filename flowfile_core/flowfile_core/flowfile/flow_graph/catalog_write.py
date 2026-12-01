@@ -1134,7 +1134,8 @@ def write_generated_table(
     than its own rows. The destination and its authorization are a Catalog Writer node's (``_physical_destination``),
     resolved once, so every chunk lands in the one directory; the table is registered after the last chunk.
     *on_chunk* gets the table's row count after each commit and may raise to stop; a table this call created is then
-    removed again, so nothing half-written is left behind.
+    removed again, so nothing half-written is left behind. Only on local disk: a table in object storage keeps the
+    chunks already written, unregistered, until they are deleted there.
 
     Raises:
         PermissionError: *user_id* may not write the table.
