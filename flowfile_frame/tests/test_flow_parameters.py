@@ -334,13 +334,57 @@ def test_a_parameter_is_taken_as_a_whole_formula_and_stored_as_its_reference():
     untyped = source.with_columns(flowfile_formulas=[name], output_column_names=["o"])
     kept = source.filter(flowfile_formula=keep)
     passed, failed = source.filter_split(flowfile_formula=keep)
-    gate = ff.Gate(source, keep)
     assert core_node(typed).setting_input.function.function == "${name}"
     assert typed.collect()["o"].to_list() == untyped.collect()["o"].to_list() == ["x", "x"]
     assert core_node(kept).setting_input.filter_input.advanced_filter == "${keep}"
     assert (kept.collect().height, passed.collect().height, failed.collect().height) == (2, 2, 0)
-    assert gate.node.setting_input.gate_input.formula == "${keep}"
-    assert gate.is_open is True
+
+
+def test_a_parameter_core_cannot_substitute_is_refused_as_a_formula():
+    source = ff.from_dict({"a": [1, 2]})
+    dashed = ff.Parameter("my-flag", default=True, type="boolean")
+    ff.add_flow_parameter(source, dashed)
+    with pytest.raises(ff.NativeNodeError, match="letters, digits and underscores"):
+        source.filter(flowfile_formula=dashed)
+    with pytest.raises(ff.NativeNodeError, match="letters, digits and underscores"):
+        source.filter_split(flowfile_formula=dashed)
+    with pytest.raises(ff.NativeNodeError, match="letters, digits and underscores"):
+        source.with_columns(flowfile_formulas=[dashed], output_column_names=["o"])
+
+
+def test_a_non_boolean_parameter_is_refused_as_a_row_condition():
+    source = ff.from_dict({"a": [1, 2]})
+    name = ff.Parameter("name", default="x")
+    ff.add_flow_parameter(source, name)
+    with pytest.raises(ff.NativeNodeError, match="boolean condition"):
+        source.filter(flowfile_formula=name)
+    with pytest.raises(ff.NativeNodeError, match="boolean condition"):
+        source.filter_split(flowfile_formula=name)
+
+
+def test_a_bare_parameter_as_a_gate_formula_points_to_the_parameter_gate():
+    source = ff.from_dict({"a": [1, 2]})
+    keep = ff.Parameter("keep", default=True, type="boolean")
+    ff.add_flow_parameter(source, keep)
+    with pytest.raises(ff.NativeNodeError, match=r"parameter=keep.*\$\{keep\}"):
+        ff.Gate(source, keep)
+    assert ff.Gate(source, parameter=keep, value=True).is_open is True
+
+
+def test_multi_field_formula_and_dynamic_rename_take_a_parameter_as_their_text():
+    source = ff.from_dict({"a": [1, 2], "b": [3, 4]})
+    factor, tag = ff.Parameter("factor", default=10, type="integer"), ff.Parameter("tag", default="p_")
+    ff.add_flow_parameter(source, factor)
+    ff.add_flow_parameter(source, tag)
+    scaled = source.multi_field_formula(factor)
+    prefixed = source.dynamic_rename(mode="prefix", prefix=tag)
+    renamed = source.dynamic_rename(mode="formula", formula=tag, columns=["a"])
+    assert core_node(scaled).setting_input.multi_field_formula_input.formula == "${factor}"
+    assert scaled.collect().to_dicts() == [{"a": 10, "b": 10}, {"a": 10, "b": 10}]
+    assert core_node(prefixed).setting_input.dynamic_rename_input.prefix == "${tag}"
+    assert prefixed.collect().columns == ["p_a", "p_b"]
+    assert core_node(renamed).setting_input.dynamic_rename_input.formula == "${tag}"
+    assert renamed.collect().columns == ["p_", "b"]
 
 
 def test_set_flow_parameter_refuses_another_parameter_as_the_value():

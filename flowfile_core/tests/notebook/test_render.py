@@ -137,12 +137,17 @@ def test_a_formula_that_is_one_parameter_renders_as_the_parameter_and_rebuilds_e
     graph = source.flow_graph
     ff.add_flow_parameter(graph, ff.Parameter("Name", default="x"))
     ff.add_flow_parameter(graph, ff.Parameter("flag", default=True, type="boolean"))
+    ff.add_flow_parameter(graph, ff.Parameter("factor", default=10, type="integer"))
     named = source.with_columns(flowfile_formulas=["${Name}"], output_column_names=["out"])
     kept = named.filter(flowfile_formula="${flag}")
     ff.Gate(kept, "${flag}")
+    source.multi_field_formula("${factor}", columns=["a"])
+    source.dynamic_rename(mode="prefix", prefix="${Name}")
     rendering = render(graph)
     code = "\n".join(cell.code for cell in rendering.cells)
-    assert "flowfile_formulas=[Name]" in code and "flowfile_formula=flag" in code and "ff.Gate(" in code
+    assert "flowfile_formulas=[Name]" in code and "flowfile_formula=flag" in code
+    assert "ff.Gate(" in code and ", _flowfile_expr_literal(flag)," in code
+    assert ".multi_field_formula(factor," in code and "prefix=Name" in code
     provenance = {c.cell_id: [(graph.get_node(n).node_type, n) for n in c.node_ids] for c in rendering.cells}
     try:
         cells = [(c.cell_id, c.code) for c in rendering.cells]
