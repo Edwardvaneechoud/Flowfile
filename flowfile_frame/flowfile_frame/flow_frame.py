@@ -58,7 +58,12 @@ from flowfile_frame.native import (
     set_node_reference,
 )
 from flowfile_frame.notebook import current
-from flowfile_frame.parameters import refuse_parameter_as_column, refuse_parameter_column_in_formula
+from flowfile_frame.parameters import (
+    Parameter,
+    formula_text,
+    refuse_parameter_as_column,
+    refuse_parameter_column_in_formula,
+)
 from flowfile_frame.selectors import Selector
 from flowfile_frame.trained_model import TrainedModel, _read_trained_model, _train_model_note, _trained_model_summary
 from flowfile_frame.utils import (
@@ -1538,7 +1543,7 @@ class FlowFrame:
     def filter(
         self,
         *predicates: Expr | Any,
-        flowfile_formula: str | None = None,
+        flowfile_formula: str | Parameter | None = None,
         description: str | None = None,
         **constraints: Any,
     ) -> FlowFrame:
@@ -1549,8 +1554,10 @@ class FlowFrame:
         equivalent) lower onto a native Filter node whose advanced expression is
         that formula, so the condition is readable and editable on the canvas.
         Anything else — lambdas, methods without a formula mapping — emits a
-        Polars-code node.
+        Polars-code node. ``flowfile_formula`` takes the formula text, or a boolean
+        ``ff.Parameter``, stored as its ``${name}`` reference.
         """
+        flowfile_formula = formula_text(flowfile_formula, "filter(flowfile_formula=)", predicate=True)
         if (len(predicates) > 0 or len(constraints) > 0) and flowfile_formula:
             raise ValueError("You can only use one of the following: predicates, constraints or flowfile_formula")
         new_node_id = generate_node_id()
@@ -1675,7 +1682,7 @@ class FlowFrame:
     def filter_split(
         self,
         *predicates: Expr | Any,
-        flowfile_formula: str | None = None,
+        flowfile_formula: str | Parameter | None = None,
         description: str | None = None,
         **constraints: Any,
     ) -> tuple[FlowFrame, FlowFrame]:
@@ -1692,6 +1699,7 @@ class FlowFrame:
         others raise ``ValueError`` because the split node has no Polars-code
         fallback.
         """
+        flowfile_formula = formula_text(flowfile_formula, "filter_split(flowfile_formula=)", predicate=True)
         if (len(predicates) > 0 or len(constraints) > 0) and flowfile_formula:
             raise ValueError("You can only use one of the following: predicates, constraints or flowfile_formula")
 
@@ -3364,9 +3372,9 @@ class FlowFrame:
         self,
         mode: Literal["prefix", "suffix", "formula", "first_row"] = "prefix",
         *,
-        prefix: str = "",
-        suffix: str = "",
-        formula: str = "",
+        prefix: str | Parameter = "",
+        suffix: str | Parameter = "",
+        formula: str | Parameter = "",
         columns: list[str] | None = None,
         data_type: Literal["Numeric", "String", "Date", "Other", "Boolean", "Binary", "Complex"] | None = None,
         description: str | None = None,
@@ -3412,6 +3420,9 @@ class FlowFrame:
             the first row is dropped from the output regardless of which
             columns were selected for renaming.
         """
+        prefix = formula_text(prefix, "dynamic_rename(prefix=)")
+        suffix = formula_text(suffix, "dynamic_rename(suffix=)")
+        formula = formula_text(formula, "dynamic_rename(formula=)")
         if mode == "prefix":
             if not prefix:
                 raise ValueError("dynamic_rename: 'prefix' is required when mode='prefix'.")
@@ -3467,7 +3478,7 @@ class FlowFrame:
 
     def multi_field_formula(
         self,
-        formula: str,
+        formula: str | Parameter,
         columns: list[str] | None = None,
         *,
         data_type: Literal["Numeric", "String", "Date", "Other", "Boolean", "Binary", "Complex"] | None = None,
@@ -3530,6 +3541,7 @@ class FlowFrame:
         >>> df.multi_field_formula("[_CurrentField_] * 1.21", data_type="Numeric", suffix="_incl_vat")
         >>> df.multi_field_formula("trim([_CurrentField_])", columns=["name", "city"])
         """
+        formula = formula_text(formula, "multi_field_formula(formula=)")
         if not formula.strip():
             raise ValueError("multi_field_formula: 'formula' is required.")
         if columns is not None and data_type is not None:
@@ -4022,7 +4034,7 @@ class FlowFrame:
     def with_columns(
         self,
         *exprs: Expr | Iterable[Expr] | Any,  # Allow Any for implicit lit conversion
-        flowfile_formulas: list[str] | None = None,
+        flowfile_formulas: list[str | Parameter] | None = None,
         output_column_names: list[str] | None = None,
         output_column_datatypes: list[str] | None = None,
         description: str | None = None,
@@ -4041,7 +4053,8 @@ class FlowFrame:
 
         ``flowfile_formulas=`` is the opposite contract: its formulas evaluate SEQUENTIALLY, so
         a later formula may reference an earlier one's output column. They always become one
-        Formula node holding every formula as an entry.
+        Formula node holding every formula as an entry. An entry may be a ``ff.Parameter``,
+        stored as its ``${name}`` reference.
         """
         new_node_id = generate_node_id()
 
@@ -4127,6 +4140,7 @@ class FlowFrame:
             return self._create_child_frame(new_node_id, precomputed_result=precomputed, declared=planned)
 
         elif flowfile_formulas is not None and output_column_names is not None:
+            flowfile_formulas = [formula_text(f, "with_columns(flowfile_formulas=)") for f in flowfile_formulas]
             refuse_parameter_as_column(output_column_names, "with_columns(output_column_names=)")
             for formula in flowfile_formulas:
                 refuse_parameter_column_in_formula(formula, "with_columns(flowfile_formulas=)")

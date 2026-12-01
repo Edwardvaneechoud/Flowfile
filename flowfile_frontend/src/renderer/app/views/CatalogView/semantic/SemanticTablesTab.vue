@@ -1,5 +1,5 @@
 <template>
-  <div class="stack">
+  <div ref="rootEl" class="stack">
     <SemanticSuggestMore
       v-if="model.tables.length > 0"
       :kinds="['description', 'role']"
@@ -17,6 +17,8 @@
       :id="`semantic-table-${table.table_id}`"
       :key="table.table_id"
       class="box table-card"
+      :ref="observeCard"
+      :data-table-id="table.table_id"
       :class="{ focused: focusedId === table.table_id }"
     >
       <header class="line">
@@ -65,18 +67,25 @@
         />
       </div>
 
-      <SemanticColumnGrid
-        v-if="isOpen(table.table_id)"
-        :table="table"
-        :rule-results="store.ruleResults[table.table_id]"
-        @propose="send"
-      />
+      <template v-if="isOpen(table.table_id)">
+        <SemanticColumnGrid
+          v-if="seen.has(table.table_id)"
+          :table="table"
+          :rule-results="store.ruleResults[table.table_id]"
+          @propose="send"
+        />
+        <div
+          v-else
+          class="grid-placeholder"
+          :style="{ height: `${(table.fields.length + 1) * ROW_HEIGHT}px` }"
+        ></div>
+      </template>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useSemanticModelStore } from "../../../stores/semantic-model-store";
@@ -108,6 +117,7 @@ async function focusRequested() {
   store.focusTableId = null;
   if (!props.model.tables.some((t) => t.table_id === id)) return;
   if (closed.value.has(id)) toggle(id);
+  markSeen(id);
   focusedId.value = id;
   await nextTick();
   document
@@ -119,8 +129,49 @@ async function focusRequested() {
   }, 2000);
 }
 
+// A grid mounts once its card nears the viewport and stays mounted after.
+const ROW_HEIGHT = 40;
+const seen = ref(new Set<number>(props.model.tables.slice(0, 2).map((t) => t.table_id)));
+const markSeen = (id: number) => {
+  if (seen.value.has(id)) return;
+  seen.value = new Set(seen.value).add(id);
+};
+// The cards scroll inside the catalog pane, so that pane is the root: a viewport root ignores the margin.
+let observer: IntersectionObserver | null = null;
+const rootEl = ref<HTMLElement | null>(null);
+const scrollPane = (el: HTMLElement): Element | null => {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if (overflow === "auto" || overflow === "scroll") return p;
+  }
+  return null;
+};
+const observeCard = (el: unknown) => {
+  if (!(el instanceof HTMLElement) || seen.value.has(Number(el.dataset.tableId))) return;
+  if (observer) observer.observe(el);
+  else if (typeof IntersectionObserver === "undefined") markSeen(Number(el.dataset.tableId));
+};
+onMounted(() => {
+  if (typeof IntersectionObserver === "undefined" || !rootEl.value) return;
+  observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        markSeen(Number((entry.target as HTMLElement).dataset.tableId));
+        observer?.unobserve(entry.target);
+      }
+    },
+    { root: scrollPane(rootEl.value), rootMargin: "800px 0px" },
+  );
+  rootEl.value.querySelectorAll<HTMLElement>(".table-card").forEach(observeCard);
+});
+
 watch([() => store.focusTableId, () => props.model], focusRequested, { immediate: true });
-onBeforeUnmount(() => clearTimeout(focusTimer));
+
+onBeforeUnmount(() => {
+  clearTimeout(focusTimer);
+  observer?.disconnect();
+});
 
 watch(() => store.namespaceId, store.loadRuleResults, { immediate: true });
 
@@ -211,6 +262,10 @@ const saveTable = (table: SemanticTable, value: string) =>
 .rule-summary {
   font-size: var(--font-size-xs);
   color: var(--color-text-secondary);
+}
+
+.grid-placeholder {
+  border-top: 1px solid var(--color-border-light);
 }
 
 .table-description {

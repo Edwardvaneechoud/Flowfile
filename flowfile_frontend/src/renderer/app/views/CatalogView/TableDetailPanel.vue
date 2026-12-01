@@ -1157,7 +1157,7 @@ function formatCell(value: any): string {
 
 <style scoped>
 .table-detail {
-  max-width: 1000px;
+  max-width: 1800px;
   margin: 0 auto;
 }
 
@@ -1336,7 +1336,7 @@ function formatCell(value: any): string {
 
 /* ========== Meta Grid (override minmax for table) ========== */
 .meta-grid {
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   margin-bottom: var(--spacing-6);
 }
 
