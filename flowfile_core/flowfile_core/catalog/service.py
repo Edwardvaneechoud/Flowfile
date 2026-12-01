@@ -1322,10 +1322,17 @@ class CatalogService:
         sql_query: str,
         namespace_id: int | None = None,
         description: str | None = None,
+        schema: list[dict] | None = None,
     ) -> CatalogTableOut:
-        """Create a query-based virtual table from a SQL expression."""
+        """Create a query-based virtual table from a SQL expression.
+
+        A caller that already knows the result's columns passes them as ``schema`` (``[{"name", "dtype"}]``), and the
+        query is not run to learn them.
+        """
         self._require_namespace_writable(namespace_id)
-        return self._virtual_tables.create_query_virtual_table(name, owner_id, sql_query, namespace_id, description)
+        return self._virtual_tables.create_query_virtual_table(
+            name, owner_id, sql_query, namespace_id, description, schema=schema
+        )
 
     def update_query_virtual_table(
         self,

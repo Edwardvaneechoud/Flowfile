@@ -879,16 +879,4 @@ export class CatalogApi {
     );
     return response.data;
   }
-
-  // ====== Demo catalog ======
-
-  static async seedDemoCatalog(): Promise<Record<string, unknown>> {
-    const response = await axios.post<Record<string, unknown>>("/catalog/seed-demo");
-    return response.data;
-  }
-
-  static async removeDemoCatalog(): Promise<Record<string, unknown>> {
-    const response = await axios.post<Record<string, unknown>>("/catalog/remove-demo");
-    return response.data;
-  }
 }
