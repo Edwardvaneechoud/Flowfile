@@ -169,8 +169,8 @@ def test_pivot_refuses_sum_over_an_empty_string_column():
     assert engine.get_lazyframe(2) is None
 
 
-def test_pivot_refuses_a_null_in_the_pivot_column():
-    # A pivot turns each label into a column NAME, and a null is not a name.
+def test_pivot_gives_a_null_label_its_own_null_column():
+    # Core names the null group "null", as polars' native pivot does.
     engine.execute_manual_input(1, "", {"raw_data_format": {
         "columns": [{"name": "k", "data_type": "Int64"}, {"name": "q", "data_type": "String"},
                     {"name": "v", "data_type": "Int64"}],
@@ -179,10 +179,11 @@ def test_pivot_refuses_a_null_in_the_pivot_column():
     r = engine.execute_pivot(2, 1, {"pivot_input": {
         "index_columns": ["k"], "pivot_column": "q", "value_col": "v", "aggregations": ["sum"],
     }})
-    assert r["success"] is False
-    assert "Pivot column 'q' contains null values (2 row(s))" in r["error"]
-    assert "cannot become a column name" in r["error"]
-    assert engine.get_lazyframe(2) is None
+    assert r["success"] is True, r.get("error")
+    result = engine.get_lazyframe(2).collect()
+    assert result.columns == ["k", "null", "a"]
+    rows = {row["k"]: row for row in result.to_dicts()}
+    assert rows == {1: {"k": 1, "null": 2, "a": 1}, 2: {"k": 2, "null": 3, "a": 0}}
 
 
 def test_pivot_allows_nulls_in_the_value_column():
