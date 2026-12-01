@@ -87,6 +87,11 @@
       </div>
     </div>
 
+    <SampleDataBanner
+      v-if="stats && !activeSection"
+      @open-namespace="$emit('openNamespace', $event)"
+    />
+
     <!-- Expanded sections -->
 
     <!-- Flows list -->
@@ -319,6 +324,7 @@ import type { CatalogStats, CatalogTable, FlowRegistration, FlowRun } from "../.
 import { formatNumber } from "./catalog-formatters";
 import RunOverviewPanel from "./RunOverviewPanel.vue";
 import ScheduleOverviewPanel from "./ScheduleOverviewPanel.vue";
+import SampleDataBanner from "./samples/SampleDataBanner.vue";
 
 type Section = "flows" | "tables" | "favorites" | "runs" | "schedules";
 
@@ -358,6 +364,7 @@ defineEmits([
   "cancelScheduleRun",
   "selectSchedule",
   "openTab",
+  "openNamespace",
 ]);
 
 const activeSection = ref<Section | null>(null);

@@ -21,27 +21,35 @@ Click the **Catalog** icon in the left sidebar menu to open the Catalog page.
 
 ## Start with a populated catalog
 
-A fresh install starts with an empty catalog (only the `General > default` namespace). To explore the catalog with real content, seed the optional **Demo** catalog from the command line:
+A fresh install starts with an empty catalog (only the `General > default` namespace). To explore it with real content, or to benchmark your flows, load a **sample dataset**: open **Catalog** and click **Browse sample data**. An empty catalog offers it in the catalog tree and on the overview; it is always under **New → Sample data…** and on the home page's *Browse templates* tile.
+
+Sample data is generated on your machine in seconds, so nothing is downloaded. Everything lands in a `Samples` catalog, one schema per dataset:
+
+| Dataset | Schema | What you get |
+|---|---|---|
+| **Retail starter** | `Samples > sales_analytics`, `Samples > market` | 250,000 orders over the last two years with `customers`, `products` and `regions`; a **Sales by Region** flow that runs once to fill `sales_by_region`; a **Daily FX Sync** flow scheduled with a `0 6 * * *` cron. |
+| **TPC-H benchmark** | `Samples > tpch_sf<scale>` | The eight TPC-H tables (`lineitem`, `orders`, `customer`, `part`, `partsupp`, `supplier`, `nation`, `region`) at the scale factor you pick: 0.01, 0.1, 1 or 10 (about 60 thousand to 60 million line items). Each scale is its own schema, so several can sit side by side. |
+
+The gallery shows each scale's row count and disk size before you load it, a live progress bar while it loads (closing the window doesn't stop it), and **Remove** to take a dataset out again with its tables, flows and schedules.
+
+TPC-H queries 1, 3, 5, 6, 7, 9, 10, 12, 14 and 19 come with each scale as [virtual tables](virtual-tables.md) beside the data (`q01_pricing_summary_report`, `q03_shipping_priority`, ...), so you can preview them or read them in a flow, and **Benchmark queries** in the gallery opens each in the [SQL editor](sql-editor.md). The other twelve need correlated subqueries, which the SQL editor doesn't run.
+
+!!! note "TPC-H-shaped, not dbgen output"
+    The TPC-H tables follow the specification's keys, cardinalities, value domains and dependencies, and the same scale gives the same rows on every machine. The text columns and some distributions differ from the official `dbgen` tool, and prices are floating-point numbers, so timings on this data are useful for comparing your own setups but are not comparable with published TPC-H results.
+
+From the command line:
 
 ```bash
-flowfile seed-demo
+flowfile samples list
+flowfile samples load retail
+flowfile samples load tpch --scale 1
+flowfile samples remove tpch --scale 1
 ```
 
-This one command:
+A `Demo` catalog made by an older Flowfile counts as the retail dataset; remove it from the gallery to load the larger version.
 
-- Creates a `Demo` catalog with two schemas — `sales_analytics` and `market`
-- Writes four Delta tables under `Demo > sales_analytics` — `regions`, `products`, `customers`, and `sales`
-- Registers a **Sales by Region** flow (under `sales_analytics`) and runs it once so its output table is populated
-- Registers a **Daily FX Sync** flow (under `market`), schedules it with a `0 6 * * *` cron, and triggers an immediate first run
-
-`seed-demo` is idempotent — running it again skips tables and flows that already exist. To remove everything under the `Demo` catalog (tables, flows, schedules, and namespaces) in one call:
-
-```bash
-flowfile remove-demo
-```
-
-!!! note "Demo flows are the source of truth"
-    The seeded flows are imported from bundled YAML. Edit those flows in the designer and re-run them — they persist like any other registered flow until you run `flowfile remove-demo`.
+!!! note "Sample flows are the source of truth"
+    The retail flows are imported from bundled YAML. Edit them in the designer and re-run them; they persist like any other registered flow until you remove the dataset.
 
 ---
 

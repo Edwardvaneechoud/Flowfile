@@ -48,11 +48,6 @@
             <i class="fa-solid fa-arrows-rotate" :class="{ 'fa-spin': refreshing }"></i>
           </button>
         </el-tooltip>
-        <el-tooltip content="About the Catalog" placement="bottom" :show-after="400">
-          <button class="catalog-tab info-btn" @click="showInfoModal = true">
-            <i class="fa-solid fa-circle-info"></i>
-          </button>
-        </el-tooltip>
       </template>
     </div>
 
@@ -120,6 +115,13 @@
                 <el-dropdown-item @click="showCreateVirtualTable = true">
                   <i class="fa-solid fa-bolt fa-fw"></i> Create virtual table
                 </el-dropdown-item>
+                <el-dropdown-item
+                  divided
+                  data-testid="catalog-new-samples"
+                  @click="sampleDataStore.open()"
+                >
+                  <i class="fa-solid fa-flask fa-fw"></i> Sample data…
+                </el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -149,10 +151,10 @@
             </button>
             <button
               class="btn btn-secondary btn-sm"
-              :disabled="demoBusy"
-              @click="handleLoadDemoData"
+              data-testid="catalog-empty-samples"
+              @click="sampleDataStore.open()"
             >
-              <i class="fa-solid fa-flask"></i> Load demo data
+              <i class="fa-solid fa-flask"></i> Browse sample data
             </button>
           </div>
           <div v-else>
@@ -208,6 +210,31 @@
                 @select-external-table="selectExternalTable($event)"
               />
             </template>
+            <div
+              v-if="catalogIsEmpty && !treeSearchFilter.query && !sampleDataStore.offerDismissed"
+              class="tree-samples"
+              data-testid="catalog-empty-samples-card"
+            >
+              <button
+                type="button"
+                class="tree-samples-dismiss"
+                aria-label="Dismiss"
+                title="Hide; sample data stays under New"
+                @click="sampleDataStore.dismissOffer()"
+              >
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+              <span class="tree-samples-icon" aria-hidden="true">
+                <i class="fa-solid fa-flask"></i>
+              </span>
+              <p class="tree-samples-title">Your catalog is empty</p>
+              <p class="tree-samples-sub">
+                Load a retail starter set or the TPC-H benchmark to explore with real data.
+              </p>
+              <button class="btn btn-primary btn-sm" @click="sampleDataStore.open()">
+                Browse sample data
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -469,6 +496,7 @@
           @cancel-schedule-run="handleCancelScheduleRun"
           @select-schedule="selectSchedule"
           @open-tab="handleTabClick($event)"
+          @open-namespace="selectNamespace"
         />
       </div>
     </div>
@@ -594,95 +622,7 @@
       />
     </Teleport>
 
-    <!-- Info Modal -->
-    <el-dialog
-      v-model="showInfoModal"
-      title="About the Catalog"
-      width="600px"
-      :append-to-body="true"
-    >
-      <div class="info-modal-content">
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-folder-tree"></i>
-            <h4>Organization</h4>
-          </div>
-          <p>
-            Flows and tables are organized into <strong>catalogs</strong> and
-            <strong>schemas</strong>. Use catalogs for broad groupings (e.g. by team or domain) and
-            schemas for finer separation within them.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-clock-rotate-left"></i>
-            <h4>Run history</h4>
-          </div>
-          <p>
-            Every registered flow tracks its executions automatically. View status, duration, and
-            node-level progress for each run, or open a snapshot to inspect a past state.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-table"></i>
-            <h4>Tables &amp; artifacts</h4>
-          </div>
-          <p>
-            Register datasets as catalog tables to preview and track them centrally. Artifacts
-            produced by flows are versioned and linked back to the run that created them.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-bolt"></i>
-            <h4>Virtual Flow Tables</h4>
-          </div>
-          <p>
-            Virtual flow tables do not store data on disk. When queried, they execute a registered
-            flow on-demand to produce results. They appear with a
-            <strong>bolt</strong> icon and a <strong>virtual</strong> badge in the catalog tree.
-            Optimized virtual tables can push query predicates into the flow for faster execution.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-calendar-days"></i>
-            <h4>Schedules</h4>
-          </div>
-          <p>
-            Automate flow execution with cron-based or table-trigger schedules. Monitor active runs
-            and manage schedules from the Schedules tab.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-flask"></i>
-            <h4>Demo data</h4>
-          </div>
-          <p>
-            Load a self-contained <strong>Demo</strong> catalog with sample tables and a daily
-            foreign-exchange sync flow to explore Flowfile. Remove it again at any time.
-          </p>
-          <button
-            v-if="!hasDemoCatalog"
-            class="btn btn-primary btn-sm demo-card-btn"
-            :disabled="demoBusy"
-            @click="handleLoadDemoData"
-          >
-            <i class="fa-solid fa-flask"></i> Load demo data
-          </button>
-          <button
-            v-else
-            class="btn btn-ghost btn-sm demo-card-btn"
-            :disabled="demoBusy"
-            @click="handleRemoveDemoData"
-          >
-            <i class="fa-solid fa-broom"></i> Remove demo data
-          </button>
-        </div>
-      </div>
-    </el-dialog>
+    <SampleDataDialog @open-namespace="selectNamespace" @open-sql="openSampleQuery" />
   </div>
 </template>
 
@@ -699,6 +639,7 @@ import { useProjectStore } from "../../stores/project-store";
 import { useSemanticModelStore } from "../../stores/semantic-model-store";
 import { useNotebookStore } from "../../stores/notebook-store";
 import { useSqlEditorStore } from "../../stores/sql-editor-store";
+import { useSampleDataStore } from "../../stores/sample-data-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { usePresentationStore } from "../../stores/presentation-store";
@@ -738,6 +679,7 @@ import VisualsPanel from "./VisualsPanel.vue";
 import ApisPanel from "./ApisPanel.vue";
 import CustomNodesPanel from "./CustomNodesPanel.vue";
 import CommunityNodesPanel from "./CommunityNodesPanel.vue";
+import SampleDataDialog from "./samples/SampleDataDialog.vue";
 import VisualizationViewer from "./VisualizationViewer.vue";
 import VisualizationEditor from "./VisualizationEditor.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
@@ -752,7 +694,6 @@ import {
   isOffered,
   offersNew,
   showsPlaces,
-  withoutHubRows,
 } from "./hubRows";
 import {
   OpenFromHubCancelled,
@@ -918,7 +859,6 @@ const filteredFavorites = computed(() => {
 });
 
 // Modal state
-const showInfoModal = ref(false);
 
 // Tree panel collapse is a per-browser convenience, so it lives in localStorage.
 const TREE_COLLAPSED_KEY = "flowfile-catalog-tree-collapsed";
@@ -1174,47 +1114,37 @@ async function handleRestoreVersion(version: number) {
   }
 }
 
-// --- Demo catalog (optional sample data) ---
+// --- Sample data ---
 
-const demoBusy = ref(false);
-const hasDemoCatalog = computed(() =>
-  withoutHubRows(catalogStore.tree).some((n) => n.name === "Demo"),
+const sampleDataStore = useSampleDataStore();
+
+// Only the seeded General catalog: nothing of the user's own yet.
+const catalogIsEmpty = computed(
+  () =>
+    !!catalogStore.stats &&
+    catalogStore.stats.total_tables === 0 &&
+    catalogStore.stats.total_flows === 0 &&
+    !sampleDataStore.runningJob,
 );
 
-async function handleLoadDemoData() {
-  demoBusy.value = true;
-  try {
-    await CatalogApi.seedDemoCatalog();
-    await refreshAll();
-    ElMessage.success("Demo catalog loaded");
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail ?? "Failed to load demo data");
-  } finally {
-    demoBusy.value = false;
-  }
+function openSampleQuery(sql: string, name: string) {
+  sqlEditorStore.openQuery(sql, name);
+  catalogStore.clearTableSelection();
+  router.push({ name: "catalog", query: { tab: "sql" } });
 }
 
-async function handleRemoveDemoData() {
-  try {
-    await ElMessageBox.confirm(
-      "This removes the Demo catalog and all of its sample tables, flows and schedules. This cannot be undone.",
-      "Remove demo data",
-      { confirmButtonText: "Remove", cancelButtonText: "Cancel", type: "warning" },
-    );
-  } catch {
-    return;
-  }
-  demoBusy.value = true;
-  try {
-    await CatalogApi.removeDemoCatalog();
-    await refreshAll();
-    ElMessage.success("Demo catalog removed");
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail ?? "Failed to remove demo data");
-  } finally {
-    demoBusy.value = false;
-  }
-}
+// `?samples=1` (the home page's Sample data tile) opens the gallery once, then leaves the URL.
+watch(
+  () => route.query.samples,
+  (samples) => {
+    if (!samples) return;
+    sampleDataStore.open();
+    const rest = { ...route.query };
+    delete rest.samples;
+    router.replace({ name: "catalog", query: rest });
+  },
+  { immediate: true },
+);
 
 // --- Route-based navigation ---
 
@@ -3034,10 +2964,6 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 
-.catalog-view .info-card .demo-card-btn {
-  margin-top: var(--spacing-3);
-}
-
 /* Overview placeholders, shown before the first overview lands */
 .catalog-view .skeleton-block {
   border-radius: var(--border-radius-md);
@@ -3495,10 +3421,66 @@ onUnmounted(() => {
   gap: var(--spacing-1);
 }
 
-/* ========== Info Modal ========== */
-.info-modal-content {
+/* ========== Empty catalog: sample data ========== */
+.tree-samples {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-3);
+  align-items: flex-start;
+  gap: var(--spacing-1);
+  margin: var(--spacing-4) var(--spacing-2) var(--spacing-2);
+  padding: var(--spacing-4);
+  border: 1px dashed var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-secondary);
+}
+
+.tree-samples-dismiss {
+  position: absolute;
+  top: var(--spacing-2);
+  right: var(--spacing-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--border-radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.tree-samples-dismiss:hover {
+  background: var(--color-background-tertiary);
+  color: var(--color-text-primary);
+}
+
+.tree-samples-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-bottom: var(--spacing-1);
+  border-radius: var(--border-radius-md);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-size: 13px;
+}
+
+.tree-samples-title {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+
+.tree-samples-sub {
+  margin: 0 0 var(--spacing-2);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
 }
 </style>

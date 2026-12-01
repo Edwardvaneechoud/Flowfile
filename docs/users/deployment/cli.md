@@ -1,6 +1,6 @@
 # Headless runs and the CLI
 
-This page is for anyone driving Flowfile from a terminal — launching the app, running a saved flow without opening the UI, seeding the demo catalog, or scripting project version control. It documents every `flowfile` command and its flags, and walks through a real headless run of the bundled sales pipeline.
+This page is for anyone driving Flowfile from a terminal — launching the app, running a saved flow without opening the UI, loading sample data, or scripting project version control. It documents every `flowfile` command and its flags, and walks through a real headless run of the bundled sales pipeline.
 
 Installing Flowfile with `pip install flowfile` puts a `flowfile` command on your path. Run it with no arguments to print the version and a usage summary.
 
@@ -12,8 +12,8 @@ Installing Flowfile with `pip install flowfile` puts a `flowfile` command on you
 | `flowfile run flow <path>` | Run a saved flow headlessly and exit. |
 | `flowfile run core` | Start only the core API service. |
 | `flowfile run worker` | Start only the compute worker service. |
-| `flowfile seed-demo` | Populate the optional demo catalog. |
-| `flowfile remove-demo` | Remove the demo catalog. |
+| `flowfile samples list/load/remove` | Load sample data into the catalog: the retail starter set or TPC-H at any scale factor. |
+| `flowfile seed-demo` / `remove-demo` | Load or remove the retail sample dataset (shorthand for `samples load/remove retail`). |
 | `flowfile project init/open/save/plan/apply` | Git version control for your work (see [Projects](../projects.md)). |
 
 ## Start the app
@@ -95,14 +95,17 @@ python -m flowfile_core.main --run-flow <path> --run-id <N> [--backend <id>]
 
 This computes on the worker embedded in its own process unless `--backend`, the flow's saved backend id or `FLOWFILE_COMPUTE_BACKEND` names a backend, and drops `explore_data` nodes, exactly like `flowfile run flow`. Here `--run-id` is required — the packaged path always reports back to a run record. Prefer `flowfile run flow` for your own headless runs; this form exists for the scheduler and installed builds.
 
-## Demo catalog
+## Sample data
 
 ```bash
-flowfile seed-demo      # create the demo catalog (idempotent)
-flowfile remove-demo    # remove everything under the demo catalog
+flowfile samples list                       # the datasets and what is loaded
+flowfile samples load retail                # orders, customers, products and two flows
+flowfile samples load tpch --scale 1        # TPC-H at scale factor 1 (about 6 million line items)
+flowfile samples remove tpch --scale 1      # remove one scale with its tables
+flowfile seed-demo                          # the same as samples load retail
 ```
 
-`seed-demo` populates a `Demo` catalog with sample tables and two registered flows so you can explore the catalog with real content. It's safe to run more than once — it skips what already exists. See [Start with a populated catalog](../visual-editor/catalog/index.md#start-with-a-populated-catalog) for what it creates.
+Sample data lands in a `Samples` catalog, one schema per dataset (`tpch_sf1` for TPC-H at scale factor 1). Like `flowfile run flow`, it is generated on the worker embedded in this process unless `--backend` or `FLOWFILE_COMPUTE_BACKEND` names another, in chunks of about half a million rows, so a large scale needs disk space rather than memory. `--scale` takes any factor from 0.001 to 1000; the app offers 0.01, 0.1, 1 and 10. Loading a dataset that is already loaded is refused; remove it first. See [Start with a populated catalog](../visual-editor/catalog/index.md#start-with-a-populated-catalog) for what each dataset holds.
 
 ## Projects
 
