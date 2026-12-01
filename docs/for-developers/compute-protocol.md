@@ -314,7 +314,7 @@ A worker caps `sample` at 10 000 rows and refuses a larger request rather than t
 | Read | How core makes it |
 |---|---|
 | a node's preview | the inline sample on `submit` |
-| the first row for the formula editor | `sample(ref, 1)` |
+| the first row for the formula editor | the input's `kept_rows`: its cached sample, else `sample(ref, 1)` of a stored result; none for a deferred result with no rows kept |
 | pivot unique values | `submit(plan.select(col).unique().head(200))`, then `sample` |
 | column stats, null profile, dynamic-rename first row | an aggregate plan, then `sample` |
 | the formula-gate probe | `sample(plan.filter(pred), 1)` |
@@ -324,6 +324,8 @@ A worker caps `sample` at 10 000 rows and refuses a larger request rather than t
 | whether a result is still held | `exists(ref)` |
 | a kernel node's input parquet | a parquet `file_write` on the run's backend (`kernel/execution.py::write_parquet_for_kernel`, the path pinned on its settings), which needs `file` among the backend's write schemes |
 | a catalog virtual-table preview | `sample` on the producer run's output reference |
+
+`sample` of a deferred result runs its plan for those rows. Under joins that is every build side at full width, so one row of a wide plan can cost more memory than the run that only aggregated it. The reads an editor makes on its own, with nobody asking for data (the formula editor's first row, the grid of a multi-output node), therefore go through `FlowNode.kept_rows`: rows a run kept, or a stored result, and nothing for a deferred result with no rows kept, as every result of a Performance run is. The formula editor then resolves the expression against the schema and shows no value, and the grid offers Fetch data, which is how rows are asked for.
 
 ## Backends
 

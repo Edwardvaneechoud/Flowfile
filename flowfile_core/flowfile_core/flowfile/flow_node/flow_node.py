@@ -1847,6 +1847,34 @@ class FlowNode:
             return outputs[output_handle_index(handle)]
         return None
 
+    def kept_rows(self, handle: str, n: int) -> pa.Table | None:
+        """At most ``n`` rows of this node's output ``handle`` that are at hand without running its plan, else ``None``.
+
+        In order: the default output's cached sample; a ``sample`` of the result stored for the handle
+        (``held_output``, or the node's own stored result for the default output); when the node kept preview rows,
+        ``bounded.head_rows`` of the output's plan on the backend of the node's reference (not cached).
+
+        A deferred result with no rows kept, as every result of a Performance run is, answers ``None``. Its first
+        rows are the whole plan below it run on the backend: under joins, every build side at full width.
+
+        Raises:
+            ComputeError: The backend could not read the rows.
+        """
+        ref = self.results.result_ref
+        if ref is None:
+            return None
+        cached = self.results.example_data_generator
+        if handle == DEFAULT_OUTPUT_HANDLE and cached is not None:
+            return cached().slice(0, n)
+        stored = self.held_output(handle)
+        if stored is None and handle == DEFAULT_OUTPUT_HANDLE and ref.state == "materialised":
+            stored = ref
+        if stored is not None:
+            return _arrow_table(registry.backend(stored.backend_id).sample(stored, n))
+        if cached is None:
+            return None
+        return head_rows(registry.backend(ref.backend_id), self.get_output(handle).data_frame, n)
+
     def _held_result_exists(self) -> bool:
         """Whether the backend that minted this node's result for its current hash still holds it."""
         ref = self.results.result_ref
@@ -2587,11 +2615,10 @@ class FlowNode:
         nodes, ``output_handle`` selects which named output to preview.
 
         With ``FLOWFILE_COMPUTE_PROTOCOL`` on and a reference held, a named
-        output's rows never come from core: the default output's cached sample,
-        else a ``sample`` of the result held for it (``held_output``), else
-        ``bounded.head_rows`` of its plan on the backend of the node's reference
-        (not cached). With the flag off, or no reference, they are collected in
-        core.
+        output's rows never come from core: they are its ``kept_rows``. A node
+        that kept none (a Performance run's) answers none, as a single-output
+        node does, and the grid offers Fetch data. With the flag off, or no
+        reference, they are collected in core.
 
         Args:
             include_data: If True, includes a data sample in the result.
@@ -2615,16 +2642,9 @@ class FlowNode:
                 engine = self._named_outputs[output_handle]
                 ref = self.results.result_ref
                 if settings.FLOWFILE_COMPUTE_PROTOCOL and ref is not None:
-                    cached = self.results.example_data_generator
-                    output = self.held_output(output_handle) if output_handle != DEFAULT_OUTPUT_HANDLE else None
                     try:
-                        if output_handle == DEFAULT_OUTPUT_HANDLE and cached is not None:
-                            table = cached()
-                        elif output is not None:
-                            table = _arrow_table(registry.backend(output.backend_id).sample(output, 100))
-                        else:
-                            table = head_rows(registry.backend(ref.backend_id), engine.data_frame, 100)
-                        data = table.to_pylist()
+                        table = self.kept_rows(output_handle, 100)
+                        data = None if table is None else table.to_pylist()
                     except ComputeError:
                         if not self.result_is_gone():
                             raise
