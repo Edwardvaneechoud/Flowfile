@@ -415,7 +415,14 @@ def kernel_caller(token: str | None, db: Session) -> KernelCaller | None:
     A kernel token that is no longer good is refused here (401) and never answered as anyone else: its kernel is
     gone or stopped, it started again since, it changed owner, or its owner is disabled or gone. The owner is
     answered without the admin flag.
+
+    A Polars Code kernel's token is refused (403) on every route: Flowfile picks that kernel for whoever runs a
+    flow, so the code in it may be another person's (a virtual table's producer, a subflow, a shared flow) and
+    must not call core as the kernel's owner.
     """
+    # At call time: the kernel package imports its routes, which import this module.
+    from flowfile_core.kernel.models import is_managed_kernel
+
     claims = _kernel_token_claims(token)
     if claims is None:
         return None
@@ -436,6 +443,8 @@ def kernel_caller(token: str | None, db: Session) -> KernelCaller | None:
             detail="The kernel's owner is disabled or no longer exists",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if is_managed_kernel(kernel.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A Polars Code kernel may not call Flowfile")
     user = User(
         username=owner.username,
         id=owner.id,

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import docker.utils
 import pytest
 
+from flowfile_core.kernel import manager as manager_module
 from flowfile_core.kernel.manager import _OLD_DOCKER, _SUBPATH_MIN_API, KernelManager, KernelMountRefused
 from flowfile_core.kernel.models import KernelInfo, KernelState
 from shared.storage_config import storage
@@ -86,6 +87,59 @@ def test_of_a_bind_a_kernel_mounts_the_matching_subfolders(tmp_path):
 
 def test_a_kernel_whose_owner_is_unknown_mounts_its_folder_only(tmp_path):
     assert [m["Target"] for m in _mounts(_manager(tmp_path, owners={}))] == [_shared(tmp_path, "kernels", "k")]
+
+
+POLARS_CODE = "polars-code-7"
+
+
+def _polars_code_manager(tmp_path, **settings):
+    """A manager that knows person 7's Polars Code kernel and their kernel ``k``, with a user data mount."""
+    mgr = _manager(tmp_path, owners={POLARS_CODE: 7, "k": 7}, **settings)
+    mgr._catalog_volume, mgr._catalog_volume_type = "/srv/flowfile/data", "bind"
+    mgr._catalog_mount_target = str(tmp_path)
+    return mgr
+
+
+@pytest.mark.parametrize("mode", ["docker", "electron"])
+@pytest.mark.parametrize("mount_type", ["volume", "bind"])
+def test_a_polars_code_kernel_of_a_core_in_a_container_mounts_its_own_folder_only(
+    tmp_path, monkeypatch, mode, mount_type
+):
+    """Its code may be another person's than its owner's: no owner's files, no user data and no tables."""
+    monkeypatch.setenv("FLOWFILE_MODE", mode)
+    _storage_at(monkeypatch, tmp_path)
+    mgr = _polars_code_manager(tmp_path, mount_type=mount_type)
+
+    mounts = mgr._build_run_kwargs(POLARS_CODE, _kernel(POLARS_CODE), {})["mounts"]
+
+    assert [m["Target"] for m in mounts] == [_shared(tmp_path, "kernels", POLARS_CODE)]
+    assert mgr._user_data_mounts(POLARS_CODE) == []
+    assert len(_mounts(mgr)) > 2, "the person's own kernel keeps their files, the user data and the tables"
+
+
+@pytest.mark.parametrize("mode", ["server", "electron"])
+def test_a_polars_code_kernel_of_a_core_on_this_machine_binds_its_own_folder_only(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("FLOWFILE_MODE", mode)
+    _storage_at(monkeypatch, tmp_path)
+    mgr = _polars_code_manager(tmp_path)
+    mgr._kernel_volume = None
+
+    kwargs = mgr._build_run_kwargs(POLARS_CODE, KernelInfo(id=POLARS_CODE, name="Polars Code", port=19001), {})
+
+    assert kwargs["volumes"] == {_shared(tmp_path, "kernels", POLARS_CODE): {"bind": "/shared", "mode": "rw"}}
+
+
+def test_a_polars_code_kernel_that_runs_with_its_owners_files_is_started_again(tmp_path, monkeypatch):
+    mgr = _polars_code_manager(tmp_path)
+    kernel = _kernel(POLARS_CODE)
+    with monkeypatch.context() as before:
+        before.setattr(manager_module, "is_managed_kernel", lambda kernel_id: False)
+        before_this = mgr._build_run_kwargs(POLARS_CODE, kernel, {})
+
+    assert len(before_this["mounts"]) > 1
+    assert mgr._mounts_changed(POLARS_CODE, kernel, SimpleNamespace(labels=dict(before_this["labels"])))
+    today = mgr._build_run_kwargs(POLARS_CODE, kernel, {})
+    assert not mgr._mounts_changed(POLARS_CODE, kernel, SimpleNamespace(labels=dict(today["labels"])))
 
 
 @pytest.mark.parametrize("kernel_id", ["..", "a/b", ""])
@@ -320,6 +374,27 @@ def test_a_kernel_sees_its_folder_and_its_owners_files_and_nothing_else_of_its_v
         assert _in_volume(docker_client, image, storage_volume, "ls /v/temp/kernel_shared/owners/7").split() == [
             "report.csv"
         ]
+    finally:
+        for container in containers.values():
+            container.remove(force=True)
+
+
+@pytest.mark.kernel
+def test_a_polars_code_kernel_sees_none_of_its_owners_files(tmp_path, docker_client, image, storage_volume):
+    [mine] = _ids(1)
+    polars_code = f"polars-code-{uuid.uuid4().hex[:8]}"
+    owners = {mine: 7, polars_code: 7}
+    mgr = _manager(tmp_path, source=storage_volume, client=docker_client, owners=owners)
+    if mgr._subpaths_unsupported:
+        pytest.skip("Docker before 26.0 mounts no folder of a volume")
+    _prepare(docker_client, image, storage_volume, owners)
+    containers = {k: docker_client.containers.run(image, **mgr._build_run_kwargs(k, _kernel(k), {})) for k in owners}
+    kernels = f"{mgr._shared_volume}/kernels"
+    try:
+        containers[mine].exec_run(["sh", "-c", f"echo rows > {kernels}/{mine}/user_files/report.csv"])
+        assert _ls(containers[mine], f"{kernels}/{mine}/user_files") == ["report.csv"]
+        assert _ls(containers[polars_code], kernels) == [polars_code]
+        assert _ls(containers[polars_code], f"{kernels}/{polars_code}/user_files") == []
     finally:
         for container in containers.values():
             container.remove(force=True)
