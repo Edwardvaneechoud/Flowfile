@@ -17,6 +17,9 @@ Covers:
 import json
 import os
 import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import polars as pl
@@ -25,8 +28,14 @@ from deltalake import DeltaTable
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.catalog import CatalogService, TableExistsError, TableVersionUnavailableError
+from flowfile_core.catalog import (
+    CatalogService,
+    TableExistsError,
+    TableLocationTakenError,
+    TableVersionUnavailableError,
+)
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
+from flowfile_core.catalog.services.tables import TableService
 from flowfile_core.catalog.service import _parse_delta_history
 from flowfile_core.catalog.storage_backend import CatalogStorageTarget
 from flowfile_core.database.connection import get_db_context
@@ -337,8 +346,8 @@ class TestKernelTableRoutes:
             "size_bytes": 10,
         }
 
-    def _register(self, client, schema_id: int, table_path: str):
-        body = {"name": "kernel_t", "table_path": table_path, "namespace_id": schema_id, **self._metadata()}
+    def _register(self, client, schema_id: int, table_path: str, name: str = "kernel_t"):
+        body = {"name": name, "table_path": table_path, "namespace_id": schema_id, **self._metadata()}
         return client.post("/catalog/tables/from-data", json=body)
 
     def test_from_data_refuses_a_path_outside_the_catalog(self, client, tmp_path):
@@ -355,6 +364,28 @@ class TestKernelTableRoutes:
         resp = self._register(client, schema_id, str(path))
         assert resp.status_code == 201, resp.text
         assert resp.json()["file_path"] == os.path.realpath(path)
+
+    def test_callers_at_once_never_both_register_one_location(self, client, monkeypatch):
+        """Every caller has checked the location before the first record is written, unless the check waits."""
+        _, schema_id = _make_namespace()
+        path = str(storage.catalog_tables_directory / "kernel_t_raced")
+        start = threading.Barrier(8)
+        write = TableService.register_table_from_data
+
+        def slow_write(*args, **kwargs):
+            time.sleep(0.05)
+            return write(*args, **kwargs)
+
+        monkeypatch.setattr(TableService, "register_table_from_data", slow_write)
+
+        def register(number: int) -> int:
+            start.wait()
+            return self._register(client, schema_id, path, name=f"raced_{number}").status_code
+
+        with ThreadPoolExecutor(8) as pool:
+            codes = sorted(pool.map(register, range(8)))
+
+        assert codes == [201] + [409] * 7
 
     @staticmethod
     def _object_storage_schema() -> int:
@@ -442,6 +473,66 @@ class TestKernelTableRoutes:
             assert (table_dir / "_delta_log").is_dir()
         finally:
             shutil.rmtree(table_dir, ignore_errors=True)
+
+    @pytest.mark.parametrize("relation", ["same", "inside", "around"])
+    def test_from_data_refuses_a_location_another_table_uses(self, client, relation):
+        _, schema_id = _make_namespace()
+        group = storage.catalog_tables_directory / "held_group"
+        held = self._register(client, schema_id, str(group / "held_t"), name="held_t")
+        assert held.status_code == 201, held.text
+        asked = {"same": group / "held_t", "inside": group / "held_t" / "part", "around": group}[relation]
+
+        resp = self._register(client, schema_id, str(asked))
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "Another catalog table already uses this location"
+        with get_db_context() as db:
+            assert db.query(CatalogTable).filter_by(name="kernel_t").count() == 0
+
+    def test_from_data_refuses_an_object_storage_location_another_table_uses(self, client):
+        schema_id = self._object_storage_schema()
+        assert self._register(client, schema_id, "s3://bucket/catalog/held_t", name="held_t").status_code == 201
+
+        assert self._register(client, schema_id, "s3://bucket/catalog/held_t/").status_code == 409
+
+    def test_refresh_refuses_another_folder_under_the_catalog(self, client, monkeypatch):
+        monkeypatch.setattr(CatalogService, "_fire_table_trigger_schedules", lambda *a, **kw: 0)
+        _, schema_id = _make_namespace()
+        own = storage.catalog_tables_directory / "kernel_t_own"
+        (own / "_delta_log").mkdir(parents=True)
+        try:
+            table_id = self._register(client, schema_id, str(own)).json()["id"]
+            resp = client.post(
+                f"/catalog/tables/{table_id}/refresh",
+                json={"table_path": str(storage.catalog_tables_directory / "kernel_t_other"), **self._metadata()},
+            )
+
+            assert resp.status_code == 403
+            assert resp.json()["detail"] == "Not authorized to move this table to another folder"
+            with get_db_context() as db:
+                assert db.get(CatalogTable, table_id).file_path == os.path.realpath(own)
+            assert (own / "_delta_log").is_dir()
+        finally:
+            shutil.rmtree(own, ignore_errors=True)
+
+    def test_a_reported_object_storage_location_may_be_new_but_not_another_tables(self, client, monkeypatch):
+        """The service rule ``/refresh`` applies: an object-storage table may move to a free directory only."""
+        monkeypatch.setattr(CatalogService, "_fire_table_trigger_schedules", lambda *a, **kw: 0)
+        schema_id = self._object_storage_schema()
+        moved = self._register(client, schema_id, "s3://bucket/catalog/moved_t", name="moved_t").json()["id"]
+        assert self._register(client, schema_id, "s3://bucket/catalog/held_t", name="held_t").status_code == 201
+        meta = {"storage_format": "delta", "schema": [{"name": "a", "dtype": "Int64"}], "row_count": 1}
+
+        with get_db_context() as db:
+            svc = CatalogService(SQLAlchemyCatalogRepository(db))
+            with pytest.raises(TableLocationTakenError):
+                svc.overwrite_table_data(
+                    moved, table_path="s3://bucket/catalog/held_t", size_bytes=1, location_from_caller=True, **meta
+                )
+            out = svc.overwrite_table_data(
+                moved, table_path="s3://bucket/catalog/moved_t_2", size_bytes=1, location_from_caller=True, **meta
+            )
+        assert out.file_path == "s3://bucket/catalog/moved_t_2"
 
 
 # overwrite_table_data (with pre-computed delta metadata)

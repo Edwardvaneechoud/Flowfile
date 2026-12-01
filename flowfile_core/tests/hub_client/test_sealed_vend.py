@@ -115,6 +115,29 @@ def test_a_sealed_writes_connection_and_reads_plan_carry_the_map_and_no_secret(h
     assert b"vended-secret-key" not in plan and b"AKIAHUBVENDED" not in plan
 
 
+@pytest.mark.parametrize("joined", [True, False], ids=["joined server", "desktop"])
+def test_hub_tables_on_the_runs_own_worker_are_sealed_to_a_joined_server_and_not_on_a_desktop(monkeypatch, joined):
+    from types import SimpleNamespace
+
+    from flowfile_core.configs import exchange_config
+    from flowfile_core.flowfile.execution.exchange import ExchangeRun
+    from shared.server_extension import Identity
+    from tests.flowfile.execution.graph_helpers import input_then_sort, make_graph, ranks
+
+    monkeypatch.delenv(exchange_config.URI_VAR, raising=False)
+    if joined:
+        own = Identity(name="team", url=None, issuer=None, joined=True)
+        toy_server_extension.use(monkeypatch, SimpleNamespace(identity=lambda: own))
+    graph = input_then_sort(make_graph(9871, execution_location="worker"), ranks(3), "rank")
+    try:
+        nodes = graph.nodes
+        assert graph._seal_targets(nodes, nodes, ExchangeRun(graph.flow_id, "run-1")) == (
+            (("team",), False, nodes) if joined else ((), False, [])
+        )
+    finally:
+        graph.close_flow()
+
+
 def test_a_hub_that_answers_targets_without_sealing_to_them_is_refused(hub, monkeypatch):
     def unsealed(body):
         response = SealingHubCatalog._vend(hub, {**body, "targets": []})

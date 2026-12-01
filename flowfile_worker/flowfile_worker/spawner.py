@@ -15,6 +15,7 @@ from flowfile_worker import funcs, models, mp_context, pool, status_dict, status
 from flowfile_worker.pool import PoolMember
 from flowfile_worker.process_manager import ProcessManager
 from flowfile_worker.task_errors import keeping_failures, record_task_failure, split_failure
+from shared import server_extension
 
 process_manager = ProcessManager()
 
@@ -31,8 +32,11 @@ _POLL_INITIAL_DELAY = 0.01
 _POLL_MAX_DELAY = 1.0
 _POLL_BACKOFF = 1.5
 
-# Wall-clock limit per task, so a wedged child cannot spin the monitor forever; 0 disables.
-_TASK_TIMEOUT = float(os.environ.get("FLOWFILE_WORKER_TASK_TIMEOUT", "3600"))
+
+def task_timeout() -> float:
+    """Wall-clock limit per task, so a wedged child cannot spin the monitor forever; 0 disables. Read while the task
+    runs: the variable, else what the server's extension names (``task_time_limit``), else an hour."""
+    return float(os.environ.get("FLOWFILE_WORKER_TASK_TIMEOUT") or server_extension.call("task_time_limit") or 3600)
 
 
 def drain_result_queue(q: Queue, p: Process, timeout: float = RESULT_QUEUE_TIMEOUT):
@@ -119,7 +123,7 @@ def handle_task(
                 status_dict[task_id].status = "Processing"
 
         delay = _POLL_INITIAL_DELAY
-        deadline = (monotonic() + _TASK_TIMEOUT) if _TASK_TIMEOUT else None
+        started = monotonic()
         timed_out = False
         while p.is_alive():
             with progress.get_lock():
@@ -144,7 +148,7 @@ def handle_task(
             if current_progress == 100:
                 break
 
-            if deadline is not None and monotonic() > deadline:
+            if (timeout := task_timeout()) and monotonic() - started > timeout:
                 timed_out = True
                 p.terminate()
                 break
@@ -187,7 +191,7 @@ def handle_task(
                             status.results = result
                 elif timed_out:
                     status.status = "Error"
-                    status.error_message = f"Task exceeded the {_TASK_TIMEOUT:.0f}s time limit and was terminated"
+                    status.error_message = f"Task exceeded the {timeout:.0f}s time limit and was terminated"
                     status.error_kind = "environment"
                 elif final_progress == -1:
                     status.status = "Error"

@@ -138,8 +138,10 @@ def test_materialize_writes_every_row_and_another_engines_append_under_one_file_
     assert first_ids == list(range(1000))
     assert pl.read_ipc(second.json()["path"])["id"].sort().to_list() == list(range(2000))
     assert second.json()["path"] == first_path
-    assert Path(first_path).parent == storage.shared_virtual_results_directory
+    own = storage.kernel_directory(kernel.headers["X-Kernel-Id"]) / "catalog_virtual_results"
+    assert Path(first_path).parent == own, "the snapshot is in the kernel's own folder"
     assert Path(first_path).name.startswith(f"fvt-{table_id}-")
+    assert list(storage.shared_virtual_results_directory.glob(f"fvt-{table_id}-*.arrow")) == []
 
 
 def test_the_row_is_in_no_listing_but_a_kernels_listing_of_its_schema(kernel, person, polaris, schema):
@@ -365,7 +367,7 @@ def test_what_the_worker_is_refused_is_a_422_with_its_sentence(kernel, signed, s
 
             assert refused.status_code == 422, refused.text
             assert refused.json()["detail"] == f"The catalog at {SIGNED} knows this sign-in and does not allow it this."
-            assert list(storage.shared_virtual_results_directory.glob(f"fvt-{table_id}-*.arrow")) == []
+            assert list(storage.shared_directory.glob(f"**/fvt-{table_id}-*.arrow")) == []
         finally:
             remove_catalog(name)
     finally:
@@ -417,7 +419,7 @@ def test_the_row_and_its_snapshot_file_go_with_the_catalog(kernel, person, princ
         with get_db_context() as db:
             assert db.get(CatalogTable, table_id) is None
         assert not snapshot.exists()
-        assert list(storage.shared_virtual_results_directory.glob(f"fvt-{table_id}-*.arrow")) == []
+        assert list(storage.shared_directory.glob(f"**/fvt-{table_id}-*.arrow")) == []
     finally:
         remove_catalog(name)
 

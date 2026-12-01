@@ -1,6 +1,10 @@
+import json
 import os
+import threading
+import time
 import uuid
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import polars as pl
 import pytest
@@ -265,6 +269,54 @@ class TestBuildS3Client:
         config = captured_kwargs["config"]
         assert config.connect_timeout == 5
         assert config.s3["addressing_style"] == "path"
+
+    def test_a_container_address_without_keys_signs_with_the_keys_it_hands_out(self, hermetic_aws, tmp_path):
+        token = tmp_path / "token"
+        token.write_text("address-token")
+        expiration = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+        keys = {"AccessKeyId": "AKIDADDRESS", "SecretAccessKey": "s", "Token": "t", "Expiration": expiration}
+        seen = []
+
+        class Address(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                body = json.dumps(keys).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Address)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            client = build_s3_client(
+                {
+                    "aws_container_credentials_full_uri": f"http://127.0.0.1:{server.server_address[1]}/keys",
+                    "aws_container_authorization_token_file": str(token),
+                    "endpoint_url": "http://localhost:9000",
+                    "aws_region": "us-east-1",
+                }
+            )
+            url = client.generate_presigned_url("get_object", Params={"Bucket": "b", "Key": "k"})
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert "AKIDADDRESS" in url and "x-amz-security-token=t" in url
+        assert seen == ["address-token"]
+
+    def test_keys_win_over_a_container_address(self, captured_kwargs):
+        build_s3_client(
+            {
+                "aws_access_key_id": "k",
+                "aws_secret_access_key": "s",
+                "aws_container_credentials_full_uri": "http://127.0.0.1:9/keys",
+                "aws_container_authorization_token_file": "/nonexistent",
+            }
+        )
+        assert (captured_kwargs["aws_access_key_id"], captured_kwargs["aws_secret_access_key"]) == ("k", "s")
 
     def test_a_stored_session_token_is_forwarded(self):
         options = build_storage_options(

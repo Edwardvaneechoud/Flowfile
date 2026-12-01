@@ -18,6 +18,7 @@ from flowfile_core.auth.models import ChangePassword, Token, User, UserCreate, U
 from flowfile_core.auth.password import PASSWORD_REQUIREMENTS, get_password_hash, validate_password, verify_password
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db
+from flowfile_core.delta_sharing.queries import delete_shares
 from flowfile_core.fileExplorer import workspace
 from flowfile_core.hub_client import session as hub_session
 from shared import server_extension
@@ -201,6 +202,14 @@ def create_user(
     )
 
 
+def _recheck_kernel_tables() -> None:
+    """Take out of the kernels' folders the catalog tables of a person disabled or deleted, whose kernels keep none
+    (``kernel_tables.recheck``, which logs a failure and never raises)."""
+    from flowfile_core.catalog.services import kernel_tables
+
+    kernel_tables.recheck()
+
+
 @router.put("/users/{user_id}", response_model=User)
 def update_user(
     user_id: int,
@@ -255,6 +264,8 @@ def update_user(
     db.commit()
     db.refresh(user)
     invalidate_user_cache(username_before_update)
+    if user_data.disabled:
+        _recheck_kernel_tables()
 
     return User(
         username=user.username,
@@ -339,6 +350,11 @@ def delete_user(user_id: int, current_user: User = Depends(get_current_admin_use
         db_models.ApiConsumerEndpoint.endpoint_id.in_(endpoint_ids)
         | db_models.ApiConsumerEndpoint.consumer_id.in_(consumer_ids)
     ).delete(synchronize_session=False)
+    # Delta shares are served as their owner: the shares, their tables and every grant on them go too.
+    db.query(db_models.ApiConsumerDeltaShare).filter(
+        db_models.ApiConsumerDeltaShare.consumer_id.in_(consumer_ids)
+    ).delete(synchronize_session=False)
+    delete_shares(db, db.query(db_models.DeltaShare.id).filter_by(owner_id=user_id))
     db.query(db_models.FlowApiKey).filter(
         (db_models.FlowApiKey.owner_id == user_id)
         | db_models.FlowApiKey.endpoint_id.in_(endpoint_ids)
@@ -372,6 +388,7 @@ def delete_user(user_id: int, current_user: User = Depends(get_current_admin_use
             detail=f"The account's workspace could not be set aside, so the account is kept: {failed}",
         ) from failed
     invalidate_user_cache(user.username)
+    _recheck_kernel_tables()
 
     return {"message": f"User '{user.username}' deleted successfully"}
 

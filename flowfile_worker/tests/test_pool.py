@@ -290,9 +290,7 @@ class TestCancellation:
         assert _idle_pid(warm_pool) == member_pid
 
     def test_task_timeout_retires_member(self, warm_pool, tmp_path, monkeypatch):
-        from flowfile_worker import spawner
-
-        monkeypatch.setattr(spawner, "_TASK_TIMEOUT", 1.0)
+        monkeypatch.setenv("FLOWFILE_WORKER_TASK_TIMEOUT", "1.0")
         status = _run_task("pool-timeout-1", "store", _sleeping_lazyframe(30).serialize(), str(tmp_path / "to.arrow"))
         assert status.status == "Error"
         assert "time limit" in status.error_message

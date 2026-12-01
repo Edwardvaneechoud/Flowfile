@@ -380,9 +380,9 @@ async def execute_code(kernel_id: str, request: ExecuteRequest, current_user=Dep
         raise HTTPException(status_code=403, detail="Not authorized to access this kernel")
     try:
         request.exec_token = ""  # server-minted; a client must not address another cell
-        manager.resolve_node_paths(request)
+        manager.resolve_node_paths(kernel_id, request)
         return await manager.execute(kernel_id, request)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -401,9 +401,9 @@ async def execute_cell(kernel_id: str, request: ExecuteRequest, current_user=Dep
     try:
         request.interactive = True
         request.exec_token = ""  # server-minted; a client must not address another cell
-        manager.resolve_node_paths(request)
+        manager.resolve_node_paths(kernel_id, request)
         return await manager.execute(kernel_id, request)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 

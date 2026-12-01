@@ -272,8 +272,8 @@ class TestDockerKernelE2E:
         assert node_data["columns"] == ["x1", "x2", "y", "predicted_y"]
         assert len(node_data["data"]) == 4
 
-    def test_the_kernel_sees_only_the_shared_folder_of_internal_storage(self, kernel_ready: str):
-        """Of the internal storage volume the kernel mounts ``temp/kernel_shared``, at the path core has it."""
+    def test_the_kernel_sees_only_its_own_folder_of_internal_storage(self, kernel_ready: str):
+        """Of the internal storage volume the kernel mounts ``temp/kernel_shared/kernels/<id>``, at core's path."""
 
         def ls(path: str) -> list[str]:
             listing = subprocess.run(
@@ -287,6 +287,8 @@ class TestDockerKernelE2E:
 
         assert ls("/app/internal_storage") == ["temp"]
         assert ls("/app/internal_storage/temp") == ["kernel_shared"]
+        assert ls("/app/internal_storage/temp/kernel_shared") == ["kernels"]
+        assert ls("/app/internal_storage/temp/kernel_shared/kernels") == [kernel_ready]
 
 
 if __name__ == "__main__":

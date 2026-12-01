@@ -9,6 +9,7 @@ real IPC file so the path/row-count contract is exercised end-to-end without a w
 import hashlib
 import io
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import polars as pl
@@ -262,6 +263,21 @@ class TestMaterializeService:
         df = pl.read_ipc(result.path)
         assert set(df["name"].to_list()) == {"Alice", "Charlie"}
 
+    def test_a_kernels_snapshot_is_moved_into_its_own_folder(self, catalog_service, fake_worker):
+        """Each kernel gets a file of its own name in its own folder; nothing stays where the worker wrote it."""
+        ns_id = _create_namespace()
+        _seed_physical_delta_table(ns_id)
+        view_id = _seed_query_view(ns_id, "SELECT name, age FROM people WHERE age > 28")
+
+        paths = [Path(catalog_service.materialize_table(view_id, kernel_id=k).path) for k in ("k-a", "k-b")]
+
+        assert [path.parent for path in paths] == [
+            storage.kernel_directory(k) / "catalog_virtual_results" for k in ("k-a", "k-b")
+        ]
+        assert paths[0].name != paths[1].name
+        assert [set(pl.read_ipc(path)["name"].to_list()) for path in paths] == [{"Alice", "Charlie"}] * 2
+        assert list(storage.shared_virtual_results_directory.glob(f"fvt-{view_id}-*.arrow")) == []
+
     def test_optimized_flow_virtual(self, catalog_service, fake_worker):
         ns_id = _create_namespace()
         vt_id = _seed_optimized_flow_virtual(ns_id)
@@ -422,3 +438,13 @@ class TestMaterializeRoute:
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["row_count"] == 2
+
+    def test_a_persons_sign_in_naming_a_kernel_gets_no_kernel_folder(self, fake_worker):
+        ns_id = _create_namespace()
+        _seed_physical_delta_table(ns_id)
+        view_id = _seed_query_view(ns_id, "SELECT name FROM people")
+
+        resp = client.post(f"/catalog/tables/{view_id}/materialize", headers={"X-Kernel-Id": "someone-elses"})
+
+        assert resp.status_code == 200, resp.text
+        assert Path(resp.json()["path"]).parent == storage.shared_virtual_results_directory

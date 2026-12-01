@@ -1,9 +1,11 @@
+import errno
 import glob
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 
+from shared import path_utils
 from shared.path_utils import (
     file_name,
     DIRECTORY_SCAN_FILE_TYPES,
@@ -345,3 +347,264 @@ def test_contained_path_refuses_a_symlink_whose_target_escapes(tmp_path):
 def test_contained_path_under_the_filesystem_root(tmp_path):
     root = tmp_path.anchor
     assert contained_path(root, tmp_path / "x") == os.path.realpath(tmp_path / "x")
+
+
+def test_below_joins_normalises_and_refuses_what_leaves_its_folder(tmp_path):
+    assert path_utils.below(tmp_path, "a", "b") == os.path.join(str(tmp_path), "a", "b")
+    assert path_utils.below(f"{tmp_path}{os.sep}", "a/../b") == os.path.join(str(tmp_path), "b")
+    for names in (("..",), ("a", "..", ".."), (".",), (), (os.path.abspath(os.sep),)):
+        with pytest.raises(ValueError):
+            path_utils.below(tmp_path, *names)
+
+
+@pytest.fixture(params=[True, False], ids=["by descriptor", "by path"])
+def walk(request, monkeypatch):
+    """Both ways the folder helpers walk a folder: by descriptor, and by path where a platform has no ``dir_fd``."""
+    if request.param and not path_utils._BY_DESCRIPTOR:
+        pytest.skip("this platform opens no folder by descriptor")
+    monkeypatch.setattr(path_utils, "_BY_DESCRIPTOR", request.param)
+
+
+@pytest.fixture
+def kernel(tmp_path):
+    """A folder a kernel writes, a folder core takes files to, and another person's folder beside them."""
+    for name in ("kernel/out", "taken", "elsewhere"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "elsewhere" / "a").write_text("another person's")
+    (tmp_path / "source").write_text("core's")
+    return tmp_path / "kernel"
+
+
+def test_a_file_is_taken_and_a_missing_or_outside_one_is_not(tmp_path, kernel, walk):
+    (kernel / "out" / "a").write_text("mine")
+
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a") is True
+    assert (tmp_path / "taken" / "a").read_text() == "mine" and not (kernel / "out" / "a").exists()
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "b", tmp_path / "taken" / "b") is False
+    for outside in (tmp_path / "elsewhere" / "a", kernel / ".." / "elsewhere" / "a"):
+        with pytest.raises(ValueError):
+            path_utils.take_from_folder(kernel, outside, tmp_path / "taken" / "c")
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_a_link_to_a_file_is_not_taken(tmp_path, kernel, walk, link):
+    (kernel / "out" / "a").symlink_to(tmp_path / "elsewhere" / "a")
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a", link=link)
+    assert (tmp_path / "elsewhere" / "a").read_text() == "another person's"
+    assert not os.path.lexists(tmp_path / "taken" / "a")
+
+
+def test_a_folder_that_is_a_link_is_not_walked(tmp_path, kernel, walk):
+    (kernel / "in").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        path_utils.take_from_folder(kernel, kernel / "in" / "a", tmp_path / "taken" / "a")
+    with pytest.raises(ValueError):
+        path_utils.put_in_folder(kernel, kernel / "in" / "b", tmp_path / "source", copy=True)
+    assert [p.name for p in (tmp_path / "elsewhere").iterdir()] == ["a"]
+
+
+def test_a_root_that_is_a_link_gets_no_file(tmp_path, kernel, walk):
+    root = tmp_path / "linked"
+    root.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+
+    with pytest.raises(ValueError):
+        path_utils.put_in_folder(root, root / "b", tmp_path / "source", copy=True)
+    assert [p.name for p in (tmp_path / "elsewhere").iterdir()] == ["a"]
+
+
+def test_a_file_is_put_through_folders_it_makes(tmp_path, kernel, walk):
+    path_utils.put_in_folder(kernel, kernel / "x" / "y" / "a", tmp_path / "source", copy=True)
+    path_utils.put_in_folder(kernel, kernel / "x" / "b", tmp_path / "source")
+
+    assert (kernel / "x" / "y" / "a").read_text() == (kernel / "x" / "b").read_text() == "core's"
+    assert not (tmp_path / "source").exists()
+
+
+def test_a_folder_where_the_file_should_be_is_not_taken_and_leaves_nothing(tmp_path, kernel, walk):
+    (kernel / "out" / "a").mkdir()
+
+    with pytest.raises(ValueError, match="not a regular file"):
+        path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a")
+    assert not os.path.lexists(tmp_path / "taken" / "a")
+
+
+@pytest.mark.parametrize("refusal", [errno.EPERM, errno.EXDEV])
+def test_a_file_that_cannot_be_linked_is_copied(tmp_path, kernel, monkeypatch, refusal):
+    if not path_utils._BY_DESCRIPTOR:
+        pytest.skip("this platform opens no folder by descriptor")
+    (kernel / "out" / "a").write_text("mine")
+
+    def refuse(*args, **kwargs):
+        raise OSError(refusal, os.strerror(refusal))
+
+    monkeypatch.setattr(path_utils.os, "link", refuse)
+
+    assert path_utils.take_from_folder(kernel, kernel / "out" / "a", tmp_path / "taken" / "a", link=True) is True
+    assert (tmp_path / "taken" / "a").read_text() == (kernel / "out" / "a").read_text() == "mine"
+
+
+links_supported = pytest.mark.skipif(not hasattr(os, "link"), reason="this platform makes no hard links")
+
+
+@pytest.fixture
+def tree(tmp_path):
+    """A source folder with a file and a file in a subfolder, and where its mirror goes."""
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "a.parquet").write_bytes(b"a" * 10)
+    (source / "sub" / "b.parquet").write_bytes(b"b" * 20)
+    return source, tmp_path / "mirror"
+
+
+def _symlink(link, target, *, folder=False):
+    try:
+        link.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+
+@links_supported
+def test_a_mirror_links_each_file_and_a_second_pass_changes_nothing(tree):
+    source, mirror = tree
+    names = ("a.parquet", os.path.join("sub", "b.parquet"))
+
+    path_utils.mirror_folder(source, mirror)
+
+    for name in names:
+        assert os.stat(mirror / name).st_ino == os.stat(source / name).st_ino
+    before = {name: os.stat(mirror / name) for name in names}
+    (mirror / ".ffmirror-0123abcd").write_text("left by a pass that crashed")
+
+    path_utils.mirror_folder(source, mirror)
+
+    for name in names:
+        after = os.stat(mirror / name)
+        assert (after.st_ino, after.st_mtime_ns) == (before[name].st_ino, before[name].st_mtime_ns)
+    assert sorted(os.listdir(mirror)) == ["a.parquet", "sub"]
+
+
+def test_a_replaced_source_file_replaces_the_mirrors_and_removed_ones_leave(tree):
+    source, mirror = tree
+    path_utils.mirror_folder(source, mirror)
+    (source / "new").write_bytes(b"new content")
+    os.replace(source / "new", source / "a.parquet")
+    (source / "sub" / "b.parquet").unlink()
+
+    path_utils.mirror_folder(source, mirror)
+
+    assert (mirror / "a.parquet").read_bytes() == b"new content"
+    if hasattr(os, "link"):
+        assert os.stat(mirror / "a.parquet").st_ino == os.stat(source / "a.parquet").st_ino
+    assert os.listdir(mirror / "sub") == []
+    (source / "sub").rmdir()
+
+    path_utils.mirror_folder(source, mirror)
+
+    assert os.listdir(mirror) == ["a.parquet"]
+
+
+def test_links_in_the_source_are_neither_mirrored_nor_followed(tmp_path, tree):
+    source, mirror = tree
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("another table's")
+    _symlink(source / "file_link", outside / "secret")
+    _symlink(source / "folder_link", outside, folder=True)
+
+    path_utils.mirror_folder(source, mirror)
+
+    assert sorted(os.listdir(mirror)) == ["a.parquet", "sub"]
+    assert [p.name for p in outside.iterdir()] == ["secret"]
+
+
+def test_a_source_that_is_a_link_is_refused(tmp_path, tree):
+    source, mirror = tree
+    linked = tmp_path / "linked"
+    _symlink(linked, source, folder=True)
+
+    with pytest.raises(ValueError, match="not a folder of its own"):
+        path_utils.mirror_folder(linked, mirror)
+    assert not os.path.lexists(mirror)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform makes no named pipes")
+def test_an_entry_that_is_no_regular_file_is_skipped(tree):
+    source, mirror = tree
+    os.mkfifo(source / "pipe")
+
+    path_utils.mirror_folder(source, mirror)
+
+    assert sorted(os.listdir(mirror)) == ["a.parquet", "sub"]
+
+
+def test_a_file_that_cannot_be_linked_is_copied_and_the_copy_kept(tree, monkeypatch):
+    source, mirror = tree
+
+    def refuse(*args, **kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    monkeypatch.setattr(path_utils.os, "link", refuse)
+
+    path_utils.mirror_folder(source, mirror)
+
+    copied = mirror / "a.parquet"
+    assert copied.read_bytes() == (source / "a.parquet").read_bytes()
+    assert (mirror / "sub" / "b.parquet").read_bytes() == (source / "sub" / "b.parquet").read_bytes()
+    assert os.stat(copied).st_mtime_ns == os.stat(source / "a.parquet").st_mtime_ns
+    before = os.stat(copied)
+
+    path_utils.mirror_folder(source, mirror)
+
+    after = os.stat(copied)
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    (source / "a.parquet").write_bytes(b"changed in place")
+
+    path_utils.mirror_folder(source, mirror)
+
+    assert copied.read_bytes() == b"changed in place"
+    assert sorted(os.listdir(mirror)) == ["a.parquet", "sub"]
+
+
+def test_only_the_names_given_are_mirrored_and_every_other_entry_goes(tmp_path):
+    log = tmp_path / "log"
+    log.mkdir()
+    for name in ("0.json", "1.json", "_last_checkpoint"):
+        (log / name).write_text(name)
+    (log / "folder").mkdir()
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    (mirror / "_last_checkpoint").write_text("an older one")
+    (mirror / "stale.json").write_text("gone from the list")
+
+    path_utils.mirror_folder(log, mirror, only={"0.json", "1.json", "2.json", "folder"})
+
+    assert sorted(os.listdir(mirror)) == ["0.json", "1.json"]
+    assert (mirror / "1.json").read_text() == "1.json"
+
+
+def test_a_left_out_entry_is_neither_mirrored_nor_removed(tree):
+    source, mirror = tree
+    (mirror / "sub").mkdir(parents=True)
+    (mirror / "sub" / "kept").write_text("mirrored on its own")
+
+    path_utils.mirror_folder(source, mirror, leave_out=("sub",))
+
+    assert os.listdir(mirror / "sub") == ["kept"]
+    assert (mirror / "a.parquet").read_bytes() == (source / "a.parquet").read_bytes()
+
+
+def test_a_single_file_is_mirrored_and_a_missing_source_removes_the_mirror(tmp_path, tree):
+    source, _ = tree
+    mirror = tmp_path / "elsewhere" / "a.parquet"
+
+    path_utils.mirror_folder(source / "a.parquet", mirror)
+
+    assert mirror.read_bytes() == (source / "a.parquet").read_bytes()
+    (source / "a.parquet").unlink()
+
+    path_utils.mirror_folder(source / "a.parquet", mirror)
+
+    assert not os.path.lexists(mirror)

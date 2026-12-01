@@ -19,7 +19,7 @@ Most of the API works identically in both contexts. The exception is the input/o
 | [Catalog tables](#catalog-tables) (`read_catalog_table`, `write_catalog_table`) | Yes | Yes |
 | [Shared files](#shared-files) (`get_shared_location`) | Yes | Yes |
 
-The input/output calls raise a `RuntimeError` outside a flow run because there is no edge to read from or write to. Everything else — display, logging, artifacts, catalog tables, shared files — reaches the catalog and shared storage directly and behaves the same in a cell.
+The input/output calls raise a `RuntimeError` outside a flow run because there is no edge to read from or write to. Everything else — display, logging, artifacts, catalog tables, shared files — reaches the catalog and shared storage without an edge and behaves the same in a cell.
 
 ---
 
@@ -241,7 +241,10 @@ The reference is split on the **last** `::`, so artifact names themselves cannot
 
 ### Catalog Tables
 
-Kernel cells can read and write Delta-format catalog tables directly, mirroring the ``flowfile_frame.read_catalog_table`` / ``write_catalog_table`` API. The kernel performs the Delta write locally (it has direct access to the catalog storage) and reports the resulting metadata to Core — Core never materialises the dataset.
+Kernel cells can read and write Delta-format catalog tables, mirroring the ``flowfile_frame.read_catalog_table`` / ``write_catalog_table`` API. A read returns a `LazyFrame` and Core never materialises the dataset. Where the write happens depends on where Flowfile runs:
+
+- **Desktop and Python package** — the kernel writes the Delta table into the catalog storage itself and reports the resulting metadata to Core.
+- **Multi-user server** (Docker, or `FLOWFILE_MODE=server`) — the kernel sees, read-only, only the tables its owner may use: asking for one puts that table's files in a folder of the kernel's own ([Catalog tables in a kernel](../deployment/docker.md#catalog-tables-in-a-kernel)), and the read stays lazy and `delta_version` works as on a desktop. A write goes through Core. The kernel writes the frame as a Parquet file in its own folder (a `LazyFrame` is streamed to the file, not collected) and hands it to Core, which checks access first (manage on an existing table, a schema you may write to for a new one) and then has the worker write the Delta table as a Write to Catalog node would. A refused write raises, with Core's message, `PermissionError` when you may not write the table, `FileNotFoundError` when the schema, or the table an `update` or `delete` needs, is not there, `FileExistsError` for `write_mode="error"` on a table that exists, and `ValueError` for any other refusal.
 
 The kernel exposes three typed handles — `CatalogRef`, `SchemaRef`, `TableRef` — for path-style navigation. The top-level `read_catalog_table` / `write_catalog_table` still accept plain strings for one-shot scripts.
 
@@ -307,7 +310,7 @@ flowfile_ctx.write_catalog_table(new_data, "customers", write_mode="overwrite")
 
 ## Shared Files
 
-Use `flowfile_ctx.get_shared_location()` to write files that are accessible across all Flowfile services and survive container restarts:
+Use `flowfile_ctx.get_shared_location()` to write files that survive container restarts. They are shared by all of your own kernels, and no one else's kernel sees them:
 
 ```python
 # Write a CSV to the shared directory

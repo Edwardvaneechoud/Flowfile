@@ -6,6 +6,7 @@ each piece independently testable.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -24,6 +25,7 @@ from flowfile_core.kernel.manager import KernelManager
 from flowfile_core.kernel.models import ExecuteRequest, ExecuteResult
 from flowfile_core.kernel.urls import core_base_url
 from flowfile_core.schemas.input_schema import OutputParquetTable, OutputSettings
+from shared.path_utils import below, put_in_folder, take_from_folder
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph.graph import FlowGraph
@@ -67,13 +69,22 @@ def write_parquet_for_kernel(
     node_id: int,
     what: str,
     graph: FlowGraph | None = None,
+    kernel: tuple[KernelManager, str] | None = None,
 ) -> None:
     """Write *lf* as parquet at *path* for a kernel to read.
 
     The write is the ``file_write`` operation on ``current_context(graph)``'s backend (the running flow's, else
     *graph*'s, else the default), so core never collects the rows. The file is complete when this returns. A
     ``ComputeError`` becomes a ``RuntimeError`` naming *what*.
+
+    With *kernel*, ``(manager, kernel id)`` of the kernel whose folder holds *path*, the backend writes the file in
+    ``<shared>/node_outputs/<kernel id>/staged``, which no kernel mounts, and core puts it at *path*
+    (``put_in_folder``), so a folder the kernel swapped for a link after core's checks leads the write nowhere
+    else; such a link is a ``RuntimeError`` naming *what*.
     """
+    target = path
+    if kernel is not None:
+        path = os.path.join(kernel[0].node_outputs_dir(kernel[1], "staged"), f"{uuid.uuid4().hex}.parquet")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     directory, name = os.path.split(path)
     settings = OutputSettings(
@@ -81,9 +92,19 @@ def write_parquet_for_kernel(
     ).model_copy(update={"abs_file_path": path})
     write = FileWritePayload(plan=lf.lazy(), settings=settings, flow_id=flow_id, node_id=node_id)
     try:
-        current_context(graph).backend.run_op(OperationKind.file_write, op_payload(write))
-    except ComputeError as e:
-        raise RuntimeError(f"Failed to write parquet for {what}: {e}") from e
+        try:
+            current_context(graph).backend.run_op(OperationKind.file_write, op_payload(write))
+        except ComputeError as e:
+            raise RuntimeError(f"Failed to write parquet for {what}: {e}") from e
+        if kernel is not None:
+            try:
+                put_in_folder(kernel[0].kernel_folder(kernel[1]), target, path)
+            except ValueError as e:
+                raise RuntimeError(f"Could not hand {what} to the kernel: {e}") from e
+    finally:
+        if kernel is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
 
 
 def write_inputs_to_parquet(
@@ -94,9 +115,10 @@ def write_inputs_to_parquet(
     node_id: int,
     input_names: list[str] | None = None,
     *,
+    kernel_id: str,
     graph: FlowGraph | None = None,
 ) -> dict[str, list[str]]:
-    """Serialize input tables to parquet on the shared volume.
+    """Serialize input tables to parquet in *input_dir*, a folder of *kernel_id*'s own (``exchange_dirs``).
 
     When *input_names* is provided, each table gets its own named key in the
     returned dict (e.g. ``{"orders": [...], "customers": [...]}``).  A
@@ -115,22 +137,34 @@ def write_inputs_to_parquet(
     if input_names is None:
         main_paths: list[str] = []
         for idx, ft in enumerate(flowfile_tables):
-            local_path = os.path.join(input_dir, f"main_{idx}.parquet")
+            local_path = below(input_dir, f"main_{idx}.parquet")
             write_parquet_for_kernel(
-                ft.data_frame, local_path, flow_id=flow_id, node_id=node_id, what=f"input {idx}", graph=graph
+                ft.data_frame,
+                local_path,
+                flow_id=flow_id,
+                node_id=node_id,
+                what=f"input {idx}",
+                graph=graph,
+                kernel=(manager, kernel_id),
             )
-            main_paths.append(manager.to_kernel_path(local_path))
+            main_paths.append(manager.to_kernel_path(kernel_id, local_path))
         return {"main": main_paths}
 
     result: dict[str, list[str]] = {}
     all_paths: list[str] = []
     for idx, (ft, name) in enumerate(zip(flowfile_tables, input_names, strict=True)):
         _assert_safe_name(name)
-        local_path = os.path.join(input_dir, f"{name}_{idx}.parquet")
+        local_path = below(input_dir, f"{name}_{idx}.parquet")
         write_parquet_for_kernel(
-            ft.data_frame, local_path, flow_id=flow_id, node_id=node_id, what=f"input {idx} ({name})", graph=graph
+            ft.data_frame,
+            local_path,
+            flow_id=flow_id,
+            node_id=node_id,
+            what=f"input {idx} ({name})",
+            graph=graph,
+            kernel=(manager, kernel_id),
         )
-        kernel_path = manager.to_kernel_path(local_path)
+        kernel_path = manager.to_kernel_path(kernel_id, local_path)
         result.setdefault(name, []).append(kernel_path)
         all_paths.append(kernel_path)
 
@@ -176,6 +210,7 @@ def build_execute_request(
     output_dir: str,
     flow_id: int,
     manager: KernelManager,
+    kernel_id: str,
     source_registration_id: int | None,
     available_artifacts: dict[str, int] | None = None,
 ) -> ExecuteRequest:
@@ -187,7 +222,7 @@ def build_execute_request(
         node_id=node_id,
         code=code,
         input_paths=input_paths,
-        output_dir=manager.to_kernel_path(output_dir),
+        output_dir=manager.to_kernel_path(kernel_id, output_dir),
         flow_id=flow_id,
         source_registration_id=source_registration_id,
         log_callback_url=log_callback_url,
@@ -203,8 +238,14 @@ def read_kernel_outputs(
     output_names: list[str],
     result: ExecuteResult,
     node,
+    kernel_folder: str,
+    taken_dir: str,
 ) -> FlowDataEngine | None:
-    """Read the parquet outputs the kernel wrote to *output_dir*.
+    """Read the parquet outputs the kernel wrote to *output_dir*, a folder in its *kernel_folder*.
+
+    Each output is first moved to *taken_dir* (``KernelManager.node_outputs_dir``, out of the kernel's folder) by
+    ``take_from_folder`` and read there, so a kernel cannot make an output a link to another person's file, before
+    or while it is read; anything but a regular file fails the node.
 
     Registers each found output on ``node._named_outputs`` and returns the
     primary (index-0) output, or None when the kernel published nothing
@@ -218,10 +259,14 @@ def read_kernel_outputs(
     primary: FlowDataEngine | None = None
     found = False
     for i, name in enumerate(output_names):
-        output_path = os.path.join(output_dir, f"{name}.parquet")
-        if os.path.exists(output_path):
+        taken = below(taken_dir, f"{name}.parquet")
+        try:
+            present = take_from_folder(kernel_folder, os.path.join(output_dir, f"{name}.parquet"), taken)
+        except ValueError as exc:
+            raise RuntimeError(f"Kernel output '{name}' is not a file the kernel wrote: {exc}") from exc
+        if present:
             found = True
-            fde = FlowDataEngine(pl.scan_parquet(output_path))
+            fde = FlowDataEngine(pl.scan_parquet(taken))
             if node is not None:
                 node._named_outputs[f"output-{i}"] = fde
             if i == 0:

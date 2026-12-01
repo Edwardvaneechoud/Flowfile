@@ -293,21 +293,29 @@ Leave `FLOWFILE_KERNEL_IMAGE` empty to use the registry default, or set it to po
 
 A kernel mounts these folders, at the paths `flowfile-core` has them:
 
-- the kernels' shared folder, `/app/internal_storage/temp/kernel_shared`: node inputs and outputs, artifacts and the files written with `flowfile_ctx.get_shared_location()`;
-- of the user data folder, `/app/user_data`: the catalog's tables, the `uploads` and `outputs` folders and its owner's own workspace (`workspaces/<user id>`) when user data is bind-mounted from a host folder, as in the bundled compose, and all of it when user data is a named volume.
+- its own folder of the kernels' shared folder, `/app/internal_storage/temp/kernel_shared/kernels/<kernel id>`: its node inputs and outputs, its persisted artifacts and the files core hands it;
+- its owner's files, `temp/kernel_shared/owners/<user id>`, at `user_files` in that folder: what `flowfile_ctx.get_shared_location()` writes, shared by that person's kernels only;
+- of the user data folder, `/app/user_data`: the `uploads` and `outputs` folders and its owner's own workspace (`workspaces/<user id>`);
+- read-only at `/app/user_data/catalog_tables`, the path of the catalog's tables, a folder of its own that holds only the tables its owner may use ([Catalog tables in a kernel](#catalog-tables-in-a-kernel)).
 
-It mounts nothing else of the internal storage volume. A file elsewhere in user data is read with a Read node.
+It mounts nothing else of either volume, so one person's kernel cannot read another person's kernel folder or files. A file elsewhere in user data is read with a Read node.
 
-!!! warning "A named internal-storage volume needs Docker 26.0"
-    Mounting one folder of a named volume needs Docker Engine 26.0 or newer. On an older Docker, with internal storage on a named volume as in the bundled compose, a kernel does not start and its error says so. Upgrade Docker, or give the shared folder a volume of its own, at the same path in `flowfile-core` and `flowfile-worker`:
+!!! warning "A named volume needs Docker 26.0"
+    Mounting one folder of a named volume needs Docker Engine 26.0 or newer. On an older Docker, with internal storage or user data on a named volume as in the bundled compose, a kernel does not start and its error says so. Upgrade Docker, or bind-mount core's internal storage and user data from host folders, which works on any Docker.
 
-    ```yaml
-    volumes:
-      - flowfile-internal-storage:/app/internal_storage
-      - flowfile-kernel-shared:/app/internal_storage/temp/kernel_shared
-    ```
+!!! note "Upgrading from a release with one shared kernel folder"
+    A kernel's persisted artifacts move into its own folder the first time it starts. Files written with `get_shared_location()` stay in `temp/kernel_shared/user_files`, which no kernel mounts any more: an administrator moves each person's files into `temp/kernel_shared/owners/<user id>`.
 
-    Copy what is in `temp/kernel_shared` into the new volume first, because stored artifacts live there. Internal storage that is bind-mounted from a host folder works on any Docker.
+### Catalog tables in a kernel
+
+A kernel does not mount the catalog's tables folder. When kernel code asks for a table (`flowfile_ctx.read_catalog_table`, `TableRef.read()`) and the kernel's owner may use it, `flowfile-core` puts the table's files into the kernel's folder of tables as hard links, at the place the table has in `catalog_tables`, so the kernel reads it at the path the catalog answers. A read stays lazy and reads an earlier version with `delta_version`, as on a desktop, and through hard links it copies no data. A table leaves the folder when the kernel starts again, when the table is deleted, and when a share, a group membership, a group or the owner's account is removed or disabled.
+
+The folders are in `kernel_tables`, one per kernel, beside `catalog_tables` in the user data folder (`./flowfile_data/kernel_tables` with the bundled compose). Like `catalog_tables`, it is one of Flowfile's own folders: it is not part of the workspace's **Shared** folder and a Read node does not read it. When `catalog_tables` is a mount of its own, `kernel_tables` is in the kernels' shared folder of internal storage instead, and the files are copied there, as a hard link cannot cross filesystems.
+
+A kernel writes a table through `flowfile-core`: `flowfile_ctx.write_catalog_table` hands core the frame as a Parquet file in the kernel's own folder, core checks that the owner may write the table, and the worker writes it as a Write to Catalog node would. See [The flowfile_ctx API](../visual-editor/kernel-api.md#catalog-tables).
+
+!!! note "Kernel image 0.7.2"
+    Writing a catalog table from a kernel on a server needs kernel image 0.7.2 or newer. A kernel on an older image reads the tables it names and cannot write one, as the folder it sees is read-only; starting the kernel again runs it on the image this release pins. A custom image built on an older Flowfile kernel image needs rebuilding on 0.7.2.
 
 ### Adding extra packages
 

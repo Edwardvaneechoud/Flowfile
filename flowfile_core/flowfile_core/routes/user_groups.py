@@ -96,6 +96,14 @@ def _require_group_admin(db: Session, group: db_models.UserGroup, user: User, ow
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed to manage this group")
 
 
+def _recheck_kernel_tables() -> None:
+    """Take out of the kernels' folders the catalog tables a removed membership or group no longer lets their owners
+    read (``kernel_tables.recheck``, which logs a failure and never raises)."""
+    from flowfile_core.catalog.services import kernel_tables
+
+    kernel_tables.recheck()
+
+
 def _owner_count(db: Session, group_id: int) -> int:
     return (
         db.query(db_models.UserGroupMembership)
@@ -207,6 +215,7 @@ def delete_group(
     sharing.delete_memberships_for_group(db, group_id)
     db.delete(group)
     db.commit()
+    _recheck_kernel_tables()
 
 
 @router.post("/{group_id}/members", response_model=GroupMemberOut)
@@ -291,3 +300,4 @@ def remove_member(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove the last group owner")
     db.delete(membership)
     db.commit()
+    _recheck_kernel_tables()

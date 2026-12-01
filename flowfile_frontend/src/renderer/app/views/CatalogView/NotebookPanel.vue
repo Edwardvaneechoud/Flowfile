@@ -1,5 +1,5 @@
 <template>
-  <div class="notebook-panel">
+  <div class="notebook-panel" :class="{ 'notebook-panel--framed': props.flowId == null }">
     <!-- One header row: catalog tabs and "+" in catalog mode, then the tools. -->
     <div class="nb-header">
       <div class="nb-toolbar">
@@ -1229,7 +1229,7 @@ async function openFlow() {
           confirmButtonText: trigger === "push" ? "Push" : "Sync and run",
           cancelButtonText: "Cancel",
           type: "warning",
-          customClass: "nb-lines",
+          customClass: "message-lines",
         },
       ).then(
         () => true,
@@ -1299,7 +1299,7 @@ watch(
   () => store.active?.notice,
   (notice) => {
     if (!props.flowId || !notice) return;
-    ElMessage({ type: notice.tone, message: notice.message, customClass: "nb-lines" });
+    ElMessage({ type: notice.tone, message: notice.message, customClass: "message-lines" });
   },
 );
 
@@ -1473,6 +1473,12 @@ async function onDelete() {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+}
+/* On the catalog page the notebook is one card: the header is its top bar. */
+.notebook-panel--framed {
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
 }
 .nb-header {
   position: relative;
@@ -2071,13 +2077,5 @@ async function onDelete() {
 .nb-insert-zone--disabled {
   pointer-events: none;
   opacity: 0;
-}
-</style>
-
-<style>
-/* Sync confirmations and notices list one reason per line. */
-.nb-lines .el-message-box__message p,
-.nb-lines .el-message__content {
-  white-space: pre-line;
 }
 </style>

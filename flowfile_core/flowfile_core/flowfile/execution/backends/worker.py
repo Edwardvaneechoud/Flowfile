@@ -118,7 +118,6 @@ from flowfile_core.flowfile.flow_data_engine.subprocess_operations.streaming imp
     _get_ws_url,
 )
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_operations import (
-    _POLL_DEADLINE_SECONDS,
     _WORKER_TIMEOUT,
     BaseFetcher,
     ExternalCloudWriter,
@@ -141,6 +140,7 @@ from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_op
     clear_task_from_worker,
     fetch_kafka_offsets,
     get_status,
+    poll_deadline_seconds,
     results_exists,
     ssl_context_for,
     trigger_visualize_fields,
@@ -859,7 +859,8 @@ class WorkerBackend(_WorkerReferences):
                 within the poll deadline; the handshake stands.
             ComputeError: The worker answered anything else (``_v1_failure``).
         """
-        timeout = (_WORKER_TIMEOUT[0], _POLL_DEADLINE_SECONDS or None) if waits else _WORKER_TIMEOUT
+        deadline = poll_deadline_seconds()
+        timeout = (_WORKER_TIMEOUT[0], deadline or None) if waits else _WORKER_TIMEOUT
         try:
             response = _worker_session.request(
                 method,
@@ -879,7 +880,7 @@ class WorkerBackend(_WorkerReferences):
             if job_id is not None:
                 self._give_up(job_id)
             raise TaskFailed(
-                f"The {self.id} backend gave no answer to {method} /v1{path} within the {_POLL_DEADLINE_SECONDS:.0f}s "
+                f"The {self.id} backend gave no answer to {method} /v1{path} within the {deadline:.0f}s "
                 "poll deadline (FLOWFILE_WORKER_POLL_TIMEOUT); giving up"
             ) from e
         except requests.RequestException as e:

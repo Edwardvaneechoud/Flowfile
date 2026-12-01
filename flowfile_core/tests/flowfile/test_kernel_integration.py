@@ -134,7 +134,7 @@ class TestKernelRuntime:
     def test_read_and_write_parquet(self, kernel_manager: tuple[KernelManager, str]):
         """Kernel can read input parquet and write output parquet."""
         manager, kernel_id = kernel_manager
-        shared = manager.shared_volume_path
+        shared = manager.kernel_folder(kernel_id)
 
         input_dir = os.path.join(shared, "test_rw", "inputs")
         output_dir = os.path.join(shared, "test_rw", "outputs")
@@ -157,8 +157,8 @@ flowfile_ctx.publish_output(df)
                 ExecuteRequest(
                     node_id=4,
                     code=code,
-                    input_paths={"main": ["/shared/test_rw/inputs/main.parquet"]},
-                    output_dir="/shared/test_rw/outputs",
+                    input_paths={"main": [manager.to_kernel_path(kernel_id, os.path.join(input_dir, "main.parquet"))]},
+                    output_dir=manager.to_kernel_path(kernel_id, output_dir),
                 ),
             )
         )
@@ -174,7 +174,7 @@ flowfile_ctx.publish_output(df)
     def test_multiple_inputs(self, kernel_manager: tuple[KernelManager, str]):
         """Kernel can read multiple named inputs."""
         manager, kernel_id = kernel_manager
-        shared = manager.shared_volume_path
+        shared = manager.kernel_folder(kernel_id)
 
         input_dir = os.path.join(shared, "test_multi", "inputs")
         output_dir = os.path.join(shared, "test_multi", "outputs")
@@ -202,10 +202,10 @@ flowfile_ctx.publish_output(merged)
                     node_id=5,
                     code=code,
                     input_paths={
-                        "left": ["/shared/test_multi/inputs/left.parquet"],
-                        "right": ["/shared/test_multi/inputs/right.parquet"],
+                        "left": [manager.to_kernel_path(kernel_id, os.path.join(input_dir, "left.parquet"))],
+                        "right": [manager.to_kernel_path(kernel_id, os.path.join(input_dir, "right.parquet"))],
                     },
-                    output_dir="/shared/test_multi/outputs",
+                    output_dir=manager.to_kernel_path(kernel_id, output_dir),
                 ),
             )
         )

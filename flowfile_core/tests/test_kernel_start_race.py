@@ -24,8 +24,12 @@ def _fast_converge(monkeypatch):
     monkeypatch.setattr(kernel_manager, "_CONVERGE_DELAY_S", 0)
 
 
+# The label of the mounts a kernel gets, which these fakes carry so no container is replaced for its mounts.
+_MOUNTS = {"flowfile_mounts": "the mounts a kernel gets"}
+
+
 def _bare_manager() -> KernelManager:
-    """Construct a KernelManager with a mocked docker client, no real init."""
+    """Construct a KernelManager with a mocked docker client, no real init, that makes no folder."""
     with patch.object(KernelManager, "__init__", lambda self, *a, **kw: None):
         mgr = KernelManager.__new__(KernelManager)
         mgr._docker = MagicMock()
@@ -55,6 +59,8 @@ def _bare_manager() -> KernelManager:
         mgr._exec_locks = {}
         mgr._exec_locks_lock = threading.Lock()
         mgr._active_execs = {}
+    mgr._prepare_kernel_folder = MagicMock()
+    mgr._build_run_kwargs = MagicMock(return_value={"labels": dict(_MOUNTS)})
     return mgr
 
 
@@ -97,7 +103,7 @@ def _fake_container(
         "Image": image_id,
         "Created": "2020-01-01T00:00:00.000000000Z",
     }
-    container.labels = {"flowfile_core_instance": "test-core-id"}
+    container.labels = {"flowfile_core_instance": "test-core-id", **_MOUNTS}
     return container
 
 
@@ -113,7 +119,7 @@ def _start_ready_manager(kernel: KernelInfo, *, real_tokens: bool = False) -> Ke
         mgr._kernel_run = MagicMock(return_value=("run-id", "run-token"))
         mgr._begin_kernel_run = MagicMock(return_value=True)
     mgr._build_kernel_env = MagicMock(return_value={})
-    mgr._build_run_kwargs = MagicMock(return_value={"name": f"flowfile-kernel-{kernel.id}"})
+    mgr._build_run_kwargs = MagicMock(return_value={"name": f"flowfile-kernel-{kernel.id}", "labels": dict(_MOUNTS)})
     mgr._wait_for_healthy_sync = MagicMock()
     mgr._allocate_port = MagicMock(return_value=19099)
     mgr._docker.images.get.return_value = MagicMock(id="sha256:desired")
@@ -289,6 +295,7 @@ class TestConflictAdoption:
         mgr._kernel_volume = "flowfile-internal-storage"
         mgr._build_run_kwargs = MagicMock(return_value={"labels": {"flowfile_mounts": "the mounts a kernel gets"}})
         whole_volume = _fake_container("whole-volume", status="running")
+        whole_volume.labels.pop("flowfile_mounts")
         fresh = _fake_container("fresh-dind")
         mgr._docker.containers.run.side_effect = [_api_error(409), fresh]
         mgr._docker.containers.get.return_value = whole_volume

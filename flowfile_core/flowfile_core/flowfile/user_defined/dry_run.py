@@ -36,6 +36,7 @@ from flowfile_core.flowfile.node_designer.codegen import CodegenError, generate_
 from flowfile_core.flowfile.node_designer.parsing import extract_example_inputs, extract_manifest
 from flowfile_core.flowfile.node_designer.state import DesignerState, SecretSelectorState
 from flowfile_core.schemas.input_schema import RawData
+from shared.path_utils import below, take_from_folder
 
 ErrorKind = Literal["syntax", "load", "settings", "execution", "timeout", "no_sample_data"]
 
@@ -409,24 +410,24 @@ def _kernel_logs(result) -> list[str]:
     return lines
 
 
-def _contained_output_path(output_dir: str, name: str) -> str | None:
-    """Resolve ``<output_dir>/<name>.parquet``, or None if ``name`` escapes ``output_dir``.
+def _taken_output(kernel_folder: str, output_dir: str, taken_dir: str, name: str) -> str | None:
+    """``<output_dir>/<name>.parquet`` moved to *taken_dir* (``take_from_folder``), or None when there is none.
 
-    ``output_names`` is client-supplied and unvalidated (plain ``list[str]``), and ``output_dir``
-    lives on a volume shared across every user's dry runs — so a name with ``..`` segments could
-    otherwise read another run's parquet. Reject anything resolving outside the run's own dir.
+    ``output_names`` is client-supplied and unvalidated (plain ``list[str]``), so a name with ``..`` segments, or
+    an output the kernel made a link, could otherwise read another run's parquet: both read as no output.
     """
-    root = os.path.realpath(output_dir)
-    path = os.path.realpath(os.path.join(output_dir, f"{name}.parquet"))
-    if not path.startswith(root + os.sep):
+    taken = below(taken_dir, f"{os.path.basename(name)}.parquet")
+    try:
+        return taken if take_from_folder(kernel_folder, os.path.join(output_dir, f"{name}.parquet"), taken) else None
+    except ValueError:
         return None
-    return path
 
 
 def _read_kernel_output_previews(
-    output_dir: str, output_names: list[str], result, row_limit: int
+    output_dir: str, output_names: list[str], result, row_limit: int, *, kernel_folder: str, taken_dir: str
 ) -> tuple[list[DryRunOutput], DryRunResponse | None]:
-    """Build a bounded preview per declared output from the kernel's parquet files.
+    """Build a bounded preview per declared output from the kernel's parquet files, each moved out of the kernel's
+    folder first (:func:`_taken_output`).
 
     Mirrors read_kernel_outputs' ``<name>.parquet`` convention and its guard: if the
     kernel reported published files but none match the expected names, surface a clear
@@ -439,8 +440,8 @@ def _read_kernel_output_previews(
     outputs: list[DryRunOutput] = []
     found = False
     for name in output_names:
-        path = _contained_output_path(output_dir, name)
-        if path is None or not os.path.exists(path):
+        path = _taken_output(kernel_folder, output_dir, taken_dir, name)
+        if path is None:
             outputs.append(DryRunOutput(name=name))
             continue
         found = True
@@ -534,16 +535,15 @@ def _run_dry_run_on_kernel(
 
     manager = get_kernel_manager()
     node_id = uuid.uuid4().int % 1_000_000_000  # unique per-run dir; avoids concurrent-dry-run collisions
-    input_dir = os.path.join(manager.shared_volume_path, str(_DRY_RUN_FLOW_ID), str(node_id), "inputs")
-    output_dir = os.path.join(manager.shared_volume_path, str(_DRY_RUN_FLOW_ID), str(node_id), "outputs")
-    os.makedirs(input_dir, exist_ok=True)
-    os.makedirs(output_dir, exist_ok=True)
-    clear_stale_parquets(input_dir)
-    clear_stale_parquets(output_dir)
-
     started = time.monotonic()
     try:
-        input_paths = write_inputs_to_parquet(frames, manager, input_dir, _DRY_RUN_FLOW_ID, node_id)
+        input_dir, output_dir = manager.exchange_dirs(request.kernel_id, _DRY_RUN_FLOW_ID, node_id)
+        taken_dir = manager.node_outputs_dir(request.kernel_id, str(_DRY_RUN_FLOW_ID), str(node_id))
+        for folder in (input_dir, output_dir, taken_dir):
+            clear_stale_parquets(folder)
+        input_paths = write_inputs_to_parquet(
+            frames, manager, input_dir, _DRY_RUN_FLOW_ID, node_id, kernel_id=request.kernel_id
+        )
         execute_request = _build_dry_run_execute_request(
             node_id=node_id,
             code=code,
@@ -551,6 +551,7 @@ def _run_dry_run_on_kernel(
             output_dir=output_dir,
             flow_id=_DRY_RUN_FLOW_ID,
             manager=manager,
+            kernel_id=request.kernel_id,
             source_registration_id=None,
         )
     except Exception as e:
@@ -574,7 +575,14 @@ def _run_dry_run_on_kernel(
         error, tb = _split_traceback(result.error or "Kernel execution failed")
         return _fail("execution", error, traceback=tb, logs=_kernel_logs(result))
 
-    outputs, err = _read_kernel_output_previews(output_dir, output_names, result, request.row_limit)
+    outputs, err = _read_kernel_output_previews(
+        output_dir,
+        output_names,
+        result,
+        request.row_limit,
+        kernel_folder=manager.kernel_folder(request.kernel_id),
+        taken_dir=taken_dir,
+    )
     if err is not None:
         return err
     return DryRunResponse(

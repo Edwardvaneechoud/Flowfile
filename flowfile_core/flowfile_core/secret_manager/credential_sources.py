@@ -2,7 +2,8 @@
 
 A provider's client registers itself here (``register``). The list routes show its rows after this machine's, read-only
 (``secret_rows``, ``connection_rows``); a step that names a connection or secret this machine has none of takes the
-provider's by name (``connection``, ``keeps_secret``), without its secrets. A provider's secret reaches a step only in
+provider's by name (``connection``, ``keeps_secret``), without its secrets, and where the provider decides
+(``decides``) a connection it does not list is asked of it all the same. A provider's secret reaches a step only in
 the form the run was granted for the server that runs it, which core hands on and never opens: the provider says what
 that form is (``source()``). The dependency points from the provider's client to this module, never the other way.
 """
@@ -21,6 +22,10 @@ class CredentialSource(Protocol):
 
     def connection_rows(self, user_id: int, kind: str) -> list[dict]:
         """The ``cloud``, ``database`` or ``kafka`` connections it lists for ``user_id``, no secret."""
+
+    def decides(self, user_id: int) -> bool:
+        """Whether it, not this machine, decides which stored connections ``user_id`` uses here, so a name it does not
+        list is still asked of it and its refusal is the step's; a source without this method decides nothing."""
 
     def carried(self, kind: str, name: str, field: str, granted: Mapping[str, str]) -> str:
         """What a step carries in a ciphertext's place for the secret ``field`` of the ``kind`` connection ``name``,
@@ -66,6 +71,13 @@ def connection_rows(user_id: int, kind: str, taken: Collection[str] = ()) -> lis
     """The provider's ``kind`` connections for ``user_id`` whose name is not ``taken`` by one of this machine's."""
     rows = _source.connection_rows(user_id, kind) if _source is not None else []
     return [row for row in rows if row.get("connection_name") not in taken]
+
+
+def decides(user_id: int) -> bool:
+    """Whether the provider decides which stored connections ``user_id`` uses (``CredentialSource.decides``);
+    ``False`` with no provider, or one without that method."""
+    asked = getattr(_source, "decides", None)
+    return asked is not None and bool(asked(user_id))
 
 
 def connection(user_id: int, kind: str, name: str | None) -> dict | None:

@@ -36,7 +36,7 @@ from fastapi import HTTPException
 from flowfile_core.fileExplorer.funcs import LeftOut, SecureFileExplorer, validate_path_under_cwd
 from shared.cloud_storage.uri import is_cloud_uri
 from shared.path_utils import contained_path, is_glob_pattern, is_url
-from shared.storage_config import _is_docker_mode, flow_storage_directories, is_server_mode, storage
+from shared.storage_config import _is_docker_mode, flow_storage_directories, is_server_mode, owner_folder, storage
 
 WORKSPACES_FOLDER = "workspaces"
 DELETED_FOLDER = ".deleted"
@@ -79,6 +79,17 @@ def workspace_of(user_id: int) -> Path:
     return folder
 
 
+def _set_aside(folder: Path, user_id: int) -> Path | None:
+    """Move *folder* to ``.deleted/<user id>-<UTC time>/`` beside it; where it went, if it was there."""
+    if not folder.is_dir():
+        return None
+    aside = folder.parent / DELETED_FOLDER
+    aside.mkdir(parents=True, exist_ok=True)
+    target = aside / f"{int(user_id)}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}"
+    shutil.move(str(folder), str(target))
+    return target
+
+
 def retire_workspace(user_id: int) -> Path | None:
     """Move a deleted account's folder to ``workspaces/.deleted/<user id>-<UTC time>/``; where it went, if anywhere.
 
@@ -87,29 +98,29 @@ def retire_workspace(user_id: int) -> Path | None:
     """
     if not is_server_mode():
         return None
-    folder = workspaces_root() / str(int(user_id))
-    if not folder.is_dir():
-        return None
-    aside = workspaces_root() / DELETED_FOLDER
-    aside.mkdir(parents=True, exist_ok=True)
-    target = aside / f"{int(user_id)}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%S%fZ')}"
-    shutil.move(str(folder), str(target))
-    return target
+    return _set_aside(workspaces_root() / str(int(user_id)), user_id)
 
 
 @contextmanager
 def retiring(user_id: int) -> Iterator[None]:
-    """Set ``user_id``'s folder aside (``retire_workspace``) for the block that removes their account.
+    """Set ``user_id``'s folder aside (``retire_workspace``) for the block that removes their account, and the files
+    their kernels kept (``shared.storage_config.owner_folder``, to ``owners/.deleted/``), in every mode.
 
-    The folder is back in its place when the block fails, so an account and its folder stay or go together; when
-    the folder cannot be moved the block does not run.
+    Both are back in their places when the block fails, so an account and its folders stay or go together; when a
+    folder cannot be moved the block does not run.
     """
-    aside = retire_workspace(user_id)
+    moved: list[tuple[Path, Path]] = []
     try:
+        aside = retire_workspace(user_id)
+        if aside is not None:
+            moved.append((aside, workspaces_root() / str(int(user_id))))
+        files = Path(owner_folder(storage.shared_directory, user_id))
+        aside = _set_aside(files, user_id)
+        if aside is not None:
+            moved.append((aside, files))
         yield
     except BaseException:
-        if aside is not None:
-            folder = workspaces_root() / str(int(user_id))
+        for aside, folder in moved:
             if folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
             shutil.move(str(aside), str(folder))
@@ -146,6 +157,7 @@ def _app_folders() -> list[Path]:
     return [
         storage.ai_sessions_directory,
         storage.catalog_tables_directory,
+        storage.kernel_tables_directory,
         storage.catalog_virtual_results_directory,
         storage.notebooks_directory,
         storage.user_defined_nodes_directory,

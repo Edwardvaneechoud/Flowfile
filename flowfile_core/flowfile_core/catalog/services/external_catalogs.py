@@ -619,12 +619,15 @@ def kept_table_row_count(repo: CatalogRepository, namespace_id: int) -> int:
 
 def drop_table_rows(repo: CatalogRepository, namespace_id: int) -> None:
     """Delete the lineage rows of a catalog kept elsewhere's schema, with their read links, favourites and grants, and
-    the snapshots a kernel's reads of their tables left on the shared folder (``fvt-<row id>-*.arrow``)."""
+    the snapshots a kernel's reads of their tables left on the shared folder (``fvt-<row id>-*.arrow``), in each
+    kernel's own folder too."""
     from shared.storage_config import storage
 
+    kernels = storage.shared_directory.glob("kernels/*/catalog_virtual_results")
+    folders = [storage.shared_virtual_results_directory, *kernels]
     for row in _table_rows(repo._db, namespace_id):
         repo.delete_table(row.id)
-        for snapshot in storage.shared_virtual_results_directory.glob(f"fvt-{row.id}-*.arrow"):
+        for snapshot in (path for folder in folders for path in folder.glob(f"fvt-{row.id}-*.arrow")):
             snapshot.unlink(missing_ok=True)
 
 

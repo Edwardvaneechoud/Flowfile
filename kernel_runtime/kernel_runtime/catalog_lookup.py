@@ -107,6 +107,7 @@ def lookup(payload: dict[str, Any]) -> dict[str, Any]:
             from shared.catalog_sql import is_table_reference
 
             query = args["sql_query"]
+            via_core = client._tables_via_core()
             paths, namespaces_by_name, materialized = {}, {}, {}
             for row in get("tables"):
                 if not is_table_reference(row["name"], query):
@@ -114,7 +115,10 @@ def lookup(payload: dict[str, Any]) -> dict[str, Any]:
                 if row["table_type"] == "virtual":
                     materialized[row["name"]] = client._materialize_virtual_table(connection, row, row["name"])
                 elif row.get("file_path"):
-                    paths[row["name"]] = _physical_path(row["file_path"])
+                    # On a shared server core shows a table to this kernel through its own route, not the listing.
+                    path = get(f"tables/{row['id']}").get("file_path") if via_core else row["file_path"]
+                    if path:
+                        paths[row["name"]] = _physical_path(path)
                 namespaces_by_name[row["name"]] = row.get("namespace_id")
             result = {
                 "table_paths": paths,

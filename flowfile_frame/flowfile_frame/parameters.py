@@ -186,6 +186,14 @@ def contains_parameter(value: Any) -> bool:
     return False
 
 
+def formula_text(formula: str | Parameter | None) -> str | None:
+    """A flowfile formula as text; a ``Parameter`` is its ``${name}`` reference, which core renders as a typed literal.
+
+    Generated code writes a formula that is exactly one ``${name}`` as the bare parameter variable.
+    """
+    return formula.ref if isinstance(formula, Parameter) else formula
+
+
 def refuse_parameter_column_in_formula(formula: str | None, where: str) -> None:
     """Raise when a flowfile formula names a column through a parameter (``[${name}]``).
 

@@ -123,3 +123,50 @@ def test_sql_registers_only_tables_returned_by_authenticated_route(route_transpo
     answer = catalog_lookup.lookup(payload)["result"]
     assert answer["table_paths"] == {"visible": "/shared/catalog/table"}
     assert answer["table_namespaces"] == {"visible": 2}
+
+
+@pytest.mark.parametrize("via_core", [True, False])
+def test_sql_on_a_shared_server_reads_each_table_path_from_its_own_route(route_transport, monkeypatch, via_core):
+    if via_core:
+        monkeypatch.setenv("FLOWFILE_KERNEL_TABLES_VIA_CORE", "1")
+    else:
+        monkeypatch.delenv("FLOWFILE_KERNEL_TABLES_VIA_CORE", raising=False)
+    listing = [
+        {"id": 7, "name": "orders", "namespace_id": 2, "table_type": "physical", "file_path": "/listed/orders"},
+        {"id": 8, "name": "leads", "namespace_id": 2, "table_type": "physical", "file_path": "/listed/leads"},
+        {"id": 9, "name": "unrelated", "namespace_id": 2, "table_type": "physical", "file_path": "/listed/unrelated"},
+    ]
+    shown = {7: "/shown/orders", 8: "/shown/leads"}
+
+    def respond(request):
+        if request.url.path == "/catalog/tables":
+            return httpx.Response(200, json=listing)
+        table_id = int(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(200, json={**listing[table_id - 7], "file_path": shown[table_id]})
+
+    requests = route_transport(respond)
+    payload = {"kind": "catalog_sql_tables", "args": {"sql_query": "SELECT * FROM orders JOIN leads USING (id)"}}
+    answer = catalog_lookup.lookup(payload)["result"]
+    paths = [request.url.path for request in requests]
+    if via_core:
+        assert answer["table_paths"] == {"orders": "/shown/orders", "leads": "/shown/leads"}
+        assert paths == ["/catalog/tables", "/catalog/tables/7", "/catalog/tables/8"]
+    else:
+        assert answer["table_paths"] == {"orders": "/listed/orders", "leads": "/listed/leads"}
+        assert paths == ["/catalog/tables"]
+    assert answer["table_namespaces"] == {"orders": 2, "leads": 2}
+
+
+def test_sql_on_a_shared_server_propagates_a_refused_table_route(route_transport, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_KERNEL_TABLES_VIA_CORE", "1")
+    row = {"id": 7, "name": "orders", "namespace_id": 2, "table_type": "physical", "file_path": "/listed/orders"}
+
+    def respond(request):
+        if request.url.path == "/catalog/tables":
+            return httpx.Response(200, json=[row])
+        return httpx.Response(403, json={"detail": "Not yours."})
+
+    route_transport(respond)
+    with pytest.raises(httpx.HTTPStatusError) as error:
+        catalog_lookup.lookup({"kind": "catalog_sql_tables", "args": {"sql_query": "SELECT * FROM orders"}})
+    assert error.value.response.status_code == 403

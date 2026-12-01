@@ -2,14 +2,12 @@
 or a kernel's own."""
 
 import json
-import socket
 import threading
 import time
 import uuid
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
@@ -59,20 +57,6 @@ def someone_elses_flow(tmp_path):
     flow_id = _logged_flow(tmp_path, user_id=987654)
     yield flow_id
     flow_file_handler.delete_flow(flow_id)
-
-
-@pytest.fixture()
-def live_core():
-    """Core's app on a real loopback port, so the worker's own HTTP log shipping is what runs."""
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    sock.listen()  # a request made before uvicorn serves waits in the backlog
-    server = uvicorn.Server(uvicorn.Config(main.app, lifespan="off", log_level="warning"))
-    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-    thread.start()
-    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
-    server.should_exit = True
-    thread.join(timeout=10)
 
 
 def test_header_token_streams_own_flow(own_flow):

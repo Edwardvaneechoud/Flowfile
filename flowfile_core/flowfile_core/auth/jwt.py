@@ -521,6 +521,15 @@ def kernel_owner_id(
     return owner.id if owner is not None else None
 
 
+def kernel_folder_id(
+    kernel_owner: int | None = Depends(kernel_owner_id),
+    kernel_id: str | None = Depends(calling_kernel_id),
+) -> str | None:
+    """The id of the kernel a request comes from, for a route that answers it with paths in that kernel's own
+    folder; ``None`` for every other caller, a person's sign-in that names a kernel in ``X-Kernel-Id`` included."""
+    return kernel_id if kernel_owner is not None else None
+
+
 def get_user_or_internal_service(
     token: str = Depends(oauth2_scheme),
     x_internal_token: str | None = Header(None, alias="X-Internal-Token"),

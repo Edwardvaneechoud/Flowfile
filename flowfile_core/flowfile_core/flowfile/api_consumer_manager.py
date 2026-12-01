@@ -32,6 +32,11 @@ def _scoped(db: Session, owner_id: int | None):
     return q
 
 
+def owner_scope(user) -> int | None:
+    """Owner filter for consumer queries: ``None`` (all rows) for an admin, else the user's own id."""
+    return None if getattr(user, "is_admin", False) else user.id
+
+
 def list_consumers(db: Session, owner_id: int | None) -> list[db_models.ApiConsumer]:
     """List explicit (non-implicit) consumers, newest first. ``owner_id=None`` = all (admin)."""
     return (
@@ -96,6 +101,9 @@ def delete_consumer(db: Session, consumer: db_models.ApiConsumer) -> None:
         synchronize_session=False
     )
     db.query(db_models.ApiConsumerEndpoint).filter(db_models.ApiConsumerEndpoint.consumer_id == consumer.id).delete(
+        synchronize_session=False
+    )
+    db.query(db_models.ApiConsumerDeltaShare).filter(db_models.ApiConsumerDeltaShare.consumer_id == consumer.id).delete(
         synchronize_session=False
     )
     db.delete(consumer)

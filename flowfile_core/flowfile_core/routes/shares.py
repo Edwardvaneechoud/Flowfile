@@ -22,7 +22,7 @@ from flowfile_core.auth.models import User
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db
 from flowfile_core.routes.catalog import _RemoteRoute, relay_remote
-from flowfile_core.routes.user_groups import _groups_out, require_sharing_enabled
+from flowfile_core.routes.user_groups import _groups_out, _recheck_kernel_tables, require_sharing_enabled
 from flowfile_core.schemas.sharing_schema import ResourceType, ShareCreate, ShareOut, ShareUpdate, UserGroupOut
 
 
@@ -209,5 +209,8 @@ def delete_share(
     if grant is None:
         raise _uniform_not_found()
     _require_manageable(db, current_user, grant.resource_type, grant.resource_id)
+    reaches_tables = grant.resource_type in ("catalog_table", "catalog_namespace")
     db.delete(grant)
     db.commit()
+    if reaches_tables:
+        _recheck_kernel_tables()

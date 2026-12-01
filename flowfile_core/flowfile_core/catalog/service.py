@@ -8,7 +8,10 @@ raises ``HTTPException`` — only domain-specific exceptions from
 
 from __future__ import annotations
 
+import functools
 import logging
+import threading
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -33,6 +36,9 @@ from flowfile_core.catalog.exceptions import (
     NamespaceNotFoundError,
     NotAuthorizedError,
     NotebookNotFoundError,
+    TableExistsError,
+    TableLocationTakenError,
+    TableNotFoundError,
     VisualizationNotFoundError,
 )
 from flowfile_core.catalog.repository import CatalogRepository
@@ -153,6 +159,22 @@ from flowfile_core.schemas.sharing_schema import AccessInfo
 from shared.storage_config import registered_flow_path, storage
 
 logger = logging.getLogger(__name__)
+
+_TABLE_LOCATIONS = threading.Lock()
+
+
+def _one_location_at_a_time(method):
+    """Run *method* under one lock per core process when its caller names the table location
+    (``location_from_caller``), so no second caller checks a location between the first one's check and its write."""
+
+    @functools.wraps(method)
+    def locked(self, *args, location_from_caller: bool = False, **kwargs):
+        with _TABLE_LOCATIONS if location_from_caller else nullcontext():
+            return method(self, *args, location_from_caller=location_from_caller, **kwargs)
+
+    return locked
+
+
 viz_logger = logger.getChild("viz")
 
 _OWNER_ACCESS = AccessInfo(is_owner=True, access_level="owner")
@@ -1007,6 +1029,7 @@ class CatalogService:
             name, file_path, owner_id, namespace_id, description, source_registration_id, source_run_id
         )
 
+    @_one_location_at_a_time
     def register_table_from_data(
         self,
         name: str,
@@ -1023,9 +1046,16 @@ class CatalogService:
         size_bytes: int | None = None,
         partition_columns: list[str] | None = None,
         scd2_config: dict | None = None,
+        location_from_caller: bool = False,
     ) -> CatalogTableOut:
-        """Register an already-materialized table (Delta or Parquet) without copying its data."""
+        """Register an already-materialized table (Delta or Parquet) without copying its data.
+
+        With ``location_from_caller`` (a route's caller names the location) a location another table's record
+        holds, lies in or contains is refused (``TableLocationTakenError``).
+        """
         self._require_namespace_writable(namespace_id)
+        if location_from_caller and self._tables.location_taken(table_path):
+            raise TableLocationTakenError()
         return self._tables.register_table_from_data(
             name,
             table_path,
@@ -1066,6 +1096,7 @@ class CatalogService:
             storage_format="parquet",
         )
 
+    @_one_location_at_a_time
     def overwrite_table_data(
         self,
         table_id: int,
@@ -1083,9 +1114,15 @@ class CatalogService:
         scd2_config: dict | None | object = _KEEP_SCD2,
         cdc_enabled_version: int | None = None,
         data_changed: bool = True,
+        location_from_caller: bool = False,
     ) -> CatalogTableOut:
-        """Replace the data of an existing catalog table in-place, preserving its ID."""
+        """Replace the data of an existing catalog table in-place, preserving its ID.
+
+        With ``location_from_caller`` a reported ``table_path`` is checked by ``require_reported_location``.
+        """
         self._require_manage("catalog_table", table_id)
+        if location_from_caller and table_path is not None:
+            self._tables.require_reported_location(table_id, table_path, self._access_user_id())
         return self._tables.overwrite_table_data(
             table_id,
             table_path,
@@ -1117,6 +1154,43 @@ class CatalogService:
     ) -> tuple[CatalogTable | None, str, str]:
         """Resolve the destination (local path or object-storage URI) and Delta write mode."""
         return self._tables.resolve_write_destination(table_name, namespace_id, write_mode, target)
+
+    def table_write_target(self, name: str, namespace_id: int, write_mode: str) -> CatalogTable | None:
+        """The table *name* of namespace *namespace_id* a write in *write_mode* changes, ``None`` for a new one, after
+        every check that needs no data, so nothing is read before the caller may write.
+
+        The namespace must exist. An existing table needs manage on it, is no view, is not written in ``error`` mode
+        and is not changed incrementally while SCD2-tracked; a new one needs a writable namespace, and ``update`` and
+        ``delete`` need a table.
+        """
+        reject_dot_in_name(name, "Table")
+        if "/" in name or "\\" in name:
+            raise ValueError(f"Table name '{name}' must not contain a path separator.")
+        if self.repo.get_namespace(namespace_id) is None:
+            raise NamespaceNotFoundError(namespace_id=namespace_id)
+        existing = self.repo.get_table_by_name(name, namespace_id)
+        if existing is None:
+            self._require_namespace_writable(namespace_id)
+            if write_mode in ("update", "delete"):
+                raise TableNotFoundError(name=name)
+            return None
+        try:
+            self._require_manage("catalog_table", existing.id)
+        except NotAuthorizedError:
+            # Where the caller may not write the schema either, the answer is a new name's.
+            self._require_namespace_writable(namespace_id)
+            raise
+        if existing.table_type == "virtual":
+            raise ValueError(f"Catalog table '{name}' is a view (virtual table); views cannot be written to.")
+        if write_mode == "error":
+            raise TableExistsError(name=name, namespace_id=namespace_id)
+        if write_mode in ("append", "upsert", "update", "delete") and existing.scd2_config:
+            raise ValueError(
+                f"Catalog table '{name}' is SCD2-tracked (managed by an SCD2 catalog writer). Kernel writes would "
+                "corrupt its history: use the catalog-writer node's scd2 mode, or overwrite to rebuild it as a normal "
+                "table."
+            )
+        return existing
 
     def resolve_table_file_path(
         self,
@@ -1164,7 +1238,13 @@ class CatalogService:
             self._require_use("catalog_table", prediction_table_id)
         if namespace_id is not None:
             self._require_namespace_writable(namespace_id)
-        return self._tables.update_table(table_id, name, description, namespace_id, prediction_table_id)
+        updated = self._tables.update_table(table_id, name, description, namespace_id, prediction_table_id)
+        if namespace_id is not None:
+            # Who reads a table follows its namespace, so the kernels' folders are checked again.
+            from flowfile_core.catalog.services import kernel_tables
+
+            kernel_tables.recheck()
+        return updated
 
     def delete_table(self, table_id: int, delete_file: bool = False) -> None:
         """Delete a catalog table; optionally delete its managed storage (Delta dir / Parquet)."""
@@ -1295,10 +1375,13 @@ class CatalogService:
             table_id, user_id=user_id, run_location=run_location, node_logger=node_logger
         )
 
-    def materialize_table(self, table_id: int, user_id: int | None = None) -> CatalogTableMaterializeResult:
-        """Materialise a virtual table to a kernel-readable IPC file (worker-executed)."""
+    def materialize_table(
+        self, table_id: int, user_id: int | None = None, kernel_id: str | None = None
+    ) -> CatalogTableMaterializeResult:
+        """Materialise a virtual table to a kernel-readable IPC file (worker-executed), in ``kernel_id``'s own
+        folder when a kernel asks."""
         self._require_use("catalog_table", table_id)
-        return self._virtual_tables.materialize_virtual_table(table_id, user_id=user_id)
+        return self._virtual_tables.materialize_virtual_table(table_id, user_id=user_id, kernel_id=kernel_id)
 
     def get_table_preview(
         self,

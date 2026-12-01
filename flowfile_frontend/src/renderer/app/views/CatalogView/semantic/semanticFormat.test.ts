@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tableOutsideSchema } from "./semanticFormat";
+import { shortDtype, tableOutsideSchema } from "./semanticFormat";
 
 describe("tableOutsideSchema", () => {
   it("names the first table of another schema", () => {
@@ -15,5 +15,19 @@ describe("tableOutsideSchema", () => {
 
   it("does not take a schema whose name starts the same for this one", () => {
     expect(tableOutsideSchema(["shop.sales_eu.orders"], "shop.sales")).toBe("shop.sales_eu.orders");
+  });
+});
+
+describe("shortDtype", () => {
+  it("keeps a short type as it is", () => {
+    expect(shortDtype("Int64")).toBe("Int64");
+    expect(shortDtype("List(String)")).toBe("List(String)");
+  });
+
+  it("names a long type by its kind, with a datetime's zone", () => {
+    expect(shortDtype("Datetime(time_unit='us', time_zone=None)")).toBe("Datetime");
+    expect(shortDtype("Datetime(time_unit='us', time_zone='UTC')")).toBe("Datetime · UTC");
+    expect(shortDtype("Struct({'a': Int64, 'b': String})")).toBe("Struct");
+    expect(shortDtype("List(Datetime(time_unit='us', time_zone='UTC'))")).toBe("List");
   });
 });

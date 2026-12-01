@@ -58,7 +58,12 @@ from flowfile_frame.native import (
     set_node_reference,
 )
 from flowfile_frame.notebook import current
-from flowfile_frame.parameters import refuse_parameter_as_column, refuse_parameter_column_in_formula
+from flowfile_frame.parameters import (
+    Parameter,
+    formula_text,
+    refuse_parameter_as_column,
+    refuse_parameter_column_in_formula,
+)
 from flowfile_frame.selectors import Selector
 from flowfile_frame.trained_model import TrainedModel, _read_trained_model, _train_model_note, _trained_model_summary
 from flowfile_frame.utils import (
@@ -1538,7 +1543,7 @@ class FlowFrame:
     def filter(
         self,
         *predicates: Expr | Any,
-        flowfile_formula: str | None = None,
+        flowfile_formula: str | Parameter | None = None,
         description: str | None = None,
         **constraints: Any,
     ) -> FlowFrame:
@@ -1551,6 +1556,7 @@ class FlowFrame:
         Anything else — lambdas, methods without a formula mapping — emits a
         Polars-code node.
         """
+        flowfile_formula = formula_text(flowfile_formula)
         if (len(predicates) > 0 or len(constraints) > 0) and flowfile_formula:
             raise ValueError("You can only use one of the following: predicates, constraints or flowfile_formula")
         new_node_id = generate_node_id()
@@ -1675,7 +1681,7 @@ class FlowFrame:
     def filter_split(
         self,
         *predicates: Expr | Any,
-        flowfile_formula: str | None = None,
+        flowfile_formula: str | Parameter | None = None,
         description: str | None = None,
         **constraints: Any,
     ) -> tuple[FlowFrame, FlowFrame]:
@@ -1692,6 +1698,7 @@ class FlowFrame:
         others raise ``ValueError`` because the split node has no Polars-code
         fallback.
         """
+        flowfile_formula = formula_text(flowfile_formula)
         if (len(predicates) > 0 or len(constraints) > 0) and flowfile_formula:
             raise ValueError("You can only use one of the following: predicates, constraints or flowfile_formula")
 
@@ -4056,7 +4063,7 @@ class FlowFrame:
     def with_columns(
         self,
         *exprs: Expr | Iterable[Expr] | Any,  # Allow Any for implicit lit conversion
-        flowfile_formulas: list[str] | None = None,
+        flowfile_formulas: list[str | Parameter] | None = None,
         output_column_names: list[str] | None = None,
         output_column_datatypes: list[str] | None = None,
         description: str | None = None,
@@ -4161,6 +4168,7 @@ class FlowFrame:
             return self._create_child_frame(new_node_id, precomputed_result=precomputed, declared=planned)
 
         elif flowfile_formulas is not None and output_column_names is not None:
+            flowfile_formulas = [formula_text(formula) for formula in flowfile_formulas]
             refuse_parameter_as_column(output_column_names, "with_columns(output_column_names=)")
             for formula in flowfile_formulas:
                 refuse_parameter_column_in_formula(formula, "with_columns(flowfile_formulas=)")

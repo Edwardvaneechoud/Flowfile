@@ -473,6 +473,16 @@ def test_reaper_reads_max_age_from_env(sleeper, sched, monkeypatch):
     assert _get_run(sched, run_id).success is False
 
 
+def test_reaper_takes_its_hosts_default_age_for_a_run_sent_elsewhere(sched, monkeypatch):
+    monkeypatch.setattr(run_completion, "max_age_default", lambda: 3 * 86400)
+    sent = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=2)
+    run_id = _add_run(sched, pid=None, remote_run_id="sent-elsewhere", started_at=sent)
+    assert reap_orphaned_runs() == 0
+    monkeypatch.setattr(run_completion, "max_age_default", lambda: 86400)
+    assert reap_orphaned_runs() == 1
+    assert _get_run(sched, run_id).success is False
+
+
 def test_reaper_does_not_clobber_a_concurrently_finished_run(sched, monkeypatch):
     run_id = _add_run(sched, pid=_dead_pid())
     ended = datetime(2026, 5, 25, 11, 0, 0)

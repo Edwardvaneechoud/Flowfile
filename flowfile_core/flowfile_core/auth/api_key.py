@@ -40,6 +40,47 @@ def _is_expired(expires_at: datetime.datetime | None) -> bool:
     return expires_at < now
 
 
+def _key_and_consumer(db: Session, raw_token: str | None) -> tuple[db_models.FlowApiKey, db_models.ApiConsumer] | None:
+    """The enabled, unexpired key a token hashes to and its enabled consumer, or ``None``.
+
+    Security rests on the high-entropy token plus the hashed-column lookup: the WHERE clause requires an exact
+    ``key_hash`` match, so a further constant-time compare would always be True and adds nothing.
+    """
+    if not raw_token:
+        return None
+    key = (
+        db.query(db_models.FlowApiKey)
+        .filter(db_models.FlowApiKey.key_hash == hash_api_key(raw_token), db_models.FlowApiKey.enabled.is_(True))
+        .first()
+    )
+    if key is None or _is_expired(key.expires_at) or key.consumer_id is None:
+        return None
+    consumer = db.get(db_models.ApiConsumer, key.consumer_id)
+    if consumer is None or not consumer.enabled:
+        return None
+    return key, consumer
+
+
+def _stamp_used(db: Session, key: db_models.FlowApiKey) -> None:
+    key.last_used_at = datetime.datetime.now(datetime.UTC)
+    db.commit()
+
+
+def consumer_for_token(db: Session, raw_token: str | None) -> db_models.ApiConsumer | None:
+    """The enabled consumer an enabled, unexpired key belongs to, or ``None``; stamps the key's ``last_used_at``.
+
+    What a Delta Sharing recipient signs in with: access is then decided by the consumer's share grants.
+    """
+    pair = _key_and_consumer(db, raw_token)
+    if pair is None:
+        return None
+    key, consumer = pair
+    if active_db_user(db, consumer.owner_id) is None:
+        return None
+    _stamp_used(db, key)
+    return consumer
+
+
 def verify_api_key(
     slug: str,
     x_api_key: str | None = Header(None, alias="X-API-Key"),
@@ -60,27 +101,10 @@ def verify_api_key(
         detail="Invalid or missing API key",
         headers={"WWW-Authenticate": "ApiKey"},
     )
-    if not x_api_key:
+    pair = _key_and_consumer(db, x_api_key)
+    if pair is None:
         raise unauthorized
-
-    key_hash = hash_api_key(x_api_key)
-    key = (
-        db.query(db_models.FlowApiKey)
-        .filter(
-            db_models.FlowApiKey.key_hash == key_hash,
-            db_models.FlowApiKey.enabled.is_(True),
-        )
-        .first()
-    )
-    # Security rests on the high-entropy token plus the hashed-column lookup: the
-    # WHERE clause above already requires an exact key_hash match, so a further
-    # constant-time compare here would always be True and adds nothing.
-    if key is None or _is_expired(key.expires_at) or key.consumer_id is None:
-        raise unauthorized
-
-    consumer = db.get(db_models.ApiConsumer, key.consumer_id)
-    if consumer is None or not consumer.enabled:
-        raise unauthorized
+    key, consumer = pair
 
     # Resolve the requested endpoint, then require a grant linking this consumer to
     # it. An unknown slug or a missing grant stays a 401 so we never confirm endpoint
@@ -108,6 +132,5 @@ def verify_api_key(
             detail="This API endpoint is disabled",
         )
 
-    key.last_used_at = datetime.datetime.now(datetime.UTC)
-    db.commit()
+    _stamp_used(db, key)
     return endpoint

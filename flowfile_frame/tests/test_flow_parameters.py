@@ -325,6 +325,24 @@ def test_parameter_as_a_formula_value_is_supported():
     assert kept.collect().height == 4
 
 
+def test_a_parameter_is_taken_as_a_whole_formula_and_stored_as_its_reference():
+    source = ff.from_dict({"a": [1, 2]})
+    name, keep = ff.Parameter("name", default="x"), ff.Parameter("keep", default=True, type="boolean")
+    ff.add_flow_parameter(source, name)
+    ff.add_flow_parameter(source, keep)
+    typed = source.with_columns(flowfile_formulas=[name], output_column_names=["o"], output_column_datatypes=["Auto"])
+    untyped = source.with_columns(flowfile_formulas=[name], output_column_names=["o"])
+    kept = source.filter(flowfile_formula=keep)
+    passed, failed = source.filter_split(flowfile_formula=keep)
+    gate = ff.Gate(source, keep)
+    assert core_node(typed).setting_input.function.function == "${name}"
+    assert typed.collect()["o"].to_list() == untyped.collect()["o"].to_list() == ["x", "x"]
+    assert core_node(kept).setting_input.filter_input.advanced_filter == "${keep}"
+    assert (kept.collect().height, passed.collect().height, failed.collect().height) == (2, 2, 0)
+    assert gate.node.setting_input.gate_input.formula == "${keep}"
+    assert gate.is_open is True
+
+
 def test_set_flow_parameter_refuses_another_parameter_as_the_value():
     child, _ = _orders()
     min_amount, floor = _min_amount(), ff.Parameter("floor", default=5, type="integer")

@@ -25,6 +25,7 @@ from flowfile_core.database.models import (
     CatalogTable,
     CatalogTableReadLink,
     CatalogVisualization,
+    DeltaShareTable,
     ExternalCatalog,
     FlowApiEndpoint,
     FlowApiKey,
@@ -237,6 +238,8 @@ class CatalogRepository(Protocol):
     def list_tables(self, namespace_id: int | None = None) -> list[CatalogTable]: ...
 
     def list_tables_for_namespace(self, namespace_id: int) -> list[CatalogTable]: ...
+
+    def list_table_locations(self) -> list[tuple[int, str]]: ...
 
     def create_table(self, table: CatalogTable) -> CatalogTable: ...
 
@@ -1046,6 +1049,11 @@ class SQLAlchemyCatalogRepository:
             .all()
         )
 
+    def list_table_locations(self) -> list[tuple[int, str]]:
+        """Every table row's id and stored location, hidden rows included, for the rows that have one."""
+        rows = self._db.query(CatalogTable.id, CatalogTable.file_path).filter(CatalogTable.file_path.isnot(None))
+        return [(row.id, row.file_path) for row in rows if row.file_path]
+
     def create_table(self, table: CatalogTable) -> CatalogTable:
         self._db.add(table)
         self._db.commit()
@@ -1069,6 +1077,7 @@ class SQLAlchemyCatalogRepository:
         self._db.query(CatalogTableReadLink).filter_by(table_id=table_id).delete()
         self._db.query(TableFavorite).filter_by(table_id=table_id).delete()
         self._db.query(CatalogCdcCursor).filter_by(table_id=table_id).delete()
+        self._db.query(DeltaShareTable).filter_by(table_id=table_id).delete()
         # Drop grants on the table's visualizations before the bulk delete (this is a
         # second viz-delete path that bypasses delete_visualization).
         viz_ids = [row[0] for row in self._db.query(CatalogVisualization.id).filter_by(catalog_table_id=table_id)]

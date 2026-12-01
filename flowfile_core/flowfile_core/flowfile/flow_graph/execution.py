@@ -292,11 +292,11 @@ def _may_cross(policy: MixedPlacementPolicy | SingleBackendPolicy, nodes: list[F
     return len(backends) > 1
 
 
-def _stranded(step: tuple[list[str], list[tuple[str, str]]], why: str | None) -> str:
+def _stranded(step: tuple[list[str], list[tuple[str, str]]], why: str | None, user_id: int) -> str:
     """The refusal of a step using a remote secret or connection that is on no server able to open it."""
     names, refs = step
     if refs:
-        return run_secrets.refusal(refs[0][1], why=why)
+        return run_secrets.connection_refusal(user_id, *refs[0], why=why)
     return run_secrets.refusal(names[0], secret=True, why=why)
 
 
@@ -1903,7 +1903,8 @@ class ExecutionMixin(GraphMixinBase):
         """The servers a vend for this run is sealed to, whether it asks for the exchange store, and the sealed nodes.
 
         A remote server shares neither the master key nor the database with this core, so what it uses is sealed to
-        it. ``((), exchange, [])`` is an unsealed vend, which the run's own worker opens with the master key.
+        it. ``((), exchange, [])`` is an unsealed vend, which the run's own worker opens with the master key. A server
+        joined with keys of its own has its hub tables sealed to it too, which is what lets it renew their keys.
 
         Raises:
             LookupError: On a remote server, a backend that must open a sealed credential is none of its servers.
@@ -1921,7 +1922,7 @@ class ExecutionMixin(GraphMixinBase):
                     raise LookupError(_not_a_hub_server(backend_id))
         on_other_server = any(registry.server_name(backend_id) is not None for backend_id in rows)
         crosses_hub = exchange and any(registry.server_name(backend_id) is not None for backend_id in run_backends)
-        if not steps and not on_other_server and not crosses_hub:
+        if not steps and not on_other_server and not crosses_hub and not (here_is_hub_server and hub_nodes):
             return (), exchange, []
         backends = dict.fromkeys(policy.backend_for(node) for node in [*hub_nodes, *steps])
         sealed_nodes = [*hub_nodes, *steps]
@@ -1954,7 +1955,7 @@ class ExecutionMixin(GraphMixinBase):
         stranded = [node for node in steps if not self._on_hub_server(node, policy)]
         if stranded:
             why = run_secrets.NO_STORE if isinstance(policy, SingleBackendPolicy) else exchange_run.unmoved
-            return [(node, _stranded(steps[node], why)) for node in stranded]
+            return [(node, _stranded(steps[node], why, node.setting_input.user_id)) for node in stranded]
         try:
             targets, exchange, sealed_nodes = self._seal_targets(nodes, hub_nodes, exchange_run, list(steps))
         except LookupError as e:

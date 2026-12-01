@@ -54,7 +54,7 @@ def _table(result: dict) -> dict:
 
 
 def _results_folder(kernel_sim, flow):
-    return kernel_sim.shared_volume_path + f"/notebook/{flow.flow_id}"
+    return kernel_sim.kernel_folder(kernel_sim.kernel.id) + f"/notebook/{flow.flow_id}"
 
 
 def test_display_and_collect_on_a_deferred_canvas_node_show_the_canvas_rows(coded_flow, client, kernel_sim):
@@ -998,8 +998,8 @@ def test_a_subflow_of_a_virtual_table_producer_on_the_sessions_own_kernel_is_ref
 
 
 def test_a_file_another_kernel_was_handed_is_kept_when_superseded(coded_flow, kernel_sim, monkeypatch):
-    """Two kernels' sessions on one flow: kernel B superseding the file kernel A's session reads leaves it, while a
-    kernel superseding its own file (its earlier session is gone) removes it."""
+    """Two kernels' sessions on one flow: each is handed a file in its own folder, kernel B superseding the file
+    kernel A's session reads leaves it, while a kernel superseding its own file removes it."""
     import polars as pl
 
     from flowfile_core.auth.models import User as PydanticUser
@@ -1021,6 +1021,8 @@ def test_a_file_another_kernel_was_handed_is_kept_when_superseded(coded_flow, ke
     rerun()
     for_b = fetch("kernel-b")
     assert for_a.exists() and for_b.exists() and for_a != for_b
+    folders = [kernel_sim.kernel_folder(kernel_id) for kernel_id in ("kernel-a", "kernel-b")]
+    assert [for_a.parent, for_b.parent] == [Path(folder, "notebook", str(coded_flow.flow_id)) for folder in folders]
     rerun()
     again_b = fetch("kernel-b")
     assert for_a.exists() and again_b.exists() and not for_b.exists()

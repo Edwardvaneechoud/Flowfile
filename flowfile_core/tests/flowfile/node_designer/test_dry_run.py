@@ -489,6 +489,12 @@ def test_kernel_node_without_kernel_id_errors_before_worker(monkeypatch):
     assert "kernel" in resp.error.lower()
 
 
+def _taken_dir(tmp_path):
+    taken = tmp_path / "node_outputs"
+    taken.mkdir()
+    return {"kernel_folder": str(tmp_path), "taken_dir": str(taken)}
+
+
 def test_kernel_output_read_rejects_path_traversal(tmp_path):
     """A ``../`` output name must not read another run's parquet off the shared volume."""
     output_dir = tmp_path / "flow" / "node" / "outputs"
@@ -501,7 +507,9 @@ def test_kernel_output_read_rejects_path_traversal(tmp_path):
 
     traversal = "../../victim/outputs/main"
     with use_context(ExecutionContext(backend_id=registry.LOCAL_BACKEND_ID, parallelism=1, preview_rows=None)):
-        outputs, err = dr._read_kernel_output_previews(str(output_dir), ["main", traversal], object(), 100)
+        outputs, err = dr._read_kernel_output_previews(
+            str(output_dir), ["main", traversal], object(), 100, **_taken_dir(tmp_path)
+        )
 
     assert err is None
     by_name = {o.name: o for o in outputs}
@@ -510,6 +518,21 @@ def test_kernel_output_read_rejects_path_traversal(tmp_path):
     assert by_name[traversal].rows == []
     assert by_name[traversal].columns == []
     assert by_name[traversal].row_count == 0
+    assert (victim_dir / "main.parquet").exists(), "nothing is taken from another run's folder"
+
+
+def test_kernel_output_read_refuses_an_output_the_kernel_made_a_link(tmp_path):
+    """A kernel can make its output a link to a file it cannot read; the dry run reads it as no output."""
+    output_dir = tmp_path / "flow" / "node" / "outputs"
+    output_dir.mkdir(parents=True)
+    secret = tmp_path / "secret.parquet"
+    pl.DataFrame({"secret": [42]}).write_parquet(secret)
+    (output_dir / "main.parquet").symlink_to(secret)
+
+    with use_context(ExecutionContext(backend_id=registry.LOCAL_BACKEND_ID, parallelism=1, preview_rows=None)):
+        outputs, err = dr._read_kernel_output_previews(str(output_dir), ["main"], object(), 100, **_taken_dir(tmp_path))
+
+    assert err is None and outputs[0].rows == [] and outputs[0].columns == []
 
 
 class _AnsweringBackend:
@@ -556,7 +579,7 @@ def test_kernel_outputs_are_sampled_and_counted_by_the_backend_and_never_read_in
     monkeypatch.setattr(pl.LazyFrame, "collect", _no_read_in_core)
     monkeypatch.setattr(pl.LazyFrame, "collect_schema", _no_read_in_core)
 
-    outputs, err = dr._read_kernel_output_previews(str(output_dir), ["main"], object(), 2)
+    outputs, err = dr._read_kernel_output_previews(str(output_dir), ["main"], object(), 2, **_taken_dir(tmp_path))
 
     assert err is None
     (main,) = outputs
@@ -578,7 +601,7 @@ def test_dry_run_kernel_request_disables_log_callback():
         _docker_network = None
         _kernel_volume = None
 
-        def to_kernel_path(self, path):
+        def to_kernel_path(self, kernel_id, path):
             return path
 
     kwargs = dict(
@@ -588,6 +611,7 @@ def test_dry_run_kernel_request_disables_log_callback():
         output_dir="/tmp/out",
         flow_id=dr._DRY_RUN_FLOW_ID,
         manager=_FakeManager(),
+        kernel_id="k1",
         source_registration_id=None,
     )
     # Baseline: a production request DOES point log() at core's /raw_logs.
@@ -607,7 +631,7 @@ def test_dry_run_kernel_request_sets_the_dry_run_flag():
         _docker_network = None
         _kernel_volume = None
 
-        def to_kernel_path(self, path):
+        def to_kernel_path(self, kernel_id, path):
             return path
 
     kwargs = dict(
@@ -617,6 +641,7 @@ def test_dry_run_kernel_request_sets_the_dry_run_flag():
         output_dir="/tmp/out",
         flow_id=dr._DRY_RUN_FLOW_ID,
         manager=_FakeManager(),
+        kernel_id="k1",
         source_registration_id=None,
     )
     assert build_execute_request(**kwargs).dry_run is False

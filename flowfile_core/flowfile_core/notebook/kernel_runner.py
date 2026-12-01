@@ -31,7 +31,8 @@ from flowfile_core.notebook.bridge import CleanRunRequest, CleanRunResult
 from flowfile_core.notebook.gate import DISABLED_DETAIL, kernel_sessions_allowed
 from flowfile_core.notebook.push import known_schemas, seed_snapshot
 from shared.notebook_display import KERNEL_RESULT_MARKER
-from shared.path_utils import contained_path
+from shared.path_utils import below, contained_path
+from shared.storage_config import kernel_folder
 
 SNIPPET = "from flowfile_frame import notebook_kernel as _nb\n_nb.handle({request!r}, globals())\n"
 
@@ -41,7 +42,7 @@ _sessions: dict[int, dict[str, str | None]] = {}
 _verified: set[tuple[str, str | None]] = set()
 _fingerprints: dict[tuple[str, int], str] = {}
 _schemas_sent: dict[tuple[str, int], dict[int, dict]] = {}
-_results: dict[int, dict[tuple[int, str], tuple[weakref.ref, str, str]]] = {}
+_results: dict[int, dict[tuple[str, int, str], tuple[weakref.ref, str]]] = {}
 
 
 def _manager():
@@ -174,19 +175,22 @@ def _session_call(manager, flow, kernel_id: str, op: str, **fields: Any) -> tupl
 def _open(manager, flow, user, kernel_id: str, op: str) -> None:
     """Seed the session (``op`` is ``open`` or ``reset``) and record what it was seeded with.
 
-    Core makes the session's results folder first: on a Linux host, a folder the kernel (root in its container)
-    created on the bind mount would be one core cannot write its own files into.
+    Core makes the session's results folder, in the kernel's own folder (:func:`_results_dir`), first: on a Linux
+    host, a folder the kernel (root in its container) created on the bind mount would be one core cannot write its
+    own files into.
     """
     from flowfile_core.notebook.render import code_fingerprint
 
     fingerprint = code_fingerprint(flow)
     seeded_with = _result_schemas(flow)
-    results = _results_dir(manager, flow.flow_id)
     try:
+        results = _results_dir(manager, kernel_id, flow.flow_id)
         os.makedirs(results, exist_ok=True)
-    except OSError as exc:
+        if contained_path(manager.kernel_folder(kernel_id), results) is None:
+            raise ValueError(f"{results} leads out of the kernel's folder")
+        results_dir = manager.to_kernel_path(kernel_id, results)
+    except (OSError, ValueError) as exc:
         raise HTTPException(502, f"Could not create the session's results folder: {exc}") from exc
-    results_dir = manager.to_kernel_path(results)
     opened = _succeeded(
         *_call(
             manager,
@@ -347,41 +351,44 @@ def close_flow_sessions(flow_id: int) -> None:
             _schemas_sent.pop((kernel_id, flow_id), None)
     if not sessions and not handed:
         return
+    kernel_ids = set(sessions) | {kernel_id for kernel_id, _, _ in handed or {}}
     threading.Thread(
-        target=_close_in_kernels, args=(flow_id, sessions), name="notebook-session-close", daemon=True
+        target=_close_in_kernels, args=(flow_id, sessions, kernel_ids), name="notebook-session-close", daemon=True
     ).start()
 
 
-def _close_in_kernels(flow_id: int, sessions: dict[str, str | None]) -> None:
-    """Close each kernel's session of the flow by its generation, then remove the flow's canvas results.
+def _close_in_kernels(flow_id: int, sessions: dict[str, str | None], kernel_ids: set[str]) -> None:
+    """Close each kernel's session of the flow by its generation, then remove the flow's canvas results in each of
+    ``kernel_ids``' folders.
 
     The flow may have been opened again by the time a kernel takes the call: that kernel keeps the newer session,
-    and the results stay while any session of the flow is open.
+    and its results stay while it holds one.
     """
     for kernel_id, generation in sessions.items():
         try:
             _call(_manager(), kernel_id, flow_id, "close", track=False, generation=generation)
         except Exception:
             logger.debug(f"notebook: could not close the session of flow {flow_id} on {kernel_id}", exc_info=True)
-    try:
-        results = _results_dir(_manager(), flow_id)
-        with _lock:
-            if flow_id not in _sessions:
-                shutil.rmtree(results, ignore_errors=True)
-    except Exception:
-        logger.debug(f"notebook: could not remove the canvas results of flow {flow_id}", exc_info=True)
+    for kernel_id in kernel_ids:
+        try:
+            results = _results_dir(_manager(), kernel_id, flow_id)
+            with _lock:
+                if kernel_id not in _sessions.get(flow_id, {}):
+                    shutil.rmtree(results, ignore_errors=True)
+        except Exception:
+            logger.debug(f"notebook: could not remove the canvas results of flow {flow_id}", exc_info=True)
 
 
-def _results_dir(manager, flow_id: int) -> str:
-    return os.path.join(manager.shared_volume_path, "notebook", str(flow_id))
+def _results_dir(manager, kernel_id: str, flow_id: int) -> str:
+    """The results folder of the flow's session on ``kernel_id``, in that kernel's own folder."""
+    return below(manager.kernel_folder(kernel_id), "notebook", str(flow_id))
 
 
 def forget_kernel(kernel_id: str, shared_dir: str) -> None:
-    """Drop core's sessions on a kernel that stopped or was deleted and the canvas results only it used. Never
-    raises: it runs inside the kernel's stop."""
+    """Drop core's sessions on a kernel that stopped or was deleted and its canvas results, which only it used.
+    Never raises: it runs inside the kernel's stop."""
     try:
         with _lock:
-            emptied = []
             for flow_id, kernel_ids in list(_sessions.items()):
                 if kernel_id not in kernel_ids:
                     continue
@@ -390,11 +397,11 @@ def forget_kernel(kernel_id: str, shared_dir: str) -> None:
                 _schemas_sent.pop((kernel_id, flow_id), None)
                 if not kernel_ids:
                     del _sessions[flow_id]
-                    _results.pop(flow_id, None)
-                    emptied.append(flow_id)
+            for handed in _results.values():
+                for key in [key for key in handed if key[0] == kernel_id]:
+                    del handed[key]
             _verified.difference_update({key for key in _verified if key[0] == kernel_id})
-        for flow_id in emptied:
-            shutil.rmtree(os.path.join(shared_dir, "notebook", str(flow_id)), ignore_errors=True)
+        shutil.rmtree(os.path.join(kernel_folder(shared_dir, kernel_id), "notebook"), ignore_errors=True)
     except Exception:
         logger.debug(f"notebook: could not forget the sessions on kernel {kernel_id}", exc_info=True)
 
@@ -500,13 +507,20 @@ def _run_outcome(flow, node, lineage, kernel_id: str, hold, run_info) -> None:
         raise HTTPException(422, f"Running node {node.node_id} on the canvas failed:\n{detail}")
 
 
-def _write_result(flow, node_id: int, data, path: str) -> None:
-    """Write a canvas result as parquet on the flow's compute backend, so core never collects a remote flow's rows."""
+def _write_result(flow, node_id: int, data, path: str, kernel: tuple) -> None:
+    """Write a canvas result as parquet on the flow's compute backend, so core never collects a remote flow's rows,
+    and put it at *path* in the folder of *kernel*, ``(manager, kernel id)`` (``write_parquet_for_kernel``)."""
     from flowfile_core.kernel.execution import write_parquet_for_kernel
 
     try:
         write_parquet_for_kernel(
-            data.data_frame, path, flow_id=flow.flow_id, node_id=node_id, what=f"node {node_id}'s rows", graph=flow
+            data.data_frame,
+            path,
+            flow_id=flow.flow_id,
+            node_id=node_id,
+            what=f"node {node_id}'s rows",
+            graph=flow,
+            kernel=kernel,
         )
     except RuntimeError as exc:
         raise HTTPException(422, f"Could not hand node {node_id}'s rows to the kernel: {exc}") from exc
@@ -546,9 +560,9 @@ def node_result(kernel_id: str, user, flow_id: int, node_id: int, output_handle:
 
     Bound as :func:`_bound_flow`. ``path`` is the kernel's view of a parquet in its shared folder, written after
     :func:`_run_lineage` when the node has no current result (409/422 as there, and 409 for a gate output routed
-    away); ``canvas_changed`` is whether the canvas changed since the session was seeded. The cache holds the
-    result weakly, so it never keeps one alive, and removes a superseded file only when this kernel was handed
-    it: another kernel's session may still read it.
+    away); ``canvas_changed`` is whether the canvas changed since the session was seeded. The file is written in
+    the kernel's own results folder, and the cache, kept per kernel, holds the result weakly, so it never keeps one
+    alive, and removes the file it supersedes.
     """
     from flowfile_core.flowfile.flow_node.multi_output import DEFAULT_OUTPUT_HANDLE
     from flowfile_core.notebook.render import code_fingerprint
@@ -567,25 +581,27 @@ def node_result(kernel_id: str, user, flow_id: int, node_id: int, output_handle:
     data = node.get_output(handle)
     if data is None:
         raise HTTPException(422, f"Node {node_id} has no result for output {handle}")
+    key = (kernel_id, node_id, handle)
     with _lock:
-        cached = _results.get(flow_id, {}).get((node_id, handle))
+        cached = _results.get(flow_id, {}).get(key)
     if cached is not None and cached[0]() is data and os.path.exists(cached[1]):
         path = cached[1]
     else:
         name = f"{node_id}_{handle}_{uuid4().hex}.parquet"
-        path = contained_path(manager.shared_volume_path, os.path.join(_results_dir(manager, flow_id), name))
+        folder = manager.kernel_folder(kernel_id)
+        path = contained_path(folder, os.path.join(_results_dir(manager, kernel_id, flow_id), name))
         if path is None:
-            raise HTTPException(422, f"Output {handle!r} of node {node_id} does not name a file in the shared folder")
-        _write_result(flow, node_id, data, path)
+            raise HTTPException(422, f"Output {handle!r} of node {node_id} does not name a file in the kernel's folder")
+        _write_result(flow, node_id, data, path, (manager, kernel_id))
         with _lock:
-            superseded = _results.setdefault(flow_id, {}).get((node_id, handle))
-            _results[flow_id][(node_id, handle)] = (weakref.ref(data), path, kernel_id)
-        if superseded is not None and superseded[2] == kernel_id:
+            superseded = _results.setdefault(flow_id, {}).get(key)
+            _results[flow_id][key] = (weakref.ref(data), path)
+        if superseded is not None:
             with contextlib.suppress(OSError):
                 os.remove(superseded[1])
     with _lock:
         seeded_with = _fingerprints.get((kernel_id, flow_id))
-    return {"path": manager.to_kernel_path(path), "canvas_changed": code_fingerprint(flow) != seeded_with}
+    return {"path": manager.to_kernel_path(kernel_id, path), "canvas_changed": code_fingerprint(flow) != seeded_with}
 
 
 class KernelCleanRunner:

@@ -499,6 +499,16 @@ def get_delta_head_version(path: str | Path, storage_options: dict[str, str] | N
     return DeltaTable(str(path), without_files=True, storage_options=storage_options).version()
 
 
+def delta_table_version_at_or_after(table: DeltaTable, instant: datetime) -> int | None:
+    """The lowest commit version of the open ``DeltaTable`` *table* whose timestamp is at or after *instant*,
+    or ``None`` when every commit predates it (a naive *instant* is UTC). Reads the transaction log only."""
+    if instant.tzinfo is None:
+        instant = instant.replace(tzinfo=UTC)
+    threshold_ms = int(instant.timestamp() * 1000)
+    versions = [int(entry["version"]) for entry in table.history() if int(entry["timestamp"]) >= threshold_ms]
+    return min(versions) if versions else None
+
+
 def get_delta_version_at_or_after(
     path: str | Path, instant: datetime, storage_options: dict[str, str] | None = None
 ) -> int | None:
@@ -506,15 +516,9 @@ def get_delta_version_at_or_after(
     commit predates it. Metadata only (the transaction log), no data I/O."""
     from deltalake import DeltaTable
 
-    if instant.tzinfo is None:
-        instant = instant.replace(tzinfo=UTC)
-    threshold_ms = int(instant.timestamp() * 1000)
-    versions = [
-        int(entry["version"])
-        for entry in DeltaTable(str(path), without_files=True, storage_options=storage_options).history()
-        if int(entry["timestamp"]) >= threshold_ms
-    ]
-    return min(versions) if versions else None
+    return delta_table_version_at_or_after(
+        DeltaTable(str(path), without_files=True, storage_options=storage_options), instant
+    )
 
 
 def _load_cdf_reader(

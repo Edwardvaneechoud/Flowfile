@@ -16,6 +16,11 @@ from shared.cloud_storage.utils import create_storage_options_from_boto_credenti
 ALLOW_INVALID_CERTIFICATES = "allow_invalid_certificates"
 # Object-store option keys boto3 accepts as client kwargs; anything else (aws_allow_http, ...) would raise.
 _S3_CLIENT_KEYS = ("aws_access_key_id", "aws_secret_access_key", "aws_session_token", "endpoint_url")
+# A container credentials address, as a server's extension gives one in place of keys it renews.
+_CONTAINER_KEYS = {
+    "aws_container_credentials_full_uri": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "aws_container_authorization_token_file": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+}
 
 
 def tls_verification_disabled(storage_options: dict[str, Any] | None) -> bool:
@@ -28,14 +33,20 @@ def build_s3_client(
     *,
     timeouts: tuple[float, float] | None = None,
     path_style: bool = False,
+    signature_version: str | None = None,
 ):
     """A boto3 S3 client from Polars-shaped storage options; only the keys boto3 understands are forwarded.
 
     *timeouts* is ``(connect, read)`` seconds and also caps retries at 2, for interactive listings.
     *path_style* addresses a custom endpoint path-style: S3-compatible stores do not serve virtual-hosted URLs.
+    *signature_version* (``"s3v4"``) is for presigned URLs, which botocore otherwise signs with SigV2.
+    Options with a container credentials address and no key sign with the keys that address hands out, fetched
+    again before they end, and with nothing else of the machine's.
     """
     import boto3
+    import botocore.session
     from botocore.config import Config
+    from botocore.credentials import ContainerProvider, CredentialResolver
 
     options = storage_options or {}
     kwargs: dict[str, Any] = {key: options[key] for key in _S3_CLIENT_KEYS if options.get(key)}
@@ -56,6 +67,14 @@ def build_s3_client(
     if path_style and kwargs.get("endpoint_url"):
         path_config = Config(s3={"addressing_style": "path"})
         config = path_config if config is None else config.merge(path_config)
+    if signature_version:
+        signing = Config(signature_version=signature_version)
+        config = signing if config is None else config.merge(signing)
+    if "aws_access_key_id" not in kwargs and all(options.get(key) for key in _CONTAINER_KEYS):
+        session = botocore.session.get_session()
+        address = ContainerProvider(environ={name: options[key] for key, name in _CONTAINER_KEYS.items()})
+        session.register_component("credential_provider", CredentialResolver([address]))
+        return boto3.Session(botocore_session=session).client("s3", config=config, **kwargs)
     return boto3.client("s3", config=config, **kwargs)
 
 

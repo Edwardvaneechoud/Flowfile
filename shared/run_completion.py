@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
@@ -30,6 +31,7 @@ REAPABLE_RUN_TYPES = ("scheduled", "manual", "on_demand")
 PID_GRACE_SECONDS = 300
 
 DEFAULT_RUN_MAX_AGE_SECONDS = 86400
+max_age_default: Callable[[], int] | None = None  # a host's own default for the age backstop, asked at each reap
 
 
 def get_run_user_id(run_id: int) -> int:
@@ -154,16 +156,17 @@ def reap_orphaned_runs(max_age_seconds: int | None = None) -> int:
 
     A dead child never writes ``ended_at``, so the row stays active forever and
     blocks every later launch behind the active-run guard. Returns the number of
-    rows closed. ``max_age_seconds`` defaults to ``FLOWFILE_RUN_MAX_AGE_SECONDS``
-    (86400); 0 or negative disables the age backstop.
+    rows closed. ``max_age_seconds`` defaults to ``FLOWFILE_RUN_MAX_AGE_SECONDS``, else
+    ``max_age_default()`` when set, else 86400; 0 or negative disables the age backstop.
     """
     if max_age_seconds is None:
         raw = os.environ.get("FLOWFILE_RUN_MAX_AGE_SECONDS")
+        default = max_age_default() if max_age_default is not None else DEFAULT_RUN_MAX_AGE_SECONDS
         try:
-            max_age_seconds = int(raw) if raw else DEFAULT_RUN_MAX_AGE_SECONDS
+            max_age_seconds = int(raw) if raw else default
         except ValueError:
             logger.warning("Invalid FLOWFILE_RUN_MAX_AGE_SECONDS=%r — using default", raw)
-            max_age_seconds = DEFAULT_RUN_MAX_AGE_SECONDS
+            max_age_seconds = default
 
     engine = get_catalog_engine(get_database_url())
 
