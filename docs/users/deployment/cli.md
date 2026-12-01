@@ -105,7 +105,7 @@ flowfile samples remove tpch --scale 1      # remove one scale with its tables
 flowfile seed-demo                          # the same as samples load retail
 ```
 
-Sample data lands in a `Samples` catalog, one schema per dataset (`tpch_sf1` for TPC-H at scale factor 1). Like `flowfile run flow`, it is generated on the worker embedded in this process unless `--backend` or `FLOWFILE_COMPUTE_BACKEND` names another, in chunks of about half a million rows, so a large scale needs disk space rather than memory. `--scale` takes any factor from 0.001 to 1000; the app offers 0.01, 0.1, 1 and 10. Loading a dataset that is already loaded is refused; remove it first. See [Start with a populated catalog](../visual-editor/catalog/index.md#start-with-a-populated-catalog) for what each dataset holds.
+Sample data lands in a `Samples` catalog, one schema per dataset (`tpch_sf1` for TPC-H at scale factor 1). Like `flowfile run flow`, it is generated on the worker embedded in this process unless `--backend` or `FLOWFILE_COMPUTE_BACKEND` names another, in chunks of about half a million rows, so a large scale needs disk space rather than memory. `--scale` takes any factor from 0.001 to 1000; the app offers 0.01, 0.1, 1, 10 and 100. Loading a dataset that is already loaded is refused; remove it first. See [Start with a populated catalog](../visual-editor/catalog/index.md#start-with-a-populated-catalog) for what each dataset holds.
 
 ## Projects
 

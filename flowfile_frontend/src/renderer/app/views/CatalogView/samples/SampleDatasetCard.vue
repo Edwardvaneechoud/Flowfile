@@ -68,6 +68,16 @@
       </ul>
     </div>
 
+    <div v-if="largeScale && !installed" class="sd-notice sd-notice--warning" role="note">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span>
+        {{ scaleName(selectedScale) }} is large: about {{ compactCount(estimate.rows) }} rows and
+        ~{{ approxBytes(estimate.bytes) }} on disk. It loads in the background in chunks, so memory
+        stays low, but it takes a while, and the benchmark queries and flows over it need a machine
+        with plenty of memory.
+      </span>
+    </div>
+
     <div v-if="installed?.legacy" class="sd-notice" role="note">
       <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
       <span>
@@ -266,6 +276,8 @@ const estimate = computed(() =>
     ? { rows: selectedScaleOption.value.rows, bytes: selectedScaleOption.value.estimated_bytes }
     : { rows: props.dataset.estimated_rows, bytes: props.dataset.estimated_bytes },
 );
+
+const largeScale = computed(() => (selectedScale.value ?? 0) >= 100);
 
 const loadBlocked = computed((): string | null => {
   if (!props.canManage) return "Only an administrator can load sample data on this server.";
@@ -569,6 +581,16 @@ watch(
 .sd-notice i {
   margin-top: 2px;
   color: var(--color-info, var(--color-accent));
+}
+
+.sd-notice--warning {
+  background: var(--color-warning-light);
+  border-color: transparent;
+  color: var(--color-text-primary);
+}
+
+.sd-notice--warning i {
+  color: var(--color-warning);
 }
 
 .sd-notice--error {

@@ -35,7 +35,7 @@
       <span class="sd-banner-title">Explore with sample data</span>
       <span class="sd-banner-sub">
         Load a retail starter set with ready-made flows, or the TPC-H benchmark from 60 thousand to
-        60 million rows. Generated locally in seconds.
+        600 million rows. Generated locally in seconds.
       </span>
     </div>
 
