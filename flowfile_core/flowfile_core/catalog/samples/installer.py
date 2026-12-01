@@ -165,9 +165,10 @@ def _scale_of(schema: str) -> float | None:
     if not schema.startswith("tpch_sf"):
         return None
     try:
-        return float(schema.removeprefix("tpch_sf").replace("_", "."))
+        scale = float(schema.removeprefix("tpch_sf").replace("_", "."))
     except ValueError:
         return None
+    return scale if tpch.is_valid_scale(scale) and tpch.schema_name(scale) == schema else None
 
 
 def installed() -> list[Installed]:
@@ -480,6 +481,18 @@ def _load_retail(job: Job, user_id: int, created: list[int], on_progress) -> Non
     job.rows_total = job.rows_written
 
 
+def _removal_blocker(service, repo, namespace, user_id: int) -> str | None:
+    """What in ``namespace`` a removal would not delete, so it is refused before anything goes."""
+    if repo.count_children(namespace.id):
+        return f"{namespace.name} holds schemas of its own"
+    if repo.count_notebooks_in_namespace(namespace.id):
+        return f"{namespace.name} holds a notebook"
+    for flow in service.list_flows(user_id, namespace_id=namespace.id):
+        if repo.count_active_artifacts_for_flow(flow.id):
+            return f"the flow {flow.name} in {namespace.name} has artifacts"
+    return None
+
+
 def _drop_namespace(service, repo, namespace, user_id: int, summary: dict) -> None:
     for flow in service.list_flows(user_id, namespace_id=namespace.id):
         for schedule in service.list_schedules(registration_id=flow.id):
@@ -534,14 +547,17 @@ def remove(dataset: str, scale: float | None, user_id: int) -> dict:
         repo = SQLAlchemyCatalogRepository(db)
         service = CatalogService(repo)
         _, schemas = _catalog_rows(repo, SAMPLES_CATALOG)
-        for schema in schemas:
-            if schema.name in wanted:
-                _drop_namespace(service, repo, schema, user_id, summary)
+        targets = [schema for schema in schemas if schema.name in wanted]
+        if dataset == RETAIL:
+            targets += _catalog_rows(repo, LEGACY_CATALOG)[1]
+        for schema in targets:
+            blocker = _removal_blocker(service, repo, schema, user_id)
+            if blocker is not None:
+                raise SampleConflict(f"Nothing was removed: {blocker}. Move or delete it first.")
+        for schema in targets:
+            _drop_namespace(service, repo, schema, user_id, summary)
         _drop_empty_catalog(service, repo, SAMPLES_CATALOG, summary)
         if dataset == RETAIL:
-            _, legacy_schemas = _catalog_rows(repo, LEGACY_CATALOG)
-            for schema in legacy_schemas:
-                _drop_namespace(service, repo, schema, user_id, summary)
             _drop_empty_catalog(service, repo, LEGACY_CATALOG, summary)
     summary["removed"] = summary["namespaces"] > 0
     logger.info("Sample dataset %s removed: %s", dataset, summary)

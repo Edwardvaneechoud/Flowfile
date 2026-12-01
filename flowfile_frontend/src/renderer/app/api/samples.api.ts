@@ -79,13 +79,6 @@ export interface SampleRemoved {
   namespaces: number;
 }
 
-export interface BenchmarkQuery {
-  number: number;
-  title: string;
-  description: string;
-  sql: string;
-}
-
 export const SamplesApi = {
   async overview(): Promise<SamplesOverview> {
     return (await axios.get<SamplesOverview>("/catalog/samples")).data;
@@ -102,10 +95,5 @@ export const SamplesApi = {
   async remove(dataset: string, scale: number | null): Promise<SampleRemoved> {
     const params = scale === null ? {} : { scale };
     return (await axios.delete<SampleRemoved>(`/catalog/samples/${dataset}`, { params })).data;
-  },
-  async benchmarkQueries(scale: number): Promise<BenchmarkQuery[]> {
-    return (
-      await axios.get<BenchmarkQuery[]>("/catalog/samples/tpch/queries", { params: { scale } })
-    ).data;
   },
 };

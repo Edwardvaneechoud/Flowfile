@@ -46,7 +46,6 @@
         @cancel="store.cancel"
         @remove="(scale) => confirmRemove(dataset, scale)"
         @open="openNamespace"
-        @open-sql="openSql"
       />
     </div>
 
@@ -76,10 +75,7 @@ import { useSampleDataStore } from "../../../stores/sample-data-store";
 import SampleDatasetCard from "./SampleDatasetCard.vue";
 import { approxBytes, installedAt, scaleName } from "./sampleFormat";
 
-const emit = defineEmits<{
-  (e: "openNamespace", namespaceId: number): void;
-  (e: "openSql", sql: string, name: string): void;
-}>();
+const emit = defineEmits<{ (e: "openNamespace", namespaceId: number): void }>();
 
 const store = useSampleDataStore();
 
@@ -111,11 +107,6 @@ async function confirmRemove(dataset: SampleDataset, scale: number | null) {
 function openNamespace(namespaceId: number) {
   store.dialogOpen = false;
   emit("openNamespace", namespaceId);
-}
-
-function openSql(sql: string, name: string) {
-  store.dialogOpen = false;
-  emit("openSql", sql, name);
 }
 </script>
 

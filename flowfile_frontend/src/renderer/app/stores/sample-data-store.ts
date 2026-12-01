@@ -1,6 +1,4 @@
-// Sample data: what the catalog's sample datasets hold and the load in progress, shared by the
-// gallery dialog and the catalog overview's banner. Polling lives here, so a load keeps reporting
-// (and refreshes the catalog when it ends) after the dialog is closed.
+// Sample datasets and their loads; polling lives here so a load reports after the dialog closes.
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
@@ -8,16 +6,6 @@ import { SamplesApi, type SampleJob, type SamplesOverview } from "../api/samples
 import { useCatalogStore } from "./catalog-store";
 
 const POLL_MS = 700;
-const DISMISSED_KEY = "flowfile.sampleData.offerDismissed.v1";
-
-function readDismissed(): boolean {
-  try {
-    return localStorage.getItem(DISMISSED_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
 function apiMessage(error: unknown, fallback: string): string {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
   return typeof detail === "string" && detail ? detail : fallback;
@@ -30,13 +18,9 @@ export const useSampleDataStore = defineStore("sample-data", () => {
   const dialogOpen = ref(false);
   const jobs = ref<SampleJob[]>([]);
   const busy = ref<Set<string>>(new Set());
-  const offerDismissed = ref(readDismissed());
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
 
   const runningJob = computed(() => jobs.value.find((j) => j.status === "running") ?? null);
-  const installedCount = computed(
-    () => overview.value?.datasets.reduce((n, d) => n + d.installed.length, 0) ?? 0,
-  );
   const canManage = computed(() => overview.value?.can_manage ?? false);
 
   async function refresh() {
@@ -143,16 +127,6 @@ export const useSampleDataStore = defineStore("sample-data", () => {
     }
   }
 
-  // Hides the overview banner and the empty-catalog card; New ▾ and page help still open the gallery.
-  function dismissOffer() {
-    offerDismissed.value = true;
-    try {
-      localStorage.setItem(DISMISSED_KEY, "true");
-    } catch {
-      // Private mode or blocked storage: dismissed for this session only.
-    }
-  }
-
   function isBusy(dataset: string, scale: number | null) {
     return busy.value.has(`${dataset}:${scale}`);
   }
@@ -164,10 +138,7 @@ export const useSampleDataStore = defineStore("sample-data", () => {
     dialogOpen,
     jobs,
     runningJob,
-    installedCount,
     canManage,
-    offerDismissed,
-    dismissOffer,
     refresh,
     open,
     load,

@@ -16,7 +16,7 @@ And if you have nothing at hand and just want to see the loop working:
 flowfile samples load retail
 ```
 
-One command creates a populated `Samples` catalog (250,000 sales orders with their customers and products, a working flow that produced a summary table, and a schedule that keeps one table fresh), so you can explore every step below with real content before committing your own data. In the app, the same datasets are on the Catalog overview under **Browse sample data**, together with the TPC-H benchmark at the scale you choose.
+One command creates a populated `Samples` catalog (250,000 sales orders with their customers and products, a working flow that produced a summary table, and a schedule that keeps one table fresh), so you can explore every step below with real content before committing your own data. In the app, the same datasets are under **Catalog → New → Sample data…**, together with the TPC-H benchmark at the scale you choose.
 
 ## 2. Shape it on the canvas
 
