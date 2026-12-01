@@ -166,7 +166,7 @@ FLOWS: list[BenchmarkFlow] = [
 
 
 def build(flow: BenchmarkFlow, schema: str):
-    """The flow's graph for ``Samples.<schema>``, in Performance mode, not run."""
+    """The flow's graph for ``Samples.<schema>``, laid out, in Performance mode, not run."""
     import flowfile_frame as ff
     from flowfile_core.catalog.samples import SAMPLES_CATALOG
 
@@ -174,4 +174,5 @@ def build(flow: BenchmarkFlow, schema: str):
     graph.flow_settings.name = flow.name
     graph.flow_settings.description = flow.description
     graph.flow_settings.execution_mode = "Performance"
+    graph.apply_layout()
     return graph
