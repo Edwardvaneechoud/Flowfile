@@ -2033,6 +2033,7 @@ async function onDelete() {
 }
 
 /* Hover-to-insert zone between cells: a hairline with a small ghost "+" chip. */
+/* No opacity fade: in WebKit it blanks the editor of the cell below for a frame. */
 .nb-insert-zone {
   position: relative;
   height: 16px;
@@ -2047,7 +2048,6 @@ async function onDelete() {
   height: 1px;
   background: var(--color-accent);
   opacity: 0;
-  transition: opacity var(--transition-base) ease;
 }
 .nb-insert-plus {
   position: absolute;
@@ -2066,7 +2066,6 @@ async function onDelete() {
   color: var(--color-accent-dark);
   font-size: 9px;
   opacity: 0;
-  transition: opacity var(--transition-base) ease;
 }
 .nb-insert-zone:hover::before {
   opacity: 0.4;
