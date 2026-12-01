@@ -318,10 +318,17 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
 
 
-def running_flow_runs(db_path: Path) -> int:
+def _is_lock_error(exc: sqlite3.Error) -> bool:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def running_flow_runs(db_path: Path) -> int | None:
     """How many spawned flow runs in *db_path* are unfinished with a live process.
 
     Such a run outlives a core restart and keeps writing to the database, so a restore waits for it.
+    ``None`` when the database is locked, which before core connects means something else is writing to it;
+    any other read error counts as no runs, so a damaged database can still be restored over.
     """
     try:
         connection = _read_only(db_path)
@@ -336,8 +343,8 @@ def running_flow_runs(db_path: Path) -> int:
             ).fetchall()
         finally:
             connection.close()
-    except sqlite3.Error:
-        return 0
+    except sqlite3.Error as exc:
+        return None if _is_lock_error(exc) else 0
     if not pids:
         return 0
     from shared.run_completion import _pid_is_alive
@@ -374,7 +381,8 @@ def _copy_database(source: Path, target: Path) -> None:
 
 
 def _refuse_while_runs(db_path: Path) -> None:
-    running = running_flow_runs(db_path)
+    # a lock here is core's own connection; the check at apply time is the one that guards the swap
+    running = running_flow_runs(db_path) or 0
     if running == 1:
         raise RestoreRefused(
             "RUNS_IN_PROGRESS", "A flow run is still running. Wait for it to finish or cancel it, then restore."
@@ -490,6 +498,9 @@ def apply_pending_restore(db_path: Path) -> None:
     if not pending.is_file():
         return
     running = running_flow_runs(db_path)
+    if running is None:
+        logger.warning("Catalog DB restore waits: the database is locked by another process; it stays staged")
+        return
     if running:
         logger.warning("Catalog DB restore waits: %d flow run(s) still running; it stays staged", running)
         return

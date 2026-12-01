@@ -262,6 +262,46 @@ def test_a_staged_restore_stays_staged_while_a_flow_runs(admin_client: TestClien
     assert admin_client.get("/system/db_backups").json()["pending_restore"]["file_name"] == file_name
 
 
+def test_a_staged_restore_stays_staged_while_the_database_is_locked(
+    admin_client: TestClient, restorable_db: Path, monkeypatch
+) -> None:
+    from flowfile_core.database import backup
+
+    file_name = _snapshot(admin_client)
+    assert admin_client.post("/system/db_backups/restore", json={"file_name": file_name}).status_code == 200
+    _add_note(restorable_db, "kept")
+    monkeypatch.setattr(
+        backup, "_read_only", lambda path: sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.1)
+    )
+    writer = sqlite3.connect(restorable_db, isolation_level=None)
+    try:
+        assert writer.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+        writer.execute("BEGIN EXCLUSIVE")
+        backup.apply_pending_restore(restorable_db)
+    finally:
+        writer.close()
+
+    assert _notes(restorable_db) == ["before", "kept"]
+    assert backup.pending_restore(restorable_db)["file_name"] == file_name
+
+    backup.apply_pending_restore(restorable_db)
+
+    assert _notes(restorable_db) == ["before"]
+
+
+def test_a_restore_goes_ahead_when_the_runs_cannot_be_read(admin_client: TestClient, restorable_db: Path) -> None:
+    from flowfile_core.database import backup
+
+    file_name = _snapshot(admin_client)
+    assert admin_client.post("/system/db_backups/restore", json={"file_name": file_name}).status_code == 200
+    _add_note(restorable_db, "after staging")
+    assert backup.running_flow_runs(restorable_db) == 0
+
+    backup.apply_pending_restore(restorable_db)
+
+    assert _notes(restorable_db) == ["before"]
+
+
 def test_a_failed_stage_leaves_nothing_staged(admin_client: TestClient, restorable_db: Path, monkeypatch) -> None:
     from flowfile_core.database import backup
 
