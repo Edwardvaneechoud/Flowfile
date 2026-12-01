@@ -2,12 +2,14 @@
 
 import ast
 import asyncio
+import uuid
 
 import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
+from flowfile_core.ai.tools.dry_run import _run_kernel_for_dry_run
 from flowfile_core.flowfile import flow_graph as flow_graph_module
 from flowfile_core.flowfile.execution.protocol import OperationKind
 from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine, execute_polars_code
@@ -15,6 +17,7 @@ from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.flow_graph.builders import code as code_builders
 from flowfile_core.flowfile.flow_node.requirements import requirements_for
 from flowfile_core.kernel import routes as kernel_routes
+from flowfile_core.kernel.execution import KernelNotOwnedError
 from flowfile_core.kernel.models import (
     MANAGED_KERNEL_PREFIX,
     ImageFlavour,
@@ -547,3 +550,144 @@ class TestRequirements:
         assert requirements_for(node.node_template, node.setting_input).needs_kernel is False
         monkeypatch.setenv("FLOWFILE_MODE", "server")
         assert requirements_for(node.node_template, node.setting_input).needs_kernel is True
+
+
+class _OwnedKernels(_Kernels):
+    """Kernels by owner. Whatever a run asks of the manager once the owner is checked fails the test, naming it."""
+
+    def __getattr__(self, name: str):
+        raise AssertionError(f"the run went on to the kernel manager's {name}")
+
+
+def _script_step(monkeypatch, kernels: _Kernels, flow_id: int, kernel_id: str, user_id: int | None = OWNER):
+    """A graph with one Python Script step on *kernel_id*, placed by *user_id*, and that step."""
+    monkeypatch.setattr(flow_graph_module, "get_kernel_manager", lambda: kernels)
+    graph = make_graph(flow_id, execution_location="local")
+    add_promise(graph, 1, "python_script")
+    graph.add_python_script(
+        input_schema.NodePythonScript(
+            flow_id=graph.flow_id,
+            node_id=1,
+            python_script_input=input_schema.PythonScriptInput(code="x = 1", kernel_id=kernel_id),
+            user_id=user_id,
+        )
+    )
+    return graph, graph.get_node(1)
+
+
+class TestOwnKernelOnly:
+    """On a server a kernel step runs only on a kernel of the person the run acts as: core answers a kernel's
+    token as its owner."""
+
+    def test_a_step_on_another_persons_kernel_is_refused_before_the_kernel_is_touched(self, on_a_server, monkeypatch):
+        _, step = _script_step(monkeypatch, _OwnedKernels({"theirs": 8}), 91461, "theirs")
+
+        with pytest.raises(KernelNotOwnedError, match="Kernel 'theirs' belongs to another user"):
+            step._function()
+
+    def test_a_step_on_the_persons_own_kernel_goes_on_to_it(self, on_a_server, monkeypatch):
+        _, step = _script_step(monkeypatch, _OwnedKernels({"mine": OWNER}), 91462, "mine")
+
+        with pytest.raises(AssertionError, match="went on to the kernel manager's exchange_dirs"):
+            step._function()
+
+    def test_a_step_without_an_owner_is_refused(self, on_a_server, monkeypatch):
+        _, step = _script_step(monkeypatch, _OwnedKernels({"mine": OWNER}), 91463, "mine", user_id=None)
+
+        with pytest.raises(KernelNotOwnedError, match="has no owner"):
+            step._function()
+
+    def test_a_kernel_nobody_owns_is_refused(self, on_a_server, monkeypatch):
+        _, step = _script_step(monkeypatch, _OwnedKernels({"orphan": None}), 91464, "orphan")
+
+        with pytest.raises(KernelNotOwnedError, match="'orphan' belongs to another user"):
+            step._function()
+
+    def test_a_kernel_this_process_does_not_know_is_not_found_before_the_kernel_is_touched(
+        self, on_a_server, monkeypatch
+    ):
+        _, step = _script_step(monkeypatch, _OwnedKernels(), 91465, "gone")
+
+        with pytest.raises(KeyError, match="Kernel 'gone' not found"):
+            step._function()
+
+    def test_the_sessions_person_counts_whatever_id_a_step_carries(self, on_a_server, monkeypatch):
+        graph, step = _script_step(monkeypatch, _OwnedKernels({"theirs": 8}), 91466, "theirs", user_id=8)
+        graph._session_user_id = OWNER
+
+        with pytest.raises(KernelNotOwnedError, match="'theirs' belongs to another user"):
+            step._function()
+
+    def test_the_ais_dry_run_follows_the_same_rule(self, on_a_server, monkeypatch):
+        monkeypatch.setattr(flow_graph_module, "get_kernel_manager", lambda: _OwnedKernels({"default": 8}))
+        graph = make_graph(91467, execution_location="local")
+        graph._session_user_id = OWNER
+
+        with pytest.raises(KernelNotOwnedError, match="'default' belongs to another user"):
+            _run_kernel_for_dry_run(graph, 5, "x = 1", ["main"], pl.LazyFrame({"a": [1]}))
+
+    def test_on_a_desktop_any_kernel_runs(self, monkeypatch):
+        _, step = _script_step(monkeypatch, _OwnedKernels({"theirs": 8}), 91468, "theirs")
+
+        with pytest.raises(AssertionError, match="went on to the kernel manager's exchange_dirs"):
+            step._function()
+
+
+def _local_lite_image() -> None:
+    """Skip unless Docker runs and holds the lite kernel image, so the test never pulls one."""
+    import docker
+
+    from flowfile_core.kernel.images import _kernel_image_lite
+
+    try:
+        client = docker.from_env()
+        client.ping()
+    except Exception:
+        pytest.skip("Docker is not available")
+    try:
+        client.images.get(_kernel_image_lite())
+    except docker.errors.ImageNotFound:
+        pytest.skip(f"kernel image {_kernel_image_lite()} is not present locally")
+    finally:
+        client.close()
+
+
+@pytest.mark.kernel
+def test_on_a_server_polars_code_runs_on_a_real_kernel_that_holds_its_own_folder_only(tmp_path, monkeypatch):
+    from flowfile_core.kernel.manager import KernelManager
+
+    _local_lite_image()
+    monkeypatch.setenv("FLOWFILE_MODE", "server")
+    monkeypatch.setenv("JWT_SECRET_KEY", "polars-code-kernel-test-secret-key")
+    person = 990000 + uuid.uuid4().int % 9999
+    kernel_id = managed_kernel_id(person)
+    manager = KernelManager(shared_volume_path=str(tmp_path / "shared"))
+    monkeypatch.setattr(flow_graph_module, "get_kernel_manager", lambda: manager)
+    graph = make_graph(91471, execution_location="local")
+    add_manual_input(graph, 1, [{"a": 1}])
+    add_promise(graph, 2, "polars_code")
+    graph.add_polars_code(
+        input_schema.NodePolarsCode(
+            flow_id=graph.flow_id,
+            node_id=2,
+            depending_on_ids=[1],
+            polars_code_input=transform_schema.PolarsCodeInput(polars_code=ADD_ONE),
+            user_id=person,
+        )
+    )
+    connect(graph, 1, 2)
+    try:
+        run_info = graph.run_graph()
+
+        assert run_info.success is True, [result.error for result in run_info.node_step_result]
+        assert graph.get_node(2).get_resulting_data().collect().to_dicts() == [{"a": 1, "b": 2}]
+        container = manager._docker.containers.get(f"flowfile-kernel-{kernel_id}")
+        assert {mount["Destination"] for mount in container.attrs["Mounts"]} == {"/shared"}
+        assert container.exec_run(["ls", "/catalog_tables"]).exit_code != 0
+        assert container.exec_run(["ls", "/shared/user_files"]).exit_code != 0
+    finally:
+        for end in (manager.stop_kernel, manager.delete_kernel):
+            try:
+                asyncio.run(end(kernel_id))
+            except Exception:
+                pass
