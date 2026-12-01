@@ -32,6 +32,8 @@ Sample data is generated on your machine in seconds, so nothing is downloaded. E
 
 The gallery shows each scale's row count and disk size before you load it, a live progress bar while it loads (closing the window doesn't stop it), and **Remove** to take a dataset out again with its tables, flows and schedules.
 
+Each TPC-H scale also gets four **benchmark flows** in its schema (*TPC-H Q1 · Pricing summary*, *Q3 · Shipping priority*, *Q5 · Local supplier volume* and *Q6 · Forecasting revenue change*). They are built from the designer's own nodes (catalog readers, filters, joins, group-bys, sorts and a catalog writer), run in Performance mode and write their answer to a `bench_*` table. They aren't run when the data loads: run one from its catalog page or open it in the designer, and the run history shows how long the whole flow and each node took on that scale.
+
 TPC-H queries 1, 3, 5, 6, 7, 9, 10, 12, 14 and 19 come with each scale as [virtual tables](virtual-tables.md) beside the data (`q01_pricing_summary_report`, `q03_shipping_priority`, ...), so you can preview them or read them in a flow, and **Benchmark queries** in the gallery opens each in the [SQL editor](sql-editor.md). The other twelve need correlated subqueries, which the SQL editor doesn't run.
 
 !!! note "TPC-H-shaped, not dbgen output"

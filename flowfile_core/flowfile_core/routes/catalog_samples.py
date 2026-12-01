@@ -20,6 +20,7 @@ from flowfile_core.catalog.samples import (
     retail,
     tpch,
 )
+from flowfile_core.catalog.samples.tpch_flows import FLOWS
 from flowfile_core.catalog.samples.tpch_queries import QUERIES
 from flowfile_core.schemas import samples_schema as s
 
@@ -102,7 +103,7 @@ def _dataset_out(key: str, found: list[installer.Installed]) -> s.SampleDatasetO
         description=dataset.description,
         kind=dataset.kind,
         tables=_tpch_tables(TPCH_DEFAULT_SCALE),
-        flows=[],
+        flows=[flow.name.removeprefix("TPC-H ") for flow in FLOWS],
         estimated_rows=rows,
         estimated_bytes=size,
         scales=[

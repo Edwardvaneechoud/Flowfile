@@ -366,7 +366,27 @@ def _load_tpch(job: Job, user_id: int, created: list[int], on_progress) -> None:
     if on_progress is not None:
         on_progress(job)
     _register_queries(scale, job.schema, namespace_id, user_id)
+    job.step = "Registering benchmark flows"
+    if on_progress is not None:
+        on_progress(job)
+    _register_flows(job.schema, namespace_id, user_id)
     job.rows_total = job.rows_written
+
+
+def _register_flows(schema: str, namespace_id: int, user_id: int) -> None:
+    """Build and register the benchmark flows beside the tables they read; they are not run."""
+    from flowfile_core.catalog.samples import tpch_flows
+    from flowfile_core.flowfile.catalog_helpers import register_python_editor_flow
+
+    for flow in tpch_flows.FLOWS:
+        try:
+            graph = tpch_flows.build(flow, schema)
+            path = storage.python_editor_flows_directory / f"{schema}_bench_{flow.key}.yaml"
+            register_python_editor_flow(
+                graph, name=flow.name, namespace_id=namespace_id, flow_path=str(path), user_id=user_id
+            )
+        except Exception:
+            logger.warning("Could not register the %s benchmark flow", flow.name, exc_info=True)
 
 
 def _query_columns(sql: str, schema: str, scale: float) -> list[dict]:
