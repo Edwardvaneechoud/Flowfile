@@ -17,6 +17,15 @@
     <el-card class="create-card" shadow="never">
       <template #header><span>New consumer</span></template>
       <div class="create-row">
+        <el-select
+          v-if="keptInOptions.length"
+          v-model="newConsumer.source"
+          class="kept-in"
+          title="Kept in"
+          data-testid="api-consumer-kept-in"
+        >
+          <el-option v-for="c in keptInOptions" :key="c.value" :label="c.label" :value="c.value" />
+        </el-select>
         <el-input v-model="newConsumer.name" placeholder="Name (e.g. partner-acme)" class="grow" />
         <el-input
           v-model="newConsumer.description"
@@ -39,6 +48,9 @@
       <el-table-column prop="name" label="Name" min-width="160">
         <template #default="{ row }">
           <strong>{{ row.name }}</strong>
+          <span v-if="places.remote" class="place-tag" data-testid="api-consumer-place">
+            {{ keptIn(row.id) === "hub" ? places.remote : places.local }}
+          </span>
           <div v-if="row.description" class="muted">{{ row.description }}</div>
         </template>
       </el-table-column>
@@ -78,8 +90,8 @@
       destroy-on-close
     >
       <div v-if="active" class="drawer-body">
-        <!-- Granted flows -->
-        <section class="drawer-section">
+        <!-- Granted flows; a remote catalog's consumer has none here -->
+        <section v-if="keptIn(active.id) === 'local'" class="drawer-section">
           <h3>Granted flows</h3>
           <p class="muted">The published flows this consumer's keys may call.</p>
           <el-select
@@ -122,6 +134,9 @@
               <i class="fa-solid fa-key btn-icon" /> Create key
             </el-button>
           </div>
+          <p v-if="keptIn(active.id) === 'hub'" class="muted" data-testid="api-consumer-key-expiry">
+            A new key for this consumer expires after {{ REMOTE_KEY_DAYS }} days.
+          </p>
 
           <div v-if="newKey" class="new-key-box">
             <p>
@@ -170,17 +185,41 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { ApiConsumersApi, type ApiConsumer } from "../../api/apiConsumers.api";
 import { DeltaSharingApi, type DeltaShare } from "../../api/deltaSharing.api";
 import type { ApiEndpoint, ApiKey } from "../../api/flowApi.api";
+import { useCatalogStore } from "../../stores/catalog-store";
 import { formatDate } from "./catalog-formatters";
+import {
+  keptIn,
+  keptInChoices,
+  type KeptIn,
+  keptPick,
+  placesOf,
+  REMOTE_KEY_DAYS,
+  remoteKeyExpiry,
+} from "./deltaSharing";
 
 const loading = ref(false);
 const creating = ref(false);
 const consumers = ref<ApiConsumer[]>([]);
-const newConsumer = ref<{ name: string; description: string }>({ name: "", description: "" });
+const newConsumer = ref<{ name: string; description: string; source: KeptIn }>({
+  name: "",
+  description: "",
+  source: "local",
+});
+const catalogStore = useCatalogStore();
+const places = computed(() => placesOf(catalogStore.tree));
+const sharingOn = ref(true);
+// Consumers are not gated by Delta Sharing: both places are offered, sharing picks the default.
+const keptInOptions = computed(() => keptInChoices(places.value, sharingOn.value, true));
+watch(
+  keptInOptions,
+  (options, before) =>
+    (newConsumer.value.source = keptPick(options, before, newConsumer.value.source)),
+);
 
 const drawerOpen = ref(false);
 const drawerBusy = ref(false);
@@ -197,6 +236,11 @@ function detail(e: unknown, fallback: string): string {
 
 async function loadConsumers() {
   loading.value = true;
+  if (places.value.remote) {
+    DeltaSharingApi.status()
+      .then((s) => (sharingOn.value = s.enabled))
+      .catch(() => undefined);
+  }
   try {
     consumers.value = await ApiConsumersApi.listConsumers();
   } catch (e) {
@@ -209,11 +253,14 @@ async function loadConsumers() {
 async function createConsumer() {
   creating.value = true;
   try {
-    await ApiConsumersApi.createConsumer({
-      name: newConsumer.value.name.trim(),
-      description: newConsumer.value.description.trim() || null,
-    });
-    newConsumer.value = { name: "", description: "" };
+    await ApiConsumersApi.createConsumer(
+      {
+        name: newConsumer.value.name.trim(),
+        description: newConsumer.value.description.trim() || null,
+      },
+      keptInOptions.value.length ? newConsumer.value.source : undefined,
+    );
+    newConsumer.value = { ...newConsumer.value, name: "", description: "" };
     ElMessage.success("Consumer created");
     await loadConsumers();
   } catch (e) {
@@ -264,10 +311,12 @@ async function openManage(row: ApiConsumer) {
       if (active.value?.id === row.id) deltaShares.value = list;
     })
     .catch(() => undefined);
+  // A remote catalog's consumer calls no flow of this install: its flows are not asked for.
+  const local = keptIn(row.id) === "local";
   try {
     const [available, granted, keyList] = await Promise.all([
-      ApiConsumersApi.listAvailableEndpoints(row.id),
-      ApiConsumersApi.listGrantedEndpoints(row.id),
+      local ? ApiConsumersApi.listAvailableEndpoints(row.id) : [],
+      local ? ApiConsumersApi.listGrantedEndpoints(row.id) : [],
       ApiConsumersApi.listKeys(row.id),
     ]);
     availableEndpoints.value = available;
@@ -317,7 +366,9 @@ async function createKey() {
   }
   drawerBusy.value = true;
   try {
-    const created = await ApiConsumersApi.createKey(active.value.id, name);
+    const remote = keptIn(active.value.id) === "hub";
+    const expiresAt = remote ? remoteKeyExpiry(new Date()) : undefined;
+    const created = await ApiConsumersApi.createKey(active.value.id, name, expiresAt);
     newKey.value = created.api_key;
     keys.value = await ApiConsumersApi.listKeys(active.value.id);
     if (active.value) active.value.key_count = keys.value.length;
@@ -379,6 +430,14 @@ onMounted(loadConsumers);
 }
 .consumers-table {
   width: 100%;
+}
+.kept-in {
+  width: 180px;
+}
+.place-tag {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
 .section-head {
   display: flex;

@@ -29,6 +29,8 @@ export interface DeltaShare {
   can_manage: boolean;
   tables: DeltaShareTable[];
   recipients: DeltaShareRecipient[];
+  // "hub" for a share a remote catalog keeps: its ids, and its tables' and recipients', are that catalog's negated.
+  source?: "local" | "hub";
 }
 
 export interface DeltaShareEligibleTable {
@@ -81,8 +83,14 @@ export class DeltaSharingApi {
     return (await axios.get<DeltaShare[]>(`${BASE}/shares`)).data;
   }
 
-  static async createShare(name: string, description?: string | null): Promise<DeltaShare> {
-    return (await axios.post<DeltaShare>(`${BASE}/shares`, { name, description })).data;
+  /** Makes a share on the catalog *source* names, this install's own when absent. */
+  static async createShare(
+    name: string,
+    description?: string | null,
+    source?: "local" | "hub",
+  ): Promise<DeltaShare> {
+    const params = source ? { source } : undefined;
+    return (await axios.post<DeltaShare>(`${BASE}/shares`, { name, description }, { params })).data;
   }
 
   static async updateShare(

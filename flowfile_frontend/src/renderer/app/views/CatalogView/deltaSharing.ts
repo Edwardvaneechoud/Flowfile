@@ -108,12 +108,16 @@ export function tablesToOffer(
     });
 }
 
-/** The share a table is added to by default: the caller's own first, since an admin also sees everyone's. */
+/** The share a table is added to by default: the caller's own first, since an admin also sees everyone's. A remote
+ * share's owner is a user of that catalog, so only this install's shares are compared. */
 export function defaultShareTarget(
   available: DeltaShare[],
   userId: number | null | undefined,
 ): number | null {
-  const own = userId == null ? undefined : available.find((s) => s.owner_id === userId);
+  const own =
+    userId == null
+      ? undefined
+      : available.find((s) => keptIn(s.id) === "local" && s.owner_id === userId);
   return (own ?? available[0])?.id ?? null;
 }
 
@@ -133,4 +137,58 @@ export function addFailuresMessage(
   const lines = failures.map((f) => `${names.get(f.tableId) ?? `Table ${f.tableId}`}: ${f.reason}`);
   const head = `${plural(failures.length, "table")} ${failures.length === 1 ? "was" : "were"} not added.`;
   return [head, ...lines].join("\n");
+}
+
+export type KeptIn = "local" | "hub";
+
+/** Days a key for a consumer kept on a remote catalog lasts unless the person clears it. */
+export const REMOTE_KEY_DAYS = 90;
+
+/** The catalog that keeps a share, table, consumer or key: a remote catalog's ids are negative here. */
+export function keptIn(id: number): KeptIn {
+  return id < 0 ? "hub" : "local";
+}
+
+/** Where this install's rows and the remote catalog's are kept, in the catalog tree's words; `remote` is null when the
+ * tree lists no remote catalog, and then nothing is tagged. */
+export function placesOf(tree: { source?: KeptIn; place?: string | null }[]): {
+  local: string | null;
+  remote: string | null;
+} {
+  const remote = tree.find((n) => n.source === "hub");
+  if (!remote) return { local: null, remote: null };
+  return {
+    local: tree.find((n) => n.source !== "hub")?.place ?? "Here",
+    remote: remote.place ?? "Remote",
+  };
+}
+
+/** Where a new share or consumer can be kept, the default first: this install while its sharing is on. A consumer
+ * (`alwaysLocal`) can be kept here whatever sharing is, so sharing only picks its default. */
+export function keptInChoices(
+  places: { local: string | null; remote: string | null },
+  localOn: boolean,
+  alwaysLocal = false,
+): { value: KeptIn; label: string }[] {
+  if (!places.remote) return [];
+  const remote = { value: "hub" as const, label: places.remote };
+  const local = { value: "local" as const, label: places.local ?? "Here" };
+  if (localOn) return [local, remote];
+  return alwaysLocal ? [remote, local] : [remote];
+}
+
+/** The pick after the choices change: the new default when the default moved or the pick is no longer offered. */
+export function keptPick(
+  options: { value: KeptIn }[],
+  before: { value: KeptIn }[] | undefined,
+  pick: KeptIn,
+): KeptIn {
+  const defaultMoved = options[0]?.value !== before?.[0]?.value;
+  if (defaultMoved || !options.some((o) => o.value === pick)) return options[0]?.value ?? "local";
+  return pick;
+}
+
+/** When a new key for a remote consumer expires by default, `REMOTE_KEY_DAYS` from *now*. */
+export function remoteKeyExpiry(now: Date): string {
+  return new Date(now.getTime() + REMOTE_KEY_DAYS * 24 * 3600 * 1000).toISOString();
 }

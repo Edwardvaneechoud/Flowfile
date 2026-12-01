@@ -14,7 +14,7 @@ import contextlib
 import json
 import os
 from datetime import UTC, datetime
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from uuid import uuid4
 
@@ -217,10 +217,14 @@ class _RemoteRoute(APIRoute):
         return handler
 
 
-async def relay_remote(request: Request, user_id: int, prefix: str) -> None:
+async def relay_remote(request: Request, user_id: int, prefix: str, source: str | None = None) -> None:
     """Hand a request that names a row of a remote catalog to that catalog (``table_sources.relayed``), as
-    ``user_id`` and on core's own route from ``prefix`` on; its answer is the route's (``_RemoteAnswer``)."""
-    if not table_sources.has_remote():
+    ``user_id`` and on core's own route from ``prefix`` on; its answer is the route's (``_RemoteAnswer``).
+
+    With ``source``, a create's ``?source=``, the request goes to the catalog that names instead, without that
+    parameter (``table_sources.relayed_to``).
+    """
+    if source is None and not table_sources.has_remote():
         return
     body = None
     if request.headers.get("content-type", "").startswith("application/json"):
@@ -229,12 +233,34 @@ async def relay_remote(request: Request, user_id: int, prefix: str) -> None:
         except ValueError:
             body = None
     path = f"{prefix}{request.url.path.split(prefix, 1)[1]}"
-    answered = await run_in_threadpool(
-        table_sources.relayed, user_id, request.method, path, dict(request.query_params), body
-    )
+    params = {key: value for key, value in request.query_params.items() if key != "source"}
+    relay = table_sources.relayed if source is None else partial(table_sources.relayed_to, source)
+    answered = await run_in_threadpool(relay, user_id, request.method, path, params, body)
     if answered is not None:
         status, answer = answered
         raise _RemoteAnswer(Response(status_code=status) if answer is None else JSONResponse(answer, status))
+
+
+def relayed_under(prefix: str):
+    """The dependency that hands a request under ``prefix`` naming a remote row to its catalog (``relay_remote``)."""
+
+    async def relayed(request: Request, current_user=Depends(get_current_active_user)) -> None:
+        await relay_remote(request, current_user.id, prefix)
+
+    return relayed
+
+
+def created_in(prefix: str):
+    """The dependency of a create route under ``prefix``: ``?source=``, the word a row carries, names the catalog that
+    keeps the new row, this install's own when absent."""
+
+    async def created(
+        request: Request, source: str | None = Query(None), current_user=Depends(get_current_active_user)
+    ) -> None:
+        if source is not None:
+            await relay_remote(request, current_user.id, prefix, source)
+
+    return created
 
 
 async def _remote_rows(

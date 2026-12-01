@@ -14,6 +14,8 @@ export interface ApiConsumer {
   key_count: number;
   created_at: string | null;
   updated_at: string | null;
+  // "hub" for a consumer a remote catalog keeps: its id is that catalog's negated, and it has no flows here.
+  source?: "local" | "hub";
 }
 
 export interface ApiConsumerCreate {
@@ -39,8 +41,13 @@ export class ApiConsumersApi {
     return res.data;
   }
 
-  static async createConsumer(body: ApiConsumerCreate): Promise<ApiConsumer> {
-    const res = await axios.post<ApiConsumer>("/api-consumers", body);
+  /** Makes a consumer on the catalog *source* names, this install's own when absent. */
+  static async createConsumer(
+    body: ApiConsumerCreate,
+    source?: "local" | "hub",
+  ): Promise<ApiConsumer> {
+    const params = source ? { source } : undefined;
+    const res = await axios.post<ApiConsumer>("/api-consumers", body, { params });
     return res.data;
   }
 
@@ -81,8 +88,9 @@ export class ApiConsumersApi {
     return res.data;
   }
 
-  static async createKey(id: number, name: string): Promise<ApiKeyCreated> {
-    const res = await axios.post<ApiKeyCreated>(`/api-consumers/${id}/keys`, { name });
+  static async createKey(id: number, name: string, expiresAt?: string): Promise<ApiKeyCreated> {
+    const body = expiresAt ? { name, expires_at: expiresAt } : { name };
+    const res = await axios.post<ApiKeyCreated>(`/api-consumers/${id}/keys`, body);
     return res.data;
   }
 

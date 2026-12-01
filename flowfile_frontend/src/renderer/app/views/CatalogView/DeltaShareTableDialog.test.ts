@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The table page's Delta Sharing dialog: a new share whose table core refuses stays picked, one add runs at a time,
-// and an added entry that is not served says so.
+// and an added entry that is not served says so. A remote table is shared in its own catalog's shares, whatever this
+// install's sharing is.
 import { createApp, defineComponent, h, onMounted, type FunctionalComponent } from "vue";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { element, settle } from "../../__fixtures__/mount";
@@ -80,10 +81,10 @@ const entry = (served: boolean, refusal: string | null = null) => ({
 
 let host: HTMLElement;
 
-async function mountDialog() {
+async function mountDialog(shown: CatalogTable = table) {
   host = document.createElement("div");
   document.body.appendChild(host);
-  const app = createApp(DeltaShareTableDialog, { modelValue: true, table });
+  const app = createApp(DeltaShareTableDialog, { modelValue: true, table: shown });
   for (const [name, stub] of Object.entries(stubs)) app.component(name, stub as never);
   app.directive("loading", {});
   onTestFinished(() => {
@@ -182,5 +183,23 @@ describe("DeltaShareTableDialog", () => {
     confirm();
     await settle();
     expect(api.addTable).toHaveBeenCalledWith(3, { table_id: 7, share_history: true });
+  });
+
+  it("offers a remote table its catalog's shares and makes a new one there, with this install's off", async () => {
+    const remote = { id: -7, name: "orders", source: "hub" } as CatalogTable;
+    api.status.mockResolvedValue({ enabled: false, endpoint: null });
+    api.listShares.mockResolvedValue([{ ...share(2), owner_id: 9 }, share(-11)]);
+    await mountDialog(remote);
+    expect(optionValues()).toEqual(["-11", "-1"]);
+
+    api.listShares.mockResolvedValue([share(2)]);
+    await mountDialog(remote);
+    api.createShare.mockResolvedValue(share(-12));
+    api.addTable.mockResolvedValue(share(-12, [{ ...entry(true), table_id: -7 }]));
+    await typeName("retail");
+    confirm();
+    await settle();
+    expect(api.createShare).toHaveBeenCalledWith("retail", undefined, "hub");
+    expect(api.addTable).toHaveBeenCalledWith(-12, { table_id: -7, share_history: true });
   });
 });

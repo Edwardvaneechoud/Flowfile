@@ -178,6 +178,20 @@ def relayed(user_id: int | None, method: str, path: str, params: dict | None, bo
     return _remote.request(user_id, method, path, params, body)
 
 
+def relayed_to(
+    source: str | None, user_id: int | None, method: str, path: str, params: dict | None, body
+) -> tuple[int, object] | None:
+    """The answer of the catalog ``source`` names to a request that names no row, such as a create, ``None`` when
+    ``source`` is this install's own (or absent): a create carries no id that would say where it goes."""
+    if not is_remote(source):
+        return None
+    try:
+        catalog = remote(source)
+    except LookupError as e:
+        return 422, {"detail": str(e)}
+    return catalog.request(user_id, method, path, params, body)
+
+
 def has_remote() -> bool:
     """Whether a remote catalog is registered in this process."""
     return _remote is not None

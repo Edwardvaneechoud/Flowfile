@@ -23,9 +23,18 @@
       class="block"
     />
 
-    <el-card v-else class="create-card" shadow="never">
+    <el-card v-if="!status || status.enabled || places.remote" class="create-card" shadow="never">
       <template #header><span>New share</span></template>
       <div class="create-row">
+        <el-select
+          v-if="keptInOptions.length"
+          v-model="newShare.source"
+          class="kept-in"
+          title="Kept in"
+          data-testid="delta-share-kept-in"
+        >
+          <el-option v-for="c in keptInOptions" :key="c.value" :label="c.label" :value="c.value" />
+        </el-select>
         <el-input
           v-model="newShare.name"
           placeholder="Name (e.g. retail)"
@@ -55,6 +64,9 @@
       <el-table-column label="Share" min-width="160">
         <template #default="{ row }">
           <strong>{{ row.name }}</strong>
+          <span v-if="places.remote" class="place-tag" data-testid="delta-share-place">
+            {{ placeOf(row.id) }}
+          </span>
           <div v-if="row.description" class="muted">{{ row.description }}</div>
         </template>
       </el-table-column>
@@ -223,7 +235,7 @@
           share the consumer is granted, until the key is disabled or expires.
         </p>
         <el-form label-position="top">
-          <el-form-item label="Endpoint recipients reach this server at">
+          <el-form-item v-if="!activeIsRemote" label="Endpoint recipients reach this server at">
             <el-input
               v-model="profileEndpoint"
               :disabled="!!status?.endpoint"
@@ -307,7 +319,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { flowfileCorebaseURL } from "../../../config/constants";
 import { ApiConsumersApi, type ApiConsumer } from "../../api/apiConsumers.api";
@@ -320,6 +332,7 @@ import {
   type DeltaShareTable,
   type DeltaSharingStatus,
 } from "../../api/deltaSharing.api";
+import { useCatalogStore } from "../../stores/catalog-store";
 import { detailOf } from "../../utils/apiDetail";
 import { copyTextEverywhere } from "../../utils/clipboardUtils";
 import { saveFile } from "../../utils/tableExport";
@@ -327,7 +340,13 @@ import {
   addFailuresMessage,
   apiBase,
   isLoopbackEndpoint,
+  keptIn,
+  keptInChoices,
+  type KeptIn,
+  keptPick,
+  placesOf,
   READER_KINDS,
+  REMOTE_KEY_DAYS,
   readerSnippets,
   TOKEN_ENV_VAR,
   type ReaderKind,
@@ -342,7 +361,26 @@ const consumers = ref<ApiConsumer[]>([]);
 const loading = ref(false);
 const creating = ref(false);
 const busy = ref(false);
-const newShare = reactive({ name: "", description: "" });
+const newShare = reactive<{ name: string; description: string; source: KeptIn }>({
+  name: "",
+  description: "",
+  source: "local",
+});
+const catalogStore = useCatalogStore();
+const places = computed(() => placesOf(catalogStore.tree));
+const keptInOptions = computed(() => keptInChoices(places.value, status.value?.enabled ?? true));
+watch(
+  keptInOptions,
+  (options, before) => (newShare.source = keptPick(options, before, newShare.source)),
+);
+// Mounted before the catalog tree arrives: with this install's sharing off the remote's shares load once it does.
+watch(
+  () => places.value.remote,
+  (remote, before) => {
+    if (remote && !before && status.value && !status.value.enabled) load();
+  },
+);
+const placeOf = (id: number) => (keptIn(id) === "hub" ? places.value.remote : places.value.local);
 const newShareError = computed(() => shareNameError(newShare.name));
 
 const drawerOpen = ref(false);
@@ -358,12 +396,18 @@ const profileEndpoint = ref(apiBase(flowfileCorebaseURL));
 const profileDays = ref<number | undefined>(undefined);
 const profile = ref<DeltaShareProfile | null>(null);
 
+// A share holds only tables and consumers of the catalog that keeps it.
+const activeIsRemote = computed(() => !!active.value && keptIn(active.value.id) === "hub");
+const ofActive = (id: number) => keptIn(id) === (activeIsRemote.value ? "hub" : "local");
 const offeredTables = computed(() =>
-  tablesToOffer(eligible.value, active.value?.tables.map((t) => t.table_id) ?? []),
+  tablesToOffer(
+    eligible.value.filter((t) => ofActive(t.table_id)),
+    active.value?.tables.map((t) => t.table_id) ?? [],
+  ),
 );
 const grantableConsumers = computed(() => {
   const granted = new Set(active.value?.recipients.map((r) => r.consumer_id) ?? []);
-  return consumers.value.filter((c) => !granted.has(c.id));
+  return consumers.value.filter((c) => !granted.has(c.id) && ofActive(c.id));
 });
 const endpointIsLoopback = computed(() => isLoopbackEndpoint(profileEndpoint.value));
 const profileText = computed(() => (profile.value ? profileFileText(profile.value) : ""));
@@ -377,7 +421,7 @@ async function load() {
   loading.value = true;
   try {
     status.value = await DeltaSharingApi.status();
-    if (!status.value.enabled) {
+    if (!status.value.enabled && !places.value.remote) {
       shares.value = [];
       return;
     }
@@ -410,6 +454,7 @@ async function createShare() {
     const share = await DeltaSharingApi.createShare(
       newShare.name.trim(),
       newShare.description.trim() || null,
+      keptInOptions.value.length ? newShare.source : undefined,
     );
     shares.value = [...shares.value, share].sort((a, b) => a.name.localeCompare(b.name));
     newShare.name = "";
@@ -536,7 +581,7 @@ async function revoke(row: DeltaShareRecipient) {
 function openProfile(row: DeltaShareRecipient) {
   profileFor.value = row;
   profile.value = null;
-  profileDays.value = undefined;
+  profileDays.value = activeIsRemote.value ? REMOTE_KEY_DAYS : undefined;
   profileOpen.value = true;
 }
 
@@ -548,7 +593,7 @@ async function createProfile() {
   try {
     profile.value = await DeltaSharingApi.createProfile(share.id, {
       consumer_id: recipient.consumer_id,
-      endpoint: status.value?.endpoint ? undefined : profileEndpoint.value,
+      endpoint: status.value?.endpoint || activeIsRemote.value ? undefined : profileEndpoint.value,
       expires_in_days: profileDays.value ?? null,
     });
     readerKind.value = "pandas";
@@ -585,6 +630,14 @@ onMounted(load);
 }
 .block {
   margin-bottom: 16px;
+}
+.kept-in {
+  width: 180px;
+}
+.place-tag {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
 }
 .shares-table,
 .section-table {

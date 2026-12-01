@@ -8,6 +8,9 @@ Ownership: a consumer belongs to the user who created it and may be granted only
 that owner's endpoints. Non-admins manage their own consumers; admins manage all.
 In Electron mode the single ``local_user`` is an admin and owns everything, so the
 panel works there with no special-casing.
+
+A request naming a consumer of a remote catalog (a negative id) is that catalog's to answer, and the list holds its
+consumers after this install's; ``POST`` takes ``?source=`` to make one there.
 """
 
 from __future__ import annotations
@@ -16,9 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.catalog import table_sources
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db
 from flowfile_core.flowfile import api_consumer_manager
+from flowfile_core.routes.catalog import _RemoteRoute, created_in, relayed_under
 from flowfile_core.routes.flow_api import _consumer_out, _endpoint_out, _key_out
 from flowfile_core.schemas.flow_api_schema import (
     ApiConsumerCreate,
@@ -32,7 +37,10 @@ from flowfile_core.schemas.flow_api_schema import (
     ApiKeyUpdate,
 )
 
-router = APIRouter(prefix="/api-consumers", tags=["api_consumers"])
+_PREFIX = "/api-consumers"
+router = APIRouter(
+    prefix=_PREFIX, tags=["api_consumers"], dependencies=[Depends(relayed_under(_PREFIX))], route_class=_RemoteRoute
+)
 
 
 # Ownership helpers (mirror flow_api._get_owned_endpoint)
@@ -71,7 +79,12 @@ def _endpoints_out(db: Session, endpoints: list[db_models.FlowApiEndpoint]) -> l
 # Consumer CRUD
 
 
-@router.post("", response_model=ApiConsumerOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ApiConsumerOut,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(created_in(_PREFIX))],
+)
 def create_consumer(
     body: ApiConsumerCreate,
     current_user=Depends(get_current_active_user),
@@ -92,7 +105,8 @@ def list_consumers(
     db: Session = Depends(get_db),
 ):
     consumers = api_consumer_manager.list_consumers(db, api_consumer_manager.owner_scope(current_user))
-    return [_consumer_out(db, c) for c in consumers]
+    local = [_consumer_out(db, c) for c in consumers]
+    return table_sources.merged_rows(current_user.id, _PREFIX, local, ApiConsumerOut)
 
 
 @router.get("/{consumer_id}", response_model=ApiConsumerOut)

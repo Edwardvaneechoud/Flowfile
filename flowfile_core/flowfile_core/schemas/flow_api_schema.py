@@ -6,6 +6,7 @@ specification exposed by an endpoint, and per-endpoint API keys.
 
 import re
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -195,6 +196,7 @@ class ApiConsumerOut(BaseModel):
     key_count: int = 0
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    source: Literal["local", "hub"] = "local"
 
 
 class ApiConsumerGrant(BaseModel):

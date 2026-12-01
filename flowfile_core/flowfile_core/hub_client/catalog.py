@@ -38,6 +38,7 @@ _ROW_REFERENCES = (
     "datasource_id",
     "datasource_viz_id",
     "notebook_id",
+    "consumer_id",
 )
 _NEVER_LOCAL = ("catalog_table_id", "viz_id", "dashboard_id", "datasource_id", "datasource_viz_id")
 """The references of saved work: in a request for the hub each names a hub row, so a positive one is a mistake."""
@@ -45,8 +46,12 @@ _IN_A_LAYOUT = (*_NEVER_LOCAL, "table_id")
 """A dashboard's ``layout`` holds only rows of the catalog that keeps the dashboard, its tiles' tables too."""
 _SAVED_WORK = ("/catalog/visualizations", "/catalog/dashboards", "/catalog/notebooks")
 """The routes of saved work: a request for the hub on one of them names a hub schema, never one of this Flowfile."""
-_OPAQUE = ("spec", "cells")
-"""A chart's spec and a notebook's cells are documents of their own: an ``id`` inside them names no catalog row."""
+_SHARING = ("/delta-sharing", "/api-consumers")
+"""The routes of shares and their consumers: a request relayed on one of them names only rows of the catalog it goes
+to, in its path as in its body."""
+_OPAQUE = ("spec", "cells", "profile")
+"""A chart's spec, a notebook's cells and a share's profile file are documents of their own: an ``id`` inside them
+names no catalog row."""
 _THEIR_ID = re.compile(r"(?<=/)-(\d+)(?=/|$)")
 _THEIR_VALUE = re.compile(r"-\d+")
 
@@ -61,10 +66,19 @@ class LocalRowNamed(ValueError):
     """A request for the hub names a row of this Flowfile's own catalog, which the hub would read as one of its own."""
 
     def __init__(self, key: str, value: int):
+        self.key, self.value = key, value
         super().__init__(
             "What is saved in the hub's catalog can use only tables and charts of the hub's catalog; this names one "
             f"kept in this Flowfile's own catalog ({key} {value})."
         )
+
+
+def shared_row_named(key: str, value: int) -> str:
+    """The refusal of a request on a remote share or consumer that names a row of this Flowfile (``_SHARING``)."""
+    return (
+        "A share or consumer kept by a remote catalog can use only that catalog's own tables and consumers; this "
+        f"names one kept in this Flowfile ({key} {value})."
+    )
 
 
 @dataclass(frozen=True)
@@ -147,6 +161,11 @@ def relay(user_id: int | None, method: str, path: str, params: dict | None = Non
     """
     try:
         never_local = (*_NEVER_LOCAL, "namespace_id") if path.startswith(_SAVED_WORK) else _NEVER_LOCAL
+        if path.startswith(_SHARING):
+            never_local = (*never_local, "table_id", "consumer_id", "endpoint_id")
+            own = next((int(part) for part in path.split("/") if part.isdigit()), None)
+            if own is not None:
+                raise LocalRowNamed("id", own)
         their_params, their_body = _theirs(params, never_local), _theirs(body, never_local)
         hub_url, access_token = session.bearer(user_id, NOT_CONNECTED)
         status, answer = client.catalog_request(
@@ -159,7 +178,7 @@ def relay(user_id: int | None, method: str, path: str, params: dict | None = Non
             answer = [{**row, "place": row.get("place") or place} for row in answer if isinstance(row, dict)]
         return status, answer
     except LocalRowNamed as e:
-        return 422, {"detail": str(e)}
+        return 422, {"detail": shared_row_named(e.key, e.value) if path.startswith(_SHARING) else str(e)}
     except LookupError as e:
         return 400, {"detail": str(e)}
     except HubRefused as e:

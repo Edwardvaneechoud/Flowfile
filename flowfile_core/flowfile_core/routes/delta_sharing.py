@@ -3,29 +3,40 @@
 ``protocol_router`` (``/delta-sharing``) is what Delta Sharing clients call with the bearer token of a profile
 file; its errors are the protocol's ``{errorCode, message}`` bodies (``errors.SharingError``, answered by the
 handler ``main.py`` installs), 401 included, since no renderer calls it. ``manage_router``
-(``/delta-sharing/manage``) is the designer's: JWT, no trailing slashes, 403/404/409/422 and never 401.
+(``/delta-sharing/manage``) is the designer's: JWT, no trailing slashes, 403/404/409/422 and never 401. A manage
+request naming a share, table or consumer of a remote catalog (a negative id) is that catalog's to answer, and the
+lists hold its rows after this install's; only ``/status`` always describes this install.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.api_key import consumer_for_token
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.catalog import table_sources
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db
 from flowfile_core.delta_sharing import config, server
 from flowfile_core.delta_sharing.errors import SharingError, not_found, unauthenticated
 from flowfile_core.delta_sharing.service import DeltaSharingService, ShareConflict
+from flowfile_core.routes.catalog import _RemoteRoute, created_in, relayed_under
 from flowfile_core.schemas import delta_sharing_schema as schema
 
 protocol_router = APIRouter(prefix=config.PROTOCOL_PREFIX, tags=["delta_sharing"])
-manage_router = APIRouter(prefix=f"{config.PROTOCOL_PREFIX}/manage", tags=["delta_sharing"])
+manage_router = APIRouter(
+    prefix=f"{config.PROTOCOL_PREFIX}/manage",
+    tags=["delta_sharing"],
+    dependencies=[Depends(relayed_under(config.PROTOCOL_PREFIX))],
+    route_class=_RemoteRoute,
+)
 
 _CAPABILITIES = {"delta-sharing-capabilities": "responseformat=parquet"}
 _NDJSON = "application/x-ndjson"
@@ -199,10 +210,28 @@ def download_file(token: str, db: Session = Depends(get_db)):
     return FileResponse(path, media_type="application/octet-stream")
 
 
+_TURNED_OFF = "Delta Sharing is turned off on this server."
+
+
 def _service(db: Session = Depends(get_db), current_user=Depends(get_current_active_user)) -> DeltaSharingService:
     if not config.enabled():
-        raise HTTPException(status_code=404, detail="Delta Sharing is turned off on this server.")
+        raise HTTPException(status_code=404, detail=_TURNED_OFF)
     return DeltaSharingService(db, current_user)
+
+
+def _listed(user_id: int, route: str, row: type[BaseModel], local: Callable[[], list]) -> list:
+    """This install's rows ``local()`` of the list ``route``, then a remote catalog's (``table_sources.merged_rows``).
+
+    With this install's sharing off the remote's alone, and 404 when no remote catalog answers: a server that turns
+    its own sharing off can still host the editor that manages the shares a remote catalog keeps.
+    """
+    path = f"{config.PROTOCOL_PREFIX}/manage{route}"
+    if config.enabled():
+        return table_sources.merged_rows(user_id, path, local(), row)
+    try:
+        return [row.model_validate(item) for item in table_sources.remote_answer(user_id, path)]
+    except (ValidationError, TypeError) as exc:
+        raise HTTPException(status_code=404, detail=_TURNED_OFF) from exc
 
 
 def _call(fn, *args):
@@ -224,11 +253,18 @@ def status(_user=Depends(get_current_active_user)):
 
 
 @manage_router.get("/shares", response_model=list[schema.DeltaShareOut])
-def manage_list_shares(svc: DeltaSharingService = Depends(_service)):
-    return svc.list_shares()
+def manage_list_shares(db: Session = Depends(get_db), current_user=Depends(get_current_active_user)):
+    return _listed(
+        current_user.id, "/shares", schema.DeltaShareOut, lambda: DeltaSharingService(db, current_user).list_shares()
+    )
 
 
-@manage_router.post("/shares", response_model=schema.DeltaShareOut, status_code=201)
+@manage_router.post(
+    "/shares",
+    response_model=schema.DeltaShareOut,
+    status_code=201,
+    dependencies=[Depends(created_in(config.PROTOCOL_PREFIX))],
+)
 def manage_create_share(body: schema.DeltaShareCreate, svc: DeltaSharingService = Depends(_service)):
     return _call(svc.create_share, body)
 
@@ -287,8 +323,9 @@ def manage_create_profile(
 
 
 @manage_router.get("/eligible-tables", response_model=list[schema.DeltaShareEligibleTableOut])
-def manage_eligible_tables(svc: DeltaSharingService = Depends(_service)):
-    return svc.eligible_tables()
+def manage_eligible_tables(db: Session = Depends(get_db), current_user=Depends(get_current_active_user)):
+    service = DeltaSharingService(db, current_user)
+    return _listed(current_user.id, "/eligible-tables", schema.DeltaShareEligibleTableOut, service.eligible_tables)
 
 
 @manage_router.get("/consumers/{consumer_id}/shares", response_model=list[schema.DeltaShareOut])

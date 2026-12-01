@@ -794,8 +794,8 @@ const isPhysical = computed(() => props.table.table_type !== "virtual");
 const maintenance = ref<InstanceType<typeof TableMaintenance> | null>(null);
 const showDeltaShare = ref(false);
 const hasMoreActions = computed(() => isPhysical.value || canManage(props.table));
-// Delta Sharing serves this machine's physical tables; core refuses any it cannot serve, with its reason.
-const canDeltaShare = computed(() => !isHub.value && isPhysical.value && canManage(props.table));
+// Delta Sharing serves physical tables; core, or the remote catalog that keeps one, refuses any it cannot serve.
+const canDeltaShare = computed(() => isPhysical.value && (isHub.value || canManage(props.table)));
 const shareChoices = computed(() => {
   const choices: { key: string; label: string; icon: string; open: () => void }[] = [];
   if (canShare(props.table)) {

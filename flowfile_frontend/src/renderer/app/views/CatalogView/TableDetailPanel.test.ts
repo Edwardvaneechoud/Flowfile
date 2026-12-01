@@ -129,7 +129,7 @@ describe("TableDetailPanel", () => {
     (host.querySelector('[data-testid="table-delete"]') as HTMLButtonElement).click();
     expect(deleted).toHaveBeenCalledWith(-3);
     expect(host.querySelector('[data-testid="table-share"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="table-share-delta"]')).toBeNull();
+    expect(host.querySelector('[data-testid="table-share-delta"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="query-table"]')?.hasAttribute("disabled")).toBe(false);
     expect(host.querySelector('[data-testid="hub-create-viz"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="maintenance"]')).not.toBeNull();

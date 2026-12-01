@@ -6,8 +6,12 @@ import {
   defaultShareTarget,
   entryRefusal,
   isLoopbackEndpoint,
+  keptIn,
+  keptInChoices,
+  placesOf,
   readerSnippets,
   profileFileText,
+  remoteKeyExpiry,
   shareNameError,
   tablesToOffer,
 } from "./deltaSharing";
@@ -93,6 +97,26 @@ describe("deltaSharing helpers", () => {
     expect(defaultShareTarget(available, 5)).toBe(1);
     expect(defaultShareTarget(available, undefined)).toBe(1);
     expect(defaultShareTarget([], 4)).toBeNull();
+    expect(defaultShareTarget([share(-11, 4), share(2, 4)], 4)).toBe(2);
+  });
+
+  it("tags rows with the tree's places only when a remote catalog is listed", () => {
+    const tree = [
+      { source: "local" as const, place: "On this server" },
+      { source: "hub" as const, place: "Acme" },
+    ];
+    expect(placesOf(tree)).toEqual({ local: "On this server", remote: "Acme" });
+    expect(placesOf([{ source: "local", place: null }])).toEqual({ local: null, remote: null });
+    expect([keptIn(-11), keptIn(3)]).toEqual(["hub", "local"]);
+  });
+
+  it("keeps a new row on this install while its sharing is on, else on the remote catalog", () => {
+    const places = { local: "On this server", remote: "Acme" };
+    expect(keptInChoices(places, true).map((c) => c.value)).toEqual(["local", "hub"]);
+    expect(keptInChoices(places, false)).toEqual([{ value: "hub", label: "Acme" }]);
+    expect(keptInChoices({ local: null, remote: null }, true)).toEqual([]);
+    expect(keptInChoices(places, false, true).map((c) => c.value)).toEqual(["hub", "local"]);
+    expect(remoteKeyExpiry(new Date("2026-12-01T00:00:00Z"))).toBe("2027-03-01T00:00:00.000Z");
   });
 
   it("says why the added table is not served, and nothing when it is", () => {

@@ -10,7 +10,7 @@
   >
     <div v-loading="loading">
       <el-alert
-        v-if="status && !status.enabled"
+        v-if="!ours"
         type="warning"
         :closable="false"
         show-icon
@@ -88,7 +88,7 @@ import {
 import { useAuthStore } from "../../stores/auth-store";
 import type { CatalogTable } from "../../types";
 import { detailOf } from "../../utils/apiDetail";
-import { defaultShareTarget, entryRefusal, shareNameError } from "./deltaSharing";
+import { defaultShareTarget, entryRefusal, keptIn, shareNameError } from "./deltaSharing";
 
 const props = defineProps<{ modelValue: boolean; table: CatalogTable }>();
 const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
@@ -104,6 +104,9 @@ const target = ref<number | null>(null);
 const newName = ref("");
 const shareHistory = ref(true);
 
+// A remote table goes into its own catalog's shares, which act whatever this install's sharing is.
+const remote = computed(() => keptIn(props.table.id) === "hub");
+const ours = computed(() => remote.value || !status.value || status.value.enabled);
 const sharedIn = computed(() =>
   shares.value.flatMap((share) =>
     share.tables
@@ -112,14 +115,20 @@ const sharedIn = computed(() =>
   ),
 );
 const available = computed(() =>
-  shares.value.filter((s) => s.can_manage && !s.tables.some((t) => t.table_id === props.table.id)),
+  shares.value.filter(
+    (s) =>
+      s.can_manage &&
+      keptIn(s.id) === keptIn(props.table.id) &&
+      !s.tables.some((t) => t.table_id === props.table.id),
+  ),
 );
 const newNameError = computed(() =>
   target.value === NEW_SHARE && newName.value ? (shareNameError(newName.value) ?? "") : "",
 );
 const canAdd = computed(
   () =>
-    !!status.value?.enabled &&
+    !!status.value &&
+    ours.value &&
     target.value !== null &&
     (target.value !== NEW_SHARE || shareNameError(newName.value) === null),
 );
@@ -128,7 +137,7 @@ async function load() {
   loading.value = true;
   try {
     status.value = await DeltaSharingApi.status();
-    shares.value = status.value.enabled ? await DeltaSharingApi.listShares() : [];
+    shares.value = ours.value ? await DeltaSharingApi.listShares() : [];
     pickDefaultTarget();
     newName.value = "";
     shareHistory.value = true;
@@ -155,7 +164,11 @@ async function add() {
   try {
     let shareId = target.value;
     if (shareId === NEW_SHARE) {
-      const created = await DeltaSharingApi.createShare(newName.value.trim());
+      const created = await DeltaSharingApi.createShare(
+        newName.value.trim(),
+        undefined,
+        remote.value ? "hub" : undefined,
+      );
       // Kept before the add, so a refused table leaves the new share picked instead of creating it again.
       keepShare(created);
       target.value = created.id;
