@@ -49,7 +49,8 @@ const label = computed(() => {
 
 const value = computed(() => {
   if (state.value === "idle") return "Type an expression to see an example result";
-  if (state.value === "loading") return "Expression valid, run the flow to see results";
+  if (state.value === "loading")
+    return "Expression valid. Run in Development mode, or fetch the input's data, to see a value";
   return instantFuncResult.value.result;
 });
 

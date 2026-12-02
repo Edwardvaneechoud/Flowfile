@@ -717,6 +717,41 @@ export const PARITY_FIXTURES: Fixture[] = [
     output: 2
   },
   {
+    name: 'pivot over a pivot column with nulls',
+    // A null label gets its own column, named "null" as core names it.
+    ordered: false,
+    steps: [
+      source(
+        1,
+        ['k', 'q', 'v'],
+        [
+          [1, 1, 2],
+          ['a', null, null],
+          [1, 2, 3]
+        ]
+      ),
+      pivotStep({ index_columns: ['k'], pivot_column: 'q', value_col: 'v', aggregations: ['sum'] })
+    ],
+    output: 2
+  },
+  {
+    name: 'pivot over a pivot column with nulls, several aggregations and no index',
+    ordered: false,
+    steps: [
+      source(
+        1,
+        ['k', 'q', 'v'],
+        [
+          [1, 1, 2, 2],
+          ['a', null, null, 'b'],
+          [1, 2, 3, null]
+        ]
+      ),
+      pivotStep({ index_columns: [], pivot_column: 'q', value_col: 'v', aggregations: ['sum', 'count', 'max'] })
+    ],
+    output: 2
+  },
+  {
     name: 'dynamic rename with a prefix',
     ordered: true,
     steps: [
@@ -860,28 +895,6 @@ export const CORE_ONLY_FIXTURES: Fixture[] = [
     steps: [
       source(1, ['k', 'q', 'v'], [[], [], []]),
       pivotStep({ index_columns: [], pivot_column: 'q', value_col: 'v', aggregations: ['sum'] })
-    ],
-    output: 2
-  },
-  {
-    name: 'pivot over a pivot column with nulls',
-    // A pivot turns each label into a column NAME, and a null is not a name.
-    bothRefuse: {
-      core: "'None' is not an instance of 'str'",
-      engine: 'cannot become a column name'
-    },
-    ordered: false,
-    steps: [
-      source(
-        1,
-        ['k', 'q', 'v'],
-        [
-          [1, 1, 2],
-          ['a', null, null],
-          [1, 2, 3]
-        ]
-      ),
-      pivotStep({ index_columns: ['k'], pivot_column: 'q', value_col: 'v', aggregations: ['sum'] })
     ],
     output: 2
   }

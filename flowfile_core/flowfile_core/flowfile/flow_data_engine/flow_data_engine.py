@@ -56,6 +56,7 @@ from flowfile_core.flowfile.flow_data_engine.join import (
     get_join_map_problems,
     get_shared_output_name_problems,
     get_undo_rename_mapping_join,
+    native_join,
     rename_df_table_for_join,
     verify_join_select_integrity,
 )
@@ -2106,7 +2107,11 @@ class FlowDataEngine:
         if duplicate_problems:
             raise ValueError("Join is not valid: " + "; ".join(duplicate_problems))
 
+        native = native_join(join_manager, self.columns, other.columns)
+
         def joined(left_lf: pl.LazyFrame, right_lf: pl.LazyFrame) -> pl.LazyFrame:
+            if native is not None:
+                return native.apply(left_lf, right_lf, join_manager.how)
             left = left_lf.select(join_manager.left_manager.get_select_cols()).rename(
                 join_manager.left_manager.get_rename_table()
             )
