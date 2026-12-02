@@ -156,7 +156,7 @@ import { showsTab } from "../../../views/ComputeView/computeTabs";
 import { useMultiUser } from "../../../composables/useMultiUser";
 import { useTheme } from "../../../composables/useTheme";
 import { useAppUpdate } from "../../../composables/useAppUpdate";
-import { useProjectStore } from "../../../stores/project-store";
+import { showsProjectTab, useProjectStore } from "../../../stores/project-store";
 import { useTutorialStore } from "../../../stores/tutorial-store";
 import { useGlobalSearchStore } from "../../../stores/global-search-store";
 import { globalSearchShortcutLabel } from "../../../features/search/globalSearchHotkey";
@@ -233,8 +233,11 @@ const items = computed(() => {
 
   const visible = (entry: INavigationRoute) => {
     if ((entry.hideInElectron || entry.dockerOnly) && isDesktopShell) return false;
-    // Projects are admin-only in docker; admins keep it even when disabled (to reach the how-to page).
-    if (entry.name === "project" && isMultiUser.value && !isAdmin) return false;
+    if (
+      entry.name === "project" &&
+      !showsProjectTab(isMultiUser.value, isAdmin, projectStore.featureAvailable)
+    )
+      return false;
     // A workspace is a server's (docker or server mode); a pip install has none.
     if (entry.name === "workspace" && !isMultiUser.value) return false;
     return showsTab(entry, isAdmin, hub.joined);
