@@ -137,6 +137,33 @@
             </label>
           </div>
           <div
+            v-if="pickedTableIds.length"
+            class="picked-bar"
+            role="status"
+            data-testid="catalog-picked-bar"
+          >
+            <span class="picked-count">{{ pickedCountLabel }}</span>
+            <button
+              v-if="dashboardAi.shown"
+              class="btn btn-primary btn-sm"
+              :disabled="dashboardAi.disabled"
+              :title="dashboardAi.title"
+              data-testid="catalog-picked-dashboard"
+              @click="buildDashboardFrom(pickedTableIds)"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Build dashboard
+            </button>
+            <button
+              class="btn btn-secondary btn-sm"
+              title="Clear selection"
+              aria-label="Clear selection"
+              data-testid="catalog-picked-clear"
+              @click="tablePicks.clear()"
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+          <div
             v-if="!catalogStore.treeLoaded && catalogStore.overviewFailed"
             class="overview-error"
           >
@@ -659,6 +686,10 @@ import VisualizationEditor from "./VisualizationEditor.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import { useResourceSharing } from "../../composables/useResourceSharing";
 import { useAuthStore } from "../../stores/auth-store";
+import { useAiStore } from "../../stores/ai-store";
+import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
+import { MAX_AI_SOURCES, tableIdsQuery } from "../DashboardsView/aiSourceScope";
+import { useTablePicks } from "./tablePicks";
 import { useWritableNamespaces } from "../../composables/useWritableNamespaces";
 import {
   byPlace,
@@ -980,7 +1011,7 @@ const vizEditorSource = ref<VizSourceDescriptor | null>(null);
 
 // Right-click context menu for catalog tables
 const tableMenu = ref<{ table: CatalogTable; x: number; y: number } | null>(null);
-const tableMenuOptions: ContextMenuOption[] = [
+const SINGLE_TABLE_MENU: ContextMenuOption[] = [
   { label: "View table", action: "view" },
   { label: "Use in flow", action: "read" },
   { label: "Insert into notebook", action: "notebook" },
@@ -988,6 +1019,76 @@ const tableMenuOptions: ContextMenuOption[] = [
   { label: "Create visual", action: "visuals" },
   { label: "Copy reference", action: "copy" },
 ];
+
+// Cmd/Ctrl- and Shift-click pick several tables in the tree; a right-click on one acts on them all.
+const tablePicks = useTablePicks();
+const pickedTableIds = computed(() => tablePicks.state.value.picked);
+const pickedCountLabel = computed(() =>
+  pickedTableIds.value.length === 1
+    ? "1 table selected"
+    : `${pickedTableIds.value.length} tables selected`,
+);
+const tablesInTree = computed(() => {
+  const byId = new Map<number, CatalogTable>();
+  const visit = (node: NamespaceTree) => {
+    for (const table of node.tables ?? []) byId.set(table.id, table);
+    node.children.forEach(visit);
+  };
+  catalogStore.tree.forEach(visit);
+  return byId;
+});
+watch(tablesInTree, (tables) => tablePicks.keepOnly(new Set(tables.keys())));
+
+const aiStore = useAiStore();
+const aiDashboardStore = useAiDashboardStore();
+// The AI dashboard builder reads this machine's tables only, at most MAX_AI_SOURCES of them.
+const aiSourceIds = (ids: number[]) =>
+  ids.filter((id) => {
+    const table = tablesInTree.value.get(id);
+    return table !== undefined && !isHubRow(table);
+  });
+const dashboardAi = computed(() => {
+  const count = aiSourceIds(pickedTableIds.value).length;
+  const shown = !aiStore.aiDisabled && aiDashboardStore.available;
+  const title =
+    count === 0
+      ? "A hub's tables cannot be read by the AI dashboard builder"
+      : count > MAX_AI_SOURCES
+        ? `The AI dashboard builder reads up to ${MAX_AI_SOURCES} tables at once`
+        : "Open a new dashboard and build it with AI from these tables";
+  return { shown, disabled: count === 0 || count > MAX_AI_SOURCES, count, title };
+});
+
+const tableMenuOptions = computed<ContextMenuOption[]>(() => {
+  const table = tableMenu.value?.table;
+  if (!table) return [];
+  if (pickedTableIds.value.length > 1 && tablePicks.isPicked(table.id)) {
+    const { shown, disabled, count } = dashboardAi.value;
+    const options: ContextMenuOption[] = [];
+    if (shown) {
+      options.push({
+        label:
+          count > MAX_AI_SOURCES
+            ? `Build dashboard with AI (up to ${MAX_AI_SOURCES} tables)`
+            : `Build dashboard with AI (${count} ${count === 1 ? "table" : "tables"})`,
+        action: "dashboard-ai",
+        disabled,
+      });
+    }
+    options.push({ label: "Copy references", action: "copy-all" });
+    options.push({ label: "Clear selection", action: "clear-picks" });
+    return options;
+  }
+  if (!dashboardAi.value.shown || isHubRow(table)) return SINGLE_TABLE_MENU;
+  return [...SINGLE_TABLE_MENU, { label: "Build dashboard with AI", action: "dashboard-ai" }];
+});
+
+function buildDashboardFrom(ids: number[]) {
+  const tables = aiSourceIds(ids);
+  if (!tables.length || tables.length > MAX_AI_SOURCES) return;
+  tablePicks.clear();
+  router.push({ name: "dashboard-new", query: { ai: "1", tables: tableIdsQuery(tables) } });
+}
 
 // Right-click context menu for catalog models (artifacts)
 const artifactMenu = ref<{ artifact: GlobalArtifact; x: number; y: number } | null>(null);
@@ -1196,6 +1297,18 @@ function onTableContextMenu(payload: { table: CatalogTable; x: number; y: number
 function onTableMenuSelect(action: string) {
   const table = tableMenu.value?.table;
   if (!table) return;
+  if (action === "dashboard-ai") {
+    buildDashboardFrom(tablePicks.isPicked(table.id) ? pickedTableIds.value : [table.id]);
+    return;
+  }
+  if (action === "copy-all") {
+    copyTableReferences(pickedTableIds.value);
+    return;
+  }
+  if (action === "clear-picks") {
+    tablePicks.clear();
+    return;
+  }
   if (action === "view") selectTable(table.id);
   else if (action === "read") createReadInFlow(table);
   else if (action === "notebook") openReadInNotebook(table);
@@ -1221,6 +1334,16 @@ async function copyTableReference(table: CatalogTable) {
   const ok = await copyToClipboard(ref);
   if (ok) ElMessage.success(`Copied ${ref}`);
   else ElMessage.error("Failed to copy reference");
+}
+
+async function copyTableReferences(ids: number[]) {
+  const refs = ids
+    .map((id) => tablesInTree.value.get(id))
+    .filter((t): t is CatalogTable => t !== undefined)
+    .map((t) => buildTableRef(tableReference(t)));
+  const ok = await copyToClipboard(refs.join("\n"));
+  if (ok) ElMessage.success(`Copied ${refs.length} references`);
+  else ElMessage.error("Failed to copy references");
 }
 
 function onArtifactContextMenu(payload: { artifact: GlobalArtifact; x: number; y: number }) {
@@ -2157,6 +2280,10 @@ onMounted(async () => {
   // Pin the route's tab before the overview loads, or the store's previous (or default)
   // tab renders first and the page visibly jumps once the data arrives.
   catalogStore.activeTab = routeTab();
+  // The table menu offers the AI dashboard builder only once the providers say AI is set up.
+  if (!aiStore.providers.length && !aiStore.providersLoading) {
+    aiStore.loadProviders().catch(() => undefined);
+  }
   // A cached overview that holds the route's items shows them now; a stale one refreshes underneath.
   const appliedFromCache = cachedOverviewHoldsRoute();
   if (appliedFromCache) applyRouteToStore();
@@ -3316,6 +3443,27 @@ onUnmounted(() => {
 
 .unavailable-toggle input {
   margin: 0;
+}
+
+.picked-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
+  font-size: var(--font-size-xs);
+}
+
+.picked-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
 }
 
 /* ========== Tree / List Containers ========== */

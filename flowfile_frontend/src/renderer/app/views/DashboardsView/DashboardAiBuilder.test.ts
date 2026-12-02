@@ -3,6 +3,7 @@
 // says once the page is placed or when it could not be.
 
 import { createPinia, setActivePinia } from "pinia";
+import { h, type FunctionalComponent } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { element, mountIn, settle, text } from "../../__fixtures__/mount";
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   ai: { aiDisabled: false, hasConfiguredProvider: true, sendsData: true },
   convert: vi.fn(),
   tables: [] as Record<string, unknown>[],
+  tree: [] as Record<string, unknown>[],
 }));
 
 vi.mock("../../api/ai.api", () => ({
@@ -52,6 +54,9 @@ vi.mock("../../stores/catalog-store", () => ({
     get allTables() {
       return mocks.tables;
     },
+    get tree() {
+      return mocks.tree;
+    },
     loadAllTables: mocks.loadAllTables,
   }),
 }));
@@ -60,9 +65,22 @@ import DashboardAiBuilder, { type PlacedPage } from "./DashboardAiBuilder.vue";
 import type { BuiltPage } from "./aiDashboard";
 import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
 
+// A select whose choice a test makes by dispatching a `pick` event carrying the value.
+const selectStub: FunctionalComponent = (_, { attrs, slots }) =>
+  h(
+    "div",
+    {
+      ...attrs,
+      onPick: (event: CustomEvent) =>
+        (attrs["onUpdate:modelValue"] as ((value: unknown) => void) | undefined)?.(event.detail),
+    },
+    slots.default?.(),
+  );
+selectStub.inheritAttrs = false;
+
 const STUBS = {
   "el-dialog": element("div"),
-  "el-select": element("div"),
+  "el-select": selectStub,
   "el-option-group": element("div"),
   "el-option": element("div"),
   "el-button": element("button"),
@@ -141,9 +159,27 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.ai = { aiDisabled: false, hasConfiguredProvider: true, sendsData: true };
   mocks.tables = [
-    { id: 1, name: "orders", full_table_name: "sales.orders", table_type: "physical" },
-    { id: 2, name: "top_customers", table_type: "virtual", sql_query: "SELECT 1" },
-    { id: 3, name: "remote", table_type: "physical", source: "hub" },
+    { id: 1, name: "orders", namespace_id: 11, table_type: "physical" },
+    {
+      id: 2,
+      name: "top_customers",
+      namespace_id: 11,
+      table_type: "virtual",
+      sql_query: "SELECT 1",
+    },
+    { id: 3, name: "remote", namespace_id: -5, table_type: "physical", source: "hub" },
+    { id: 4, name: "tickets", namespace_id: 21, table_type: "physical" },
+    { id: 5, name: "agents", namespace_id: 21, table_type: "physical" },
+  ];
+  const ns = (id: number, name: string, children: Record<string, unknown>[] = []) => ({
+    id,
+    name,
+    children,
+  });
+  mocks.tree = [
+    ns(10, "Sales", [ns(11, "retail")]),
+    ns(20, "Support", [ns(21, "desk")]),
+    { ...ns(-4, "Hub", [ns(-5, "shared")]), source: "hub" },
   ];
   mocks.planDashboard.mockResolvedValue(plan());
   mocks.generateChart.mockResolvedValue(chart());
@@ -152,14 +188,56 @@ beforeEach(() => {
 });
 
 describe("the form", () => {
-  it("lists tables and saved queries apart, without hub tables", async () => {
+  it("lists tables and saved queries by schema, without hub tables", async () => {
     const { find } = await mountBuilder();
     const options = text(find("dashboard-ai-sources"));
     expect(options).toContain("orders");
-    expect(options).toContain("sales.orders");
-    expect(options).toContain("top_customers");
+    expect(options).toContain("top_customerssaved query");
+    expect(options).toContain("tickets");
     expect(options).not.toContain("remote");
+    const groups = Array.from(find("dashboard-ai-sources")!.children).map((g) =>
+      g.getAttribute("label"),
+    );
+    expect(groups).toEqual(["Sales.retail", "Support.desk"]);
     expect(mocks.loadProviders).toHaveBeenCalled();
+  });
+
+  it("narrows the list to a catalog or schema and keeps what is selected", async () => {
+    const { find, click } = await mountBuilder();
+    const scope = find("dashboard-ai-scope")!;
+    expect(text(scope)).toContain("All of Sales");
+    expect(text(scope)).toContain("Support.desk");
+    expect(text(scope)).not.toContain("Hub");
+    scope.dispatchEvent(new CustomEvent("pick", { detail: "schema:21" }));
+    await settle();
+    const options = text(find("dashboard-ai-sources"));
+    expect(options).toContain("tickets");
+    expect(options).toContain("orders");
+    expect(options).not.toContain("top_customers");
+    expect(text(find("dashboard-ai-add-scope"))).toBe("Add all 2");
+    await click("dashboard-ai-add-scope");
+    expect(find("dashboard-ai-sources")!.getAttribute("modelvalue")).toBe("1,5,4");
+    expect(find("dashboard-ai-add-scope")).toBeNull();
+  });
+
+  it("does not add a whole schema past the limit", async () => {
+    mocks.tables = Array.from({ length: 7 }, (_, i) => ({
+      id: 100 + i,
+      name: `t${i}`,
+      namespace_id: 21,
+      table_type: "physical",
+    })).concat([{ id: 1, name: "orders", namespace_id: 11, table_type: "physical" }]);
+    const { find } = await mountBuilder();
+    find("dashboard-ai-scope")!.dispatchEvent(new CustomEvent("pick", { detail: "catalog:20" }));
+    await settle();
+    const add = find("dashboard-ai-add-scope") as HTMLButtonElement;
+    expect(text(add)).toBe("Add all 7");
+    expect(add.disabled).toBe(true);
+  });
+
+  it("opens with the tables it was given, leaving out any it cannot read", async () => {
+    const { find } = await mountBuilder({ initialTableIds: [4, 3, 1, 99] });
+    expect(find("dashboard-ai-sources")!.getAttribute("modelvalue")).toBe("4,1");
   });
 
   it("offers Build only with a table and a question", async () => {
