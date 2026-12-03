@@ -305,8 +305,9 @@ class VirtualTableService:
         sql_query: str,
         namespace_id: int | None = None,
         description: str | None = None,
+        schema: list[dict] | None = None,
     ) -> CatalogTableOut:
-        """Create a query-based virtual table from a SQL expression."""
+        """Create a query-based virtual table from a SQL expression; ``schema`` given, the query is not run."""
         from flowfile_core.flowfile.sources.external_sources.sql_source.sql_source import (
             UnsafeSQLError,
             validate_sql_query,
@@ -319,12 +320,13 @@ class VirtualTableService:
 
         self._tables.validate_table_registration(name, namespace_id)
 
-        sql = self._require_sql()
-        result = sql.execute_sql_query(sql_query, max_rows=1)
-        if result.error:
-            raise ValueError(f"SQL query failed: {result.error}")
-
-        schema_list = [{"name": c, "dtype": d} for c, d in zip(result.columns, result.dtypes, strict=False)]
+        if schema is not None:
+            schema_list = schema
+        else:
+            result = self._require_sql().execute_sql_query(sql_query, max_rows=1)
+            if result.error:
+                raise ValueError(f"SQL query failed: {result.error}")
+            schema_list = [{"name": c, "dtype": d} for c, d in zip(result.columns, result.dtypes, strict=False)]
         schema_json = json.dumps(schema_list) if schema_list else None
 
         table = CatalogTable(

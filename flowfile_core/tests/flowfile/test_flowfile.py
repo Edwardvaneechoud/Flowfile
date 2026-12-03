@@ -976,6 +976,33 @@ def test_add_pivot(execution_location):
     handle_run_info(run_info)
 
 
+@pytest.mark.parametrize('aggregation, expected_null_bucket', [('sum', [2, 0]), ('first', [2, None])])
+def test_add_pivot_null_pivot_value(aggregation, expected_null_bucket):
+    graph = create_graph()
+    add_manual_input(graph, data=[{'g': 'a', 'p': 'x', 'v': 1}, {'g': 'a', 'p': None, 'v': 2},
+                                  {'g': 'b', 'p': 'x', 'v': 3}])
+    add_node_promise_on_type(graph, 'pivot', 2)
+    add_connection(graph, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    pivot_input = transform_schema.PivotInput(pivot_column='p', value_col='v', index_columns=['g'],
+                                              aggregations=[aggregation])
+    graph.add_pivot(input_schema.NodePivot(flow_id=1, node_id=2, pivot_input=pivot_input))
+
+    predicted_df = graph.get_node(2).get_predicted_resulting_data()
+    assert set(predicted_df.columns) == {'g', 'x', 'null'}
+    handle_run_info(graph.run_graph())
+    result = graph.get_node(2).get_resulting_data().data_frame.collect().sort('g')
+    assert set(result.columns) == set(predicted_df.columns)
+    assert result['null'].to_list() == expected_null_bucket
+
+
+def test_pivot_null_bucket_excludes_truncated_literal_null():
+    keys = [None, *(f'k{i:03}' for i in range(199)), 'null']
+    data = FlowDataEngine(pl.DataFrame({'g': ['a'] * 200 + ['b'], 'p': keys, 'v': [1] * 201}).lazy())
+    pivot = transform_schema.PivotInput(index_columns=['g'], pivot_column='p', value_col='v', aggregations=['sum'])
+    result = data.do_pivot(pivot).data_frame.collect().sort('g')
+    assert result['null'].to_list() == [1, 0]
+
+
 def test_pivot_schema_callback():
     graph = create_graph()
     input_data = (FlowDataEngine.create_random(10000).apply_flowfile_formula('random_int(0, 4)', 'groups')

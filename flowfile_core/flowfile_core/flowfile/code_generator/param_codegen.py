@@ -16,6 +16,7 @@ strings) degrades back to the literal ``${name}`` form, reported to the caller.
 """
 
 import io
+import keyword
 import re
 import tokenize
 from typing import Any
@@ -34,9 +35,8 @@ def param_sentinel(name: str) -> str:
 
 
 def codegen_parameters(parameters: list[FlowParameter]) -> list[FlowParameter]:
-    """Parameters usable as function arguments (name must be a valid identifier)."""
-    # TODO: reject Python keywords too (keyword.iskeyword); a param named class/return emits an invalid signature.
-    return [p for p in parameters if _IDENTIFIER_RE.match(p.name)]
+    """Parameters usable as function arguments (name must be a valid identifier and not a keyword)."""
+    return [p for p in parameters if _IDENTIFIER_RE.match(p.name) and not keyword.iskeyword(p.name)]
 
 
 def apply_param_sentinels(nodes_settings: list[Any], parameters: list[FlowParameter]) -> list:

@@ -1083,6 +1083,8 @@ export class FlowToPolarsConverter {
     this.addCode(`    .to_series()`)
     this.addCode(`    .to_list()`)
     this.addCode(`)`)
+    this.addCode(`# a null label becomes the column "null"`)
+    this.addCode(`_pivot_names = ["null" if _val is None else _val for _val in _pivot_values]`)
 
     const groupCols = [...indexColumns, pivotColumn]
     this.addCode(`_pivot_grouped = _pivot_src.group_by(${toPythonValue(groupCols)}).agg([`)
@@ -1108,7 +1110,8 @@ export class FlowToPolarsConverter {
       this.addCode(`    pl.col(${toPythonValue(col)}),`)
     }
     this.addCode(`]).agg([`)
-    const cell = `pl.col(_agg).filter(pl.col(${toPythonValue(pivotColumn)}) == _val).first()`
+    const pivotCol = `pl.col(${toPythonValue(pivotColumn)})`
+    const cell = `pl.col(_agg).filter(${pivotCol}.is_null() if _val is None else ${pivotCol} == _val).first()`
     if (zeroFilled.length > 0) {
       this.addCode(`    (`)
       this.addCode(`        ${cell}.fill_null(0)`)
@@ -1118,8 +1121,8 @@ export class FlowToPolarsConverter {
     } else {
       this.addCode(`    ${cell}`)
     }
-    this.addCode(`    .alias(f"{_val}_{_agg}" if len(_pivot_aggs) > 1 else str(_val))`)
-    this.addCode(`    for _val in _pivot_values`)
+    this.addCode(`    .alias(f"{_name}_{_agg}" if len(_pivot_aggs) > 1 else _name)`)
+    this.addCode(`    for _val, _name in zip(_pivot_values, _pivot_names)`)
     this.addCode(`    for _agg in _pivot_aggs`)
     this.addCode(`])`)
     if (indexColumns.length === 0) {

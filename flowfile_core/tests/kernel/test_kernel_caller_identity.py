@@ -23,6 +23,7 @@ from flowfile_core.auth.jwt import (
 )
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.kernel.models import managed_kernel_id
 
 DESKTOP_MODES = ("electron", "package")
 SERVER_MODES = ("docker", "server")
@@ -47,7 +48,12 @@ def kernel_of():
     made: list[tuple[str, int]] = []
 
     def _make(
-        *, disabled: bool = False, delete_owner: bool = False, is_admin: bool = False, token_id: str | None = "t1"
+        *,
+        disabled: bool = False,
+        delete_owner: bool = False,
+        is_admin: bool = False,
+        token_id: str | None = "t1",
+        polars_code: bool = False,
     ) -> str:
         suffix = uuid.uuid4().hex[:8]
         with get_db_context() as db:
@@ -56,7 +62,7 @@ def kernel_of():
             )
             db.add(owner)
             db.commit()
-            kernel_id = f"kernel-{suffix}"
+            kernel_id = managed_kernel_id(owner.id) if polars_code else f"kernel-{suffix}"
             db.add(db_models.Kernel(id=kernel_id, name="k", user_id=owner.id, token_id=token_id))
             db.commit()
             made.append((kernel_id, owner.id))
@@ -218,6 +224,25 @@ def test_a_log_line_is_taken_from_a_kernel_with_its_token(kernel_of, mode):
     assert client.post("/raw_logs", json=line, headers={"X-Internal-Token": get_internal_token()}).status_code == 404
     assert client.post("/raw_logs", json=line, headers=_bearer(kernel_of(token_id=None))).status_code == 401
     assert client.post("/raw_logs", json=line).status_code == 401
+
+
+@pytest.mark.parametrize("name", [*DESKTOP_MODES, *SERVER_MODES])
+def test_a_polars_code_kernels_token_opens_nothing_in_any_mode(kernel_of, mode, name):
+    """Flowfile picks that kernel for whoever runs a flow, so the code in it may be another person's."""
+    mode(name)
+    kernel_id = kernel_of(polars_code=True)
+    line = {"flowfile_flow_id": -987654, "log_message": "x", "log_type": "INFO"}
+    client = TestClient(main.app)
+
+    own_kernel = kernel_of()
+    for route in ("/catalog/namespaces", "/catalog/tables", "/artifacts/names"):
+        assert _status(_bearer(kernel_id), route) == 403
+        assert _status(_bearer(own_kernel), route) == 200, "a kernel the person made is answered as before"
+    assert _status({"Authorization": f"Bearer {_token(kernel_id)}"}) == 403
+    assert client.post("/raw_logs", json=line, headers=_bearer(kernel_id)).status_code == 403
+    with get_db_context() as db, pytest.raises(HTTPException) as refused:
+        kernel_caller(_token(kernel_id), db)
+    assert refused.value.status_code == 403
 
 
 @pytest.mark.parametrize("name", DESKTOP_MODES)

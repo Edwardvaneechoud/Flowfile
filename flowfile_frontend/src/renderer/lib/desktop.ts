@@ -504,6 +504,12 @@ export const desktop = {
     await relaunch();
   },
 
+  /** Close pop-outs, stop the sidecars and relaunch, so core starts on a staged catalog restore. */
+  async relaunchApp(): Promise<void> {
+    if (!isDesktop) return;
+    await invoke<void>("relaunch_app");
+  },
+
   /** Relaunch the app — the recovery exit after a failed install, sidecars already down. */
   async restartApp(): Promise<void> {
     if (!isDesktop) return;

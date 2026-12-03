@@ -317,10 +317,13 @@
           :key="'t-' + table.id"
           class="tree-table"
           :class="{
-            selected: selectedTableId === table.id,
+            selected: picks.state.value.picked.length
+              ? picks.isPicked(table.id)
+              : selectedTableId === table.id,
             'file-missing': table.table_type !== 'virtual' && table.file_exists === false,
           }"
-          @click.stop="$emit('selectTable', table.id)"
+          :aria-selected="picks.isPicked(table.id) || undefined"
+          @click.stop="onTableClick(table, $event)"
           @contextmenu.prevent.stop="onTableContextMenu(table, $event)"
         >
           <i
@@ -462,6 +465,7 @@ import ExternalCatalogBadge from "./ExternalCatalogBadge.vue";
 import { utcTime } from "./externalCatalog";
 import { hubFlowVersionTitle, isHubRow, unavailableReason } from "./hubRows";
 import { useResourceSharing } from "../../composables/useResourceSharing";
+import { useTablePicks } from "./tablePicks";
 
 const { isMultiUser, isOwned, canManage, canShare } = useResourceSharing();
 
@@ -548,7 +552,27 @@ const isHub = computed(() => isHubRow(props.node));
 // Why this Flowfile cannot use a hub catalog's tables; the row shows only under "Show unavailable".
 const reason = computed(() => unavailableReason(props.node));
 
+const picks = useTablePicks();
+
+// Cmd/Ctrl-click toggles a table into the multi-selection, Shift-click picks the range in this schema.
+function onTableClick(table: CatalogTable, event: MouseEvent) {
+  const toggle = event.metaKey || event.ctrlKey;
+  if (!toggle && !event.shiftKey) {
+    picks.clear();
+    emit("selectTable", table.id);
+    return;
+  }
+  picks.pick({
+    id: table.id,
+    siblings: visibleTables.value.map((t) => t.id),
+    range: event.shiftKey && !toggle,
+    open: props.selectedTableId,
+  });
+}
+
+// A right-click outside the selection acts on that table alone.
 function onTableContextMenu(table: CatalogTable, event: MouseEvent) {
+  if (!picks.isPicked(table.id)) picks.clear();
   emit("tableContextMenu", { table, x: event.clientX, y: event.clientY });
 }
 

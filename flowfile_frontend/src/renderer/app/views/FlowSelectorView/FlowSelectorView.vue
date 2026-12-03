@@ -671,7 +671,6 @@ defineExpose({
   overflow-x: auto;
   overflow-y: hidden;
   background-color: var(--color-background-secondary);
-  border-bottom: 1px solid var(--color-border-primary);
   height: 34px;
   padding-left: var(--spacing-1);
   scrollbar-width: none;

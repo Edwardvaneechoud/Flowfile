@@ -44,6 +44,25 @@ if TYPE_CHECKING:
 
 
 _PLUGIN_LOAD_ERROR = "error loading dynamic library"
+LOG_PLANS_ENV_VAR = "FLOWFILE_LOG_PLANS"
+
+
+def _log_plan(flowfile_logger: Logger, lf: pl.LazyFrame, doing: str) -> None:
+    """With ``FLOWFILE_LOG_PLANS`` on (``1``/``true``/``yes``/``on``), log the plan Polars runs for this job.
+
+    ``doing`` says what the job does with the plan. The text is ``LazyFrame.explain()``, the plan as the optimiser
+    leaves it: a pushed-down filter sits at its scan and a scan names the columns it reads (``PROJECT 3/16
+    COLUMNS``). A row limit the optimiser moved into a join is not printed there, so *doing* names it. Optimising
+    resolves the plan's scans a second time (a Delta scan reads its log), which is why this is off unless asked
+    for. A plan that cannot be explained logs why, and the job goes on.
+    """
+    if os.environ.get(LOG_PLANS_ENV_VAR, "").strip().lower() not in ("1", "true", "yes", "on"):
+        return
+    try:
+        plan = lf.explain()
+    except Exception as e:
+        plan = f"<the plan could not be explained: {e}>"
+    flowfile_logger.info(f"Plan Polars runs ({doing}):\n{plan}")
 
 
 def _is_load_failure(exc: Exception) -> bool:
@@ -372,11 +391,14 @@ def submit_result(
     not the file's, because an unregistered extension dtype reads back from IPC as its storage type.
     """
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
-    flowfile_logger.info(f"Starting submit ({'materialised' if materialise else 'deferred'})")
+    held = "materialised" if materialise else "deferred"
+    reads = "" if materialise or preview_rows is None else f", collecting its first {preview_rows} rows"
+    flowfile_logger.info(f"Starting submit ({held}{reads})")
     try:
         lf = _load_plan(polars_serializable_object)
         schema = lf.collect_schema()
         if materialise:
+            _log_plan(flowfile_logger, lf, "collecting every row to store the result")
             df = lf.collect()
             with environment_failures():
                 df.write_ipc(file_path)
@@ -384,7 +406,10 @@ def submit_result(
             head = df.head(preview_rows) if preview_rows is not None else None
         else:
             row_count = None
-            head = lf.head(preview_rows).collect() if preview_rows is not None else None
+            head = None
+            if preview_rows is not None:
+                _log_plan(flowfile_logger, lf.head(preview_rows), f"collecting the first {preview_rows} rows")
+                head = lf.head(preview_rows).collect()
         sample = sample_stream(head) if head is not None else None
     except BaseException as e:
         flowfile_logger.error(f"Error during submit: {str(e)}")
@@ -681,6 +706,7 @@ def calculate_number_of_records(
     polars_serializable_object_io = io.BytesIO(polars_serializable_object)
     try:
         lf = _load_plan(polars_serializable_object_io)
+        _log_plan(flowfile_logger, lf.select(pl.len()), "counting the rows")
         n_records = lf.select(pl.len()).collect()[0, 0]
         queue.put(n_records)
         flowfile_logger.debug("Number of records calculation completed successfully")
@@ -980,6 +1006,7 @@ def write_delta(
         flowfile_logger.info(f"Starting write_delta operation to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
         lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         wrote = _write_delta(
             df,
@@ -1070,6 +1097,7 @@ def merge_delta(
         flowfile_logger.info(f"Starting merge_delta ({merge_mode}) to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
         lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         wrote = merge_into_delta(
             df,
@@ -1158,6 +1186,7 @@ def scd2_delta(
         flowfile_logger.info(f"Starting scd2_delta to: {output_path}{catalog_table}")
         storage_options = _resolve_storage_options(storage_payload)
         lf = pl.LazyFrame.deserialize(io.BytesIO(polars_serializable_object))
+        _log_plan(flowfile_logger, lf, "collecting every row to write the Delta table")
         df = lf.collect()
         result = scd2_into_delta(
             df,

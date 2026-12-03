@@ -121,6 +121,9 @@ In the node settings panel, the kernel dropdown shows all available kernels with
 !!! warning "Kernel Required"
     A running kernel is required to execute Python code. If no kernel is selected or the selected kernel is stopped, a warning message appears with instructions.
 
+!!! note "On a multi-user server"
+    A step runs only on a kernel of the person who runs the flow. When a flow you opened, scheduled or read through a virtual table names someone else's kernel, the step fails with `Kernel '<id>' belongs to another user`. Pick one of your own kernels in the node's settings.
+
 ### Notebook Editor
 
 The code editor uses a Jupyter-style notebook interface with multiple cells. Each cell can be executed independently.

@@ -48,11 +48,6 @@
             <i class="fa-solid fa-arrows-rotate" :class="{ 'fa-spin': refreshing }"></i>
           </button>
         </el-tooltip>
-        <el-tooltip content="About the Catalog" placement="bottom" :show-after="400">
-          <button class="catalog-tab info-btn" @click="showInfoModal = true">
-            <i class="fa-solid fa-circle-info"></i>
-          </button>
-        </el-tooltip>
       </template>
     </div>
 
@@ -120,6 +115,13 @@
                 <el-dropdown-item @click="showCreateVirtualTable = true">
                   <i class="fa-solid fa-bolt fa-fw"></i> Create virtual table
                 </el-dropdown-item>
+                <el-dropdown-item
+                  divided
+                  data-testid="catalog-new-samples"
+                  @click="sampleDataStore.open()"
+                >
+                  <i class="fa-solid fa-flask fa-fw"></i> Sample data…
+                </el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -133,6 +135,36 @@
               <input v-model="showUnavailable" type="checkbox" />
               <span>Show unavailable</span>
             </label>
+          </div>
+          <div
+            v-if="pickedTableIds.length"
+            class="picked-bar"
+            role="status"
+            data-testid="catalog-picked-bar"
+          >
+            <span class="picked-count">{{ pickedCountLabel }}</span>
+            <button
+              v-if="dashboardAi.shown"
+              class="btn btn-primary btn-sm"
+              :disabled="dashboardAi.disabled"
+              :title="dashboardAi.title"
+              data-testid="catalog-picked-dashboard"
+              @click="buildDashboardFrom(pickedTableIds)"
+            >
+              <i class="fa-solid fa-wand-magic-sparkles"></i> Build dashboard
+              <template v-if="dashboardAi.leftOut && !dashboardAi.disabled">
+                ({{ dashboardAi.count }} of {{ pickedTableIds.length }})
+              </template>
+            </button>
+            <button
+              class="btn btn-secondary btn-sm"
+              title="Clear selection"
+              aria-label="Clear selection"
+              data-testid="catalog-picked-clear"
+              @click="tablePicks.clear()"
+            >
+              <i class="fa-solid fa-xmark"></i>
+            </button>
           </div>
           <div
             v-if="!catalogStore.treeLoaded && catalogStore.overviewFailed"
@@ -149,10 +181,10 @@
             </button>
             <button
               class="btn btn-secondary btn-sm"
-              :disabled="demoBusy"
-              @click="handleLoadDemoData"
+              data-testid="catalog-empty-samples"
+              @click="sampleDataStore.open()"
             >
-              <i class="fa-solid fa-flask"></i> Load demo data
+              <i class="fa-solid fa-flask"></i> Browse sample data
             </button>
           </div>
           <div v-else>
@@ -594,95 +626,7 @@
       />
     </Teleport>
 
-    <!-- Info Modal -->
-    <el-dialog
-      v-model="showInfoModal"
-      title="About the Catalog"
-      width="600px"
-      :append-to-body="true"
-    >
-      <div class="info-modal-content">
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-folder-tree"></i>
-            <h4>Organization</h4>
-          </div>
-          <p>
-            Flows and tables are organized into <strong>catalogs</strong> and
-            <strong>schemas</strong>. Use catalogs for broad groupings (e.g. by team or domain) and
-            schemas for finer separation within them.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-clock-rotate-left"></i>
-            <h4>Run history</h4>
-          </div>
-          <p>
-            Every registered flow tracks its executions automatically. View status, duration, and
-            node-level progress for each run, or open a snapshot to inspect a past state.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-table"></i>
-            <h4>Tables &amp; artifacts</h4>
-          </div>
-          <p>
-            Register datasets as catalog tables to preview and track them centrally. Artifacts
-            produced by flows are versioned and linked back to the run that created them.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-bolt"></i>
-            <h4>Virtual Flow Tables</h4>
-          </div>
-          <p>
-            Virtual flow tables do not store data on disk. When queried, they execute a registered
-            flow on-demand to produce results. They appear with a
-            <strong>bolt</strong> icon and a <strong>virtual</strong> badge in the catalog tree.
-            Optimized virtual tables can push query predicates into the flow for faster execution.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-calendar-days"></i>
-            <h4>Schedules</h4>
-          </div>
-          <p>
-            Automate flow execution with cron-based or table-trigger schedules. Monitor active runs
-            and manage schedules from the Schedules tab.
-          </p>
-        </div>
-        <div class="info-card">
-          <div class="info-card-header">
-            <i class="fa-solid fa-flask"></i>
-            <h4>Demo data</h4>
-          </div>
-          <p>
-            Load a self-contained <strong>Demo</strong> catalog with sample tables and a daily
-            foreign-exchange sync flow to explore Flowfile. Remove it again at any time.
-          </p>
-          <button
-            v-if="!hasDemoCatalog"
-            class="btn btn-primary btn-sm demo-card-btn"
-            :disabled="demoBusy"
-            @click="handleLoadDemoData"
-          >
-            <i class="fa-solid fa-flask"></i> Load demo data
-          </button>
-          <button
-            v-else
-            class="btn btn-ghost btn-sm demo-card-btn"
-            :disabled="demoBusy"
-            @click="handleRemoveDemoData"
-          >
-            <i class="fa-solid fa-broom"></i> Remove demo data
-          </button>
-        </div>
-      </div>
-    </el-dialog>
+    <SampleDataDialog @open-namespace="selectNamespace" />
   </div>
 </template>
 
@@ -699,6 +643,7 @@ import { useProjectStore } from "../../stores/project-store";
 import { useSemanticModelStore } from "../../stores/semantic-model-store";
 import { useNotebookStore } from "../../stores/notebook-store";
 import { useSqlEditorStore } from "../../stores/sql-editor-store";
+import { useSampleDataStore } from "../../stores/sample-data-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { usePresentationStore } from "../../stores/presentation-store";
@@ -738,11 +683,16 @@ import VisualsPanel from "./VisualsPanel.vue";
 import ApisPanel from "./ApisPanel.vue";
 import CustomNodesPanel from "./CustomNodesPanel.vue";
 import CommunityNodesPanel from "./CommunityNodesPanel.vue";
+import SampleDataDialog from "./samples/SampleDataDialog.vue";
 import VisualizationViewer from "./VisualizationViewer.vue";
 import VisualizationEditor from "./VisualizationEditor.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import { useResourceSharing } from "../../composables/useResourceSharing";
 import { useAuthStore } from "../../stores/auth-store";
+import { useAiStore } from "../../stores/ai-store";
+import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
+import { MAX_AI_SOURCES, tableIdsQuery } from "../DashboardsView/aiSourceScope";
+import { useTablePicks } from "./tablePicks";
 import { useWritableNamespaces } from "../../composables/useWritableNamespaces";
 import {
   byPlace,
@@ -752,7 +702,6 @@ import {
   isOffered,
   offersNew,
   showsPlaces,
-  withoutHubRows,
 } from "./hubRows";
 import {
   OpenFromHubCancelled,
@@ -918,7 +867,6 @@ const filteredFavorites = computed(() => {
 });
 
 // Modal state
-const showInfoModal = ref(false);
 
 // Tree panel collapse is a per-browser convenience, so it lives in localStorage.
 const TREE_COLLAPSED_KEY = "flowfile-catalog-tree-collapsed";
@@ -1066,7 +1014,7 @@ const vizEditorSource = ref<VizSourceDescriptor | null>(null);
 
 // Right-click context menu for catalog tables
 const tableMenu = ref<{ table: CatalogTable; x: number; y: number } | null>(null);
-const tableMenuOptions: ContextMenuOption[] = [
+const SINGLE_TABLE_MENU: ContextMenuOption[] = [
   { label: "View table", action: "view" },
   { label: "Use in flow", action: "read" },
   { label: "Insert into notebook", action: "notebook" },
@@ -1074,6 +1022,87 @@ const tableMenuOptions: ContextMenuOption[] = [
   { label: "Create visual", action: "visuals" },
   { label: "Copy reference", action: "copy" },
 ];
+
+// Cmd/Ctrl- and Shift-click pick several tables in the tree; a right-click on one acts on them all.
+const tablePicks = useTablePicks();
+const pickedTableIds = computed(() => tablePicks.state.value.picked);
+const pickedCountLabel = computed(() =>
+  pickedTableIds.value.length === 1
+    ? "1 table selected"
+    : `${pickedTableIds.value.length} tables selected`,
+);
+const tablesInTree = computed(() => {
+  const byId = new Map<number, CatalogTable>();
+  const visit = (node: NamespaceTree) => {
+    for (const table of node.tables ?? []) byId.set(table.id, table);
+    node.children.forEach(visit);
+  };
+  catalogStore.tree.forEach(visit);
+  return byId;
+});
+watch(tablesInTree, (tables) => tablePicks.keepOnly(new Set(tables.keys())));
+// Opening a table any way (tree, lineage, menu, link) ends a multi-selection.
+watch(
+  () => catalogStore.selectedTableId,
+  () => tablePicks.clear(),
+);
+
+const aiStore = useAiStore();
+const aiDashboardStore = useAiDashboardStore();
+// The AI dashboard builder reads this machine's tables only, at most MAX_AI_SOURCES of them.
+const aiSourceIds = (ids: number[]) =>
+  ids.filter((id) => {
+    const table = tablesInTree.value.get(id);
+    return table !== undefined && !isHubRow(table);
+  });
+const dashboardAi = computed(() => {
+  const picked = pickedTableIds.value.length;
+  const count = aiSourceIds(pickedTableIds.value).length;
+  const leftOut = picked - count;
+  const shown = !aiStore.aiDisabled && aiDashboardStore.available;
+  const title =
+    count === 0
+      ? "A hub's tables cannot be read by the AI dashboard builder"
+      : count > MAX_AI_SOURCES
+        ? `The AI dashboard builder reads up to ${MAX_AI_SOURCES} tables at once`
+        : leftOut > 0
+          ? `Builds from the ${count} of these tables on this machine; a hub's tables are left out`
+          : "Open a new dashboard and build it with AI from these tables";
+  return { shown, disabled: count === 0 || count > MAX_AI_SOURCES, count, leftOut, title };
+});
+
+const tableMenuOptions = computed<ContextMenuOption[]>(() => {
+  const table = tableMenu.value?.table;
+  if (!table) return [];
+  if (pickedTableIds.value.length > 1 && tablePicks.isPicked(table.id)) {
+    const { shown, disabled, count, leftOut } = dashboardAi.value;
+    const picked = pickedTableIds.value.length;
+    const used = leftOut > 0 ? `${count} of ${picked} tables` : `${count} tables`;
+    const options: ContextMenuOption[] = [];
+    if (shown) {
+      options.push({
+        label:
+          count > MAX_AI_SOURCES
+            ? `Build dashboard with AI (up to ${MAX_AI_SOURCES} tables)`
+            : `Build dashboard with AI (${used})`,
+        action: "dashboard-ai",
+        disabled,
+      });
+    }
+    options.push({ label: "Copy references", action: "copy-all" });
+    options.push({ label: "Clear selection", action: "clear-picks" });
+    return options;
+  }
+  if (!dashboardAi.value.shown || isHubRow(table)) return SINGLE_TABLE_MENU;
+  return [...SINGLE_TABLE_MENU, { label: "Build dashboard with AI", action: "dashboard-ai" }];
+});
+
+function buildDashboardFrom(ids: number[]) {
+  const tables = aiSourceIds(ids);
+  if (!tables.length || tables.length > MAX_AI_SOURCES) return;
+  tablePicks.clear();
+  router.push({ name: "dashboard-new", query: { ai: "1", tables: tableIdsQuery(tables) } });
+}
 
 // Right-click context menu for catalog models (artifacts)
 const artifactMenu = ref<{ artifact: GlobalArtifact; x: number; y: number } | null>(null);
@@ -1174,47 +1203,22 @@ async function handleRestoreVersion(version: number) {
   }
 }
 
-// --- Demo catalog (optional sample data) ---
+// --- Sample data ---
 
-const demoBusy = ref(false);
-const hasDemoCatalog = computed(() =>
-  withoutHubRows(catalogStore.tree).some((n) => n.name === "Demo"),
+const sampleDataStore = useSampleDataStore();
+
+// `?samples=1` (the home page's Sample data tile) opens the gallery once, then leaves the URL.
+watch(
+  () => route.query.samples,
+  (samples) => {
+    if (!samples) return;
+    sampleDataStore.open();
+    const rest = { ...route.query };
+    delete rest.samples;
+    router.replace({ name: "catalog", query: rest });
+  },
+  { immediate: true },
 );
-
-async function handleLoadDemoData() {
-  demoBusy.value = true;
-  try {
-    await CatalogApi.seedDemoCatalog();
-    await refreshAll();
-    ElMessage.success("Demo catalog loaded");
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail ?? "Failed to load demo data");
-  } finally {
-    demoBusy.value = false;
-  }
-}
-
-async function handleRemoveDemoData() {
-  try {
-    await ElMessageBox.confirm(
-      "This removes the Demo catalog and all of its sample tables, flows and schedules. This cannot be undone.",
-      "Remove demo data",
-      { confirmButtonText: "Remove", cancelButtonText: "Cancel", type: "warning" },
-    );
-  } catch {
-    return;
-  }
-  demoBusy.value = true;
-  try {
-    await CatalogApi.removeDemoCatalog();
-    await refreshAll();
-    ElMessage.success("Demo catalog removed");
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.detail ?? "Failed to remove demo data");
-  } finally {
-    demoBusy.value = false;
-  }
-}
 
 // --- Route-based navigation ---
 
@@ -1307,6 +1311,18 @@ function onTableContextMenu(payload: { table: CatalogTable; x: number; y: number
 function onTableMenuSelect(action: string) {
   const table = tableMenu.value?.table;
   if (!table) return;
+  if (action === "dashboard-ai") {
+    buildDashboardFrom(tablePicks.isPicked(table.id) ? pickedTableIds.value : [table.id]);
+    return;
+  }
+  if (action === "copy-all") {
+    copyTableReferences(pickedTableIds.value);
+    return;
+  }
+  if (action === "clear-picks") {
+    tablePicks.clear();
+    return;
+  }
   if (action === "view") selectTable(table.id);
   else if (action === "read") createReadInFlow(table);
   else if (action === "notebook") openReadInNotebook(table);
@@ -1332,6 +1348,16 @@ async function copyTableReference(table: CatalogTable) {
   const ok = await copyToClipboard(ref);
   if (ok) ElMessage.success(`Copied ${ref}`);
   else ElMessage.error("Failed to copy reference");
+}
+
+async function copyTableReferences(ids: number[]) {
+  const refs = ids
+    .map((id) => tablesInTree.value.get(id))
+    .filter((t): t is CatalogTable => t !== undefined)
+    .map((t) => buildTableRef(tableReference(t)));
+  const ok = await copyToClipboard(refs.join("\n"));
+  if (ok) ElMessage.success(`Copied ${refs.length} references`);
+  else ElMessage.error("Failed to copy references");
 }
 
 function onArtifactContextMenu(payload: { artifact: GlobalArtifact; x: number; y: number }) {
@@ -2268,6 +2294,10 @@ onMounted(async () => {
   // Pin the route's tab before the overview loads, or the store's previous (or default)
   // tab renders first and the page visibly jumps once the data arrives.
   catalogStore.activeTab = routeTab();
+  // The table menu offers the AI dashboard builder only once the providers say AI is set up.
+  if (!aiStore.providers.length && !aiStore.providersLoading) {
+    aiStore.loadProviders().catch(() => undefined);
+  }
   // A cached overview that holds the route's items shows them now; a stale one refreshes underneath.
   const appliedFromCache = cachedOverviewHoldsRoute();
   if (appliedFromCache) applyRouteToStore();
@@ -2281,6 +2311,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  tablePicks.clear();
   if (pollInterval !== null) {
     clearInterval(pollInterval);
     pollInterval = null;
@@ -2314,7 +2345,7 @@ onUnmounted(() => {
 /* ========== Meta Grid ========== */
 .catalog-view .meta-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: var(--spacing-3);
   margin-bottom: var(--spacing-5);
 }
@@ -3034,10 +3065,6 @@ onUnmounted(() => {
   line-height: 1.5;
 }
 
-.catalog-view .info-card .demo-card-btn {
-  margin-top: var(--spacing-3);
-}
-
 /* Overview placeholders, shown before the first overview lands */
 .catalog-view .skeleton-block {
   border-radius: var(--border-radius-md);
@@ -3078,7 +3105,7 @@ onUnmounted(() => {
 }
 
 .catalog-view .detail-pending {
-  max-width: 1000px;
+  max-width: 1800px;
   margin: 0 auto;
 }
 
@@ -3433,6 +3460,27 @@ onUnmounted(() => {
   margin: 0;
 }
 
+.picked-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
+  font-size: var(--font-size-xs);
+}
+
+.picked-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-secondary);
+}
+
 /* ========== Tree / List Containers ========== */
 .tree-container,
 .list-container {
@@ -3493,12 +3541,5 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-1);
-}
-
-/* ========== Info Modal ========== */
-.info-modal-content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-3);
 }
 </style>

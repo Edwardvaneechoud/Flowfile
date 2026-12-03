@@ -10,7 +10,51 @@
   >
     <div class="dash-ai" data-testid="dashboard-ai-builder">
       <template v-if="!result">
-        <label class="dash-ai__label" for="dash-ai-sources">Tables and saved queries</label>
+        <div class="dash-ai__label-row">
+          <label class="dash-ai__label" for="dash-ai-sources">Tables and saved queries</label>
+          <div v-if="showScope" class="dash-ai__scope">
+            <span class="dash-ai__scope-label" aria-hidden="true">Show</span>
+            <el-select
+              v-model="scope"
+              size="small"
+              clearable
+              filterable
+              :disabled="running"
+              placeholder="All catalogs"
+              aria-label="Show tables from"
+              class="dash-ai__scope-select"
+              data-testid="dashboard-ai-scope"
+            >
+              <el-option-group
+                v-for="group in scopeOptions"
+                :key="group.label"
+                :label="group.label"
+              >
+                <el-option
+                  v-for="option in group.options"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                >
+                  <span>{{ option.label }}</span>
+                  <span class="dash-ai__option-path">{{ option.count }}</span>
+                </el-option>
+              </el-option-group>
+            </el-select>
+            <el-button
+              v-if="addable.length"
+              size="small"
+              link
+              type="primary"
+              :disabled="running || !addableFits"
+              :title="addableFits ? undefined : `Up to ${MAX_SOURCES} in one page`"
+              data-testid="dashboard-ai-add-scope"
+              @click="addScope"
+            >
+              Add all {{ addable.length }}
+            </el-button>
+          </div>
+        </div>
         <el-select
           id="dash-ai-sources"
           v-model="tableIds"
@@ -22,7 +66,7 @@
           class="dash-ai__sources"
           data-testid="dashboard-ai-sources"
         >
-          <el-option-group v-for="group in sourceGroups" :key="group.label" :label="group.label">
+          <el-option-group v-for="group in listedGroups" :key="group.key" :label="group.label">
             <el-option
               v-for="table in group.tables"
               :key="table.id"
@@ -30,9 +74,7 @@
               :value="table.id"
             >
               <span>{{ table.name }}</span>
-              <span v-if="table.full_table_name" class="dash-ai__option-path">
-                {{ table.full_table_name }}
-              </span>
+              <span v-if="isSavedQuery(table)" class="dash-ai__option-path">saved query</span>
             </el-option>
           </el-option-group>
         </el-select>
@@ -198,6 +240,14 @@ import {
 import { isHubRow } from "../CatalogView/hubRows";
 import { BUILD_CANCELLED_MESSAGE, type BuiltPage, type PageNote } from "./aiDashboard";
 import { createChartConverter } from "./aiDashboardCharts";
+import {
+  MAX_AI_SOURCES,
+  placesByNamespace,
+  scopeGroups,
+  sourceGroups,
+  unselectedInScope,
+  type SourceScope,
+} from "./aiSourceScope";
 import DashboardAiBuildLog from "./DashboardAiBuildLog.vue";
 
 /** What the editor did with a built page. */
@@ -219,7 +269,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ (e: "update:modelValue", open: boolean): void }>();
 
-const MAX_SOURCES = 6;
+const MAX_SOURCES = MAX_AI_SOURCES;
 const MAX_PROMPT = 2000;
 const READS_LINE = "It also reads what each chart returns, to write what the page says.";
 const NO_READS_LINE = "The page's text then describes the charts without stating what they show.";
@@ -232,7 +282,7 @@ const store = useAiDashboardStore();
 const aiStore = useAiStore();
 const catalogStore = useCatalogStore();
 
-const tableIds = ref<number[]>([...(props.initialTableIds ?? [])]);
+const tableIds = ref<number[]>([]);
 const prompt = ref("");
 const message = ref<ChartPromptMessage | null>(null);
 const placing = ref(false);
@@ -240,11 +290,39 @@ const result = ref<{ page: BuiltPage; placed: PlacedPage } | null>(null);
 
 const sources = computed<CatalogTable[]>(() => catalogStore.allTables.filter((t) => !isHubRow(t)));
 const isSavedQuery = (t: CatalogTable) => t.table_type === "virtual" && Boolean(t.sql_query);
-const sourceGroups = computed(() =>
-  [
-    { label: "Tables", tables: sources.value.filter((t) => !isSavedQuery(t)) },
-    { label: "Saved queries", tables: sources.value.filter(isSavedQuery) },
-  ].filter((group) => group.tables.length),
+
+// Narrows the list to one catalog or schema; selected tables stay listed whatever it shows.
+const scope = ref<SourceScope>(undefined);
+const places = computed(() => placesByNamespace(catalogStore.tree ?? []));
+const scopeOptions = computed(() => scopeGroups(sources.value, places.value));
+const showScope = computed(
+  () => scopeOptions.value.length > 1 || scopeOptions.value.some((g) => g.options.length > 2),
+);
+const listedGroups = computed(() =>
+  sourceGroups(sources.value, places.value, scope.value, tableIds.value),
+);
+const addable = computed(() =>
+  unselectedInScope(sources.value, places.value, scope.value, tableIds.value),
+);
+const addableFits = computed(() => tableIds.value.length + addable.value.length <= MAX_SOURCES);
+const addScope = () => {
+  if (addableFits.value) tableIds.value = [...tableIds.value, ...addable.value];
+};
+
+/** Drops ids that name no table here (a hub's are negative), which would show as bare numbers. */
+const readable = (ids: number[]): number[] => {
+  const known = new Set(sources.value.map((t) => t.id));
+  return ids.filter((id) => id > 0 && (!known.size || known.has(id)));
+};
+const seedIds = (ids: readonly number[]): number[] => readable([...ids]).slice(0, MAX_SOURCES);
+tableIds.value = seedIds(props.initialTableIds ?? []);
+watch(
+  sources,
+  () => {
+    const kept = readable(tableIds.value);
+    if (kept.length !== tableIds.value.length) tableIds.value = kept;
+  },
+  { immediate: true },
 );
 
 const running = computed(() => store.busy || placing.value);
@@ -390,6 +468,10 @@ watch(
   () => props.modelValue,
   (open) => {
     if (!open) return;
+    if (props.initialTableIds?.length) {
+      tableIds.value = seedIds(props.initialTableIds);
+      scope.value = undefined;
+    }
     result.value = null;
     message.value = null;
     store.clearLog();
@@ -412,6 +494,24 @@ onBeforeUnmount(() => store.cancel());
   font-size: 13px;
   font-weight: 600;
   color: var(--color-text-primary);
+}
+.dash-ai__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dash-ai__scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dash-ai__scope-label {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+.dash-ai__scope-select {
+  width: 220px;
 }
 .dash-ai__sources {
   width: 100%;

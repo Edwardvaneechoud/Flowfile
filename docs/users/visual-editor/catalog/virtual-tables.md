@@ -104,6 +104,8 @@ When a virtual table is **not** optimized (eager or conditional nodes upstream):
 
 This path is slower because it executes the entire producer flow, but it guarantees correct results regardless of pipeline complexity. Each read runs the producer up to its Catalog Writer on the flow's compute (the worker, by default), so a dashboard or SQL view that reads several standard tables runs each producer once per read.
 
+On a multi-user server the producer runs as the person who reads the table. A **Python Script** step in it therefore runs only when the reader owns the [kernel](../kernels.md) it names; for anyone else the read fails with `Kernel '<id>' belongs to another user`.
+
 ### Laziness Blockers
 
 When the Catalog Writer's Virtual Table tab shows a yellow warning, it lists the specific **laziness blockers** — the nodes in your pipeline that prevent optimization.

@@ -69,7 +69,8 @@ vi.mock("../api/project.api", () => ({
   },
 }));
 
-import { useProjectStore } from "./project-store";
+import { showsProjectTab, useProjectStore } from "./project-store";
+import { endSession } from "./sessionScoped";
 
 const PROJECT = { id: 1, name: "Demo", folder_path: "/p", track_data_artifacts: true };
 
@@ -160,6 +161,82 @@ describe("refreshActive", () => {
     expect(store.activeProject).toBeNull();
     expect(store.error).toBeNull();
     expect(store.loading).toBe(false);
+  });
+});
+
+describe("Project tab", () => {
+  const tabs = (available: boolean | null) => ({
+    multiUserMember: showsProjectTab(true, false, available),
+    multiUserAdmin: showsProjectTab(true, true, available),
+    singleUser: showsProjectTab(false, false, available),
+  });
+
+  it("before the server answered: hidden from a member, shown to an admin", () => {
+    const store = useProjectStore();
+    expect(store.featureAvailable).toBeNull();
+    expect(tabs(store.featureAvailable)).toEqual({
+      multiUserMember: false,
+      multiUserAdmin: true,
+      singleUser: true,
+    });
+  });
+
+  it("after a 404: hidden from a member, shown to an admin", async () => {
+    mocks.getActive.mockRejectedValue(new mocks.ProjectFeatureUnavailable());
+    const store = useProjectStore();
+    await store.refreshActive();
+    expect(store.featureAvailable).toBe(false);
+    expect(tabs(store.featureAvailable)).toEqual({
+      multiUserMember: false,
+      multiUserAdmin: true,
+      singleUser: true,
+    });
+  });
+
+  it("after the server answered: shown to everyone", async () => {
+    mocks.getActive.mockResolvedValue({ project: null });
+    const store = useProjectStore();
+    await store.refreshActive();
+    expect(store.featureAvailable).toBe(true);
+    expect(tabs(store.featureAvailable)).toEqual({
+      multiUserMember: true,
+      multiUserAdmin: true,
+      singleUser: true,
+    });
+  });
+
+  it("keeps the last answer through a later refresh and a failed one", async () => {
+    mocks.getActive.mockRejectedValueOnce(new mocks.ProjectFeatureUnavailable());
+    const store = useProjectStore();
+    await store.refreshActive();
+    let pending = true;
+    mocks.getActive.mockImplementationOnce(() => {
+      expect(store.featureAvailable).toBe(false);
+      pending = false;
+      return Promise.reject(new Error("network down"));
+    });
+    await store.refreshActive();
+    expect(pending).toBe(false);
+    expect(store.featureAvailable).toBe(false);
+  });
+
+  it("keeps the tab after closing a project", async () => {
+    mocks.getActive.mockResolvedValue({ project: PROJECT });
+    mocks.close.mockResolvedValue(undefined);
+    const store = useProjectStore();
+    await store.refreshActive();
+    await store.closeProject();
+    expect(store.featureAvailable).toBe(true);
+  });
+
+  it("forgets the answer when the session ends, so the next person waits for their own", async () => {
+    mocks.getActive.mockResolvedValue({ project: null });
+    const store = useProjectStore();
+    await store.refreshActive();
+    expect(tabs(store.featureAvailable).multiUserMember).toBe(true);
+    endSession();
+    expect(store.featureAvailable).toBeNull();
+    expect(tabs(store.featureAvailable).multiUserMember).toBe(false);
   });
 });
 

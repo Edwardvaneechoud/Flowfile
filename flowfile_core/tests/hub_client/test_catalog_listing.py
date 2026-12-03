@@ -10,6 +10,7 @@ Every other catalog route stays local.
 
 import logging
 import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -25,6 +26,8 @@ from flowfile_core.database.connection import get_db_context
 from flowfile_core.hub_client import catalog as hub_catalog
 from flowfile_core.hub_client import client, session
 from flowfile_core.schemas import input_schema
+from shared.server_extension import Identity
+from shared.tests import toy_server_extension
 from tests.hub_client.conftest import CANCEL_REFUSED, HUB_URL, INFO, NEVER_RUNS, FakeHubWithCatalog
 
 CONNECT = {"hub_url": HUB_URL, "username": "ana", "password": "s3cret", "device_name": "ana-laptop"}
@@ -266,6 +269,46 @@ def test_a_server_says_its_own_catalogs_are_on_this_server(connected, hub, user_
 
     assert {row["place"] for row in _namespace_rows(rows) if row["source"] == "local"} == {"On this server"}
     assert all(row["offered"] for row in _namespace_rows(rows))
+
+
+class _NotOfRecord:
+    """The registered remote catalog, answering that this install's own catalog stays the one work is kept in."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def of_record(self) -> bool:
+        return False
+
+
+@pytest.mark.parametrize(
+    "joined, remote_answers, own_offered",
+    [(False, True, True), (True, True, False), (True, False, True)],
+    ids=["not-joined", "joined-remote-of-record", "joined-remote-not-of-record"],
+)
+def test_the_tree_offers_this_servers_catalogs_by_the_rule_the_save_routes_read(
+    connected, hub, user_id, monkeypatch, joined, remote_answers, own_offered
+):
+    hub.seed_schema(hub.seed_catalog("main", storage_uri="s3://acme/main"), "default")
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    if joined:
+        own = Identity(name="team", url=None, issuer=None, joined=True)
+        toy_server_extension.use(monkeypatch, SimpleNamespace(identity=lambda: own))
+    if not remote_answers:
+        monkeypatch.setattr(table_sources, "_remote", _NotOfRecord(table_sources._remote))
+    with get_db_context() as db:
+        local = CatalogService(SQLAlchemyCatalogRepository(db)).get_namespace_tree(user_id=user_id)
+
+    rows = [node.model_dump(mode="json") for node in table_sources.merged_tree(user_id, local)]
+
+    assert table_sources.local_catalog_offered() is own_offered
+    own_rows = [row for row in _namespace_rows(rows) if row["source"] == "local"]
+    assert own_rows and {row["offered"] for row in own_rows} == {own_offered}
+    assert {row["place"] for row in own_rows} == {"On this server"}
+    assert all(row["offered"] for row in _namespace_rows(rows) if row["source"] == "hub")
 
 
 def test_a_hub_that_is_down_leaves_its_catalogs_out_with_one_warning(connected, hub, user_id, warnings):

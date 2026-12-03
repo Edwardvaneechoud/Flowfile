@@ -2,8 +2,10 @@
 around serving; with none it answers as a Flowfile on its own does."""
 
 import asyncio
+import dataclasses
 import importlib
 import os
+import pkgutil
 import socket
 import subprocess
 import sys
@@ -21,9 +23,12 @@ from shared.tests import toy_server_extension as toy
 
 TOY = "shared.tests.toy_server_extension"
 RELIED_ON = {
+    "flowfile.web": ("extend_app", "include_worker_routes"),
+    "flowfile_core": ("flow_file_handler",),
     "flowfile_core.auth.jwt": (
         "create_access_token",
         "create_refresh_token",
+        "get_current_active_user",
         "get_current_user",
         "get_user_or_internal_service",
         "internal_token_valid",
@@ -32,20 +37,42 @@ RELIED_ON = {
     "flowfile_core.auth.models": ("Token",),
     "flowfile_core.auth.password": ("get_password_hash",),
     "flowfile_core.auth.sharing": ("INTERNAL_SERVICE_USERNAME",),
-    "flowfile_core.catalog": ("SQLAlchemyCatalogRepository",),
+    "flowfile_core.catalog": ("CatalogService", "SQLAlchemyCatalogRepository"),
     "flowfile_core.catalog.services.runs": ("FlowRunService",),
+    "flowfile_core.catalog.storage_backend": ("CatalogStorageTarget",),
+    "flowfile_core.catalog.table_sources": (
+        "Refused",
+        "RemoteCatalog",
+        "RunStart",
+        "register_remote",
+        "remote",
+    ),
     "flowfile_core.configs": ("logger",),
     "flowfile_core.configs.flow_logger": ("get_flow_log_file",),
-    "flowfile_core.configs.settings": ("SERVER_HOST", "SERVER_PORT", "WORKER_PORT"),
+    "flowfile_core.configs.settings": ("SERVER_HOST", "SERVER_PORT", "SINGLE_FILE_MODE", "WORKER_PORT"),
     "flowfile_core.database.connection": ("engine", "get_db", "get_db_context"),
     "flowfile_core.database.models": ("Base", "FlowRun", "User"),
+    "flowfile_core.delta_sharing.config": ("enabled",),
+    "flowfile_core.delta_sharing.errors": ("SharingError",),
+    "flowfile_core.delta_sharing.server": (
+        "TableSource",
+        "ndjson",
+        "source_metadata",
+        "source_query",
+        "source_version",
+    ),
     "flowfile_core.fileExplorer.workspace": ("workspaces_root", "workspace_of"),
+    "flowfile_core.flowfile.execution.exchange": ("ExchangeStore", "remove_prefix"),
+    "flowfile_core.flowfile.execution.registry": ("worker_url",),
+    "flowfile_core.flowfile.manage.document_check": ("check_document",),
     "flowfile_core.flowfile.manage.ephemeral_graph": ("ephemeral_flow_graph",),
+    "flowfile_core.hub_client.catalog": ("HubNamespace", "NOT_CONNECTED", "namespaces"),
     "flowfile_core.hub_client.client": (
         "HubRefused",
         "HubUnreachable",
         "HubVersionRefused",
         "checkout",
+        "get_exchange_store",
         "http_client",
     ),
     "flowfile_core.hub_client.exchange_store": ("store_for_run",),
@@ -55,14 +82,46 @@ RELIED_ON = {
     "flowfile_core.hub_client.session": (
         "SERVICE",
         "access_token",
+        "bearer",
         "clear",
         "load",
         "refresh_delegation",
         "save_delegation",
     ),
+    "flowfile_core.hub_client.vend": ("HubCredential", "REFUSED", "RunVend", "VendedTarget", "refusal_sentence"),
+    "flowfile_core.main": ("app", "run"),
+    "flowfile_core.project.git_ops": (
+        "GitRemoteError",
+        "REMOTE_NAME",
+        "branch_sha",
+        "check_branch_name",
+        "checkout",
+        "create_branch",
+        "fetch",
+        "init",
+        "is_ancestor",
+        "is_repo",
+        "merge_base",
+        "project_lock",
+        "read_tree_at",
+        "repo_lock",
+        "set_config",
+        "set_remote",
+    ),
+    "flowfile_core.project.importer": ("ProjectFileError", "preflight_import_files"),
+    "flowfile_core.project.kinds": ("compare", "kind_for_path"),
+    "flowfile_core.project.manifest": ("MANIFEST_NAME",),
+    "flowfile_core.project.merging": ("merge_trees",),
+    "flowfile_core.project.projection": ("YAML_LOADER",),
+    "flowfile_core.project.service": ("project_root_base", "project_sync"),
+    "flowfile_core.routes.delta_sharing": ("sharing_error_response",),
+    "flowfile_core.routes.project": ("require_projects_admin",),
+    "flowfile_core.schemas.catalog_schema": ("NamespaceTree",),
+    "flowfile_core.schemas.cloud_storage_schemas": ("FullCloudStorageConnectionWorkerInterface",),
     "flowfile_core.schemas.schemas": ("FlowfileData", "HubOrigin"),
     "flowfile_worker.configs": ("SERVICE_HOST", "SERVICE_PORT"),
     "shared._version": ("get_version",),
+    "shared.flow_merge.conflict": ("open_conflicts",),
     "shared.net": ("is_loopback_host",),
     "shared.run_logs": ("HUB_RUN_LOG_PREFIX", "run_log_path"),
     "shared.sealed": ("SealedCredentialRefused", "b64url", "unb64url"),
@@ -71,6 +130,41 @@ RELIED_ON = {
 }
 """The names a server's extension is known to use, by module. Renaming one stops that server, so it fails here first;
 an extension's own tests keep this list complete."""
+RELIED_ON_MEMBERS = {
+    "flowfile_core.catalog.CatalogService": ("create_namespace",),
+    "flowfile_core.catalog.SQLAlchemyCatalogRepository": ("get_namespace_by_name",),
+    "flowfile_core.catalog.table_sources.RemoteCatalog": (
+        "of_record",
+        "register_table",
+        "request",
+        "run_ends",
+        "run_grant",
+        "run_starts",
+        "save_flow",
+        "schema_table",
+        "schema_target",
+        "tree",
+    ),
+    "flowfile_core.catalog.table_sources.RunStart": ("exchange", "run_id", "tables", "user_id"),
+    "flowfile_core.flow_file_handler": ("delete_flow", "flowfile_flows"),
+    "flowfile_core.flowfile.execution.exchange.ExchangeStore": ("credential", "uri"),
+    "flowfile_core.hub_client.catalog.HubNamespace": ("full_name",),
+    "flowfile_core.hub_client.vend.HubCredential": ("base_uri",),
+    "flowfile_core.hub_client.vend.RunVend": ("credentials", "exchange_credentials", "own"),
+    "flowfile_core.hub_client.vend.VendedTarget": ("base", "run_vend", "user_id"),
+    "flowfile_core.project.service.project_sync": ("open_project",),
+    "flowfile_core.schemas.catalog_schema.NamespaceTree": ("children", "flows"),
+}
+"""The members a server's extension uses of an object ``RELIED_ON`` pins, by the object's dotted name: an attribute,
+or a field a dataclass or a pydantic model declares. A remote catalog's members are also asked of the one registered."""
+RELIED_ON_ROUTES = (
+    ("GET", "/catalog/flows"),
+    ("POST", "/hub_client/merge"),
+    ("POST", "/hub_client/open"),
+    ("POST", "/project/branches"),
+    ("POST", "/project/branches/switch"),
+)
+"""Core's routes a server's extension calls or wraps, by method and path."""
 
 
 @pytest.mark.parametrize("module", sorted(RELIED_ON))
@@ -78,6 +172,55 @@ def test_the_names_a_server_s_extension_relies_on_are_there(module):
     loaded = importlib.import_module(module)
 
     assert [name for name in RELIED_ON[module] if not hasattr(loaded, name)] == []
+
+
+def _members(owner) -> set[str]:
+    """The names ``owner`` answers: its attributes, and the fields it declares as a dataclass or a pydantic model."""
+    names = set(dir(owner))
+    if dataclasses.is_dataclass(owner):
+        names |= {field.name for field in dataclasses.fields(owner)}
+    return names | set(getattr(owner, "model_fields", {}))
+
+
+@pytest.mark.parametrize("owner", sorted(RELIED_ON_MEMBERS))
+def test_the_members_a_server_s_extension_relies_on_are_there(owner):
+    members = _members(pkgutil.resolve_name(owner))
+
+    assert [name for name in RELIED_ON_MEMBERS[owner] if name not in members] == []
+
+
+def test_the_remote_catalog_a_client_registers_answers_every_member_relied_on():
+    from flowfile_core.catalog import table_sources
+
+    importlib.import_module("flowfile_core.hub_client.vend")
+    registered = table_sources._remote
+    relied_on = RELIED_ON_MEMBERS["flowfile_core.catalog.table_sources.RemoteCatalog"]
+
+    assert registered is not None
+    assert [name for name in relied_on if not callable(getattr(registered, name, None))] == []
+
+
+def test_a_refusal_from_the_hub_client_keeps_its_status_and_its_sentence():
+    from flowfile_core.hub_client.client import HubRefused
+
+    refused = HubRefused(503, "Not now")
+
+    assert (refused.status, refused.detail) == (503, "Not now")
+
+
+def test_a_catalog_service_hands_out_the_repository_it_was_given():
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.database.connection import get_db_context
+
+    with get_db_context() as db:
+        repo = SQLAlchemyCatalogRepository(db)
+        assert CatalogService(repo).repo is repo
+
+
+def test_the_routes_a_server_s_extension_relies_on_are_there():
+    paths = core_main.app.openapi()["paths"]
+
+    assert [(method, path) for method, path in RELIED_ON_ROUTES if method.lower() not in paths.get(path, {})] == []
 
 
 def test_people_sign_in_with_a_password_unless_the_extension_says_how(monkeypatch):

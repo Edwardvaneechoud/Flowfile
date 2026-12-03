@@ -10,6 +10,7 @@ import errno
 import glob
 import gzip
 import io
+import itertools
 import os
 import re
 import shutil
@@ -515,16 +516,18 @@ def is_gzip_path(path: str) -> bool:
     return isinstance(path, str) and path.lower().endswith(".gz")
 
 
-def transcode_text_to_utf8(path: str, encoding: str) -> io.BytesIO:
+def transcode_text_to_utf8(path: str, encoding: str, max_lines: int | None = None) -> io.BytesIO:
     """Read a text file in ``encoding`` (gunzipping a ``.gz`` first) and return it re-encoded as UTF-8.
 
     Polars decompresses gzip only on its native utf8 path; with any other ``encoding`` it decodes
     the raw compressed bytes and silently yields garbage, so a latin1 ``.csv.gz`` must be gunzipped
-    and transcoded by hand before it reaches ``read_csv``. Whole-file, like polars' own non-utf8 path.
+    and transcoded by hand before it reaches ``read_csv``. Whole-file, like polars' own non-utf8 path,
+    unless ``max_lines`` asks for the file's first lines only.
     """
     opener = gzip.open if is_gzip_path(path) else open
     with opener(path, "rt", encoding=encoding, errors="replace", newline="") as fh:
-        return io.BytesIO(fh.read().encode("utf-8"))
+        text = fh.read() if max_lines is None else "".join(itertools.islice(fh, max_lines))
+        return io.BytesIO(text.encode("utf-8"))
 
 
 def default_scan_extension(file_type: str) -> str:

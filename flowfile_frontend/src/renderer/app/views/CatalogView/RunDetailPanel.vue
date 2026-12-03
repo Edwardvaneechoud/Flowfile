@@ -154,10 +154,7 @@
     <!-- Run Log (scheduled runs; a run executed elsewhere keeps its log there) -->
     <div v-if="run.has_log" class="section">
       <div class="snapshot-header">
-        <h3>
-          <i class="fa-solid fa-file-lines"></i>
-          Run Log
-        </h3>
+        <h3>Run Log</h3>
         <button
           v-if="logElsewhere && detail?.log_page_url"
           class="btn btn-primary btn-sm"
@@ -385,7 +382,7 @@ const formattedSnapshot = computed(() => {
 
 /* Meta Grid (override for run detail) */
 .meta-grid {
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
 }
 
 .flow-link {

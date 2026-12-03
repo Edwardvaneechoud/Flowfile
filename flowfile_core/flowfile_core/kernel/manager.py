@@ -57,6 +57,7 @@ from flowfile_core.kernel.models import (
     KernelState,
     RecoveryStatus,
     ResolvedPackage,
+    is_managed_kernel,
 )
 from flowfile_core.kernel.urls import core_base_url
 from shared.path_utils import below, contained_path
@@ -708,6 +709,9 @@ class KernelManager:
         """What a kernel mounts of the shared folder, as ``(folder, where in the kernel's folder)`` in core's paths:
         its own folder, and its owner's files (``owner_folder``) at ``user_files``, when the owner is known.
 
+        A Polars Code kernel (``is_managed_kernel``) mounts its own folder only, here and in
+        ``_build_run_kwargs``: the code in it may be another person's than its owner.
+
         KernelMountRefused for an id that names no folder of its own.
         """
         try:
@@ -716,7 +720,7 @@ class KernelManager:
             raise KernelMountRefused(str(exc)) from exc
         binds = [(folder, folder)]
         owner = getattr(self, "_kernel_owners", {}).get(kernel_id)
-        if owner is not None:
+        if owner is not None and not is_managed_kernel(kernel_id):
             binds.append((owner_folder(self._shared_volume, owner), os.path.join(folder, "user_files")))
         return binds
 
@@ -926,7 +930,9 @@ class KernelManager:
         """The user data folders a kernel mounts, at the paths core sees them: the catalog's tables folder (off a
         server; on one, ``_kernel_tables_mount`` instead), the uploads and outputs folders and the workspace of the
         kernel's owner, each a bind's matching folder or a named volume's subpath (``_folder_mount``), those inside
-        the mount that holds the tables folder."""
+        the mount that holds the tables folder. None for a Polars Code kernel."""
+        if is_managed_kernel(kernel_id):
+            return []
         target = self._catalog_mount_target or "/app/user_data"
         folders = [storage.uploads_directory, storage.outputs_directory]
         if not _tables_via_core():
@@ -1004,7 +1010,7 @@ class KernelManager:
             # Catalog tables sit under the user data directory, usually a volume of its own.
             if self._catalog_volume:
                 mounts.extend(self._user_data_mounts(kernel_id))
-            if _tables_via_core():
+            if _tables_via_core() and not is_managed_kernel(kernel_id):
                 mounts.append(self._kernel_tables_mount(kernel_id))
             if self._subpaths_unsupported and any(mount.get("VolumeOptions", {}).get("Subpath") for mount in mounts):
                 raise KernelMountRefused(_OLD_DOCKER)
@@ -1015,10 +1021,11 @@ class KernelManager:
         else:
             # Local: bind-mount the kernel's folders at /shared + the catalog_tables dir, and map ports.
             volumes = {source: {"bind": self._kernel_view(kernel_id, target), "mode": "rw"} for source, target in binds}
-            if _tables_via_core():
-                volumes[self._kernel_tables_folder(kernel_id)] = {"bind": "/catalog_tables", "mode": "ro"}
-            else:
-                volumes[self._catalog_tables_dir] = {"bind": "/catalog_tables", "mode": "rw"}
+            if not is_managed_kernel(kernel_id):
+                if _tables_via_core():
+                    volumes[self._kernel_tables_folder(kernel_id)] = {"bind": "/catalog_tables", "mode": "ro"}
+                else:
+                    volumes[self._catalog_tables_dir] = {"bind": "/catalog_tables", "mode": "rw"}
             run_kwargs["volumes"] = volumes
             run_kwargs["labels"][_CONTAINER_LABEL_MOUNTS] = _mounts_label(volumes)
             # Loopback only: core on this machine is the kernel's one client.

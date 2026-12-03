@@ -1,5 +1,5 @@
 <template>
-  <div class="notebook-panel">
+  <div class="notebook-panel" :class="{ 'notebook-panel--framed': props.flowId == null }">
     <!-- One header row: catalog tabs and "+" in catalog mode, then the tools. -->
     <div class="nb-header">
       <div class="nb-toolbar">
@@ -1474,6 +1474,12 @@ async function onDelete() {
   height: 100%;
   overflow: hidden;
 }
+/* On the catalog page the notebook is one card: the header is its top bar. */
+.notebook-panel--framed {
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
+}
 .nb-header {
   position: relative;
   z-index: 1;
@@ -2027,6 +2033,7 @@ async function onDelete() {
 }
 
 /* Hover-to-insert zone between cells: a hairline with a small ghost "+" chip. */
+/* No opacity fade: in WebKit it blanks the editor of the cell below for a frame. */
 .nb-insert-zone {
   position: relative;
   height: 16px;
@@ -2041,7 +2048,6 @@ async function onDelete() {
   height: 1px;
   background: var(--color-accent);
   opacity: 0;
-  transition: opacity var(--transition-base) ease;
 }
 .nb-insert-plus {
   position: absolute;
@@ -2060,7 +2066,6 @@ async function onDelete() {
   color: var(--color-accent-dark);
   font-size: 9px;
   opacity: 0;
-  transition: opacity var(--transition-base) ease;
 }
 .nb-insert-zone:hover::before {
   opacity: 0.4;

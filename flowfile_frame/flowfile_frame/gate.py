@@ -35,7 +35,17 @@ def _gate_value(value: Any, operator: str) -> str:
 
 
 def _formula_text(formula: str | Expr | None, flow_graph: FlowGraph) -> str | None:
-    """A formula condition as text: a string as given, an expression through its formula form (as ``filter``)."""
+    """A formula condition as text: a string as given, an expression through its formula form (as ``filter``).
+
+    A bare ``Parameter`` is refused: as a formula it would test rows (closed on an empty frame), which
+    reads like the plan-time ``parameter=`` gate but is not.
+    """
+    if isinstance(formula, Parameter):
+        raise NativeNodeError(
+            f"Gate takes flow parameter {formula.name!r} as parameter={formula.name}, operator=..., value=..., "
+            f"decided before the run; to test rows against it write the formula with its reference, "
+            f'such as "{formula.ref}"'
+        )
     if formula is None or isinstance(formula, str):
         return formula
     if not isinstance(formula, Expr):

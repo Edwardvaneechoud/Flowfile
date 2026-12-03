@@ -487,6 +487,61 @@ def _use_utf8_stdio() -> None:
             stream.reconfigure(encoding="utf-8", errors=stream.errors)
 
 
+def _run_samples_command(action: str, dataset: str | None, scale: float | None, backend: str | None) -> int:
+    """``flowfile samples list|load|remove``: the catalog's sample datasets, generated on the embedded worker.
+
+    Like ``flowfile run flow`` it runs headless on the worker embedded in this process (``--backend`` or
+    ``FLOWFILE_COMPUTE_BACKEND`` name another), so no running Flowfile is needed.
+    """
+    from flowfile_core.catalog.samples import DATASETS, TPCH, TPCH_SCALES, installer, tpch
+    from flowfile_core.flowfile.execution import registry
+
+    if action == "list":
+        found = installer.installed()
+        for key, dataset_info in DATASETS.items():
+            print(f"{key:8s} {dataset_info.title} - {dataset_info.tagline}")
+            for item in (i for i in found if i.dataset == key):
+                where = f"{item.catalog}.{item.schema}"
+                print(f"         loaded: {where} ({item.tables} tables, {item.rows:,} rows)")
+        print(f"\nTPC-H scale factors offered in the app: {', '.join(tpch.scale_label(s) for s in TPCH_SCALES)}")
+        return 0
+    if action not in ("load", "remove") or dataset not in DATASETS:
+        print("Usage: flowfile samples load|remove retail|tpch [--scale <factor>]", file=sys.stderr)
+        return 1
+    if dataset == TPCH and scale is None:
+        print("Choose a scale factor for TPC-H, for example --scale 1", file=sys.stderr)
+        return 1
+
+    from flowfile_core.auth.utils import get_local_user_id
+
+    with registry.headless_run():
+        registry.set_default_override(backend or registry.environment_backend_id() or registry.LOCAL_BACKEND_ID)
+        user_id = get_local_user_id()
+        try:
+            if action == "remove":
+                removed = installer.remove(dataset, scale, user_id)
+                print(f"Removed {removed['tables']} tables, {removed['flows']} flows, {removed['schedules']} schedules")
+                return 0
+
+            shown: dict[str, str | None] = {"table": None}
+
+            def report(job: installer.Job) -> None:
+                if job.table and job.table != shown["table"]:
+                    shown["table"] = job.table
+                    print(f"  writing {job.table} ({job.tables_done + 1}/{job.tables_total})", flush=True)
+
+            job = installer.install(dataset, scale, user_id, on_progress=report)
+        except installer.SampleError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    if job.status != "done":
+        print(f"Error: loading stopped ({job.status}): {job.error}", file=sys.stderr)
+        return 1
+    seconds = (job.finished_at or job.started_at) - job.started_at
+    print(f"Loaded {job.tables_done} tables, {job.rows_written:,} rows into Samples.{job.schema} in {seconds:.1f}s")
+    return 0
+
+
 def main():
     """
     Display information about FlowFile when run directly as a module.
@@ -498,7 +553,7 @@ def main():
     parser.add_argument(
         "command",
         nargs="?",
-        choices=["run", "seed-demo", "remove-demo", "project", "convert", "import"],
+        choices=["run", "samples", "seed-demo", "remove-demo", "project", "convert", "import"],
         help="Command to execute",
     )
     parser.add_argument(
@@ -507,9 +562,10 @@ def main():
         choices=[
             *("ui", "core", "worker", "flow", "init", "open", "save", "plan", "apply"),
             *("branch", "switch", "remote", "push", "pull", "yxdb", "alteryx"),
+            *("list", "load", "remove"),
         ],
         help="Component to run, project sub-command (init/open/save/plan/apply/branch/switch/remote/push/pull), "
-        "convert format (yxdb) or import format (alteryx)",
+        "convert format (yxdb), import format (alteryx) or samples sub-command (list/load/remove)",
     )
     parser.add_argument(
         "file_path", nargs="?", help="Flow file path, project folder, version message, or file/dir to convert"
@@ -549,6 +605,12 @@ def main():
     parser.add_argument("--format", default="md", choices=["md", "json"], help="Format of the --inspect report")
     parser.add_argument("--csv", action="store_true", help="Convert to CSV instead of Parquet")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing converted files or flows")
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=None,
+        help="TPC-H scale factor for samples load/remove (0.001 to 1000; 1 is about 6 million line items)",
+    )
     # A server's extension reads its own flags from this command line; listed here so run ui and run core take them.
     from shared import server_extension
 
@@ -592,13 +654,12 @@ def main():
         )
     elif args.command == "project":
         _run_project_command(args.component, args.file_path)
+    elif args.command == "samples":
+        sys.exit(_run_samples_command(args.component or "list", args.file_path, args.scale, args.backend))
     elif args.command in ("seed-demo", "remove-demo"):
-        from flowfile_core.catalog.demo_seed import remove_demo_catalog, seed_demo_catalog
-
-        if args.command == "seed-demo":
-            print(f"Demo catalog seeded: {seed_demo_catalog()}")
-        else:
-            print(f"Demo catalog removed: {remove_demo_catalog()}")
+        sys.exit(
+            _run_samples_command("load" if args.command == "seed-demo" else "remove", "retail", None, args.backend)
+        )
     else:
         from shared._version import get_version
 
@@ -620,9 +681,11 @@ def main():
         print("  flowfile import alteryx ./workflows --inspect --format md --out coverage.md")
         print("  # Alteryx is a trademark of Alteryx, Inc.; Flowfile is not affiliated with or endorsed by Alteryx.")
         print("")
-        print("  # Load or remove the optional demo catalog")
-        print("  flowfile seed-demo")
-        print("  flowfile remove-demo")
+        print("  # Load sample data into the catalog: a retail starter set, or TPC-H at any scale factor")
+        print("  flowfile samples list")
+        print("  flowfile samples load retail")
+        print("  flowfile samples load tpch --scale 1")
+        print("  flowfile samples remove tpch --scale 1")
         print("")
         print("  # Advanced: Run individual components")
         print("  flowfile run core  # Start only the core service")

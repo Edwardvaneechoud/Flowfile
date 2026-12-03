@@ -16,6 +16,7 @@ from shared.path_utils import (
 )
 
 INFER_SCHEMA_RUNGS = (10_000, 100_000)
+TRANSCODED_CSV_SAMPLE_LINES = 1000
 
 
 def _infer_schema_ladder(configured: int) -> list[int]:
@@ -198,7 +199,6 @@ def create_from_path_csv(received_table: input_schema.ReceivedTable) -> pl.LazyF
 
     table_settings: input_schema.InputCsvTable = received_table.table_settings
 
-    f = received_table.abs_file_path
     low_mem = _low_memory_scan(received_table, 10)
 
     fallback_infer = {"infer_schema_length": 0} if not table_settings.infer_schema else {}
@@ -265,18 +265,38 @@ def create_from_path_csv(received_table: input_schema.ReceivedTable) -> pl.LazyF
             )
             return data
     else:
-        # Transcoded in memory: polars has no lazy path for non-utf8 encodings, gzipped or not.
-        data = pl.read_csv(
-            transcode_text_to_utf8(f, table_settings.encoding),
-            low_memory=low_mem,
-            separator=table_settings.delimiter,
-            has_header=table_settings.has_headers,
-            skip_rows=table_settings.starting_from_line,
-            encoding="utf8",
-            ignore_errors=True,
-            **fallback_infer,
-        )
-        return data.lazy()
+        return _read_transcoded_csv(received_table).lazy()
+
+
+def _read_transcoded_csv(received_table: input_schema.ReceivedTable, max_lines: int | None = None) -> pl.DataFrame:
+    """A non-utf8 CSV transcoded in memory: polars has no lazy path for those encodings, gzipped or not."""
+    table_settings: input_schema.InputCsvTable = received_table.table_settings
+    fallback_infer = {"infer_schema_length": 0} if not table_settings.infer_schema else {}
+    return pl.read_csv(
+        transcode_text_to_utf8(received_table.abs_file_path, table_settings.encoding, max_lines),
+        low_memory=_low_memory_scan(received_table, 10),
+        separator=table_settings.delimiter,
+        has_header=table_settings.has_headers,
+        skip_rows=table_settings.starting_from_line,
+        encoding="utf8",
+        ignore_errors=True,
+        **fallback_infer,
+    )
+
+
+def probe_transcoded_csv_schema(received_table: input_schema.ReceivedTable) -> pl.Schema:
+    """Schema of a non-utf8 CSV from its first lines, so predicting it does not transcode the whole file.
+
+    The read infers its types from the first 100 rows, which the sample holds unless a quoted value spans
+    many lines. A sample that does not parse (cut inside a quoted value) falls back to the whole file.
+    """
+    refuse_cloud_path(received_table.path, received_table.file_type)
+    received_table.set_absolute_filepath()
+    sample_lines = received_table.table_settings.starting_from_line + 1 + TRANSCODED_CSV_SAMPLE_LINES
+    try:
+        return _read_transcoded_csv(received_table, max_lines=sample_lines).schema
+    except Exception:
+        return _read_transcoded_csv(received_table).schema
 
 
 def create_random(number_of_records: int = 1000) -> pl.LazyFrame:

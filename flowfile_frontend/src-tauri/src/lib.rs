@@ -55,6 +55,7 @@ pub fn run() {
             commands::get_app_version,
             commands::quit_app,
             commands::prepare_for_update,
+            commands::relaunch_app,
             commands::app_refresh,
             commands::open_oauth,
             commands::read_drag_paths,

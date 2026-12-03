@@ -64,6 +64,8 @@ The shared folder is `<internal storage>/temp/kernel_shared`, and a kernel mount
 
 In a container, Core finds the mount that holds the shared folder (`_discover_volume_for_path`) and gives the kernel those two folders and nothing else of the mount (`_folder_mount`): subpaths of a named volume or the matching subfolders of a bind. The path is the same in Core, the worker and the kernel, so no path is translated. Of the user data mount the kernel gets `uploads`, `outputs`, its owner's workspace and, off a server, the catalog tables folder the same way (`_user_data_mounts`).
 
+A Polars Code kernel (`polars-code-<user id>`, the kernel Core creates per person on a multi-user server) mounts its own folder and nothing else, in every row of the table: no owner's files, no user data folder and no tables (`is_managed_kernel` in `_kernel_binds`, `_user_data_mounts` and `_build_run_kwargs`). Core picks that kernel for whoever runs a flow, so the code in it may be another person's: a virtual table's producer, a subflow or a shared flow.
+
 A subpath needs Docker Engine 26.0 (API 1.45). On an older Docker a kernel whose folders are inside a named volume does not start (`KernelMountRefused`); Core never mounts the whole volume instead.
 
 Core makes the folders before a start (`_prepare_kernel_folder`) and takes in what an earlier release kept: `artifacts/<kernel id>`, and on a desktop `user_files`. A kernel's container carries a digest of its mounts as the label `flowfile_mounts`, in every mode. Core removes a container of its own install whose label differs when it starts or when it adopts the container, so a kernel that an earlier release left running starts again with today's mounts.
@@ -342,6 +344,8 @@ The token ends when the kernel is stopped, when core shuts down a kernel it star
 
 The internal token (`FLOWFILE_INTERNAL_TOKEN`) stays between core and the worker; a kernel is not given it.
 
+**Polars Code kernels.** `kernel_caller` refuses the token of a Polars Code kernel on every route (403), `/raw_logs` included, because the code in it may be another person's than the kernel's owner (see [Mounts](#mounts)). Such a kernel needs nothing from core: a step's inputs and outputs are files in its own folder, and what the code prints reaches the flow log when the step ends.
+
 The kernel sends its token in `X-Internal-Token`, the header a kernel has always signed with, so a server that replaces core's auth dependencies and passes `X-Internal-Token` callers on to core (`auth/jwt.py::internal_token_valid` answers true for the internal token and for a kernel's token; `shared_token_valid` only for the internal token) needs no change.
 
 **Older kernel images.** A kernel image before 0.7.1 reads its token from `ExecuteRequest.internal_token` and sends it the same way; core fills that field with the kernel's token, so such an image keeps working. A call signed with the internal token itself is taken on a desktop (`FLOWFILE_MODE` `electron` or `package`) and refused on a multi-user server (`docker`, `server`): `auth/jwt.py::legacy_kernel_auth_allowed`.
@@ -351,7 +355,7 @@ The kernel sends its token in `X-Internal-Token`, the header a kernel has always
 - **Process isolation** — Each kernel runs in its own Docker container
 - **Resource limits** — Memory (`mem_limit`) and CPU (`nano_cpus`) are enforced by Docker
 - **Filesystem isolation** — A kernel mounts its own folder of the shared folder, its owner's files and the catalog tables folder, or on a multi-user server, read-only in its place, a folder holding only the tables Core showed it (with Core in a container, also `uploads`, `outputs` and its owner's workspace), and no other host folder, see [Mounts](#mounts) and [Catalog tables on a multi-user server](#catalog-tables-on-a-multi-user-server); a notebook kernel reads files, catalog tables, flow files and custom node sources through core
-- **User ownership** — Each kernel is owned by the user who created it; other users cannot access it
+- **User ownership** — Each kernel is owned by the user who created it; other users cannot access it. On a multi-user server a flow step runs only on a kernel of the person the run acts as (`kernel/execution.py::require_own_kernel`, called first by `_execute_on_kernel`): a step that names another person's kernel is refused before anything is written, since core answers a kernel's token as its owner, and a kernel this Core process does not know is not found
 
 ### Trust Boundaries
 

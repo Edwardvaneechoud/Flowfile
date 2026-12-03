@@ -287,6 +287,7 @@ def pre_calculate_pivot_schema(
                 column=pivot_input.pivot_column,
             )
             .cast(pl.String)
+            .fill_null("null")
             .to_list()
         )
         if len(unique_vals) >= max_unique_vals:

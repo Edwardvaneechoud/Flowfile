@@ -1614,9 +1614,10 @@ export class FlowToPlainPythonConverter extends FlowToPolarsConverter {
       const missing = PIVOT_ZERO_FILL_AGGS.has(aggregation) ? '0' : 'None'
       return `${expression} if cell else ${missing}`
     }
-    /** The engine only spells the aggregation out when there is more than one. */
+    /** The engine only spells the aggregation out when there is more than one; a null label is "null". */
+    const labelName = `("null" if label is None else label)`
     const columnName = (aggregation: string): string =>
-      aggregations.length > 1 ? `str(label) + ${toPythonValue(`_${aggregation}`)}` : 'str(label)'
+      aggregations.length > 1 ? `${labelName} + ${toPythonValue(`_${aggregation}`)}` : labelName
 
     this.section('Pivot')
     this.teach(
@@ -1640,8 +1641,6 @@ export class FlowToPlainPythonConverter extends FlowToPolarsConverter {
       this.addCode(`${cells} = {}`)
       this.addCode(`for row in ${input}:`)
       this.addCode(`    label = as_text(${this.cell('row', pivot.pivot_column)})`)
-      this.addCode('    if label is None:')
-      this.addCode('        continue')
       this.addCode(`    ${cells}.setdefault(label, []).append(row)`)
       this.addCode('')
       this.addCode(`${out} = {}`)
@@ -1660,9 +1659,6 @@ export class FlowToPlainPythonConverter extends FlowToPolarsConverter {
     this.addCode(`    key = ${this.keyTuple('row', indexColumns)}`)
     this.addCode(`    row_cells = ${cells}.setdefault(key, {})`)
     this.addCode(`    label = as_text(${this.cell('row', pivot.pivot_column)})`)
-    this.addCode('    if label is None:')
-    // The row still earns an output row; it just belongs to no column.
-    this.addCode('        continue')
     this.addCode('    row_cells.setdefault(label, []).append(row)')
     this.addCode('')
     this.addCode(`${varName} = []`)

@@ -13,10 +13,10 @@ Start from wherever the data is today. A file on your machine is a [Read data no
 And if you have nothing at hand and just want to see the loop working:
 
 ```bash
-flowfile seed-demo
+flowfile samples load retail
 ```
 
-One command creates a populated demo catalog — sales tables under a `Demo` namespace, a working flow that produced them, and a schedule that keeps one fresh — so you can explore every step below with real content before committing your own data.
+One command creates a populated `Samples` catalog (250,000 sales orders with their customers and products, a working flow that produced a summary table, and a schedule that keeps one table fresh), so you can explore every step below with real content before committing your own data. In the app, the same datasets are under **Catalog → New → Sample data…**, together with the TPC-H benchmark at the scale you choose.
 
 ## 2. Shape it on the canvas
 
@@ -72,4 +72,4 @@ Nothing above locks you in. The [Python API](write-python.md) builds the same fl
 
 ---
 
-**Start here:** `pip install flowfile`, then `flowfile seed-demo`, then `flowfile run ui` — open the Catalog tab and start querying the demo tables.
+**Start here:** `pip install flowfile`, then `flowfile samples load retail`, then `flowfile run ui`: open the Catalog tab and start querying the sample tables.

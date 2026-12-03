@@ -56,6 +56,7 @@ from flowfile_core.flowfile.flow_data_engine.join import (
     get_join_map_problems,
     get_shared_output_name_problems,
     get_undo_rename_mapping_join,
+    native_join,
     rename_df_table_for_join,
     verify_join_select_integrity,
 )
@@ -1536,8 +1537,8 @@ class FlowDataEngine:
             A new, pivoted `FlowDataEngine` instance.
         """
         max_unique_vals = 200
-        # TODO: a null pivot value ends up as a column name and raises; give it its own bucket instead.
-        new_cols_unique = (
+        # A null pivot value gets a column named "null", as polars' native pivot does.
+        pivot_values = (
             unique_values(
                 current_context().backend,
                 self.data_frame.select(pivot_input.pivot_column),
@@ -1547,7 +1548,8 @@ class FlowDataEngine:
             .cast(pl.String)
             .to_list()
         )
-        if len(new_cols_unique) >= max_unique_vals:
+        column_names = ["null" if value is None else value for value in pivot_values]
+        if len(pivot_values) >= max_unique_vals:
             if node_logger:
                 node_logger.warning(
                     "Pivot column has too many unique values. Please consider using a different column."
@@ -1577,8 +1579,8 @@ class FlowDataEngine:
                 .group_by(*index_columns)
                 .agg(
                     [
-                        (pl.col("vals").filter(pivot_column == new_col_value)).first().alias(new_col_value)
-                        for new_col_value in new_cols_unique
+                        pl.col("vals").filter(pivot_column.eq_missing(pl.lit(value))).first().alias(name)
+                        for value, name in zip(pivot_values, column_names, strict=True)
                     ]
                 )
                 .select(
@@ -1589,7 +1591,7 @@ class FlowDataEngine:
                             if agg in _zero_fill_aggs
                             else pl.col(new_col).struct.field(agg)
                         ).alias(f'{new_col + "_" + agg if number_of_aggregations > 1 else new_col}')
-                        for new_col in new_cols_unique
+                        for new_col in column_names
                         for agg in pivot_input.aggregations
                     ],
                 )
@@ -2105,7 +2107,11 @@ class FlowDataEngine:
         if duplicate_problems:
             raise ValueError("Join is not valid: " + "; ".join(duplicate_problems))
 
+        native = native_join(join_manager, self.columns, other.columns)
+
         def joined(left_lf: pl.LazyFrame, right_lf: pl.LazyFrame) -> pl.LazyFrame:
+            if native is not None:
+                return native.apply(left_lf, right_lf, join_manager.how)
             left = left_lf.select(join_manager.left_manager.get_select_cols()).rename(
                 join_manager.left_manager.get_rename_table()
             )
