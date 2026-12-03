@@ -280,6 +280,7 @@ _polars_plugins = [
     'polars_grouper',
     'polars_simed',
     'polars_distance',
+    'flowfile_yxdb',
 ]
 plugin_hiddenimports = []
 plugin_datas = []

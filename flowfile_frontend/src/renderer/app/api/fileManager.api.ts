@@ -35,6 +35,7 @@ export const FALLBACK_UPLOAD_LIMITS: UploadLimits = {
     "txt.gz",
     "xls",
     "xlsx",
+    "yxdb",
   ],
 };
 

@@ -20,6 +20,18 @@ Add `--inspect` to print the report without writing a flow, `--format md` for a 
 flowfile import alteryx ./workflows --inspect --format md --out coverage.md
 ```
 
+## Your `.yxdb` data
+
+Flowfile reads Alteryx's `.yxdb` data files directly, both the classic layout and the one the AMP engine writes. An Input Data tool that reads a `.yxdb` becomes a Read node on that same file; if the workflow names a path from another machine, repoint the node at your copy. You can also open a `.yxdb` in any flow with the [Read data](visual-editor/nodes/input.md#read-data) node, or from Python with `read_yxdb`.
+
+Flowfile does not write `.yxdb`. An Output Data tool that wrote one is imported as a Parquet writer, and the report says so.
+
+To turn `.yxdb` files into Parquet (or CSV with `--csv`) for other tools, convert one file or a whole folder:
+
+```bash
+flowfile convert yxdb ./alteryx_data --out ./parquet_data
+```
+
 ## What the report tells you
 
 Every Alteryx tool gets one row with a status:
@@ -65,8 +77,7 @@ Measured on Alteryx's own 121 One Tool Example workflows (923 tools). Numbers as
 
     | Tool | Why partial |
     |---|---|
-    | Input Data (`.yxdb`) | Flowfile reads Parquet, not `.yxdb`. Convert the data first with `flowfile convert yxdb` (needs `pip install 'flowfile[yxdb]'`); the node is pre-pointed at the Parquet path. |
-    | Output Data | Same for `.yxdb` output; multi-file output is refused. |
+    | Output Data | Flowfile does not write `.yxdb`, so a `.yxdb` output is written as Parquet; multi-file output is refused. |
     | Pearson Correlation, Spearman Correlation | The arithmetic is verified; the output layout and the name of the leading column are Flowfile's. |
     | Field Summary, Basic Data Profile | The profile columns are Flowfile's choice. The rendered-report anchors have no Flowfile equivalent. |
     | Sample, Select Records, Running Total, Make Group, Rank | Order-dependent. Alteryx's sample workflows rely on arrival order; Flowfile only promises order after an explicit Sort. Converted cleanly when a Sort feeds them. |
@@ -97,7 +108,7 @@ The importer is measured on Alteryx's sample workflows, not on production ones. 
 - **Regex** patterns are compiled by Polars' engine at import time; lookaround and backreferences are refused, everything else is shown for you to verify.
 - **MD5 and Base64.** `MD5_UTF8` and both Base64 functions map exactly; `MD5_ASCII` and `MD5_UNICODE` hash different bytes and are refused.
 - **Macros and wizards** (`.yxmc`, `.yxwz`) are imported for their data tools; control wires and questions are not reproduced.
-- **`.yxdb` files written by the AMP engine** cannot be converted; only the original-engine format is read. Turn off *Use AMP Engine* in the workflow's Runtime settings and write the file again, or output CSV.
+- **Spatial columns in a `.yxdb`** are read as raw bytes; Flowfile has no spatial type.
 - **Comments** travel as text only; colours, fonts and shapes are dropped.
 - **Text Input dates.** A Text Input column whose cells are all `yyyy-MM-dd` or `yyyy-MM-dd HH:mm:ss` is typed Date or Datetime, as the sample workflows show Alteryx doing. Padded cells are trimmed first, a code column that happens to hold dates is typed too, and `HH:mm:ss` stays text because Flowfile has no Time column. A Formula that parses such a column with `DateTimeParse` raises, because the column is already a date.
 

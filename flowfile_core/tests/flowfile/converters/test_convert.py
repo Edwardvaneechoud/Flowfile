@@ -210,6 +210,8 @@ ODBC_INPUT = b"""<?xml version="1.0"?>
 """
 
 
+SYNTHETIC_YXDB_DIR = Path(__file__).parents[2] / "support_files" / "data" / "yxdb"
+
 YXDB_INPUT = b"""<?xml version="1.0"?>
 <AlteryxDocument yxmdVer="2023.1">
   <Nodes>
@@ -6849,8 +6851,8 @@ def summarize_behind_file_input_typed(path: str, alteryx_type: str) -> bytes:
 def test_a_typed_read_answers_only_for_its_string_columns(alteryx_type: str, answers: bool):
     """All four Alteryx string types reach Polars as `String`; the numeric names do not survive.
 
-    `yxdb.py` widens `Byte` and `Int16` to `Int32` and turns `FixedDecimal` into a `Decimal`, so a
-    cached numeric name is not what the Parquet sibling holds. Only the String half is an answer,
+    A cached numeric name is Alteryx's type, not the width Polars gives the column (a `Byte` is read
+    as `UInt8`, a `FixedDecimal` as a `Decimal`). Only the String half is an answer,
     and a column outside it reads "unknown here" rather than a type nobody checked.
     """
     document = summarize_behind_file_input_typed("data\\customers.parquet", alteryx_type)
@@ -6883,9 +6885,8 @@ def test_the_one_all_clear_the_guard_gives_is_executed(tmp_path: Path):
 @pytest.mark.parametrize(
     ("case_id", "path", "status", "reason", "messages"),
     [
-        # The node reads the Parquet *sibling*, which is a different file from the one Alteryx
-        # cached and one this process cannot see; a `.yxdb` therefore settles nothing.
-        ("a_yxdb_read_through_its_parquet_sibling", "data\\customers.yxdb", "partial", "option_unsupported", None),
+        # The node reads the `.yxdb` Alteryx cached, and every Alteryx string type is read as String.
+        ("a_yxdb_read", "data\\customers.yxdb", "converted", "converted", []),
         ("a_parquet_read", "data\\customers.parquet", "converted", "converted", []),
         ("a_csv_the_reader_types_by_inference", "data\\customers.csv", "partial", "option_unsupported", None),
         ("an_excel_sheet_the_reader_types_by_inference", "data\\customers.xlsx", "partial", "option_unsupported", None),
@@ -6906,10 +6907,10 @@ def test_an_input_data_tool_answers_for_a_file_that_states_its_own_types(
 ):
     """The one cached schema Flowfile may read, because the reader reproduces it rather than guessing.
 
-    A Parquet carries every column's type and is the same file Alteryx read to fill the cache, so an
-    Alteryx string column arrives as a Polars String. A CSV or a worksheet is typed by inference at
-    read time, so the same cached `V_String` proves nothing about the frame Flowfile will build —
-    and a `.yxdb` is a third case: the node reads a Parquet sibling Alteryx never saw.
+    A Parquet or a `.yxdb` carries every column's type and is the same file Alteryx read to fill the
+    cache, so an Alteryx string column arrives as a Polars String. A CSV or a worksheet is typed by
+    inference at read time, so the same cached `V_String` proves nothing about the frame Flowfile
+    will build.
     """
     row = report_row(convert_yxmd(summarize_behind_file_input(path), source_name="s.yxmd"), 2)
     assert (row.status, row.reason) == (status, reason)
@@ -6920,21 +6921,11 @@ def test_an_input_data_tool_answers_for_a_file_that_states_its_own_types(
 
 
 def test_a_yxdb_read_and_the_tool_behind_it_make_the_same_claim():
-    """The read row says it cannot prove the Parquet sibling exists; the guard used to disagree.
-
-    `_map_yxdb_input` returns `partial`/`file_format` because nothing in the importer can see the
-    file `flowfile convert yxdb` is asked to write — a different file from the `.yxdb` Alteryx
-    cached, at a path this process is never even told the directory of. Reading that cache as
-    Flowfile's own type certified the Summarize behind that same node `converted` with no message:
-    two rows of one report making opposite claims about one file.
-    """
+    """The read row and the Summarize behind it both speak about the one file the node reads."""
     result = convert_yxmd(summarize_behind_file_input("data\\customers.yxdb"), source_name="s.yxmd")
     read_row, summarize_row = report_row(result, 1), report_row(result, 2)
-    assert (read_row.status, read_row.reason) == ("partial", "file_format")
-    assert (summarize_row.status, summarize_row.reason) == ("partial", "option_unsupported")
-    assert any(
-        "Longest on 'Code' (unknown here)" in message for message in summarize_row.messages
-    ), summarize_row.messages
+    assert (read_row.status, read_row.reason) == ("converted", "converted")
+    assert (summarize_row.status, summarize_row.reason, summarize_row.messages) == ("converted", "converted", [])
 
 
 def test_a_numeric_looking_string_column_is_typed_int64_and_the_body_raises_at_collect(
@@ -7107,24 +7098,35 @@ def test_an_ordinary_configuration_is_copied_untouched(unsupported: ConversionRe
     assert "Credential values were not copied" not in code
 
 
-def test_a_yxdb_input_reads_the_parquet_sibling():
+def test_a_yxdb_input_reads_the_yxdb_itself():
     result = convert_yxmd(YXDB_INPUT, source_name="yxdb.yxmd")
     row = next(row for row in result.report.rows if row.alteryx_tool_id == 1)
-    assert row.status == "partial"
+    assert (row.status, row.reason, row.messages) == ("converted", "converted", [])
     assert row.flowfile_node_type == "read"
 
     received = dumped_nodes(result)[1]["setting_input"]["received_file"]
-    assert received["file_type"] == "parquet"
-    assert received["name"] == "CustomerFile1.parquet"
-    assert received["path"] == "..\\..\\..\\data\\OneToolData\\CustomerFile1.parquet"
+    assert received["file_type"] == "yxdb"
+    assert received["table_settings"] == {"file_type": "yxdb"}
+    assert received["name"] == "CustomerFile1.yxdb"
+    assert received["path"] == "..\\..\\..\\data\\OneToolData\\CustomerFile1.yxdb"
     assert received["directory"] == "..\\..\\..\\data\\OneToolData"
 
 
-def test_a_yxdb_input_names_the_command_that_creates_the_file():
-    row = next(row for row in convert_yxmd(YXDB_INPUT, source_name="yxdb.yxmd").report.rows if row.alteryx_tool_id == 1)
-    assert any("does not open .yxdb" in message for message in row.messages)
-    command = next(message for message in row.messages if "flowfile convert yxdb" in message)
-    assert '"..\\..\\..\\data\\OneToolData\\CustomerFile1.yxdb"' in command
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+def test_an_imported_yxdb_input_runs_on_a_file_from_either_engine(tmp_path: Path, engine: str):
+    """The node the importer emits reads the `.yxdb` once it is repointed at a real file."""
+    source = SYNTHETIC_YXDB_DIR / f"synthetic_{engine}.yxdb"
+    document = YXDB_INPUT.replace(b"..\\..\\..\\data\\OneToolData\\CustomerFile1.yxdb", str(source).encode())
+    result = convert_yxmd(document, source_name="yxdb.yxmd")
+    row = next(row for row in result.report.rows if row.alteryx_tool_id == 1)
+
+    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
+    node_id = row.flowfile_node_ids[0]
+    assert [column.column_name for column in flow.get_node(node_id).schema][:3] == ["id", "name", "city"]
+    run_info = flow.run_graph()
+    assert next(step for step in run_info.node_step_result if step.node_id == node_id).success
+    frame = flow.get_node(node_id).get_resulting_data().data_frame.collect()
+    assert frame["name"].to_list() == ["Amélie", "Bram", None, "Chiara Østergaard-Vandenberg"]
 
 
 def test_a_yxdb_input_keeps_its_cached_columns_for_downstream_tools():
@@ -7653,9 +7655,8 @@ def test_a_field_summary_profiles_only_the_selected_columns(profile_flow, profil
 def test_an_all_selected_field_list_profiles_whatever_arrives_instead_of_naming_it(profile_flow, profile):
     """Naming an all-selected list would be a claim about what arrives, and the importer has none.
 
-    A corpus workflow proves it: its list names a spatial column, while the Parquet that
-    `flowfile convert yxdb` writes for the same `.yxdb` calls that spatial column
-    that name with a `__spatial` suffix — so selecting the cached names by hand made it fail.
+    The list is Alteryx's cached schema from its own last run, so selecting those names by hand
+    fails as soon as the file the node is handed differs from the one Alteryx cached.
     """
     frame = _grid(profile_flow, profile, 410)
     assert set(frame["Name"].to_list()) == {"depth_m", "orchard", "orchard outline"}

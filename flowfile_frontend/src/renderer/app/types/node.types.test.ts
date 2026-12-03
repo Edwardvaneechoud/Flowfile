@@ -6,6 +6,7 @@ import {
   isInputNdjsonTable,
   isInputAvroTable,
   isInputIpcStreamTable,
+  isInputYxdbTable,
   isOutputParquetTable,
   isOutputIpcTable,
   isOutputNdjsonTable,
@@ -37,6 +38,12 @@ describe("input table type guards", () => {
     expect(isInputIpcStreamTable(stream)).toBe(true);
     expect(isInputIpcTable(stream)).toBe(false);
     expect(isInputIpcStreamTable({ file_type: "ipc" })).toBe(false);
+  });
+
+  it("recognises the yxdb settings and nothing else as yxdb", () => {
+    expect(isInputYxdbTable({ file_type: "yxdb" })).toBe(true);
+    expect(isInputYxdbTable({ file_type: "parquet" })).toBe(false);
+    expect(isInputParquetTable({ file_type: "yxdb" })).toBe(false);
   });
 });
 

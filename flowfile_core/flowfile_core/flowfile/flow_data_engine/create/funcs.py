@@ -1,5 +1,6 @@
 import os
 
+import flowfile_yxdb
 import polars as pl
 from polars._typing import CsvEncoding
 
@@ -358,6 +359,18 @@ def create_from_path_ipc_stream(received_table: input_schema.ReceivedTable) -> p
     if not isinstance(received_table.table_settings, input_schema.InputIpcStreamTable):
         raise ValueError("Received table settings are not of type InputIpcStreamTable")
     return pl.read_ipc_stream(received_table.abs_file_path)
+
+
+def create_from_path_yxdb(received_table: input_schema.ReceivedTable) -> pl.DataFrame:
+    if not isinstance(received_table.table_settings, input_schema.InputYxdbTable):
+        raise ValueError("Received table settings are not of type InputYxdbTable")
+    return flowfile_yxdb.read_yxdb(received_table.abs_file_path)
+
+
+def probe_yxdb_schema(received_table: input_schema.ReceivedTable) -> pl.Schema:
+    """Schema of a ``.yxdb`` from the field list in its header; no record is read."""
+    refuse_cloud_path(received_table.path, received_table.file_type)
+    return flowfile_yxdb.polars_schema(received_table.abs_file_path)
 
 
 def probe_eager_schema(received_table: input_schema.ReceivedTable) -> pl.Schema:

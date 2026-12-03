@@ -356,7 +356,7 @@ def trigger_create_operation(
     flow_id: int,
     node_id: int | str,
     received_table: ReceivedTable,
-    file_type: str = Literal["csv", "parquet", "json", "excel", "ipc", "ndjson", "avro", "ipc_stream"],
+    file_type: str = Literal["csv", "parquet", "json", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"],
     *,
     worker_url: str,
 ):

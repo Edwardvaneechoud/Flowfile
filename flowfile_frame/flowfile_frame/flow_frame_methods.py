@@ -497,7 +497,7 @@ def _read_simple_file(
     scan_mode: Literal["single_file", "directory"] | None = None,
     include_file_paths: str | None = None,
 ) -> FlowFrame:
-    """Shared native reader for parquet, excel, ipc, ndjson, avro and ipc_stream.
+    """Shared native reader for parquet, excel, ipc, ndjson, avro, ipc_stream and yxdb.
 
     Only directory-capable formats pass ``scan_mode``/``include_file_paths``; the rest leave them
     at their single-file defaults.
@@ -648,6 +648,34 @@ def read_ipc_stream(
         source,
         "ipc_stream",
         input_schema.InputIpcStreamTable(),
+        flow_graph=flow_graph,
+        description=description,
+        convert_to_absolute_path=convert_to_absolute_path,
+    )
+
+
+def read_yxdb(
+    source, *, flow_graph: FlowGraph = None, description: str = None, convert_to_absolute_path: bool = True, **options
+) -> FlowFrame:
+    """
+    Read an Alteryx ``.yxdb`` file into a FlowFrame.
+
+    Files written by the classic engine and by the AMP engine are both read; the header says
+    which. The records are decoded eagerly, so the read is offloaded to the worker.
+
+    Args:
+        source: Path to the .yxdb file
+        flow_graph: if you want to add it to an existing graph
+        description: if you want to add a readable name in the frontend (advised)
+        convert_to_absolute_path: If the path needs to be set to a fixed location
+
+    Returns:
+        A FlowFrame with the file's data
+    """
+    return _read_simple_file(
+        source,
+        "yxdb",
+        input_schema.InputYxdbTable(),
         flow_graph=flow_graph,
         description=description,
         convert_to_absolute_path=convert_to_absolute_path,

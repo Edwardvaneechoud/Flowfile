@@ -1,5 +1,6 @@
 from logging import getLogger
 from multiprocessing import Queue
+from pathlib import Path
 
 import fastexcel
 import polars as pl
@@ -167,7 +168,7 @@ def test_write_output_excel_create_reports_error_message(tmp_path):
 def test_table_creator_factory_new_formats():
     from flowfile_worker.create import table_creator_factory_method
 
-    for file_type in ("ipc", "ndjson", "avro", "ipc_stream"):
+    for file_type in ("ipc", "ndjson", "avro", "ipc_stream", "yxdb"):
         assert callable(table_creator_factory_method(file_type))
 
 
@@ -185,6 +186,21 @@ def test_create_from_path_ipc_stream(tmp_path):
 
     df = table_creator_factory_method("ipc_stream")(received)
     assert df["value"].to_list() == [1, 2, 3]
+
+
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+def test_create_from_path_yxdb(engine):
+    """An Alteryx .yxdb is read whole, whichever engine wrote it."""
+    from flowfile_worker.create import table_creator_factory_method
+    from flowfile_worker.create.models import InputYxdbTable, ReceivedTable
+
+    path = Path(__file__).resolve().parents[2] / f"flowfile_core/tests/support_files/data/yxdb/synthetic_{engine}.yxdb"
+    received = ReceivedTable(name=path.name, path=str(path), file_type="yxdb", table_settings=InputYxdbTable())
+    received.set_absolute_filepath()
+
+    df = table_creator_factory_method("yxdb")(received)
+    assert df["name"].to_list() == ["Amélie", "Bram", None, "Chiara Østergaard-Vandenberg"]
+    assert df.schema["amount"] == pl.Decimal(38, 2)
 
 
 def test_create_from_path_csv_gzipped_non_utf8(tmp_path):

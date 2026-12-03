@@ -160,7 +160,9 @@ def _record_io(monkeypatch, calls: _Calls) -> list[str]:
         calls.record(monkeypatch, pl, reader, label=f"pl.{reader}", unless_under="plan_for")
     calls.record(monkeypatch, pl.LazyFrame, "collect", label="collect")
     calls.record(monkeypatch, FlowDataEngine, "create_from_path")
-    for eager in ("create_from_path_excel", "create_from_path_avro", "create_from_path_ipc_stream"):
+    for eager in (
+        "create_from_path_excel", "create_from_path_avro", "create_from_path_ipc_stream", "create_from_path_yxdb",
+    ):  # fmt: skip
         calls.record(monkeypatch, create_funcs, eager)
     calls.record(monkeypatch, PolarsCodeParser, "get_executable")
     calls.record(monkeypatch, subflow, "predict_run_flow_named_schemas")
