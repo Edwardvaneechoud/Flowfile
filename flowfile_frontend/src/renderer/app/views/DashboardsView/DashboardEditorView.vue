@@ -287,7 +287,12 @@ import { provideDashboardColors } from "../../composables/useDashboardColors";
 import { useAutosave } from "../../composables/useAutosave";
 import { classifyAutosaveError } from "../../composables/autosaveEngine";
 import { createLocalDraft, type LocalDraft } from "../../composables/localDraft";
-import { createDashboardCreation, newDashboardName, type CreationPhase } from "./dashboardCreation";
+import {
+  createDashboardCreation,
+  newDashboardDraftKey,
+  newDashboardName,
+  type CreationPhase,
+} from "./dashboardCreation";
 import { catalogSaveErrorMessage } from "../../composables/saveError";
 import { toPlainJson, toPlainShared } from "../../utils/structuredClone";
 import SaveStatusIndicator from "../../components/common/SaveStatusIndicator.vue";
@@ -556,7 +561,7 @@ let pendingDraft: NewDashboardDraft | null = null;
 const offerOldDraft = () => {
   const userKey = auth.currentUser?.id ?? auth.currentUser?.username ?? "anon";
   oldDraft = createLocalDraft<NewDashboardDraft>({
-    key: `dashboards.draft.new.${userKey}`,
+    key: newDashboardDraftKey(userKey),
     version: 1,
     serialize: () => null,
   });

@@ -2,13 +2,14 @@
 // Session-scoped, following the split labelingStorage.ts documents: real user effort goes
 // to localStorage, per-tab view state to sessionStorage.
 
+import { scopedKey } from "../../../config/basePath";
 import { ref } from "vue";
 
 import { resolveStorage, type StorageLike } from "./browserStorage";
 import { API_VIEWS, CATALOG_TAB_KEYS } from "./catalogTabs";
 
-export const LAST_LOCATION_KEY = "flowfile.catalog.lastLocation.v1";
-export const LAST_BY_TAB_KEY = "flowfile.catalog.lastLocationByTab.v1";
+export const LAST_LOCATION_KEY = scopedKey("flowfile.catalog.lastLocation.v1");
+export const LAST_BY_TAB_KEY = scopedKey("flowfile.catalog.lastLocationByTab.v1");
 
 export type CatalogLocation = Record<string, string>;
 

@@ -1,3 +1,4 @@
+import { scopedKey } from "../../config/basePath";
 import { computed, reactive, readonly } from "vue";
 import { SemanticModelApi } from "../api/semanticModel.api";
 import { useCatalogStore } from "../stores/catalog-store";
@@ -7,7 +8,7 @@ import type { SemanticActivity } from "../types/semantic.types";
 export const SUGGEST_BUSY_TEXT = "A suggestion is already running for this model.";
 
 const POLL_MS = 3000;
-const DISMISS_KEY = "flowfile.semantic.activityDismissed.v1";
+export const DISMISS_KEY = scopedKey("flowfile.semantic.activityDismissed.v1");
 
 function readDismissed(): Record<string, string> {
   try {

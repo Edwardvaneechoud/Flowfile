@@ -2,7 +2,9 @@
 // No Vue imports — the `StorageLike` seam keeps these unit-testable in the
 // node-env Vitest runner (mirrors stores/ai-store-persistence.ts).
 
-export const TREE_EXPANSION_KEY = "flowfile.catalog.treeExpansion.v1";
+import { scopedKey } from "../../../config/basePath";
+
+export const TREE_EXPANSION_KEY = scopedKey("flowfile.catalog.treeExpansion.v1");
 
 export type ExpansionRecord = Record<string, boolean>;
 

@@ -442,3 +442,82 @@ describe("auth service: sign-out and expiry", () => {
     expect(localStorage.getItem("auth_hub_session")).toBeNull();
   });
 });
+
+describe("auth service: behind a reverse proxy under a sub-path", () => {
+  const PREFIX = "/proxy/one";
+
+  const setBasePath = (content: string | null) => {
+    document.head.querySelector('meta[name="flowfile-base-path"]')?.remove();
+    if (content === null) return;
+    const meta = document.createElement("meta");
+    meta.name = "flowfile-base-path";
+    meta.content = content;
+    document.head.appendChild(meta);
+  };
+
+  const signIn = async () => {
+    axios.defaults.adapter = fakeServer(() => ({
+      status: 200,
+      data: {
+        access_token: "ana-token",
+        refresh_token: "ana-refresh",
+        token_type: "bearer",
+        expires_at: Date.now() + 900_000,
+      },
+    })).adapter;
+    const authService = await load();
+    expect(await authService.login("ana", "secret")).toBe(true);
+    return authService;
+  };
+
+  afterEach(() => setBasePath(null));
+
+  it("keeps the session and the sign-in state under names of its own path", async () => {
+    setBasePath(PREFIX);
+
+    const authService = await signIn();
+    authService.hubSignInUrl(OPEN, "/main/designer");
+
+    expect(localStorage.getItem(`${PREFIX}|auth_token`)).toBe("ana-token");
+    expect(localStorage.getItem(`${PREFIX}|auth_refresh_token`)).toBe("ana-refresh");
+    expect(localStorage.getItem(`${PREFIX}|auth_username`)).toBe("ana");
+    expect(localStorage.getItem(`${PREFIX}|auth_token_expiration`)).not.toBeNull();
+    expect(sessionStorage.getItem(`${PREFIX}|hub_signin_state`)).not.toBeNull();
+    expect(sessionStorage.getItem(`${PREFIX}|hub_signin_return`)).toBe("/main/designer");
+    expect(localStorage.getItem("auth_token")).toBeNull();
+    expect(sessionStorage.getItem("hub_signin_state")).toBeNull();
+  });
+
+  it("keeps the old names without a base path", async () => {
+    await signIn();
+
+    expect(localStorage.getItem("auth_token")).toBe("ana-token");
+    expect(localStorage.getItem("auth_refresh_token")).toBe("ana-refresh");
+  });
+
+  it("ends no session for a sign-out under another path, and ends it for its own", async () => {
+    setBasePath(PREFIX);
+    const authService = await signIn();
+    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
+    const stop = authService.followSession();
+    const signedOutAt = (key: string) => {
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+    };
+
+    signedOutAt("/proxy/two|auth_token");
+    signedOutAt("auth_token");
+
+    expect(authService.hasSession()).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+
+    localStorage.removeItem(`${PREFIX}|auth_refresh_token`);
+    signedOutAt(`${PREFIX}|auth_token`);
+
+    expect(authService.hasSession()).toBe(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(sessionStorage.getItem(`${PREFIX}|auth_session_ended`)).toBe("1");
+    stop();
+    reload.mockRestore();
+  });
+});

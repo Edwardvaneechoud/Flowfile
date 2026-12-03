@@ -77,7 +77,7 @@ const loadSecrets = async () => {
 };
 
 const openSecretsManager = () => {
-  window.open("/#/secrets", "_blank");
+  window.open("#/secrets", "_blank");
 };
 
 onMounted(() => {

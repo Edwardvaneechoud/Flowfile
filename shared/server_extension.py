@@ -44,6 +44,10 @@ from pathlib import Path
 from typing import Any
 
 VARIABLE = "FLOWFILE_SERVER_EXTENSION"
+BASE_PATH_VARIABLE = "FLOWFILE_BASE_PATH"
+"""The variable that has a server serve the editor under a sub-path (``flowfile.web.base_path``). It is named here,
+in a module core loads at start, so an extension that starts servers of its own reads it without importing the
+``flowfile`` package, whose import changes core's log levels."""
 MARKER_FILE = "server_extension"
 HOOKS = frozenset(
     {

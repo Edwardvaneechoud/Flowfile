@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { scopedKey } from "../../config/basePath";
 import { isInternalFlowfilePath } from "../components/layout/Header/utils";
 import { isCloudUri } from "../utils/storagePath";
 
@@ -39,6 +40,9 @@ function getDefaultPath(): string {
   return "";
 }
 
+const lastPathKey = (context: FileBrowserContext) => scopedKey(`fileBrowser_${context}_lastPath`);
+const lastScopeKey = (context: FileBrowserContext) => scopedKey(`fileBrowser_${context}_lastScope`);
+
 /**
  * Load context state from localStorage.
  * Paths inside Flowfile's internal storage (``~/.flowfile/``) are discarded
@@ -46,12 +50,12 @@ function getDefaultPath(): string {
  * choose — e.g. after quick-creating a flow.
  */
 function loadContextState(context: FileBrowserContext): ContextState {
-  const storedPath = localStorage.getItem(`fileBrowser_${context}_lastPath`);
+  const storedPath = localStorage.getItem(lastPathKey(context));
   const safePath = storedPath && !isDiscardedPath(storedPath) ? storedPath : "";
   return {
     currentPath: safePath || getDefaultPath(),
     lastUsedPath: safePath || getDefaultPath(),
-    scope: localStorage.getItem(`fileBrowser_${context}_lastScope`),
+    scope: localStorage.getItem(lastScopeKey(context)),
   };
 }
 
@@ -66,11 +70,11 @@ function isDiscardedPath(path: string): boolean {
  */
 function saveContextPath(context: FileBrowserContext, path: string, scope: string | null): void {
   if (!path || isDiscardedPath(path)) return;
-  localStorage.setItem(`fileBrowser_${context}_lastPath`, path);
+  localStorage.setItem(lastPathKey(context), path);
   if (scope) {
-    localStorage.setItem(`fileBrowser_${context}_lastScope`, scope);
+    localStorage.setItem(lastScopeKey(context), scope);
   } else {
-    localStorage.removeItem(`fileBrowser_${context}_lastScope`);
+    localStorage.removeItem(lastScopeKey(context));
   }
 }
 
@@ -176,8 +180,8 @@ export const useFileBrowserStore = defineStore("fileBrowser", {
         lastUsedPath: defaultPath,
         scope: null,
       };
-      localStorage.removeItem(`fileBrowser_${context}_lastPath`);
-      localStorage.removeItem(`fileBrowser_${context}_lastScope`);
+      localStorage.removeItem(lastPathKey(context));
+      localStorage.removeItem(lastScopeKey(context));
     },
   },
 });

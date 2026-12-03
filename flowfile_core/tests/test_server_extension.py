@@ -89,7 +89,7 @@ RELIED_ON = {
         "save_delegation",
     ),
     "flowfile_core.hub_client.vend": ("HubCredential", "REFUSED", "RunVend", "VendedTarget", "refusal_sentence"),
-    "flowfile_core.main": ("app", "run"),
+    "flowfile_core.main": ("app", "run", "server_instance"),
     "flowfile_core.project.git_ops": (
         "GitRemoteError",
         "REMOTE_NAME",
@@ -125,7 +125,14 @@ RELIED_ON = {
     "shared.net": ("is_loopback_host",),
     "shared.run_logs": ("HUB_RUN_LOG_PREFIX", "run_log_path"),
     "shared.sealed": ("SealedCredentialRefused", "b64url", "unb64url"),
-    "shared.server_extension": ("HOOKS", "Identity", "MARKER_FILE", "Refused", "mark_storage_dir"),
+    "shared.server_extension": (
+        "BASE_PATH_VARIABLE",
+        "HOOKS",
+        "Identity",
+        "MARKER_FILE",
+        "Refused",
+        "mark_storage_dir",
+    ),
     "shared.storage_config": ("storage",),
 }
 """The names a server's extension is known to use, by module. Renaming one stops that server, so it fails here first;

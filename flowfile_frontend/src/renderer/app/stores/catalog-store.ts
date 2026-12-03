@@ -1,4 +1,5 @@
 // Catalog Store - Manages catalog tree, flow registrations, favorites, follows, and run history
+import { scopedKey } from "../../config/basePath";
 import { defineStore } from "pinia";
 import type { AxiosRequestConfig } from "axios";
 import { CatalogApi } from "../api/catalog.api";
@@ -191,7 +192,7 @@ interface CatalogState {
 // Version history is cached in sessionStorage so a recently-loaded table shows its versions
 // automatically on reopen (even after a reload) without re-reading object storage. Entries older than
 // HISTORY_STALE_MS are still shown, but flagged as possibly stale (the refresh icon re-fetches).
-const HISTORY_CACHE_KEY = "flowfile.catalog.tableHistory";
+export const HISTORY_CACHE_KEY = scopedKey("flowfile.catalog.tableHistory");
 const HISTORY_STALE_MS = 5 * 60 * 1000;
 
 type HistoryCacheEntry = { ts: number; history: DeltaTableHistory };

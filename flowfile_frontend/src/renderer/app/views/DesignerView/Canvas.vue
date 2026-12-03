@@ -55,6 +55,7 @@ import type { AutoConnectMatch } from "../../utils/autoConnect";
 import { connectionPortError } from "../../utils/connectionPorts";
 import { useStaleModifierGuard } from "../../composables/useStaleModifierGuard";
 import { isMultiSelectClick } from "./multiSelect";
+import { viewportStorageKey } from "./flowSessionState";
 import NodeList from "./NodeList.vue";
 import { useAiStore } from "../../stores/ai-store";
 import { useNodeStore } from "../../stores/column-store";
@@ -1288,17 +1289,15 @@ const handleSelectionEnd = () => {
 };
 
 // Viewport persistence helpers
-const getViewportStorageKey = (flowId: number) => `flowfile_viewport_${flowId}`;
-
 const saveViewportToSession = () => {
   if (flowStore.flowId <= 0) return;
   const viewport = instance.getViewport();
-  const key = getViewportStorageKey(flowStore.flowId);
+  const key = viewportStorageKey(flowStore.flowId);
   sessionStorage.setItem(key, JSON.stringify(viewport));
 };
 
 const restoreViewport = (flowId: number) => {
-  const key = getViewportStorageKey(flowId);
+  const key = viewportStorageKey(flowId);
   const saved = sessionStorage.getItem(key);
   if (saved) {
     try {

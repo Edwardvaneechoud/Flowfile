@@ -4,7 +4,7 @@ Tauri 2 desktop shell + Vue 3 renderer: the VueFlow-based visual flow designer a
 
 ## Role
 Pure client. Talks to `flowfile_core` over HTTP; never to `flowfile_worker` directly. Two run modes:
-- **web** (`vite`, dev port 8080): renderer only. API calls go to `<origin>/api/*`; the Vite dev proxy (or nginx in Docker, see `nginx.conf`) rewrites `/api/` → core:63578, including replicating FastAPI's absolute-307 trailing-slash redirects (`vite.config.mjs` `proxy.configure`).
+- **web** (`vite`, dev port 8080): renderer only. API calls go to `<origin>/api/*`, or `<origin>/<base path>/api/*` under the `flowfile-base-path` meta tag a server with `FLOWFILE_BASE_PATH` writes (`config/basePath.ts`); the Vite dev proxy (or nginx in Docker, see `nginx.conf`) rewrites `/api/` → core:63578, including replicating FastAPI's absolute-307 trailing-slash redirects (`vite.config.mjs` `proxy.configure`).
 - **desktop** (`tauri dev`): Rust shell in `src-tauri/` spawns the two Python services as **sidecars** on a discovered free `(core, worker)` port pair (scan starts at 63578, `core = 63578 + k*2`, `worker = core+1`), injects them into `window.__FLOWFILE_PORTS__` before any renderer script runs; the renderer then hits `http://127.0.0.1:<core>/` directly (no `/api` prefix).
 - Axios baseURL is resolved once in `src/renderer/config/constants.ts` (`flowfileCorebaseURL`). Desktop runtime detected via `window.__TAURI_INTERNALS__` (`isDesktop` in `lib/desktop.ts`).
 
