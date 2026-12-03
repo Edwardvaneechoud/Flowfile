@@ -240,7 +240,12 @@
       @picked="onSourcePicked"
     />
 
-    <DashboardAiBuilder v-if="canBuildWithAi" v-model="aiBuilderOpen" :place="placeAiPage" />
+    <DashboardAiBuilder
+      v-if="canBuildWithAi"
+      v-model="aiBuilderOpen"
+      :place="placeAiPage"
+      :initial-table-ids="aiInitialTableIds"
+    />
 
     <el-dialog
       v-model="vizCreatorOpen"
@@ -313,6 +318,7 @@ import {
   type PageNote,
   type PlacedChart,
 } from "./aiDashboard";
+import { tableIdsFromQuery } from "./aiSourceScope";
 import { mayEdit } from "./dashboardAccess";
 import { historyShortcutFor } from "../../composables/useFlowHotkeys";
 import { IS_MAC } from "../../utils/shortcuts";
@@ -968,6 +974,11 @@ const onAddTextTile = () => addToActiveTab((row) => buildTextTile(0, row));
 const aiStore = useAiStore();
 const aiDashboardStore = useAiDashboardStore();
 const aiBuilderOpen = ref(false);
+// Tables picked in the catalog tree (?tables=), selected when the builder opens from there.
+const aiInitialTableIds = ref<number[]>([]);
+watch(aiBuilderOpen, (open) => {
+  if (!open) aiInitialTableIds.value = [];
+});
 // The name a new dashboard opened with; null for one opened from the library.
 let untitledName: string | null = null;
 // The AI builds over this machine's tables, which a dashboard in a hub's catalog cannot use.
@@ -1044,12 +1055,14 @@ const placeAiPage = async (page: BuiltPage): Promise<PlacedPage> => {
   }
 };
 
-// ?ai=1 (the library's "Build with AI") opens the builder once; the param is stripped on consume.
+// ?ai=1 opens the builder once with the ?tables= ids selected; both params are stripped on consume.
 const consumeAiQuery = async () => {
   if (route.query.ai !== "1" || typeof route.name !== "string") return;
+  aiInitialTableIds.value = tableIdsFromQuery(route.query.tables);
   aiBuilderOpen.value = true;
   const query = { ...route.query };
   delete query.ai;
+  delete query.tables;
   await router.replace({ name: route.name, params: { ...route.params }, query });
 };
 

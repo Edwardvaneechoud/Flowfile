@@ -23,9 +23,9 @@ def unsupported_pivot_aggregations(dtype, aggregations: list[str]) -> list[str]:
     return list(dict.fromkeys(unsupported))
 
 
-def pivot_column_null_count(df: pl.DataFrame, pivot_column: str) -> int:
-    """How many rows carry no pivot label; a null cannot become a column name."""
-    return df.get_column(pivot_column).null_count()
+def pivot_column_name(label: str | None) -> str:
+    """The column a pivot label becomes: a null label gets "null", as core and polars' native pivot name it."""
+    return "null" if label is None else label
 
 
 def _build_agg_exprs(agg_defs: list[dict]) -> list:
@@ -164,15 +164,6 @@ def execute_pivot(node_id: int, input_id: int, settings: dict) -> dict:
                 "error": f"Pivot error on node #{node_id}: {listed} operation not supported for dtype `{value_dtype}` (value column '{value_col}'). Please pick a numeric value column, or an aggregation such as count, first or last.",
             }
 
-        null_labels = pivot_column_null_count(df, pivot_column)
-        if null_labels:
-            del df
-            gc.collect()
-            return {
-                "success": False,
-                "error": f"Pivot error on node #{node_id}: Pivot column '{pivot_column}' contains null values ({null_labels} row(s)), and a null cannot become a column name. Please filter out or fill the empty '{pivot_column}' values before the pivot.",
-            }
-
         max_unique = 200
         unique_values = (
             df.select(pl.col(pivot_column).cast(pl.String))
@@ -229,9 +220,11 @@ def execute_pivot(node_id: int, input_id: int, settings: dict) -> dict:
 
         pivot_exprs = []
         for unique_val in unique_values:
+            name = pivot_column_name(unique_val)
+            label_match = pl.col(pivot_column).is_null() if unique_val is None else pl.col(pivot_column) == unique_val
             for agg in aggregations:
-                col_name = f"{unique_val}_{agg}" if len(aggregations) > 1 else str(unique_val)
-                cell = pl.col(agg).filter(pl.col(pivot_column) == unique_val).first()
+                col_name = f"{name}_{agg}" if len(aggregations) > 1 else name
+                cell = pl.col(agg).filter(label_match).first()
                 if agg in PIVOT_ZERO_FILL_AGGS:
                     cell = cell.fill_null(0)
                 pivot_exprs.append(cell.alias(col_name))

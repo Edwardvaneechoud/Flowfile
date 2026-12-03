@@ -1,6 +1,7 @@
 # ruff: noqa: E402
 
 import logging
+import multiprocessing
 import os
 import sys
 
@@ -13,6 +14,23 @@ def _runs_as_service() -> bool:
     argv = sys.orig_argv[:3]
     return "flowfile_core.main" in argv or any(
         os.path.splitext(os.path.basename(arg))[0] == "flowfile_core" for arg in argv
+    )
+
+
+def _serves_core() -> bool:
+    """Whether this process is the core that serves: core's own entry points, or the ``flowfile`` CLI's
+    ``run ui`` / ``run core``, but never a headless run (``--run-flow``) or a multiprocessing child."""
+    args = {*sys.argv, *sys.orig_argv}
+    # a spawn child imports its parent's main module before parent_process() is set, hence the flag too
+    if {"--run-flow", "--multiprocessing-fork"} & args or multiprocessing.parent_process() is not None:
+        return False
+    if _runs_as_service():
+        return True
+    argv = sys.orig_argv
+    serving_verbs = (["run", "ui"], ["run", "core"])
+    return any(
+        os.path.splitext(os.path.basename(arg))[0] == "flowfile" and argv[i + 1 : i + 3] in serving_verbs
+        for i, arg in enumerate(argv[:3])
     )
 
 
@@ -29,6 +47,10 @@ if _runs_as_service():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
 validate_setup()
+if _serves_core():
+    from flowfile_core.database import backup as _db_backup
+
+    _db_backup.apply_staged_restore_at_startup()
 from flowfile_core.database.init_db import init_db
 from flowfile_core.flowfile.handler import FlowfileHandler
 

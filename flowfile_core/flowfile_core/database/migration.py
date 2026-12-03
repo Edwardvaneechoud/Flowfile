@@ -142,6 +142,12 @@ def _ensure_known_revision(cfg: Config) -> None:
         engine.dispose()
 
 
+def known_revisions() -> set[str]:
+    """Every Alembic revision this build's migration scripts know."""
+    script = ScriptDirectory.from_config(_get_alembic_config())
+    return {revision.revision for revision in script.walk_revisions()}
+
+
 def _database_path(cfg: Config) -> Path | None:
     return sqlite_database_path(cfg.get_main_option("sqlalchemy.url"))
 
@@ -343,7 +349,15 @@ def run_startup_migration() -> None:
     1. ``flowfile_catalog.db`` exists → run pending Alembic migrations
     2. ``flowfile.db`` exists (legacy) → create schema, copy data
     3. Neither exists (fresh install) → create schema from scratch
+
+    In the process that serves core, a restore staged from the Backups page is put
+    in place first, so the scenarios below (and the pre-migration snapshot) see the
+    restored database.
     """
+    restore_target = sqlite_database_path(_storage_config.get_database_url())
+    if restore_target is not None and _backup.applies_staged_restore_at_startup():
+        _backup.apply_pending_restore(restore_target)
+
     catalog_exists = _catalog_db_exists()
     legacy_path = (
         _storage_config.get_legacy_database_path()

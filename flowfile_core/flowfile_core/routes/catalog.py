@@ -450,27 +450,6 @@ def handle_catalog_exceptions(**overrides: str):
     return decorator
 
 
-# Demo catalog (optional, one-click seed/teardown)
-
-
-@router.post("/seed-demo", tags=["demo"])
-@handle_catalog_exceptions()
-def seed_demo(current_user=Depends(get_current_active_user)):
-    """Populate the optional ``Demo`` catalog (sample tables + daily FX-sync flow)."""
-    from flowfile_core.catalog.demo_seed import seed_demo_catalog
-
-    return seed_demo_catalog(user_id=current_user.id)
-
-
-@router.post("/remove-demo", tags=["demo"])
-@handle_catalog_exceptions()
-def remove_demo(current_user=Depends(get_current_active_user)):
-    """Remove the ``Demo`` catalog and everything under it."""
-    from flowfile_core.catalog.demo_seed import remove_demo_catalog
-
-    return remove_demo_catalog(user_id=current_user.id)
-
-
 @router.get("/namespaces", response_model=list[NamespaceOut])
 def list_namespaces(
     parent_id: int | None = None,
@@ -563,8 +542,8 @@ def get_namespace_tree(
 
     The local catalogs come first, then those of a remote catalog the user reads, each row marked with its
     ``source`` and a negative ``id``. Beside those, every row says where it lives (``place``), a remote catalog this
-    Flowfile cannot use says why (``unavailable_reason``), and on a server joined with keys of its own the server's
-    own rows are not ``offered`` (``table_sources.merged_tree``).
+    Flowfile cannot use says why (``unavailable_reason``), and while a remote catalog is of record, as on a server
+    joined with keys of its own, the server's own rows are not ``offered`` (``table_sources.merged_tree``).
     """
     return table_sources.merged_tree(current_user.id, service.get_namespace_tree(user_id=current_user.id))
 

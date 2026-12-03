@@ -18,7 +18,6 @@ from flowfile_frame.parameters import (
     Parameter,
     _as_parameter_string,
     _param_name,
-    formula_text,
     refuse_parameter_column_in_formula,
 )
 
@@ -35,10 +34,18 @@ def _gate_value(value: Any, operator: str) -> str:
     return _as_parameter_string(value)
 
 
-def _formula_text(formula: str | Expr | Parameter | None, flow_graph: FlowGraph) -> str | None:
-    """A formula condition as text: a string as given, a parameter as its ``${name}`` reference, an expression
-    through its formula form (as ``filter``)."""
-    formula = formula_text(formula)
+def _formula_text(formula: str | Expr | None, flow_graph: FlowGraph) -> str | None:
+    """A formula condition as text: a string as given, an expression through its formula form (as ``filter``).
+
+    A bare ``Parameter`` is refused: as a formula it would test rows (closed on an empty frame), which
+    reads like the plan-time ``parameter=`` gate but is not.
+    """
+    if isinstance(formula, Parameter):
+        raise NativeNodeError(
+            f"Gate takes flow parameter {formula.name!r} as parameter={formula.name}, operator=..., value=..., "
+            f"decided before the run; to test rows against it write the formula with its reference, "
+            f'such as "{formula.ref}"'
+        )
     if formula is None or isinstance(formula, str):
         return formula
     if not isinstance(formula, Expr):
@@ -81,7 +88,7 @@ class Gate(NativeNode):
     def __init__(
         self,
         frame: FlowFrame,
-        formula: str | Expr | Parameter | None = None,
+        formula: str | Expr | None = None,
         *,
         parameter: str | Parameter | None = None,
         operator: GateOperatorLiteral | GateOperator = "equals",

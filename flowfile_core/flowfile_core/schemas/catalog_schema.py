@@ -261,9 +261,10 @@ class NamespaceTree(NamespaceOut):
 
     ``place`` says in words where the catalog lives (``On this computer`` or ``On this server`` for this machine's,
     the hub's name for a hub's), set once a hub's catalogs are listed beside this machine's. ``offered`` is false for
-    this machine's catalogs on a server joined to a hub with keys of its own: the Catalog panel and the catalog
-    reader's and writer's pickers leave them out, while the flow pickers still find them. ``unavailable_reason`` says
-    why this Flowfile cannot use a hub catalog's tables (on the hub's own disk, or on storage it does not write).
+    this machine's catalogs while a remote catalog is of record (``table_sources.local_catalog_offered``), as on a
+    server joined to a hub with keys of its own: the Catalog panel and the catalog reader's and writer's pickers leave
+    them out, while the flow pickers still find them. ``unavailable_reason`` says why this Flowfile cannot use a hub
+    catalog's tables (on the hub's own disk, or on storage it does not write).
     ``semantic_model`` counts the semantic-model facts at or under the namespace (``None`` when the ledger is
     unavailable, and on a hub's rows). ``semantic_model_readable`` is false where the caller has no semantic model to
     open: set only for a restricted caller, by ``catalog.semantic.service.visible_summaries``. ``can_manage`` is false

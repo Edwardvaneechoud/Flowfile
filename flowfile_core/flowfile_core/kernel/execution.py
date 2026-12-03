@@ -26,6 +26,7 @@ from flowfile_core.kernel.models import ExecuteRequest, ExecuteResult
 from flowfile_core.kernel.urls import core_base_url
 from flowfile_core.schemas.input_schema import OutputParquetTable, OutputSettings
 from shared.path_utils import below, put_in_folder, take_from_folder
+from shared.storage_config import is_server_mode
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph.graph import FlowGraph
@@ -200,6 +201,33 @@ class KernelHold:
         if kernel_id in self.kernel_ids:
             self.refusals.append((flow_id, node_id))
             raise KernelBusyError(node_id, kernel_id)
+
+
+class KernelNotOwnedError(PermissionError):
+    """A kernel step refused on a multi-user server: its kernel is not one of the person the run acts as."""
+
+
+def require_own_kernel(manager: KernelManager, kernel_id: str, user_id: int | None) -> None:
+    """On a multi-user server, refuse a kernel that is not *user_id*'s; anywhere else, do nothing.
+
+    Core answers a kernel's token as the kernel's owner and the kernel mounts that person's files, so code that
+    runs on it acts as them. A kernel the manager does not know is not found here, as ``execute_sync`` would
+    answer it, so none can become known between this check and the run.
+
+    Raises:
+        KeyError: The manager does not know the kernel.
+        KernelNotOwnedError: The step has no user, or the kernel has no owner or another one.
+    """
+    if not is_server_mode():
+        return
+    if manager.get_kernel_sync(kernel_id) is None:
+        raise KeyError(f"Kernel '{kernel_id}' not found")
+    if user_id is None:
+        raise KernelNotOwnedError("This step has no owner, so it cannot run on a kernel")
+    if manager.get_kernel_owner(kernel_id) != user_id:
+        raise KernelNotOwnedError(
+            f"Kernel '{kernel_id}' belongs to another user. Pick one of your own kernels in this step's settings."
+        )
 
 
 def build_execute_request(

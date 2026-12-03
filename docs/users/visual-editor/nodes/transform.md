@@ -322,6 +322,7 @@ On a server that runs with `FLOWFILE_MODE` set to `docker` or `server`, the code
 - The designer never runs the code to predict columns. The node, and the nodes after it, show their columns once it has run.
 - The code sees its inputs and none of the server's files. Reading a file by path, or object storage with the server's own credentials, does not work there; a **Read data** or **Read from cloud provider** node before it does that.
 - A row index the code adds is `UInt32`, since the kernel runs Polars' 32-bit index runtime.
+- The kernel holds only the node's inputs and its output. It has none of your files and no catalog tables, and it cannot call Flowfile.
 - On a server without Docker the node fails with `On this server Polars Code runs on a kernel, and Docker is not available`.
 
 ## ![Python Script](../../../assets/images/nodes/python_code.svg){ width="44" height="44" } Python Script

@@ -12,6 +12,7 @@ import type {
 } from "../types";
 import { useCatalogStore } from "./catalog-store";
 import { useFlowStore } from "./flow-store";
+import { onSessionEnd } from "./sessionScoped";
 
 export type ProjectStatus = "none" | "external" | "unsaved" | "clean";
 
@@ -42,6 +43,17 @@ const writeMergeFlows = (flows: Record<number, string>): void => {
 /** A pull that brought an import in; `up_to_date`, `ahead` and `conflicted` applied nothing. */
 export const pullApplied = (result: ProjectPullResult | null): boolean => !!result?.result;
 
+/**
+ * Whether the sidebar shows the Project tab. On a multi-user server an admin always sees it (to reach the
+ * how-to page); anyone else only once the server has answered that its project routes are there for them,
+ * which a server's extension may allow. Single-user mode always shows it.
+ */
+export const showsProjectTab = (
+  multiUser: boolean,
+  isAdmin: boolean,
+  available: boolean | null,
+): boolean => !multiUser || isAdmin || available === true;
+
 interface ProjectState {
   activeProject: ProjectInfo | null;
   hasExternalChanges: boolean; // git HEAD differs from last synced (files changed outside)
@@ -50,6 +62,7 @@ interface ProjectState {
   hasUnsavedChanges: boolean; // optimistic: set instantly on a local save, reconciled by refresh
   placeholderSecrets: string[];
   featureUnavailable: boolean; // /project router gated off (404)
+  featureAvailable: boolean | null; // the server's last answer on the /project router; null until it answered
   versions: ProjectVersion[];
   versionsAvailable: boolean; // Phase-2 capability flags — hide UI on first 404
   reloadAvailable: boolean;
@@ -70,6 +83,7 @@ export const useProjectStore = defineStore("project", {
     hasUnsavedChanges: false,
     placeholderSecrets: [],
     featureUnavailable: false,
+    featureAvailable: null,
     versions: [],
     versionsAvailable: true,
     reloadAvailable: true,
@@ -100,6 +114,7 @@ export const useProjectStore = defineStore("project", {
       try {
         const res = await ProjectApi.getActive();
         this.activeProject = res.project;
+        this.featureAvailable = true;
         if (res.project) {
           this.hasExternalChanges = !!res.has_external_changes;
           this.externalEdits = !!res.external_edits;
@@ -116,6 +131,7 @@ export const useProjectStore = defineStore("project", {
       } catch (e: any) {
         if (e instanceof ProjectFeatureUnavailable) {
           this.featureUnavailable = true;
+          this.featureAvailable = false;
           this.activeProject = null;
         } else {
           this.error = e?.message ?? "Failed to load project status";
@@ -347,10 +363,16 @@ export const useProjectStore = defineStore("project", {
         await ProjectApi.close();
         this.forgetMergeFlows();
         this.$reset();
+        this.featureAvailable = true; // the close itself was the server's answer
       } catch (e: any) {
         if (e instanceof ProjectFeatureUnavailable) this.closeAvailable = false;
         throw e;
       }
     },
   },
+});
+
+// The server's answer was the last person's: the next one waits for their own.
+onSessionEnd(() => {
+  useProjectStore().featureAvailable = null;
 });

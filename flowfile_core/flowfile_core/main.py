@@ -52,6 +52,7 @@ from flowfile_core.notebook.runner import install_notebook_runner
 from flowfile_core.routes.api_consumers import router as api_consumers_router
 from flowfile_core.routes.auth import router as auth_router
 from flowfile_core.routes.catalog import router as catalog_router
+from flowfile_core.routes.catalog_samples import router as catalog_samples_router
 from flowfile_core.routes.catalog_semantic import router as catalog_semantic_router
 from flowfile_core.routes.cloud_connections import router as cloud_connections_router
 from flowfile_core.routes.cloud_delta import router as cloud_delta_router
@@ -254,6 +255,7 @@ app.add_middleware(change_feed.ClientOriginMiddleware)
 
 app.include_router(public_router)
 app.include_router(router)
+app.include_router(catalog_samples_router)
 app.include_router(catalog_router)
 app.include_router(external_catalogs_router)
 app.include_router(catalog_semantic_router)

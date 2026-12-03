@@ -46,6 +46,7 @@ from flowfile_core.kernel.execution import (
     clear_stale_parquets,
     forward_kernel_logs,
     read_kernel_outputs,
+    require_own_kernel,
     write_inputs_to_parquet,
 )
 from flowfile_core.kernel.matching import verify_kernel_for_node
@@ -376,6 +377,13 @@ class CustomNodeBuildersMixin(GraphMixinBase):
 
         return _func
 
+    def _acting_user_id(self, node_id: int) -> int | None:
+        """The person a kernel step runs as: the editor session's, else the one the server stamped on the step."""
+        if self._session_user_id is not None:
+            return self._session_user_id
+        stamped = getattr(getattr(self.get_node(node_id), "setting_input", None), "user_id", None)
+        return stamped if stamped is not None else self._owner_user_id
+
     def _execute_on_kernel(
         self,
         *,
@@ -402,6 +410,7 @@ class CustomNodeBuildersMixin(GraphMixinBase):
         if hold is not None:
             hold.check(self.flow_id, node_id, kernel_id)
         manager = root().get_kernel_manager()
+        require_own_kernel(manager, kernel_id, self._acting_user_id(node_id))
         if required_dependencies:
             # Fail fast on provable dependency mismatches; an unknown kernel id falls through to execute_sync.
             kernel_info = manager.get_kernel_sync(kernel_id)

@@ -49,6 +49,17 @@ pub async fn prepare_for_update(app: AppHandle, window: Window) -> Result<(), St
     Ok(())
 }
 
+/// Relaunch the whole app after a catalog restore was staged: core applies it on its next start.
+/// Pop-out windows close first, then the sidecars, so nothing touches the database meanwhile and
+/// the relaunched shell finds free ports.
+#[tauri::command]
+pub async fn relaunch_app(app: AppHandle, window: Window) -> Result<(), String> {
+    require_main(&window)?;
+    window::close_popout_windows(&app);
+    crate::sidecar::shutdown::shutdown_all(&app).await;
+    app.restart();
+}
+
 /// Reload the window that asked, whichever it is.
 #[tauri::command]
 pub fn app_refresh(webview_window: WebviewWindow) -> Result<(), String> {

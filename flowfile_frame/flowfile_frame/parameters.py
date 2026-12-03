@@ -58,7 +58,8 @@ class Parameter:
     checked against ``type`` (``enum`` needs ``enum_values``). Add it to a graph with
     ``ff.add_flow_parameter(flow, parameter)``; use it as a value in
     expressions (``ff.col("amount") >= parameter``, ``ff.lit(parameter)``), in
-    ``ff.Gate(parameter=...)``, ``ff.set_flow_parameter`` and as a ``ff.RunFlow(params=...)`` key.
+    ``ff.Gate(parameter=...)``, ``ff.set_flow_parameter``, as a ``ff.RunFlow(params=...)`` key, and
+    as a whole flowfile formula (``filter(flowfile_formula=parameter)``), stored as its ``${name}`` reference.
     Nothing is looked up at construction: an expression over a parameter the graph does not
     declare fails when its node is built. Parameters are values, never column names.
     Equal and hashable by name.
@@ -186,12 +187,25 @@ def contains_parameter(value: Any) -> bool:
     return False
 
 
-def formula_text(formula: str | Parameter | None) -> str | None:
+def formula_text(formula: str | Parameter | None, where: str, *, predicate: bool = False) -> str | None:
     """A flowfile formula as text; a ``Parameter`` is its ``${name}`` reference, which core renders as a typed literal.
 
-    Generated code writes a formula that is exactly one ``${name}`` as the bare parameter variable.
+    The notebook render writes a formula setting that is exactly one ``${name}`` as the bare parameter
+    variable. A parameter whose name core cannot substitute (not a plain identifier) raises, as does a
+    non-boolean one where ``predicate`` asks for a row condition.
     """
-    return formula.ref if isinstance(formula, Parameter) else formula
+    if not isinstance(formula, Parameter):
+        return formula
+    if not find_unresolved_in_model(formula.ref):
+        raise NativeNodeError(
+            f"Flow parameter {formula.name!r} cannot stand in a formula in {where}: core substitutes "
+            "${name} only for a name of letters, digits and underscores that does not start with a digit"
+        )
+    if predicate and formula.type != "boolean":
+        raise NativeNodeError(
+            f"{where} takes a boolean condition; flow parameter {formula.name!r} is of type {formula.type!r}"
+        )
+    return formula.ref
 
 
 def refuse_parameter_column_in_formula(formula: str | None, where: str) -> None:
