@@ -88,6 +88,21 @@ describe("sourceGroups", () => {
     expect(ids(groups)).toEqual([2, 1, 3, 4, 5]);
   });
 
+  it("groups tables the tree does not place by their own schema, before tables without one", () => {
+    const unplaced = [
+      table(6, "b", 70, { namespace_name: "west" }),
+      table(7, "a", null),
+      table(8, "c", 71, { namespace_name: "east" }),
+      table(9, "d", 70, { namespace_name: "west" }),
+    ];
+    const groups = sourceGroups(unplaced, new Map(), undefined, []);
+    expect(groups.map((g) => [g.label, g.tables.map((t) => t.id)])).toEqual([
+      ["east", [8]],
+      ["west", [6, 9]],
+      ["Other", [7]],
+    ]);
+  });
+
   it("keeps a selected table listed outside the scope", () => {
     expect(ids(sourceGroups(tables, places, "schema:21", [3]))).toEqual([3, 4]);
   });

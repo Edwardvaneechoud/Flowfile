@@ -1055,8 +1055,7 @@ const placeAiPage = async (page: BuiltPage): Promise<PlacedPage> => {
   }
 };
 
-// ?ai=1 (the library's "Build with AI", the catalog tree's table menu) opens the builder once, with
-// the ?tables= ids selected; both params are stripped on consume.
+// ?ai=1 opens the builder once with the ?tables= ids selected; both params are stripped on consume.
 const consumeAiQuery = async () => {
   if (route.query.ai !== "1" || typeof route.name !== "string") return;
   aiInitialTableIds.value = tableIdsFromQuery(route.query.tables);

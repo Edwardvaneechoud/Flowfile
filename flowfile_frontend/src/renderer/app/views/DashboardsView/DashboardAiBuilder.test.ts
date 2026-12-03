@@ -240,6 +240,22 @@ describe("the form", () => {
     expect(find("dashboard-ai-sources")!.getAttribute("modelvalue")).toBe("4,1");
   });
 
+  it("drops a hub's ids before the tables load and opens with no more than the limit", async () => {
+    mocks.tables = [];
+    const early = await mountBuilder({ initialTableIds: [4, -7, 1] });
+    expect(early.find("dashboard-ai-sources")!.getAttribute("modelvalue")).toBe("4,1");
+    mocks.tables = Array.from({ length: 8 }, (_, i) => ({
+      id: 100 + i,
+      name: `t${i}`,
+      namespace_id: 21,
+      table_type: "physical",
+    }));
+    const many = await mountBuilder({ initialTableIds: mocks.tables.map((t) => t.id) });
+    expect(many.find("dashboard-ai-sources")!.getAttribute("modelvalue")).toBe(
+      "100,101,102,103,104,105",
+    );
+  });
+
   it("offers Build only with a table and a question", async () => {
     const { find, ask } = await mountBuilder();
     const build = () => find("dashboard-ai-build") as HTMLButtonElement;

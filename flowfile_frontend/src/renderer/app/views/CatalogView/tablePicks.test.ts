@@ -27,6 +27,14 @@ describe("nextPicks", () => {
     expect(nextPicks(empty, gesture(3, { open: 3 }))).toEqual({ picked: [3], anchor: 3 });
   });
 
+  it("leaves out an open table the clicked row is not listed with", () => {
+    expect(nextPicks(empty, gesture(3, { open: 9 }))).toEqual({ picked: [3], anchor: 3 });
+    expect(nextPicks(empty, gesture(3, { open: 9, range: true }))).toEqual({
+      picked: [3],
+      anchor: 3,
+    });
+  });
+
   it("picks a range from the anchor, either way, keeping earlier picks", () => {
     expect(nextPicks({ picked: [2], anchor: 2 }, gesture(4, { range: true })).picked).toEqual([
       2, 3, 4,

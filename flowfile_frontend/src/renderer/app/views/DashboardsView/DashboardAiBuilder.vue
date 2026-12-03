@@ -13,6 +13,7 @@
         <div class="dash-ai__label-row">
           <label class="dash-ai__label" for="dash-ai-sources">Tables and saved queries</label>
           <div v-if="showScope" class="dash-ai__scope">
+            <span class="dash-ai__scope-label" aria-hidden="true">Show</span>
             <el-select
               v-model="scope"
               size="small"
@@ -281,7 +282,7 @@ const store = useAiDashboardStore();
 const aiStore = useAiStore();
 const catalogStore = useCatalogStore();
 
-const tableIds = ref<number[]>([...(props.initialTableIds ?? [])]);
+const tableIds = ref<number[]>([]);
 const prompt = ref("");
 const message = ref<ChartPromptMessage | null>(null);
 const placing = ref(false);
@@ -308,13 +309,13 @@ const addScope = () => {
   if (addableFits.value) tableIds.value = [...tableIds.value, ...addable.value];
 };
 
-// An id that names no table this machine holds (gone, or a hub's) would show as a bare number;
-// until the tables have loaded every id is kept.
+/** Drops ids that name no table here (a hub's are negative), which would show as bare numbers. */
 const readable = (ids: number[]): number[] => {
-  if (!sources.value.length) return ids;
   const known = new Set(sources.value.map((t) => t.id));
-  return ids.filter((id) => known.has(id));
+  return ids.filter((id) => id > 0 && (!known.size || known.has(id)));
 };
+const seedIds = (ids: readonly number[]): number[] => readable([...ids]).slice(0, MAX_SOURCES);
+tableIds.value = seedIds(props.initialTableIds ?? []);
 watch(
   sources,
   () => {
@@ -468,7 +469,7 @@ watch(
   (open) => {
     if (!open) return;
     if (props.initialTableIds?.length) {
-      tableIds.value = readable([...props.initialTableIds]);
+      tableIds.value = seedIds(props.initialTableIds);
       scope.value = undefined;
     }
     result.value = null;
@@ -504,6 +505,10 @@ onBeforeUnmount(() => store.cancel());
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.dash-ai__scope-label {
+  font-size: 12px;
+  color: var(--color-text-muted);
 }
 .dash-ai__scope-select {
   width: 220px;

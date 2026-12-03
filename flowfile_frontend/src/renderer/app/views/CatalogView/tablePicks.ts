@@ -10,14 +10,15 @@ export interface PickGesture {
   /** The rows the clicked one is listed with, in screen order: a Shift-click's range runs over them. */
   siblings: readonly number[];
   range: boolean;
-  /** The table open in the detail pane, which a first Cmd/Ctrl- or Shift-click picks too. */
+  /** The table open in the detail pane, which a first Cmd/Ctrl- or Shift-click picks too when it is among the siblings. */
   open: number | null;
 }
 
 /** The tables a Cmd/Ctrl-click (toggle) or a Shift-click (range from the anchor) leaves picked. */
 export const nextPicks = (state: PickState, gesture: PickGesture): PickState => {
   const { id, siblings, range, open } = gesture;
-  const seeded = state.picked.length === 0 && open != null && open !== id;
+  const seeded =
+    state.picked.length === 0 && open != null && open !== id && siblings.includes(open);
   const base = seeded ? [open] : state.picked;
   const anchor = state.anchor ?? (seeded ? open : null);
   if (range && anchor != null) {
@@ -32,7 +33,7 @@ export const nextPicks = (state: PickState, gesture: PickGesture): PickState => 
   return { picked, anchor: picked.length ? id : null };
 };
 
-// Shared by every tree node and the catalog page; one selection per session.
+// Shared by every tree node and the catalog page, which clears it when it opens a table or unmounts.
 const state = ref<PickState>({ picked: [], anchor: null });
 
 /** The catalog tree's multi-selection of tables. */

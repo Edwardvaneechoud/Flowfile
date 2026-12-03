@@ -152,6 +152,9 @@
               @click="buildDashboardFrom(pickedTableIds)"
             >
               <i class="fa-solid fa-wand-magic-sparkles"></i> Build dashboard
+              <template v-if="dashboardAi.leftOut && !dashboardAi.disabled">
+                ({{ dashboardAi.count }} of {{ pickedTableIds.length }})
+              </template>
             </button>
             <button
               class="btn btn-secondary btn-sm"
@@ -1038,6 +1041,11 @@ const tablesInTree = computed(() => {
   return byId;
 });
 watch(tablesInTree, (tables) => tablePicks.keepOnly(new Set(tables.keys())));
+// Opening a table any way (tree, lineage, menu, link) ends a multi-selection.
+watch(
+  () => catalogStore.selectedTableId,
+  () => tablePicks.clear(),
+);
 
 const aiStore = useAiStore();
 const aiDashboardStore = useAiDashboardStore();
@@ -1048,29 +1056,35 @@ const aiSourceIds = (ids: number[]) =>
     return table !== undefined && !isHubRow(table);
   });
 const dashboardAi = computed(() => {
+  const picked = pickedTableIds.value.length;
   const count = aiSourceIds(pickedTableIds.value).length;
+  const leftOut = picked - count;
   const shown = !aiStore.aiDisabled && aiDashboardStore.available;
   const title =
     count === 0
       ? "A hub's tables cannot be read by the AI dashboard builder"
       : count > MAX_AI_SOURCES
         ? `The AI dashboard builder reads up to ${MAX_AI_SOURCES} tables at once`
-        : "Open a new dashboard and build it with AI from these tables";
-  return { shown, disabled: count === 0 || count > MAX_AI_SOURCES, count, title };
+        : leftOut > 0
+          ? `Builds from the ${count} of these tables on this machine; a hub's tables are left out`
+          : "Open a new dashboard and build it with AI from these tables";
+  return { shown, disabled: count === 0 || count > MAX_AI_SOURCES, count, leftOut, title };
 });
 
 const tableMenuOptions = computed<ContextMenuOption[]>(() => {
   const table = tableMenu.value?.table;
   if (!table) return [];
   if (pickedTableIds.value.length > 1 && tablePicks.isPicked(table.id)) {
-    const { shown, disabled, count } = dashboardAi.value;
+    const { shown, disabled, count, leftOut } = dashboardAi.value;
+    const picked = pickedTableIds.value.length;
+    const used = leftOut > 0 ? `${count} of ${picked} tables` : `${count} tables`;
     const options: ContextMenuOption[] = [];
     if (shown) {
       options.push({
         label:
           count > MAX_AI_SOURCES
             ? `Build dashboard with AI (up to ${MAX_AI_SOURCES} tables)`
-            : `Build dashboard with AI (${count} ${count === 1 ? "table" : "tables"})`,
+            : `Build dashboard with AI (${used})`,
         action: "dashboard-ai",
         disabled,
       });
@@ -2297,6 +2311,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  tablePicks.clear();
   if (pollInterval !== null) {
     clearInterval(pollInterval);
     pollInterval = null;

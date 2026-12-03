@@ -31,7 +31,12 @@ export interface SourceGroup {
   tables: CatalogTable[];
 }
 
-const OTHER_KEY = "other";
+const UNPLACED = "unplaced:";
+const NO_SCHEMA = `${UNPLACED}none`;
+
+/** Placed schemas first, then schemas the tree does not place, then tables without one. */
+const groupRank = (key: string): number =>
+  key === NO_SCHEMA ? 2 : key.startsWith(UNPLACED) ? 1 : 0;
 
 /** Each namespace of this machine's tree by id, with the catalog above it; a hub's catalogs are left out. */
 export const placesByNamespace = (tree: NamespaceTree[]): Map<number, SourcePlace> => {
@@ -121,15 +126,16 @@ export const sourceGroups = (
   for (const table of tables) {
     if (!chosen.has(table.id) && !inScope(table, scope, places)) continue;
     const place = placeOf(table, places);
-    const key = place ? `schema:${place.schemaId}` : OTHER_KEY;
+    const unplacedKey = table.namespace_id ?? table.namespace_name ?? "none";
+    const key = place ? `schema:${place.schemaId}` : `${UNPLACED}${unplacedKey}`;
     const label = place ? schemaLabel(place) : (table.namespace_name ?? "Other");
     const group = groups.get(key) ?? { key, label, tables: [] };
     group.tables.push(table);
     groups.set(key, group);
   }
   for (const group of groups.values()) group.tables.sort((a, b) => a.name.localeCompare(b.name));
-  return [...groups.values()].sort((a, b) =>
-    a.key === OTHER_KEY ? 1 : b.key === OTHER_KEY ? -1 : a.label.localeCompare(b.label),
+  return [...groups.values()].sort(
+    (a, b) => groupRank(a.key) - groupRank(b.key) || a.label.localeCompare(b.label),
   );
 };
 
