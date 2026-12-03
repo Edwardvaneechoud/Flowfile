@@ -6739,19 +6739,20 @@ def test_a_self_describing_file_format_has_no_header_row_to_miss(extension: str)
     assert row.messages == []
 
 
-def assert_reading_the_code_summary_fails(node) -> None:
-    """The Summarize's body reads `Code` as text while it is Int64, so reading its rows fails.
+def assert_reading_the_code_summary_fails(node, got: str = "i64") -> None:
+    """The Summarize's body reads `Code` as text while it is Int64 (or `got`), so reading its rows fails.
 
     Where the run already read them, as a backend that computes a node's preview while the flow runs
     does, the node failed there and every read of it raises that run's error. Core's own process
     reads nothing until asked, so there the failure waits for the collect. Either way it is the same
     failure, and the message is matched so that a different one stays red.
     """
+    message = f"expected .*String.*, got .*{got}"
     if node.results.errors is not None:
-        with pytest.raises((pl.exceptions.SchemaError, RemoteExecutionError), match="expected .*String.*, got .*i64"):
+        with pytest.raises((pl.exceptions.SchemaError, RemoteExecutionError), match=message):
             node.get_resulting_data()
     else:
-        with pytest.raises(pl.exceptions.SchemaError, match="expected .*String.*, got .*i64"):
+        with pytest.raises(pl.exceptions.SchemaError, match=message):
             node.get_resulting_data().data_frame.collect()
 
 
@@ -6926,6 +6927,36 @@ def test_a_yxdb_read_and_the_tool_behind_it_make_the_same_claim():
     read_row, summarize_row = report_row(result, 1), report_row(result, 2)
     assert (read_row.status, read_row.reason) == ("converted", "converted")
     assert (summarize_row.status, summarize_row.reason, summarize_row.messages) == ("converted", "converted", [])
+
+
+def run_longest_behind_a_yxdb(tmp_path: Path, engine: str, column: str):
+    """Convert and run `summarize_behind_file_input` on a real `.yxdb`, the cache calling `column` a string."""
+    source = SYNTHETIC_YXDB_DIR / f"synthetic_{engine}.yxdb"
+    document = summarize_behind_file_input(str(source)).replace(b"Code", column.encode())
+    result = convert_yxmd(document, source_name="s.yxmd")
+    row = report_row(result, 2)
+    assert (row.status, row.reason, row.messages) == ("converted", "converted", [])
+    flow = open_flow(write_flow(result, tmp_path / "flow.yaml"))
+    flow.run_graph()
+    return flow.get_node(row.flowfile_node_ids[0])
+
+
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+@pytest.mark.parametrize(
+    ("column", "longest"),
+    [("name", "Chiara Østergaard-Vandenberg"), ("city", "Groningen")],
+    ids=["a_v_wstring", "a_string"],
+)
+def test_the_all_clear_for_a_yxdb_string_column_is_executed(tmp_path: Path, engine: str, column: str, longest: str):
+    """The Parquet all-clear's twin: a `.yxdb` string column is a Polars String when the node reads it."""
+    node = run_longest_behind_a_yxdb(tmp_path, engine, column)
+    assert node.get_resulting_data().data_frame.collect().rows() == [(longest,)]
+
+
+def test_a_yxdb_column_that_is_not_the_cached_string_fails_when_it_is_read(tmp_path: Path):
+    """The cache is read at import and the file at run, so a file that disagrees fails at the node, loudly."""
+    node = run_longest_behind_a_yxdb(tmp_path, "classic", "visits")
+    assert_reading_the_code_summary_fails(node, got="u8")
 
 
 def test_a_numeric_looking_string_column_is_typed_int64_and_the_body_raises_at_collect(

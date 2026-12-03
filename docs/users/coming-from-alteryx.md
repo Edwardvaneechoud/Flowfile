@@ -57,15 +57,15 @@ Open the flow and the report's notes are on the canvas: a placeholder node carri
 
 ## Coverage, measured
 
-Measured on Alteryx's own 121 One Tool Example workflows (923 tools). Numbers as of Flowfile 0.18.0. Earlier 0.17.x releases ship an older importer that covers fewer tools; upgrade before comparing. Open the sections below for the per-tool detail.
+Measured on Alteryx's own 121 One Tool Example workflows (923 tools), with their `.yxdb` inputs read directly. Numbers as of the first release after Flowfile 0.27.1. Earlier releases ship an older importer that converts fewer tools without a caveat; upgrade before comparing. Open the sections below for the per-tool detail.
 
 | | |
 |---|---|
 | Tools in scope (everything except the out-of-scope categories above) | 678 |
 | Mapped to a node (`converted` + `partial` + `commented`) | **559 · 82%** |
-| Fully converted, no caveat | 409 · 60% |
+| Fully converted, no caveat | 456 · 67% |
 | Of all 923 tools, mapped | 61% |
-| Sample workflows that run end to end without a placeholder in the chain | 39 of 121 |
+| Sample workflows that run end to end without a placeholder in the chain | 40 of 121 |
 
 ??? success "Tools that convert cleanly on every sample instance"
 
@@ -108,7 +108,7 @@ The importer is measured on Alteryx's sample workflows, not on production ones. 
 - **Regex** patterns are compiled by Polars' engine at import time; lookaround and backreferences are refused, everything else is shown for you to verify.
 - **MD5 and Base64.** `MD5_UTF8` and both Base64 functions map exactly; `MD5_ASCII` and `MD5_UNICODE` hash different bytes and are refused.
 - **Macros and wizards** (`.yxmc`, `.yxwz`) are imported for their data tools; control wires and questions are not reproduced.
-- **Spatial columns in a `.yxdb`** are read as raw bytes; Flowfile has no spatial type.
+- **Spatial columns in a `.yxdb`** are read as raw bytes; Flowfile has no spatial type. The column keeps its Alteryx name. A Parquet file that `flowfile convert yxdb` wrote in Flowfile 0.27.1 or earlier calls it `<name>__spatial`, so a flow built on that Parquet file names a different column than one that reads the `.yxdb`.
 - **Comments** travel as text only; colours, fonts and shapes are dropped.
 - **Text Input dates.** A Text Input column whose cells are all `yyyy-MM-dd` or `yyyy-MM-dd HH:mm:ss` is typed Date or Datetime, as the sample workflows show Alteryx doing. Padded cells are trimmed first, a code column that happens to hold dates is typed too, and `HH:mm:ss` stays text because Flowfile has no Time column. A Formula that parses such a column with `DateTimeParse` raises, because the column is already a date.
 

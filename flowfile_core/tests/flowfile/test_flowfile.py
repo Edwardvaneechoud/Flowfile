@@ -494,6 +494,26 @@ def test_yxdb_schema_comes_from_the_header_before_run(engine):
         assert [c.data_type for c in node.schema][:4] == ["Int32", "String", "String", "UInt8"]
 
 
+YXDB_FIELD_LIST_END = {"classic": 1688, "amp": 673}
+
+
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+def test_yxdb_schema_is_read_from_a_file_cut_off_after_its_field_list(engine, tmp_path):
+    """A file that ends where its field list ends still gives its columns, and reading its records raises."""
+    import flowfile_yxdb
+
+    from flowfile_core.flowfile.flow_data_engine.create.funcs import probe_yxdb_schema
+
+    source = find_parent_directory("Flowfile") / f"flowfile_core/tests/support_files/data/yxdb/synthetic_{engine}.yxdb"
+    cut = tmp_path / f"cut_{engine}.yxdb"
+    cut.write_bytes(source.read_bytes()[: YXDB_FIELD_LIST_END[engine]])
+    received_table = input_schema.ReceivedTable(file_type="yxdb", name=cut.name, path=str(cut))
+
+    assert probe_yxdb_schema(received_table) == flowfile_yxdb.polars_schema(source)
+    with pytest.raises(flowfile_yxdb.DecodeError):
+        flowfile_yxdb.read_yxdb(cut)
+
+
 def _write_late_type_conflict_csv(path: str, n_rows: int = 2500, conflict_at: int = 1500) -> None:
     """CSV whose `val` column parses as integer for the first `conflict_at` rows and then hits a
     non-numeric token — a type conflict only visible past the default 1000-row inference window."""

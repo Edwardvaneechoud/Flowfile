@@ -35,7 +35,7 @@ python = ">=3.11,<3.15"
 fastapi = "~0.142.2"
 starlette = ">=1.3.1"  # security floor; fastapi no longer caps starlette
 uvicorn = "~0.32.0"
-websockets = ">=12.0"
+websockets = ">=13.0"  # worker_socket imports websockets.asyncio, new in 13
 pydantic = "^2.10.0"
 databases = "~0.9.0"
 passlib = "~1.7.4"
