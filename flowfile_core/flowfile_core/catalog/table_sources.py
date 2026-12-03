@@ -217,12 +217,16 @@ def has_its_record_here(executed_on: str | None) -> bool:
 
 
 def merged_tree(user_id: int, local: list[NamespaceTree]) -> list[NamespaceTree]:
-    """The catalog tree ``user_id`` reads: this install's catalogs ``local`` first, then the remote catalogs'."""
+    """The catalog tree ``user_id`` reads: this install's catalogs ``local`` first, then the remote catalogs'.
+
+    This install's rows are ``offered`` by ``local_catalog_offered``, the rule the save routes read, so the tree never
+    offers a catalog a save would refuse, nor hides one a save would take.
+    """
     listed = _remote.tree(user_id) if _remote is not None else []
-    joined = server_extension.joined() is not None
-    if not listed and not joined:
+    offered = local_catalog_offered()
+    if not listed and offered:
         return local
-    return [_marked(node, place=own_place(), offered=not joined) for node in local] + listed
+    return [_marked(node, place=own_place(), offered=offered) for node in local] + listed
 
 
 def own_place() -> str:

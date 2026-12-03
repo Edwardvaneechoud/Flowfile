@@ -542,8 +542,8 @@ def get_namespace_tree(
 
     The local catalogs come first, then those of a remote catalog the user reads, each row marked with its
     ``source`` and a negative ``id``. Beside those, every row says where it lives (``place``), a remote catalog this
-    Flowfile cannot use says why (``unavailable_reason``), and on a server joined with keys of its own the server's
-    own rows are not ``offered`` (``table_sources.merged_tree``).
+    Flowfile cannot use says why (``unavailable_reason``), and while a remote catalog is of record, as on a server
+    joined with keys of its own, the server's own rows are not ``offered`` (``table_sources.merged_tree``).
     """
     return table_sources.merged_tree(current_user.id, service.get_namespace_tree(user_id=current_user.id))
 
