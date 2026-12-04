@@ -641,7 +641,14 @@ def _display(value: Any, *args: Any, **kwargs: Any) -> Any:
 
 
 def _explore(value: Any, *args: Any, **kwargs: Any) -> Any:
-    """A cell's ``explore``: frames and nodes as the notebook shows them, anything else through the kernel's own."""
+    """A cell's ``explore``: a frame's rows through the kernel's own; a frame without rows here, a node, or anything
+    outside a kernel as the notebook shows them; anything else through the kernel's own."""
+    if isinstance(value, FlowFrame) and _kernel_client() is not None:
+        try:
+            rows = value._materialised_lazyframe()
+        except NativeNodeError:
+            return display(value)
+        return _through_kernel("explore", rows, *args, **kwargs)
     if isinstance(value, FlowFrame | NativeNode):
         return display(value)
     return _through_kernel("explore", value, *args, **kwargs)

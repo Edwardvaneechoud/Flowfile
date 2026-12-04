@@ -20,7 +20,7 @@ export const dashboardHelp: PageHelpContent = {
           icon: "fa-solid fa-border-all",
           title: "Canvas",
           description:
-            "A 12-column grid with a 40px row height. Drag tiles by their header, resize from any corner, and the layout vertically compacts automatically.",
+            "A grid with a 40px row height. Drag tiles by their header and resize them from the corner; a tile stays where you put it.",
         },
         {
           icon: "fa-solid fa-shapes",
@@ -40,7 +40,7 @@ export const dashboardHelp: PageHelpContent = {
       title: "Canvas & grid",
       icon: "fa-solid fa-border-all",
       description:
-        "Tiles are positioned on a 12-column grid in row units of 40px. The grid uses vertical compaction, so empty rows above a tile are squeezed out as you move things around. The hatched background only appears in edit mode — it's a guideline grid that disappears in the viewer.",
+        "Tiles are positioned on a grid in row units of 40px and stay where you drop them, so you can leave empty space between them. A tile dropped or moved onto others pushes them down. The hatched background only appears in edit mode — it's a guideline grid that disappears in the viewer.",
       features: [
         {
           icon: "fa-solid fa-up-down-left-right",
@@ -55,10 +55,10 @@ export const dashboardHelp: PageHelpContent = {
             "Grab the bottom-right corner of a tile to resize. Minimum size is 2×2 grid cells.",
         },
         {
-          icon: "fa-solid fa-arrows-up-to-line",
-          title: "Auto-stacking",
+          icon: "fa-solid fa-arrows-down-to-line",
+          title: "Placing tiles",
           description:
-            "New tiles are placed below the lowest existing tile, so adding never overlaps the current layout.",
+            "A tile added from the Insert list with a click goes below the lowest tile; one dropped on the canvas takes that spot and pushes the tiles under it down, and one dropped below every tile lands right under them.",
         },
         {
           icon: "fa-solid fa-ruler-combined",

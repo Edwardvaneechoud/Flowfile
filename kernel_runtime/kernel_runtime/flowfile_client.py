@@ -969,6 +969,22 @@ def _is_polars_frame(obj: Any) -> bool:
     return isinstance(obj, pl.DataFrame | pl.LazyFrame)
 
 
+def _is_flow_frame(obj: Any) -> bool:
+    """Check if obj is a flowfile_frame FlowFrame (without importing flowfile_frame)."""
+    cls = _class_from_loaded_module("flowfile_frame.flow_frame", "FlowFrame")
+    return cls is not None and isinstance(obj, cls)
+
+
+def _is_frame(obj: Any) -> bool:
+    """Check if obj is shown as a table: a Polars frame or a FlowFrame."""
+    return _is_polars_frame(obj) or _is_flow_frame(obj)
+
+
+def _table_rows(obj: Any) -> Any:
+    """The Polars frame a table shows: a FlowFrame's rows as its ``collect()`` gives them, else ``obj``."""
+    return obj._materialised_lazyframe() if _is_flow_frame(obj) else obj
+
+
 def _json_default(value: Any) -> Any:
     """json.dumps fallback for non-serializable Polars cells (temporal/decimal/bytes)."""
     if isinstance(value, datetime.datetime | datetime.date | datetime.time):
@@ -1107,8 +1123,9 @@ def display(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
     """Display a rich object in the output panel.
 
     Supported object types:
-    - polars.DataFrame / polars.LazyFrame: Rendered as an interactive table
-      (LazyFrames are head-collected). Use ``explore`` for the full
+    - polars.DataFrame / polars.LazyFrame / flowfile FlowFrame: Rendered as an
+      interactive table (LazyFrames are head-collected, a FlowFrame shows the
+      rows its ``collect()`` gives). Use ``explore`` for the full
       drag-to-chart Graphic Walker explorer instead.
     - matplotlib.figure.Figure: Rendered as PNG image
     - plotly.graph_objects.Figure: Rendered as interactive HTML
@@ -1126,12 +1143,12 @@ def display(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
     payload = _render_display_payload(obj)
     if payload is not None:
         displays.append({**payload, "title": title})
-    elif _is_polars_frame(obj):
+    elif _is_frame(obj):
         try:
             displays.append(
                 {
                     "mime_type": _GW_TABLE_MIME,
-                    "data": _dump_table_payload(_build_table_payload(obj, max_rows)),
+                    "data": _dump_table_payload(_build_table_payload(_table_rows(obj), max_rows)),
                     "title": title,
                 }
             )
@@ -1158,19 +1175,20 @@ def display(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
 
 
 def explore(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> None:
-    """Open the full Graphic Walker explorer for a Polars DataFrame/LazyFrame.
+    """Open the full Graphic Walker explorer for a Polars DataFrame/LazyFrame or a FlowFrame.
 
     Where ``display`` renders a lightweight interactive table, ``explore`` mounts
     the full Tableau-style explorer — a Data tab plus a Visualization tab where
     columns can be dragged onto shelves to build charts inline. LazyFrames are
-    head-collected. Non-Polars objects fall back to ``display``.
+    head-collected, a FlowFrame shows the rows its ``collect()`` gives. Other
+    objects fall back to ``display``.
 
     Args:
-        obj: The DataFrame/LazyFrame to explore.
+        obj: The DataFrame/LazyFrame/FlowFrame to explore.
         title: Optional title for the display output.
         max_rows: Row cap materialized for the explorer (default 10,000).
     """
-    if not _is_polars_frame(obj):
+    if not _is_frame(obj):
         display(obj, title)
         return
 
@@ -1179,7 +1197,7 @@ def explore(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
         displays.append(
             {
                 "mime_type": _GW_EXPLORE_MIME,
-                "data": _dump_table_payload(_build_table_payload(obj, max_rows)),
+                "data": _dump_table_payload(_build_table_payload(_table_rows(obj), max_rows)),
                 "title": title,
             }
         )
@@ -1191,10 +1209,10 @@ def explore(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
 def _auto_display(obj: Any) -> None:
     """Auto-display a cell's last expression.
 
-    Polars frames show their plain repr (use display()/explore() for the
-    interactive table); other rich types still render via display().
+    Polars frames and FlowFrames show their plain repr (use display()/explore()
+    for the interactive table); other rich types still render via display().
     """
-    if _is_polars_frame(obj):
+    if _is_frame(obj):
         displays = _displays.get([])
         displays.append({"mime_type": "text/plain", "data": str(obj), "title": ""})
         _displays.set(displays)

@@ -38,7 +38,7 @@ const route = useRoute();
 const router = useRouter();
 
 function readKind(): Kind {
-  return route.query.kind === "dashboards" ? "dashboards" : "charts";
+  return route.query.kind === "charts" ? "charts" : "dashboards";
 }
 
 const kind = ref<Kind>(readKind());
@@ -52,7 +52,7 @@ watch(
 );
 
 function onKindChange(value: string | number | boolean | undefined) {
-  const next = value === "dashboards" ? "dashboards" : "charts";
+  const next = value === "charts" ? "charts" : "dashboards";
   if (route.query.kind === next) return;
   router.replace({
     name: "catalog",

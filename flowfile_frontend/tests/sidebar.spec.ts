@@ -93,7 +93,7 @@ test.describe("side menu", () => {
       "Catalog",
       "SQL",
       "Notebook",
-      "Visuals",
+      "Dashboards",
     ]);
     await menu.locator('[data-testid="rail-sql"]').click();
     await expect(page).toHaveURL(/#\/main\/catalog\?tab=sql/);

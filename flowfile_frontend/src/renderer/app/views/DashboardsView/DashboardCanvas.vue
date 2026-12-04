@@ -29,7 +29,8 @@
       :is-resizable="mode === 'edit' && !stacked"
       :margin="[8, 8]"
       :use-css-transforms="true"
-      :vertical-compact="true"
+      :vertical-compact="false"
+      :restore-on-drag="true"
       @layout-updated="onLayoutUpdated"
     >
       <GridItem
@@ -43,6 +44,7 @@
         :min-w="minWidth(tileById[item.i]?.type)"
         :min-h="['viz', 'kpi', 'table', 'filter'].includes(tileById[item.i]?.type) ? 2 : 1"
         drag-allow-from=".tile-handle"
+        @resize="onItemResize"
       >
         <DashboardTile
           :tile="tileById[item.i]"
@@ -97,7 +99,7 @@ import {
   TEXT_MIME,
   VIZ_MIME,
 } from "../../composables/useDashboardDragAndDrop";
-import { computeDropCell } from "./gridDrop";
+import { computeDropCell, firstFreeRow, rowsRestoredAfterResize } from "./gridDrop";
 import { FILTER_TILE_DEFAULT_SIZE, moveFilterToBar } from "./filterPlacement";
 import type { ValueSearchResult } from "./filterValues";
 import { STACK_BREAKPOINT_PX, stackTiles, type ImageSize } from "./stackedLayout";
@@ -312,6 +314,7 @@ const onCanvasDrop = (e: DragEvent) => {
       rowHeight: props.layout.grid.row_height,
       margin: 8,
       w,
+      maxY: firstFreeRow(props.layout.tiles),
     });
   }
   if (imageFile) void addImageAt(imageFile, cell);
@@ -410,11 +413,7 @@ const sameGrid = (a: GridItemModel[], b: GridItemModel[]): boolean => {
 
 const gridItems = ref<GridItemModel[]>(buildGridItems());
 
-// Only rebuild gridItems when props.layout.tiles actually differ in shape.
-// Without this guard, parent → canvas → grid → layout-updated → parent
-// becomes an infinite loop (grid-layout-plus re-fires layout-updated when
-// its `layout` prop is reassigned to an equivalent value, especially with
-// vertical-compact on).
+// Rebuild only on a real shape change; grid-layout-plus re-fires layout-updated on an equal layout.
 watch(
   [() => props.layout.tiles, () => props.layout.filters, stacked, imageSizes],
   () => {
@@ -425,9 +424,28 @@ watch(
   { deep: true },
 );
 
+// Each tile's row when the resize under way started; the grid itself never moves a pushed tile back up.
+let rowsAtResizeStart: Record<string, number> | null = null;
+
+// The grid pushes tiles down in the same event; they rise again once it has.
+const onItemResize = () => {
+  rowsAtResizeStart ??= Object.fromEntries(gridItems.value.map((it) => [it.i, it.y]));
+  queueMicrotask(() => {
+    if (!rowsAtResizeStart) return;
+    const rows = rowsRestoredAfterResize(gridItems.value, rowsAtResizeStart);
+    for (const it of gridItems.value) it.y = rows.get(it.i) ?? it.y;
+  });
+};
+
 const onLayoutUpdated = (next: GridItemModel[]) => {
+  const restored = rowsAtResizeStart
+    ? rowsRestoredAfterResize(next, rowsAtResizeStart)
+    : new Map<string, number>();
+  rowsAtResizeStart = null;
   if (props.mode !== "edit" || stacked.value) return;
-  const byId = Object.fromEntries(next.map((it) => [it.i, it]));
+  const byId = Object.fromEntries(
+    next.map((it) => [it.i, { ...it, y: restored.get(it.i) ?? it.y }]),
+  );
   let changed = false;
   const tiles = props.layout.tiles.map((t) => {
     const g = byId[t.id];
@@ -452,7 +470,7 @@ const newTileId = () =>
     ? crypto.randomUUID()
     : `tile-${Math.random().toString(36).slice(2, 10)}`;
 
-// The copy lands on the first free row; the grid's compaction pulls it up where there is room.
+// The copy lands on the first free row, under every tile.
 const onDuplicateTile = (id: string) => {
   const source = props.layout.tiles.find((t) => t.id === id);
   // A filter shows in one place only, so its tile is never copied.
