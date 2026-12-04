@@ -270,6 +270,35 @@ def test_displays_come_in_the_order_the_cell_made_them(orders_flow, client, kern
     assert kernel.shown == []
 
 
+def test_explore_opens_the_kernels_explorer_on_a_frames_rows(orders_flow, client, kernel_sim, monkeypatch):
+    import polars as pl
+
+    from flowfile_frame import notebook_kernel
+
+    gwalker = "application/vnd.flowfile.gwalker+json"
+    kernel = _KernelClient()
+    explored = []
+
+    def explore(obj, title: str = "") -> None:
+        explored.append(obj)
+        kernel.shown.append({"mime_type": gwalker, "data": "{}", "title": title})
+
+    kernel.explore = explore
+    monkeypatch.setattr(notebook_kernel, "_kernel_client", lambda: kernel)
+    code = (
+        "doubled = next(\n"
+        '    v for v in list(globals().values()) if type(v).__name__ == "FlowFrame" and "double" in v.columns\n'
+        ")\n"
+        "explore(doubled, title='orders')\n"
+    )
+    result = _execute(client, orders_flow, kernel_sim, code)
+    assert result["success"], result
+    assert [(out["mime_type"], out["title"]) for out in result["display_outputs"]] == [(gwalker, "orders")]
+    assert len(explored) == 1 and isinstance(explored[0], pl.LazyFrame | pl.DataFrame), explored
+    rows = explored[0].lazy().collect().sort("id")
+    assert rows.to_dict(as_series=False) == {"id": [2, 3], "amount": [20, 30], "double": [40, 60]}
+
+
 def test_a_close_that_lands_after_the_flow_reopened_leaves_the_new_session(
     orders_flow, client, kernel_sim, monkeypatch
 ):
