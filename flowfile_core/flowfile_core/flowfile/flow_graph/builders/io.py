@@ -547,6 +547,13 @@ class FileIoBuildersMixin(GraphMixinBase):
                     return pl_schema_to_flowfile_columns(create_funcs.probe_eager_schema(input_file.received_file))
 
                 return probed_schema
+            if received_file.file_type == "yxdb":
+
+                def yxdb_header_schema():
+                    _require_readable(input_file.received_file, input_file.user_id)
+                    return pl_schema_to_flowfile_columns(create_funcs.probe_yxdb_schema(input_file.received_file))
+
+                return yxdb_header_schema
             if received_file.file_type in ("xlsx", "excel"):
                 return get_xlsx_schema_callback(
                     engine="openpyxl",

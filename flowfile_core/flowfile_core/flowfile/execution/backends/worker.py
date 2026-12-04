@@ -38,7 +38,6 @@ import pyarrow as pa
 import requests
 from pl_fuzzy_frame_match.models import FuzzyMapping
 from websockets.exceptions import ConnectionClosed, InvalidStatus
-from websockets.sync.client import ClientConnection, connect
 
 from flowfile_core.auth.jwt import get_internal_token
 from flowfile_core.configs import logger, settings
@@ -145,6 +144,7 @@ from flowfile_core.flowfile.flow_data_engine.subprocess_operations.subprocess_op
     trigger_visualize_query,
     trust_ca,
 )
+from flowfile_core.flowfile.flow_data_engine.subprocess_operations.worker_socket import WorkerSocket, connect
 from flowfile_core.flowfile.flow_node.multi_output import output_handle
 from flowfile_core.flowfile.sources.external_sources.rest_api_source import build_rest_api_worker_settings
 from flowfile_core.flowfile.sources.external_sources.sql_source.models import (
@@ -1479,7 +1479,7 @@ def _takes_submit_socket(verdict: Verdict) -> bool:
     return verdict.backend is None or verdict.backend.submit_socket
 
 
-def _final_frame(ws: ClientConnection, worker_url: str, result_id: str, *, backend_id: str) -> dict[str, Any]:
+def _final_frame(ws: WorkerSocket, worker_url: str, result_id: str, *, backend_id: str) -> dict[str, Any]:
     """The first ``complete`` or ``error`` frame the worker sends on the ``/v1`` submit socket ``ws``.
 
     Progress frames are read past, and each frame resets the silence clock (``FLOWFILE_WORKER_WS_TIMEOUT``, 0

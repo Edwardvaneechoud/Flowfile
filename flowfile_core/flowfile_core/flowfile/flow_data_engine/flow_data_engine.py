@@ -1372,6 +1372,7 @@ class FlowDataEngine:
             "ndjson": create_funcs.create_from_path_ndjson,
             "avro": create_funcs.create_from_path_avro,
             "ipc_stream": create_funcs.create_from_path_ipc_stream,
+            "yxdb": create_funcs.create_from_path_yxdb,
         }
 
         handler = file_type_handlers.get(received_table.file_type)

@@ -106,6 +106,7 @@ _READ_FILE_TYPES: dict[str, str] = {
     "feather": "ipc",
     "arrow": "ipc",
     "avro": "avro",
+    "yxdb": "yxdb",
 }
 
 _WRITE_FILE_TYPES: dict[str, str] = {
@@ -3064,12 +3065,12 @@ def map_sort(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
 
 
 STRING_TYPE = "String"
-# The file format whose Flowfile read takes each column's type from the file rather than inferring
+# The file formats whose Flowfile read takes each column's type from the file rather than inferring
 # it, and which Alteryx itself read to fill the cache being quoted back. A CSV or an Excel sheet is
 # read by inference, so a cached `String` on one records what Alteryx's own run produced, not a type
 # Flowfile will produce. Arrow/IPC and Avro state their types too, but no corpus or fixture workflow
 # reads one, so they are left out rather than trusted on the reasoning alone.
-_TYPED_READ_EXTENSIONS = frozenset({"parquet"})
+_TYPED_READ_EXTENSIONS = frozenset({"parquet", "yxdb"})
 
 
 def _reads_typed_file(tool: AlteryxTool) -> bool:
@@ -3079,13 +3080,9 @@ def _reads_typed_file(tool: AlteryxTool) -> bool:
     importer has already labelled that same tool `connection_string` — a value the emitter calls a
     connection cannot also be a file whose types are settled.
 
-    A ``.yxdb`` is refused too, although ``flowfile convert yxdb`` hands every Alteryx string type
-    back as a Polars ``String``. The cache being read is Alteryx's record of reading the ``.yxdb``,
-    while the node Flowfile emits reads the *Parquet sibling* beside it — a different file, which
-    ``_map_yxdb_input`` already says it cannot prove exists, and which nothing here can prove came
-    from that command rather than from a differently typed Parquet at the same path. There is no
-    sibling check to ask: ``convert_yxmd`` is handed uploaded bytes and never the directory the
-    workflow lives in, so the only honest answer about a file this process cannot see is unknown.
+    A ``.yxdb`` answers as a Parquet does: the node Flowfile emits reads the very file Alteryx
+    cached, and ``flowfile_yxdb`` hands each of the four Alteryx string types back as a Polars
+    ``String``.
     """
     path, _table = _file_element_path(_config(tool))
     if not path or _carries_credentials(path) or _looks_like_connection(path):
@@ -4289,41 +4286,6 @@ def _excel_sheet(table: str) -> tuple[str, str | None]:
 
 
 YXDB_EXTENSION = "yxdb"
-YXDB_CONVERT_COMMAND = "flowfile convert yxdb"
-
-
-def _parquet_sibling(path: str, filename: str) -> tuple[str, str]:
-    """The ``<stem>.parquet`` path beside a ``.yxdb``, keeping the workflow's own separators."""
-    parquet_name = f"{filename[: -len(YXDB_EXTENSION) - 1]}.parquet"
-    return path[: len(path) - len(filename)] + parquet_name, parquet_name
-
-
-def _map_yxdb_input(tool: AlteryxTool, ctx: EmitContext, path: str, directory: str, filename: str) -> ToolReportRow:
-    """Read the Parquet sibling that ``flowfile convert yxdb`` writes next to a ``.yxdb``.
-
-    The importer never decodes ``.yxdb`` records itself — an upload cannot reach the user's data, so
-    conversion is a CLI step on the machine that holds it. The node is pointed at the file that
-    step produces and stays ``partial`` because nothing here can prove the file exists yet.
-    """
-    parquet_path, parquet_name = _parquet_sibling(path, filename)
-    received = input_schema.ReceivedTable.create_from_path(parquet_path, file_type="parquet")
-    received.name = parquet_name
-    received.directory = directory or None
-    if _is_foreign_absolute_path(parquet_path):
-        received.abs_file_path = parquet_path
-
-    settings = input_schema.NodeRead(flow_id=ctx.flow_id, node_id=ctx.new_node_id(), received_file=received)
-    warning = f"{WARNING_PREFIX}Reads the Parquet copy of '{filename}'"
-    node_id = ctx.add_node(tool, "read", settings, description=_description(tool, warning), is_start_node=True)
-    ctx.register_all_outputs(tool.tool_id, node_id)
-    ctx.tool_columns[tool.tool_id] = tool.output_fields or None
-    safe_source = _safe_path(path)
-    messages = [
-        f"Alteryx read '{safe_source}'. Flowfile does not open .yxdb files, so this node reads "
-        f"'{parquet_name}' beside it instead.",
-        f'Create that file once on the machine holding the data: {YXDB_CONVERT_COMMAND} "{safe_source}"',
-    ]
-    return _row(tool, "partial", [node_id], "read", messages, reason="file_format")
 
 
 def map_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
@@ -4342,8 +4304,6 @@ def _emit_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
             reason="connection_string",
         )
     directory, filename = _split_path(path)
-    if _extension(filename) == YXDB_EXTENSION:
-        return _map_yxdb_input(tool, ctx, path, directory, filename)
     file_type = _READ_FILE_TYPES.get(_extension(filename))
     if file_type is None:
         return _placeholder_row(
@@ -4402,8 +4362,8 @@ def _emit_file_input(tool: AlteryxTool, ctx: EmitContext) -> ToolReportRow:
     if excel_header_conflict is not None:
         messages.append(excel_header_conflict)
 
-    # Only the text formats have a header row to miss: Parquet, Arrow/IPC, NDJSON and Avro name their
-    # own columns, and their settings object carries no `has_headers` to read at all.
+    # Only the text formats have a header row to miss: Parquet, Arrow/IPC, NDJSON, Avro and .yxdb name
+    # their own columns, and their settings object carries no `has_headers` to read at all.
     headerless = received.file_type in ("csv", "json", "excel") and received.table_settings.has_headers is False
     if headerless and tool.output_fields:
         # Without this rename, references to Alteryx's Field_N names silently miss Polars' column_N.
@@ -6862,7 +6822,7 @@ FIELD_SUMMARY_REPORT_MESSAGE = (
 FIELD_SUMMARY_ALL_FIELDS_MESSAGE = (
     "Every field in the tool's list is selected, so the node profiles every column that reaches it "
     "rather than the names the list holds. Those names are Alteryx's cached schema, which is not "
-    "always what arrives: a spatial column read from a `.yxdb` is renamed on the way into Flowfile."
+    "always what arrives."
 )
 FIELD_SUMMARY_SAMPLE_MESSAGE = (
     "'Sample Data' is on, so Alteryx profiles {size} rather than the whole input — and its own comment "
@@ -6942,10 +6902,9 @@ def _field_summary_fields(values: dict[str, str]) -> tuple[list[str] | None, str
 
     ``None`` means "every column", which is what a list with nothing deselected asks for — and it is
     emitted as *no* selection rather than as the names, the shape Transpose's ``*Unknown`` takes.
-    Naming them would be a claim about what arrives, and the importer does not know that: Alteryx's
-    cached schema names a spatial column plainly, where the Parquet that `flowfile convert yxdb`
-    wrote for the same `.yxdb` gives it a ``__spatial`` suffix, because a spatial column is renamed
-    on the way in.
+    Naming them would be a claim about what arrives, and the importer does not know that: the list
+    is Alteryx's cached schema, written when the workflow last ran there, not the file this node
+    will be handed.
     Profiling whatever reaches the node is also what Alteryx itself does with an all-selected list.
     """
     raw = values.get("Select Fields", "")

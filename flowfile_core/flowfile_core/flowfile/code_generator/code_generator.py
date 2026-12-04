@@ -1142,7 +1142,7 @@ class FlowGraphCodeConverter(
             self._handle_csv_read(file_settings, var_name)
         elif file_settings.file_type in ("parquet", "ipc", "ndjson"):
             self._emit_single_file_scan(file_settings.file_type, file_settings, var_name)
-        elif file_settings.file_type in ("avro", "ipc_stream"):
+        elif file_settings.file_type in ("avro", "ipc_stream", "yxdb"):
             self._handle_eager_read(file_settings.file_type, file_settings, var_name)
         elif file_settings.file_type in ("xlsx", "excel"):
             self._handle_excel_read(file_settings, var_name)
@@ -1195,7 +1195,7 @@ class FlowGraphCodeConverter(
         return f"{self.framework}.scan_{file_type}"
 
     def _read_callable(self, file_type: str) -> str:
-        """The eager reader expression for formats polars cannot scan (avro, ipc_stream)."""
+        """The eager reader expression for formats polars cannot scan (avro, ipc_stream, yxdb)."""
         return f"{self.framework}.read_{file_type}"
 
     def _handle_eager_read(self, file_type: str, file_settings: input_schema.ReceivedTable, var_name: str) -> None:
@@ -2323,6 +2323,11 @@ class FlowGraphToPolarsConverter(FlowGraphCodeConverter):
 
     def _handle_eager_read(self, file_type: str, file_settings: input_schema.ReceivedTable, var_name: str) -> None:
         source = self._py_path(file_settings.abs_file_path)
+        if file_type == "yxdb":
+            # Polars has no .yxdb reader; flowfile_yxdb's scan is already lazy.
+            self.imports.add("import flowfile_yxdb")
+            self._add_code(f"{var_name} = flowfile_yxdb.scan_yxdb({source})")
+            return
         self._add_code(f"{var_name} = {self._read_callable(file_type)}({source}).lazy()")
 
     def _build_final_code(self) -> str:

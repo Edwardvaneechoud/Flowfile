@@ -36,6 +36,7 @@ The tests are under `flowfile_core/tests/flowfile/execution/` unless a path is g
 | `execution/exchange.py` | The exchange store and `ExchangeRun`, a run's prefix and its removal |
 | `execution/payloads.py` | One frozen dataclass per operation kind |
 | `execution/backends/worker.py` | `WorkerBackend`: the HTTP and WebSocket client of a worker |
+| `flow_data_engine/subprocess_operations/worker_socket.py` | `connect()`: the socket to a worker, on one thread for `wss` (`OneThreadSocket`) |
 | `execution/backends/embedded.py` | `EmbeddedWorkerBackend`: the same worker, called in this process |
 | `flowfile_worker/service.py` | The `/v1` route bodies, shared by the routes and the embedded adapter |
 | `shared/compute_protocol.py` | What both sides import: `Capabilities`, `PROTOCOL_VERSION`, the wire models |

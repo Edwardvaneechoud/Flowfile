@@ -120,6 +120,7 @@ from flowfile_frame.flow_frame_methods import (  # noqa: F401
     read_ipc_stream,
     read_ndjson,
     read_parquet,
+    read_yxdb,
     scan_csv,
     scan_csv_from_cloud_storage,
     scan_delta,

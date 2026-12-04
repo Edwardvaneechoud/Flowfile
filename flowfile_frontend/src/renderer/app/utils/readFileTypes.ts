@@ -8,11 +8,20 @@ import type {
   InputIpcTable,
   InputNdjsonTable,
   InputParquetTable,
+  InputYxdbTable,
   ReceivedTable,
   ScanMode,
 } from "../types/node.types";
 
-export type ReadFileType = "csv" | "excel" | "parquet" | "ipc" | "ndjson" | "avro" | "ipc_stream";
+export type ReadFileType =
+  | "csv"
+  | "excel"
+  | "parquet"
+  | "ipc"
+  | "ndjson"
+  | "avro"
+  | "ipc_stream"
+  | "yxdb";
 
 // TS mirror of shared/path_utils.py DIRECTORY_SCAN_FILE_TYPES; ndjson/avro are deliberately excluded.
 export const DIRECTORY_CAPABLE_TYPES: ReadonlySet<ReadFileType> = new Set<ReadFileType>([
@@ -40,7 +49,8 @@ export type ReadTableSettings =
   | InputIpcTable
   | InputNdjsonTable
   | InputAvroTable
-  | InputIpcStreamTable;
+  | InputIpcStreamTable
+  | InputYxdbTable;
 
 // ".json" is deliberately absent: ReceivedTable accepts file_type "json" but the engine has no handler.
 export const READ_EXTENSION_MAP: Readonly<Record<string, ReadFileType>> = Object.freeze({
@@ -57,6 +67,7 @@ export const READ_EXTENSION_MAP: Readonly<Record<string, ReadFileType>> = Object
   jsonl: "ndjson",
   avro: "avro",
   arrows: "ipc_stream",
+  yxdb: "yxdb",
   // Polars decompresses gzip inside scan_csv/scan_ndjson; the container formats have no such path.
   "csv.gz": "csv",
   "tsv.gz": "csv",
@@ -144,6 +155,7 @@ export function createDefaultSettings(
     case "ndjson":
     case "avro":
     case "ipc_stream":
+    case "yxdb":
       return { file_type: fileType };
     default:
       return createDefaultCsvSettings(ext === "tsv" || ext === "tsv.gz" ? "\t" : ",");

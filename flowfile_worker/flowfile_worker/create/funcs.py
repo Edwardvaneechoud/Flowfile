@@ -1,5 +1,6 @@
 import os
 
+import flowfile_yxdb
 import polars as pl
 
 from flowfile_worker.configs import logger as _module_logger
@@ -12,6 +13,7 @@ from flowfile_worker.create.models import (
     InputJsonTable,
     InputNdjsonTable,
     InputParquetTable,
+    InputYxdbTable,
     ReceivedTable,
 )
 from flowfile_worker.create.utils import create_fake_data
@@ -207,6 +209,12 @@ def create_from_path_ipc_stream(received_table: ReceivedTable):
     if not isinstance(received_table.table_settings, InputIpcStreamTable):
         raise ValueError("Received table settings are not of type InputIpcStreamTable")
     return pl.read_ipc_stream(received_table.abs_file_path)
+
+
+def create_from_path_yxdb(received_table: ReceivedTable):
+    if not isinstance(received_table.table_settings, InputYxdbTable):
+        raise ValueError("Received table settings are not of type InputYxdbTable")
+    return flowfile_yxdb.read_yxdb(received_table.abs_file_path)
 
 
 def create_from_path_excel(received_table: ReceivedTable, logger=None):

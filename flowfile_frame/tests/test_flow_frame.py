@@ -2,12 +2,13 @@ import io
 import os
 from flowfile_frame.flow_frame_methods import (read_parquet, from_dict, concat,
                                                read_ipc, read_ndjson, read_avro,
-                                               read_ipc_stream, read_csv,
+                                               read_ipc_stream, read_yxdb, read_csv,
                                                scan_csv_from_cloud_storage,
                                                scan_parquet_from_cloud_storage,
                                                scan_json_from_cloud_storage,
                                                scan_delta)
 import tempfile
+from pathlib import Path
 from uuid import uuid4
 
 import fastexcel
@@ -516,6 +517,22 @@ def test_read_ipc_stream(tmpdir):
 
     result = read_ipc_stream(temp_path).collect()
     assert result["name"].to_list() == ["Alice", "Bob", "Charlie"]
+
+
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+def test_read_yxdb(engine):
+    """An Alteryx .yxdb is a Read node, from the classic engine's layout and from the AMP engine's."""
+    path = Path(__file__).resolve().parents[2] / f"flowfile_core/tests/support_files/data/yxdb/synthetic_{engine}.yxdb"
+
+    frame = read_yxdb(str(path))
+    node = frame.flow_graph.get_node(frame.node_id)
+    assert node.node_type == "read"
+    assert node.setting_input.received_file.file_type == "yxdb"
+    assert frame.columns[:4] == ["id", "name", "city", "visits"]
+
+    result = frame.filter(col("id") != 3).collect()
+    assert result["name"].to_list() == ["Amélie", "Bram", "Chiara Østergaard-Vandenberg"]
+    assert result.schema["amount"] == pl.Decimal(38, 2)
 
 
 @pytest.mark.parametrize("ext,writer,reader", [

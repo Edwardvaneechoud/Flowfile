@@ -11,6 +11,7 @@ export const DATA_FILE_EXTENSIONS = [
   "jsonl",
   "avro",
   "arrows",
+  "yxdb",
   "csv.gz",
   "tsv.gz",
   "txt.gz",

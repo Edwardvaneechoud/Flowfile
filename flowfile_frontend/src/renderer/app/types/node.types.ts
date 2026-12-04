@@ -247,6 +247,10 @@ export interface InputIpcStreamTable {
   file_type: "ipc_stream";
 }
 
+export interface InputYxdbTable {
+  file_type: "yxdb";
+}
+
 export type InputTableSettings =
   | InputCsvTable
   | InputJsonTable
@@ -255,7 +259,8 @@ export type InputTableSettings =
   | InputIpcTable
   | InputNdjsonTable
   | InputAvroTable
-  | InputIpcStreamTable;
+  | InputIpcStreamTable
+  | InputYxdbTable;
 
 export function isInputCsvTable(settings: InputTableSettings): settings is InputCsvTable {
   return settings.file_type === "csv";
@@ -285,6 +290,10 @@ export function isInputIpcStreamTable(
   settings: InputTableSettings,
 ): settings is InputIpcStreamTable {
   return settings.file_type === "ipc_stream";
+}
+
+export function isInputYxdbTable(settings: InputTableSettings): settings is InputYxdbTable {
+  return settings.file_type === "yxdb";
 }
 
 // Output Table Settings
@@ -850,7 +859,16 @@ export interface ReceivedTable {
   status?: string;
   fields?: MinimalFieldInput[];
   abs_file_path?: string;
-  file_type: "csv" | "json" | "parquet" | "excel" | "ipc" | "ndjson" | "avro" | "ipc_stream";
+  file_type:
+    | "csv"
+    | "json"
+    | "parquet"
+    | "excel"
+    | "ipc"
+    | "ndjson"
+    | "avro"
+    | "ipc_stream"
+    | "yxdb";
   table_settings: InputTableSettings;
   scan_mode?: ScanMode;
   include_file_paths?: string | null;
