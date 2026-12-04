@@ -3,7 +3,7 @@
 Save and reuse database, cloud storage, and Kafka credentials across your flows.
 
 All connection types and secrets are managed from a single **Connections** page, accessible
-via **Settings → Connections → All connections** in the left sidebar. Use the tabs to switch between
+via **Settings → Connections** in the side menu. Use the tabs to switch between
 **Overview**, **Database**, **Cloud Storage**, **Kafka**, **Google Analytics**, and **Secrets**. LLM provider
 keys live under **Settings → AI** — see [Provider Setup](../../ai/providers.md).
 
@@ -53,7 +53,7 @@ and Cloud Storage Writer nodes without re-entering credentials each time.
 
 ### Creating a Database Connection
 
-1. Open **Settings → Connections → All connections** from the left sidebar and select the **Database** tab
+1. Open **Settings → Connections** from the side menu and select the **Database** tab
 2. Click **Create New Connection**
 3. Fill in the connection fields:
 
@@ -215,7 +215,7 @@ In a **Database Reader** or **Database Writer** node:
 
 ### Creating a Cloud Storage Connection
 
-1. Open **Settings → Connections → All connections** and select the **Cloud Storage** tab
+1. Open **Settings → Connections** and select the **Cloud Storage** tab
 2. Click **Add Connection**
 3. Configure the connection:
 
@@ -254,7 +254,7 @@ For a step-by-step tutorial, see [Manage Cloud Storage](tutorials/cloud-connecti
 
 ### Creating a Kafka Connection
 
-1. Open **Settings → Connections → All connections** and select the **Kafka** tab
+1. Open **Settings → Connections** and select the **Kafka** tab
 2. Click **Add Connection**
 3. Configure the connection:
 

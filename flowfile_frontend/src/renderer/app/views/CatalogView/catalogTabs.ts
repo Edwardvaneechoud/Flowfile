@@ -1,5 +1,5 @@
 // Single source of truth for the Catalog sections shown in the CatalogView
-// header tab bar and the sidebar sub-menu (NavigationRoutes). Keep this file
+// header tab bar and the side menu's rows (NavigationRoutes). Keep this file
 // dependency-free (pure data) so it can be imported from the sidebar without
 // risking an import cycle.
 
@@ -26,10 +26,10 @@ export type ApiView = (typeof API_VIEWS)[number];
 
 export type CatalogTabGroup = "browse" | "analyze" | "operate" | "extend";
 
-/** Sidebar group-header labels (i18n keys), keyed by tab group. */
+/** The side menu's section labels (i18n keys), keyed by tab group; browse and analyze share the Catalog section. */
 export const CATALOG_TAB_GROUP_KEYS: Record<CatalogTabGroup, string> = {
-  browse: "menu.catalogGroupBrowse",
-  analyze: "menu.catalogGroupAnalyze",
+  browse: "menu.catalog",
+  analyze: "menu.catalog",
   operate: "menu.catalogGroupOperate",
   extend: "menu.catalogGroupExtend",
 };
@@ -46,7 +46,7 @@ export interface CatalogTabDef {
   key: CatalogTabKey; // also the ?tab= query value
   label: string; // header tab label
   icon: string; // FontAwesome class
-  sidebarKey: string; // i18n key for the sidebar child label
+  sidebarKey: string; // i18n key for the side menu's row label
   group: CatalogTabGroup; // tab-bar cluster; a divider renders between groups
 }
 
@@ -132,8 +132,8 @@ export const catalogTabs: CatalogTabDef[] = [
   },
 ];
 
-// Rail sections: the Catalog rail item carries browse/analyze/operate; the extend tabs
-// live under Settings → Extensions and render without the catalog tree or its controls.
+// Page sections: the catalog's own tabs are browse/analyze/operate; the extend tabs are the
+// side menu's Extend rows and render without the catalog tree or its controls.
 // CatalogView's tab bar shows one section at a time.
 export type CatalogSection = "catalog" | "extend";
 

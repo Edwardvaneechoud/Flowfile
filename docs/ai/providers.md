@@ -31,7 +31,7 @@ The "Tools" column means the provider can return structured tool-call arguments 
 
 In the app:
 
-1. Open **Settings → AI → Providers** (the gear icon in the left sidebar).
+1. Open **Settings → AI** in the side menu and select the **Providers** tab.
 2. Pick a provider from the list. The panel shows class-level metadata (default model, supports tools, supports streaming) plus your current credential status: **Configured** (key saved), **Env fallback** (no key saved but a recognised env var is set on the server), or **Unconfigured**.
 3. Paste the API key into the *API key* field and click **Save**. For Ollama or self-hosted endpoints, set *API base* to the server URL.
 4. Click **Test**. Flowfile issues a 1-token ping and records the result on the credential (`last_tested_at`, `last_test_status`).

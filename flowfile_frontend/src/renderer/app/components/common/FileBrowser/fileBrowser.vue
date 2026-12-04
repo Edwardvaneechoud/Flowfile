@@ -209,6 +209,22 @@
           <span>No files found</span>
         </div>
       </div>
+      <div
+        v-if="uploadProgress"
+        class="upload-status"
+        role="status"
+        data-testid="file-browser-upload-status"
+      >
+        <span class="material-icons" aria-hidden="true">cloud_upload</span>
+        <span class="upload-status-text">{{ uploadStatusText(uploadProgress) }}</span>
+        <el-progress
+          class="upload-status-bar"
+          :percentage="uploadProgress.percent"
+          :show-text="false"
+          :stroke-width="6"
+        />
+        <span class="upload-status-percent">{{ uploadProgress.percent }}%</span>
+      </div>
       <!-- Bottom Action Bar -->
       <div class="browser-actions">
         <template v-if="canTransferFiles">
@@ -223,7 +239,7 @@
           <el-button
             size="small"
             class="browser-action-btn"
-            :disabled="loading || !!error"
+            :disabled="loading || !!error || uploading"
             data-testid="file-browser-upload"
             @click="uploadInput?.click()"
           >
@@ -379,7 +395,10 @@ import {
   pickableTypesNote,
   rootContaining,
   takenNameQuestion,
+  UPLOAD_IN_PROGRESS_MESSAGE,
+  uploadStatusText,
   type BrowseRoot,
+  type UploadProgress,
 } from "./workspaceRoots";
 
 const fileBrowserStore = useFileBrowserStore();
@@ -523,6 +542,9 @@ const isAtRoot = computed(
 
 const uploadInput = ref<HTMLInputElement | null>(null);
 const dropActive = ref(false);
+const uploading = ref(false);
+/** The file being sent now and how far it is; null while none is on its way. */
+const uploadProgress = ref<UploadProgress | null>(null);
 
 type TakenNameChoice = { replace: true } | { unique: true };
 
@@ -542,9 +564,22 @@ const askAboutTakenName = async (name: string): Promise<TakenNameChoice | null> 
 };
 
 /** Upload one file into `folder`, asking first when its name is taken; false when the person left it out. */
-const uploadInto = async (folder: string, file: File): Promise<boolean> => {
-  const send = (choice?: TakenNameChoice) =>
-    FileManagerApi.uploadFile(file, undefined, { directory: folder, ...choice });
+const uploadInto = async (
+  folder: string,
+  file: File,
+  position: number,
+  total: number,
+): Promise<boolean> => {
+  const send = (choice?: TakenNameChoice) => {
+    uploadProgress.value = { name: file.name, position, total, percent: 0 };
+    return FileManagerApi.uploadFile(
+      file,
+      (percent) => {
+        if (uploadProgress.value) uploadProgress.value.percent = percent;
+      },
+      { directory: folder, ...choice },
+    );
+  };
   const listed =
     currentPath.value === folder &&
     files.value.some((entry) => !entry.is_directory && entry.name === file.name);
@@ -556,6 +591,7 @@ const uploadInto = async (folder: string, file: File): Promise<boolean> => {
       if (err?.response?.status !== 409) throw err;
     }
   }
+  uploadProgress.value = null;
   const choice = await askAboutTakenName(file.name);
   if (!choice) return false;
   await send(choice);
@@ -564,17 +600,27 @@ const uploadInto = async (folder: string, file: File): Promise<boolean> => {
 
 const uploadFiles = async (picked: File[]) => {
   if (!picked.length) return;
+  if (uploading.value) {
+    ElMessage.warning(UPLOAD_IN_PROGRESS_MESSAGE);
+    return;
+  }
   const folder = currentPath.value;
   let uploaded = 0;
-  for (const file of picked) {
-    try {
-      if (await uploadInto(folder, file)) uploaded += 1;
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      ElMessage.error(
-        `${file.name}: ${typeof detail === "string" ? detail : "could not be uploaded"}`,
-      );
+  uploading.value = true;
+  try {
+    for (const [index, file] of picked.entries()) {
+      try {
+        if (await uploadInto(folder, file, index + 1, picked.length)) uploaded += 1;
+      } catch (err: any) {
+        const detail = err?.response?.data?.detail;
+        ElMessage.error(
+          `${file.name}: ${typeof detail === "string" ? detail : "could not be uploaded"}`,
+        );
+      }
     }
+  } finally {
+    uploading.value = false;
+    uploadProgress.value = null;
   }
   if (uploaded) ElMessage.success(`Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"}`);
   if (currentPath.value === folder) await loadDirectoryContents(folder);
@@ -1098,6 +1144,42 @@ onMounted(async () => {
 .browser-main.drop-active {
   outline: 2px dashed var(--color-primary);
   outline-offset: -4px;
+}
+
+.upload-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--color-border-primary);
+  background-color: var(--color-background-secondary);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.upload-status .material-icons {
+  font-size: 16px;
+  color: var(--color-primary);
+}
+
+.upload-status-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-status-bar {
+  flex-shrink: 0;
+  width: 160px;
+}
+
+.upload-status-percent {
+  flex-shrink: 0;
+  width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .browser-title {

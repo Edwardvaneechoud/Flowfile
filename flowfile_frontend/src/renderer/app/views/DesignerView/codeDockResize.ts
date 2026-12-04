@@ -2,15 +2,15 @@
 export const CODE_DOCK_MIN_WIDTH = 360;
 export const CODE_DOCK_CLOSE_DRAG = 100;
 export const CODE_DOCK_MAX_STRETCH = 48;
-/** The canvas keeps at least this much of the window. */
+/** The canvas keeps at least this much of the page. */
 const CANVAS_MIN_WIDTH = 360;
 
-/** A width the pane may settle at: at least the minimum, even in a window too narrow for both. */
-export const clampDockWidth = (width: number, innerWidth: number): number =>
+/** A width the pane may settle at: at least the minimum, even in a page too narrow for both. */
+export const clampDockWidth = (width: number, availableWidth: number): number =>
   Math.round(
     Math.min(
       Math.max(width, CODE_DOCK_MIN_WIDTH),
-      Math.max(CODE_DOCK_MIN_WIDTH, innerWidth - CANVAS_MIN_WIDTH),
+      Math.max(CODE_DOCK_MIN_WIDTH, availableWidth - CANVAS_MIN_WIDTH),
     ),
   );
 
@@ -22,7 +22,7 @@ export const stretch = (overshoot: number): number =>
 export const dragWidth = (
   startWidth: number,
   dx: number,
-  innerWidth: number,
+  availableWidth: number,
 ): { width: number; closeArmed: boolean } => {
   const width = startWidth + dx;
   const overshoot = CODE_DOCK_MIN_WIDTH - width;
@@ -32,5 +32,5 @@ export const dragWidth = (
       closeArmed: overshoot >= CODE_DOCK_CLOSE_DRAG,
     };
   }
-  return { width: clampDockWidth(width, innerWidth), closeArmed: false };
+  return { width: clampDockWidth(width, availableWidth), closeArmed: false };
 };
