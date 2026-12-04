@@ -83,7 +83,7 @@ export const catalogTabs: CatalogTabDef[] = [
   },
   {
     key: "visuals",
-    label: "Visuals",
+    label: "Dashboards",
     icon: "fa-solid fa-chart-pie",
     sidebarKey: "menu.catalogVisuals",
     group: "analyze",

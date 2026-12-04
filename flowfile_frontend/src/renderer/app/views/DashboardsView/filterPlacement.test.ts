@@ -127,10 +127,11 @@ describe("addPlacedFilter", () => {
     expect(base.filters).toHaveLength(1);
   });
 
-  it("moves a tile dropped on a taken cell under the tiles in its columns", () => {
+  it("takes a taken cell and pushes the tile it lands on down", () => {
     const next = addPlacedFilter(base, filter("new"), { x: 4, y: 2 }, "t-new");
-    expect(next.tiles[1]).toMatchObject({ x: 4, y: chart.y + chart.h });
-    expect(next.tiles[0]).toBe(chart);
+    expect(next.tiles[1]).toMatchObject({ x: 4, y: 2 });
+    expect(next.tiles[0]).toMatchObject({ id: chart.id, y: 2 + FILTER_TILE_DEFAULT_SIZE.h });
+    expect(base.tiles[0]).toBe(chart);
   });
 
   it("takes the next free row for a negative y, also on an empty dashboard", () => {

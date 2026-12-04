@@ -11,7 +11,7 @@ The bar across the top of the window holds the menu button, search, and the **Pa
 | Section | Row | Opens |
 |---------|-----|-------|
 | | Home, Designer | The start page and the flow designer. |
-| **Catalog** | Catalog, SQL, Notebook, Visuals | The [Catalog](catalog/index.md) on that tab. **Favorites** is a tab of the Catalog page. |
+| **Catalog** | Catalog, SQL, Notebook, Dashboards | The [Catalog](catalog/index.md) on that tab. **Favorites** is a tab of the Catalog page. |
 | **Operate** | Run History, Schedules, Alerts, APIs | The catalog's run history, [schedules](catalog/schedules.md), [alerts](catalog/alerts.md) and [published APIs](catalog/flow-api.md). |
 | **Extend** | Node Designer, Custom Nodes, Community Nodes | [Node Designer](node-designer.md) authors and publishes nodes; [Community Nodes](community-nodes.md) browses and installs shared ones. |
 | **Settings** | Connections | The [Connections](connections.md) page on **Overview**, with tabs for Database, Cloud Storage, Kafka, Google Analytics and [Secrets](catalog/secrets.md). |

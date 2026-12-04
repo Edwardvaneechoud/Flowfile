@@ -65,7 +65,7 @@ export function primaryAction(hit: SearchHit): SearchHitAction {
     case "notebook":
       return { type: "notebook", notebookId: Number(hit.id) };
     case "visualization":
-      return { type: "route", to: catalog({ tab: "visuals", vizId: id }) };
+      return { type: "route", to: catalog({ tab: "visuals", kind: "charts", vizId: id }) };
     case "dashboard":
       return { type: "route", to: { name: "dashboard-view", params: { id } } };
     case "kernel":

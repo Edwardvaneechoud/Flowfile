@@ -121,7 +121,7 @@ describe("primaryAction", () => {
     });
     expect(primaryAction(hit({ kind: "visualization", id: 5 }))).toEqual({
       type: "route",
-      to: { name: "catalog", query: { tab: "visuals", vizId: "5" } },
+      to: { name: "catalog", query: { tab: "visuals", kind: "charts", vizId: "5" } },
     });
   });
 

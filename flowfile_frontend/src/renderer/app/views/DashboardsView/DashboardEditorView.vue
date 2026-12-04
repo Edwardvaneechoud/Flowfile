@@ -340,7 +340,7 @@ import {
   pruneFilterTargets,
   withFilters,
 } from "./filterPlacement";
-import { firstFreeRow } from "./gridDrop";
+import { firstFreeRow, makeRoomFor } from "./gridDrop";
 import {
   healTabs,
   layoutTabs,
@@ -716,14 +716,12 @@ const onLayoutChange = (next: DashboardLayout) => {
 const onCanvasLayoutChange = (next: DashboardLayout) =>
   onLayoutChange(mergeTabCanvas(layoutRef.value, currentTabId.value, next));
 
-// New tiles land on the active tab; a negative y (grid not measurable) takes its next free row.
+// New tiles land on the active tab and push the tiles they cover down; a negative y takes the next free row.
 const addToActiveTab = (build: (y: number) => DashboardTile, y = -1) => {
   if (!store.current) return;
   const tab = tabLayout.value;
-  onCanvasLayoutChange({
-    ...tab,
-    tiles: [...tab.tiles, build(y < 0 ? firstFreeRow(tab.tiles) : y)],
-  });
+  const tile = build(y < 0 ? firstFreeRow(tab.tiles) : y);
+  onCanvasLayoutChange({ ...tab, tiles: makeRoomFor([...tab.tiles, tile], tile.id) });
 };
 
 const onMoveTileToTab = ({ tileId, tabId }: { tileId: string; tabId: string }) =>
