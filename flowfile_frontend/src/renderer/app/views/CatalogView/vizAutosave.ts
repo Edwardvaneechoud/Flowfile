@@ -1,3 +1,4 @@
+import { scopedKey } from "../../../config/basePath";
 import type { VisualizationUpdatePayload, VizSourceDescriptor } from "../../types";
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
 import type { SaveReason } from "../../composables/autosaveEngine";
@@ -59,5 +60,5 @@ export function vizDraftKey(source: VizSourceDescriptor, userKey: string | numbe
     source.source_type === "table"
       ? `table:${source.table_id ?? "unknown"}`
       : `sql:${hashString(source.sql_query ?? "")}`;
-  return `catalog.vizDraft.${userKey}.${scope}`;
+  return scopedKey(`catalog.vizDraft.${userKey}.${scope}`);
 }

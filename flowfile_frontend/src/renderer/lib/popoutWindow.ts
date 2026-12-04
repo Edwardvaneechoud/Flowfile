@@ -5,6 +5,8 @@
  * id (read at module load) and the views can share them without pulling in the stores.
  */
 
+import { scopedKey } from "../config/basePath";
+
 export const POPOUT_KINDS = ["notebook", "table", "logs", "ai"] as const;
 
 export type PopoutKind = (typeof POPOUT_KINDS)[number];
@@ -36,7 +38,7 @@ export const isPopoutHash = (hash: string): boolean =>
 
 /** The `window.open` target name of a flow's window of one kind: reopening focuses it instead of adding one. */
 export const popoutWindowName = (kind: PopoutKind, flowId: number): string =>
-  `flowfile-${kind}-${flowId}`;
+  scopedKey(`flowfile-${kind}-${flowId}`);
 
 /** The route hash of a flow's window of one kind (`#/notebook?flow=4`): what the desktop shell opens the window on. */
 export const popoutWindowHash = (

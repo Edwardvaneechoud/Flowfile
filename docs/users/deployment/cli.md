@@ -33,6 +33,36 @@ Flags:
 !!! warning "Other machines reach the UI only in docker mode"
     By default `run ui` binds `127.0.0.1`, which only this machine reaches, and in the default mode it refuses any other host: there everyone who reaches the UI works as this machine's user without signing in. To serve other machines, set `FLOWFILE_MODE=docker` with `JWT_SECRET_KEY`, `FLOWFILE_INTERNAL_TOKEN`, `FLOWFILE_MASTER_KEY`, `FLOWFILE_ADMIN_USER` and `FLOWFILE_ADMIN_PASSWORD`, then `flowfile run ui --host 0.0.0.0`: everyone signs in with a password, the admin with that one, who adds the other users. Or use the [Docker deployment](docker.md).
 
+### Behind a reverse proxy under a sub-path
+
+A reverse proxy can serve the UI under a sub-path: to serve it at `https://tools.example.com/flowfile/ui`, set `FLOWFILE_BASE_PATH` to `/flowfile`. A proxy other machines reach serves the UI to them, so it needs the docker mode the box above describes, with its variables set:
+
+```bash
+FLOWFILE_MODE=docker FLOWFILE_BASE_PATH=/flowfile flowfile run ui --no-browser
+```
+
+The server writes the sub-path into the UI's page, and the page sends its calls to `/flowfile/api/`. A request may arrive with the sub-path or with the proxy having removed it; both work. Without the variable nothing changes.
+
+The value is a path made only of letters, digits and `. _ ~ - /`, with no `//` and no `.` or `..` segment. Its first segment, or the segment after a leading `/api`, must not be one of the server's own addresses, such as `ui`, `assets` or `catalog`; `/api` on its own is refused for the same reason, because the server has addresses that begin with `/api`. Any other value stops the server before it starts, with a message that names the variable.
+
+An nginx example that passes the sub-path on:
+
+```nginx
+location /flowfile/ {
+    proxy_pass http://127.0.0.1:63578;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+    client_max_body_size 500M;
+}
+```
+
+Open `https://tools.example.com/flowfile/ui/`. `proxy_buffering off` lets run logs stream as they are written, the timeout keeps a long request open, and the body size lets large files upload.
+
+Servers under sub-paths of one host share the browser's storage, and the UI keeps their sign-ins apart by name only, so run under one host only servers you trust alike.
+
 ## Run a flow headlessly
 
 ```bash

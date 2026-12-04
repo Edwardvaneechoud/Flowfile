@@ -15,6 +15,7 @@
 // (``currentSessionId`` is captured from the wire so the buttons
 // fire correctly).
 
+import { scopedKey } from "../../config/basePath";
 import type { AgentDriftDetail } from "../api/ai.api";
 import type { AgentCompleteResult } from "../services/aiStreamClient";
 import type { AgentEvent, AgentStoreStatus } from "./ai-agent-store";
@@ -25,7 +26,7 @@ import type { AgentEvent, AgentStoreStatus } from "./ai-agent-store";
  *  keys per-flow via :func:`agentPersistenceKey`. Existing entries
  *  at the bare key are ignored on load (drop-on-upgrade is
  *  acceptable since the data was already cross-leaking). */
-export const AGENT_PERSISTENCE_KEY = "flowfile.ai.agent.v1";
+export const AGENT_PERSISTENCE_KEY = scopedKey("flowfile.ai.agent.v1");
 
 /** Flow-scoped storage key for the AI agent store. Mirrors
  *  ``chatPersistenceKey`` in ``ai-store-persistence.ts`` so the

@@ -1,4 +1,9 @@
 // Pure flow-session resolution logic — no Vue/axios imports so it stays unit-testable.
+import { scopedKey } from "../../../config/basePath";
+
+/** Where the canvas keeps a flow's viewport in sessionStorage: the flow is an id on one server. */
+export const viewportStorageKey = (flowId: number): string =>
+  scopedKey(`flowfile_viewport_${flowId}`);
 
 /** Flow id to activate at boot: persisted id if still open, else first open flow, else -1. */
 export function resolveBootFlowId(openFlowIds: number[], persistedFlowId: number): number {

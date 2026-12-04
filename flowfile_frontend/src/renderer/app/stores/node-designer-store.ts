@@ -6,6 +6,7 @@
 // DesignerState (draft version bumped — old-shape drafts are migrated once, then
 // discarded if incompatible).
 import { defineStore } from "pinia";
+import { scopedKey } from "../../config/basePath";
 import { computed, reactive, ref, watch } from "vue";
 import { STORAGE_KEY, defaultProcessCode } from "../pages/nodeDesigner/constants";
 import type {
@@ -28,7 +29,8 @@ import {
 } from "../pages/nodeDesigner/mappers";
 import type { DryRunResponse } from "../api/nodeDesigner";
 
-export const DRAFT_KEY_PREFIX = "nodeDesigner.draft.";
+// Keyed by a source file on one server.
+export const DRAFT_KEY_PREFIX = scopedKey("nodeDesigner.draft.");
 export const NEW_NODE_DRAFT_KEY = "__new__";
 export const DRAFT_DEBOUNCE_MS = 500;
 export const DRAFT_VERSION = 2;

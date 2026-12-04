@@ -1,4 +1,5 @@
 import { isDesktop } from "../lib/desktop";
+import { basePath } from "./basePath";
 
 interface InjectedPorts {
   core: number;
@@ -27,7 +28,7 @@ function resolveCorePort(): number {
 
 // In desktop mode (Tauri shell), connect directly to the local backend on the
 // port the shell allocated for this instance. In web/Docker mode, send to
-// <origin>/api/ so requests stay same-origin and nginx (Docker) or the Vite
+// <origin><base path>/api/ so requests stay same-origin and nginx (Docker) or the Vite
 // dev proxy (dev) can forward /api/* to flowfile-core.
 //
 // The base must be absolute because callers that use `new URL(path, base)`
@@ -40,7 +41,7 @@ function resolveCorePort(): number {
 // but it's unverified; dev-only breakage would surface as blocked API calls.
 export const flowfileCorebaseURL = isDesktop
   ? `http://127.0.0.1:${resolveCorePort()}/`
-  : `${window.location.origin}/api/`;
+  : `${window.location.origin}${basePath}/api/`;
 
 // GA OAuth callback Google redirects to after consent. Must be browser-reachable
 // and registered verbatim in the Google Cloud console. Desktop: the system
@@ -48,4 +49,4 @@ export const flowfileCorebaseURL = isDesktop
 // to core), so it tracks whatever host serves the app — e.g. a Cloudflare domain.
 export const gaOAuthCallbackUrl = isDesktop
   ? `http://localhost:${DEFAULT_CORE_PORT}/ga_connections/oauth/callback`
-  : `${window.location.origin}/api/ga_connections/oauth/callback`;
+  : `${window.location.origin}${basePath}/api/ga_connections/oauth/callback`;
