@@ -217,7 +217,7 @@ META = '<meta name="flowfile-base-path" content="/x/y">'
 @pytest.fixture
 def editor_page(editor_files):
     """The built editor with an ``index.html`` that has a ``<head>``, as a real build has."""
-    (web.static_dir / "index.html").write_text(INDEX, encoding="utf-8")
+    (web.static_dir / "index.html").write_bytes(INDEX.encode())
     return editor_files
 
 
