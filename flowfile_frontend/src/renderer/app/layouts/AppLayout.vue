@@ -1,13 +1,16 @@
 <template>
   <div class="app-layout">
+    <TopBar v-if="!presentation.presenting" />
     <div class="app-layout__content">
-      <div
-        v-if="!presentation.presenting"
-        class="app-layout__sidebar-wrapper"
-        :class="{ minimized: isCollapse }"
-      >
-        <Sidebar :is-collapse="isCollapse" @toggle-collapse="toggleCollapse" />
+      <div v-if="!presentation.presenting" class="app-layout__sidebar-wrapper">
+        <Sidebar />
       </div>
+      <div
+        v-if="railPhone && railDrawerOpen"
+        class="app-layout__scrim"
+        aria-hidden="true"
+        @click="railDrawerOpen = false"
+      ></div>
       <div class="app-layout__page">
         <router-view />
       </div>
@@ -33,7 +36,7 @@
     <!-- Desktop-only new-release prompt (shows itself only when the feed offers one) -->
     <UpdateAvailableModal />
 
-    <!-- Global search (Shift+Cmd/Ctrl+F or the sidebar's search button) -->
+    <!-- Global search (Shift+Cmd/Ctrl+F or the top bar's search button) -->
     <GlobalSearchPalette />
   </div>
 </template>
@@ -41,6 +44,8 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import Sidebar from "../components/layout/Sidebar/Sidebar.vue";
+import TopBar from "../components/layout/TopBar/TopBar.vue";
+import { railDrawerOpen, railPhone } from "../components/layout/Sidebar/rail";
 import ChangePasswordModal from "../components/common/ChangePasswordModal/ChangePasswordModal.vue";
 import TutorialOverlay from "../components/tutorial/TutorialOverlay.vue";
 import TutorialStartButton from "../components/tutorial/TutorialStartButton.vue";
@@ -90,7 +95,6 @@ onMounted(() => {
   void updateStore.checkOnStartup();
 });
 
-const isCollapse = ref(true);
 const showPasswordModal = ref(false);
 
 const mustShowPasswordModal = computed(() => {
@@ -107,10 +111,6 @@ watch(
   { immediate: true },
 );
 
-const toggleCollapse = () => {
-  isCollapse.value = !isCollapse.value;
-};
-
 const handlePasswordChanged = () => {
   authStore.clearMustChangePassword();
   showPasswordModal.value = false;
@@ -118,8 +118,6 @@ const handlePasswordChanged = () => {
 </script>
 
 <style lang="scss">
-$tabletBreakPointPX: 1000;
-
 .app-layout {
   height: 100vh;
   display: flex;
@@ -128,38 +126,19 @@ $tabletBreakPointPX: 1000;
   &__content {
     display: flex;
     flex-grow: 1;
+    min-height: 0;
     overflow: hidden;
-
-    @media screen and (max-width: $tabletBreakPointPX) {
-      .app-layout__sidebar-wrapper {
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        z-index: 999;
-        overflow-y: auto;
-
-        &.minimized {
-          display: none;
-        }
-      }
-
-      .app-layout__page {
-        width: 100%;
-        background-color: var(--color-background-primary);
-      }
-    }
   }
 
   &__sidebar-wrapper {
-    width: 16rem;
-    background: var(--color-background-primary);
-    transition: width 0.3s ease-out;
+    flex-shrink: 0;
+  }
 
-    &.minimized {
-      width: 4.5rem;
-    }
+  &__scrim {
+    position: fixed;
+    inset: var(--topbar-height) 0 0;
+    z-index: 899;
+    background: rgba(0, 0, 0, 0.35);
   }
 
   &__page {

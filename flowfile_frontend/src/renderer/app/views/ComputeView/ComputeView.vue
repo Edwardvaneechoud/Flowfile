@@ -26,7 +26,7 @@ import ComputeBackendsPanel from "./ComputeBackendsPanel.vue";
 import HubPanel from "./HubPanel.vue";
 import PrivacyPanel from "./PrivacyPanel.vue";
 import BackupsPanel from "./BackupsPanel.vue";
-import { computeTabs, COMPUTE_TAB_GROUP_LABELS, resolveComputeTab, showsTab } from "./computeTabs";
+import { computeTabs, resolveComputeTab, showsTab } from "./computeTabs";
 import type { ComputeTabKey } from "./computeTabs";
 import { useAuthStore } from "../../stores/auth-store";
 import { useHubConnectionStore } from "../../stores/hub-connection-store";
@@ -36,19 +36,6 @@ const router = useRouter();
 const authStore = useAuthStore();
 const hub = useHubConnectionStore();
 
-// Captions derive from the visible list: hiding an admin tab must not strand one.
-const visibleTabs = computed(() => {
-  const shown = computeTabs.filter((t) => showsTab(t, authStore.isAdmin, hub.joined));
-  return shown.map((tab, i) => ({
-    key: tab.key,
-    label: tab.label,
-    icon: tab.icon,
-    groupStart: i > 0 && tab.group !== shown[i - 1].group,
-    groupLabel:
-      i === 0 || tab.group !== shown[i - 1].group ? COMPUTE_TAB_GROUP_LABELS[tab.group] : null,
-  }));
-});
-
 function getInitialTab(): ComputeTabKey {
   // No localStorage stickiness: kernels is the right default every time, and
   // Backends is a rarely-visited admin setting.
@@ -56,6 +43,14 @@ function getInitialTab(): ComputeTabKey {
 }
 
 const activeTab = ref<ComputeTabKey>(getInitialTab());
+
+// The bar shows the active tab's group only: the side menu has one row per group (Compute, Preferences).
+const visibleTabs = computed(() => {
+  const group = computeTabs.find((t) => t.key === activeTab.value)?.group;
+  return computeTabs
+    .filter((t) => t.group === group && showsTab(t, authStore.isAdmin, hub.joined))
+    .map((tab) => ({ key: tab.key, label: tab.label, icon: tab.icon }));
+});
 
 onMounted(() => {
   router.replace({ query: { ...route.query, tab: activeTab.value } });
@@ -68,7 +63,7 @@ function handleTabClick(tab: ComputeTabKey) {
   router.replace({ query: { ...route.query, tab } });
 }
 
-// React to external navigation that changes ?tab= (the sidebar sub-menu), so the
+// React to external navigation that changes ?tab= (the side menu's rows), so the
 // active tab follows the URL even when the view is already mounted. Validated
 // against ALL tab keys, not visibleTabs: a non-admin deep link to
 // ?tab=backends renders the panel's locked explainer instead of silently

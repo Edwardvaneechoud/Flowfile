@@ -35,6 +35,12 @@ export async function openFlow(page: Page, token: string, flowId: number, flowNa
   await page.locator(".vue-flow").waitFor();
 }
 
+/** Click the point `x`, `y` of the page area: beside the side menu and under the top bar, whatever their size. */
+export async function clickBesideMenu(page: Page, x: number, y: number) {
+  const box = await page.locator(".app-layout__page").boundingBox();
+  await page.mouse.click((box?.x ?? 0) + x, (box?.y ?? 0) + y);
+}
+
 /** The node palette floats over the canvas and would swallow clicks on nodes. */
 export async function minimizePalette(page: Page) {
   const minimize = page.locator("#dataActions button[title='Minimize']");

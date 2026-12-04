@@ -33,7 +33,7 @@ You need a PostgreSQL server with a table to read. Any server works; the walkthr
 
 Save the credentials once so every flow can reference them by name — the flow file never stores the secret.
 
-1. Open **Settings → Connections → All connections** in the left sidebar, then select the **Database** tab.
+1. Open **Settings → Connections** in the side menu, then select the **Database** tab.
 2. Click **Add Connection**.
 3. Fill in the fields:
     - **Connection Name**: `analytics-postgres` (the name the flow and Python example below expect)

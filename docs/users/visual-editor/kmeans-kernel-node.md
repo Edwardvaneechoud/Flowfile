@@ -22,7 +22,7 @@ This node runs its Python in a **kernel** — a Docker container managed from th
 
 Set the kernel up once (Docker must be running):
 
-1. Open the **Kernel Manager**: **Settings → Execution → Python Kernels** in the sidebar.
+1. Open the **Kernel Manager**: **Settings → Compute** in the side menu, on the **Python Kernels** tab.
 2. Click **Create new kernel** and pick **Image flavour → ML**; name it something you'll recognize later, like `ml`. If the ML image isn't on this machine yet the button reads **Download image and create kernel** and downloads it first.
 3. Click **Start** on the new kernel's card and wait for the green **Ready** badge.
 
@@ -42,7 +42,7 @@ Everything else happens in the Node Designer.
 
 ## Build it in the Node Designer
 
-Open **Settings → Extensions → Node Designer** from the sidebar and click **New**.
+Open **Extend → Node Designer** from the side menu and click **New**.
 
 ### 1. Identity
 

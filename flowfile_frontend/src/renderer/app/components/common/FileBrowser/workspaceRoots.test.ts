@@ -12,6 +12,7 @@ import {
   requestWorkspaceOpen,
   rootContaining,
   takeWorkspaceRequest,
+  uploadStatusText,
 } from "./workspaceRoots";
 
 const roots = [
@@ -151,6 +152,16 @@ describe("the question before a delete", () => {
   it("says when a folder is empty", () => {
     expect(deleteQuestion("old", true, 0)).toBe(
       'Delete the empty folder "old"? This cannot be undone.',
+    );
+  });
+});
+
+describe("the line shown while a file is being sent", () => {
+  it("names the file, and its place only among several", () => {
+    const one = { name: "orders.csv", position: 1, total: 1, percent: 12 };
+    expect(uploadStatusText(one)).toBe("Uploading orders.csv");
+    expect(uploadStatusText({ ...one, position: 2, total: 3 })).toBe(
+      "Uploading orders.csv (2 of 3)",
     );
   });
 });

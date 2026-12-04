@@ -253,8 +253,8 @@ async function handleDelete(fileName: string) {
 <style scoped>
 .node-designer-container {
   padding: 1rem;
-  height: 100vh;
-  max-height: 100vh;
+  height: 100%;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
