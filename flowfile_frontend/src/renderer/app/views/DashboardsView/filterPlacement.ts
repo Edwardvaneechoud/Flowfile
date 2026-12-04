@@ -1,6 +1,6 @@
 import type { DashboardFilter, DashboardLayout, DashboardTile } from "../../types";
 import { filterSourceKey, type DatasourceKey } from "../../composables/dashboardSourceKeys";
-import { firstFreeRow } from "./gridDrop";
+import { firstFreeRow, makeRoomFor } from "./gridDrop";
 
 /** A filter tile's footprint when it is dropped or placed: a label over one control. */
 export const FILTER_TILE_DEFAULT_SIZE = { w: 12, h: 2 } as const;
@@ -27,8 +27,9 @@ export const placedFilterIds = (layout: DashboardLayout): Set<string> => {
 };
 
 /**
- * Put a filter on the canvas at a grid cell (a negative `y` takes the next free row). A filter
- * that is unknown or already on the canvas leaves the layout as it is: one tile per filter.
+ * Put a filter on the canvas at a grid cell (a negative `y` takes the next free row), pushing the
+ * tiles it lands on down. A filter that is unknown or already on the canvas leaves the layout as
+ * it is: one tile per filter.
  */
 export const placeFilter = (
   layout: DashboardLayout,
@@ -51,18 +52,12 @@ export const placeFilter = (
     w,
     h,
   };
-  return { ...layout, tiles: [...layout.tiles, tile] };
+  return { ...layout, tiles: makeRoomFor([...layout.tiles, tile], tileId) };
 };
 
-const overlaps = (
-  a: { x: number; y: number; w: number; h: number },
-  b: { x: number; y: number; w: number; h: number },
-): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-
 /**
- * Add a new filter and its tile in one layout change, the Insert list's Filter. A cell that a tile
- * already covers moves the new tile down its own columns to the first row under them, so it never
- * pushes the author's tiles; a negative `y` takes the next free row.
+ * Add a new filter and its tile in one layout change, the Insert list's Filter. The tile takes the
+ * cell and pushes the tiles it lands on down; a negative `y` takes the next free row.
  */
 export const addPlacedFilter = (
   layout: DashboardLayout,
@@ -71,19 +66,7 @@ export const addPlacedFilter = (
   tileId: string,
 ): DashboardLayout => {
   if (layout.filters.some((f) => f.id === filter.id)) return layout;
-  const { w, h } = FILTER_TILE_DEFAULT_SIZE;
-  const x = Math.max(0, Math.min(cell.x, layout.grid.cols - w));
-  let y = cell.y;
-  if (y >= 0 && layout.tiles.some((t) => overlaps(t, { x, y, w, h }))) {
-    const under = layout.tiles.filter((t) => t.x < x + w && x < t.x + t.w);
-    y = Math.max(...under.map((t) => t.y + t.h));
-  }
-  return placeFilter(
-    { ...layout, filters: [...layout.filters, filter] },
-    filter.id,
-    { x, y },
-    tileId,
-  );
+  return placeFilter({ ...layout, filters: [...layout.filters, filter] }, filter.id, cell, tileId);
 };
 
 /**

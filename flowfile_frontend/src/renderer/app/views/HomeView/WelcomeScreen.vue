@@ -234,8 +234,8 @@
           <button class="explore-tile" @click="goVisuals">
             <span class="explore-icon"><i class="fa-solid fa-chart-pie"></i></span>
             <span class="explore-text">
-              <span class="explore-label">Visuals</span>
-              <span class="explore-desc">Dashboards built on your data</span>
+              <span class="explore-label">Dashboards</span>
+              <span class="explore-desc">Charts and dashboards on your data</span>
             </span>
           </button>
           <button class="explore-tile" @click="goSchedules">

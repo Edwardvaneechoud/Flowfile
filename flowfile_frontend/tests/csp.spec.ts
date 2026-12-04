@@ -112,7 +112,7 @@ test.describe("Desktop CSP parity", () => {
       );
 
       const violations = await collectCspViolations(page);
-      await navigateWithAuth(page, token, `${BASE_URL}/#/main/catalog?tab=visuals`);
+      await navigateWithAuth(page, token, `${BASE_URL}/#/main/catalog?tab=visuals&kind=charts`);
       await page.getByText(CHART_NAME, { exact: true }).first().click();
 
       // graphic-walker renders inside a shadow root; its stylesheet <link> is the

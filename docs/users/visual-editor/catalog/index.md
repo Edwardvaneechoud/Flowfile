@@ -107,7 +107,7 @@ The Catalog view is split into tabs:
 | Browse | **Favorites** | Your starred flows and tables for quick access |
 | Analyze | **SQL** | Query catalog tables — see [SQL Editor](sql-editor.md) |
 | Analyze | **Notebook** | Notebooks stored next to the data — see [Notebooks](notebooks.md) |
-| Analyze | **Visuals** | Charts and dashboards built on catalog tables — see [Visualizations](visualizations.md) |
+| Analyze | **Dashboards** | Dashboards, and the charts they are built from, on catalog tables — see [Visualizations](visualizations.md) |
 | Operate | **Run History** | Chronological list of all flow executions |
 | Operate | **Schedules** | Manage automated flow schedules — see [Schedules](schedules.md) |
 | Operate | **Alerts** | Send flow-run notifications to Slack, Teams, Discord, or a webhook — see [Alerts & Notifications](alerts.md) |

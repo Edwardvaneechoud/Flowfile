@@ -320,7 +320,7 @@
     "catalogAlerts": "Alerts",
     "catalogSql": "SQL",
     "catalogNotebook": "Notebook",
-    "catalogVisuals": "Visuals",
+    "catalogVisuals": "Dashboards",
     "catalogApis": "APIs",
     "catalogCustomNodes": "Custom Nodes",
     "catalogCommunity": "Community Nodes",

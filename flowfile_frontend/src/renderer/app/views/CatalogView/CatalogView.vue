@@ -467,7 +467,7 @@
         />
         <!-- Notebook (mixed Python / Markdown exploration console) -->
         <NotebookPanel v-else-if="catalogStore.activeTab === 'notebook'" />
-        <!-- Visuals (charts + dashboards) -->
+        <!-- Dashboards (charts + dashboards) -->
         <VisualsPanel
           v-else-if="catalogStore.activeTab === 'visuals'"
           @view-table="selectTable($event)"
@@ -1019,7 +1019,7 @@ const SINGLE_TABLE_MENU: ContextMenuOption[] = [
   { label: "Use in flow", action: "read" },
   { label: "Insert into notebook", action: "notebook" },
   { label: "Query in SQL", action: "sql" },
-  { label: "Create visual", action: "visuals" },
+  { label: "Create chart", action: "visuals" },
   { label: "Copy reference", action: "copy" },
 ];
 
