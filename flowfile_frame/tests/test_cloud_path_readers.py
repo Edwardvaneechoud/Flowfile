@@ -56,7 +56,7 @@ def test_ndjson_reader_points_at_the_json_cloud_reader():
         ff.read_ndjson("s3://bucket/data.ndjson")
 
 
-@pytest.mark.parametrize("reader", [ff.read_ipc, ff.read_avro, ff.read_ipc_stream, ff.read_excel])
+@pytest.mark.parametrize("reader", [ff.read_ipc, ff.read_avro, ff.read_ipc_stream, ff.read_yxdb, ff.read_excel])
 def test_readers_without_a_cloud_twin_say_so(reader):
     with pytest.raises(CloudPathNotSupportedError, match="No cloud storage reader supports"):
         reader("s3://bucket/data.file")

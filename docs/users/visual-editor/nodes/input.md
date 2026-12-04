@@ -4,7 +4,7 @@ Every flow starts here. Input actions have no incoming connection — they produ
 
 | Action | What it does | Lite |
 |---|---|:--:|
-| [Read data](#read-data) | Load a local CSV, Excel, Parquet, Arrow, NDJSON or Avro file, gzipped or not | ● |
+| [Read data](#read-data) | Load a local CSV, Excel, Parquet, Arrow, NDJSON, Avro or Alteryx `.yxdb` file, gzipped or not | ● |
 | [List files](#list-files) | Turn a folder's contents into a table of file metadata | |
 | [Manual input](#manual-input) | Type or paste a small dataset directly | ● |
 | [Read from Database](#database-reader) | Query a table or write SQL against a database | |
@@ -40,6 +40,7 @@ Loads a local file. Pick the file and the format-specific settings below adapt t
 | NDJSON | `.ndjson`, `.jsonl`, plus their `.gz` variants | One JSON record per line, schema inferred, read lazily |
 | Arrow IPC stream | `.arrows` | The footer-less streaming variant of Arrow IPC (what `write_ipc_stream` and arrow-js produce). Read eagerly on the compute worker |
 | Avro | `.avro` | Row-based binary format that embeds its own schema. Read eagerly, on the compute worker rather than the core service |
+| Alteryx database | `.yxdb` | Alteryx's data file, from the classic engine or the AMP engine. No extra settings; column types come from the file. Read eagerly on the compute worker. Not available in Lite |
 
 ### CSV settings
 

@@ -91,7 +91,7 @@ def test_refuse_cloud_path_names_the_matching_cloud_reader(file_type, reader):
     assert "s3://bucket/sales.data" in str(exc.value)
 
 
-@pytest.mark.parametrize("file_type", ["excel", "avro", "ipc", "ipc_stream"])
+@pytest.mark.parametrize("file_type", ["excel", "avro", "ipc", "ipc_stream", "yxdb"])
 def test_refuse_cloud_path_offers_no_cloud_reader_for_unsupported_formats(file_type):
     with pytest.raises(CloudPathNotSupportedError, match="No cloud storage reader supports") as exc:
         refuse_cloud_path("s3://bucket/data.file", file_type)

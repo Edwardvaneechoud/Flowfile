@@ -90,7 +90,7 @@ FL_VERDICTS: dict[str, tuple[str, str]] = {
 }
 """Every name ``import flowfile as ff`` provides: ``(ALLOW, usage)`` or ``(REFUSE, reason)``."""
 
-_READERS = ("scan_ipc", "scan_ndjson", "read_avro", "read_ipc_stream")
+_READERS = ("scan_ipc", "scan_ndjson", "read_avro", "read_ipc_stream", "read_yxdb")
 _WINDOW = ("rolling_sum", "rolling_mean", "rolling_min", "rolling_max", "rolling_std")
 _CUMULATIVE = ("cum_sum", "cum_count", "cum_min", "cum_max")
 _FORMULA_EXPR = (

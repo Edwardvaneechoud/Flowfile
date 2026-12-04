@@ -5,9 +5,8 @@ made with ``ca_cert`` reads its capabilities over ``https`` and submits a plan o
 refused as unreachable before anything is sent. Core trusts a CA per worker URL, so the backend that names none reaches
 the same worker by its other name, ``localhost``, which the certificate covers too. Every case runs under both states of
 the protocol flag and starts with the handshake not yet run, so the gate's own request and its probe go over TLS too.
-About one fresh ``wss`` open in a hundred to a uvicorn server over TLS stalls or is dropped before the upgrade reaches
-the app, so the submit case dials such a socket again rather than read the server stack's failure as core falling back to
-the routes.
+The submit case dials each socket once and refuses the routes core falls back to, so a ``wss`` open that stalls or is
+dropped fails it: the threaded client lost about one in two hundred (``worker_socket``).
 """
 
 import io
@@ -24,7 +23,6 @@ import polars as pl
 import pyarrow as pa
 import pytest
 import requests
-from websockets.exceptions import ConnectionClosed, InvalidMessage
 
 from flowfile_core.auth.jwt import get_internal_token
 from flowfile_core.flowfile.execution.backends import worker as worker_backend
@@ -33,14 +31,13 @@ from flowfile_core.flowfile.execution.errors import ComputeUnavailable
 from flowfile_core.flowfile.execution.protocol import SubmitHints
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations import handshake, streaming
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations import subprocess_operations as subops
+from flowfile_core.flowfile.flow_data_engine.subprocess_operations.worker_socket import OneThreadSocket
 from shared._version import get_version
 from shared.compute_protocol import PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER
 from test_utils.tls import self_signed_certificate
 from tests.conftest import _free_port, protocol_states
 
 STARTUP_TIMEOUT = 120
-SOCKET_DIALS = 3
-UNOPENED_SOCKET = (TimeoutError, OSError, ConnectionClosed, InvalidMessage)
 HINTS = SubmitHints(must_materialise=True, wide=False, fanout=1, preview_rows=100)
 THREE_ROWS = pl.LazyFrame({"id": [1, 2, 3], "name": ["a", "b", "c"]})
 
@@ -131,27 +128,19 @@ def no_rest_fallback(monkeypatch, flag) -> None:
 
 
 @pytest.fixture
-def redialled_socket(monkeypatch, tls_worker) -> None:
-    """Dial a socket whose opening handshake failed again, and fail one that does not carry the CA the backend names.
+def ca_checked_socket(monkeypatch, tls_worker) -> None:
+    """Fail a socket that does not carry the CA the backend names, or that the threaded client opened.
 
-    The server stack, not core, fails about one fresh ``wss`` open in a hundred: the TLS handshake completes and the
-    upgrade never reaches the app, either stalling until the client's ``open_timeout`` raises ``TimeoutError`` or
-    dropped, so writing the upgrade request meets ``ssl.SSLEOFError``. Nothing was sent on such a socket, so a second
-    dial cannot run a plan twice; a worker's HTTP answer (``InvalidStatus``) is no such failure and is not redialled.
-    Both the transport's socket and the ``/v1`` one, the handshake's probes included, go through it, so none of them
-    takes the REST route the case refuses.
+    Both the transport's socket and the ``/v1`` one, the handshake's probes included, go through it.
     """
 
     def wrap(real_connect):
         def dial(uri, *args, **kwargs):
             assert kwargs.get("ssl") is not None
             assert kwargs["ssl"] is subops.ssl_context_for(tls_worker.url), f"{uri} was dialled without the trusted CA"
-            for attempt in range(1, SOCKET_DIALS + 1):
-                try:
-                    return real_connect(uri, *args, **kwargs)
-                except UNOPENED_SOCKET:
-                    if attempt == SOCKET_DIALS:
-                        raise
+            socket = real_connect(uri, *args, **kwargs)
+            assert isinstance(socket, OneThreadSocket), f"{uri} was dialled with the threaded client"
+            return socket
 
         return dial
 
@@ -183,7 +172,7 @@ def test_a_backend_naming_the_ca_reads_the_workers_capabilities_over_https(tls_w
     assert handshake.fetch_worker_capabilities(tls_worker.url) == capabilities
 
 
-def test_a_backend_naming_the_ca_submits_over_wss(tls_worker, flag, no_rest_fallback, redialled_socket):
+def test_a_backend_naming_the_ca_submits_over_wss(tls_worker, flag, no_rest_fallback, ca_checked_socket):
     backend = trusted(tls_worker)
 
     result = backend.submit(THREE_ROWS, [], HINTS, f"t-worker-tls-{uuid.uuid4().hex}", flow_id=-1, node_id=-1)

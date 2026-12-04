@@ -54,6 +54,11 @@ describe("detectFileType", () => {
     expect(detectFileType("/data/events.arrows")).toBe("ipc_stream");
   });
 
+  it("maps an Alteryx data file to the yxdb type with settings that carry nothing else", () => {
+    expect(detectFileType("C:\\data\\Customers.YXDB")).toBe("yxdb");
+    expect(createDefaultSettings("yxdb", "yxdb")).toEqual({ file_type: "yxdb" });
+  });
+
   it("reads through a gzip suffix for the text formats", () => {
     expect(detectFileType("/data/sales.csv.gz")).toBe("csv");
     expect(detectFileType("/data/sales.TSV.GZ")).toBe("csv");

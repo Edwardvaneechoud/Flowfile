@@ -9,9 +9,10 @@ from flowfile_worker.create.funcs import (
     create_from_path_json,
     create_from_path_ndjson,
     create_from_path_parquet,
+    create_from_path_yxdb,
 )
 
-FileType = Literal["csv", "parquet", "json", "excel", "ipc", "ndjson", "avro", "ipc_stream"]
+FileType = Literal["csv", "parquet", "json", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"]
 
 
 def table_creator_factory_method(file_type: FileType) -> callable:
@@ -32,5 +33,7 @@ def table_creator_factory_method(file_type: FileType) -> callable:
             return create_from_path_avro
         case "ipc_stream":
             return create_from_path_ipc_stream
+        case "yxdb":
+            return create_from_path_yxdb
         case _:
             raise ValueError(f"Unsupported file type: {file_type}")
