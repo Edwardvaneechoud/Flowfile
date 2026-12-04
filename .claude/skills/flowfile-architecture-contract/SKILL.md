@@ -404,7 +404,7 @@ protocol on, a flow's `execution_location` is `"auto"` or a backend id
 - `WorkerBackend` (`execution/backends/worker.py`): the client of a
   `flowfile_worker` on any host, checked once per process by a
   `capabilities()` handshake. Ids: `worker` (built in) and `worker:<name>` per
-  `compute_backends` row (Settings → Execution → Backends); other kinds
+  `compute_backends` row (Settings → Compute → Backends); other kinds
   register through the `flowfile.compute_backends` entry-point group.
 
 A serving core (`registry.mark_serving()`) never defaults to `local`, and

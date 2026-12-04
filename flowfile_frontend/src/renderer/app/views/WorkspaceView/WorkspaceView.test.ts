@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
     confirm: vi.fn(),
     upload: vi.fn(),
     error: vi.fn(),
+    warning: vi.fn(),
   };
 });
 
@@ -52,7 +53,7 @@ vi.mock("../../composables/useFlowOpener", () => ({
 }));
 vi.mock("vue-router", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("element-plus", () => ({
-  ElMessage: { success: vi.fn(), error: mocks.error, warning: vi.fn() },
+  ElMessage: { success: vi.fn(), error: mocks.error, warning: mocks.warning },
   ElMessageBox: { confirm: mocks.confirm, prompt: vi.fn() },
 }));
 
@@ -81,9 +82,16 @@ const FOLDERS: Record<string, ReturnType<typeof entry>[]> = {
 };
 
 const stubs = Object.fromEntries(
-  ["el-input", "el-select", "el-option", "el-checkbox", "el-dialog", "el-form", "el-form-item"].map(
-    (tag) => [tag, element("div")],
-  ),
+  [
+    "el-input",
+    "el-select",
+    "el-option",
+    "el-checkbox",
+    "el-dialog",
+    "el-form",
+    "el-form-item",
+    "el-progress",
+  ].map((tag) => [tag, element("div")]),
 );
 stubs["el-button"] = element("button");
 
@@ -116,6 +124,7 @@ beforeEach(async () => {
   mocks.confirm.mockReset().mockResolvedValue("confirm");
   mocks.upload.mockReset().mockResolvedValue({ filename: "", filepath: "", size: 1 });
   mocks.error.mockReset();
+  mocks.warning.mockReset();
   host = await mountIn(WorkspaceView, { pinia: createPinia(), stubs });
 });
 
@@ -223,6 +232,49 @@ describe("an upload on the Workspace page", () => {
       [".env", { directory: folder, replace: true }],
     ]);
     expect(mocks.error).not.toHaveBeenCalled();
+  });
+
+  it("shows which file is on its way and how far it is, until the server has it", async () => {
+    const answers: (() => void)[] = [];
+    mocks.upload.mockImplementation(
+      () => new Promise((resolve) => answers.push(() => resolve({ filename: "", filepath: "" }))),
+    );
+    const status = () =>
+      [".upload-status-text", ".upload-status-percent"]
+        .map((part) => text(byTestId("file-browser-upload-status")!.querySelector(part)))
+        .join(" ");
+    expect(byTestId("file-browser-upload-status")).toBeNull();
+
+    await drop("orders.csv", "customers.csv");
+    expect(status()).toBe("Uploading orders.csv (1 of 2) 0%");
+    expect(byTestId("file-browser-upload")!.hasAttribute("disabled")).toBe(true);
+
+    mocks.upload.mock.calls[0][1](40);
+    await settle();
+    expect(status()).toBe("Uploading orders.csv (1 of 2) 40%");
+
+    await drop("late.csv");
+    expect(mocks.warning).toHaveBeenCalledWith("Wait for the current upload to finish.");
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+
+    answers[0]();
+    await settle();
+    expect(status()).toBe("Uploading customers.csv (2 of 2) 0%");
+
+    answers[1]();
+    await settle();
+    expect(byTestId("file-browser-upload-status")).toBeNull();
+    expect(byTestId("file-browser-upload")!.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("shows no upload while it asks about a taken name", async () => {
+    let asked = "";
+    mocks.confirm.mockImplementationOnce(async () => {
+      asked = text(byTestId("file-browser-upload-status"));
+    });
+    await drop("notes.txt");
+    expect(mocks.confirm).toHaveBeenCalledTimes(1);
+    expect(asked).toBe("");
   });
 
   it("says why when the server refuses it", async () => {

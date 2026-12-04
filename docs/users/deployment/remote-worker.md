@@ -107,7 +107,7 @@ The last result shows beside the worker's id in every user's **Execution locatio
 
 **On the Backends page** (administrators only):
 
-1. Open **Settings → Execution → Backends**, and in the **Other workers** card open **Add a worker**.
+1. Open **Settings → Compute → Backends**, and in the **Other workers** card open **Add a worker**.
 2. Enter a **Name** (the worker's id becomes `worker:<name>`), its **Worker URL** (`http://` or `https://`) and its **Bearer token**: core's `FLOWFILE_INTERNAL_TOKEN`, which the worker was started with.
 3. For an `https://` worker whose certificate is not public, add the **CA certificate (PEM)** under **Private TLS certificate** ([TLS](#tls)).
 4. Tick **Sees this server's files** only for a worker that sees core's files at the same paths, the kernel shared folder included: on core's host, or with those folders mounted at the same paths. Flows then read and write local paths there, and kernel nodes may run there. A worker started with `FLOWFILE_WORKER_LOCAL_FILES=1` needs no tick.

@@ -77,7 +77,6 @@ describe("the stored names that name something on one server", () => {
       .LABEL_SETTINGS_KEY_PREFIX,
     labelingCollapsed: (await import("../app/views/CatalogView/labelingStorage"))
       .LABELING_COLLAPSED_KEY_PREFIX,
-    lastLocation: (await import("../app/views/CatalogView/catalogLastLocation")).LAST_LOCATION_KEY,
     lastByTab: (await import("../app/views/CatalogView/catalogLastLocation")).LAST_BY_TAB_KEY,
     vizDraft: (await import("../app/views/CatalogView/vizAutosave")).vizDraftKey(
       { source_type: "table", table_id: 7 },

@@ -1,4 +1,4 @@
-// Unit tests for the "last catalog location" sanitiser + persistence helpers.
+// Unit tests for the catalog tabs' "where it was left" sanitiser + persistence helpers.
 //
 // sanitizeCatalogQuery is pure and the storage helpers take a `StorageLike` seam, so a
 // hand-rolled mock is enough — no jsdom / happy-dom needed.
@@ -7,16 +7,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   LAST_BY_TAB_KEY,
-  LAST_LOCATION_KEY,
   catalogTabLocation,
   forgetCatalogSelection,
   isSameLocation,
-  lastCatalogQuery,
   lastCatalogQueryByTab,
   loadCatalogLocationsByTab,
-  loadLastCatalogLocation,
   persistCatalogLocationsByTab,
-  persistLastCatalogLocation,
   rememberCatalogLocation,
   sanitizeCatalogQuery,
   withoutSelection,
@@ -128,58 +124,6 @@ describe("sanitizeCatalogQuery", () => {
   });
 });
 
-describe("loadLastCatalogLocation / persistLastCatalogLocation", () => {
-  it("round-trips a location", () => {
-    const storage = makeStorage();
-    persistLastCatalogLocation({ tab: "catalog", tableId: "9" }, storage);
-    expect(loadLastCatalogLocation(storage)).toEqual({ tab: "catalog", tableId: "9" });
-  });
-
-  it("returns null when nothing is stored", () => {
-    expect(loadLastCatalogLocation(makeStorage())).toBeNull();
-  });
-
-  it("returns null when storage is unavailable", () => {
-    expect(loadLastCatalogLocation(null)).toBeNull();
-    expect(() => persistLastCatalogLocation({ tab: "catalog" }, null)).not.toThrow();
-  });
-
-  it("drops the entry and returns null on corrupt JSON", () => {
-    const storage = makeStorage();
-    storage.setItem(LAST_LOCATION_KEY, "{not json");
-    expect(loadLastCatalogLocation(storage)).toBeNull();
-    expect(storage._data.has(LAST_LOCATION_KEY)).toBe(false);
-  });
-
-  it("re-validates on read, so a tampered entry is ignored", () => {
-    const storage = makeStorage();
-    storage.setItem(
-      LAST_LOCATION_KEY,
-      JSON.stringify({ tab: "catalog", tableId: "../../etc", scheduleFlowId: "7" }),
-    );
-    expect(loadLastCatalogLocation(storage)).toEqual({ tab: "catalog" });
-
-    storage.setItem(LAST_LOCATION_KEY, JSON.stringify({ tab: "bogus" }));
-    expect(loadLastCatalogLocation(storage)).toBeNull();
-  });
-
-  it("survives a throwing storage", () => {
-    const thrower = {
-      getItem: () => {
-        throw new Error("denied");
-      },
-      setItem: () => {
-        throw new Error("quota");
-      },
-      removeItem: () => {
-        throw new Error("denied");
-      },
-    };
-    expect(loadLastCatalogLocation(thrower)).toBeNull();
-    expect(() => persistLastCatalogLocation({ tab: "catalog" }, thrower)).not.toThrow();
-  });
-});
-
 describe("isSameLocation", () => {
   it("compares by content, not identity", () => {
     expect(isSameLocation({ tab: "catalog" }, { tab: "catalog" })).toBe(true);
@@ -259,7 +203,7 @@ describe("forgetting a deleted item", () => {
     expect(withoutSelection(open, "tableId", 12)).toBe(open);
   });
 
-  it("drops it from every tab's memory and from the last location", () => {
+  it("drops it from every tab's memory", () => {
     rememberCatalogLocation({ tab: "favorites", flowId: "12" });
     rememberCatalogLocation({ tab: "runs", runId: "5" });
     rememberCatalogLocation({ tab: "catalog", flowId: "12" });
@@ -271,7 +215,6 @@ describe("forgetting a deleted item", () => {
       runs: { tab: "runs", runId: "5" },
       catalog: { tab: "catalog" },
     });
-    expect(lastCatalogQuery.value).toEqual({ tab: "catalog" });
     expect(catalogTabLocation("favorites", "catalog", lastCatalogQueryByTab.value)).toEqual({
       tab: "favorites",
     });

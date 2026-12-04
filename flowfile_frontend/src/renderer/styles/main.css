@@ -483,47 +483,6 @@ button {
   background-color: var(--color-background-primary);
 }
 
-/* ========== Element Plus Menu Styling ========== */
-.el-menu {
-  background-color: var(--color-background-primary);
-  border-right: none;
-}
-
-.el-menu-item,
-.el-sub-menu__title {
-  color: var(--color-text-secondary);
-}
-
-.el-menu-item:hover,
-.el-sub-menu__title:hover {
-  background-color: var(--color-background-hover);
-  color: var(--color-text-primary);
-}
-
-.el-menu-item.is-active {
-  color: var(--color-accent);
-  background-color: var(--color-background-selected);
-}
-
-.el-menu-item i,
-.el-sub-menu__title i {
-  color: var(--color-text-secondary);
-}
-
-.el-menu-item.is-active i {
-  color: var(--color-accent);
-}
-
-/* Sub-menu parents (Catalog, Connections) carry is-active on the root .el-sub-menu, not the item — mirror the plain active highlight so their rail icon turns accent too. */
-.el-sub-menu.is-active > .el-sub-menu__title {
-  color: var(--color-accent);
-  background-color: var(--color-background-selected);
-}
-
-.el-sub-menu.is-active > .el-sub-menu__title i {
-  color: var(--color-accent);
-}
-
 /* ========== Element Plus Tabs Styling ========== */
 .el-tabs__header {
   background-color: var(--color-background-primary);

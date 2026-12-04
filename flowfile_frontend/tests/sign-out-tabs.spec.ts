@@ -59,7 +59,7 @@ async function seed(page: Page, session: Session) {
 async function openDesigner(page: Page) {
   await page.goto(`${BASE_URL}/#/main/designer`);
   await page.waitForLoadState("load");
-  await expect(page.locator('[data-testid="sidebar-search"]')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-testid="topbar-search"]')).toBeVisible({ timeout: 30_000 });
 }
 
 /** The page is on the sign-in page of the address it was served under, saying the sign-in ended. */
@@ -85,8 +85,8 @@ test.describe("Signing out in one page of two", () => {
     await openDesigner(pageA);
     await openDesigner(pageB);
 
-    await pageA.locator('.footer-btn-wrapper[data-tooltip="Help & more"] button').click();
-    await pageA.locator(".sidebar-more-item", { hasText: "Sign out" }).click();
+    await pageA.locator('[data-testid="topbar-help"]').click();
+    await pageA.locator(".topbar-menu-item", { hasText: "Sign out" }).click();
 
     await expect(pageA).toHaveURL(/#\/login/);
     await expectSentToSignIn(pageB);

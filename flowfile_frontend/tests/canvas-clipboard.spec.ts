@@ -241,6 +241,8 @@ test.describe("Canvas clipboard routing", () => {
         });
         expect(connected.ok(), await connected.text()).toBe(true);
       }
+      // Node 2 sits between the settings drawer and the minimap only in a canvas this size.
+      await page.setViewportSize({ width: 1384, height: 764 });
       await openFlow(page, authToken, flowId);
       if (outgoing) {
         await page.evaluate(async () => {

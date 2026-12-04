@@ -55,7 +55,7 @@ test.describe("Drawer conflict", () => {
   }) => {
     await draftOverAForeignChange(page, request, token, flowId);
 
-    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 500 } });
+    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 456 } });
     await expect(page.locator(".el-message-box__title")).toHaveText("Settings changed in another window");
     await page.getByRole("button", { name: "Discard mine" }).click();
 
@@ -68,7 +68,7 @@ test.describe("Drawer conflict", () => {
   test("Keep mine overwrites with the draft", async ({ page, request }) => {
     await draftOverAForeignChange(page, request, token, flowId);
 
-    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 500 } });
+    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 456 } });
     await expect(page.locator(".el-message-box__title")).toHaveText("Settings changed in another window");
     await page.getByRole("button", { name: "Keep mine" }).click();
 
@@ -84,7 +84,7 @@ test.describe("Drawer conflict", () => {
     await openNodeSettings(page, "2", VALUE_INPUT);
     const input = page.locator(VALUE_INPUT).first();
     await input.fill("72000");
-    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 500 } });
+    await page.locator(".vue-flow__pane").click({ position: { x: 300, y: 456 } });
     await expect(page.locator(".node-settings-drawer")).toHaveCount(0);
     await expect
       .poll(
