@@ -1,10 +1,10 @@
 import { computed, ref } from "vue";
-import { RAIL_DEFAULT_WIDTH, clampRailWidth } from "./railResize";
+import { RAIL_DEFAULT_WIDTH, RAIL_NARROW_MAX_WIDTH, clampRailWidth } from "./railResize";
 
 export const RAIL_KEY = "flowfile-sidebar-rail";
 export const RAIL_WIDTH_KEY = "flowfile-sidebar-width";
 /** Below this window width a page beside the open menu would have less room than its own layout expects. */
-export const RAIL_NARROW_QUERY = "(max-width: 1130px)";
+export const RAIL_NARROW_QUERY = `(max-width: ${RAIL_NARROW_MAX_WIDTH}px)`;
 /** A phone-width window has no room for the menu beside a page: it opens over the page from the top bar. */
 export const RAIL_PHONE_QUERY = "(max-width: 640px)";
 
@@ -31,6 +31,7 @@ export const railCollapsed = ref(saved());
 export const railPreferredWidth = ref(savedWidth());
 
 const hasWindow = typeof window !== "undefined";
+// Module state for the app's lifetime: the listeners below are never removed.
 const narrowMedia = hasWindow && window.matchMedia ? window.matchMedia(RAIL_NARROW_QUERY) : null;
 
 /** Whether the window is too narrow for the open menu. */

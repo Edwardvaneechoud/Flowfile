@@ -200,7 +200,7 @@ const stepWidth = (direction: -1 | 1) => {
 
 .app-rail.is-drawer {
   position: fixed;
-  top: 44px;
+  top: var(--topbar-height);
   bottom: 0;
   left: 0;
   z-index: 900;

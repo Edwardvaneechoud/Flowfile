@@ -5,6 +5,7 @@ import {
   RAIL_KEY_STEP,
   RAIL_MAX_WIDTH,
   RAIL_MIN_WIDTH,
+  RAIL_NARROW_MAX_WIDTH,
   clampRailWidth,
   maxRailWidth,
   railDrag,
@@ -50,7 +51,7 @@ describe("the window's cap", () => {
   });
 
   it("fits the default width just above the narrow breakpoint", () => {
-    expect(clampRailWidth(RAIL_DEFAULT_WIDTH, 1131)).toBe(RAIL_DEFAULT_WIDTH);
+    expect(clampRailWidth(RAIL_DEFAULT_WIDTH, RAIL_NARROW_MAX_WIDTH + 1)).toBe(RAIL_DEFAULT_WIDTH);
   });
 });
 

@@ -91,6 +91,21 @@ export function takenNameQuestion(name: string): string {
 }
 
 /** The line under the Workspace page's title. */
+/** A file on its way to the server: its place among the files sent with it and how far it is. */
+export interface UploadProgress {
+  name: string;
+  position: number;
+  total: number;
+  percent: number;
+}
+
+/** What the browser says while a file is being sent. */
+export function uploadStatusText({ name, position, total }: UploadProgress): string {
+  return total > 1 ? `Uploading ${name} (${position} of ${total})` : `Uploading ${name}`;
+}
+
+export const UPLOAD_IN_PROGRESS_MESSAGE = "Wait for the current upload to finish.";
+
 export const WORKSPACE_PAGE_DESCRIPTION =
   "Your own files on this server, and the folder everyone shares.";
 

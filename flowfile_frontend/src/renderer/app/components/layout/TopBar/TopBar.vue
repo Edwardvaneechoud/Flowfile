@@ -335,7 +335,7 @@ const handleLogout = async () => {
   align-items: center;
   flex-shrink: 0;
   gap: var(--spacing-3);
-  height: 44px;
+  height: var(--topbar-height);
   padding: 0 var(--spacing-2) 0 9px;
   background: var(--color-background-primary);
   border-bottom: 1px solid var(--color-border-light);

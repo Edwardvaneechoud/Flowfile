@@ -136,7 +136,7 @@ const handlePasswordChanged = () => {
 
   &__scrim {
     position: fixed;
-    inset: 44px 0 0;
+    inset: var(--topbar-height) 0 0;
     z-index: 899;
     background: rgba(0, 0, 0, 0.35);
   }

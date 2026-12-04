@@ -7,6 +7,8 @@ export const RAIL_FOLD_BELOW = 104;
 export const RAIL_KEY_STEP = 16;
 /** The page keeps at least this much of the window beside the open menu. */
 const PAGE_MIN_WIDTH = 962;
+/** The widest window in which the default-width menu leaves the page no more than that. */
+export const RAIL_NARROW_MAX_WIDTH = PAGE_MIN_WIDTH + RAIL_DEFAULT_WIDTH;
 
 /** The widest the open menu may be in a window: never under the minimum. */
 export const maxRailWidth = (windowWidth: number): number =>

@@ -245,6 +245,9 @@
   --z-index-canvas-context-menu: 100002;  /* Above dropdowns */
 
   /* ========== Component-Specific Tokens ========== */
+  /* Layout */
+  --topbar-height: 44px;
+
   /* Table */
   --table-header-bg: var(--color-background-muted);
   --table-row-hover: var(--color-background-tertiary);
