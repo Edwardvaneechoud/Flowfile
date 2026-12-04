@@ -3,12 +3,14 @@
 from flowfile_core.flowfile.code_generator.param_codegen import (
     apply_param_sentinels,
     codegen_parameters,
+    param_arg,
     param_sentinel,
     parameter_default_repr,
     resolve_param_sentinels,
     restore_param_sentinels,
     restore_sentinels_to_refs,
 )
+from flowfile_core.flowfile.code_generator.project_exporter import _param_arg
 from flowfile_core.flowfile.param_types import FlowParameter
 from flowfile_core.schemas import input_schema
 
@@ -77,6 +79,15 @@ def test_parameter_default_repr_typed():
     assert parameter_default_repr(FlowParameter(name="i", default_value="5", type="integer")) == "5"
     assert parameter_default_repr(FlowParameter(name="b", default_value="true", type="boolean")) == "True"
     assert parameter_default_repr(FlowParameter(name="s", default_value="x y")) == "'x y'"
+
+
+def test_numeric_parameter_without_default_exports_as_required_argument():
+    assert param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
+    assert param_arg(_params({"name": "rate", "type": "float"})[0]) == "rate: float"
+    # An explicit default keeps its value, and other types keep their empty-string default.
+    assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0]) == "n: int = 0"
+    assert param_arg(_params({"name": "label"})[0]) == "label: str = ''"
+    assert _param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
 
 
 def test_apply_and_restore_sentinels_on_settings():
