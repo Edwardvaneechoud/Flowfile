@@ -1,4 +1,4 @@
-// Remembers the last catalog sub-page so the sidebar's catalog icon resumes it.
+// Remembers where each catalog tab was left, so the tab bar and the side menu's rows reopen it.
 // Session-scoped, following the split labelingStorage.ts documents: real user effort goes
 // to localStorage, per-tab view state to sessionStorage.
 
@@ -7,7 +7,6 @@ import { ref } from "vue";
 import { resolveStorage, type StorageLike } from "./browserStorage";
 import { API_VIEWS, CATALOG_TAB_KEYS } from "./catalogTabs";
 
-export const LAST_LOCATION_KEY = "flowfile.catalog.lastLocation.v1";
 export const LAST_BY_TAB_KEY = "flowfile.catalog.lastLocationByTab.v1";
 
 export type CatalogLocation = Record<string, string>;
@@ -60,48 +59,6 @@ export const sanitizeCatalogQuery = (raw: unknown): CatalogLocation | null => {
     if (typeof value === "string" && allowed.includes(value)) location[key] = value;
   }
   return location;
-};
-
-export const loadLastCatalogLocation = (storage?: StorageLike | null): CatalogLocation | null => {
-  const store = resolveStorage(storage, "sessionStorage");
-  if (!store) return null;
-
-  let raw: string | null;
-  try {
-    raw = store.getItem(LAST_LOCATION_KEY);
-  } catch {
-    return null;
-  }
-  if (raw === null) return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    try {
-      store.removeItem(LAST_LOCATION_KEY);
-    } catch {
-      // Best effort — storage rejected the removal.
-    }
-    return null;
-  }
-
-  // Re-validate on the way in: the stored value is as untrusted as a route query.
-  return sanitizeCatalogQuery(parsed);
-};
-
-export const persistLastCatalogLocation = (
-  location: CatalogLocation,
-  storage?: StorageLike | null,
-): void => {
-  const store = resolveStorage(storage, "sessionStorage");
-  if (!store) return;
-
-  try {
-    store.setItem(LAST_LOCATION_KEY, JSON.stringify(location));
-  } catch {
-    // QuotaExceededError or storage disabled — the in-memory ref still works this session.
-  }
 };
 
 export const isSameLocation = (a: CatalogLocation | null, b: CatalogLocation): boolean => {
@@ -160,8 +117,7 @@ export const catalogTabLocation = (
   byTab: CatalogLocationsByTab,
 ): CatalogLocation => (tab === currentTab ? { tab } : (byTab[tab] ?? { tab }));
 
-// Module singletons so the sidebar's `items` computed re-resolves when these change.
-export const lastCatalogQuery = ref<CatalogLocation | null>(loadLastCatalogLocation());
+// A module singleton, so the side menu's rows re-resolve when it changes.
 export const lastCatalogQueryByTab = ref<CatalogLocationsByTab>(loadCatalogLocationsByTab());
 
 /** A location that names the given item, back at its tab's root; any other location unchanged. */
@@ -171,7 +127,7 @@ export const withoutSelection = (
   id: number,
 ): CatalogLocation => (location[key] === String(id) ? { tab: location.tab } : location);
 
-/** Forgets a deleted item, so no tab or the rail's catalog icon reopens it. */
+/** Forgets a deleted item, so no tab reopens it. */
 export const forgetCatalogSelection = (key: CatalogSelectionKey, id: number): void => {
   const byTab = lastCatalogQueryByTab.value;
   const next = Object.fromEntries(
@@ -181,21 +137,12 @@ export const forgetCatalogSelection = (key: CatalogSelectionKey, id: number): vo
     lastCatalogQueryByTab.value = next;
     persistCatalogLocationsByTab(next);
   }
-  const last = lastCatalogQuery.value;
-  if (last && withoutSelection(last, key, id) !== last) {
-    lastCatalogQuery.value = { tab: last.tab };
-    persistLastCatalogLocation(lastCatalogQuery.value);
-  }
 };
 
 export const rememberCatalogLocation = (query: unknown): void => {
   const location = sanitizeCatalogQuery(query);
   if (!location) return;
-  if (!isSameLocation(lastCatalogQueryByTab.value[location.tab] ?? null, location)) {
-    lastCatalogQueryByTab.value = { ...lastCatalogQueryByTab.value, [location.tab]: location };
-    persistCatalogLocationsByTab(lastCatalogQueryByTab.value);
-  }
-  if (isSameLocation(lastCatalogQuery.value, location)) return;
-  lastCatalogQuery.value = location;
-  persistLastCatalogLocation(location);
+  if (isSameLocation(lastCatalogQueryByTab.value[location.tab] ?? null, location)) return;
+  lastCatalogQueryByTab.value = { ...lastCatalogQueryByTab.value, [location.tab]: location };
+  persistCatalogLocationsByTab(lastCatalogQueryByTab.value);
 };

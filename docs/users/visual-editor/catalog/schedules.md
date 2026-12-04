@@ -125,7 +125,7 @@ The flow detail panel includes:
 |--------|---------|
 | **The flow's own setting** (the default) | What the run would use without a schedule: the flow's **Execution location** when it names a backend, else `FLOWFILE_COMPUTE_BACKEND`, else the run's own process ([below](#how-a-run-computes)) |
 | **Default worker** | The worker at `FLOWFILE_WORKER_URL` (else `WORKER_HOST` and `FLOWFILE_WORKER_PORT`) in the run's environment. Each run is a process of its own, so this needs a worker that process can reach: the worker beside core in Docker or the desktop app |
-| A configured backend (`worker:<name>`) | That worker, as added under **Settings → Execution → Backends**; its last check is shown beside it |
+| A configured backend (`worker:<name>`) | That worker, as added under **Settings → Compute → Backends**; its last check is shown beside it |
 
 The choice beats the flow's **Execution location** and `FLOWFILE_COMPUTE_BACKEND` ([Where flows run](../../deployment/where-flows-run.md)). It is not checked when you save it: a backend that has been removed, or cannot be reached, fails each run with its reason in the run's log, alerts fire as for any failed run, and the schedule stays enabled. A project's schedule file carries the choice when one is made.
 

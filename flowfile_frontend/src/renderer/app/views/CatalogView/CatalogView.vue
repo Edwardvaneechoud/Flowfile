@@ -3160,6 +3160,7 @@ onUnmounted(() => {
   padding: var(--spacing-2) var(--spacing-4);
   background: var(--color-background-secondary);
   border-bottom: 1px solid var(--color-border-primary);
+  container: catalog-tabs / inline-size;
 }
 
 .catalog-tab {
@@ -3227,9 +3228,9 @@ onUnmounted(() => {
   pointer-events: none;
 }
 
-/* The captions are a luxury: below this width they'd push the bar's
+/* The captions are a luxury: in a bar narrower than this they'd push its
    right-side controls out, so the dividers carry the grouping alone. */
-@media (max-width: 1550px) {
+@container catalog-tabs (max-width: 1454px) {
   .tab-group-label {
     display: none;
   }

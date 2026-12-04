@@ -1,6 +1,6 @@
 # Community Nodes
 
-Custom nodes are single `.py` files — which means they travel. The **Community Nodes** registry lets you install nodes other people have published, and publish your own, without hosting anything yourself. Browsing and installing happen on the **Community Nodes** page under **Settings → Extensions**; publishing starts from the **Node Designer**, in the same place.
+Custom nodes are single `.py` files — which means they travel. The **Community Nodes** registry lets you install nodes other people have published, and publish your own, without hosting anything yourself. Browsing and installing happen on the **Extend → Community Nodes** page; publishing starts from the **Node Designer**, in the same place.
 
 Every install goes through the same trust model, stated plainly: community nodes are **scanned, human-reviewed, and installed only after you consent** — but they are **not sandboxed**. An installed node runs in Flowfile's worker with the same access your own code has.
 
@@ -11,7 +11,7 @@ Every install goes through the same trust model, stated plainly: community nodes
 
 ## Install a community node
 
-Open **Settings → Extensions → Community Nodes** in the left sidebar.
+Open **Extend → Community Nodes** in the side menu.
 
 <details markdown="1" open>
 <summary>See it: the Community Nodes page</summary>

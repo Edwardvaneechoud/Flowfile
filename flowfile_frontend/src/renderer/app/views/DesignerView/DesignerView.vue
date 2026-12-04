@@ -1,5 +1,5 @@
 <template>
-  <div class="designer-view">
+  <div ref="designerRoot" class="designer-view">
     <div v-if="initialLoadComplete" class="header">
       <div class="header-top">
         <div class="left-section">
@@ -148,7 +148,10 @@ const editorStore = useEditorStore();
 const CodeGenerator = defineAsyncComponent(() => import("./CodeGenerator/CodeGenerator.vue"));
 
 const CODE_DOCK_WIDTH_KEY = "flowfile.codeDock.width.v1";
-const clampWidth = (w: number) => clampDockWidth(w, window.innerWidth);
+const designerRoot = ref<HTMLElement | null>(null);
+// The room the canvas and the dock share: the page beside the side menu, not the window.
+const availableWidth = () => designerRoot.value?.clientWidth || window.innerWidth;
+const clampWidth = (w: number) => clampDockWidth(w, availableWidth());
 const readWidth = () => {
   try {
     return Number(localStorage.getItem(CODE_DOCK_WIDTH_KEY)) || 600;
@@ -179,7 +182,7 @@ const startResize = (down: PointerEvent) => {
   document.body.style.cursor = "col-resize";
   document.body.style.userSelect = "none";
   const move = (e: PointerEvent) => {
-    const next = dragWidth(startWidth, startX - e.clientX, window.innerWidth);
+    const next = dragWidth(startWidth, startX - e.clientX, availableWidth());
     closeArmed.value = next.closeArmed;
     codeDockWidth.value = next.width;
   };
@@ -214,10 +217,11 @@ const startResize = (down: PointerEvent) => {
   target.addEventListener("pointercancel", end);
   target.addEventListener("lostpointercapture", end);
 };
-// A window resize re-fits a settled width; a drag in progress keeps its own clamp.
+// A resize of the page (the window, or the side menu folding) re-fits a settled width; a drag keeps its own clamp.
 const reclampDock = () => {
   if (!stopResize) codeDockWidth.value = clampWidth(codeDockWidth.value);
 };
+const pageResize = new ResizeObserver(reclampDock);
 const { openFlow: openFlowFromPath } = useFlowOpener();
 
 // Hide undo/redo when no flow is loaded — same gating as the Save button.
@@ -428,13 +432,13 @@ async function openWorkspaceIfAsked() {
 
 onMounted(async () => {
   console.log("Component mounted, starting initialization");
-  window.addEventListener("resize", reclampDock);
+  if (designerRoot.value) pageResize.observe(designerRoot.value);
   await initialSetup();
   await openWorkspaceIfAsked();
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", reclampDock);
+  pageResize.disconnect();
   stopResize?.();
 });
 </script>
@@ -699,7 +703,7 @@ onBeforeUnmount(() => {
 
 /* Loading state styles */
 .loading-state {
-  height: calc(100vh - 50px);
+  height: 100%;
   display: flex;
   justify-content: center;
   align-items: center;

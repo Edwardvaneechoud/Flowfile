@@ -58,7 +58,7 @@ The **track data artifacts** toggle (on by default) adds `tables` and `models` t
 
 ## Working with projects in the app
 
-Project actions live on the Project Tracking page: **Settings → Workspace → Project** (the gear icon in the left sidebar). The core operations are:
+Project actions live on the Project Tracking page: **Settings → Project** in the side menu. The core operations are:
 
 - **Initialize** a new project in a folder — writes the manifest and `.gitignore`, initializes git, and makes a first commit.
 - **Open** an existing project folder — rebuilds your database resources from the files and reports what was imported.
