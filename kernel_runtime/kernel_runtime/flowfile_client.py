@@ -980,6 +980,11 @@ def _is_frame(obj: Any) -> bool:
     return _is_polars_frame(obj) or _is_flow_frame(obj)
 
 
+def _table_rows(obj: Any) -> Any:
+    """The Polars frame a table shows: a FlowFrame's rows as its ``collect()`` gives them, else ``obj``."""
+    return obj._materialised_lazyframe() if _is_flow_frame(obj) else obj
+
+
 def _json_default(value: Any) -> Any:
     """json.dumps fallback for non-serializable Polars cells (temporal/decimal/bytes)."""
     if isinstance(value, datetime.datetime | datetime.date | datetime.time):
@@ -1008,12 +1013,7 @@ def _sanitize_non_finite(value: Any) -> Any:
 
 
 def _build_table_payload(obj: Any, max_rows: int) -> dict[str, Any]:
-    """Materialize up to ``max_rows`` rows of a Polars frame or a FlowFrame as a GW payload.
-
-    A FlowFrame shows the rows its ``collect()`` would give: its data, or a deferred frame's real output.
-    """
-    if _is_flow_frame(obj):
-        obj = obj._materialised_lazyframe()
+    """Materialize up to ``max_rows`` rows of a Polars frame as a GW payload."""
     if isinstance(obj, pl.LazyFrame):
         try:
             total_rows = obj.select(pl.len()).collect().item()
@@ -1148,7 +1148,7 @@ def display(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
             displays.append(
                 {
                     "mime_type": _GW_TABLE_MIME,
-                    "data": _dump_table_payload(_build_table_payload(obj, max_rows)),
+                    "data": _dump_table_payload(_build_table_payload(_table_rows(obj), max_rows)),
                     "title": title,
                 }
             )
@@ -1197,7 +1197,7 @@ def explore(obj: Any, title: str = "", max_rows: int = _GW_TABLE_MAX_ROWS) -> No
         displays.append(
             {
                 "mime_type": _GW_EXPLORE_MIME,
-                "data": _dump_table_payload(_build_table_payload(obj, max_rows)),
+                "data": _dump_table_payload(_build_table_payload(_table_rows(obj), max_rows)),
                 "title": title,
             }
         )
