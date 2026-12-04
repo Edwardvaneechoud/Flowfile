@@ -206,8 +206,11 @@ def test_sharepoint_project_rebinds_after_credential_provisioning(tmp_path, monk
         before = _snapshot(root)
         # An export without a portable UUID must use the matching local node,
         # not the numeric connection ID supplied by the portable file.
-        portable_path = next(file for file in (root / "flows").glob("*.yaml")
-                             if yaml.safe_load(file.read_text()).get("flow_uuid") == flow_uuid)
+        portable_path = next(
+            file
+            for file in (root / "flows").glob("*.yaml")
+            if yaml.safe_load(file.read_text()).get("flow_uuid") == flow_uuid
+        )
         portable_text = portable_path.read_text()
         portable = yaml.safe_load(portable_text)
         for node in portable["nodes"]:
