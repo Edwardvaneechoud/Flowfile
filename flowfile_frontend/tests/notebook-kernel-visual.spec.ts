@@ -15,7 +15,7 @@ import {
   waitForRun,
 } from "./helpers/api";
 import { BASE_URL } from "./helpers/api";
-import { clickRun, minimizePalette, openFlow } from "./helpers/canvas";
+import { clickBesideMenu, clickRun, minimizePalette, openFlow } from "./helpers/canvas";
 
 /**
  * Visual walk-through of the canvas notebook on a notebook kernel: one PNG per check, plus
@@ -547,7 +547,7 @@ test.describe("Notebook on a kernel, visual inspection", () => {
       await page.waitForTimeout(300);
       shots.push(await shot(page, "10a-cell-menu"));
       await page.keyboard.press("Escape");
-      await page.mouse.click(700, 60);
+      await clickBesideMenu(page, 636, 60);
       const more = panel.getByRole("button", { name: "More actions" });
       await more.click();
       const reset = page.getByRole("menuitem", { name: "Reset session" });
@@ -635,7 +635,7 @@ test.describe("Notebook on a kernel, visual inspection", () => {
         await expect.poll(nodeCount, { timeout: 30_000 }).toBe(3);
         const byType = await nodeIdsByType(request, token, flowId);
         const edges = await flowEdges(request, token, flowId);
-        await page.mouse.click(150, 600);
+        await clickBesideMenu(page, 86, 556);
         await page.waitForTimeout(1200);
         r.shots.push(await shot(page, "08c-pushed-canvas"));
         const settings = await readNodeSettings(request, token, flowId, "1");
@@ -644,7 +644,7 @@ test.describe("Notebook on a kernel, visual inspection", () => {
         await page.locator(".node-settings-drawer").first().waitFor({ timeout: 20_000 });
         await page.waitForTimeout(1500);
         r.shots.push(await shot(page, "08d-source-settings-after-push"));
-        await page.mouse.click(150, 600);
+        await clickBesideMenu(page, 86, 556);
         const newId = Object.values(byType)
           .flat()
           .find((id) => id !== "1" && id !== "2");
@@ -659,7 +659,7 @@ test.describe("Notebook on a kernel, visual inspection", () => {
     await check(page, "09", "Undo removes the pushed node; unedited Push", async () => {
       const shots: string[] = [];
       expect(await nodeCount(), "only undo a push that added a node").toBe(3);
-      await page.mouse.click(150, 600);
+      await clickBesideMenu(page, 86, 556);
       await page.locator(".undo-redo-controls .control-btn").first().click();
       await expect.poll(nodeCount, { timeout: 30_000 }).toBe(2);
       await page.waitForTimeout(2500);
@@ -682,7 +682,7 @@ test.describe("Notebook on a kernel, visual inspection", () => {
       const r = await push("17a-push-review-dialog", "17b-after-push");
       expect(r.pushStatus, JSON.stringify(r.pushBody).slice(0, 400)).toBe(200);
       await expect.poll(nodeCount, { timeout: 30_000 }).toBe(3);
-      await page.mouse.click(150, 600);
+      await clickBesideMenu(page, 86, 556);
       await page.waitForTimeout(1200);
       r.shots.push(await shot(page, "17c-canvas-new-node"));
       const edges = await flowEdges(request, token, flowId);

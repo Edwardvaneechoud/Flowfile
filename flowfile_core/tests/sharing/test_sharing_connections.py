@@ -313,7 +313,6 @@ def _sharepoint_target():
 
 
 def test_sharepoint_group_grant_allows_use_but_not_credential_access(users, client_for, team):
-    from flowfile_core.project.importer import _bind_project_sharepoint_nodes
 
     alice, bob, carol = (client_for(name) for name in ("alice", "bob", "carol"))
     secret = f"synthetic-sharepoint-{uuid4()}"
@@ -336,17 +335,16 @@ def test_sharepoint_group_grant_allows_use_but_not_credential_access(users, clie
 
         with get_db_context() as db:
             stored = db.get(db_models.SharePointConnection, connection_id)
-            stored_secret = db.get(db_models.Secret, stored.credential_secret_id)
-            ciphertext, secret_id = stored_secret.encrypted_value, stored_secret.id
+            ciphertext = stored.credential_encrypted
             for name in ("bob", "carol"):
                 user_id = users[name].id
                 writer = NodeSharePointWriter(
                     flow_id=1, node_id=2, depending_on_id=1, user_id=user_id,
-                    connection_id=connection_id, drive_id="drive", file_path="report.csv", format="csv",
+                    sharepoint_connection_name=stored.connection_name, drive_id="drive", file_path="report.csv", format="csv",
                 )
                 if name == "bob":
                     for settings in (
-                        build_read_settings(db, user_id, connection_id, "drive", "report.csv"),
+                        build_read_settings(db, user_id, stored.connection_name, "drive", "report.csv"),
                         build_write_settings(db, writer),
                     ):
                         assert settings.client_secret_encrypted == ciphertext
@@ -354,34 +352,23 @@ def test_sharepoint_group_grant_allows_use_but_not_credential_access(users, clie
                         assert ciphertext not in repr(settings)
                 else:
                     with pytest.raises(HTTPException) as denied:
-                        build_read_settings(db, user_id, connection_id, "drive", "report.csv")
+                        build_read_settings(db, user_id, stored.connection_name, "drive", "report.csv")
                     assert denied.value.status_code == 404
                     with pytest.raises(HTTPException) as denied:
                         build_write_settings(db, writer)
                     assert denied.value.status_code == 404
 
-        local = {"nodes": [{"id": 2, "type": "sharepoint_writer", "setting_input": {"connection_id": connection_id}}]}
-        incoming_settings = {"connection_id": 9999}
-        incoming = {"nodes": [{"id": 2, "type": "sharepoint_writer", "setting_input": incoming_settings}]}
-        with get_db_context() as db:
-            _bind_project_sharepoint_nodes(db, incoming, users["bob"].id, local)
-            assert incoming_settings["connection_id"] == connection_id
-
-        denied = alice.post("/shares", json={
-            "resource_type": "secret", "resource_id": secret_id, "group_id": team, "permission": "use",
-        })
-        assert denied.status_code == 404
         secrets = alice.get("/secrets/secrets")
         assert secrets.status_code == 200
         assert f"SharePoint: {target['connection_name']}" not in secrets.text
-        for body in (invalid.text, created.text, listed.text, json.dumps(grant), denied.text, secrets.text):
+        for body in (invalid.text, created.text, listed.text, json.dumps(grant), secrets.text):
             assert secret not in body and ciphertext not in body, "Credential material reached an API response"
 
         assert alice.delete(f"/shares/{grant['id']}").status_code in (200, 204)
         assert bob.get("/sharepoint_connections").json() == []
-        with get_db_context() as db:
-            _bind_project_sharepoint_nodes(db, incoming, users["bob"].id, local)
-            assert incoming_settings["connection_id"] is None
+        with get_db_context() as db, pytest.raises(HTTPException) as denied:
+            build_read_settings(db, users["bob"].id, target["connection_name"], "drive", "report.csv")
+        assert denied.value.status_code == 404
     finally:
         assert alice.delete(path).status_code == 204
 
@@ -390,12 +377,9 @@ def test_sharepoint_saved_delegated_connection_is_unavailable_in_docker(users, c
     alice = client_for("alice")
     target = _sharepoint_target()
     # Model a personal connection previously saved on desktop; Docker cannot create one.
-    secret_id = resource_factory(
-        db_models.Secret, name="Desktop SharePoint", user_id=users["alice"].id, encrypted_value="unused",
-    )
     connection_id = resource_factory(
         db_models.SharePointConnection, **target, auth_method="delegated",
-        user_id=users["alice"].id, credential_secret_id=secret_id,
+        user_id=users["alice"].id, credential_encrypted="unused",
     )
     assert alice.post("/sharepoint_connections/device/start", json=target).status_code == 404
     assert alice.post(f"/sharepoint_connections/{connection_id}/reconnect").status_code == 404

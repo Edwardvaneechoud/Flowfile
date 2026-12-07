@@ -12,7 +12,7 @@ vi.mock("../../../../../stores/node-store", () => ({
     getNodeData: async () => ({
       setting_input: {
         is_setup: true,
-        connection_id: 1,
+        sharepoint_connection_name: "Sales",
         drive_id: "drive",
         file_path: "old/report.xlsx",
         format: "xlsx",
@@ -27,7 +27,7 @@ vi.mock("../../../../../services/axios.config", () => ({
     get: async (url: string) => ({
       data: url.endsWith("browse_defaults")
         ? { site_url: null }
-        : [{ id: 1, auth_method: "client_secret" }],
+        : [{ id: 1, connection_name: "Sales", auth_method: "client_secret" }],
     }),
   },
 }));
@@ -56,7 +56,7 @@ function formState(view: ComponentPublicInstance): FormState {
 
 it("keeps the file format and filename after applying a list target", async () => {
   const app = createApp(SharepointWriter);
-  for (const name of ["form-item", "select", "option", "input", "button", "checkbox", "alert"]) {
+  for (const name of ["form-item", "select", "option", "input", "button", "checkbox", "alert", "switch"]) {
     app.component(`el-${name}`, { template: "<div><slot /></div>" });
   }
   const view = app.mount(document.createElement("div")) as ComponentPublicInstance & {
@@ -79,6 +79,7 @@ it("keeps the file format and filename after applying a list target", async () =
   await nextTick();
   expect(view.saveSettings()).toBe(true);
   expect(send.mock.lastCall?.[0]).toMatchObject({
+    sharepoint_connection_name: "Sales",
     file_path: "new/report.xlsx",
     format: "xlsx",
     sheet_name: "Sales",

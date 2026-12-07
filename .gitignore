@@ -124,6 +124,8 @@ tools/telemetry_collector/data/
 *.yxmc
 *.yxwz
 *.yxdb
+# Synthetic files built by flowfile-yxdb's test builders, never Alteryx output.
+!flowfile_core/tests/support_files/data/yxdb/synthetic_*.yxdb
 *.yxzp
 *.yxi
 /alteryx_nodes/

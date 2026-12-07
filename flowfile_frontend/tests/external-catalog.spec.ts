@@ -306,7 +306,7 @@ test.describe("a catalog from elsewhere", () => {
       expect(nodeResult(run, "1")?.success, nodeResult(run, "1")?.error ?? "").toBe(true);
       expect(run.success).toBe(true);
 
-      await page.locator(".vue-flow__pane").click({ position: { x: 700, y: 500 } });
+      await page.locator(".vue-flow__pane").click({ position: { x: 700, y: 456 } });
       const node = page.locator('.vue-flow__node[data-id="1"]');
       await node.click({ button: "right" });
       await page.getByText("View Data", { exact: true }).click();

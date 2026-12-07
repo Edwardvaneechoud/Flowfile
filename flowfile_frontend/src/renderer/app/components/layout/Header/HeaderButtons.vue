@@ -1,64 +1,5 @@
 <template>
-  <div class="action-buttons">
-    <div v-if="hasOpenFlow" class="action-btn-split" data-tutorial="save-btn">
-      <el-popover
-        placement="bottom"
-        :width="240"
-        trigger="hover"
-        :show-after="200"
-        popper-class="header-action-popover"
-        :show-arrow="true"
-      >
-        <template #reference>
-          <button
-            class="action-btn action-btn--split-main"
-            data-tutorial="save-main-btn"
-            @click="openSaveModal"
-          >
-            <span class="material-icons btn-icon">save</span>
-            <span class="btn-text">Save</span>
-          </button>
-        </template>
-        <div class="header-action-popover-body">
-          <div class="header-action-popover-title">
-            <span class="material-icons header-action-popover-icon">save</span>
-            <span>Save</span>
-          </div>
-          <p class="header-action-popover-desc">
-            Save changes to this flow. Use the ▼ for Save As…
-          </p>
-          <p class="header-action-popover-shortcut-hint">
-            <span class="header-action-popover-shortcut">
-              <kbd>{{ MODIFIER_LABEL }}</kbd>
-              <kbd>S</kbd>
-            </span>
-            to save.
-          </p>
-        </div>
-      </el-popover>
-      <el-dropdown trigger="click" placement="bottom-end" :hide-on-click="true">
-        <button class="action-btn action-btn--split-caret" aria-label="More save options">
-          <span class="material-icons btn-icon">arrow_drop_down</span>
-        </button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item data-tutorial="save-as-btn" @click="openSaveAsModal">
-              <span class="material-icons save-as-icon">save_as</span>
-              Save As…
-            </el-dropdown-item>
-            <el-dropdown-item
-              v-if="hub.connected"
-              divided
-              data-testid="publish-to-hub"
-              @click="openHubPublishDialog"
-            >
-              <span class="material-icons save-as-icon">cloud_upload</span>
-              Publish to hub…
-            </el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-    </div>
+  <div v-if="hasOpenFlow" class="save-split" data-tutorial="save-btn">
     <el-popover
       placement="bottom"
       :width="240"
@@ -68,81 +9,56 @@
       :show-arrow="true"
     >
       <template #reference>
-        <button class="action-btn" data-tutorial="open-btn" @click="modalVisibleForOpen = true">
-          <span class="material-icons btn-icon">folder_open</span>
-          <span class="btn-text">Open</span>
+        <button
+          type="button"
+          class="header-btn save-split__main"
+          aria-label="Save"
+          data-tutorial="save-main-btn"
+          @click="openSaveModal"
+        >
+          <span class="material-icons" aria-hidden="true">save</span>
+          <span class="header-btn__label">Save</span>
         </button>
       </template>
       <div class="header-action-popover-body">
         <div class="header-action-popover-title">
-          <span class="material-icons header-action-popover-icon">folder_open</span>
-          <span>Open</span>
+          <span class="material-icons header-action-popover-icon">save</span>
+          <span>Save</span>
         </div>
-        <p class="header-action-popover-desc">Open an existing flow.</p>
+        <p class="header-action-popover-desc">
+          Save changes to this flow. The arrow beside it has Save As…
+        </p>
         <p class="header-action-popover-shortcut-hint">
           <span class="header-action-popover-shortcut">
             <kbd>{{ MODIFIER_LABEL }}</kbd>
-            <kbd>O</kbd>
+            <kbd>S</kbd>
           </span>
-          to open the picker.
+          to save.
         </p>
       </div>
     </el-popover>
-    <div class="action-btn-split" data-tutorial="quick-create-btn">
-      <el-popover
-        placement="bottom"
-        :width="240"
-        trigger="hover"
-        :show-after="200"
-        popper-class="header-action-popover"
-        :show-arrow="true"
-      >
-        <template #reference>
-          <button
-            class="action-btn action-btn--split-main"
-            data-tutorial="quick-create-main-btn"
-            @click="handleQuickCreate"
+    <el-dropdown trigger="click" placement="bottom-end" :hide-on-click="true">
+      <button type="button" class="header-btn save-split__caret" aria-label="More save options">
+        <span class="material-icons" aria-hidden="true">expand_more</span>
+      </button>
+      <template #dropdown>
+        <el-dropdown-menu>
+          <el-dropdown-item data-tutorial="save-as-btn" @click="openSaveAsModal">
+            <span class="material-icons save-as-icon">save_as</span>
+            Save As…
+          </el-dropdown-item>
+          <el-dropdown-item
+            v-if="hub.connected"
+            divided
+            data-testid="publish-to-hub"
+            @click="openHubPublishDialog"
           >
-            <span class="material-icons btn-icon">add_circle_outline</span>
-            <span class="btn-text">Create</span>
-          </button>
-        </template>
-        <div class="header-action-popover-body">
-          <div class="header-action-popover-title">
-            <span class="material-icons header-action-popover-icon">add_circle_outline</span>
-            <span>Create</span>
-          </div>
-          <p class="header-action-popover-desc">
-            Start a new flow at the default location. Use the ▼ to pick a folder.
-          </p>
-          <p class="header-action-popover-shortcut-hint">
-            <span class="header-action-popover-shortcut">
-              <kbd>{{ MODIFIER_LABEL }}</kbd>
-              <kbd>N</kbd>
-            </span>
-            to create.
-          </p>
-        </div>
-      </el-popover>
-      <el-dropdown trigger="click" placement="bottom-end" :hide-on-click="true">
-        <button class="action-btn action-btn--split-caret" aria-label="More create options">
-          <span class="material-icons btn-icon">arrow_drop_down</span>
-        </button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item data-tutorial="create-at-location-btn" @click="openCreateDialog">
-              <span class="material-icons save-as-icon">folder_open</span>
-              Create at specific location…
-            </el-dropdown-item>
-            <el-dropdown-item divided @click="openAlteryxDialog">
-              <span class="material-icons save-as-icon">upload_file</span>
-              Import Alteryx workflow…
-              <span class="beta-badge alteryx-beta">Beta</span>
-            </el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-    </div>
+            <span class="material-icons save-as-icon">cloud_upload</span>
+            Publish to hub…
+          </el-dropdown-item>
+        </el-dropdown-menu>
+      </template>
+    </el-dropdown>
   </div>
 
   <!-- Hidden run-button instance kept solely to back loadFlowSettings()'s
@@ -707,140 +623,39 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.action-buttons {
-  padding-left: var(--spacing-5);
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  height: 50px;
-  font-family: var(--font-family-base);
-}
-
-.action-btn {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-1-5);
-  padding: var(--spacing-2) var(--spacing-3);
-  height: 34px;
-  background-color: var(--color-background-primary);
-  border: 1px solid var(--color-border-light);
-  border-radius: var(--border-radius-lg);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-  box-shadow: var(--shadow-xs);
-}
-
-.action-btn:hover {
-  background-color: var(--color-background-tertiary);
-  border-color: var(--color-border-secondary);
-}
-
-.action-btn:active {
-  transform: translateY(1px);
-  box-shadow: none;
-}
-
-.action-btn.active {
-  background-color: var(--color-accent-subtle);
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-.btn-icon {
-  font-size: 18px;
-  color: var(--color-text-secondary);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-}
-
-.action-btn:hover .btn-icon {
-  color: var(--color-text-primary);
-}
-
-.action-btn.active .btn-icon {
-  color: var(--color-accent);
-}
-
-.btn-text {
-  white-space: nowrap;
-}
-
-.action-btn--icon-only {
-  padding: var(--spacing-2);
-}
-
-/* Split button: primary action (Save) + caret dropdown (Save As…)
-   Visually presents as one unified control with a divider between halves. */
-.action-btn-split {
+.save-split {
   display: inline-flex;
-  align-items: stretch;
-  height: 34px;
-  box-shadow: var(--shadow-xs);
-  border-radius: var(--border-radius-lg);
+  align-items: center;
 }
 
-.action-btn-split .action-btn {
-  box-shadow: none;
-  height: 34px;
-}
-
-.action-btn--split-main {
+.save-split__main {
+  padding-right: 6px;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  border-right: none;
 }
 
-.action-btn--split-caret {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 var(--spacing-1);
-  min-width: 24px;
+.save-split__caret {
+  width: 20px;
+  min-width: 20px;
+  padding: 0;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  background-color: var(--color-background-primary);
-  border: 1px solid var(--color-border-light);
-  cursor: pointer;
-  transition: all var(--transition-fast);
+  color: var(--color-text-tertiary);
+}
+
+.save-split__caret > .material-icons {
+  font-size: 16px;
+}
+
+.save-split :deep(.el-dropdown--active) .save-split__caret {
+  background: var(--color-background-soft);
   color: var(--color-text-primary);
-}
-
-.action-btn--split-caret:hover {
-  background-color: var(--color-background-tertiary);
-  border-color: var(--color-border-secondary);
-}
-
-.action-btn--split-caret:focus {
-  outline: none;
-}
-
-.action-btn--split-caret .btn-icon {
-  font-size: 20px;
-  color: var(--color-text-secondary);
-}
-
-.action-btn--split-caret:hover .btn-icon {
-  color: var(--color-text-primary);
-}
-
-/* When the el-dropdown is open, give the caret a pressed look. */
-.action-btn-split :deep(.el-dropdown--active) .action-btn--split-caret,
-.action-btn-split :deep(.el-tooltip__trigger:focus) .action-btn--split-caret {
-  background-color: var(--color-background-tertiary);
 }
 
 .save-as-icon {
   font-size: 16px;
   margin-right: var(--spacing-2);
   vertical-align: middle;
-}
-
-.alteryx-beta {
-  margin-left: var(--spacing-2);
 }
 
 .settings-modal-content {

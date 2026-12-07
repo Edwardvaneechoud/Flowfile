@@ -1,3 +1,4 @@
+import { scopedKey } from "../../../config/basePath";
 import { distinctName } from "../CatalogView/chartNaming";
 
 export const NEW_DASHBOARD_NAME = "Untitled dashboard";
@@ -6,6 +7,10 @@ export const NEW_DASHBOARD_NAME = "Untitled dashboard";
 export function newDashboardName(libraryNames: Iterable<string>): string {
   return distinctName(NEW_DASHBOARD_NAME, libraryNames);
 }
+
+/** The local draft of a new dashboard the earlier create-first flow left, one per user of one server. */
+export const newDashboardDraftKey = (user: string | number): string =>
+  scopedKey(`dashboards.draft.new.${user}`);
 
 /** `pending`: not on the server, nothing sent; `failed`: the last create was refused or lost. */
 export type CreationPhase = "pending" | "creating" | "created" | "failed";

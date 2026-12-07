@@ -48,6 +48,7 @@ _DEFAULT_SCAN_EXTENSIONS = {
     "ndjson": "ndjson",
     "avro": "avro",
     "ipc_stream": "arrows",
+    "yxdb": "yxdb",
 }
 
 

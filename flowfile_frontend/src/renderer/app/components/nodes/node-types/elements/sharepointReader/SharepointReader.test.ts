@@ -33,7 +33,7 @@ vi.mock("element-plus", () => ({
 
 // Vue exposes unwrapped setup bindings internally, but omits them from its public types.
 type FormState = {
-  settings: { connection_id?: number; cache_results?: boolean };
+  settings: { sharepoint_connection_name?: string; cache_results?: boolean };
   showCreate: boolean;
   authMethod: string;
   clientSecret: string;
@@ -127,38 +127,6 @@ it("creates a connection without node settings and loads it in the node drawer",
   await drawer.$.exposed?.loadNodeData(42);
   const drawerForm = formState(drawer);
   drawerForm.selectedConnectionId = saved.id;
-  expect(drawerForm.settings.connection_id).toBe(saved.id);
+  expect(drawerForm.settings.sharepoint_connection_name).toBe(saved.connection_name);
   expect(drawerForm.selectedConnection).toEqual(saved);
-});
-
-it("saves incremental reads with Cache Results off when applied to a cached reader", async () => {
-  updateSettings.mockClear();
-  get.mockImplementation(async (url) => ({
-    data: url === "/sharepoint_connections" ? [{ id: 1, connection_name: "Sales" }] : [],
-  }));
-  const { host, view } = mountReader();
-  await (
-    view as ComponentPublicInstance & { loadNodeData: (id: number) => Promise<void> }
-  ).loadNodeData(1);
-  const form = formState(view);
-  form.selectedConnectionId = 1;
-  Object.assign(form.settings, { drive_id: "drive", file_path: "sales.csv", cache_results: true });
-  await nextTick();
-
-  const incremental = host.querySelector<HTMLInputElement>(
-    '[data-label="Incremental read"] input',
-  )!;
-  incremental.checked = true;
-  incremental.dispatchEvent(new Event("change"));
-  expect(form.settings.cache_results).toBe(true);
-  const apply = Array.from(host.querySelectorAll("button")).find(
-    (button) => button.textContent === "Apply",
-  )!;
-  apply.click();
-
-  await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledTimes(1));
-  expect(updateSettings.mock.calls[0][0].value).toMatchObject({
-    cache_results: false,
-    delta_generation: expect.any(Number),
-  });
 });

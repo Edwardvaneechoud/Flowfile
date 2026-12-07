@@ -18,10 +18,10 @@ from sqlalchemy.orm import Session
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
-from flowfile_core.database.models import Secret, SharePointConnection
+from flowfile_core.database.models import SharePointConnection
 from flowfile_core.routes._connection_sharing import authorize_connection_mutation
 from flowfile_core.schemas.input_schema import NodeSharePointWriter
-from flowfile_core.secret_manager.secret_manager import decrypt_secret, encrypt_secret, stage_encrypted_secret
+from flowfile_core.secret_manager.secret_manager import decrypt_secret, encrypt_secret
 from shared.sharepoint import (
     SharePointListId,
     SharePointListSource,
@@ -31,9 +31,8 @@ from shared.sharepoint import (
     SharePointWriteSettings,
     acquire_token,
     check_status,
-    delegated_scope,
+    DELEGATED_SCOPE,
     graph_listing,
-    has_excel_preview_scope,
     is_file_glob,
     request,
 )
@@ -72,7 +71,7 @@ class SharePointConnectionInput(SharePointTarget):
 
 
 class SharePointDeviceTarget(SharePointTarget):
-    excel_column_preview: bool = False
+    pass
 
 
 class SharePointConnectionMetadata(BaseModel):
@@ -83,7 +82,6 @@ class SharePointConnectionMetadata(BaseModel):
     tenant_id: str
     client_id: str
     auth_method: str
-    excel_column_preview: bool
     is_owner: bool = True
     can_manage: bool = True
     default_site_url: str | None
@@ -128,24 +126,21 @@ def create_sharepoint_connection(
     )
 
 
-def _save_connection(db, user_id, connection, auth_method, credential, *, excel_column_preview=False):
+def _save_connection(db, user_id, connection, auth_method, credential):
     name = connection.connection_name.strip()
     if not name:
         raise HTTPException(422, "A connection name is required.")
     default_site_url = (connection.default_site_url or "").strip() or None
     if default_site_url:
         _parse_site_url(default_site_url)
-    secret = stage_encrypted_secret(db, name=f"SharePoint: {name}", value=credential, user_id=user_id)
-    db.flush()
     saved = SharePointConnection(
         connection_name=name,
         tenant_id=str(connection.tenant_id),
         client_id=str(connection.client_id),
         default_site_url=default_site_url,
         auth_method=auth_method,
-        excel_column_preview=excel_column_preview,
         user_id=user_id,
-        credential_secret_id=secret.id,
+        credential_encrypted=encrypt_secret(credential, user_id),
     )
     db.add(saved)
     db.flush()
@@ -199,11 +194,8 @@ def delete_sharepoint_connection(
     db: Session = Depends(get_db),
 ) -> None:
     connection = _manageable_connection(db, current_user, connection_id)
-    secret_id, owner_id = connection.credential_secret_id, connection.user_id
     # The resource registry removes the connection's grants on ORM delete.
     db.delete(connection)
-    db.flush()
-    db.query(Secret).filter_by(id=secret_id, user_id=owner_id).delete(synchronize_session=False)
     db.commit()
 
 
@@ -218,7 +210,6 @@ class _DeviceFlow:
     connection_id: int | None = None
     next_poll: float = 0
     refresh_token: str | None = None
-    excel_column_preview: bool = False
 
 
 _device_flows: dict[str, _DeviceFlow] = {}
@@ -243,14 +234,13 @@ def start_device_sign_in(target: SharePointDeviceTarget, current_user=Depends(ge
 
 @router.post("/{connection_id}/reconnect")
 def reconnect_device_sign_in(
-    connection_id: int, excel_column_preview: bool = False,
+    connection_id: int,
     current_user=Depends(get_current_active_user), db: Session = Depends(get_db),
 ):
     if not sharing.browser_sign_in_allowed():
         raise HTTPException(404, "Not Found")
     connection = _owned_delegated_connection(db, current_user.id, connection_id)
     target = SharePointDeviceTarget.model_validate(connection, from_attributes=True)
-    target.excel_column_preview = excel_column_preview
     return _start_device_sign_in(target, current_user.id, connection_id)
 
 
@@ -279,7 +269,7 @@ def _start_device_sign_in(target: SharePointDeviceTarget, user_id: int, connecti
                 "POST",
                 f"https://login.microsoftonline.com/{target.tenant_id}/oauth2/v2.0/devicecode",
                 "Microsoft device sign-in",
-                data={"client_id": str(target.client_id), "scope": delegated_scope(target.excel_column_preview)},
+                data={"client_id": str(target.client_id), "scope": DELEGATED_SCOPE},
             )
         check_status(response, "Microsoft device sign-in")
         data = response.json()
@@ -361,7 +351,6 @@ def poll_device_sign_in(flow_id: str, current_user=Depends(get_current_active_us
             if not response.is_success or not isinstance(refresh_token, str) or not refresh_token:
                 raise ValueError
             flow.refresh_token = refresh_token
-            flow.excel_column_preview = target.excel_column_preview and has_excel_preview_scope(data.get("scope"))
             flow.code = ""
     except SharePointReadError:
         return retry_pending()
@@ -394,16 +383,12 @@ def save_device_sign_in(flow_id: str, current_user=Depends(get_current_active_us
         _discard_device_flow_locked(flow_id)
     if flow.connection_id is None:
         return _save_connection(
-            db, flow.owner, flow.target, "delegated", flow.refresh_token, excel_column_preview=flow.excel_column_preview
+            db, flow.owner, flow.target, "delegated", flow.refresh_token
         )
     connection = _owned_delegated_connection(db, current_user.id, flow.connection_id)
     if (connection.tenant_id, connection.client_id) != (str(flow.target.tenant_id), str(flow.target.client_id)):
         raise HTTPException(409, "Connection settings changed. Start reconnect again.")
-    secret = db.query(Secret).filter_by(id=connection.credential_secret_id, user_id=current_user.id).one_or_none()
-    if secret is None:
-        raise HTTPException(422, "SharePoint connection credentials are unavailable.")
-    secret.encrypted_value = encrypt_secret(flow.refresh_token, current_user.id)
-    connection.excel_column_preview = flow.excel_column_preview
+    connection.credential_encrypted = encrypt_secret(flow.refresh_token, current_user.id)
     result = SharePointConnectionMetadata.model_validate(connection)
     db.commit()
     return result
@@ -428,23 +413,42 @@ def _resolve_connection(db: Session, user_id: int, connection_id: int) -> tuple[
         connection.user_id != user_id or not sharing.browser_sign_in_allowed()
     ):
         raise HTTPException(404, "SharePoint connection not found.")
-    secret = db.query(Secret).filter_by(id=connection.credential_secret_id, user_id=connection.user_id).one_or_none()
     if (
         connection.auth_method not in {"client_secret", "certificate", "delegated"}
-        or secret is None
-        or not secret.encrypted_value
+        or not connection.credential_encrypted
     ):
         raise HTTPException(422, "SharePoint connection credentials are unavailable.")
-    return connection, secret.encrypted_value
+    return connection, connection.credential_encrypted
+
+
+def resolve_connection_name(db: Session, user_id: int, name: str | None) -> tuple[SharePointConnection, str]:
+    if not name:
+        raise HTTPException(422, "Select a saved SharePoint connection before running this node.")
+    candidates = (
+        db.query(SharePointConnection)
+        .filter_by(connection_name=name)
+        .filter(
+            (SharePointConnection.user_id == user_id)
+            | (
+                SharePointConnection.id.in_(sharing.granted_resource_ids(db, user_id, "sharepoint_connection"))
+                & (SharePointConnection.auth_method != "delegated")
+            )
+        )
+        .limit(2)
+        .all()
+    )
+    if not candidates:
+        raise HTTPException(404, "SharePoint connection not found.")
+    if len(candidates) != 1:
+        raise HTTPException(409, "More than one accessible SharePoint connection has this name. Rename one before running.")
+    return _resolve_connection(db, user_id, candidates[0].id)
 
 
 def build_read_settings(
-    db: Session, user_id: int, connection_id: int | None, drive_id: str | None, file_path: str | None,
-    sheet_name: str | None = None, *, list_source: SharePointListSource | None = None, schema_only: bool = False,
+    db: Session, user_id: int, connection_name: str | None, drive_id: str | None, file_path: str | None,
+    sheet_name: str | None = None, *, list_source: SharePointListSource | None = None,
 ) -> SharePointReadSettings:
-    if connection_id is None:
-        raise HTTPException(422, "Select a saved SharePoint connection before running this node.")
-    connection, ciphertext = _resolve_connection(db, user_id, connection_id)
+    connection, ciphertext = resolve_connection_name(db, user_id, connection_name)
     return SharePointReadSettings(
         tenant_id=UUID(connection.tenant_id),
         client_id=UUID(connection.client_id),
@@ -454,15 +458,14 @@ def build_read_settings(
         file_path=file_path,
         list_source=list_source,
         sheet_name=sheet_name,
-        schema_only=schema_only,
-        excel_column_preview=schema_only and connection.auth_method == "delegated" and connection.excel_column_preview,
+
     )
 
 
 def build_write_settings(db: Session, settings: NodeSharePointWriter) -> SharePointWriteSettings:
-    if settings.connection_id is None or settings.user_id is None:
+    if settings.user_id is None:
         raise HTTPException(422, "Select a saved SharePoint connection before running this node.")
-    connection, ciphertext = _resolve_connection(db, settings.user_id, settings.connection_id)
+    connection, ciphertext = resolve_connection_name(db, settings.user_id, settings.sharepoint_connection_name)
     if connection.auth_method == "delegated":
         raise HTTPException(422, "SharePoint writing requires an app connection with write access.")
     return SharePointWriteSettings(
@@ -573,45 +576,6 @@ def list_sharepoint_libraries(
     db: Session = Depends(get_db),
 ) -> list[SharePointLibrary]:
     return _browse_site_resources(db, current_user.id, connection_id, site_url, "drives")[1]
-
-
-@router.get("/{connection_id}/onedrive")
-def discover_onedrive(
-    connection_id: int,
-    user_id: UUID | None = None,
-    current_user=Depends(get_current_active_user),
-    db: Session = Depends(get_db),
-) -> list[SharePointLibrary]:
-    connection, ciphertext = _resolve_connection(db, current_user.id, connection_id)
-    delegated = connection.auth_method == "delegated"
-    if delegated and user_id is not None:
-        raise HTTPException(422, "A delegated connection can only discover its own OneDrive.")
-    if not delegated and user_id is None:
-        raise HTTPException(422, "Enter the organization's Microsoft Entra user object ID.")
-    try:
-        credential = decrypt_secret(ciphertext, connection.user_id)
-    except (InvalidToken, ValueError):
-        raise HTTPException(422, "SharePoint connection credentials are unavailable.") from None
-    path = "/v1.0/me/drives" if delegated else f"/v1.0/users/{user_id}/drives"
-    label = "OneDrive for Business discovery"
-    try:
-        with _http_client() as client:
-            token = acquire_token(
-                client, connection.tenant_id, connection.client_id, credential.get_secret_value(),
-                auth_method=connection.auth_method,
-            )
-            drives = [SharePointLibrary.model_validate(item) for item in
-                      graph_listing(client, path, "id,name,driveType", token, label)
-                      if item.get("driveType") == "business"]
-        if not drives:
-            raise SharePointReadError("No OneDrive for Business drive is available for this user.")
-        if any(not re.fullmatch(r"[A-Za-z0-9_!.-]{1,512}", drive.id) or drive.id in {".", ".."} for drive in drives):
-            raise ValueError
-        return drives
-    except SharePointReadError as exc:
-        raise HTTPException(422, str(exc)) from None
-    except (ValueError, TypeError, KeyError, AttributeError, httpx.InvalidURL):
-        raise HTTPException(422, "Microsoft Graph returned invalid OneDrive metadata.") from None
 
 
 class SharePointLists(BaseModel):

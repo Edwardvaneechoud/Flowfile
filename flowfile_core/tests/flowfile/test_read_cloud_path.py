@@ -10,6 +10,15 @@ from flowfile_core.schemas import input_schema
 from tests.flowfile.test_flowfile import add_node_promise_on_type, create_graph
 
 
+def test_yxdb_schema_probe_never_opens_a_cloud_uri():
+    """The .yxdb header is read in core; a cloud URI must be refused before the file is opened."""
+    import flowfile_yxdb
+
+    with mock.patch.object(flowfile_yxdb, "polars_schema", side_effect=AssertionError("opened")):
+        graph = _read_node("remote", "s3://bucket/data.yxdb", "yxdb")
+        assert graph.get_node(1).schema == []
+
+
 def _read_node(execution_location: str, path: str, file_type: str):
     graph = create_graph(execution_location=execution_location)
     add_node_promise_on_type(graph, "read", 1)

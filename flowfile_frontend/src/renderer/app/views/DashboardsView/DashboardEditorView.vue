@@ -287,7 +287,12 @@ import { provideDashboardColors } from "../../composables/useDashboardColors";
 import { useAutosave } from "../../composables/useAutosave";
 import { classifyAutosaveError } from "../../composables/autosaveEngine";
 import { createLocalDraft, type LocalDraft } from "../../composables/localDraft";
-import { createDashboardCreation, newDashboardName, type CreationPhase } from "./dashboardCreation";
+import {
+  createDashboardCreation,
+  newDashboardDraftKey,
+  newDashboardName,
+  type CreationPhase,
+} from "./dashboardCreation";
 import { catalogSaveErrorMessage } from "../../composables/saveError";
 import { toPlainJson, toPlainShared } from "../../utils/structuredClone";
 import SaveStatusIndicator from "../../components/common/SaveStatusIndicator.vue";
@@ -340,7 +345,7 @@ import {
   pruneFilterTargets,
   withFilters,
 } from "./filterPlacement";
-import { firstFreeRow } from "./gridDrop";
+import { firstFreeRow, makeRoomFor } from "./gridDrop";
 import {
   healTabs,
   layoutTabs,
@@ -556,7 +561,7 @@ let pendingDraft: NewDashboardDraft | null = null;
 const offerOldDraft = () => {
   const userKey = auth.currentUser?.id ?? auth.currentUser?.username ?? "anon";
   oldDraft = createLocalDraft<NewDashboardDraft>({
-    key: `dashboards.draft.new.${userKey}`,
+    key: newDashboardDraftKey(userKey),
     version: 1,
     serialize: () => null,
   });
@@ -716,14 +721,12 @@ const onLayoutChange = (next: DashboardLayout) => {
 const onCanvasLayoutChange = (next: DashboardLayout) =>
   onLayoutChange(mergeTabCanvas(layoutRef.value, currentTabId.value, next));
 
-// New tiles land on the active tab; a negative y (grid not measurable) takes its next free row.
+// New tiles land on the active tab and push the tiles they cover down; a negative y takes the next free row.
 const addToActiveTab = (build: (y: number) => DashboardTile, y = -1) => {
   if (!store.current) return;
   const tab = tabLayout.value;
-  onCanvasLayoutChange({
-    ...tab,
-    tiles: [...tab.tiles, build(y < 0 ? firstFreeRow(tab.tiles) : y)],
-  });
+  const tile = build(y < 0 ? firstFreeRow(tab.tiles) : y);
+  onCanvasLayoutChange({ ...tab, tiles: makeRoomFor([...tab.tiles, tile], tile.id) });
 };
 
 const onMoveTileToTab = ({ tileId, tabId }: { tileId: string; tabId: string }) =>

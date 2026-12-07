@@ -76,6 +76,23 @@ IPC and NDJSON are scanned lazily, so they also provide `scan_ipc` / `scan_ndjso
 Avro and the Arrow IPC stream format have no lazy scan in Polars, so their reads are offloaded
 to the worker. `read_csv` and `read_ndjson` accept `.gz` files directly.
 
+### Alteryx `.yxdb` Files
+
+`read_yxdb` reads an Alteryx data file, whether the classic engine or the AMP engine wrote it.
+Like the other readers above it is imported from `flowfile_frame`:
+
+```python
+from flowfile_frame import read_yxdb
+
+df = read_yxdb("customers.yxdb", description="Customers from Alteryx")
+```
+
+The column names and types come from the file's header, so the frame knows its schema before
+any record is read; the records themselves are read on the worker. Alteryx's types arrive as
+their Polars counterparts: the four string types as `String`, `Byte` as `UInt8`, `FixedDecimal`
+as `Decimal`, `Date`, `DateTime` and `Time` as the matching temporal types, and `Blob` and
+spatial columns as `Binary`.
+
 ### Reading a Directory of Files
 
 `read_csv`, `read_parquet`, and `read_ipc` — and their `scan_*` aliases — read every matching file
@@ -114,7 +131,7 @@ A bare directory expands to a recursive glob for the format's extension — `**/
 pattern that matches no files raises `NoFilesMatchedError`.
 
 !!! note "Formats that support directory mode"
-    CSV, Parquet, and Arrow IPC only. `read_excel`, `read_ndjson`, and `read_avro` do not take
+    CSV, Parquet, and Arrow IPC only. `read_excel`, `read_ndjson`, `read_avro` and `read_yxdb` do not take
     `scan_mode` or `include_file_paths`. CSV additionally requires a UTF-8 `encoding` (`utf8` or
     `utf8-lossy`); any other encoding raises `DirectoryScanUnsupportedError`.
 

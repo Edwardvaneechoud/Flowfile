@@ -1,7 +1,8 @@
 // localStorage persistence for the catalog SQL editor (open query tabs, layout, run history); results are intentionally not persisted.
+import { scopedKey } from "../../config/basePath";
 import type { StorageLike } from "./notebook-store-persistence";
 
-export const PERSISTENCE_KEY = "flowfile.sql-editor.v1";
+export const PERSISTENCE_KEY = scopedKey("flowfile.sql-editor.v1");
 // Pre-existing key, kept so run history survives the move into the store.
 export const HISTORY_KEY = "flowfile_sql_history";
 export const MAX_PERSISTED_TABS = 50;

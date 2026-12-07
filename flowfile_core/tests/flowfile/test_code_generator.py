@@ -4017,6 +4017,28 @@ def test_ndjson_and_eager_format_read(tmp_path, file_type, ext, settings, export
         assert f"pl.read_{file_type}(" in code and ".lazy()" in code
 
 
+@pytest.mark.parametrize("engine", ["classic", "amp"])
+@pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+def test_yxdb_read(engine, export_func):
+    """Polars has no .yxdb reader: the polars export scans with flowfile_yxdb, the FlowFrame one with read_yxdb."""
+    path = Path(find_parent_directory("Flowfile")) / f"flowfile_core/tests/support_files/data/yxdb/synthetic_{engine}.yxdb"
+    flow = create_basic_flow()
+    flow.add_read(input_schema.NodeRead(
+        flow_id=1,
+        node_id=1,
+        received_file=input_schema.ReceivedTable(name=path.name, path=str(path), file_type="yxdb"),
+    ))
+
+    code = export_func(flow)
+    verify_if_execute(code)
+    result = normalize_result(get_result_from_generated_code(code))
+    assert result["name"].to_list() == ["Amélie", "Bram", None, "Chiara Østergaard-Vandenberg"]
+    if export_func is export_flow_to_flowframe:
+        assert "from flowfile_frame import read_yxdb" in code
+    else:
+        assert "import flowfile_yxdb" in code and "flowfile_yxdb.scan_yxdb(" in code
+
+
 @pytest.mark.parametrize("export_func", [
     export_flow_to_polars,
     export_flow_to_flowframe,

@@ -2887,12 +2887,12 @@ class FlowFrame:
 
     def write_sharepoint(
         self,
-        connection_id: int,
+        connection_name: str,
         *,
         drive_id: str | None = None,
         file_path: str | None = None,
         format: Literal["csv", "xlsx", "parquet"] | None = None,
-        conflict_mode: Literal["overwrite", "error", "append_suffix", "update", "append"] = "error",
+        conflict_mode: Literal["overwrite", "error", "append_suffix"] = "error",
         sheet_name: str | None = None,
         write_when_empty: bool = False,
         list_target: dict | None = None,
@@ -2907,7 +2907,7 @@ class FlowFrame:
                 node_id=node_id,
                 user_id=current_user_id(),
                 depending_on_id=self.node_id,
-                connection_id=connection_id,
+                sharepoint_connection_name=connection_name,
                 drive_id=drive_id,
                 file_path=file_path,
                 format=format,

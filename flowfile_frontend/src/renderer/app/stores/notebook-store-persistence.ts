@@ -1,7 +1,8 @@
 // localStorage persistence for open notebook tabs (cells in wire format); outputs and exec-state are intentionally not persisted.
+import { scopedKey } from "../../config/basePath";
 import type { NotebookCellType, NotebookCellWire } from "../api/notebook.api";
 
-export const PERSISTENCE_KEY = "flowfile.notebook.v1";
+export const PERSISTENCE_KEY = scopedKey("flowfile.notebook.v1");
 export const MAX_PERSISTED_NOTEBOOKS = 10;
 
 export interface StorageLike {

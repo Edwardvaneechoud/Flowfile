@@ -1142,7 +1142,7 @@ class FlowGraphCodeConverter(
             self._handle_csv_read(file_settings, var_name)
         elif file_settings.file_type in ("parquet", "ipc", "ndjson"):
             self._emit_single_file_scan(file_settings.file_type, file_settings, var_name)
-        elif file_settings.file_type in ("avro", "ipc_stream"):
+        elif file_settings.file_type in ("avro", "ipc_stream", "yxdb"):
             self._handle_eager_read(file_settings.file_type, file_settings, var_name)
         elif file_settings.file_type in ("xlsx", "excel"):
             self._handle_excel_read(file_settings, var_name)
@@ -1195,7 +1195,7 @@ class FlowGraphCodeConverter(
         return f"{self.framework}.scan_{file_type}"
 
     def _read_callable(self, file_type: str) -> str:
-        """The eager reader expression for formats polars cannot scan (avro, ipc_stream)."""
+        """The eager reader expression for formats polars cannot scan (avro, ipc_stream, yxdb)."""
         return f"{self.framework}.read_{file_type}"
 
     def _handle_eager_read(self, file_type: str, file_settings: input_schema.ReceivedTable, var_name: str) -> None:
@@ -2323,6 +2323,11 @@ class FlowGraphToPolarsConverter(FlowGraphCodeConverter):
 
     def _handle_eager_read(self, file_type: str, file_settings: input_schema.ReceivedTable, var_name: str) -> None:
         source = self._py_path(file_settings.abs_file_path)
+        if file_type == "yxdb":
+            # Polars has no .yxdb reader; flowfile_yxdb's scan is already lazy.
+            self.imports.add("import flowfile_yxdb")
+            self._add_code(f"{var_name} = flowfile_yxdb.scan_yxdb({source})")
+            return
         self._add_code(f"{var_name} = {self._read_callable(file_type)}({source}).lazy()")
 
     def _build_final_code(self) -> str:
@@ -2559,6 +2564,8 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
         elif is_error_ish(self._statuses.get(node.node_id)):
             reason = "skipped on error by the engine"
         else:
+            if node.node_type in {"sharepoint_reader", "sharepoint_writer"}:
+                return "configure and run SharePoint nodes on the canvas"
             if node.node_type == "polars_lazy_frame":
                 return "a Polars LazyFrame node cannot be rebuilt; replace it on the canvas"
             if node.node_type == "explore_data" and self._feeds_a_node(node):
@@ -2730,7 +2737,7 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
         self, settings: input_schema.NodeSharePointReader, var_name: str, input_vars: dict[str, str]
     ) -> None:
         self._add_code(f"{var_name} = ff.read_sharepoint(")
-        self._add_code(f"    {settings.connection_id!r},")
+        self._add_code(f"    {settings.sharepoint_connection_name!r},")
         if settings.list_source is None:
             self._add_code(f"    drive_id={settings.drive_id!r},")
             self._add_code(f"    file_path={settings.file_path!r},")
@@ -2740,8 +2747,7 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
             self._add_code(f"    sheet_name={settings.sheet_name!r},")
         if settings.csv_delimiter != ",":
             self._add_code(f"    csv_delimiter={settings.csv_delimiter!r},")
-        if settings.delta_generation is not None:
-            self._add_code(f"    delta_generation={settings.delta_generation!r},")
+
         self._add_code(")")
         self._add_code("")
 
@@ -2749,9 +2755,8 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
         self, settings: input_schema.NodeSharePointWriter, var_name: str, input_vars: dict[str, str]
     ) -> None:
         input_df = input_vars.get("main", "df")
-        prefix = f"{var_name} = " if self.placeholders else ""
-        self._add_code(f"{prefix}{input_df}.write_sharepoint(")
-        self._add_code(f"    {settings.connection_id!r},")
+        self._add_code(f"{input_df}.write_sharepoint(")
+        self._add_code(f"    {settings.sharepoint_connection_name!r},")
         if settings.list_target is not None:
             self._add_code(f"    list_target={settings.list_target.model_dump()!r},")
         else:
@@ -2763,11 +2768,8 @@ class FlowGraphToFlowFrameConverter(NativeHandlersMixin, FlowGraphCodeConverter)
                 self._add_code(f"    sheet_name={settings.sheet_name!r},")
             if settings.write_when_empty:
                 self._add_code("    write_when_empty=True,")
-        if self.placeholders:
-            self._add_code(")")
-        else:
-            self._add_code(").collect()")
-            self._add_code(f"{var_name} = {input_df}")
+        self._add_code(").collect()")
+        self._add_code(f"{var_name} = {input_df}")
         self._add_code("")
 
     def _handle_cloud_storage_reader(

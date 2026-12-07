@@ -22,9 +22,10 @@
 // node-only and the same call sites can target an in-memory mock for
 // per-test isolation.
 
+import { scopedKey } from "../../config/basePath";
 import type { ChatMessage } from "./ai-store";
 
-export const PERSISTENCE_KEY = "flowfile.ai.chat.v1";
+export const PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v1");
 export const SETTINGS_PERSISTENCE_KEY = "flowfile.ai.settings.v1";
 export const MAX_PERSISTED_MESSAGES = 200;
 

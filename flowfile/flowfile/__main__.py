@@ -63,7 +63,9 @@ def _run_flow(flow_path: str, param_overrides: list[str] | None, run_id: int | N
         from flowfile_core.auth.utils import get_local_user_id
         from shared.run_completion import get_run_user_id
 
-        user_id = get_run_user_id(run_id) if run_id is not None else get_local_user_id()
+        user_id = get_run_user_id(run_id) if run_id is not None else None
+        if user_id is None:
+            user_id = get_local_user_id()
         flow = open_flow(path, user_id=user_id)
     except Exception as e:
         print(f"Error loading flow: {e}", file=sys.stderr)
@@ -212,7 +214,7 @@ CONVERT_USAGE = "Usage: flowfile convert yxdb <file-or-dir> [--out DIR] [--csv] 
 
 
 def _run_convert_command(component: str | None, target: str | None, out: str | None, csv: bool, overwrite: bool) -> int:
-    """Convert Alteryx `.yxdb` data files the importer cannot read from an uploaded workflow."""
+    """Convert Alteryx `.yxdb` data files, from the classic or the AMP engine, to Parquet or CSV."""
     if component != "yxdb":
         print(CONVERT_USAGE, file=sys.stderr)
         return 1
@@ -670,7 +672,7 @@ def main():
         print("  # Run a flow from a file")
         print("  flowfile run flow my_pipeline.yaml")
         print("")
-        print("  # Convert Alteryx .yxdb data files to Parquet (needs: pip install 'flowfile[yxdb]')")
+        print("  # Convert Alteryx .yxdb data files to Parquet")
         print("  flowfile convert yxdb my_data.yxdb")
         print("  flowfile convert yxdb ./alteryx_data --out ./parquet_data")
         print("")

@@ -21,7 +21,7 @@ This page covers the canvas mechanics: creating a flow, adding and connecting no
 
 ## Create a flow
 
-1. Click **Create** in the top toolbar and name the flow.
+1. Click **+** after the flow tabs and choose **New flow** (`Cmd/Ctrl+N`). The same menu opens a flow, creates one at a location you pick, or imports an Alteryx workflow.
 2. An empty canvas opens.
 3. **Save** writes it as a `.yaml` file (`.json` also supported) — plain text that diffs and versions cleanly in Git. Legacy `.flowfile` files still open; re-save to convert.
 
@@ -45,14 +45,14 @@ In **Development** mode every node's data is available for preview after a run. 
 
 ## Flow settings
 
-The **gear icon** in the top toolbar opens the flow-level settings:
+The **Flow settings** button (the sliders icon) in the top toolbar opens the flow-level settings:
 
 ![Flow Settings modal: Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
 
 | Setting | Options |
 |---|---|
 | Execution mode | **Development** (preview everything) / **Performance** (optimized, outputs only) |
-| Execution location | **Auto (default worker)**, or a worker added under **Settings → Execution → Backends**, with its last check beside its id |
+| Execution location | **Auto (default worker)**, or a worker added under **Settings → Compute → Backends**, with its last check beside its id |
 | Parallel workers | 1–32, default 4 |
 | Show details during execution | More granular per-node status during runs |
 | Show edge labels | Display each connection's name on the canvas |
@@ -61,7 +61,7 @@ The **gear icon** in the top toolbar opens the flow-level settings:
 **Execution location** picks the worker the flow runs on:
 
 - **Auto (default worker)** is the worker that comes with Flowfile: on the same machine by default, the worker container in Docker.
-- `worker:<name>` is a worker an administrator added on another host under **Settings → Execution → Backends**; any user can pick it. It shows the result of its last check ([Versions and the handshake](../deployment/remote-worker.md#versions-and-the-handshake)).
+- `worker:<name>` is a worker an administrator added on another host under **Settings → Compute → Backends**; any user can pick it. It shows the result of its last check ([Versions and the handshake](../deployment/remote-worker.md#versions-and-the-handshake)).
 
 A flow run from the designer runs on a worker, so a step that runs out of memory fails on its own instead of taking Flowfile down. A flow saved with Local or Remote by an earlier version opens as **Auto**.
 

@@ -3,7 +3,7 @@ import type { DashboardLayout } from "../../types";
 export const EDIT_HISTORY_LIMIT = 100;
 /** Changes with one key that follow each other this closely are one step (a drag, a burst of typing). */
 export const EDIT_COALESCE_MS = 1000;
-/** A follow-up change (the grid compacting after an add or remove) this soon joins the step before it. */
+/** A follow-up change (the grid settling after an add or remove) this soon joins the step before it. */
 export const EDIT_ABSORB_MS = 250;
 
 export interface RecordOptions {
@@ -145,7 +145,7 @@ const withoutGeometry = (layout: DashboardLayout): string =>
 
 /**
  * How a change between two snapshots records: typing in the name or the description coalesces
- * per field, and moving or resizing tiles coalesces and also absorbs the grid's compaction
+ * per field, and moving or resizing tiles coalesces and also absorbs the grid settling
  * right after another edit. Anything else is a step of its own.
  */
 export const dashboardChange = (

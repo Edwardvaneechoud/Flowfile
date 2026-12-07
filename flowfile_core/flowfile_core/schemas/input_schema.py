@@ -39,7 +39,7 @@ from flowfile_core.types import DataTypeStr
 from flowfile_core.utils.utils import ensure_similarity_dicts, standardize_col_dtype
 from shared.db_dialects.identifiers import IDENTIFIER, QUOTED_NAME_HINT, is_identifier_path
 from shared.path_utils import default_scan_extension, ensure_glob_pattern, file_name, is_cloud_path, is_url
-from shared.sharepoint import SharePointListSource, SharePointWriteTarget, is_incremental_file, validate_read_target
+from shared.sharepoint import SharePointListSource, SharePointWriteTarget, validate_read_target
 
 keep_paths_as_written: ContextVar[bool] = ContextVar("keep_paths_as_written", default=False)
 """While set in a context, ``set_absolute_filepath`` keeps a path as written: no ``~``, working directory or links.
@@ -231,6 +231,16 @@ class InputIpcStreamTable(InputTableBase):
     file_type: Literal["ipc_stream"] = "ipc_stream"
 
 
+class InputYxdbTable(InputTableBase):
+    """Defines settings for reading an Alteryx ``.yxdb`` file, from the classic or the AMP engine.
+
+    Read eagerly on the compute backend by ``flowfile_yxdb``; the columns come from the file's
+    header, so the node knows its schema without reading a record.
+    """
+
+    file_type: Literal["yxdb"] = "yxdb"
+
+
 # Create the discriminated union (similar to OutputTableSettings)
 InputTableSettings = Annotated[
     InputCsvTable
@@ -240,7 +250,8 @@ InputTableSettings = Annotated[
     | InputIpcTable
     | InputNdjsonTable
     | InputAvroTable
-    | InputIpcStreamTable,
+    | InputIpcStreamTable
+    | InputYxdbTable,
     Field(discriminator="file_type"),
 ]
 
@@ -260,7 +271,7 @@ class ReceivedTable(BaseModel):
     scan_mode: Literal["single_file", "directory"] = "single_file"
     include_file_paths: str | None = None
 
-    file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream"]
+    file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"]
 
     table_settings: InputTableSettings
 
@@ -277,7 +288,7 @@ class ReceivedTable(BaseModel):
     def create_from_path(
         cls,
         path: str,
-        file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream"] = "csv",
+        file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"] = "csv",
     ):
         """Creates an instance from a file path string."""
         filename = Path(path).name
@@ -291,6 +302,7 @@ class ReceivedTable(BaseModel):
             "ndjson": InputNdjsonTable(),
             "avro": InputAvroTable(),
             "ipc_stream": InputIpcStreamTable(),
+            "yxdb": InputYxdbTable(),
         }
 
         return cls(
@@ -1439,14 +1451,11 @@ class NodeGoogleAnalyticsReader(NodeBase):
 
 
 class NodeSharePointWriter(NodeSingleInput, SharePointWriteTarget):
-    connection_id: int | None = Field(default=None, gt=0)
-    sharepoint_connection_uuid: str | None = None
+    sharepoint_connection_name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
 class NodeSharePointReader(NodeBase):
-    connection_id: int | None = Field(default=None, gt=0)
-    sharepoint_connection_uuid: str | None = None
-    delta_generation: int | None = Field(default=None, ge=0, le=9_007_199_254_740_991)
+    sharepoint_connection_name: str | None = Field(default=None, min_length=1, max_length=255)
     drive_id: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"^[A-Za-z0-9_!.-]+$")
     file_path: str | None = Field(default=None, min_length=1)
     list_source: SharePointListSource | None = None
@@ -1456,8 +1465,6 @@ class NodeSharePointReader(NodeBase):
     @model_validator(mode="after")
     def validate_source(self):
         validate_read_target(self.drive_id, self.file_path, self.list_source)
-        if self.delta_generation is not None and (not is_incremental_file(self.file_path) or self.cache_results):
-            raise ValueError("Incremental SharePoint reads require an exact CSV, JSON or Parquet file and no caching.")
         return self
 
 

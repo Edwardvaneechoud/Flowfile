@@ -5,6 +5,18 @@ export interface ProjectInfo {
   name: string;
   folder_path: string;
   track_data_artifacts: boolean; // version catalog tables, dashboards and ML models alongside flows
+  track_general_flows?: boolean; // false: flows in the General catalog stay out of the project
+}
+
+export interface ProjectSettings {
+  track_data_artifacts: boolean;
+  track_general_flows: boolean;
+}
+
+/** GET /project/uncommitted: the unsaved changes and the flows in General the project leaves out. */
+export interface UncommittedChanges {
+  changes: ProjectVersionChange[];
+  untracked_general_flows: string[];
 }
 
 export interface ImportedCounts {

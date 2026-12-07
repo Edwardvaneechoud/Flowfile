@@ -155,6 +155,22 @@
                 <ChangeList :changes="unsavedChanges" />
               </div>
             </template>
+            <div v-if="generalFlowsLeftOut.length" class="left-out" data-testid="general-left-out">
+              <p class="left-out__caption">
+                <i class="fa-solid fa-laptop"></i>
+                {{ leftOutCaption }}
+              </p>
+              <ul class="left-out__names">
+                <li v-for="name in generalFlowsLeftOut.slice(0, 5)" :key="name">{{ name }}</li>
+                <li v-if="generalFlowsLeftOut.length > 5" class="left-out__more">
+                  and {{ generalFlowsLeftOut.length - 5 }} more
+                </li>
+              </ul>
+              <p class="left-out__hint">
+                They are not in versions, pushes or merges. Save a flow in one of your own schemas
+                to put it in the project.
+              </p>
+            </div>
           </div>
         </section>
 
@@ -217,6 +233,12 @@ const reloading = ref(false);
 const closing = ref(false);
 const settingsVisible = ref(false);
 const unsavedChanges = ref<ProjectVersionChange[]>([]);
+const generalFlowsLeftOut = ref<string[]>([]);
+const leftOutCaption = computed(() =>
+  generalFlowsLeftOut.value.length === 1
+    ? "1 flow in General stays on this machine:"
+    : `${generalFlowsLeftOut.value.length} flows in General stay on this machine:`,
+);
 
 const latestVersion = computed(() => store.versions[0] ?? null);
 const lastSavedLabel = computed(() =>
@@ -235,11 +257,14 @@ const statusLabel = computed(
 );
 
 const loadUnsaved = async () => {
-  if (!store.isActive || store.status === "clean") {
+  if (!store.isActive) {
     unsavedChanges.value = [];
+    generalFlowsLeftOut.value = [];
     return;
   }
-  unsavedChanges.value = await store.loadUncommittedChanges();
+  const answer = await store.loadUncommittedChanges();
+  unsavedChanges.value = store.status === "clean" ? [] : answer.changes;
+  generalFlowsLeftOut.value = answer.untracked_general_flows;
 };
 
 onMounted(() => {
@@ -698,6 +723,42 @@ const handleClose = async () => {
   margin: 0 0 var(--spacing-2);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
+}
+
+.left-out {
+  margin-top: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--border-radius-md, 6px);
+  background: var(--color-background-secondary);
+  border: 1px solid var(--color-border-light);
+}
+
+.left-out__caption {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  margin: 0 0 var(--spacing-2);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-primary);
+}
+
+.left-out__names {
+  margin: 0 0 var(--spacing-2);
+  padding-left: var(--spacing-5, 20px);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+}
+
+.left-out__more {
+  color: var(--color-text-secondary);
+}
+
+.left-out__hint {
+  margin: 0;
+  font-size: var(--font-size-xs, 12px);
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 

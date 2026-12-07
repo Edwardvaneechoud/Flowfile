@@ -327,7 +327,7 @@ When you create a kernel from the UI, packages listed in the **Extra Python pack
 
 *Docker and server mode only.*
 
-Each person on the server has a folder of their own, beside a **Shared** folder everyone uses. Open **Settings** (the gear icon in the left sidebar) and choose **Workspace → Workspace** to browse both.
+Each person on the server has a folder of their own, beside a **Shared** folder everyone uses. Open **Settings → Workspace** in the side menu to browse both.
 
 - Open folders, make a **New folder**, **Upload** files of any type (or drop them on the page) and **Download** a file.
 - An upload whose name a file in the folder already has asks first: **Replace** it, or **Keep both**.

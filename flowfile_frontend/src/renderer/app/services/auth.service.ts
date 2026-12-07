@@ -1,6 +1,7 @@
 // src/app/services/auth.service.ts
 import axios from "axios";
 import { ref } from "vue";
+import { scopedKey } from "../../config/basePath";
 import { isDesktop } from "../../lib/desktop";
 import { leaveForSignIn, takeSessionEnded } from "./sessionEnded";
 
@@ -31,22 +32,21 @@ const HUB_SIGN_IN_FAILED =
   "Signing in through the hub did not work. Open this server from the hub again.";
 
 // This tab's one-time state for the sign-in through the hub it started.
-const HUB_SIGN_IN_STATE = "hub_signin_state";
+const HUB_SIGN_IN_STATE = scopedKey("hub_signin_state");
 
 // The page in this app that sign-in returns to, kept beside its state.
-const HUB_SIGN_IN_RETURN = "hub_signin_return";
+const HUB_SIGN_IN_RETURN = scopedKey("hub_signin_return");
 
 // Set on a session that came through the hub, the only kind whose sign-out the server is told of.
-const HUB_SESSION = "auth_hub_session";
+const HUB_SESSION = scopedKey("auth_hub_session");
+
+const TOKEN = scopedKey("auth_token");
+const TOKEN_EXPIRATION = scopedKey("auth_token_expiration");
+const REFRESH_TOKEN = scopedKey("auth_refresh_token");
+const USERNAME = scopedKey("auth_username");
 
 // Every localStorage key a session is kept under.
-const SESSION_KEYS = [
-  "auth_token",
-  "auth_token_expiration",
-  "auth_refresh_token",
-  "auth_username",
-  HUB_SESSION,
-];
+const SESSION_KEYS = [TOKEN, TOKEN_EXPIRATION, REFRESH_TOKEN, USERNAME, HUB_SESSION];
 
 /** 32 random bytes as base64url; `getRandomValues` works on a plain-http server too. */
 function newSignInState(): string {
@@ -100,9 +100,9 @@ class AuthService {
   }
 
   private loadStoredToken(): void {
-    const savedToken = localStorage.getItem("auth_token");
-    const savedExpiration = localStorage.getItem("auth_token_expiration");
-    const savedUsername = localStorage.getItem("auth_username");
+    const savedToken = localStorage.getItem(TOKEN);
+    const savedExpiration = localStorage.getItem(TOKEN_EXPIRATION);
+    const savedUsername = localStorage.getItem(USERNAME);
 
     if (savedToken && savedExpiration) {
       const expirationTime = parseInt(savedExpiration, 10);
@@ -127,11 +127,11 @@ class AuthService {
   }
 
   private clearStoredTokens(): void {
-    const savedExpiration = localStorage.getItem("auth_token_expiration");
+    const savedExpiration = localStorage.getItem(TOKEN_EXPIRATION);
     if (!savedExpiration || parseInt(savedExpiration, 10) <= Date.now()) {
-      localStorage.removeItem("auth_token");
-      localStorage.removeItem("auth_token_expiration");
-      localStorage.removeItem("auth_username");
+      localStorage.removeItem(TOKEN);
+      localStorage.removeItem(TOKEN_EXPIRATION);
+      localStorage.removeItem(USERNAME);
     }
   }
 
@@ -215,7 +215,7 @@ class AuthService {
       this.logout();
       this.setToken(accessToken, expiresAt);
       if (response.data.refresh_token) {
-        localStorage.setItem("auth_refresh_token", response.data.refresh_token);
+        localStorage.setItem(REFRESH_TOKEN, response.data.refresh_token);
       }
       localStorage.setItem(HUB_SESSION, "1");
       this.hubSignInError = null;
@@ -264,7 +264,7 @@ class AuthService {
         const expirationTime = response.data.expires_at || this.calculateExpiration();
         this.setToken(response.data.access_token, expirationTime, username);
         if (response.data.refresh_token) {
-          localStorage.setItem("auth_refresh_token", response.data.refresh_token);
+          localStorage.setItem(REFRESH_TOKEN, response.data.refresh_token);
         }
         return true;
       }
@@ -284,7 +284,7 @@ class AuthService {
       const response = await axios.get<UserInfo>("/auth/users/me");
       if (response.data) {
         this.currentUsername.value = response.data.username;
-        localStorage.setItem("auth_username", response.data.username);
+        localStorage.setItem(USERNAME, response.data.username);
         return response.data;
       }
       return null;
@@ -370,10 +370,10 @@ class AuthService {
 
   /** Posted on a client without the interceptors, so the renewal never waits on itself and is never retried. */
   private async renew(): Promise<string | null> {
-    const refreshToken = localStorage.getItem("auth_refresh_token");
+    const refreshToken = localStorage.getItem(REFRESH_TOKEN);
     if (!refreshToken) {
       // Another tab signed out: the session this tab holds in memory is gone from the browser.
-      if (this.hasSession() && localStorage.getItem("auth_token") === null) this.endSession();
+      if (this.hasSession() && localStorage.getItem(TOKEN) === null) this.endSession();
       return null;
     }
 
@@ -389,7 +389,7 @@ class AuthService {
         const expirationTime = response.data.expires_at || this.calculateExpiration();
         this.setToken(response.data.access_token, expirationTime);
         if (response.data.refresh_token) {
-          localStorage.setItem("auth_refresh_token", response.data.refresh_token);
+          localStorage.setItem(REFRESH_TOKEN, response.data.refresh_token);
         }
         return response.data.access_token;
       }
@@ -428,8 +428,7 @@ class AuthService {
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && !SESSION_KEYS.includes(event.key)) return;
       if (this.isDesktopMode.value || !this.hasSession()) return;
-      const stored =
-        localStorage.getItem("auth_token") ?? localStorage.getItem("auth_refresh_token");
+      const stored = localStorage.getItem(TOKEN) ?? localStorage.getItem(REFRESH_TOKEN);
       if (stored === null) this.endSession(false);
     };
     window.addEventListener("storage", onStorage);
@@ -456,12 +455,12 @@ class AuthService {
   private setToken(token: string, expiration: number, username?: string): void {
     this.token.value = token;
     this.tokenExpiration.value = expiration;
-    localStorage.setItem("auth_token", token);
-    localStorage.setItem("auth_token_expiration", expiration.toString());
+    localStorage.setItem(TOKEN, token);
+    localStorage.setItem(TOKEN_EXPIRATION, expiration.toString());
 
     if (username) {
       this.currentUsername.value = username;
-      localStorage.setItem("auth_username", username);
+      localStorage.setItem(USERNAME, username);
     }
   }
 
@@ -493,7 +492,7 @@ class AuthService {
     const client = axios.create();
     try {
       let token = this.hasValidToken() ? this.token.value : null;
-      const refreshToken = localStorage.getItem("auth_refresh_token");
+      const refreshToken = localStorage.getItem(REFRESH_TOKEN);
       if (!token && refreshToken && !this.isDesktopMode.value) {
         const formData = new FormData();
         formData.append("refresh_token", refreshToken);
@@ -518,10 +517,10 @@ class AuthService {
 
   logout(): void {
     this.forget();
-    localStorage.removeItem("auth_token");
-    localStorage.removeItem("auth_token_expiration");
-    localStorage.removeItem("auth_refresh_token");
-    localStorage.removeItem("auth_username");
+    localStorage.removeItem(TOKEN);
+    localStorage.removeItem(TOKEN_EXPIRATION);
+    localStorage.removeItem(REFRESH_TOKEN);
+    localStorage.removeItem(USERNAME);
     localStorage.removeItem(HUB_SESSION);
   }
 }
@@ -543,8 +542,8 @@ axios.interceptors.response.use(
 
       if (authService.isInDesktopMode()) {
         // In desktop mode (or "flowfile run ui" mode), auto-refresh the token.
-        localStorage.removeItem("auth_token");
-        localStorage.removeItem("auth_token_expiration");
+        localStorage.removeItem(TOKEN);
+        localStorage.removeItem(TOKEN_EXPIRATION);
 
         await authService.initialize();
         const newToken = await authService.getToken();
@@ -561,7 +560,7 @@ axios.interceptors.response.use(
           return axios(originalRequest);
         }
         // Nothing to renew with: the refused session cannot come back, so it ends here.
-        if (authService.hasSession() && localStorage.getItem("auth_refresh_token") === null) {
+        if (authService.hasSession() && localStorage.getItem(REFRESH_TOKEN) === null) {
           authService.endSession();
         }
       }

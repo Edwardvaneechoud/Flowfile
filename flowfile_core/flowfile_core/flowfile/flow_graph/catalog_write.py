@@ -36,6 +36,7 @@ from flowfile_core.configs import logger
 from flowfile_core.configs.flow_logger import NodeLogger
 from flowfile_core.configs.settings import FLOWFILE_COMPUTE_PROTOCOL
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.context import current_context
 from flowfile_core.flowfile.execution.payloads import (
     CatalogTableIdentity,
@@ -59,7 +60,7 @@ from flowfile_core.flowfile.flow_node.multi_output import DEFAULT_OUTPUT_HANDLE
 from flowfile_core.flowfile.graph_tree.graph_tree import render_flow
 from flowfile_core.notebook.lookup import metadata_lookup
 from flowfile_core.schemas import input_schema
-from flowfile_core.schemas.catalog_schema import TableWriteMetadata
+from flowfile_core.schemas.catalog_schema import CatalogTableOut, TableWriteMetadata
 from flowfile_core.schemas.cloud_storage_schemas import FullCloudStorageConnectionWorkerInterface
 from flowfile_core.schemas.delta_write import MERGE_MODES
 from shared.delta_utils import (
@@ -808,11 +809,33 @@ def _handle_remote_table_write(
     the person may write is that catalog's answer when it gives the run its target.
     """
     settings = node_catalog_writer.catalog_write_settings
-    schema = settings.namespace_full_name
-    if not schema:
+    if not settings.namespace_full_name:
         raise ValueError(PICK_REMOTE_SCHEMA)
     run_id = graph.catalog_run_id
     catalog = table_sources.remote(settings.source)
+    writer_node = graph.get_node(node_catalog_writer.node_id)
+    operation, write, existing, dest_path = _remote_table_op(
+        catalog, run_id, user_id, settings, df.data_frame, flow_id=graph.flow_id, node_id=writer_node.node_id
+    )
+    report = writer_node.run_op(current_context(graph).backend, operation, op_payload(write), job_id=write.job_id)
+    meta = _catalog_delta_written(report.metadata).meta
+    _keep_rows_written(graph, writer_node, settings.write_mode, meta)
+    if existing is None and meta is not None:
+        _register_remote_table(catalog, run_id, user_id, settings, report.metadata.get("table_path") or dest_path, meta)
+    return df
+
+
+def _remote_table_op(
+    catalog, run_id: str | None, user_id: int, settings: input_schema.CatalogWriteSettings, plan, *, flow_id, node_id
+):
+    """The operation writing *plan* into ``settings``' table of the remote schema ``settings.namespace_full_name``, on
+    the target *catalog* answers for *run_id*: ``(operation, write, existing, dest_path)``, *existing* that catalog's
+    record of the table (``None`` for a new one) and *dest_path* where it is written.
+
+    Raises:
+        TableExistsError: The table exists and ``settings.write_mode`` is ``error``.
+    """
+    schema = settings.namespace_full_name
     target = catalog.schema_target(run_id, user_id, schema)
     existing = catalog.schema_table(run_id, user_id, schema, settings.table_name)
     if existing is not None and settings.write_mode == "error":
@@ -820,33 +843,33 @@ def _handle_remote_table_write(
     dest_path = (existing or {}).get("file_path") or join_catalog_uri(
         target.base, f"{settings.table_name}_{uuid4().hex[:8]}"
     )
-    table = _catalog_table_identity(settings.table_name, None, dest_path, target.base)
-
-    writer_node = graph.get_node(node_catalog_writer.node_id)
     operation, write = _catalog_delta_op(
         settings.write_mode,
         settings,
-        plan=df.data_frame,
+        plan=plan,
         path=None,
-        table=table,
+        table=_catalog_table_identity(settings.table_name, None, dest_path, target.base),
         connection=target.worker_interface,
         scd2_config=None,
         run_timestamp=datetime.datetime.now(datetime.UTC).isoformat(),
-        flow_id=graph.flow_id,
-        node_id=writer_node.node_id,
+        flow_id=flow_id,
+        node_id=node_id,
     )
-    report = writer_node.run_op(current_context(graph).backend, operation, op_payload(write), job_id=write.job_id)
-    meta = _catalog_delta_written(report.metadata).meta
-    _keep_rows_written(graph, writer_node, settings.write_mode, meta)
-    if existing is not None or meta is None:
-        return df
+    return operation, write, existing, dest_path
+
+
+def _register_remote_table(
+    catalog, run_id: str | None, user_id: int, settings: input_schema.CatalogWriteSettings, table_path: str, meta
+) -> None:
+    """Register in *catalog* the new table a write to its schema ``settings.namespace_full_name`` made at
+    *table_path*, from the write's own report *meta*."""
     catalog.register_table(
         run_id,
         user_id,
-        schema,
+        settings.namespace_full_name,
         {
             "name": settings.table_name,
-            "table_path": report.metadata.get("table_path") or dest_path,
+            "table_path": table_path,
             "description": settings.description,
             "storage_format": "delta",
             "schema_columns": meta.get("schema"),
@@ -855,7 +878,6 @@ def _handle_remote_table_write(
             "size_bytes": meta.get("size_bytes"),
         },
     )
-    return df
 
 
 class PhysicalDestination(NamedTuple):
@@ -1079,12 +1101,7 @@ def write_staged_table(
         write_mode=write_mode,
         merge_keys=list(merge_keys or []),
     )
-    backend = current_context().backend
-    if not reads_core_disk(backend):
-        raise ValueError(
-            f'Compute backend "{backend.id}" does not read this server\'s files, so it cannot write a frame a kernel '
-            "handed over."
-        )
+    backend = _staged_write_backend()
     dest = _physical_destination(settings, user_id, None)
     operation, write = _catalog_delta_op(
         dest.delta_mode,
@@ -1116,6 +1133,79 @@ def write_staged_table(
         is_cloud=dest.is_cloud,
         scd2_config=None,
     )
+
+
+def write_staged_remote_table(
+    *,
+    staged: str,
+    table_name: str,
+    schema: str,
+    namespace_id: int,
+    write_mode: str,
+    merge_keys: list[str] | None,
+    description: str | None,
+    user_id: int,
+) -> CatalogTableOut:
+    """Write the Parquet file *staged* into table *table_name* of *schema* (``catalog.schema``, the remote schema
+    *namespace_id*) as a Catalog Writer node on that schema writes its input; answer the table as its catalog has it.
+
+    What a kernel hands core for a schema of the remote catalog. Like a flow's run, the write asks that catalog once for
+    its target, under a run of its own sealed to this server when it is one of that catalog's servers, writes on the
+    current context's backend, registers a new table there and ends the run. Whether *user_id* may write is that
+    catalog's answer; nothing is recorded in the local catalog.
+
+    Raises:
+        table_sources.Refused: The remote catalog refuses *user_id*.
+        LookupError: The remote catalog did not give the write its target.
+        TableExistsError: The table exists and *write_mode* is ``error``.
+        ValueError: The write is refused, or the backend does not read this server's files.
+    """
+    from flowfile_core.flowfile.flow_node.flow_node import run_operation
+
+    settings = input_schema.CatalogWriteSettings(
+        table_name=table_name,
+        source="hub",
+        namespace_full_name=schema,
+        description=description,
+        write_mode=write_mode,
+        merge_keys=list(merge_keys or []),
+    )
+    backend = _staged_write_backend()
+    catalog = table_sources.remote_of(namespace_id)
+    run_id = f"kernel-write-{uuid4().hex}"
+    server = registry.server_name(backend.id)
+    servers = (server,) if server else ()
+    table_sources.run_starts(table_sources.RunStart(run_id, user_id, ((schema, True, backend.id),), servers=servers))
+    try:
+        operation, write, existing, dest_path = _remote_table_op(
+            catalog, run_id, user_id, settings, pl.scan_parquet(staged), flow_id=-1, node_id=-1
+        )
+        report = run_operation(backend, operation, op_payload(write))
+        meta = _catalog_delta_written(report.metadata).meta
+        if existing is None:
+            if meta is None:
+                raise ValueError(f"The write to catalog table '{table_name}' changed nothing, so no table was made.")
+            table_path = report.metadata.get("table_path") or dest_path
+            _register_remote_table(catalog, run_id, user_id, settings, table_path, meta)
+            existing = catalog.table_named(user_id, f"{schema}.{table_name}")
+    finally:
+        table_sources.run_ends(run_id)
+    return catalog.table(user_id, -existing["id"]).model_copy(update={"table_type": "virtual"})
+
+
+def _staged_write_backend():
+    """The current context's backend, for a write of a frame a kernel staged on this server's disk.
+
+    Raises:
+        ValueError: The backend does not read this server's files.
+    """
+    backend = current_context().backend
+    if not reads_core_disk(backend):
+        raise ValueError(
+            f'Compute backend "{backend.id}" does not read this server\'s files, so it cannot write a frame a kernel '
+            "handed over."
+        )
+    return backend
 
 
 def write_generated_table(

@@ -104,15 +104,15 @@ export const gettingStartedTutorial: Tutorial = {
       id: "create-flow",
       title: "Create a New Flow",
       content: `
-        <p>Click the <strong>Create</strong> button — it instantly makes a new flow you can start editing.</p>
-        <p style="font-size: 12px; color: var(--color-text-secondary);">The small chevron next to it opens a dialog if you want to pick a specific location instead.</p>
+        <p>Click <strong>New flow</strong> — it instantly makes a new flow you can start editing.</p>
+        <p style="font-size: 12px; color: var(--color-text-secondary);">Later, the <strong>+</strong> after the flow tabs does the same, and can open a flow or create one at a specific location.</p>
       `,
-      target: "[data-tutorial='quick-create-main-btn']",
+      target: "[data-tutorial='empty-new-flow-btn']",
       position: "bottom",
       interaction: "spotlight",
       advanceWhen: { event: "flow-created" },
       isSatisfied: (ctx) => (ctx.flowId ?? 0) > 0,
-      hint: "Click the highlighted Create button",
+      hint: "Click the highlighted New flow button",
       showNextButton: false,
       highlightPadding: 4,
     },

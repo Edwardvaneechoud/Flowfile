@@ -18,7 +18,7 @@ from flowfile_core.project.normalize import dump_yaml
 
 def _flows(ctx: ExportContext) -> dict[str, tuple[str, str]]:
     if "flows" not in ctx.memo:
-        ctx.memo["flows"] = projection.export_flows(ctx.db, ctx.owner_id)
+        ctx.memo["flows"] = projection.export_flows(ctx.db, ctx.owner_id, ctx.track_general_flows)
     return ctx.memo["flows"]
 
 
@@ -200,18 +200,6 @@ register(
 )
 register(
     Kind(
-        "sharepoint_connection",
-        "SharePoint connection",
-        ("connections/sharepoint/*.yaml",),
-        lambda ctx: projection.export_connections(ctx.db, ctx.owner_id, "sharepoint"),
-        after=("secrets",),
-        cap=200,
-        entries=_per_file_entries("connection_uuid", label_field="connection_name"),
-        same=_same_yaml,
-    )
-)
-register(
-    Kind(
         "namespaces",
         "namespaces",
         ("namespaces.yaml",),
@@ -229,7 +217,7 @@ register(
         "flow",
         ("flows/*.flow.yaml",),
         _export_flows,
-        after=("namespaces", "database_connection", "cloud_connection", "sharepoint_connection"),
+        after=("namespaces", "database_connection", "cloud_connection"),
         cap=500,
         entries=_flow_entries,
         delete_label="its flow file is removed",

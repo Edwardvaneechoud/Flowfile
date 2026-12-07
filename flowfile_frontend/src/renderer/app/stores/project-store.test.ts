@@ -450,7 +450,10 @@ describe("saveVersion", () => {
 
 describe("updateSettings", () => {
   it("persists the toggle and reconciles status from disk", async () => {
-    mocks.updateSettings.mockResolvedValue(false);
+    mocks.updateSettings.mockResolvedValue({
+      track_data_artifacts: false,
+      track_general_flows: true,
+    });
     mocks.getActive.mockResolvedValue({
       project: { ...PROJECT, track_data_artifacts: false },
       has_external_changes: false,
@@ -459,10 +462,29 @@ describe("updateSettings", () => {
     const store = useProjectStore();
     store.activeProject = { ...PROJECT };
 
-    await store.updateSettings(false);
-    expect(mocks.updateSettings).toHaveBeenCalledWith(false);
+    await store.updateSettings({ track_data_artifacts: false });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ track_data_artifacts: false });
     expect(store.activeProject?.track_data_artifacts).toBe(false);
     expect(store.status).toBe("unsaved");
+  });
+
+  it("keeps both settings the core answered", async () => {
+    mocks.updateSettings.mockResolvedValue({
+      track_data_artifacts: true,
+      track_general_flows: false,
+    });
+    mocks.getActive.mockResolvedValue({
+      project: { ...PROJECT, track_general_flows: false },
+      has_external_changes: false,
+      dirty: true,
+    });
+    const store = useProjectStore();
+    store.activeProject = { ...PROJECT };
+
+    await store.updateSettings({ track_general_flows: false });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ track_general_flows: false });
+    expect(store.activeProject?.track_general_flows).toBe(false);
+    expect(store.activeProject?.track_data_artifacts).toBe(true);
   });
 });
 

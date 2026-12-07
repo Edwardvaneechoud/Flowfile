@@ -19,13 +19,13 @@ from typing import Any
 
 import polars as pl
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.client import connect
 
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations.handshake import (
     ensure_handshake,
     reset_handshake,
 )
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations.models import Status
+from flowfile_core.flowfile.flow_data_engine.subprocess_operations.worker_socket import connect
 
 # How often the receive loop wakes up to check for cancellation/inactivity.
 _WS_RECV_POLL_SECONDS = 2.0

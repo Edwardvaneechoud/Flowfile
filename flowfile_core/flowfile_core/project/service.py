@@ -31,7 +31,7 @@ from flowfile_core.configs.app_settings import (
 from flowfile_core.database import backup
 from flowfile_core.database.connection import get_database_path, get_db_context
 from flowfile_core.fileExplorer.funcs import _is_contained, validate_path_under_cwd
-from flowfile_core.project import git_ops, kinds, merging, repository
+from flowfile_core.project import git_ops, kinds, merging, projection, repository
 from flowfile_core.project.importer import (
     import_project,
     preflight_import_caps,
@@ -128,14 +128,23 @@ def _classify_path(path: str) -> tuple[str, str]:
     return "settings", path.split("/")[-1]
 
 
-def _snapshot(root: Path, owner_id: int, listed=None) -> dict[str, str]:
+def _snapshot(root: Path, owner_id: int, listed=None, track_general_flows: bool | None = None) -> dict[str, str]:
     """The export of the ``listed`` kinds when given, else of those the folder's ``project.yaml`` lists (every kind
-    without one), nothing written."""
-    if listed is None:
+    without one), nothing written; the flows of the General catalog as ``track_general_flows`` says, else as the
+    folder's ``project.yaml`` does (tracked without one)."""
+    if listed is None or track_general_flows is None:
         m = read_manifest(root)
-        listed = None if m is None else m.kinds
+        if listed is None:
+            listed = None if m is None else m.kinds
+        if track_general_flows is None:
+            track_general_flows = m is None or m.track_general_flows
     with get_db_context() as db:
-        ctx = kinds.ExportContext(db=db, owner_id=owner_id, kinds=None if listed is None else frozenset(listed))
+        ctx = kinds.ExportContext(
+            db=db,
+            owner_id=owner_id,
+            kinds=None if listed is None else frozenset(listed),
+            track_general_flows=track_general_flows,
+        )
         return kinds.snapshot(ctx)
 
 
@@ -159,7 +168,9 @@ def _plan_changes(root: Path, owner_id: int, sha: str | None) -> list[kinds.Chan
     """``compare(snapshot, target)`` for the tree at ``sha``, or the folder when ``None``, over the kinds the
     target lists, the snapshot exporting those same kinds, so a kind the folder no longer lists is compared too.
     A target without a ``kinds`` list, or without a ``project.yaml``, is compared over the kinds it holds a
-    file for, so a kind it has no file for is left alone."""
+    file for, so a kind it has no file for is left alone. The snapshot leaves the flows of the General catalog out
+    when the target or the folder does not track them, so a pull never removes a flow that only this install
+    holds."""
     if sha is None:
         target = kinds.read_tree(root)
         manifest_file = root / MANIFEST_NAME
@@ -168,11 +179,14 @@ def _plan_changes(root: Path, owner_id: int, sha: str | None) -> list[kinds.Chan
         target = git_ops.read_tree_at(root, sha)
         manifest_text = target.get(MANIFEST_NAME)
     data = (yaml.safe_load(manifest_text) or {}) if manifest_text is not None else {}
-    listed = parse_manifest(data, root.name).kinds
+    wanted = parse_manifest(data, root.name)
+    listed = wanted.kinds
     if "kinds" not in data:
         held = {owned[0].name for owned in map(kinds.kind_for_path, target) if owned is not None}
         listed = [name for name in listed if name in held]
-    return kinds.compare(_snapshot(root, owner_id, listed), target, kinds=listed, strict=True)
+    folder = read_manifest(root)
+    track_general = wanted.track_general_flows and (folder is None or folder.track_general_flows)
+    return kinds.compare(_snapshot(root, owner_id, listed, track_general), target, kinds=listed, strict=True)
 
 
 def _removed(changes: list[kinds.Change]) -> list[kinds.Change]:
@@ -913,7 +927,7 @@ class ProjectSyncService:
                     wrapper["flow_uuid"],
                     wrapper.get("catalog_name") or "",
                     wrapper.get("namespace"),
-                    lookup=_reference_lookup(db, marker["owner_id"]),
+                    lookup=_reference_lookup(db),
                 )
             merging.settle_flow_document(state, marker["path"], document, flow.merge_conflicts)
             merging.save_state(proj.root, state)
@@ -968,9 +982,13 @@ class ProjectSyncService:
         with self._cache_lock:
             self._load().pop(owner_id, None)
 
-    def update_settings(self, user_id: int, track_data_artifacts: bool) -> bool:
-        """Flip the track-data-artifacts toggle: add or remove the data kinds in project.yaml's ``kinds``, update
-        the DB mirror, then re-project so the table files and models.yaml are dropped (off) or regenerated (on)."""
+    def update_settings(
+        self, user_id: int, track_data_artifacts: bool | None, track_general_flows: bool | None = None
+    ) -> tuple[bool, bool]:
+        """Flip the toggles given, ``(track_data_artifacts, track_general_flows)`` as they are after. The data
+        toggle adds or removes the data kinds in project.yaml's ``kinds`` and updates the DB mirror; the General
+        one is project.yaml's ``track_general_flows`` alone. Then re-project, so the files the toggles leave out are
+        dropped (off) or regenerated (on)."""
         proj = self.get_active_project(user_id)
         if proj is None:
             raise NoActiveProjectError("No active project")
@@ -978,13 +996,29 @@ class ProjectSyncService:
             m = read_manifest(proj.root)
             if m is None:
                 raise NoActiveProjectError("No active project")
-            m.track_data_artifacts = track_data_artifacts
+            if track_data_artifacts is not None:
+                m.track_data_artifacts = track_data_artifacts
+            if track_general_flows is not None:
+                m.track_general_flows = track_general_flows
             _save_manifest(proj.root, m)
-            with get_db_context() as db:
-                repository.set_track_data_artifacts(db, proj.id, track_data_artifacts)
-            proj.track_data_artifacts = track_data_artifacts
+            if track_data_artifacts is not None:
+                with get_db_context() as db:
+                    repository.set_track_data_artifacts(db, proj.id, track_data_artifacts)
+                proj.track_data_artifacts = track_data_artifacts
             write_export(proj.root, proj.owner_id)
-        return track_data_artifacts
+        return m.track_data_artifacts, m.track_general_flows
+
+    def untracked_general_flows(self, user_id: int) -> list[str]:
+        """The names of the flows the active project leaves out because they are in the General catalog and its
+        project.yaml does not track them; none when it tracks them."""
+        proj = self.get_active_project(user_id)
+        if proj is None:
+            raise NoActiveProjectError("No active project")
+        m = read_manifest(proj.root)
+        if m is None or m.track_general_flows:
+            return []
+        with get_db_context() as db:
+            return projection.general_flow_names(db, proj.owner_id)
 
     def has_uncommitted_changes(self, user_id: int) -> bool:
         proj = self.get_active_project(user_id)

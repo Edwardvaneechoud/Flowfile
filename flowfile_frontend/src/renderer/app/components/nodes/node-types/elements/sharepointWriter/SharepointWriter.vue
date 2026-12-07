@@ -7,7 +7,7 @@
   >
     <el-form-item label="Saved connection">
       <el-select
-        v-model="settings.connection_id"
+        v-model="selectedConnectionId"
         placeholder="Select an app connection"
         @change="changeConnection"
       >
@@ -26,7 +26,7 @@
         <el-option label="SharePoint list (append items)" :value="true" />
       </el-select>
     </el-form-item>
-    <fieldset v-if="listMode" :disabled="!settings.connection_id">
+    <fieldset v-if="listMode" :disabled="!selectedConnectionId">
       <legend>Append to a SharePoint list</legend>
       <el-form-item label="Site URL">
         <el-input v-model="siteUrl" @input="resetBrowse" />
@@ -56,8 +56,8 @@
       </ul>
     </fieldset>
     <template v-else>
-      <fieldset :disabled="!settings.connection_id">
-        <legend>Browse SharePoint or OneDrive for Business folders</legend>
+      <fieldset :disabled="!selectedConnectionId">
+        <legend>Browse SharePoint folders</legend>
         <el-form-item label="Site URL">
           <el-input
             v-model="siteUrl"
@@ -66,19 +66,10 @@
           />
         </el-form-item>
         <el-button
-          :disabled="!settings.connection_id || !siteUrl.trim() || browsing"
+          :disabled="!selectedConnectionId || !siteUrl.trim() || browsing"
           @click="loadLibraries()"
         >
           Find libraries
-        </el-button>
-        <el-form-item label="Microsoft Entra user object ID">
-          <el-input v-model="oneDriveUser" @input="resetBrowse" />
-        </el-form-item>
-        <el-button
-          :disabled="!settings.connection_id || !oneDriveUser.trim() || browsing"
-          @click="loadLibraries(true)"
-        >
-          Find OneDrive for Business
         </el-button>
         <el-form-item v-if="libraries.length" label="Drive">
           <el-select
@@ -136,23 +127,10 @@
         <el-select v-model="settings.conflict_mode">
           <el-option label="Create (error if the file exists)" value="error" />
           <el-option label="Overwrite" value="overwrite" />
-          <el-option v-if="settings.format === 'xlsx'" label="Update sheet" value="update" />
-          <el-option v-if="settings.format === 'xlsx'" label="Append rows" value="append" />
           <el-option label="Create a new file with a suffix" value="append_suffix" />
         </el-select>
-        <small v-if="settings.conflict_mode === 'update'">
-          Replaces or adds the named sheet, or creates a missing workbook. Other sheets are kept,
-          but embedded images may be lost. This does not append rows.
-        </small>
-        <small v-else-if="settings.conflict_mode === 'append'">
-          Adds rows below the existing data without repeating headers. Headers must match in the
-          same order. Creates a missing workbook or sheet. Embedded images may be lost when saving.
-        </small>
       </el-form-item>
-      <el-form-item v-if="settings.conflict_mode === 'append'">
-        <small>Append rows leaves the destination unchanged when there are no rows.</small>
-      </el-form-item>
-      <el-form-item v-else label="Write output when there are no rows">
+      <el-form-item label="Write output when there are no rows">
         <el-switch v-model="settings.write_when_empty" />
         <small>{{ emptyOutputHelp }}</small>
       </el-form-item>
@@ -171,11 +149,11 @@ import { useNodeStore } from "../../../../../stores/node-store";
 import type { NodeBase } from "../../../../../types/node.types";
 
 interface Destination extends NodeBase {
-  connection_id: number | null;
+  sharepoint_connection_name: string | null;
   drive_id: string;
   file_path: string;
   format: "csv" | "xlsx" | "parquet";
-  conflict_mode: "error" | "overwrite" | "append_suffix" | "update" | "append";
+  conflict_mode: "error" | "overwrite" | "append_suffix";
   sheet_name?: string | null;
   write_when_empty?: boolean;
   list_target?: { site_id: string; list_id: string; column_mapping: Record<string, string> } | null;
@@ -194,8 +172,13 @@ interface Connection {
 const store = useNodeStore();
 const settings = ref<Destination | null>(null);
 const connections = ref<Connection[]>([]);
+const selectedConnectionId = computed({
+  get: () => connections.value.find((item) => item.connection_name === settings.value?.sharepoint_connection_name)?.id ?? null,
+  set: (id: number | null) => {
+    if (settings.value) settings.value.sharepoint_connection_name = connections.value.find((item) => item.id === id)?.connection_name ?? null;
+  },
+});
 const siteUrl = ref("");
-const oneDriveUser = ref("");
 const deploymentSite = ref("");
 const libraries = ref<Entry[]>([]);
 const folders = ref<Entry[]>([]);
@@ -225,7 +208,6 @@ function resetBrowse() {
 
 function changeConnection() {
   resetBrowse();
-  oneDriveUser.value = "";
   const draft = settings.value;
   if (!draft) return;
   draft.drive_id = "";
@@ -233,7 +215,7 @@ function changeConnection() {
   listTarget.value = { site_id: "", list_id: "" };
   mapping.value = "";
   siteUrl.value =
-    connections.value.find(({ id }) => id === draft.connection_id)?.default_site_url ||
+    connections.value.find(({ id }) => id === selectedConnectionId.value)?.default_site_url ||
     deploymentSite.value;
 }
 
@@ -252,15 +234,11 @@ async function browse<T>(url: string, params: object, apply: (data: T) => void) 
   }
 }
 
-function loadLibraries(oneDrive = false) {
+function loadLibraries() {
   resetBrowse();
-  const resource = oneDrive ? "onedrive" : "libraries";
-  const params = oneDrive
-    ? { user_id: oneDriveUser.value.trim() }
-    : { site_url: siteUrl.value.trim() };
   return browse<Entry[]>(
-    `/sharepoint_connections/${settings.value?.connection_id}/${resource}`,
-    params,
+    `/sharepoint_connections/${selectedConnectionId.value}/libraries`,
+    { site_url: siteUrl.value.trim() },
     (entries) => {
       libraries.value = entries;
     },
@@ -269,7 +247,7 @@ function loadLibraries(oneDrive = false) {
 
 function loadLists() {
   return browse<{ site_id: string; lists: Entry[] }>(
-    `/sharepoint_connections/${settings.value?.connection_id}/lists`,
+    `/sharepoint_connections/${selectedConnectionId.value}/lists`,
     { site_url: siteUrl.value.trim() },
     (data) => {
       browseSite.value = data.site_id;
@@ -293,7 +271,7 @@ function chooseList(id: string) {
 function loadColumns() {
   const { site_id, list_id } = listTarget.value;
   return browse<Entry[]>(
-    `/sharepoint_connections/${settings.value?.connection_id}/lists/${encodeURIComponent(site_id)}/${encodeURIComponent(list_id)}/columns`,
+    `/sharepoint_connections/${selectedConnectionId.value}/lists/${encodeURIComponent(site_id)}/${encodeURIComponent(list_id)}/columns`,
     { writable: true },
     (entries) => {
       columns.value = entries;
@@ -311,7 +289,7 @@ function chooseLibrary(drive: string) {
 function loadFolder(path: Entry[]) {
   const draft = settings.value;
   if (!draft?.drive_id) return;
-  const url = `/sharepoint_connections/${draft.connection_id}/drives/${encodeURIComponent(draft.drive_id)}/children`;
+  const url = `/sharepoint_connections/${selectedConnectionId.value}/drives/${encodeURIComponent(draft.drive_id)}/children`;
   return browse<(Entry & { is_folder: boolean })[]>(
     url,
     { folder_id: path.at(-1)?.id },
@@ -327,8 +305,6 @@ const emptyOutputHelp = computed(() => {
   const draft = settings.value;
   if (!draft?.write_when_empty) return "Skips the file write and leaves existing files unchanged.";
   switch (draft.conflict_mode) {
-    case "update":
-      return "Replaces the named sheet with headers only, or creates it if missing.";
     case "overwrite":
       return "Replaces the entire file with a zero-row output.";
     case "append_suffix":
@@ -342,9 +318,6 @@ function resetExcelOptions() {
   const draft = settings.value;
   if (!draft || draft.format === "xlsx") return;
   delete draft.sheet_name;
-  if (draft.conflict_mode === "update" || draft.conflict_mode === "append") {
-    draft.conflict_mode = "error";
-  }
 }
 
 function useFolder() {
@@ -368,7 +341,7 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
   },
   onBeforeSave() {
     const draft = settings.value;
-    if (!draft || !connections.value.some(({ id }) => id === draft.connection_id)) {
+    if (!draft || !connections.value.some(({ id }) => id === selectedConnectionId.value)) {
       ElMessage.error("Select a saved SharePoint app connection.");
       return false;
     }
@@ -428,7 +401,6 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
 
 async function loadNodeData(nodeId: number) {
   resetBrowse();
-  oneDriveUser.value = "";
   const id = browseRequest;
   const node = await store.getNodeData(nodeId, false);
   if (id !== browseRequest) return;
@@ -440,7 +412,7 @@ async function loadNodeData(nodeId: number) {
         cache_results: false,
         pos_x: 0,
         pos_y: 0,
-        connection_id: null,
+        sharepoint_connection_name: null,
         drive_id: "",
         file_path: "",
         format: "csv",
@@ -474,7 +446,7 @@ async function loadNodeData(nodeId: number) {
   }
   connections.value = available.value.data.filter(({ auth_method }) => auth_method !== "delegated");
   siteUrl.value =
-    connections.value.find(({ id }) => id === draft.connection_id)?.default_site_url ||
+    connections.value.find(({ id }) => id === selectedConnectionId.value)?.default_site_url ||
     deploymentSite.value;
 }
 

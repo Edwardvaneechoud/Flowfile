@@ -16,7 +16,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from sqlalchemy import event, or_, select
+from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 
 from flowfile_core.database import models as db_models
@@ -100,10 +100,6 @@ PERSONAL_CONNECTION_MESSAGE = (
     "A connection signed in through the browser is personal and cannot be shared. "
     "Use an access token or a key-pair for a shared connection."
 )
-
-
-def public_secret_filter():
-    return ~db_models.Secret.id.in_(select(db_models.SharePointConnection.credential_secret_id))
 
 
 def is_personal_connection(db: Session, resource_type: str, resource_id: int) -> bool:
@@ -299,10 +295,6 @@ def granted_resource_ids(
     if not sharing_enabled():
         return set()
     ids = _direct_granted_ids(db, user_id, resource_type, permission, group_ids=group_ids)
-    if resource_type == "secret" and ids:
-        ids = {
-            row[0] for row in db.query(db_models.Secret.id).filter(db_models.Secret.id.in_(ids), public_secret_filter())
-        }
     if resource_type == "catalog_namespace":
         # A schema another catalog keeps holds no rows that could show it, so a grant on its catalog reaches it.
         inherited = expand_namespace_grants(db, user_id, permission, group_ids=group_ids, ns_perms=ns_perms) - ids
@@ -426,10 +418,12 @@ def shared_resource_rows(db: Session, user_id: int, resource_type: str) -> list[
         return []
     spec = RESOURCE_REGISTRY[resource_type]
     owner_col = getattr(spec.model, spec.owner_attr)
-    query = db.query(spec.model).filter(spec.model.id.in_(details.keys()), owner_col != user_id)
-    if resource_type == "secret":
-        query = query.filter(public_secret_filter())
-    rows = query.order_by(spec.model.id.asc()).all()
+    rows = (
+        db.query(spec.model)
+        .filter(spec.model.id.in_(details.keys()), owner_col != user_id)
+        .order_by(spec.model.id.asc())
+        .all()
+    )
     granter_ids = {details[row.id][1] for row in rows if details[row.id][1] is not None}
     usernames = {}
     if granter_ids:

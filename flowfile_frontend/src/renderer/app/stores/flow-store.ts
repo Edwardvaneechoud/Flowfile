@@ -1,4 +1,5 @@
 // Flow Store - Manages flow ID and flow-level state
+import { scopedKey } from "../../config/basePath";
 import { defineStore } from "pinia";
 import type { VueFlowStore } from "@vue-flow/core";
 import type { HistoryState, FlowArtifactData, NodeArtifactSummary } from "../types";
@@ -7,7 +8,7 @@ import { FlowApi } from "../api/flow.api";
 import { useEditorStore } from "./editor-store";
 import { useResultsStore } from "./results-store";
 
-export const FLOW_ID_STORAGE_KEY = "last_flow_id";
+export const FLOW_ID_STORAGE_KEY = scopedKey("last_flow_id");
 
 let placementTimer: ReturnType<typeof setTimeout> | null = null;
 

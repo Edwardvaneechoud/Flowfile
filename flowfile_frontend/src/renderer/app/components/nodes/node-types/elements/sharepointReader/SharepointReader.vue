@@ -103,26 +103,11 @@
         </template>
         <el-button
           v-else
-          :disabled="!settings.connection_id || !siteUrl.trim()"
+          :disabled="!selectedConnectionId || !siteUrl.trim()"
           @click="loadLibraries()"
         >
           Find libraries
         </el-button>
-        <template v-if="!listMode && selectedConnection">
-          <el-form-item
-            v-if="selectedConnection.auth_method !== 'delegated'"
-            label="Microsoft Entra user object ID"
-          >
-            <el-input v-model="oneDriveUser" @input="resetBrowse" />
-          </el-form-item>
-          <el-button
-            :disabled="
-              browsing || (selectedConnection.auth_method !== 'delegated' && !oneDriveUser.trim())
-            "
-            @click="loadLibraries(true)"
-            >Find OneDrive for Business</el-button
-          >
-        </template>
         <el-form-item v-if="libraries.length" label="Drive">
           <el-select v-model="browseDrive" placeholder="Choose a library" @change="openLibrary">
             <el-option
@@ -152,7 +137,7 @@
         <p v-if="browseMessage" role="status">{{ browseMessage }}</p>
       </fieldset>
       <template v-if="!listMode">
-        <el-form-item label="File path or glob">
+        <el-form-item label="File path">
           <el-input v-model="settings.file_path" placeholder="reports/sales.xlsx" />
           <small>Use * or ? in the filename only, for example reports/sales-*.csv.</small>
         </el-form-item>
@@ -163,50 +148,19 @@
             @update:model-value="settings.csv_delimiter = $event || ','"
           />
         </el-form-item>
-        <el-form-item v-if="supportsDelta" label="Incremental read">
-          <el-checkbox
-            :model-value="settings.delta_generation != null"
-            @change="setDeltaEnabled($event === true)"
-          >
-            Only download when Microsoft Graph reports a change
-          </el-checkbox>
-          <small
-            >Save the flow first. The first run reads the whole file; an unchanged file returns zero
-            rows.</small
-          >
-          <el-button
-            v-if="settings.delta_generation != null"
-            link
-            type="primary"
-            @click="setDeltaEnabled(true)"
-            >Reset checkpoint on save</el-button
-          >
-        </el-form-item>
         <el-form-item v-if="isExcel" label="Sheet name">
-          <DropDown
-            :key="sheetRequest"
+          <el-input
             :model-value="settings.sheet_name ?? ''"
-            label="Sheet name"
             placeholder="First sheet (default)"
-            :column-options="sheetNames"
-            :is-loading="loadingSheets"
             @update:model-value="settings.sheet_name = $event || null"
           />
           <el-button
-            v-if="!isGlob"
-            :disabled="!settings.connection_id || !validDrive || loadingSheets"
-            @click="loadSheets"
+            :disabled="!selectedConnectionId || !validDrive || loadingFileMetadata"
+            @click="refreshFileMetadata"
           >
             Refresh File Metadata
           </el-button>
           <span v-if="fileMetadata">{{ fileMetadata.file_path }}</span>
-          <span v-if="fileMetadata && !sheetNames.length" role="status">
-            File metadata does not list worksheets. A successful run populates the sheet choices.
-          </span>
-          <span v-if="missingSheet" role="status">
-            The selected worksheet is missing. Enter an existing sheet name or clear Sheet name to
-            use the first sheet.
-          </span>
         </el-form-item>
         <details class="advanced-settings">
           <summary>Advanced connection settings</summary>
@@ -214,7 +168,7 @@
             <el-input v-model="settings.drive_id" />
           </el-form-item>
           <el-button
-            :disabled="!settings.connection_id || !validDrive || busy"
+            :disabled="!selectedConnectionId || !validDrive || busy"
             @click="testConnection"
           >
             Test connection
@@ -298,15 +252,6 @@
           <el-input v-model="defaultSiteUrl" :disabled="deviceDraftLocked" maxlength="2048" />
         </el-form-item>
       </template>
-      <el-form-item v-if="authMethod === 'delegated'" label="Optional Excel column preview">
-        <el-checkbox v-model="excelColumnPreview" :disabled="deviceDraftLocked">
-          Preview Excel column names before running
-        </el-checkbox>
-        <small
-          >Microsoft Graph requires delegated Files.ReadWrite for this preview. Flowfile only reads
-          cells; it does not edit workbooks.</small
-        >
-      </el-form-item>
       <p v-if="devicePrompt && !deviceReady">
         Open
         <a :href="devicePrompt.verification_uri" target="_blank" rel="noopener noreferrer"
@@ -343,10 +288,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch, type Component } from "vue";
+import { computed, onMounted, ref, watch, type Component } from "vue";
 import { isAxiosError } from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
-import DropDown from "../../../baseNode/page_objects/dropDown.vue";
 import GenericNodeSettings from "../../../baseNode/genericNodeSettings.vue";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import ShareDialog from "../../../../sharing/ShareDialog.vue";
@@ -357,8 +301,7 @@ import type { NodeBase } from "../../../../../types/node.types";
 
 interface SharePointSettings extends NodeBase {
   csv_delimiter?: string;
-  delta_generation?: number | null;
-  connection_id: number | null;
+  sharepoint_connection_name: string | null;
   drive_id: string | null;
   file_path: string | null;
   list_source?: ListSource | null;
@@ -382,14 +325,14 @@ const settingsWrapper = computed<string | Component>(() =>
 const store = useNodeStore();
 const settings = ref<SharePointSettings | null>(null);
 const managedId = ref<number | null>(null);
+const connections = ref<SavedConnection[]>([]);
 const selectedConnectionId = computed({
-  get: () => (props.manageOnly ? managedId.value : (settings.value?.connection_id ?? null)),
+  get: () => (props.manageOnly ? managedId.value : (connections.value.find((item) => item.connection_name === settings.value?.sharepoint_connection_name)?.id ?? null)),
   set: (value: number | null) => {
     if (props.manageOnly) managedId.value = value;
-    else if (settings.value) settings.value.connection_id = value;
+    else if (settings.value) settings.value.sharepoint_connection_name = connections.value.find((item) => item.id === value)?.connection_name ?? null;
   },
 });
-const connections = ref<SavedConnection[]>([]);
 const canShare = !authService.isInDesktopMode();
 const shareTarget = ref<SavedConnection | null>(null);
 const selectedOwnedConnection = computed(() =>
@@ -458,7 +401,7 @@ async function deleteConnection() {
     await axios.delete(`/sharepoint_connections/${target.id}`);
     connections.value = connections.value.filter(({ id }) => id !== target.id);
     if (props.manageOnly) managedId.value = null;
-    else if (settings.value?.connection_id === target.id) resetBrowse();
+    else if (settings.value?.sharepoint_connection_name === target.connection_name) resetBrowse();
     ElMessage.success("SharePoint connection deleted.");
   } catch {
     ElMessage.error("Could not delete the SharePoint connection.");
@@ -492,7 +435,6 @@ const tenantId = ref("");
 const clientId = ref("");
 const clientSecret = ref("");
 const authMethod = ref("client_secret");
-const excelColumnPreview = ref(false);
 interface DevicePrompt {
   flow_id: string;
   user_code: string;
@@ -536,83 +478,63 @@ const validDrive = computed(() => {
   return /^[A-Za-z0-9_!.-]{1,512}$/.test(drive) && drive !== "." && drive !== "..";
 });
 const isExcel = computed(() => /\.xlsx?$/i.test(settings.value?.file_path?.trim() ?? ""));
-const isGlob = computed(() => /[*?]/.test(settings.value?.file_path ?? ""));
-const supportsDelta = computed(
-  () => !isGlob.value && /\.(csv|json|parquet)$/i.test(settings.value?.file_path?.trim() ?? ""),
-);
-
-function setDeltaEnabled(enabled: boolean) {
-  const draft = settings.value;
-  if (!draft) return;
-  draft.delta_generation = enabled ? Math.max(Date.now(), (draft.delta_generation ?? 0) + 1) : null;
-}
 interface FileMetadata {
   file_path: string;
 }
 const fileMetadata = ref<FileMetadata | null>(null);
-const sheetNames = ref<string[]>([]);
-const loadingSheets = ref(false);
-const sheetRequest = ref(0);
+const loadingFileMetadata = ref(false);
+const fileMetadataRequest = ref(0);
 watch(
   () =>
     [
       settings.value,
-      settings.value?.connection_id,
+      selectedConnectionId.value,
       settings.value?.drive_id,
       settings.value?.file_path,
     ] as const,
   ([draft], [previousDraft]) => {
-    sheetRequest.value++;
-    sheetNames.value = [];
+    fileMetadataRequest.value++;
     fileMetadata.value = null;
-    loadingSheets.value = false;
+    loadingFileMetadata.value = false;
     // A replacement draft carries its own saved sheet; edits to its target invalidate it.
     if (draft && draft === previousDraft) draft.sheet_name = null;
   },
   { flush: "sync" },
 );
 
-const missingSheet = computed(() => {
-  const name = settings.value?.sheet_name;
-  return name && sheetNames.value.length > 0 && !sheetNames.value.includes(name);
-});
-
-async function loadSheets() {
+async function refreshFileMetadata() {
   const draft = settings.value;
   if (
-    !draft?.connection_id ||
+    !draft || !selectedConnectionId.value ||
     !validDrive.value ||
     !isExcel.value ||
-    isGlob.value ||
-    loadingSheets.value
+    loadingFileMetadata.value
   )
     return;
-  const request = sheetRequest.value;
-  loadingSheets.value = true;
+  const request = fileMetadataRequest.value;
+  loadingFileMetadata.value = true;
   try {
     const { data } = await axios.get<FileMetadata>(
-      `/sharepoint_connections/${draft.connection_id}/drives/${encodeURIComponent(draft.drive_id?.trim() ?? "")}/worksheets`,
+      `/sharepoint_connections/${selectedConnectionId.value}/drives/${encodeURIComponent(draft.drive_id?.trim() ?? "")}/worksheets`,
       {
         params: {
           file_path: draft.file_path?.trim(),
         },
       },
     );
-    if (request === sheetRequest.value) {
+    if (request === fileMetadataRequest.value) {
       fileMetadata.value = data;
-      sheetNames.value = [];
     }
   } catch (error) {
-    if (request === sheetRequest.value) {
+    if (request === fileMetadataRequest.value) {
       fileMetadata.value = null;
-      sheetNames.value = [];
       const detail = isAxiosError<{ detail?: unknown }>(error) && error.response?.data?.detail;
       ElMessage.error(
         typeof detail === "string" ? detail : "Could not refresh file metadata. Try again.",
       );
     }
   } finally {
-    if (request === sheetRequest.value) loadingSheets.value = false;
+    if (request === fileMetadataRequest.value) loadingFileMetadata.value = false;
   }
 }
 
@@ -630,7 +552,7 @@ const siteOverride = ref<string | null>(null);
 const siteUrl = computed({
   get: () =>
     siteOverride.value ??
-    connections.value.find(({ id }) => id === settings.value?.connection_id)?.default_site_url ??
+    connections.value.find(({ id }) => id === selectedConnectionId.value)?.default_site_url ??
     deploymentSiteUrl.value,
   set: (value: string) => {
     siteOverride.value = value;
@@ -691,7 +613,7 @@ function resetBrowse() {
   browseMessage.value = "";
 }
 watch(
-  () => [settings.value, settings.value?.connection_id] as const,
+  () => [settings.value, selectedConnectionId.value] as const,
   ([draft, connectionId], [previousDraft, previousConnectionId]) => {
     siteOverride.value = null;
     resetBrowse();
@@ -710,7 +632,7 @@ async function loadListMetadata<T>(
   apply: (data: T) => void,
   params?: { site_url: string },
 ) {
-  const connectionId = settings.value?.connection_id;
+  const connectionId = selectedConnectionId.value;
   if (!connectionId) return;
   const request = ++browseRequest;
   browsing.value = true;
@@ -761,34 +683,23 @@ function loadColumns() {
   );
 }
 
-const oneDriveUser = ref("");
 
-async function loadLibraries(oneDrive = false) {
-  const id = settings.value?.connection_id;
-  if (!id || (!oneDrive && !siteUrl.value.trim())) return;
+async function loadLibraries() {
+  const id = selectedConnectionId.value;
+  if (!id || !siteUrl.value.trim()) return;
   resetBrowse();
   const request = browseRequest;
   browsing.value = true;
   try {
-    const resource = oneDrive ? "onedrive" : "libraries";
-    const { data } = await axios.get<Library[]>(`/sharepoint_connections/${id}/${resource}`, {
-      params: oneDrive
-        ? {
-            user_id:
-              selectedConnection.value?.auth_method === "delegated"
-                ? undefined
-                : oneDriveUser.value.trim(),
-          }
-        : { site_url: siteUrl.value.trim() },
+    const { data } = await axios.get<Library[]>(`/sharepoint_connections/${id}/libraries`, {
+      params: { site_url: siteUrl.value.trim() },
     });
     if (request !== browseRequest) return;
     libraries.value = data;
     if (!data.length) browseMessage.value = "No document libraries found.";
   } catch {
     if (request === browseRequest)
-      browseMessage.value = oneDrive
-        ? "Could not discover OneDrive for Business. Check the user and connection permissions."
-        : "Could not list libraries. Check the site URL and connection permissions.";
+      browseMessage.value = "Could not list libraries. Check the site URL and connection permissions.";
   } finally {
     if (request === browseRequest) browsing.value = false;
   }
@@ -801,7 +712,7 @@ function openLibrary() {
 }
 
 async function loadFolder(path: DriveEntry[]) {
-  const id = settings.value?.connection_id;
+  const id = selectedConnectionId.value;
   const drive = browseDrive.value;
   if (!id || !drive) return;
   const request = ++browseRequest;
@@ -849,7 +760,6 @@ function clearConnectionDraft() {
   deviceReady.value = false;
   devicePrompt.value = null;
   authMethod.value = "client_secret";
-  excelColumnPreview.value = false;
   connectionName.value =
     tenantId.value =
     clientId.value =
@@ -880,14 +790,9 @@ async function createConnection() {
       const started = reconnect
         ? await axios.post<DevicePrompt>(
             `/sharepoint_connections/${reconnect.id}/reconnect`,
-            null,
-            {
-              params: { excel_column_preview: excelColumnPreview.value },
-            },
           )
         : await axios.post<DevicePrompt>("/sharepoint_connections/device/start", {
             ...target,
-            excel_column_preview: excelColumnPreview.value,
           });
       const prompt = started.data;
       if (!showCreate.value || settings.value !== draft) {
@@ -935,7 +840,7 @@ async function createConnection() {
     } else {
       connections.value = [...connections.value, data];
       if (props.manageOnly) managedId.value = data.id;
-      else if (draft && settings.value === draft) draft.connection_id = data.id;
+      else if (draft && settings.value === draft) draft.sharepoint_connection_name = data.connection_name;
     }
     devicePrompt.value = null;
     showCreate.value = false;
@@ -958,11 +863,11 @@ async function createConnection() {
 
 async function testConnection() {
   const draft = settings.value;
-  if (!draft?.connection_id || !validDrive.value || busy.value) return;
+  if (!draft || !selectedConnectionId.value || !validDrive.value || busy.value) return;
   busy.value = true;
   try {
     await axios.post("/sharepoint_connections/test", {
-      connection_id: draft.connection_id,
+      connection_id: selectedConnectionId.value,
       drive_id: draft.drive_id?.trim(),
     });
     ElMessage.success("SharePoint drive is accessible.");
@@ -982,7 +887,7 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
   nodeRef: settings,
   onBeforeSave() {
     const draft = settings.value;
-    if (!draft || !connections.value.some(({ id }) => id === draft.connection_id)) {
+    if (!draft || !connections.value.some(({ id }) => id === selectedConnectionId.value)) {
       ElMessage.error("Select a saved SharePoint connection.");
       return false;
     }
@@ -994,7 +899,6 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
       }
       draft.list_source = { ...source, odata_filter: source.odata_filter?.trim() || null };
       draft.drive_id = draft.file_path = draft.sheet_name = null;
-      draft.delta_generation = null;
       return true;
     }
     const filePath = draft.file_path?.trim() ?? "";
@@ -1002,20 +906,14 @@ const { saveSettings, pushNodeData, handleGenericSettingsUpdate } = useNodeSetti
       ElMessage.error("Enter a drive ID and the path to a CSV, Excel, Parquet, or JSON file.");
       return false;
     }
-    const parts = filePath.split("/");
-    const filename = parts.pop() ?? "";
-    if (parts.some((folder) => /[*?]/.test(folder)) || filename.includes("**")) {
-      ElMessage.error(
-        "SharePoint wildcards are supported only in the filename, without recursion.",
-      );
+    if (/[*?]/.test(filePath)) {
+      ElMessage.error("Select a single SharePoint file; wildcards are not supported.");
       return false;
     }
     draft.drive_id = draft.drive_id?.trim() ?? null;
     draft.file_path = filePath;
     draft.list_source = null;
     draft.sheet_name = isExcel.value && draft.sheet_name ? draft.sheet_name : null;
-    if (!supportsDelta.value) draft.delta_generation = null;
-    if (draft.delta_generation != null) draft.cache_results = false;
     return true;
   },
 });
@@ -1033,23 +931,13 @@ async function loadNodeData(nodeId: number) {
         cache_results: false,
         pos_x: 0,
         pos_y: 0,
-        connection_id: null,
+        sharepoint_connection_name: null,
         drive_id: "",
         file_path: "",
         sheet_name: null,
       };
   const draft = settings.value;
-  const { connection_id, drive_id, file_path } = draft;
   listColumns.value = [];
-  await nextTick();
-  if (
-    settings.value === draft &&
-    draft.connection_id === connection_id &&
-    draft.drive_id === drive_id &&
-    draft.file_path === file_path
-  ) {
-    sheetNames.value = node?.sharepoint_worksheet_names ?? [];
-  }
   void axios
     .get<{ site_url: string | null }>("/sharepoint_connections/browse_defaults")
     .then(({ data }) => {

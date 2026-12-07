@@ -4,8 +4,10 @@
  * stores still held of the old session, as the router's chunk recovery does.
  */
 
+import { scopedKey } from "../../config/basePath";
+
 // Kept in sessionStorage so the sign-in page, after the reload, can say why the tab is there.
-const SESSION_ENDED = "auth_session_ended";
+const SESSION_ENDED = scopedKey("auth_session_ended");
 
 /** The sign-in route for a tab at `hash`, bringing the person back to where they were. */
 export function signInRoute(hash: string): string {

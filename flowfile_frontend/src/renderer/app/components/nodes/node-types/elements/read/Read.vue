@@ -105,6 +105,10 @@
             v-if="isInputIpcStreamTable(receivedTable.table_settings)"
             v-model="receivedTable.table_settings"
           />
+          <YxdbTableConfig
+            v-if="isInputYxdbTable(receivedTable.table_settings)"
+            v-model="receivedTable.table_settings"
+          />
         </div>
       </div>
 
@@ -141,6 +145,7 @@ import IpcTableConfig from "./readIpc.vue";
 import NdjsonTableConfig from "./readNdjson.vue";
 import AvroTableConfig from "./readAvro.vue";
 import IpcStreamTableConfig from "./readIpcStream.vue";
+import YxdbTableConfig from "./readYxdb.vue";
 import {
   ReceivedTable,
   NodeRead,
@@ -152,6 +157,7 @@ import {
   isInputNdjsonTable,
   isInputAvroTable,
   isInputIpcStreamTable,
+  isInputYxdbTable,
 } from "../../../baseNode/nodeInput";
 import {
   baseNameOf,

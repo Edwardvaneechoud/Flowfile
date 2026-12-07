@@ -266,11 +266,11 @@
         <div class="info-card clickable" @click="$emit('openTab', 'visuals')">
           <div class="info-card-header">
             <i class="fa-solid fa-chart-pie"></i>
-            <h4>Visuals</h4>
+            <h4>Dashboards</h4>
           </div>
           <p>
             Build charts from catalog tables or SQL queries and assemble them into dashboards. Saved
-            visuals stay linked to their source data on the Visuals tab.
+            charts stay linked to their source data on the Dashboards tab.
           </p>
         </div>
         <div class="info-card clickable" @click="$emit('openTab', 'apis')">

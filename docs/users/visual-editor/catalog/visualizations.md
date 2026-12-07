@@ -52,7 +52,7 @@ The chart will re-execute the SQL each time it's opened, so it always reflects t
 
 ## The Visualizations library
 
-The catalog has a top-level **Visualizations** tab that lists every saved visualization across all namespaces. Each card shows:
+The catalog's **Dashboards** tab lists every saved visualization across all namespaces under **Charts** (the tab opens on **Dashboards**). Each card shows:
 
 - The chart's thumbnail
 - Name, source type (table / SQL), and the source's name

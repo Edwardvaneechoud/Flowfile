@@ -2,35 +2,41 @@
 
 Configure Flowfile's appearance and behavior.
 
-## The Settings menu
+## The side menu
 
-The **Settings** gear icon in the left sidebar opens the Settings menu, grouped by purpose.
+The menu on the left lists one page per row, grouped in sections. A page with sub-pages shows them as tabs at its top.
 
-| Group | Items | Notes |
-|-------|-------|-------|
-| **Connections** | **All connections**: Overview, Database, Cloud Storage, Kafka, Google Analytics, Secrets | Opens the [Connections](connections.md) page on **Overview**; the other names are its in-page tabs. [Secrets](catalog/secrets.md) covers encrypted credential storage. |
-| **AI** | Providers; Assistant | Providers holds the API keys per LLM provider and the optional on-device model; Assistant holds the default model and agent behaviour — see [Provider Setup](../../ai/providers.md) and [AI Assistant](../../ai/index.md). |
-| **Execution** | Python Kernels; Performance; Backends | Python Kernels manages the containers described in [Kernel Execution](kernels.md). **Backends** lists the workers flows run on and adds workers on other hosts, see [Remote workers](../deployment/remote-worker.md#add-the-worker-to-core). **Performance** and **Backends** are admin-only in Docker. |
-| **Preferences** | Privacy; Backups | Privacy holds the telemetry consent described in [Privacy & Telemetry](../telemetry.md). **Backups** is admin-only in Docker — see [Database backups](../deployment/backups.md). |
-| **Extensions** | Node Designer, Custom Nodes, Community Nodes | [Node Designer](node-designer.md) authors and publishes nodes; [Community Nodes](community-nodes.md) browses and installs shared ones. |
-| **Workspace** | Project; Workspace, User Groups, User Management | Project is [project tracking](../projects.md). Workspace (your own files on the server and the shared folder), User Groups and User Management are on a server only; User Management is also admin-only. [Sharing](../deployment/sharing.md) covers groups and grants. |
+The bar across the top of the window holds the menu button, search, and the **Page info**, **Feedback** and **Help & more** buttons. The menu button folds the menu to one icon per section; pointing at a section's icon lists its pages, and clicking the icon opens the first. Drag the menu's right edge to make it wider or narrower, or far to the left to fold it; a double-click on the edge restores the default width. The browser remembers both choices. A narrow window always shows the icons; in a phone-width window the menu stays off the page until the menu button opens it over the page.
+
+| Section | Row | Opens |
+|---------|-----|-------|
+| | Home, Designer | The start page and the flow designer. |
+| **Catalog** | Catalog, SQL, Notebook, Dashboards | The [Catalog](catalog/index.md) on that tab. **Favorites** is a tab of the Catalog page. |
+| **Operate** | Run History, Schedules, Alerts, APIs | The catalog's run history, [schedules](catalog/schedules.md), [alerts](catalog/alerts.md) and [published APIs](catalog/flow-api.md). |
+| **Extend** | Node Designer, Custom Nodes, Community Nodes | [Node Designer](node-designer.md) authors and publishes nodes; [Community Nodes](community-nodes.md) browses and installs shared ones. |
+| **Settings** | Connections | The [Connections](connections.md) page on **Overview**, with tabs for Database, Cloud Storage, Kafka, Google Analytics and [Secrets](catalog/secrets.md). |
+| | AI | Tabs **Providers** (the API keys per LLM provider and the optional on-device model) and **Assistant** (the default model and agent behaviour), see [Provider Setup](../../ai/providers.md) and [AI Assistant](../../ai/index.md). |
+| | Compute | Tabs **Python Kernels**, the containers described in [Kernel Execution](kernels.md), and **Backends**, the workers flows run on, see [Remote workers](../deployment/remote-worker.md#add-the-worker-to-core). **Backends** is admin-only on a server. |
+| | Preferences | Tabs **Hub**, **Privacy**, the telemetry consent described in [Privacy & Telemetry](../telemetry.md), and **Backups**, see [Database backups](../deployment/backups.md). **Hub** and **Backups** are admin-only on a server; on a server that belongs to a hub everyone sees **Hub**. |
+| | Project | [Project tracking](../projects.md). |
+| | Workspace, User Groups, User Management | On a server only: your own files and the shared folder, groups, and accounts. User Management is admin-only. [Sharing](../deployment/sharing.md) covers groups and grants. |
 
 ## Theme
 
-Open the **Help & more** menu (the **?** button at the bottom of the sidebar) and click **Dark mode** / **Light mode** to switch between:
+Open the **Help & more** menu (the **?** button at the right of the top bar) and click **Dark mode** / **Light mode** to switch between:
 
 | Mode | Description |
 |------|-------------|
 | **Light** | White backgrounds |
 | **Dark** | Reduced brightness for low-light |
 
-Until you choose, Flowfile follows the operating-system theme. Your preference persists across sessions.
+Flowfile starts in light mode. Your preference persists across sessions.
 
 ## User Management
 
 *Available in Docker mode only.*
 
-Manage team access from the User Management page. In the sidebar, click **Settings** (gear icon), then **Workspace → User Management**.
+Manage team access from the User Management page. In the side menu, open **Settings → User Management**.
 
 ![Admin panel showing the user list](../../assets/images/guides/settings/user_management.png)
 

@@ -1,34 +1,31 @@
 <template>
-  <div class="designer-view">
+  <div ref="designerRoot" class="designer-view">
     <div v-if="initialLoadComplete" class="header">
-      <div class="header-top">
-        <div class="left-section">
-          <header-buttons
-            ref="headerButtons"
-            @open-flow="openFlow"
-            @refresh-flow="refreshFlow"
-            @flow-saved="handleFlowSaved"
-          />
-          <undo-redo-controls v-if="hasOpenFlow" ref="undoRedoControls" />
-        </div>
+      <div class="tabs-section">
+        <flow-selector
+          ref="flowSelector"
+          @flow-changed="handleFlowChange"
+          @close-tab="handleCloseFlow"
+          @close-tabs="handleCloseFlows"
+          @flow-renamed="handleFlowRenamed"
+          @create-flow="headerButtons?.handleQuickCreate()"
+          @open-dialog="headerButtons?.openOpenDialog()"
+          @create-at-location="headerButtons?.openCreateDialog()"
+          @import-alteryx="headerButtons?.openAlteryxDialog()"
+        />
       </div>
-      <div class="header-bottom">
-        <div class="middle-section">
-          <flow-selector
-            ref="flowSelector"
-            @flow-changed="handleFlowChange"
-            @close-tab="handleCloseFlow"
-            @close-tabs="handleCloseFlows"
-            @flow-renamed="handleFlowRenamed"
-            @create-flow="headerButtons?.handleQuickCreate()"
-          />
-        </div>
-        <div v-if="hasOpenFlow" class="right-section">
+      <div class="actions-section">
+        <header-buttons
+          ref="headerButtons"
+          @open-flow="openFlow"
+          @refresh-flow="refreshFlow"
+          @flow-saved="handleFlowSaved"
+        />
+        <template v-if="hasOpenFlow">
+          <undo-redo-controls ref="undoRedoControls" />
+          <span class="header-sep" aria-hidden="true" />
           <right-action-cluster ref="rightCluster" @open-settings="headerButtons?.openSettings()" />
-        </div>
-        <div class="identity-section">
-          <hub-identity />
-        </div>
+        </template>
       </div>
     </div>
     <!-- Initial-boot loading state: shown only until the first setup completes.
@@ -103,7 +100,6 @@ import {
 } from "vue";
 import HeaderButtons from "../../components/layout/Header/HeaderButtons.vue";
 import RightActionCluster from "../../components/layout/Header/RightActionCluster.vue";
-import HubIdentity from "../../components/layout/Header/HubIdentity.vue";
 import CanvasFlow from "./Canvas.vue";
 import FlowSelector from "../FlowSelectorView/FlowSelectorView.vue";
 import UndoRedoControls from "./UndoRedoControls.vue";
@@ -148,7 +144,10 @@ const editorStore = useEditorStore();
 const CodeGenerator = defineAsyncComponent(() => import("./CodeGenerator/CodeGenerator.vue"));
 
 const CODE_DOCK_WIDTH_KEY = "flowfile.codeDock.width.v1";
-const clampWidth = (w: number) => clampDockWidth(w, window.innerWidth);
+const designerRoot = ref<HTMLElement | null>(null);
+// The room the canvas and the dock share: the page beside the side menu, not the window.
+const availableWidth = () => designerRoot.value?.clientWidth || window.innerWidth;
+const clampWidth = (w: number) => clampDockWidth(w, availableWidth());
 const readWidth = () => {
   try {
     return Number(localStorage.getItem(CODE_DOCK_WIDTH_KEY)) || 600;
@@ -179,7 +178,7 @@ const startResize = (down: PointerEvent) => {
   document.body.style.cursor = "col-resize";
   document.body.style.userSelect = "none";
   const move = (e: PointerEvent) => {
-    const next = dragWidth(startWidth, startX - e.clientX, window.innerWidth);
+    const next = dragWidth(startWidth, startX - e.clientX, availableWidth());
     closeArmed.value = next.closeArmed;
     codeDockWidth.value = next.width;
   };
@@ -214,10 +213,11 @@ const startResize = (down: PointerEvent) => {
   target.addEventListener("pointercancel", end);
   target.addEventListener("lostpointercapture", end);
 };
-// A window resize re-fits a settled width; a drag in progress keeps its own clamp.
+// A resize of the page (the window, or the side menu folding) re-fits a settled width; a drag keeps its own clamp.
 const reclampDock = () => {
   if (!stopResize) codeDockWidth.value = clampWidth(codeDockWidth.value);
 };
+const pageResize = new ResizeObserver(reclampDock);
 const { openFlow: openFlowFromPath } = useFlowOpener();
 
 // Hide undo/redo when no flow is loaded — same gating as the Save button.
@@ -428,13 +428,13 @@ async function openWorkspaceIfAsked() {
 
 onMounted(async () => {
   console.log("Component mounted, starting initialization");
-  window.addEventListener("resize", reclampDock);
+  if (designerRoot.value) pageResize.observe(designerRoot.value);
   await initialSetup();
   await openWorkspaceIfAsked();
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", reclampDock);
+  pageResize.disconnect();
   stopResize?.();
 });
 </script>
@@ -584,122 +584,36 @@ onBeforeUnmount(() => {
 }
 
 .header {
-  background-color: var(--color-background-secondary);
+  container: designer-toolbar / inline-size;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: var(--spacing-2);
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 var(--spacing-2) 0 var(--spacing-1);
+  background-color: var(--color-background-primary);
   border-bottom: 1px solid var(--color-border-primary);
+  font-family: var(--font-family-base);
 }
 
-/* Desktop layout - single row */
-@media (min-width: 1025px) {
-  .header {
-    display: flex;
-    justify-content: space-between;
-    align-items: stretch;
-    height: 50px;
-  }
-
-  .header-top {
-    display: contents;
-  }
-
-  .header-bottom {
-    display: contents;
-  }
-
-  .left-section {
-    min-width: 250px;
-    padding: 0 var(--spacing-4);
-    display: flex;
-    align-items: center;
-  }
-
-  .middle-section {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-4);
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-  }
+.tabs-section {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
 }
 
-.identity-section {
+.actions-section {
+  flex: none;
   display: flex;
   align-items: center;
-  padding-right: var(--spacing-3);
-}
-
-.identity-section:empty {
-  display: none;
-}
-
-/* Mobile/tablet layout - stacked */
-@media (max-width: 1024px) {
-  .header {
-    height: auto;
-    min-height: 80px;
-  }
-
-  .header-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    height: 50px;
-    border-bottom: 1px solid var(--color-border-primary);
-  }
-
-  .header-bottom {
-    display: flex;
-    height: 40px;
-    padding: 0 var(--spacing-2);
-  }
-
-  .left-section {
-    padding: 0 var(--spacing-3);
-    display: flex;
-    align-items: center;
-  }
-
-  .middle-section {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-    padding: 0 var(--spacing-2);
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-3);
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-  }
-}
-
-/* Very narrow screens */
-@media (max-width: 480px) {
-  .left-section {
-    padding: 0 var(--spacing-2);
-    min-width: auto;
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-2);
-    min-width: auto;
-  }
-
-  .middle-section {
-    padding: 0 var(--spacing-1);
-  }
+  gap: 2px;
 }
 
 /* Loading state styles */
 .loading-state {
-  height: calc(100vh - 50px);
+  height: 100%;
   display: flex;
   justify-content: center;
   align-items: center;

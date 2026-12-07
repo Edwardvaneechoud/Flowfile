@@ -15,7 +15,7 @@ The Catalog is a central place to manage flows and track execution history. It r
 
 ## Opening the Catalog
 
-Click the **Catalog** icon in the left sidebar menu to open the Catalog page.
+Click **Catalog** in the side menu to open the Catalog page.
 
 ---
 
@@ -107,13 +107,13 @@ The Catalog view is split into tabs:
 | Browse | **Favorites** | Your starred flows and tables for quick access |
 | Analyze | **SQL** | Query catalog tables — see [SQL Editor](sql-editor.md) |
 | Analyze | **Notebook** | Notebooks stored next to the data — see [Notebooks](notebooks.md) |
-| Analyze | **Visuals** | Charts and dashboards built on catalog tables — see [Visualizations](visualizations.md) |
+| Analyze | **Dashboards** | Dashboards, and the charts they are built from, on catalog tables — see [Visualizations](visualizations.md) |
 | Operate | **Run History** | Chronological list of all flow executions |
 | Operate | **Schedules** | Manage automated flow schedules — see [Schedules](schedules.md) |
 | Operate | **Alerts** | Send flow-run notifications to Slack, Teams, Discord, or a webhook — see [Alerts & Notifications](alerts.md) |
 | Operate | **APIs** | Publish flows as HTTP endpoints and manage their keys — see [Serve Flows as APIs](flow-api.md) |
 
-**Custom Nodes** and **Community Nodes** are no longer catalog tabs — open them from **Settings → Extensions** in the sidebar. See [Settings](../settings.md).
+**Custom Nodes** and **Community Nodes** are no longer catalog tabs — open them from the **Extend** section of the side menu. See [Settings](../settings.md).
 
 ---
 

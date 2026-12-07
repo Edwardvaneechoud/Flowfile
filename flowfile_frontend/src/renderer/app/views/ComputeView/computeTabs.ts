@@ -1,5 +1,5 @@
 // Single source of truth for the Compute sections shown in the ComputeView
-// header tab bar and the sidebar sub-menu (NavigationRoutes). Keep this file
+// header tab bar and the side menu's Compute and Preferences rows (NavigationRoutes). Keep this file
 // dependency-free (pure data) so it can be imported from the sidebar without
 // risking an import cycle.
 
@@ -22,24 +22,17 @@ export function resolveComputeTab(value: unknown): ComputeTabKey | null {
 // "preferences" is app-wide settings parked under Compute until they earn their own route.
 export type ComputeTabGroup = "execution" | "preferences";
 
-/** Sidebar group-header labels (i18n keys), keyed by tab group. */
+/** The side menu's row labels (i18n keys), keyed by tab group. */
 export const COMPUTE_TAB_GROUP_KEYS: Record<ComputeTabGroup, string> = {
-  execution: "menu.computeGroupExecution",
+  execution: "menu.compute",
   preferences: "menu.computeGroupPreferences",
-};
-
-/** Tab-bar group captions (plain text, like each tab's `label`). */
-export const COMPUTE_TAB_GROUP_LABELS: Record<ComputeTabGroup, string> = {
-  execution: "Execution",
-  preferences: "Preferences",
 };
 
 export interface ComputeTabDef {
   key: ComputeTabKey; // also the ?tab= query value
   label: string; // header tab label
   icon: string; // FontAwesome class
-  sidebarKey: string; // i18n key for the sidebar child label
-  group: ComputeTabGroup; // tab-bar cluster; a divider renders between groups
+  group: ComputeTabGroup; // the side-menu row the tab belongs to; the tab bar shows one group at a time
   requiresAdmin?: boolean; // hide from nav + tab bar for non-admins
   onJoinedServer?: boolean; // shown to everyone on a server that belongs to a hub, where the tab only reads
 }
@@ -58,14 +51,12 @@ export const computeTabs: ComputeTabDef[] = [
     key: "kernels",
     label: "Python Kernels",
     icon: "fa-brands fa-python",
-    sidebarKey: "menu.computeKernels",
     group: "execution",
   },
   {
     key: "backends",
     label: "Backends",
     icon: "fa-solid fa-network-wired",
-    sidebarKey: "menu.computeBackends",
     group: "execution",
     requiresAdmin: true,
   },
@@ -73,7 +64,6 @@ export const computeTabs: ComputeTabDef[] = [
     key: "hub",
     label: "Hub",
     icon: "fa-solid fa-tower-broadcast",
-    sidebarKey: "menu.computeHub",
     group: "preferences",
     requiresAdmin: true,
     onJoinedServer: true,
@@ -82,14 +72,12 @@ export const computeTabs: ComputeTabDef[] = [
     key: "privacy",
     label: "Privacy",
     icon: "fa-solid fa-shield-halved",
-    sidebarKey: "menu.computePrivacy",
     group: "preferences",
   },
   {
     key: "backups",
     label: "Backups",
     icon: "fa-solid fa-database",
-    sidebarKey: "menu.computeBackups",
     group: "preferences",
     requiresAdmin: true,
   },

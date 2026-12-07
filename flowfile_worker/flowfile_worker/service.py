@@ -862,21 +862,7 @@ def sharepoint_read(settings: SharePointReadSettings, job_id: str) -> OpOutputs:
     from flowfile_worker.external_sources.sharepoint_source import read_saved_file
 
     flow_id, node_id = settings.flowfile_flow_id, settings.flowfile_node_id
-    if not settings.incremental and (
-        settings.schema_only or not settings.file_path or not settings.file_path.lower().endswith((".xls", ".xlsx"))
-    ):
-        return _read(job_id, read_saved_file, {"settings": settings}, flow_id, node_id)
-    (result_id,) = _op_outputs(job_id, 1)
-    path = _output_file(flow_id, result_id)
-    sidecar = Path(f"{path}.sharepoint.json")
-    try:
-        kwargs = {"settings": settings, "sidecar_path": str(sidecar)}
-        ref = _read_into(
-            job_id, result_id, path, read_saved_file, kwargs, flow_id, node_id, also_written=(str(sidecar),)
-        )
-        return OpOutputs(outputs={"result": ref}, metadata=json.loads(sidecar.read_text(encoding="utf-8")))
-    finally:
-        sidecar.unlink(missing_ok=True)
+    return _read(job_id, read_saved_file, {"settings": settings}, flow_id, node_id)
 
 
 @_claimed

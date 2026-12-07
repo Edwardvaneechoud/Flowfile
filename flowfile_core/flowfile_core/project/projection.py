@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+from flowfile_core.catalog.constants import ROOT_CATALOG
 from flowfile_core.catalog.repository import tables_kept_here
 from flowfile_core.catalog.services import notebook_store
 from flowfile_core.catalog.services.tables import _is_managed_table_path
@@ -35,7 +36,6 @@ from flowfile_core.database.models import (
     GlobalArtifact,
     Kernel,
     Secret,
-    SharePointConnection,
 )
 from flowfile_core.project.normalize import (
     dump_yaml,
@@ -140,7 +140,7 @@ def _namespace_path(db: Session, namespace_id: int | None) -> dict | None:
     return {"catalog": parent.name if parent else ns.name, "schema": ns.name}
 
 
-def _reference_lookup(db: Session, owner_id: int):
+def _reference_lookup(db: Session):
     """The names a flow file's node references resolve to on this install, for ``normalize_flow_data``.
 
     A table resolves as the catalog reader resolves it at run time (its id, else its name in its namespace) and is
@@ -152,13 +152,6 @@ def _reference_lookup(db: Session, owner_id: int):
     svc = CatalogService(repo)
 
     def lookup(kind: str, settings: dict) -> dict | None:
-        if kind == "sharepoint":
-            conn = (
-                db.query(SharePointConnection).filter_by(id=settings["connection_id"], user_id=owner_id).one_or_none()
-            )
-            if conn is not None and conn.auth_method in {"client_secret", "certificate"}:
-                return {"sharepoint_connection_uuid": conn.connection_uuid}
-            return None
         if kind == "namespace":
             stored = settings.get("namespace_full_name")
             if stored and svc.resolve_namespace_id_by_full_name(stored) is not None:
@@ -208,7 +201,7 @@ def flow_file(db: Session, reg: FlowRegistration, namespace: dict | None = None)
         return None
     st = Path(reg.flow_path).stat()
     stamp = (st.st_mtime_ns, st.st_size, reg.flow_uuid, reg.name, namespace)
-    lookup = _reference_lookup(db, reg.owner_id)
+    lookup = _reference_lookup(db)
     cached = _flow_texts.get(reg.flow_path)
     if cached is not None and cached[1] == stamp and all(lookup(k, s) == a for k, s, a in cached[2]):
         return cached[3]
@@ -239,8 +232,28 @@ def _owner_flows(db: Session, owner_id: int):
     )
 
 
-def export_flows(db: Session, owner_id: int) -> dict[str, tuple[str, str]]:
-    """``{flow_uuid: (file stem, text)}`` of the owner's exportable flows, the stems assigned in memory.
+def _in_general(namespace: dict | None) -> bool:
+    return namespace is not None and namespace["catalog"] == ROOT_CATALOG.name
+
+
+def general_flow_names(db: Session, owner_id: int) -> list[str]:
+    """The names of the owner's flows in the General catalog that the export could write: the flows a project
+    that does not track them leaves out."""
+    namespaces: dict[int | None, dict | None] = {}
+    names = []
+    for reg in _owner_flows(db, owner_id):
+        if not exportable(reg.flow_path):
+            continue
+        if reg.namespace_id not in namespaces:
+            namespaces[reg.namespace_id] = _namespace_path(db, reg.namespace_id)
+        if _in_general(namespaces[reg.namespace_id]):
+            names.append(reg.name)
+    return sorted(names, key=str.casefold)
+
+
+def export_flows(db: Session, owner_id: int, track_general: bool = True) -> dict[str, tuple[str, str]]:
+    """``{flow_uuid: (file stem, text)}`` of the owner's exportable flows, the stems assigned in memory; a flow in
+    the General catalog only when ``track_general``.
 
     Flows are taken in ``flow_uuid`` order and a stem an earlier flow holds, compared without letter case
     (a case-insensitive filesystem holds one of the two), gets the flow's ``_<uuid8>`` suffix."""
@@ -251,6 +264,8 @@ def export_flows(db: Session, owner_id: int) -> dict[str, tuple[str, str]]:
     for reg in _owner_flows(db, owner_id):
         if reg.namespace_id not in namespaces:
             namespaces[reg.namespace_id] = _namespace_path(db, reg.namespace_id)
+        if not track_general and _in_general(namespaces[reg.namespace_id]):
+            continue
         exported = flow_file(db, reg, namespaces[reg.namespace_id])
         if exported is None:
             continue
@@ -301,27 +316,7 @@ def _cloud_connection_dict(db: Session, conn: CloudStorageConnection) -> dict:
 
 
 def export_connections(db: Session, owner_id: int, kind: str) -> dict[str, str]:
-    """``{path: text}`` of the owner's portable connections."""
-    if kind == "sharepoint":
-        rows = db.query(SharePointConnection).filter(
-            SharePointConnection.user_id == owner_id,
-            SharePointConnection.auth_method.in_(("client_secret", "certificate")),
-        )
-        return {
-            f"connections/sharepoint/{conn.connection_uuid}.yaml": dump_yaml(
-                {
-                    "kind": "sharepoint_connection",
-                    "connection_uuid": conn.connection_uuid,
-                    "connection_name": conn.connection_name,
-                    "tenant_id": conn.tenant_id,
-                    "client_id": conn.client_id,
-                    "auth_method": conn.auth_method,
-                    "default_site_url": conn.default_site_url,
-                    "credential": make_placeholder(f"sharepoint_{conn.connection_uuid}"),
-                }
-            )
-            for conn in rows
-        }
+    """``{path: text}`` of the owner's database (``kind="database"``) or cloud connections."""
     if kind == "database":
         rows = db.query(DatabaseConnection).filter(DatabaseConnection.user_id == owner_id)
         render = _db_connection_dict
@@ -400,7 +395,6 @@ def secret_manifest_data(db: Session, owner_id: int) -> dict:
     q = db.query(Secret.name).filter(Secret.user_id == owner_id)
     if linked:
         q = q.filter(~Secret.id.in_(linked))
-    q = q.filter(~Secret.id.in_(select(SharePointConnection.credential_secret_id)))
     return {"required_secrets": sorted({name for (name,) in q} - feature_names)}
 
 

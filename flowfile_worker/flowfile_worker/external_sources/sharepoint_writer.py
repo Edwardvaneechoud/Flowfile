@@ -14,16 +14,15 @@ from cryptography.fernet import InvalidToken
 from openpyxl.utils.exceptions import InvalidFileException
 from xlsxwriter.exceptions import XlsxWriterException
 
-from flowfile_worker.external_sources.sharepoint_source import FILE_DOWNLOAD_LIMIT, _http_client
+from flowfile_worker.external_sources.sharepoint_source import _http_client
 from flowfile_worker.secrets import decrypt_secret
-from shared.excel_writer import ExcelAppendError, append_excel_rows, write_excel_output
+from shared.excel_writer import write_excel_output
 from shared.sharepoint import (
     SharePointListTarget,
     SharePointReadError,
     SharePointWriteSettings,
     acquire_token,
     check_status,
-    download_file,
     graph_listing,
     request,
 )
@@ -114,14 +113,13 @@ def write_file(
     write_when_empty: bool = False,
 ) -> None:
     parts = file_path.split("/")
-    edit_workbook = conflict_mode in {"update", "append"}
     if (
         not re.fullmatch(r"[A-Za-z0-9_!.-]{1,512}", drive_id)
         or drive_id in {".", ".."}
         or any(part in {"", ".", ".."} or re.search(r'[\x00-\x1f"*:<>?\\|]', part) for part in parts)
         or format not in {"csv", "xlsx", "parquet"}
         or not parts[-1].lower().endswith(f".{format}")
-        or (conflict_mode not in CONFLICT_BEHAVIOR and not (edit_workbook and format == "xlsx"))
+        or conflict_mode not in CONFLICT_BEHAVIOR
     ):
         raise SharePointReadError("Select a valid SharePoint output path, format and conflict mode.")
     encoded_path = "/".join(quote(part, safe="") for part in parts)
@@ -133,7 +131,7 @@ def write_file(
         try:
             if format == "xlsx":
                 data = frame.collect()
-                if data.is_empty() and (conflict_mode == "append" or not write_when_empty):
+                if data.is_empty() and not write_when_empty:
                     return
             elif not write_when_empty and frame.limit(1).select(pl.len()).collect(engine="streaming").item() == 0:
                 return
@@ -144,28 +142,14 @@ def write_file(
         except (pl.exceptions.PolarsError, OSError, TypeError, ValueError, ImportError):
             raise SharePointReadError("SharePoint output could not be serialized.") from None
         if format == "xlsx":
-            if edit_workbook:
-                item = _load_workbook(client, token, drive_id, target, parts, output, headers)
-                if item is not None:
-                    item_id, etag = item
-                    target = f"{drive}/items/{quote(item_id, safe='')}"
-                    headers["If-Match"] = etag
             try:
-                if conflict_mode == "append":
-                    append_excel_rows(data, str(output), sheet_name)
-                else:
-                    write_excel_output(data, str(output), sheet_name,
-                                       "update" if edit_workbook else "overwrite")
-            except ExcelAppendError as exc:
-                raise SharePointReadError(str(exc)) from None
+                write_excel_output(data, str(output), sheet_name, "overwrite")
             except (pl.exceptions.PolarsError, OSError, TypeError, ValueError, ImportError,
                     BadZipFile, InvalidFileException, XlsxWriterException, KeyError):
                 raise SharePointReadError(
                     "SharePoint Excel output could not be serialized. Check the workbook and sheet name."
                 ) from None
-        behavior = CONFLICT_BEHAVIOR[conflict_mode] if not edit_workbook else (
-            "replace" if "If-Match" in headers else "fail"
-        )
+        behavior = CONFLICT_BEHAVIOR[conflict_mode]
         size = output.stat().st_size
         if size <= SIMPLE_LIMIT and (conflict_mode == "overwrite" or size == 0):
             response = request(
@@ -176,28 +160,6 @@ def write_file(
             check_status(response, "SharePoint upload")
             return
         _upload_session(client, target, headers, output, size, behavior)
-
-
-def _load_workbook(client, token, drive_id, target, parts, output, headers):
-    """Fetch an existing workbook and its version, or leave the output path uncreated."""
-    label = "SharePoint workbook lookup"
-    response = request(client, "GET", target.removesuffix(":"), label, headers=headers, params={"$select": "id,eTag"})
-    if response.status_code == 404:
-        return None
-    check_status(response, label)
-    try:
-        item = response.json()
-        item_id, etag = item["id"], item["eTag"]
-        if not isinstance(item_id, str) or not item_id or not isinstance(etag, str) or not etag:
-            raise ValueError
-        if not etag.isascii() or not etag.isprintable() or etag.strip() in {"", "*"}:
-            raise ValueError
-    except (ValueError, TypeError, KeyError):
-        raise SharePointReadError("SharePoint did not return a workbook ID and version.") from None
-    content = download_file(client, token, drive_id, parts, item_id=item_id, limit=FILE_DOWNLOAD_LIMIT,
-                            limit_message="The workbook exceeds the SharePoint download size limit.")
-    output.write_bytes(content)
-    return item_id, etag
 
 
 def _upload_session(client, target, headers, output, size, behavior):

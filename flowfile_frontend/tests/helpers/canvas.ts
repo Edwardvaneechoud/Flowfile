@@ -33,6 +33,14 @@ export async function openFlow(page: Page, token: string, flowId: number, flowNa
   await page.locator(".flow-tab", { hasText: flowName }).first().click();
   await expect(page.locator(".flow-tab.active")).toContainText(flowName);
   await page.locator(".vue-flow").waitFor();
+  // Leave the tab, or its name tooltip opens over the palette's Minimize button.
+  await page.locator(".vue-flow").hover();
+}
+
+/** Click the point `x`, `y` of the page area: beside the side menu and under the top bar, whatever their size. */
+export async function clickBesideMenu(page: Page, x: number, y: number) {
+  const box = await page.locator(".app-layout__page").boundingBox();
+  await page.mouse.click((box?.x ?? 0) + x, (box?.y ?? 0) + y);
 }
 
 /** The node palette floats over the canvas and would swallow clicks on nodes. */

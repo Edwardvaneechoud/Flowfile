@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "Flowfile"
-version = "0.27.1"
+version = "0.27.2"
 description = "Project combining flowfile core (backend) and flowfile_worker (compute offloader) and flowfile_frame (api)"
 readme = "readme-pypi.md"
 authors = ["Edward van Eechoud <evaneechoud@gmail.com>"]
@@ -35,7 +35,7 @@ python = ">=3.11,<3.15"
 fastapi = "~0.142.2"
 starlette = ">=1.3.1"  # security floor; fastapi no longer caps starlette
 uvicorn = "~0.32.0"
-websockets = ">=12.0"
+websockets = ">=13.0"  # worker_socket imports websockets.asyncio, new in 13
 pydantic = "^2.10.0"
 databases = "~0.9.0"
 passlib = "~1.7.4"
@@ -93,18 +93,17 @@ pymssql = "^2.3.2"
 psycopg2-binary = "^2.9.9"
 packaging = ">=24.0"
 psutil = ">=5.9.0"
+flowfile-yxdb = ">=0.1.0,<0.2"  # reads Alteryx .yxdb, classic and AMP engine
 
-# Optional: reading Alteryx .yxdb data files (`flowfile convert yxdb`). Pure Python, MIT.
-yxdb = {version = ">=1.1.1", optional = true}
 # Optional: the Snowflake dialect, bundled in the desktop app and Docker images. <5: 5.x needs Python 3.11+ and protobuf<7.
 snowflake-connector-python = {version = ">=4.7.5,<5", optional = true}
 
 
 [tool.poetry.extras]
-yxdb = ["yxdb"]
 snowflake = ["snowflake-connector-python"]
-# Deprecated alias for the `yxdb` extra; kept so existing installs keep working.
-alteryx = ["yxdb"]
+# Empty: .yxdb reading is a core dependency now; kept so `flowfile[yxdb]` and `flowfile[alteryx]` still install.
+yxdb = []
+alteryx = []
 
 [tool.poetry.scripts]
 flowfile_worker = "flowfile_worker.cli:run"

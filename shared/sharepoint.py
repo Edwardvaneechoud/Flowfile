@@ -19,22 +19,6 @@ from pydantic import Base64Bytes, Field, model_validator
 from shared.wire_model import WireModel
 
 DELEGATED_SCOPE = "https://graph.microsoft.com/Files.Read.All https://graph.microsoft.com/Sites.Read.All offline_access"
-EXCEL_PREVIEW_PERMISSION = "Files.ReadWrite"
-
-
-def delegated_scope(excel_column_preview: bool = False) -> str:
-    if excel_column_preview:
-        return f"{DELEGATED_SCOPE} https://graph.microsoft.com/{EXCEL_PREVIEW_PERMISSION}"
-    return DELEGATED_SCOPE
-
-
-def has_excel_preview_scope(scope: object) -> bool:
-    return isinstance(scope, str) and any(
-        value in {EXCEL_PREVIEW_PERMISSION, f"https://graph.microsoft.com/{EXCEL_PREVIEW_PERMISSION}"}
-        for value in scope.split()
-    )
-
-
 SharePointSiteId = Annotated[str, Field(max_length=512, pattern=r"^[A-Za-z0-9.-]+,[A-Za-z0-9-]+,[A-Za-z0-9-]+$")]
 SharePointListId = Annotated[str, Field(max_length=128, pattern=r"^[A-Za-z0-9-]+$")]
 SharePointColumnName = Annotated[str, Field(max_length=128, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")]
@@ -54,20 +38,11 @@ class SharePointCredential(WireModel):
     client_secret_encrypted: str = Field(min_length=1, repr=False)
 
 
-class SharePointDeltaState(WireModel):
-    link: str = Field(min_length=1, max_length=32768, repr=False)
-    item_id: str | None = Field(default=None, max_length=512)
-    empty_ipc: Base64Bytes = Field(max_length=262144, repr=False)
-
-
 class SharePointReadSettings(SharePointCredential):
     drive_id: str | None = Field(default=None, min_length=1, max_length=512, pattern=r"^[A-Za-z0-9_!.-]+$")
     file_path: str | None = Field(default=None, min_length=1)
     list_source: SharePointListSource | None = None
-    schema_only: bool = False
-    incremental: bool = False
-    delta_state: SharePointDeltaState | None = Field(default=None, repr=False)
-    excel_column_preview: bool = False
+
     sheet_name: str | None = Field(default=None, min_length=1)
     csv_delimiter: str = Field(default=",", pattern=r"^[\x20-\x7e\t]$")
     flowfile_flow_id: int = 1
@@ -76,8 +51,6 @@ class SharePointReadSettings(SharePointCredential):
     @model_validator(mode="after")
     def validate_source(self):
         validate_read_target(self.drive_id, self.file_path, self.list_source)
-        if self.incremental and (self.schema_only or not is_incremental_file(self.file_path)):
-            raise ValueError("Incremental reads require an exact CSV, JSON or Parquet file.")
         return self
 
 
@@ -99,7 +72,7 @@ class SharePointWriteTarget(WireModel):
     drive_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_!.-]{1,512}$")
     file_path: str | None = Field(default=None, min_length=1, max_length=2048)
     format: Literal["csv", "xlsx", "parquet"] | None = None
-    conflict_mode: Literal["overwrite", "error", "append_suffix", "update", "append"] = "error"
+    conflict_mode: Literal["overwrite", "error", "append_suffix"] = "error"
     sheet_name: str | None = Field(default=None, min_length=1, max_length=31, pattern=r"^[^\[\]:*?/\\\x00-\x1f]+$")
     write_when_empty: bool = False
     list_target: SharePointListTarget | None = None
@@ -107,9 +80,9 @@ class SharePointWriteTarget(WireModel):
     @model_validator(mode="after")
     def validate_target(self):
         if self.list_target is None and self.drive_id and self.file_path and self.format:
-            if self.format == "xlsx" or (self.conflict_mode not in {"update", "append"} and self.sheet_name is None):
+            if self.format == "xlsx" or self.sheet_name is None:
                 return self
-            raise ValueError("Sheet name, Update sheet and Append rows are only available for Excel output.")
+            raise ValueError("Sheet name is only available for Excel output.")
         if (self.list_target is not None and self.drive_id is None and self.file_path is None
                 and self.format is None and self.conflict_mode == "error" and self.sheet_name is None
                 and not self.write_when_empty):
@@ -188,62 +161,6 @@ def is_file_glob(file_path: str) -> bool:
     return "*" in file_path or "?" in file_path
 
 
-def is_incremental_file(file_path: str | None) -> bool:
-    return bool(file_path and not is_file_glob(file_path) and file_path.lower().endswith((".csv", ".json", ".parquet")))
-
-
-def graph_drive_delta(client: httpx.Client, drive_id: str, token: str, link: str | None):
-    base = httpx.URL(f"https://graph.microsoft.com/v1.0/drives/{quote(drive_id, safe='')}/root/delta")
-    label = "SharePoint delta query"
-    paths = (base.path, base.path.removesuffix("/root/delta") + "/delta")
-
-    def checked(value: str) -> httpx.URL:
-        try:
-            if not isinstance(value, str) or not value or len(value) > 32768:
-                raise ValueError
-            url = httpx.URL(value)
-            query_form = url.path in paths and bool(url.query)
-            function_form = not url.query and any(
-                re.fullmatch(re.escape(path) + r"\(token=[^/\\?#()]+\)", url.path) for path in paths
-            )
-            if (url.scheme != "https" or url.netloc != base.netloc or url.userinfo or
-                    url.fragment or not (query_form or function_form)):
-                raise ValueError
-            return url
-        except (TypeError, ValueError, httpx.InvalidURL):
-            raise SharePointReadError(
-                "Microsoft Graph returned an invalid continuation for SharePoint delta."
-            ) from None
-
-    url = checked(link) if link is not None else base.copy_merge_params({"token": "latest"})
-    entries = {}
-    for _ in range(100):
-        response = request(client, "GET", str(url), label, headers={"Authorization": f"Bearer {token}"})
-        if response.status_code == 410:
-            raise SharePointReadError(
-                "The SharePoint delta cursor expired. Reset it explicitly to read the file again."
-            )
-        check_status(response, label)
-        try:
-            page = response.json()
-            items = page["value"]
-            if not isinstance(items, list):
-                raise ValueError
-            for item in items:
-                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
-                    raise ValueError
-                entries[item["id"]] = item
-            has_next = "@odata.nextLink" in page
-            if has_next == ("@odata.deltaLink" in page):
-                raise ValueError
-        except (KeyError, TypeError, ValueError):
-            raise SharePointReadError("Microsoft Graph returned invalid SharePoint delta metadata.") from None
-        if not has_next:
-            return entries, str(checked(page["@odata.deltaLink"]))
-        url = checked(page["@odata.nextLink"])
-    raise SharePointReadError("The SharePoint delta query exceeded its page limit; the cursor was not advanced.")
-
-
 def _certificate_assertion(pem: str, endpoint: str, client_id: str) -> str:
     try:
         certificate_pem = re.search(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", pem, re.S)
@@ -276,7 +193,6 @@ def _certificate_assertion(pem: str, endpoint: str, client_id: str) -> str:
 
 def acquire_token(
     client: httpx.Client, tenant_id: str, client_id: str, credential: str, *, auth_method: str = "client_secret",
-    excel_column_preview: bool = False,
 ) -> str:
     try:
         tenant = UUID(tenant_id)
@@ -291,7 +207,7 @@ def acquire_token(
         data["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
         data["client_assertion"] = _certificate_assertion(credential, endpoint, client_id)
     elif auth_method == "delegated":
-        data.update(grant_type="refresh_token", refresh_token=credential, scope=delegated_scope(excel_column_preview))
+        data.update(grant_type="refresh_token", refresh_token=credential, scope=DELEGATED_SCOPE)
     else:
         raise SharePointReadError("Unsupported SharePoint authentication method.")
 
@@ -321,9 +237,6 @@ def acquire_token(
         raise SharePointReadError("Microsoft token response did not contain an access token.") from None
     if not isinstance(token, str) or not token or not token.isascii() or not token.isprintable() or " " in token:
         raise SharePointReadError("Microsoft token response did not contain a valid access token.")
-    if excel_column_preview and not has_excel_preview_scope(payload.get("scope")):
-        raise SharePointReadError("Microsoft did not grant Excel preview permission.")
-
     return token
 
 

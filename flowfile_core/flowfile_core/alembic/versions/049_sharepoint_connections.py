@@ -18,8 +18,9 @@ def upgrade() -> None:
         sa.Column("client_id", sa.String(), nullable=False),
         sa.Column("default_site_url", sa.String()),
         sa.Column("auth_method", sa.String(), nullable=False),
-        sa.Column("credential_secret_id", sa.Integer(), sa.ForeignKey("secrets.id"), nullable=False),
+        sa.Column("credential_encrypted", sa.Text(), nullable=False),
         sa.Column("user_id", sa.Integer(), sa.ForeignKey("users.id"), nullable=False),
+        sqlite_autoincrement=True,
     )
 
 

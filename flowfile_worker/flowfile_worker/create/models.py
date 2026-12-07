@@ -106,6 +106,12 @@ class InputIpcStreamTable(InputTableBase):
     file_type: Literal["ipc_stream"] = "ipc_stream"
 
 
+class InputYxdbTable(InputTableBase):
+    """Defines settings for reading an Alteryx ``.yxdb`` file (classic or AMP engine), read by ``flowfile_yxdb``."""
+
+    file_type: Literal["yxdb"] = "yxdb"
+
+
 InputTableSettings = Annotated[
     InputCsvTable
     | InputJsonTable
@@ -114,7 +120,8 @@ InputTableSettings = Annotated[
     | InputIpcTable
     | InputNdjsonTable
     | InputAvroTable
-    | InputIpcStreamTable,
+    | InputIpcStreamTable
+    | InputYxdbTable,
     Field(discriminator="file_type"),
 ]
 
@@ -134,7 +141,7 @@ class ReceivedTable(WireModel):
     scan_mode: Literal["single_file", "directory"] = "single_file"
     include_file_paths: str | None = None
 
-    file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream"]
+    file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"]
 
     table_settings: InputTableSettings
 
@@ -151,7 +158,7 @@ class ReceivedTable(WireModel):
     def create_from_path(
         cls,
         path: str,
-        file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream"] = "csv",
+        file_type: Literal["csv", "json", "parquet", "excel", "ipc", "ndjson", "avro", "ipc_stream", "yxdb"] = "csv",
     ):
         """Creates an instance from a file path string."""
         filename = Path(path).name
@@ -165,6 +172,7 @@ class ReceivedTable(WireModel):
             "ndjson": InputNdjsonTable(),
             "avro": InputAvroTable(),
             "ipc_stream": InputIpcStreamTable(),
+            "yxdb": InputYxdbTable(),
         }
 
         return cls(
@@ -210,6 +218,7 @@ class ReceivedTable(WireModel):
                 "ndjson": InputNdjsonTable(),
                 "avro": InputAvroTable(),
                 "ipc_stream": InputIpcStreamTable(),
+                "yxdb": InputYxdbTable(),
             }
             return settings_map.get(file_type, InputCsvTable())
 

@@ -729,7 +729,7 @@ describe("useFlowExecution.runFlow", () => {
     },
   );
 
-  it("keeps Cancel visible during cancellation and disables it only for the POST", () => {
+  it("keeps Stop visible during cancellation and disables it only for the POST", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const source = readFileSync(
       new URL("../components/layout/Header/run.vue", import.meta.url),
@@ -737,21 +737,27 @@ describe("useFlowExecution.runFlow", () => {
     );
     const template = source.split("<template>")[1].split("</template>")[0];
     const render = compile(template) as unknown as (context: object, cache: unknown[]) => VNode;
+    const stopButton = (pending: boolean, stopReady: boolean): VNode =>
+      (
+        render(
+          {
+            nodeStore: { isRunning: true },
+            isCancelling: true,
+            cancelPending: pending,
+            stopReady,
+            runFlow: vi.fn(),
+            cancelFlow: vi.fn(),
+          },
+          [],
+        ).children as VNode[]
+      )[0];
     for (const pending of [false, true]) {
-      const tree = render(
-        {
-          nodeStore: { isRunning: true },
-          isCancelling: true,
-          cancelPending: pending,
-          runFlow: vi.fn(),
-          cancelFlow: vi.fn(),
-        },
-        [],
-      );
-      const cancel = (tree.children as VNode[])[1];
-      expect(cancel.type).toBe("el-button");
-      expect(cancel.props?.disabled).toBe(pending);
+      const stop = stopButton(pending, true);
+      expect(stop.type).toBe("button");
+      expect(stop.props?.class).toContain("run-btn--stop");
+      expect(stop.props?.disabled).toBe(pending);
     }
+    expect(stopButton(false, false).props?.disabled).toBe(true);
   });
 
   it("does not send another cancel request while one is pending", async () => {

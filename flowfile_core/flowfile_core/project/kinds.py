@@ -26,7 +26,8 @@ from flowfile_core.project.normalize import atomic_write
 
 @dataclass
 class ExportContext:
-    """What a kind's export reads: the session, the project's owner and the kinds the project lists.
+    """What a kind's export reads: the session, the project's owner, the kinds the project lists and whether it
+    tracks the flows of the General catalog (``ProjectManifest.track_general_flows``).
 
     ``kinds`` of ``None`` exports every registered kind. ``memo`` lives as long as the context: the kinds of one
     snapshot share it, so the schedule kind reuses the flow kind's file names, and the deletes of one kind share
@@ -36,6 +37,7 @@ class ExportContext:
     owner_id: int
     kinds: frozenset[str] | None = None
     memo: dict = field(default_factory=dict)
+    track_general_flows: bool = True
 
 
 @dataclass(frozen=True)

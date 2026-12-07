@@ -1,181 +1,181 @@
 import {
   CATALOG_TAB_GROUP_KEYS,
-  catalogTabsInSection,
-  type CatalogTabDef,
+  catalogTabs,
+  type CatalogTabGroup,
 } from "../../../views/CatalogView/catalogTabs";
+import { AI_SETTINGS_GROUP_KEY } from "../../../views/AiSettingsView/aiSettingsTabs";
 import {
-  AI_SETTINGS_GROUP_KEY,
-  aiSettingsTabs,
-} from "../../../views/AiSettingsView/aiSettingsTabs";
-import { COMPUTE_TAB_GROUP_KEYS, computeTabs } from "../../../views/ComputeView/computeTabs";
-import { connectionTypes } from "../../../views/ConnectionsView/connectionTypes";
+  COMPUTE_TAB_GROUP_KEYS,
+  computeTabs,
+  type ComputeTabGroup,
+} from "../../../views/ComputeView/computeTabs";
 
-export interface INavigationRoute {
-  name: string;
-  displayName: string;
-  meta: { icon: string };
-  children?: INavigationRoute[];
-  // Query carried into the resolved route (el-menu router mode) — lets children
-  // share a route name but target different ?tab= values.
-  query?: Record<string, string>;
-  // Unique el-menu index; falls back to `name` when absent. Required when several
-  // entries resolve to the same route name.
-  index?: string;
-  disabled?: boolean;
+/** A ?tab= value a row stands for, with who may see that tab. */
+export interface NavTab {
+  key: string;
   requiresAdmin?: boolean;
-  // An admin entry that everyone sees on a server that belongs to a hub (computeTabs.showsTab).
+  // An admin tab that everyone sees on a server that belongs to a hub (computeTabs.showsTab).
   onJoinedServer?: boolean;
-  hideInElectron?: boolean;
-  dockerOnly?: boolean;
-  // Status-colored dot overlaid on the item's icon (e.g. project sync state).
-  // Injected at render time, not part of the static route table.
-  statusDot?: string;
-  // Collapsible section this child belongs to in the sidebar sub-menu; adjacent
-  // children sharing a key render under one toggleable group header.
-  group?: { key: string; labelKey: string };
 }
 
-type NavGroup = INavigationRoute["group"];
+export interface NavItem {
+  // Unique in the menu; also the row's data-testid suffix.
+  key: string;
+  // Route name the row opens.
+  name: string;
+  labelKey: string;
+  icon: string;
+  // The page tabs the row is lit on; it opens the first one the person may see. Absent: lit on every tab.
+  tabs?: NavTab[];
+  // Where a row without `tabs` lands.
+  query?: Record<string, string>;
+  requiresAdmin?: boolean;
+  hideInElectron?: boolean;
+  dockerOnly?: boolean;
+}
 
-const catalogChild = (t: CatalogTabDef, group?: NavGroup): INavigationRoute => ({
-  name: "catalog",
-  index: `catalog:${t.key}`,
-  query: { tab: t.key },
-  displayName: t.sidebarKey,
-  meta: { icon: t.icon },
-  group,
-});
+export interface NavSection {
+  key: string;
+  // Null for the unheaded rows at the top.
+  labelKey: string | null;
+  // What a headed section shows in the menu folded to icons, where it stands for its rows.
+  icon?: string;
+  items: NavItem[];
+}
 
-const extensionsGroup: NavGroup = { key: "extensions", labelKey: "menu.settingsGroupExtensions" };
-const workspaceGroup: NavGroup = { key: "workspace", labelKey: "menu.settingsGroupWorkspace" };
+const catalogRows = (group: CatalogTabGroup): NavItem[] =>
+  catalogTabs
+    .filter((t) => t.group === group)
+    .map((t) => ({
+      key: t.key,
+      name: "catalog",
+      labelKey: t.sidebarKey,
+      icon: t.icon,
+      tabs: [{ key: t.key }],
+    }));
 
-// The rail is organised by intent (build, catalog, settings) rather than by backend
-// subsystem; admin-only and docker-only entries all live under Settings.
-export default {
-  root: {
-    name: "/",
-    displayName: "navigationRoutes.home",
+// The browse tabs share one row: Favorites is reached from the catalog page's own tab bar.
+const browseRow = (): NavItem => {
+  const [first, ...rest] = catalogRows("browse");
+  return { ...first, tabs: [...(first.tabs ?? []), ...rest.flatMap((r) => r.tabs ?? [])] };
+};
+
+const COMPUTE_ROWS: Record<ComputeTabGroup, Pick<NavItem, "key" | "labelKey" | "icon">> = {
+  execution: {
+    key: "compute",
+    labelKey: COMPUTE_TAB_GROUP_KEYS.execution,
+    icon: "fa-solid fa-server",
   },
-  routes: [
-    {
-      name: "home",
-      displayName: "menu.home",
-      meta: {
-        icon: "fa-solid fa-house",
-      },
-    },
-    {
-      name: "designer",
-      displayName: "menu.designer",
-      meta: {
+  preferences: {
+    key: "preferences",
+    labelKey: COMPUTE_TAB_GROUP_KEYS.preferences,
+    icon: "fa-solid fa-sliders",
+  },
+};
+
+// One row per group of the Compute page, whose tab bar shows that group's tabs.
+const computeRows = (): NavItem[] =>
+  (Object.keys(COMPUTE_ROWS) as ComputeTabGroup[]).map((group) => ({
+    ...COMPUTE_ROWS[group],
+    name: "compute",
+    tabs: computeTabs
+      .filter((t) => t.group === group)
+      .map((t) => ({
+        key: t.key,
+        requiresAdmin: t.requiresAdmin,
+        onJoinedServer: t.onJoinedServer,
+      })),
+  }));
+
+// One row per page: a page's own tab bar holds its sub-pages (connection types, AI tabs, compute tabs).
+export const navSections: NavSection[] = [
+  {
+    key: "main",
+    labelKey: null,
+    items: [
+      { key: "home", name: "home", labelKey: "menu.home", icon: "fa-solid fa-house" },
+      {
+        key: "designer",
+        name: "designer",
+        labelKey: "menu.designer",
         icon: "fa-solid fa-diagram-project",
       },
-    },
-    {
-      name: "catalog",
-      displayName: "menu.catalog",
-      meta: {
-        icon: "fa-solid fa-folder-tree",
+    ],
+  },
+  {
+    key: "catalog",
+    labelKey: CATALOG_TAB_GROUP_KEYS.browse,
+    icon: "fa-solid fa-folder-tree",
+    items: [browseRow(), ...catalogRows("analyze")],
+  },
+  {
+    key: "operate",
+    labelKey: CATALOG_TAB_GROUP_KEYS.operate,
+    icon: "fa-solid fa-clock-rotate-left",
+    items: catalogRows("operate"),
+  },
+  {
+    key: "extend",
+    labelKey: CATALOG_TAB_GROUP_KEYS.extend,
+    icon: "fa-solid fa-puzzle-piece",
+    items: [
+      {
+        key: "nodeDesigner",
+        name: "nodeDesigner",
+        labelKey: "menu.nodeDesigner",
+        icon: "fa-solid fa-puzzle-piece",
       },
-      // Clicking the parent itself opens the catalog browse / tree view.
-      query: { tab: "catalog" },
-      children: catalogTabsInSection("catalog").map((t) =>
-        catalogChild(t, { key: t.group, labelKey: CATALOG_TAB_GROUP_KEYS[t.group] }),
-      ),
-    },
-    {
-      name: "connections",
-      index: "settings",
-      displayName: "menu.settings",
-      meta: {
-        icon: "fa-solid fa-gear",
+      ...catalogRows("extend"),
+    ],
+  },
+  {
+    key: "settings",
+    labelKey: "menu.settings",
+    icon: "fa-solid fa-gear",
+    items: [
+      {
+        key: "connections",
+        name: "connections",
+        labelKey: "menu.connections",
+        icon: "fa-solid fa-link",
+        query: { tab: "overview" },
       },
-      query: { tab: "overview" },
-      children: [
-        {
-          name: "connections",
-          displayName: "menu.connectionsAll",
-          meta: { icon: "fa-solid fa-link" },
-          group: { key: "connections", labelKey: "menu.settingsGroupConnections" },
-          // Nested level: the title opens the overview, the entries one connection type each.
-          query: { tab: "overview" },
-          children: [
-            {
-              name: "connections",
-              index: "connections:overview",
-              query: { tab: "overview" },
-              displayName: "menu.connectionsOverview",
-              meta: { icon: "fa-solid fa-grip" },
-            },
-            ...connectionTypes.map(
-              (t): INavigationRoute => ({
-                name: "connections",
-                index: `connections:${t.key}`,
-                query: { tab: t.key },
-                displayName: t.sidebarKey,
-                meta: { icon: t.icon },
-              }),
-            ),
-          ],
-        },
-        ...aiSettingsTabs.map(
-          (t): INavigationRoute => ({
-            name: "ai",
-            index: `ai:${t.key}`,
-            query: { tab: t.key },
-            displayName: t.sidebarKey,
-            meta: { icon: t.icon },
-            group: { key: "ai", labelKey: AI_SETTINGS_GROUP_KEY },
-          }),
-        ),
-        ...computeTabs.map(
-          (t): INavigationRoute => ({
-            name: "compute",
-            index: `compute:${t.key}`,
-            query: { tab: t.key },
-            displayName: t.sidebarKey,
-            meta: { icon: t.icon },
-            requiresAdmin: t.requiresAdmin,
-            onJoinedServer: t.onJoinedServer,
-            group: { key: t.group, labelKey: COMPUTE_TAB_GROUP_KEYS[t.group] },
-          }),
-        ),
-        {
-          name: "nodeDesigner",
-          displayName: "menu.nodeDesigner",
-          meta: { icon: "fa-solid fa-puzzle-piece" },
-          group: extensionsGroup,
-        },
-        ...catalogTabsInSection("extend").map((t) => catalogChild(t, extensionsGroup)),
-        {
-          name: "project",
-          displayName: "menu.project",
-          meta: { icon: "fa-solid fa-code-branch" },
-          group: workspaceGroup,
-        },
-        {
-          name: "workspace",
-          displayName: "menu.workspace",
-          meta: { icon: "fa-solid fa-folder-open" },
-          dockerOnly: true,
-          group: workspaceGroup,
-        },
-        {
-          name: "groups",
-          displayName: "menu.groups",
-          meta: { icon: "fa-solid fa-user-group" },
-          dockerOnly: true,
-          group: workspaceGroup,
-        },
-        {
-          name: "admin",
-          displayName: "menu.admin",
-          meta: { icon: "fa-solid fa-users-cog" },
-          requiresAdmin: true,
-          hideInElectron: true,
-          group: workspaceGroup,
-        },
-      ],
-    },
-  ] as INavigationRoute[],
-};
+      {
+        key: "ai",
+        name: "ai",
+        labelKey: AI_SETTINGS_GROUP_KEY,
+        icon: "fa-solid fa-wand-magic-sparkles",
+        query: { tab: "providers" },
+      },
+      ...computeRows(),
+      {
+        key: "project",
+        name: "project",
+        labelKey: "menu.project",
+        icon: "fa-solid fa-code-branch",
+      },
+      {
+        key: "workspace",
+        name: "workspace",
+        labelKey: "menu.workspace",
+        icon: "fa-solid fa-folder-open",
+        dockerOnly: true,
+      },
+      {
+        key: "groups",
+        name: "groups",
+        labelKey: "menu.groups",
+        icon: "fa-solid fa-user-group",
+        dockerOnly: true,
+      },
+      {
+        key: "admin",
+        name: "admin",
+        labelKey: "menu.admin",
+        icon: "fa-solid fa-users-cog",
+        requiresAdmin: true,
+        hideInElectron: true,
+      },
+    ],
+  },
+];
