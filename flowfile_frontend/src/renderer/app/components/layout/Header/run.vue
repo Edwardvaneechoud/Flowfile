@@ -144,19 +144,12 @@ defineExpose({
 }
 
 .run-btn--stop {
-  border-color: var(--color-danger-hover);
+  border-color: var(--color-danger-dark);
   background: transparent;
-  color: var(--color-danger-hover);
+  color: var(--color-danger-dark);
 }
 
 .run-btn--stop:hover:not(:disabled) {
-  border-color: var(--color-danger-hover);
   background: var(--color-danger-light);
-}
-
-:global([data-theme="dark"]) .run-btn--stop,
-:global([data-theme="dark"]) .run-btn--stop:hover:not(:disabled) {
-  border-color: #f87171;
-  color: #f87171;
 }
 </style>
