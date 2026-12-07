@@ -426,9 +426,12 @@ def kernel_tables(user_id: int, namespace_id: int) -> list[CatalogTableOut]:
 
 
 def kernel_table(user_id: int, reference: str, namespace_id: int | None = None) -> CatalogTableOut | None:
-    """The remote table a notebook cell names by ``reference``, as ``kernel_tables`` lists it; ``None`` when none."""
+    """The remote table a notebook cell names by ``reference``, as ``kernel_tables`` lists it; ``None`` when none.
+
+    ``namespace_id`` is where a bare name is looked for; a qualified name names its own schema, as a local one does
+    (``TableService.resolve_table``), since a kernel sends its default schema with every name."""
     name = plain_reference(reference)
-    if namespace_id is not None:
+    if namespace_id is not None and "." not in name:
         return next((table for table in kernel_tables(user_id, namespace_id) if table.name == name), None)
     found = _sql_names(_kernel_tree(user_id)).get(name)
     return found.model_copy(update={"table_type": "virtual"}) if found is not None else None

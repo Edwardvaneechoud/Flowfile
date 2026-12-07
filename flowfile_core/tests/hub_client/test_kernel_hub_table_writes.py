@@ -132,6 +132,20 @@ def test_on_a_joined_server_a_kernel_is_given_the_hubs_default_schema(hub, kerne
     assert resp.status_code == 422 and resp.json()["detail"] == NO_REMOTE_DEFAULT_SCHEMA
 
 
+def test_a_full_name_names_its_own_hub_schema_and_a_bare_name_the_default_one(hub, kernel):
+    other = hub.fake.seed_schema(hub.fake._root(hub.sales["id"]), "other")
+    full_name = f"{hub.fake._full_name(hub.sales['id'])}.orders"
+    client = TestClient(main.app)
+
+    def resolve(q: str, namespace_id: int):
+        params = {"q": q, "namespace_id": namespace_id}
+        return client.get("/catalog/tables/resolve", params=params, headers=kernel.headers)
+
+    assert resolve(full_name, -other["id"]).json()["table"]["id"] == -hub.orders["id"]
+    assert resolve("orders", -hub.sales["id"]).json()["table"]["id"] == -hub.orders["id"]
+    assert resolve("orders", -other["id"]).status_code == 404
+
+
 def test_off_a_joined_server_a_kernel_keeps_this_installs_default_schema(hub, kernel):
     hub.fake.default_namespace_id = hub.sales["id"]
 
