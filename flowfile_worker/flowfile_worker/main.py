@@ -75,6 +75,8 @@ app.include_router(router)
 app.include_router(streaming_router)
 app.include_router(protocol_router)
 app.include_router(v1_streaming_router)
+for _extension_router, _extension_prefix in server_extension.call("routers", "worker", default=()):
+    app.include_router(_extension_router, prefix=_extension_prefix, tags=["server_extension"])
 
 
 @app.exception_handler(RequestValidationError)

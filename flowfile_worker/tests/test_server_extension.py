@@ -1,9 +1,12 @@
-"""The worker asks its server's extension at four points and nowhere else: who else may call it, what runs while it
-serves, the last step before it serves, which may answer the socket to serve on, and what opens a sealed credential.
-A spawned child loads the extension only when it opens one."""
+"""The worker asks its server's extension at five points and nowhere else: which routes it serves, who else may call
+it, what runs while it serves, the last step before it serves, which may answer the socket to serve on, and what opens
+a sealed credential. A spawned child loads the extension only when it opens one."""
 
 import multiprocessing
+import os
 import socket
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -159,3 +162,29 @@ def test_a_spawned_child_loads_the_extension_only_to_open_a_sealed_credential(mo
 
     assert loaded_at_import is False
     assert (loaded, opened) == (TOY, "opened by the toy")
+
+
+@pytest.mark.parametrize("named,mounted", [(TOY, True), (None, False)], ids=["named", "not named"])
+def test_the_worker_mounts_the_routes_of_the_extension_its_configuration_names_and_of_no_other(tmp_path, named, mounted):
+    code = (
+        "import flowfile_worker.main as worker_main\n"
+        "from fastapi.testclient import TestClient\n"
+        "answer = TestClient(worker_main.app).get('/toy/hello')\n"
+        "print(answer.status_code, answer.json())\n"
+    )
+    env = {
+        **os.environ,
+        "FLOWFILE_STORAGE_DIR": str(tmp_path / "storage"),
+        "FLOWFILE_USER_DATA_DIR": str(tmp_path / "user"),
+        "FLOWFILE_TELEMETRY": "0",
+        "TESTING": "True",
+    }
+    env.pop(server_extension.VARIABLE, None)
+    if named:
+        env[server_extension.VARIABLE] = named
+
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=600)
+
+    assert done.returncode == 0, done.stderr
+    last = done.stdout.strip().splitlines()[-1]
+    assert last == ("200 {'toy': 'worker'}" if mounted else "404 {'detail': 'Not Found'}")
