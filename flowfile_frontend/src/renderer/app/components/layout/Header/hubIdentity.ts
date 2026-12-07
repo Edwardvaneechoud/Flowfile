@@ -32,6 +32,12 @@ export function hubIdentity(connection: HubConnection | null): HubIdentity | nul
   };
 }
 
+/** The letter in the identity's circle: the first of who is signed in, else of the hub's name. */
+export function hubIdentityInitial(identity: HubIdentity): string {
+  const name = (identity.who ?? "").trim() || identity.where.trim();
+  return name.charAt(0).toUpperCase();
+}
+
 /** The header's tooltip: who, through which hub, and that a click opens it. */
 export function hubIdentityTitle(identity: HubIdentity): string {
   const signedIn = identity.who

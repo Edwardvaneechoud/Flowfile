@@ -1,30 +1,31 @@
 <template>
-  <button
-    v-if="identity"
-    type="button"
-    class="header-btn hub-identity"
-    data-testid="hub-identity"
-    :title="title"
-    :aria-label="title"
-    @click="openHub"
-  >
-    <i class="fa-solid fa-building hub-identity__icon" aria-hidden="true"></i>
-    <span v-if="identity.who" class="hub-identity__who">{{ identity.who }}</span>
-    <span v-if="identity.who" class="hub-identity__dot" aria-hidden="true">·</span>
-    <span class="hub-identity__where">{{ identity.where }}</span>
-    <span class="material-icons hub-identity__open" aria-hidden="true">open_in_new</span>
-  </button>
+  <div v-if="identity" class="hub-identity-wrap">
+    <span class="hub-identity__sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class="hub-identity"
+      data-testid="hub-identity"
+      :title="title"
+      :aria-label="title"
+      @click="openHub"
+    >
+      <span class="hub-identity__avatar" aria-hidden="true">{{ initial }}</span>
+      <span v-if="identity.who" class="hub-identity__who">{{ identity.who }}</span>
+      <span class="hub-identity__where">{{ identity.where }}</span>
+    </button>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
 import { desktop } from "../../../../lib/desktop";
 import { useHubConnectionStore } from "../../../stores/hub-connection-store";
-import { hubIdentity, hubIdentityTitle } from "./hubIdentity";
+import { hubIdentity, hubIdentityInitial, hubIdentityTitle } from "./hubIdentity";
 
 const hub = useHubConnectionStore();
 const identity = computed(() => hubIdentity(hub.connection));
 const title = computed(() => (identity.value ? hubIdentityTitle(identity.value) : ""));
+const initial = computed(() => (identity.value ? hubIdentityInitial(identity.value) : ""));
 
 onMounted(() => void hub.load());
 
@@ -34,38 +35,71 @@ const openHub = () => {
 </script>
 
 <style scoped>
+.hub-identity-wrap {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.hub-identity__sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--spacing-1-5);
+  background: var(--color-border-primary);
+}
+
 .hub-identity {
-  max-width: 320px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+  max-width: 280px;
+  height: 30px;
+  padding: 0 var(--spacing-2) 0 var(--spacing-1);
+  border: 0;
+  border-radius: var(--border-radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
   font-family: var(--font-family-base);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
 }
 
 .hub-identity:hover {
-  border-color: var(--el-color-primary, #409eff);
+  background: var(--color-background-soft);
 }
 
-.hub-identity__icon {
-  font-size: 11px;
-  color: var(--el-color-primary, #409eff);
+.hub-identity:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.hub-identity__avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-dark);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
 }
 
 .hub-identity__who {
   font-weight: var(--font-weight-medium);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.hub-identity__dot,
-.hub-identity__where {
-  color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 
 .hub-identity__where {
+  color: var(--color-text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.hub-identity__open {
-  font-size: 13px;
-  color: var(--color-text-secondary);
+  white-space: nowrap;
 }
 </style>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { desktop, none } from "../../../__fixtures__/hubConnection";
-import { hubAddress, hubIdentity, hubIdentityTitle } from "./hubIdentity";
+import { hubAddress, hubIdentity, hubIdentityInitial, hubIdentityTitle } from "./hubIdentity";
 
 describe("the header's who and where", () => {
   it("says nothing on a desktop with no hub", () => {
@@ -32,6 +32,13 @@ describe("the header's who and where", () => {
     expect(hubIdentityTitle(hubIdentity(desktop)!)).toBe(
       "Signed in as Ana Lima through Acme Data. Open the hub.",
     );
+  });
+
+  it("puts who is signed in in the circle, else the hub's name", () => {
+    expect(hubIdentityInitial(hubIdentity(desktop)!)).toBe("A");
+    expect(
+      hubIdentityInitial(hubIdentity({ ...desktop, account: null, org_name: "oneding" })!),
+    ).toBe("O");
   });
 
   it("keeps an address it cannot parse as given", () => {

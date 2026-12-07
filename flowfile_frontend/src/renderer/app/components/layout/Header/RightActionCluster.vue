@@ -4,7 +4,6 @@
 // rightCluster ref's exposed runFlow / openSettings methods.
 
 import { computed, ref } from "vue";
-import { View, Minus } from "@element-plus/icons-vue";
 import { useNodeStore } from "../../../stores/column-store";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useItemStore } from "../../common/DraggableItem/stateStore";
@@ -62,60 +61,59 @@ defineExpose({
 
     <pop-over content="Toggle Code Generator" placement="bottom">
       <button
-        class="header-btn action-btn"
+        class="header-btn"
         data-tutorial="generate-code-btn"
-        :class="{ active: nodeStore.showCodeGenerator }"
+        :class="{ 'is-on': nodeStore.showCodeGenerator }"
         :aria-label="nodeStore.showCodeGenerator ? 'Hide Code Generator' : 'Show Code Generator'"
         :aria-pressed="nodeStore.showCodeGenerator"
         type="button"
         @click="toggleCodeGenerator"
       >
-        <span class="material-icons btn-icon" aria-hidden="true">code</span>
-        <span class="btn-text">Code</span>
+        <span class="material-icons" aria-hidden="true">code</span>
+        <span class="header-btn__label">Code</span>
       </button>
     </pop-over>
 
-    <pop-over content="Run flow (⌘E)" placement="bottom">
-      <run-button ref="runButton" :flow-id="nodeStore.flow_id" data-tutorial="run-btn" />
-    </pop-over>
-
-    <span class="cluster-separator" aria-hidden="true" />
-
-    <pop-over content="Share as a browser link" placement="bottom">
-      <button
-        class="header-btn action-btn action-btn--icon-only"
-        type="button"
-        aria-label="Share flow as a browser link"
-        @click="showShareLink = true"
-      >
-        <span class="material-icons btn-icon" aria-hidden="true">link</span>
-      </button>
-    </pop-over>
-
-    <pop-over content="Flow settings (⌘,)" placement="bottom">
-      <button
-        class="header-btn action-btn action-btn--icon-only"
-        data-tutorial="settings-btn"
-        type="button"
-        aria-label="Flow settings"
-        @click="openSettings"
-      >
-        <span class="material-icons btn-icon" aria-hidden="true">settings</span>
-      </button>
-    </pop-over>
+    <span class="header-sep" aria-hidden="true" />
 
     <pop-over content="Show or hide logs and status" placement="bottom">
       <button
-        class="header-btn action-btn action-btn--icon-only"
-        :class="{ active: showFlowResult }"
+        class="header-btn header-btn--icon"
+        :class="{ 'is-on': showFlowResult }"
         type="button"
         :aria-label="showFlowResult ? 'Hide results panel' : 'Show results panel'"
         :aria-pressed="showFlowResult"
         @click="toggleResults"
       >
-        <el-icon v-if="!showFlowResult"><View /></el-icon>
-        <el-icon v-else><Minus /></el-icon>
+        <span class="material-icons" aria-hidden="true">terminal</span>
       </button>
+    </pop-over>
+
+    <pop-over content="Flow settings (⌘,)" placement="bottom">
+      <button
+        class="header-btn header-btn--icon"
+        data-tutorial="settings-btn"
+        type="button"
+        aria-label="Flow settings"
+        @click="openSettings"
+      >
+        <span class="material-icons" aria-hidden="true">tune</span>
+      </button>
+    </pop-over>
+
+    <pop-over content="Share as a browser link" placement="bottom">
+      <button
+        class="header-btn header-btn--icon"
+        type="button"
+        aria-label="Share flow as a browser link"
+        @click="showShareLink = true"
+      >
+        <span class="material-icons" aria-hidden="true">link</span>
+      </button>
+    </pop-over>
+
+    <pop-over content="Run flow (⌘E)" placement="bottom">
+      <run-button ref="runButton" :flow-id="nodeStore.flow_id" data-tutorial="run-btn" />
     </pop-over>
 
     <share-link-dialog v-if="showShareLink" v-model="showShareLink" />
@@ -126,64 +124,8 @@ defineExpose({
 .right-cluster {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-2);
-  height: 50px;
-  padding-right: var(--spacing-3);
+  gap: 2px;
+  height: 100%;
   font-family: var(--font-family-base);
-}
-
-.action-btn:hover {
-  background-color: var(--color-background-tertiary);
-  border-color: var(--color-border-secondary);
-}
-
-.action-btn:active {
-  transform: translateY(1px);
-  box-shadow: none;
-}
-
-.action-btn.active {
-  background-color: var(--color-accent-subtle);
-  border-color: var(--color-accent);
-  color: var(--color-accent);
-}
-
-.action-btn--icon-only {
-  padding: 0;
-  min-width: 28px;
-  justify-content: center;
-}
-
-.btn-icon {
-  font-size: 14px;
-  color: var(--color-text-secondary);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-}
-
-.action-btn:hover .btn-icon {
-  color: var(--color-text-primary);
-}
-
-.action-btn.active .btn-icon {
-  color: var(--color-accent);
-}
-
-.btn-text {
-  white-space: nowrap;
-}
-
-.cluster-separator {
-  display: inline-block;
-  width: 1px;
-  height: 20px;
-  background: var(--color-border-primary);
-  margin: 0 var(--spacing-1);
-}
-
-.action-btn--icon-only :deep(.el-icon) {
-  font-size: 14px;
-  line-height: 1;
 }
 </style>

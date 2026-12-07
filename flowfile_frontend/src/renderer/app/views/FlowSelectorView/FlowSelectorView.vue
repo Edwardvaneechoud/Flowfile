@@ -34,7 +34,12 @@
           @contextmenu.prevent="openTabMenu($event, flow.flow_id)"
         >
           <div class="tab-content">
-            <span class="material-icons tab-icon">account_tree</span>
+            <span
+              v-if="nodeStore.isRunning && selectedFlowId === flow.flow_id"
+              class="tab-spinner"
+              aria-label="Running"
+            ></span>
+            <span v-else class="material-icons tab-icon" aria-hidden="true">account_tree</span>
             <!-- keydown.stop: typing must not reach the tooltip trigger or the
                  canvas/undo global shortcut handlers. -->
             <input
@@ -70,15 +75,46 @@
           </span>
         </div>
       </el-tooltip>
-      <button
-        type="button"
-        class="new-flow-tab"
-        aria-label="New flow"
-        title="New flow"
-        @click="emit('create-flow')"
+      <el-dropdown
+        class="new-flow-menu"
+        trigger="click"
+        placement="bottom-start"
+        :hide-on-click="true"
+        @command="onNewMenuCommand"
       >
-        <span class="material-icons">add</span>
-      </button>
+        <button
+          type="button"
+          class="new-flow-tab"
+          aria-label="New or open a flow"
+          title="New or open a flow"
+          data-tutorial="quick-create-btn"
+        >
+          <span class="material-icons" aria-hidden="true">add</span>
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="new" data-testid="new-flow-item">
+              <span class="material-icons new-menu-icon">add</span>
+              <span class="new-menu-label">New flow</span>
+              <span class="new-menu-shortcut">{{ shortcutKeys("N") }}</span>
+            </el-dropdown-item>
+            <el-dropdown-item command="open" data-testid="open-flow-item">
+              <span class="material-icons new-menu-icon">folder_open</span>
+              <span class="new-menu-label">Open flow…</span>
+              <span class="new-menu-shortcut">{{ shortcutKeys("O") }}</span>
+            </el-dropdown-item>
+            <el-dropdown-item command="location" divided data-tutorial="create-at-location-btn">
+              <span class="material-icons new-menu-icon">create_new_folder</span>
+              <span class="new-menu-label">Create at a location…</span>
+            </el-dropdown-item>
+            <el-dropdown-item command="alteryx">
+              <span class="material-icons new-menu-icon">upload_file</span>
+              <span class="new-menu-label">Import Alteryx workflow…</span>
+              <span class="beta-badge">Beta</span>
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
     <button
       v-if="canScrollRight"
@@ -141,6 +177,7 @@ import {
   type TabCloseAction,
 } from "./flowTabActions";
 import { overflowState, stripMetrics, wheelScrollDelta } from "./flowTabScroll";
+import { IS_MAC, MODIFIER_LABEL } from "../../utils/shortcuts";
 
 const getAllFlows = FlowApi.getAllFlows;
 
@@ -158,7 +195,24 @@ const emit = defineEmits([
   "close-tabs",
   "flow-renamed",
   "create-flow",
+  "open-dialog",
+  "create-at-location",
+  "import-alteryx",
 ]);
+
+const NEW_MENU_EVENTS = {
+  new: "create-flow",
+  open: "open-dialog",
+  location: "create-at-location",
+  alteryx: "import-alteryx",
+} as const;
+
+const shortcutKeys = (key: string) =>
+  IS_MAC ? `${MODIFIER_LABEL}${key}` : `${MODIFIER_LABEL}+${key}`;
+
+const onNewMenuCommand = (command: keyof typeof NEW_MENU_EVENTS) => {
+  emit(NEW_MENU_EVENTS[command]);
+};
 
 // State
 const flows = ref<FlowSettings[]>([]);
@@ -625,6 +679,7 @@ defineExpose({
 .flow-tabs-container {
   position: relative;
   width: 100%;
+  height: 100%;
   font-family: var(--font-family-base);
 }
 
@@ -632,7 +687,7 @@ defineExpose({
 .tab-scroll-btn {
   position: absolute;
   top: 0;
-  bottom: 1px;
+  bottom: 0;
   width: 30px;
   display: flex;
   align-items: center;
@@ -646,13 +701,13 @@ defineExpose({
 .tab-scroll-btn.left {
   left: 0;
   justify-content: flex-start;
-  background: linear-gradient(to right, var(--color-background-secondary) 55%, transparent);
+  background: linear-gradient(to right, var(--color-background-primary) 55%, transparent);
 }
 
 .tab-scroll-btn.right {
   right: 0;
   justify-content: flex-end;
-  background: linear-gradient(to left, var(--color-background-secondary) 55%, transparent);
+  background: linear-gradient(to left, var(--color-background-primary) 55%, transparent);
 }
 
 .tab-scroll-btn .material-icons {
@@ -660,19 +715,18 @@ defineExpose({
 }
 
 .tab-scroll-btn:hover {
-  color: var(--color-primary);
+  color: var(--color-text-primary);
 }
 
-/* Scrollbar hidden: a visible one steals height from the 34px strip and
-   forces a second (vertical) scrollbar. Wheel + active-tab tracking cover it. */
+/* Scrollbar hidden: a visible one steals height from the strip and forces a
+   second (vertical) scrollbar. Wheel + active-tab tracking cover it. */
 .flow-tabs {
   display: flex;
-  align-items: center;
+  align-items: stretch;
+  gap: 2px;
+  height: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  background-color: var(--color-background-secondary);
-  height: 34px;
-  padding-left: var(--spacing-1);
   scrollbar-width: none;
 }
 
@@ -683,63 +737,87 @@ defineExpose({
 .flow-tab {
   display: flex;
   align-items: center;
-  padding: 0 var(--spacing-4);
-  height: 30px;
-  background-color: transparent;
-  border-right: 1px solid var(--color-border-light);
-  cursor: pointer;
+  gap: var(--spacing-1);
+  box-sizing: border-box;
+  height: 100%;
   min-width: 120px;
-  max-width: 180px;
-  position: relative;
+  max-width: 220px;
+  padding: 2px 6px 0 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
   user-select: none;
-  border-radius: var(--border-radius-lg) var(--border-radius-lg) 0 0;
-  margin-right: 1px;
-  transition: all var(--transition-fast);
+  transition:
+    color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
 .flow-tab.active {
-  background-color: var(--color-background-primary);
-  border-top: 2px solid var(--color-primary);
-  box-shadow: var(--shadow-xs);
-  z-index: 1;
-}
-
-.flow-tab:not(.active):hover {
-  background-color: var(--color-background-hover);
+  border-bottom-color: var(--color-accent);
 }
 
 .tab-content {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
-  width: calc(100% - 24px);
   overflow: hidden;
 }
 
 .tab-icon {
-  font-size: var(--font-size-xs);
-  color: var(--color-accent);
   flex-shrink: 0;
+  font-size: 13px;
+  color: var(--color-text-tertiary);
+}
+
+.active .tab-icon {
+  color: var(--color-accent-dark);
+}
+
+.tab-spinner {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--color-accent-subtle);
+  border-top-color: var(--color-accent-dark);
+  border-radius: 50%;
+  animation: tab-spin 0.8s linear infinite;
+}
+
+@keyframes tab-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .tab-name {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  color: inherit;
+}
+
+.flow-tab:hover,
+.flow-tab.dirty,
+.flow-tab.active {
+  color: var(--color-text-primary);
+}
+
+.flow-tab.active .tab-name {
   font-weight: var(--font-weight-medium);
-  letter-spacing: 0.01em;
-  color: var(--color-text-secondary);
 }
 
 .tab-rename-input {
   width: 100%;
   min-width: 0;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
   background-color: var(--color-background-primary);
-  border: 1px solid var(--color-primary);
+  border: 1px solid var(--color-accent);
   border-radius: var(--border-radius-sm);
   padding: 1px 4px;
   outline: none;
@@ -747,17 +825,13 @@ defineExpose({
 
 /* TODO(ux): announce dirty-state changes via aria-live so screen readers
    are notified when a flow becomes dirty, instead of relying on the static
-   aria-label alone. */
+   aria-label on the dot. */
 .tab-indicator {
-  position: absolute;
-  right: var(--spacing-2);
-  top: 50%;
-  transform: translateY(-50%);
+  flex-shrink: 0;
   display: grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
 }
 
 .tab-indicator > .dirty-dot,
@@ -766,10 +840,10 @@ defineExpose({
 }
 
 .dirty-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background-color: var(--color-primary, #1976d2);
+  background-color: var(--color-accent);
   transition: opacity var(--transition-fast);
   pointer-events: none;
 }
@@ -777,35 +851,25 @@ defineExpose({
 .note-mark {
   flex-shrink: 0;
   font-size: 13px;
-  color: var(--color-text-secondary);
-}
-
-.flow-tab.dirty .tab-name {
-  color: var(--color-text-primary);
-}
-
-.active .tab-name {
-  color: var(--color-text-primary);
+  color: var(--color-text-tertiary);
 }
 
 .close-icon {
-  font-size: var(--font-size-lg);
-  color: var(--color-text-muted);
+  font-size: 16px;
+  color: var(--color-text-tertiary);
   opacity: 0;
-  border-radius: var(--border-radius-full);
+  border-radius: var(--border-radius-sm);
   padding: 2px;
   cursor: pointer;
-  transform: scale(0.9);
   transition:
     opacity var(--transition-fast),
     background-color var(--transition-fast),
-    color var(--transition-fast),
-    transform var(--transition-fast);
+    color var(--transition-fast);
 }
 
-.flow-tab:hover .close-icon {
+.flow-tab:hover .close-icon,
+.flow-tab.active:not(.dirty) .close-icon {
   opacity: 1;
-  transform: scale(1);
 }
 
 .flow-tab.dirty:hover .dirty-dot {
@@ -813,13 +877,8 @@ defineExpose({
 }
 
 .close-icon:hover {
-  background-color: var(--color-background-tertiary);
-  color: var(--color-text-secondary);
-}
-
-.active .close-icon:hover {
-  background-color: var(--color-background-hover);
-  color: var(--color-primary);
+  background-color: var(--color-background-soft);
+  color: var(--color-text-primary);
 }
 
 .tooltip-dirty-line {
@@ -828,25 +887,61 @@ defineExpose({
   opacity: 0.9;
 }
 
-.new-flow-tab {
+.new-flow-menu {
   flex-shrink: 0;
-  width: 34px;
-  height: 30px;
+  align-self: center;
+  margin-left: var(--spacing-1);
+}
+
+.new-flow-tab {
+  width: 28px;
+  height: 28px;
   display: flex;
   justify-content: center;
   align-items: center;
+  padding: 0;
   border: none;
+  border-radius: var(--border-radius-md);
   background: transparent;
+  color: var(--color-text-secondary);
   cursor: pointer;
-  color: var(--color-primary);
-  border-radius: var(--border-radius-lg) var(--border-radius-lg) 0 0;
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .new-flow-tab .material-icons {
   font-size: 18px;
 }
 
-.new-flow-tab:hover {
-  background-color: var(--color-background-hover);
+.new-flow-tab:hover,
+.new-flow-menu.el-dropdown--active .new-flow-tab {
+  background-color: var(--color-background-soft);
+  color: var(--color-text-primary);
+}
+
+.new-flow-tab:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.new-menu-icon {
+  font-size: 16px;
+  margin-right: var(--spacing-2);
+  color: var(--color-text-secondary);
+}
+
+.new-menu-label {
+  flex: 1;
+}
+
+.new-menu-shortcut {
+  margin-left: var(--spacing-6);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-tertiary);
+}
+
+.beta-badge {
+  margin-left: var(--spacing-2);
 }
 </style>

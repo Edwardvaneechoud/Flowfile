@@ -1,0 +1,46 @@
+flowfile_version: 0.27.1
+flowfile_id: 2742371238
+flowfile_name: _test_pipeline
+flowfile_settings:
+  description: null
+  execution_mode: Development
+  execution_location: local
+  auto_save: false
+  show_detailed_progress: true
+  validate_settings: true
+  max_parallel_workers: 4
+  source_registration_id: null
+  parameters: []
+nodes:
+- id: 2
+  type: manual_input
+  is_start_node: true
+  description: '3 cols, 5 rows: id, category, value'
+  node_reference: null
+  x_position: 0
+  y_position: 100
+  group_id: null
+  left_input_id: null
+  right_input_id: null
+  input_ids: null
+  outputs: []
+  output_handles: []
+  input_connections: null
+  setting_input:
+    cache_results: false
+    execution_location: auto
+    output_field_config: null
+    raw_data_format:
+      columns:
+      - name: id
+        data_type: Int64
+      - name: category
+        data_type: String
+      - name: value
+        data_type: Int64
+      data:
+      - [1, 2, 3, 4, 5]
+      - [A, B, A, C, B]
+      - [100, 200, 150, 300, 250]
+groups: []
+comments: []

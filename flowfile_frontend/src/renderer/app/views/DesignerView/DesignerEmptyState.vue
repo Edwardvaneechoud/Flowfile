@@ -19,7 +19,12 @@
       <h3 class="empty-title">No flow open</h3>
       <p class="empty-description">Create a new flow or open an existing one.</p>
       <div class="empty-actions">
-        <button type="button" class="empty-btn empty-btn--primary" @click="emit('new-flow')">
+        <button
+          type="button"
+          class="empty-btn empty-btn--primary"
+          data-tutorial="empty-new-flow-btn"
+          @click="emit('new-flow')"
+        >
           <span class="material-icons btn-icon">add</span>
           <span>New flow</span>
         </button>

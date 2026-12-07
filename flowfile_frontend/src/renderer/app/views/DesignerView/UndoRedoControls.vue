@@ -9,8 +9,14 @@
       :show-arrow="true"
     >
       <template #reference>
-        <button class="control-btn" :disabled="!flowStore.canUndo" @click="handleUndo">
-          <span class="material-icons">undo</span>
+        <button
+          type="button"
+          class="control-btn header-btn header-btn--icon"
+          aria-label="Undo"
+          :disabled="!flowStore.canUndo"
+          @click="handleUndo"
+        >
+          <span class="material-icons" aria-hidden="true">undo</span>
         </button>
       </template>
       <div class="header-action-popover-body">
@@ -43,8 +49,14 @@
       :show-arrow="true"
     >
       <template #reference>
-        <button class="control-btn" :disabled="!flowStore.canRedo" @click="handleRedo">
-          <span class="material-icons">redo</span>
+        <button
+          type="button"
+          class="control-btn header-btn header-btn--icon"
+          aria-label="Redo"
+          :disabled="!flowStore.canRedo"
+          @click="handleRedo"
+        >
+          <span class="material-icons" aria-hidden="true">redo</span>
         </button>
       </template>
       <div class="header-action-popover-body">
@@ -158,54 +170,10 @@ defineExpose({ handleUndo, handleRedo });
 </script>
 
 <style scoped>
-/* Sits inside the page header alongside HeaderButtons. Matches the same
-   .action-btn--icon-only visual language so undo/redo read as part of the
-   same toolbar group. */
+/* The buttons take the toolbar's shared .header-btn look. */
 .undo-redo-controls {
   display: inline-flex;
   align-items: center;
-  gap: var(--spacing-1);
-  margin-left: var(--spacing-2);
-  font-family: var(--font-family-base);
-}
-
-.control-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  padding: var(--spacing-2);
-  background-color: var(--color-background-primary);
-  border: 1px solid var(--color-border-light);
-  border-radius: var(--border-radius-lg);
-  cursor: pointer;
-  color: var(--color-text-primary);
-  transition: all var(--transition-fast);
-  box-shadow: var(--shadow-xs);
-}
-
-.control-btn:hover:not(:disabled) {
-  background-color: var(--color-background-tertiary);
-  border-color: var(--color-border-secondary);
-}
-
-.control-btn:active:not(:disabled) {
-  transform: translateY(1px);
-  box-shadow: none;
-}
-
-.control-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.control-btn .material-icons {
-  font-size: 18px;
-  color: var(--color-text-secondary);
-}
-
-.control-btn:hover:not(:disabled) .material-icons {
-  color: var(--color-text-primary);
+  gap: 2px;
 }
 </style>
