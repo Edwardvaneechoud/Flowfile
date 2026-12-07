@@ -434,6 +434,27 @@ def kernel_table(user_id: int, reference: str, namespace_id: int | None = None) 
     return found.model_copy(update={"table_type": "virtual"}) if found is not None else None
 
 
+def kernel_schema(user_id: int, namespace_id: int) -> str | None:
+    """The ``catalog.schema`` of remote schema ``namespace_id`` for a kernel; ``None`` when ``user_id``'s remote
+    catalogs list no schema of that id."""
+    return next(
+        (
+            f"{root.name}.{schema.name}"
+            for root in _kernel_tree(user_id)
+            for schema in root.children
+            if schema.id == namespace_id
+        ),
+        None,
+    )
+
+
+def kernel_default_schema(user_id: int) -> int | None:
+    """The remote catalog's default schema for ``user_id``'s kernel, as this core names it (a negative id); ``None``
+    when it answers none."""
+    answer = remote_answer(user_id, "/catalog/default-namespace-id")
+    return -answer if type(answer) is int and answer > 0 else None
+
+
 def scan_delta(
     target: CatalogStorageTarget,
     path: str,

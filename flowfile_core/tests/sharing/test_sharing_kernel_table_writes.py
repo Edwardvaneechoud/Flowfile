@@ -457,14 +457,14 @@ def test_a_persons_sign_in_writes_nothing(schemas, kernel_of, client_for):
     assert (bob.staging / file).is_file()
 
 
-def test_a_namespace_of_another_catalog_is_refused(schemas, kernel_of):
+def test_a_namespace_no_remote_catalog_lists_for_the_owner_is_404(schemas, kernel_of):
     bob = kernel_of("bob")
     file = bob.stage(SEED)
 
     resp = _write(bob, "t", -5, file)
 
-    assert resp.status_code == 422, resp.text
-    assert isinstance(resp.json()["detail"], str)
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "Namespace not found"
     assert (bob.staging / file).is_file()
 
 

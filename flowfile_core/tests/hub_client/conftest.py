@@ -307,7 +307,8 @@ class FakeHubWithCatalog(FakeHub):
     root; each body is kept in ``vend_calls``. ``vend_failure`` set answers that status instead. With ``says_sentences``
     a refused grant is answered as a hub that says what to do does (team-spaces TS10), naming the schema; otherwise
     as core's bare reason. ``POST /hub/runs``
-    keeps each run report in ``reports`` and answers 201; ``GET /catalog/scheduler/status`` answers
+    keeps each run report in ``reports`` and answers 201; ``GET /catalog/default-namespace-id`` answers
+    ``default_namespace_id``; ``GET /catalog/scheduler/status`` answers
     ``scheduler_status``, the hub's own scheduler, and ``GET /catalog/schedulers`` the list of it alone.
 
     Saved work is kept as core dumps it: ``charts`` (``VisualizationOut``), ``dashboards`` (``DashboardOut``) and
@@ -334,6 +335,7 @@ class FakeHubWithCatalog(FakeHub):
         self.says_sentences = False
         self._vends = 0
         self.tree_answer: list | None = None
+        self.default_namespace_id: int | None = None
         self.runs: list[dict] = []
         self.schedules: list[dict] = []
         self.scheduler_status: dict = {"active": True, "holder_id": "hub", "heartbeat_at": _STAMP}
@@ -819,6 +821,8 @@ class FakeHubWithCatalog(FakeHub):
             if table is None:
                 return httpx.Response(404, json={"detail": "Catalog table not found"})
             return httpx.Response(200, json={"table": table, "warnings": []})
+        if path == "/catalog/default-namespace-id":
+            return httpx.Response(200, json=self.default_namespace_id)
         if path == "/catalog/scheduler/status":
             return httpx.Response(200, json=self.scheduler_status)
         if path == "/catalog/schedulers":
