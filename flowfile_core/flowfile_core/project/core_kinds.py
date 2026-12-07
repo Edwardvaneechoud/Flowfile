@@ -18,7 +18,7 @@ from flowfile_core.project.normalize import dump_yaml
 
 def _flows(ctx: ExportContext) -> dict[str, tuple[str, str]]:
     if "flows" not in ctx.memo:
-        ctx.memo["flows"] = projection.export_flows(ctx.db, ctx.owner_id)
+        ctx.memo["flows"] = projection.export_flows(ctx.db, ctx.owner_id, ctx.track_general_flows)
     return ctx.memo["flows"]
 
 

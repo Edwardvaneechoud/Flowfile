@@ -7,8 +7,10 @@ import type {
   ProjectInfo,
   ProjectMergeState,
   ProjectPullResult,
+  ProjectSettings,
   ProjectVersion,
   ProjectVersionChange,
+  UncommittedChanges,
 } from "../types";
 import { useCatalogStore } from "./catalog-store";
 import { useFlowStore } from "./flow-store";
@@ -188,10 +190,13 @@ export const useProjectStore = defineStore("project", {
       }
     },
 
-    /** Toggle whether data artifacts (tables/dashboards/models) are versioned. */
-    async updateSettings(trackDataArtifacts: boolean): Promise<void> {
-      const value = await ProjectApi.updateSettings(trackDataArtifacts);
-      if (this.activeProject) this.activeProject.track_data_artifacts = value;
+    /** Toggle whether data artifacts (tables/dashboards/models) and flows in General are versioned. */
+    async updateSettings(settings: Partial<ProjectSettings>): Promise<void> {
+      const saved = await ProjectApi.updateSettings(settings);
+      if (this.activeProject) {
+        this.activeProject.track_data_artifacts = saved.track_data_artifacts;
+        this.activeProject.track_general_flows = saved.track_general_flows;
+      }
       // Re-projection may have added/removed artifact files on disk — reconcile status.
       await this.refreshActive();
     },
@@ -241,12 +246,13 @@ export const useProjectStore = defineStore("project", {
       }
     },
 
-    /** The current unsaved working-tree changes. [] when unavailable. */
-    async loadUncommittedChanges(): Promise<ProjectVersionChange[]> {
+    /** The current unsaved working-tree changes and the flows in General left out. Empty when unavailable. */
+    async loadUncommittedChanges(): Promise<UncommittedChanges> {
       try {
         return await ProjectApi.getUncommittedChanges();
       } catch (e: any) {
-        if (e instanceof ProjectFeatureUnavailable) return [];
+        if (e instanceof ProjectFeatureUnavailable)
+          return { changes: [], untracked_general_flows: [] };
         throw e;
       }
     },

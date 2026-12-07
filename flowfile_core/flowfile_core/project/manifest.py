@@ -48,13 +48,16 @@ _REQUIRED_IGNORE_LINES = {
 
 @dataclass
 class ProjectManifest:
-    """``project.yaml``. ``kinds`` lists the kinds the folder describes: an import applies and prunes only those."""
+    """``project.yaml``. ``kinds`` lists the kinds the folder describes: an import applies and prunes only those.
+    ``track_general_flows`` false keeps the flows of the General catalog out of the folder: they stay in this
+    install's catalog, and no version, push or merge carries them. The file names it only when false."""
 
     name: str
     project_id: str
     created_with_version: str
     project_format: int = PROJECT_FORMAT
     kinds: list[str] = field(default_factory=lambda: _registered_names(track_data_artifacts=True))
+    track_general_flows: bool = True
 
     @property
     def track_data_artifacts(self) -> bool:
@@ -69,13 +72,16 @@ class ProjectManifest:
             self.kinds += data
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "project_format": self.project_format,
             "name": self.name,
             "project_id": self.project_id,
             "created_with_version": self.created_with_version,
             "kinds": list(self.kinds),
         }
+        if not self.track_general_flows:
+            out["track_general_flows"] = False
+        return out
 
 
 def _data_kind_names() -> list[str]:
@@ -119,6 +125,7 @@ def parse_manifest(data: dict, default_name: str) -> ProjectManifest:
         created_with_version=data.get("created_with_version", ""),
         project_format=found,
         kinds=list(listed),
+        track_general_flows=data.get("track_general_flows", True) is not False,
     )
 
 
