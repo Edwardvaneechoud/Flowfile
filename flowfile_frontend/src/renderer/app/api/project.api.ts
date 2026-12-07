@@ -11,9 +11,11 @@ import type {
   ProjectMergeState,
   ProjectPullResult,
   ProjectPushResult,
+  ProjectSettings,
   ProjectVersion,
   ProjectVersionChange,
   SaveVersionResult,
+  UncommittedChanges,
 } from "../types";
 import { folderEditedFrom, gitRefusalFrom, unsavedChangesFrom } from "./project.errors";
 
@@ -81,13 +83,11 @@ export class ProjectApi {
     return res.data.root;
   }
 
-  /** Update project settings. Returns the persisted track-data-artifacts value. */
-  static async updateSettings(trackDataArtifacts: boolean): Promise<boolean> {
+  /** Update project settings; a setting left out keeps its value. Returns both persisted values. */
+  static async updateSettings(settings: Partial<ProjectSettings>): Promise<ProjectSettings> {
     try {
-      const res = await axios.put<{ track_data_artifacts: boolean }>("/project/settings", {
-        track_data_artifacts: trackDataArtifacts,
-      });
-      return res.data.track_data_artifacts;
+      const res = await axios.put<ProjectSettings>("/project/settings", settings);
+      return res.data;
     } catch (error: any) {
       if (error?.response?.status === 404) throw new ProjectFeatureUnavailable();
       throw new Error(detail(error, "Failed to update project settings"));
@@ -158,11 +158,14 @@ export class ProjectApi {
     }
   }
 
-  /** Friendly summary of the current unsaved working-tree changes. */
-  static async getUncommittedChanges(): Promise<ProjectVersionChange[]> {
+  /** Friendly summary of the current unsaved working-tree changes, and the flows in General left out. */
+  static async getUncommittedChanges(): Promise<UncommittedChanges> {
     try {
-      const res = await axios.get<{ changes: ProjectVersionChange[] }>("/project/uncommitted");
-      return res.data.changes ?? [];
+      const res = await axios.get<UncommittedChanges>("/project/uncommitted");
+      return {
+        changes: res.data.changes ?? [],
+        untracked_general_flows: res.data.untracked_general_flows ?? [],
+      };
     } catch (error: any) {
       if (error?.response?.status === 404) throw new ProjectFeatureUnavailable();
       throw new Error(detail(error, "Failed to load unsaved changes"));

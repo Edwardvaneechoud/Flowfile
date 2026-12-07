@@ -56,6 +56,10 @@ A version is a commit of your resources' definitions: what they are and how they
 
 The **track data artifacts** toggle (on by default) adds `tables` and `models` to the `kinds` list in `project.yaml`, or removes them. When on, catalog-table metadata (`tables/`) and global-model metadata (`models.yaml`) are written too. Turn it off to keep a project focused on flows and connections and leave data-artifact metadata out of git entirely. The materialized table data itself is never committed regardless — only its metadata.
 
+### Tracking flows in General
+
+The **track flows in General** toggle (on by default) decides whether the flows in the General catalog (its `default`, `Local Flows`, `Unnamed Flows` and `Python Editor` schemas, the places a flow lands when you save it without choosing one) belong to the project. Turned off, `project.yaml` says `track_general_flows: false` and those flows stay on your machine: they are not written to the folder, not saved in versions, not pushed and not merged, and a restore, reload or pull never removes one. The Project Tracking page lists them under **Save a version**, and moving a flow to a schema of your own puts it in the project. Use it for a project several people share, where each person's scratch flows should stay their own.
+
 ## Working with projects in the app
 
 Project actions live on the Project Tracking page: **Settings → Project** in the side menu. The core operations are:

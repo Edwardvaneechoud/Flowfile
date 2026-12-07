@@ -27,6 +27,7 @@ from flowfile_core.flowfile.community_nodes.github_client import (
 from flowfile_core.project import git_ops, project_sync
 from flowfile_core.project.git_ops import _SHA_RE
 from flowfile_core.project.importer import ImportTooLargeError
+from flowfile_core.project.manifest import read_manifest
 from flowfile_core.project.models import ActiveProject, NoActiveProjectError
 from flowfile_core.project.service import project_root_base
 from flowfile_core.routes.community_github import _api_http, _auth_http, _not_configured
@@ -69,7 +70,8 @@ class InitProjectRequest(BaseModel):
 
 
 class UpdateSettingsRequest(BaseModel):
-    track_data_artifacts: bool
+    track_data_artifacts: bool | None = None
+    track_general_flows: bool | None = None
 
 
 class OpenProjectRequest(BaseModel):
@@ -123,6 +125,7 @@ class ProjectPayload(BaseModel):
     name: str
     folder_path: str
     track_data_artifacts: bool
+    track_general_flows: bool = True
 
 
 class ImportedCounts(BaseModel):
@@ -161,6 +164,7 @@ class ActiveProjectOut(BaseModel):
 
 class SettingsOut(BaseModel):
     track_data_artifacts: bool
+    track_general_flows: bool = True
 
 
 class SaveVersionOut(BaseModel):
@@ -173,6 +177,11 @@ class VersionsOut(BaseModel):
 
 class ChangesOut(BaseModel):
     changes: list[dict]
+    untracked_general_flows: list[str] = Field(
+        default_factory=list,
+        description="Names of the flows in the General catalog the project leaves out (project.yaml's "
+        "track_general_flows false); only /project/uncommitted fills it",
+    )
 
 
 class ProjectRootOut(BaseModel):
@@ -210,12 +219,21 @@ def _display_folder_path(project: ActiveProject) -> str:
         return project.root.name
 
 
+def _tracks_general_flows(project: ActiveProject) -> bool:
+    try:
+        m = read_manifest(project.root)
+    except ValueError:
+        return True
+    return m is None or m.track_general_flows
+
+
 def _payload(project: ActiveProject) -> ProjectPayload:
     return ProjectPayload(
         id=project.id,
         name=project.name,
         folder_path=_display_folder_path(project),
         track_data_artifacts=project.track_data_artifacts,
+        track_general_flows=_tracks_general_flows(project),
     )
 
 
@@ -270,12 +288,12 @@ def get_active(current_user=Depends(get_current_active_user)) -> ActiveProjectOu
 @router.put("/settings", response_model=SettingsOut)
 def update_settings(req: UpdateSettingsRequest, current_user=Depends(get_current_active_user)) -> SettingsOut:
     try:
-        value = project_sync.update_settings(current_user.id, req.track_data_artifacts)
+        data, general = project_sync.update_settings(current_user.id, req.track_data_artifacts, req.track_general_flows)
     except NoActiveProjectError as e:
         raise _no_active_project(e) from e
     except ValueError as e:
         raise _import_error(e) from e
-    return SettingsOut(track_data_artifacts=value)
+    return SettingsOut(track_data_artifacts=data, track_general_flows=general)
 
 
 @router.post("/versions", response_model=SaveVersionOut)
@@ -345,11 +363,12 @@ def version_diff(
 def uncommitted(current_user=Depends(get_current_active_user)) -> ChangesOut:
     try:
         changes = project_sync.unsaved_changes(current_user.id)
+        untracked = project_sync.untracked_general_flows(current_user.id)
     except NoActiveProjectError as e:
         raise _no_active_project(e) from e
     except ValueError as e:
         raise _import_error(e) from e
-    return ChangesOut(changes=changes)
+    return ChangesOut(changes=changes, untracked_general_flows=untracked)
 
 
 @router.post("/plan", response_model=ChangesOut)

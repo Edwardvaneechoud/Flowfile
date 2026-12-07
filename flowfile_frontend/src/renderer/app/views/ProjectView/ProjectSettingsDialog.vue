@@ -26,6 +26,17 @@
         </div>
         <el-switch v-model="trackDataArtifacts" :disabled="saving" />
       </div>
+      <div class="setting-row">
+        <div class="setting-text">
+          <p class="setting-title">Track flows in General</p>
+          <p class="setting-desc">
+            General holds the flows each person keeps for themselves. When off, they stay on this
+            machine: they are left out of versions, pushes and merges, and their files are dropped
+            from the project folder. Flows in your own schemas are always tracked.
+          </p>
+        </div>
+        <el-switch v-model="trackGeneralFlows" :disabled="saving" />
+      </div>
     </div>
 
     <template #footer>
@@ -45,23 +56,31 @@ const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
 
 const store = useProjectStore();
 const trackDataArtifacts = ref(true);
+const trackGeneralFlows = ref(true);
 const saving = ref(false);
 
 const dirty = computed(
-  () => trackDataArtifacts.value !== (store.activeProject?.track_data_artifacts ?? true),
+  () =>
+    trackDataArtifacts.value !== (store.activeProject?.track_data_artifacts ?? true) ||
+    trackGeneralFlows.value !== (store.activeProject?.track_general_flows ?? true),
 );
 
 watch(
   () => props.modelValue,
   (open) => {
-    if (open) trackDataArtifacts.value = store.activeProject?.track_data_artifacts ?? true;
+    if (!open) return;
+    trackDataArtifacts.value = store.activeProject?.track_data_artifacts ?? true;
+    trackGeneralFlows.value = store.activeProject?.track_general_flows ?? true;
   },
 );
 
 const save = async () => {
   saving.value = true;
   try {
-    await store.updateSettings(trackDataArtifacts.value);
+    await store.updateSettings({
+      track_data_artifacts: trackDataArtifacts.value,
+      track_general_flows: trackGeneralFlows.value,
+    });
     ElMessage.success("Project settings updated");
     close();
   } catch (e: any) {
@@ -87,6 +106,10 @@ const close = () => emit("update:modelValue", false);
 
 .settings-head i {
   color: var(--color-accent, #2563eb);
+}
+
+.setting-row + .setting-row {
+  margin-top: var(--spacing-4, 16px);
 }
 
 .setting-row {
