@@ -13,6 +13,7 @@
 //   pointerdown target: non-focusable panel chrome (labels, resizers — and on
 //   WebKit even buttons) doesn't take focus on click, so the event target
 //   alone cannot distinguish "working in a settings panel" from "bare canvas".
+import { scopedKey } from "../../config/basePath";
 import type { NodeHandle, NodeTemplate } from "../types/flow.types";
 import type { EdgeCopyValue, MultiNodeCopyValue, NodeCopyValue } from "../types/canvas.types";
 import { toSnakeCase } from "../views/DesignerView/utils";
@@ -49,7 +50,8 @@ export interface CopyableEdge {
   targetHandle?: string | null;
 }
 
-export const NODE_CLIPBOARD_KEY = "flowfileNodeClipboard";
+// Holds flow and node ids of one server.
+export const NODE_CLIPBOARD_KEY = scopedKey("flowfileNodeClipboard");
 // Pre-refactor keys; cleared on every write so an old buffer can't linger.
 const LEGACY_KEYS = ["copiedNode", "copiedMultiNodes", "clipboardAtNodeCopy"];
 

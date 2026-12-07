@@ -5,6 +5,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { importUnderBasePath } from "../__fixtures__/basePath";
 import { useFileBrowserStore } from "./fileBrowserStore";
 
 function fakeLocalStorage(): Storage {
@@ -125,5 +126,23 @@ describe("sort preferences", () => {
 
     expect(localStorage.getItem("fileBrowser_sortBy")).toBe("size");
     expect(localStorage.getItem("fileBrowser_sortDirection")).toBe("desc");
+  });
+});
+
+describe("behind a reverse proxy under a sub-path", () => {
+  it("keeps a context's path and scope under names of its own path", async () => {
+    const { useFileBrowserStore: underPrefix } = await importUnderBasePath(
+      "/proxy/one",
+      () => import("./fileBrowserStore"),
+    );
+    underPrefix().setCurrentPath("cloudRead", "s3://bucket/in", "cloud:s3:prod");
+
+    expect(localStorage.getItem("/proxy/one|fileBrowser_cloudRead_lastPath")).toBe(
+      "s3://bucket/in",
+    );
+    expect(localStorage.getItem("/proxy/one|fileBrowser_cloudRead_lastScope")).toBe(
+      "cloud:s3:prod",
+    );
+    expect(localStorage.getItem("fileBrowser_cloudRead_lastPath")).toBeNull();
   });
 });

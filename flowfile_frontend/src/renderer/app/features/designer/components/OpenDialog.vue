@@ -101,6 +101,7 @@
 import { ref, watch, computed } from "vue";
 import { ElMessage } from "element-plus";
 import FileBrowser from "../../../components/common/FileBrowser/fileBrowser.vue";
+import { NAMESPACE_STORAGE_KEY, OPEN_MODE_STORAGE_KEY } from "./openDialogStorage";
 import { FLOWFILE_EXTENSIONS } from "../../../components/common/FileBrowser/constants";
 import type { FileInfo } from "../../../types";
 import CatalogNamespacePicker from "./CatalogNamespacePicker.vue";
@@ -136,9 +137,6 @@ const emit = defineEmits<{
 // Persist the last-used source (file vs catalog) and namespace so the dialog
 // reopens where the user left off, instead of always defaulting to the local
 // file system.
-const OPEN_MODE_STORAGE_KEY = "openDialog_mode";
-const NAMESPACE_STORAGE_KEY = "openDialog_namespaceId";
-
 function loadOpenMode(): "file" | "catalog" {
   return localStorage.getItem(OPEN_MODE_STORAGE_KEY) === "catalog" ? "catalog" : "file";
 }

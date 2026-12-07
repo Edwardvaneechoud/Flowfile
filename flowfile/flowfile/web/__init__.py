@@ -7,31 +7,105 @@ and includes worker functionality.
 
 import asyncio
 import os
+import re
 import sys
 import time
 import webbrowser
 from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.routing import iter_route_contexts
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from shared.server_extension import BASE_PATH_VARIABLE
+
 static_dir = Path(__file__).parent / "static"
+
+_BASE_PATH_CHARACTERS = re.compile(r"[A-Za-z0-9._~/-]*")
+_HEAD_TAG = re.compile(rb"<head(\s[^>]*)?>", re.IGNORECASE)
+_STATIC_FOLDERS = ("css", "js", "img", "fonts", "icons", "images")
+_OWN_ADDRESSES = ("ui", "assets", *_STATIC_FOLDERS, "favicon.ico", "flowfile.svg", "single_mode", "worker")
+
+
+def base_path() -> str:
+    """The sub-path a reverse proxy serves this server under, from ``FLOWFILE_BASE_PATH``: ``/a/b``, or ``""``.
+
+    The value gets one leading slash and no trailing one. It may hold only letters, digits and ``. _ ~ - /``, with
+    no ``//`` and no ``.`` or ``..`` segment, so it is the same path in a browser's address bar and in the page it
+    is written into; any other value raises ``ValueError`` with the sentence the server refuses to start with.
+    """
+    value = os.environ.get(BASE_PATH_VARIABLE, "")
+    segments = value.split("/")
+    if not _BASE_PATH_CHARACTERS.fullmatch(value) or "//" in value or "." in segments or ".." in segments:
+        raise ValueError(
+            f"Not serving: {BASE_PATH_VARIABLE} must be a path such as /tools/flowfile, made only of letters, "
+            f"digits and . _ ~ - /, with no // and no . or .. segment, not {value!r}."
+        )
+    path = value.strip("/")
+    return f"/{path}" if path else ""
+
+
+def _served_base_path(app: FastAPI) -> str:
+    """``base_path()``, refused with ``ValueError`` when it begins like one of ``app``'s own addresses.
+
+    The server strips the base path from every request that begins with it, so a base path whose first segment, or
+    the segment after a leading ``api``, is the first segment of a route also strips a request to that route that
+    comes without it: ``/ui`` turns ``/ui/`` into ``/``. ``/api`` on its own is checked as ``api``, since a request
+    to a route under ``/api`` reaches it as ``/api/api/...`` and would lose both. The routes are those ``app`` holds
+    now and those ``extend_app`` adds; a route whose first segment is a parameter matches no base path and is skipped.
+    """
+    prefix = base_path()
+    segments = prefix.strip("/").split("/")
+    first = segments[1] if len(segments) > 1 and segments[0] == "api" else segments[0]
+    if not first:
+        return prefix
+    routes = {(route.path or "").lstrip("/").split("/", 1)[0] for route in iter_route_contexts(app.routes)}
+    taken = routes.union(_OWN_ADDRESSES)
+    if first in taken:
+        raise ValueError(
+            f"Not serving: {BASE_PATH_VARIABLE} {prefix} collides with this server's own address /{first}, whose "
+            "requests the server would then take for requests under the base path."
+        )
+    return prefix
+
+
+def _index_with_base_path(index_path: Path, prefix: str) -> HTMLResponse:
+    """The editor's ``index.html`` with a ``flowfile-base-path`` meta tag in its ``<head>``.
+
+    The page reads the tag to send its calls to ``<prefix>/api``. A meta tag is data, so a Content Security Policy
+    lets it through. No ``<base>`` tag: with one the router writes its addresses against it and drops the page's path.
+    """
+    meta = f'<meta name="flowfile-base-path" content="{prefix}">'.encode()
+    page = index_path.read_bytes()
+    head = _HEAD_TAG.search(page)
+    at = head.end() if head else 0
+    return HTMLResponse(page[:at] + meta + page[at:])
 
 
 class StripApiPrefixMiddleware(BaseHTTPMiddleware):
-    """Middleware that strips the /api prefix from incoming requests.
+    """Middleware that strips the base path and then the /api prefix from incoming requests.
 
     In unified mode (flowfile run ui), the frontend uses /api/ as its base URL
     (intended for nginx reverse proxy in Docker). This middleware makes those
     requests work by stripping the /api prefix so they match the backend routes.
+
+    Behind a reverse proxy under a sub-path (``FLOWFILE_BASE_PATH``) a request may arrive with that path or with it
+    already stripped by the proxy; both reach the same route.
     """
+
+    def __init__(self, app, prefix: str = ""):
+        super().__init__(app)
+        self.prefix = prefix
 
     async def dispatch(self, request: Request, call_next):
         path = request.scope["path"]
+        if self.prefix and (path == self.prefix or path.startswith(self.prefix + "/")):
+            path = path[len(self.prefix) :] or "/"
         if path.startswith("/api/") or path == "/api":
-            request.scope["path"] = path[4:] or "/"
+            path = path[4:] or "/"
+        request.scope["path"] = path
         return await call_next(request)
 
 
@@ -40,7 +114,12 @@ def extend_app(app: FastAPI):
     Extend the flowfile_core FastAPI app with routes to serve the Vue.js frontend
     and worker functionality.
     """
-    app.add_middleware(StripApiPrefixMiddleware)
+    prefix = _served_base_path(app)
+    app.add_middleware(StripApiPrefixMiddleware, prefix=prefix)
+
+    def index_page(index_path: Path):
+        """The editor's page: its own bytes without a base path, with the base path's meta tag with one."""
+        return _index_with_base_path(index_path, prefix) if prefix else FileResponse(index_path)
 
     if (static_dir / "index.html").is_file():
         app.state.editor_path = "/ui"
@@ -49,7 +128,7 @@ def extend_app(app: FastAPI):
         if (static_dir / "assets").exists():
             app.mount("/assets", StaticFiles(directory=str(static_dir / "assets")), name="assets")
 
-        for dir_name in ["css", "js", "img", "fonts", "icons", "images"]:
+        for dir_name in _STATIC_FOLDERS:
             dir_path = static_dir / dir_name
             if dir_path.exists() and dir_path.is_dir():
                 app.mount(f"/{dir_name}", StaticFiles(directory=str(dir_path)), name=dir_name)
@@ -81,26 +160,28 @@ def extend_app(app: FastAPI):
         """Serve the main index.html file for the web UI"""
         index_path = static_dir / "index.html"
         if index_path.exists():
-            return FileResponse(index_path)
+            return index_page(index_path)
         return {"error": "Web UI not installed. Build the frontend and install it in the package."}
 
     @app.get("/ui/{path:path}", include_in_schema=False)
     async def serve_vue_app(path: str):
-        """Serve a file of the built editor, else its index.html for client-side routing, ``/ui/`` included.
+        """Serve a file of the built editor; ``/ui/`` and ``/ui/index.html`` are its page.
 
-        Only files inside the editor's folder are served: a path that leaves it (``/ui//etc/hosts``, ``..``) gets
-        the index.html like any other route.
+        The editor routes by the address's hash (``#/…``), so no other path below ``/ui/`` is a page of it. Such a
+        path, like one that leaves the editor's folder (``/ui//etc/hosts``, ``..``), answers a redirect to the
+        editor's root: the page loads its files relative to its own path, which they would miss below ``/ui/``.
+        The ``Location`` is relative, ``./`` or ``../`` once per slash, so it holds behind any prefix.
         """
         root = static_dir.resolve()
+        index_path = root / "index.html"
         file_path = (root / path).resolve()
+        if not path or file_path == index_path:
+            if index_path.is_file():
+                return index_page(index_path)
+            return {"error": "Web UI not installed. Build the frontend and install it in the package."}
         if file_path.is_file() and file_path.is_relative_to(root):
             return FileResponse(file_path)
-
-        index_path = static_dir / "index.html"
-        if index_path.exists():
-            return FileResponse(index_path)
-
-        return {"error": f"File not found: {path}"}
+        return RedirectResponse("../" * path.count("/") or "./")
 
     include_worker_routes(app)
 
@@ -192,6 +273,12 @@ def start_server(host="127.0.0.1", port=63578, open_browser=True):
 
     from flowfile_core.main import app as core_app
     from flowfile_core.main import run
+
+    try:
+        _served_base_path(core_app)
+    except ValueError as refused:
+        print(refused, file=sys.stderr)
+        raise SystemExit(2) from None
 
     local = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     if ":" in local and not local.startswith("["):

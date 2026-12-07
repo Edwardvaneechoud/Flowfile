@@ -3,8 +3,10 @@
 // should survive a restart); collapsed columns are per-tab view state in
 // sessionStorage. Keys are per-table so one corrupt entry can't wipe the rest.
 
-export const LABEL_SETTINGS_KEY_PREFIX = "flowfile.catalog.labelSettings.v1";
-export const LABELING_COLLAPSED_KEY_PREFIX = "flowfile.catalog.labelingCollapsed.v1";
+import { scopedKey } from "../../../config/basePath";
+
+export const LABEL_SETTINGS_KEY_PREFIX = scopedKey("flowfile.catalog.labelSettings.v1");
+export const LABELING_COLLAPSED_KEY_PREFIX = scopedKey("flowfile.catalog.labelingCollapsed.v1");
 
 export const MAX_LABEL_CLASSES = 50;
 

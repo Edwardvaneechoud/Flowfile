@@ -1,9 +1,10 @@
 // Remembers how many versions each catalog table listed, so the table page can size the
 // Version History placeholder to what will load. A view preference, hence localStorage.
 
+import { scopedKey } from "../../../config/basePath";
 import { resolveStorage, type StorageLike } from "./browserStorage";
 
-export const HISTORY_ROWS_KEY = "flowfile.catalog.tableHistoryRows.v1";
+export const HISTORY_ROWS_KEY = scopedKey("flowfile.catalog.tableHistoryRows.v1");
 
 // Past this many tables the map starts over; a forgotten table only costs a taller placeholder.
 const MAX_TABLES = 500;

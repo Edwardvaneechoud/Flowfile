@@ -1,4 +1,5 @@
 // Notebook store: catalog tabs run on a kernel; a flow tab runs in its kernel session if picked, else on the canvas.
+import { scopedKey } from "../../config/basePath";
 import { defineStore } from "pinia";
 import { FlowApi } from "../api/flow.api";
 import { KernelApi } from "../api/kernel.api";
@@ -302,7 +303,7 @@ export const SESSION_NOT_RESEEDED =
 export const INTERRUPT_FAILED = "The running cell could not be stopped.";
 export const PREVIEW_ROW_LIMIT = 100;
 
-const FLOW_KERNELS_KEY = "flowfile.notebook.flowKernels.v1";
+export const FLOW_KERNELS_KEY = scopedKey("flowfile.notebook.flowKernels.v1");
 
 function storedFlowKernels(): Record<string, string> {
   try {

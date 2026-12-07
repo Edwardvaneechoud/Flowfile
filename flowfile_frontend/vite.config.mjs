@@ -103,6 +103,8 @@ function leafletCssLocal() {
 
 export default defineConfig({
     root: Path.join(__dirname, 'src', 'renderer'),
+    // Built files are asked for relative to the page, so it also loads behind a reverse proxy under a sub-path.
+    base: './',
     publicDir: 'public',
     define: {
         __APP_VERSION__: JSON.stringify(pkg.version),

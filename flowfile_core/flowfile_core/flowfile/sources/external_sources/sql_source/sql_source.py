@@ -270,6 +270,7 @@ class SqlSource(BaseSqlSource, ExternalDataSource):
             else:
                 c = self._get_columns_from_polars(self.get_sample_query())
                 if len(c) == 0:
+
                     raise ValueError("No columns found in the query")
         except Exception as e:
             logger.error(f"Error validating SQL source: {e}")

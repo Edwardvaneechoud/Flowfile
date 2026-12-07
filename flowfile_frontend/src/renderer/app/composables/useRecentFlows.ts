@@ -1,3 +1,4 @@
+import { scopedKey } from "../../config/basePath";
 import { ref } from "vue";
 
 export interface RecentFlow {
@@ -12,7 +13,7 @@ export interface RecentFlow {
   catalogId?: number;
 }
 
-const STORAGE_KEY = "flowfile.recentFlows";
+export const STORAGE_KEY = scopedKey("flowfile.recentFlows");
 export const MAX_RECENT = 8;
 
 export function upsertRecent(

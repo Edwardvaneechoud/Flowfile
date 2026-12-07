@@ -1,5 +1,6 @@
 // Project store — git-versioning lifecycle and the always-on sync status.
 // Fully optional: with no active project everything is a cheap no-op and the UI hides.
+import { scopedKey } from "../../config/basePath";
 import { defineStore } from "pinia";
 import { ProjectApi, ProjectFeatureUnavailable } from "../api/project.api";
 import type {
@@ -24,7 +25,7 @@ export type EditorSettleOutcome =
   | { state: "conclude" }
   | { state: "settle_rest"; left: number };
 
-const MERGE_FLOWS_KEY = "flowfile.project.mergeFlows.v1";
+export const MERGE_FLOWS_KEY = scopedKey("flowfile.project.mergeFlows.v1");
 
 const readMergeFlows = (): Record<number, string> => {
   try {
