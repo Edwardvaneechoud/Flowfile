@@ -37,13 +37,13 @@ You'll build this pipeline: **read → drop duplicates → filter → group by**
 ![The finished sales pipeline on the canvas, with the Group by node selected and its five-row result in the data preview](assets/images/quickstart/sales_pipeline_overview.png)
 
 !!! tip "Skip the typing"
-    The finished flow ships with Flowfile: **Create → From template → "Sales pipeline: clean, filter, aggregate"**. The sample data is provisioned automatically. You can also [download the flow](assets/flows/sales_pipeline.yaml) as a `.yaml` file. The steps below build the same thing by hand.
+    The finished flow ships with Flowfile: **Help & more → Templates → "Sales pipeline: clean, filter, aggregate"**. The sample data is provisioned automatically. You can also [download the flow](assets/flows/sales_pipeline.yaml) as a `.yaml` file. The steps below build the same thing by hand.
 
 ### 1. Create a flow
 
-1. Run `flowfile run ui` and click **Create** in the toolbar.
-2. Name the flow (for example `sales_analysis`) and create it.
-3. Open **Settings** (top right) and set the execution options for step-by-step previews (see the note below).
+1. Run `flowfile run ui` and click **New flow** (later, the **+** after the flow tabs).
+2. Save it under a name (for example `sales_analysis`).
+3. Open **Flow settings** (the sliders icon, top right) and set the execution options for step-by-step previews (see the note below).
 
 !!! tip "See your data at every step"
     To get a data preview under every node as you build this demo, match these flow settings:

@@ -1,34 +1,31 @@
 <template>
   <div ref="designerRoot" class="designer-view">
     <div v-if="initialLoadComplete" class="header">
-      <div class="header-top">
-        <div class="left-section">
-          <header-buttons
-            ref="headerButtons"
-            @open-flow="openFlow"
-            @refresh-flow="refreshFlow"
-            @flow-saved="handleFlowSaved"
-          />
-          <undo-redo-controls v-if="hasOpenFlow" ref="undoRedoControls" />
-        </div>
+      <div class="tabs-section">
+        <flow-selector
+          ref="flowSelector"
+          @flow-changed="handleFlowChange"
+          @close-tab="handleCloseFlow"
+          @close-tabs="handleCloseFlows"
+          @flow-renamed="handleFlowRenamed"
+          @create-flow="headerButtons?.handleQuickCreate()"
+          @open-dialog="headerButtons?.openOpenDialog()"
+          @create-at-location="headerButtons?.openCreateDialog()"
+          @import-alteryx="headerButtons?.openAlteryxDialog()"
+        />
       </div>
-      <div class="header-bottom">
-        <div class="middle-section">
-          <flow-selector
-            ref="flowSelector"
-            @flow-changed="handleFlowChange"
-            @close-tab="handleCloseFlow"
-            @close-tabs="handleCloseFlows"
-            @flow-renamed="handleFlowRenamed"
-            @create-flow="headerButtons?.handleQuickCreate()"
-          />
-        </div>
-        <div v-if="hasOpenFlow" class="right-section">
+      <div class="actions-section">
+        <header-buttons
+          ref="headerButtons"
+          @open-flow="openFlow"
+          @refresh-flow="refreshFlow"
+          @flow-saved="handleFlowSaved"
+        />
+        <template v-if="hasOpenFlow">
+          <undo-redo-controls ref="undoRedoControls" />
+          <span class="header-sep" aria-hidden="true" />
           <right-action-cluster ref="rightCluster" @open-settings="headerButtons?.openSettings()" />
-        </div>
-        <div class="identity-section">
-          <hub-identity />
-        </div>
+        </template>
       </div>
     </div>
     <!-- Initial-boot loading state: shown only until the first setup completes.
@@ -103,7 +100,6 @@ import {
 } from "vue";
 import HeaderButtons from "../../components/layout/Header/HeaderButtons.vue";
 import RightActionCluster from "../../components/layout/Header/RightActionCluster.vue";
-import HubIdentity from "../../components/layout/Header/HubIdentity.vue";
 import CanvasFlow from "./Canvas.vue";
 import FlowSelector from "../FlowSelectorView/FlowSelectorView.vue";
 import UndoRedoControls from "./UndoRedoControls.vue";
@@ -588,117 +584,31 @@ onBeforeUnmount(() => {
 }
 
 .header {
-  background-color: var(--color-background-secondary);
+  container: designer-toolbar / inline-size;
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: var(--spacing-2);
+  height: 44px;
+  box-sizing: border-box;
+  padding: 0 var(--spacing-2) 0 var(--spacing-1);
+  background-color: var(--color-background-primary);
   border-bottom: 1px solid var(--color-border-primary);
+  font-family: var(--font-family-base);
 }
 
-/* Desktop layout - single row */
-@media (min-width: 1025px) {
-  .header {
-    display: flex;
-    justify-content: space-between;
-    align-items: stretch;
-    height: 50px;
-  }
-
-  .header-top {
-    display: contents;
-  }
-
-  .header-bottom {
-    display: contents;
-  }
-
-  .left-section {
-    min-width: 250px;
-    padding: 0 var(--spacing-4);
-    display: flex;
-    align-items: center;
-  }
-
-  .middle-section {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-4);
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-  }
+.tabs-section {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
 }
 
-.identity-section {
+.actions-section {
+  flex: none;
   display: flex;
   align-items: center;
-  padding-right: var(--spacing-3);
-}
-
-.identity-section:empty {
-  display: none;
-}
-
-/* Mobile/tablet layout - stacked */
-@media (max-width: 1024px) {
-  .header {
-    height: auto;
-    min-height: 80px;
-  }
-
-  .header-top {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    height: 50px;
-    border-bottom: 1px solid var(--color-border-primary);
-  }
-
-  .header-bottom {
-    display: flex;
-    height: 40px;
-    padding: 0 var(--spacing-2);
-  }
-
-  .left-section {
-    padding: 0 var(--spacing-3);
-    display: flex;
-    align-items: center;
-  }
-
-  .middle-section {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    overflow: hidden;
-    padding: 0 var(--spacing-2);
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-3);
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-  }
-}
-
-/* Very narrow screens */
-@media (max-width: 480px) {
-  .left-section {
-    padding: 0 var(--spacing-2);
-    min-width: auto;
-  }
-
-  .right-section {
-    padding: 0 var(--spacing-2);
-    min-width: auto;
-  }
-
-  .middle-section {
-    padding: 0 var(--spacing-1);
-  }
+  gap: 2px;
 }
 
 /* Loading state styles */

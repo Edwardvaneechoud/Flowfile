@@ -21,7 +21,7 @@ This page covers the canvas mechanics: creating a flow, adding and connecting no
 
 ## Create a flow
 
-1. Click **Create** in the top toolbar and name the flow.
+1. Click **+** after the flow tabs and choose **New flow** (`Cmd/Ctrl+N`). The same menu opens a flow, creates one at a location you pick, or imports an Alteryx workflow.
 2. An empty canvas opens.
 3. **Save** writes it as a `.yaml` file (`.json` also supported) — plain text that diffs and versions cleanly in Git. Legacy `.flowfile` files still open; re-save to convert.
 
@@ -45,7 +45,7 @@ In **Development** mode every node's data is available for preview after a run. 
 
 ## Flow settings
 
-The **gear icon** in the top toolbar opens the flow-level settings:
+The **Flow settings** button (the sliders icon) in the top toolbar opens the flow-level settings:
 
 ![Flow Settings modal: Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
 

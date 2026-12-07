@@ -1,23 +1,24 @@
 <template>
-  <div class="button-group">
-    <el-button size="small" :disabled="nodeStore.isRunning" round @click="runFlow()">
-      <span v-if="!isCancelling" class="material-icons run-icon">play_arrow</span>
-      {{ isCancelling ? "Cancelling…" : "Run" }}
-    </el-button>
-    <el-button
-      v-if="nodeStore.isRunning"
-      :disabled="cancelPending"
-      size="small"
-      round
+  <div class="run-control">
+    <button v-if="!nodeStore.isRunning" type="button" class="run-btn" @click="runFlow()">
+      <span class="material-icons run-btn__icon" aria-hidden="true">play_arrow</span>
+      Run
+    </button>
+    <button
+      v-else
+      type="button"
+      class="run-btn run-btn--stop"
+      :disabled="cancelPending || !stopReady"
       @click="cancelFlow()"
     >
-      Cancel
-    </el-button>
+      <span v-if="!isCancelling" class="material-icons run-btn__icon" aria-hidden="true">stop</span>
+      {{ isCancelling ? "Stopping…" : "Stop" }}
+    </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useNodeStore } from "../../../stores/column-store";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useFlowExecution } from "../../../composables/useFlowExecution";
@@ -64,6 +65,21 @@ const isCancelling = computed(
   () => nodeStore.isRunning && (editorStore.isCanceled || cancelPending.value),
 );
 
+// Stop takes Run's place, so it ignores clicks until a double-click on Run is over.
+const STOP_ARM_DELAY_MS = 600;
+const stopReady = ref(false);
+let armTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => nodeStore.isRunning,
+  (running) => {
+    clearTimeout(armTimer);
+    stopReady.value = false;
+    if (running) armTimer = setTimeout(() => (stopReady.value = true), STOP_ARM_DELAY_MS);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => clearTimeout(armTimer));
+
 defineEmits(["logs-start", "logs-stop"]);
 
 defineExpose({
@@ -82,70 +98,58 @@ defineExpose({
 </script>
 
 <style scoped>
-.button-group {
+.run-control {
   display: flex;
-  gap: 10px;
+  margin-left: 6px;
 }
 
-.button-group .el-button {
-  display: flex;
+.run-btn {
+  display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 10px;
-  height: 28px;
-  border-radius: 6px !important;
+  height: 30px;
+  box-sizing: border-box;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--color-accent-dark);
+  border-radius: var(--border-radius-md);
+  background: var(--color-accent-dark);
+  color: var(--color-text-inverse);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.2s ease;
-  font-size: 12px;
-  font-weight: 500 !important;
-  letter-spacing: 0.01em;
-  box-shadow: var(--shadow-xs);
-  flex-shrink: 0;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
 }
 
-/* Run button - normal state */
-.button-group .el-button:first-child:not([disabled]) {
-  background-color: var(--color-accent-purple) !important;
-  border: 1px solid var(--color-accent-purple) !important;
-  color: #ffffff !important;
+.run-btn:hover:not(:disabled) {
+  background: var(--color-accent-dark-hover);
+  border-color: var(--color-accent-dark-hover);
 }
 
-/* Run button - hover state */
-.button-group .el-button:first-child:not([disabled]):hover {
-  background-color: var(--color-accent-purple-hover) !important;
-  border-color: var(--color-accent-purple-hover) !important;
+.run-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
-.run-icon {
-  font-size: 14px;
-  line-height: 1;
+.run-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
-/* Run button - disabled state */
-.button-group .el-button:first-child[disabled] {
-  background-color: var(--color-gray-400) !important;
-  border: 1px solid var(--color-gray-400) !important;
-  color: #ffffff !important;
-  cursor: not-allowed;
-  opacity: 0.7;
+.run-btn__icon {
+  font-size: 18px;
 }
 
-/* Cancel button */
-.button-group .el-button:nth-child(2) {
-  background-color: var(--color-danger) !important;
-  border: 1px solid var(--color-danger) !important;
-  color: #ffffff !important;
+.run-btn--stop {
+  border-color: var(--color-danger-dark);
+  background: transparent;
+  color: var(--color-danger-dark);
 }
 
-/* Cancel button - hover state */
-.button-group .el-button:nth-child(2):hover {
-  background-color: var(--color-danger-hover) !important;
-  border-color: var(--color-danger-hover) !important;
-}
-
-/* Active state for both buttons */
-.button-group .el-button:active {
-  transform: translateY(1px);
-  box-shadow: none;
+.run-btn--stop:hover:not(:disabled) {
+  background: var(--color-danger-light);
 }
 </style>

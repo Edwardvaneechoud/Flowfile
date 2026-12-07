@@ -1,18 +1,17 @@
 <template>
   <header class="app-topbar">
     <div class="app-topbar__left">
-      <el-tooltip v-if="railPhone || !railNarrow" :content="foldLabel" placement="bottom">
-        <button
-          type="button"
-          class="app-topbar__button"
-          :aria-label="foldLabel"
-          :aria-expanded="railPhone ? railDrawerOpen : !folded"
-          data-testid="topbar-menu-toggle"
-          @click="toggleMenu"
-        >
-          <i class="fa-solid fa-bars" aria-hidden="true"></i>
-        </button>
-      </el-tooltip>
+      <button
+        v-if="railPhone || !railNarrow"
+        type="button"
+        class="app-topbar__button"
+        :aria-label="foldLabel"
+        :aria-expanded="railPhone ? railDrawerOpen : !folded"
+        data-testid="topbar-menu-toggle"
+        @click="toggleMenu"
+      >
+        <i class="fa-solid fa-bars" aria-hidden="true"></i>
+      </button>
       <router-link
         :to="{ name: 'home' }"
         class="app-topbar__brand"
@@ -164,6 +163,7 @@
           </el-popover>
         </span>
       </el-tooltip>
+      <HubIdentity />
     </div>
     <PageHelpModal
       v-if="currentPageHelp"
@@ -179,6 +179,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter, useRoute } from "vue-router";
 import Logo from "../Logo/Logo.vue";
+import HubIdentity from "../Header/HubIdentity.vue";
 import {
   railDrawerOpen,
   railFolded as folded,
@@ -219,7 +220,7 @@ const { isDark, toggleTheme } = useTheme();
 
 const foldLabel = computed(() => {
   if (railPhone.value) return "Menu";
-  return folded.value ? "Show the menu's names" : "Show icons only";
+  return folded.value ? "Expand the menu" : "Collapse the menu";
 });
 
 // On a phone the button opens the menu over the page; elsewhere it folds the menu to icons.
@@ -440,11 +441,14 @@ const handleLogout = async () => {
     color var(--transition-base);
 }
 
-.app-topbar__button:hover,
+.app-topbar__button:hover {
+  background: var(--color-background-soft);
+  color: var(--color-text-primary);
+}
+
 .app-topbar__button:focus-visible {
   border-color: var(--color-accent);
-  background: var(--color-accent-subtle);
-  color: var(--color-accent);
+  color: var(--color-text-primary);
   outline: none;
 }
 

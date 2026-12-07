@@ -106,7 +106,7 @@ Each `FlowNode` in the graph encapsulates its dependencies, transformation logic
 !!! info "Canonical explanation"
     This is the reference description of Development vs Performance mode. The [Core Developer Guide](flowfile-core.md#execution-strategy-how-nodes-decide-where-to-run) and [Design Philosophy](design-philosophy.md) pages link here rather than repeat it.
 
-The gear icon in the top toolbar opens **Flow Settings**, where **Execution Mode** sets how the flow runs the next time you run it.
+The **Flow settings** button (the sliders icon) in the top toolbar opens **Flow Settings**, where **Execution Mode** sets how the flow runs the next time you run it.
 
 ![Flow Settings modal: Execution Mode, Execution location Auto (default worker), Show details during execution, Parallel workers, and the Display and Parameters sections](../assets/images/guides/building-flows/flow-settings-modal.png){ width="480px" }
 
