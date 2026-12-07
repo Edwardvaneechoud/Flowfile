@@ -551,11 +551,25 @@ def get_namespace_tree(
 # Default namespace helper
 
 
+NO_REMOTE_DEFAULT_SCHEMA = "Name the schema to use, as catalog.schema: the hub's catalog has no default schema."
+
+
 @router.get("/default-namespace-id")
 def get_default_namespace_id(
+    kernel_owner: int | None = Depends(kernel_owner_id),
     service: CatalogService = Depends(get_catalog_service),
 ):
-    """Return the ID of the default 'default' schema under 'General'."""
+    """Return the ID of the default 'default' schema under 'General'.
+
+    A kernel is answered, where a remote catalog is of record (``table_sources.local_catalog_offered`` false), that
+    catalog's default schema as a negative id, since this install's own catalog is shown to no one there; 422 when the
+    remote catalog has none.
+    """
+    if kernel_owner is not None and not table_sources.local_catalog_offered():
+        default = table_sources.kernel_default_schema(kernel_owner)
+        if default is None:
+            raise HTTPException(422, NO_REMOTE_DEFAULT_SCHEMA)
+        return default
     return service.get_default_namespace_id()
 
 
@@ -1051,22 +1065,45 @@ def write_table_from_kernel(
     (``CatalogService.table_write_target``, as the kernel's owner); then core takes the file out of the kernel's
     folder (``_take_staged_write``), has the compute write it (``catalog_write.write_staged_table``) and removes its
     copy. 403 for a caller that is no kernel or may not write, 404 for a missing namespace or a missing table an
-    ``update`` or ``delete`` needs, 409 for an existing table in ``error`` mode, 422 for every other refusal. Like
-    ``from-data``, a kernel's request is never relayed to a remote catalog, so a namespace of one (a negative id) is
-    refused.
+    ``update`` or ``delete`` needs, 409 for an existing table in ``error`` mode, 422 for every other refusal.
+
+    A schema of a remote catalog (a negative id, one its catalogs list for the kernel's owner) is written as a flow's
+    writer writes one (``catalog_write.write_staged_remote_table``): that catalog decides, when it gives the write its
+    target, whether the owner may write, so its checks come after the file is taken; its refusal of the person is a
+    403, any other failure to give the target a 422.
     """
-    from flowfile_core.flowfile.flow_graph.catalog_write import write_staged_table
+    from flowfile_core.flowfile.flow_graph.catalog_write import write_staged_remote_table, write_staged_table
     from flowfile_core.flowfile.flow_node.models import RemoteExecutionError
 
     if kernel_id is None:
         raise HTTPException(403, "Only a kernel writes a catalog table through this route.")
-    if body.namespace_id < 0:
-        raise HTTPException(422, "A kernel writes a table into a schema of this server's catalog, not another one's.")
     if body.write_mode in MERGE_MODES and not body.merge_keys:
         raise HTTPException(422, f"Write mode '{body.write_mode}' needs merge keys.")
-    service.table_write_target(body.name, body.namespace_id, body.write_mode)
+    remote_schema = None
+    if body.namespace_id < 0:
+        remote_schema = table_sources.kernel_schema(current_user.id, body.namespace_id)
+        if remote_schema is None:
+            raise HTTPException(404, "Namespace not found")
+    else:
+        service.table_write_target(body.name, body.namespace_id, body.write_mode)
     staged = _take_staged_write(kernel_id, body.file)
     try:
+        if remote_schema is not None:
+            try:
+                return write_staged_remote_table(
+                    staged=staged,
+                    table_name=body.name,
+                    schema=remote_schema,
+                    namespace_id=body.namespace_id,
+                    write_mode=body.write_mode,
+                    merge_keys=body.merge_keys,
+                    description=body.description,
+                    user_id=current_user.id,
+                )
+            except table_sources.Refused:
+                raise
+            except (LookupError, ValueError) as exc:
+                raise HTTPException(422, str(exc)) from None
         table_id = write_staged_table(
             staged=staged,
             table_name=body.name,
