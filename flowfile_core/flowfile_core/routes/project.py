@@ -288,9 +288,7 @@ def get_active(current_user=Depends(get_current_active_user)) -> ActiveProjectOu
 @router.put("/settings", response_model=SettingsOut)
 def update_settings(req: UpdateSettingsRequest, current_user=Depends(get_current_active_user)) -> SettingsOut:
     try:
-        data, general = project_sync.update_settings(
-            current_user.id, req.track_data_artifacts, req.track_general_flows
-        )
+        data, general = project_sync.update_settings(current_user.id, req.track_data_artifacts, req.track_general_flows)
     except NoActiveProjectError as e:
         raise _no_active_project(e) from e
     except ValueError as e:
