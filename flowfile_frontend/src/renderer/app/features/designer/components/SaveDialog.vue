@@ -570,7 +570,7 @@ const intoOtherSchema = computed(
     normalizedCatalogName.value.length > 0,
 );
 
-// A move keeps the flow's name: a hub that holds the flow moves it under the name it has.
+// A move changes only the schema: the PUT carries no name and the file keeps its stem, so another name saves a new flow.
 const movesFlow = computed(
   () => intoOtherSchema.value && normalizedCatalogName.value === ownRegistrationName.value,
 );

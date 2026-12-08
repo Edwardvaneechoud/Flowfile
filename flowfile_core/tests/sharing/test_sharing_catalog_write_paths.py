@@ -2,7 +2,7 @@
 through the sibling save paths: editor flow-saves (C1), destructive table
 maintenance (C2), the catalog-writer node (C3, save-time route gate + run-time
 ``_authorize_catalog_write``), SQL save-as-flow (C4), Kafka sync creation (C5),
-and the ghost-registration name reclaim (C6).
+and the ghost-registration name reclaim by a save or a move (C6).
 """
 
 import json
@@ -750,6 +750,63 @@ def test_ghost_reclaim_refused_for_stranger_allowed_for_owner(
     assert reclaimed.status_code == 200, reclaimed.text
     with get_db_context() as db:
         assert db.get(db_models.FlowRegistration, ghost_id) is None
+
+
+@pytest.fixture
+def ghost_move(users, public_ns, resource_factory, registration_cleanup, tmp_flow_path, tmp_path):
+    """Alice's ``daily_orders`` in the public schema has lost its file; Bob's ``daily_orders`` sits in his own schema."""
+    bob_catalog = resource_factory(
+        db_models.CatalogNamespace, name="BobMoveCat", parent_id=None, level=0, owner_id=users["bob"].id
+    )
+    bob_schema = resource_factory(
+        db_models.CatalogNamespace, name="bob_reports", parent_id=bob_catalog, level=1, owner_id=users["bob"].id
+    )
+    ghost_id = resource_factory(
+        db_models.FlowRegistration,
+        name="daily_orders",
+        flow_path=str(tmp_path / "missing_daily_orders.yaml"),
+        namespace_id=public_ns,
+        owner_id=users["alice"].id,
+    )
+    bob_path = tmp_flow_path("bob_daily_orders")
+    Path(bob_path).write_text("flow_name: daily_orders\n")
+    bob_flow_id = resource_factory(
+        db_models.FlowRegistration,
+        name="daily_orders",
+        flow_path=bob_path,
+        namespace_id=bob_schema,
+        owner_id=users["bob"].id,
+    )
+    return SimpleNamespace(ghost=ghost_id, bob_flow=bob_flow_id, bob_schema=bob_schema, public=public_ns)
+
+
+def _namespace_of(registration_id: int) -> int | None:
+    with get_db_context() as db:
+        return db.get(db_models.FlowRegistration, registration_id).namespace_id
+
+
+def test_ghost_reclaim_by_a_move_refused_for_stranger(client_for, ghost_move):
+    """A move takes a lost flow's name only through ``delete_flow``, so Bob cannot delete Alice's registration."""
+    refused = client_for("bob").put(f"/catalog/flows/{ghost_move.bob_flow}", json={"namespace_id": ghost_move.public})
+
+    assert refused.status_code == 409, refused.text
+    with get_db_context() as db:
+        assert db.get(db_models.FlowRegistration, ghost_move.ghost) is not None
+    assert _namespace_of(ghost_move.bob_flow) == ghost_move.bob_schema
+
+
+def test_ghost_reclaim_by_a_move_allowed_with_manage_on_the_lost_flow(
+    users, client_for, group_factory, grant_factory, ghost_move
+):
+    team = group_factory("ghost-movers", users["alice"].id, {users["alice"].id: "owner", users["bob"].id: "member"})
+    grant_factory("flow", ghost_move.ghost, team, permission="manage", granted_by=users["alice"].id)
+
+    moved = client_for("bob").put(f"/catalog/flows/{ghost_move.bob_flow}", json={"namespace_id": ghost_move.public})
+
+    assert moved.status_code == 200, moved.text
+    with get_db_context() as db:
+        assert db.get(db_models.FlowRegistration, ghost_move.ghost) is None
+    assert _namespace_of(ghost_move.bob_flow) == ghost_move.public
 
 
 # ---------- previously guarded but untested: /catalog router creates ----------
