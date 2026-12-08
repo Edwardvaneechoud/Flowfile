@@ -33,3 +33,6 @@ REASONS: frozenset[str] = RENDER_REASONS | frozenset(
 
 ERROR_CODES: frozenset[str] = frozenset({"internal"})
 """Why a task failed: something nobody expected went wrong."""
+
+VERDICTS: frozenset[str] = frozenset({"right", "not_right"})
+"""What a person says of an answer."""

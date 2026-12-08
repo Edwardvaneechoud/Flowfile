@@ -2,12 +2,13 @@
 read back by their owner only.
 
 The result rows go into ``result_json`` with ``result_expires_at`` 24 hours ahead, in the same write; :func:`read`
-checks that time itself, since the sweep runs only at startup.
+checks that time itself, since the sweep runs only at startup. A person's verdict is kept in ``state_json``.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,6 +18,7 @@ from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantScratchFlow, AssistantTask
 
 RESULT_HOURS = 24
+LISTED = 50
 
 
 def _now() -> datetime:
@@ -100,22 +102,113 @@ def fail(task_id: int, error_code: str, message: str) -> None:
         db.commit()
 
 
+def _own(db: Session, owner_id: int, task_uuid: str) -> AssistantTask | None:
+    return (
+        db.query(AssistantTask)
+        .filter(AssistantTask.task_uuid == task_uuid, AssistantTask.owner_id == owner_id)
+        .one_or_none()
+    )
+
+
+def _scratch(db: Session, task_id: int) -> AssistantScratchFlow | None:
+    return (
+        db.query(AssistantScratchFlow)
+        .filter(AssistantScratchFlow.task_id == task_id)
+        .order_by(AssistantScratchFlow.id.desc())
+        .first()
+    )
+
+
+@dataclass(frozen=True)
+class TaskFlow:
+    """The flow behind an owner's answer: the task's row id and status, the code, its built payload and its sources."""
+
+    task_id: int
+    status: str
+    code: str | None
+    payload: dict[str, Any] | None
+    tables: list[dict[str, Any]]
+
+
+def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
+    """The owner's task with the newest flow kept for it, or ``None`` (another person's task reads as missing)."""
+    with get_db_context() as db:
+        task = _own(db, owner_id, task_uuid)
+        if task is None:
+            return None
+        flow = _scratch(db, task.id)
+        if flow is None:
+            return TaskFlow(task.id, task.status, None, None, [])
+        payload = json.loads(flow.payload_json) if flow.payload_json else None
+        return TaskFlow(task.id, task.status, flow.code, payload, json.loads(flow.tables_json or "[]"))
+
+
+def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dict[str, Any] | None) -> None:
+    """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now."""
+    with get_db_context() as db:
+        task = db.get(AssistantTask, task_id)
+        if task is None:
+            return
+        kept = json.loads(task.state_json or "{}")
+        kept.update(state)
+        task.outcome, task.state_json = outcome, json.dumps(kept)
+        task.result_json = json.dumps(result) if result is not None else None
+        task.result_expires_at = _now() + timedelta(hours=RESULT_HOURS) if result is not None else None
+        db.commit()
+
+
+def set_verdict(owner_id: int, task_uuid: str, verdict: str, note: str | None) -> bool | None:
+    """Keep the owner's verdict on a finished task: ``None`` when there is no such task, ``False`` when it is not
+    finished yet."""
+    with get_db_context() as db:
+        task = _own(db, owner_id, task_uuid)
+        if task is None:
+            return None
+        if task.status != "done":
+            return False
+        state = json.loads(task.state_json or "{}")
+        state["verdict"] = {"verdict": verdict, "note": note or None, "at": _now().isoformat()}
+        task.state_json = json.dumps(state)
+        db.commit()
+        return True
+
+
+def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
+    """The owner's tasks, newest first, as one line each."""
+    with get_db_context() as db:
+        rows = (
+            db.query(AssistantTask)
+            .filter(AssistantTask.owner_id == owner_id)
+            .order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc())
+            .limit(limit)
+            .all()
+        )
+        out = []
+        for task in rows:
+            state = json.loads(task.state_json or "{}")
+            out.append(
+                {
+                    "id": task.task_uuid,
+                    "kind": task.kind,
+                    "status": task.status,
+                    "outcome": task.outcome,
+                    "question": json.loads(task.request_json or "{}").get("question"),
+                    "sentence": state.get("sentence"),
+                    "message": state.get("message"),
+                    "verdict": state.get("verdict"),
+                    "created_at": task.created_at.isoformat() if task.created_at else None,
+                }
+            )
+        return out
+
+
 def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
     """The owner's task as the routes answer it, or ``None`` (another person's task reads as missing)."""
     with get_db_context() as db:
-        task = (
-            db.query(AssistantTask)
-            .filter(AssistantTask.task_uuid == task_uuid, AssistantTask.owner_id == owner_id)
-            .one_or_none()
-        )
+        task = _own(db, owner_id, task_uuid)
         if task is None:
             return None
-        flow = (
-            db.query(AssistantScratchFlow)
-            .filter(AssistantScratchFlow.task_id == task.id)
-            .order_by(AssistantScratchFlow.id.desc())
-            .first()
-        )
+        flow = _scratch(db, task.id)
         request = json.loads(task.request_json or "{}")
         state = json.loads(task.state_json or "{}")
         live = task.result_json is not None and task.result_expires_at is not None and task.result_expires_at > _now()
@@ -146,4 +239,6 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
             "usage": state.get("usage"),
             "error_code": task.error_code,
             "error_message": task.error_message,
+            "verdict": state.get("verdict"),
+            "created_at": task.created_at.isoformat() if task.created_at else None,
         }

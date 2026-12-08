@@ -1,19 +1,24 @@
 <script setup lang="ts">
 // The assistant, docked beside every page (mounted once in AppLayout). Hosts the
-// AI assistant body and shows what it takes from the page as removable chips.
+// AI assistant body and the "Ask your data" mode, and shows what it takes from the
+// page as removable chips. A file dropped on the dock becomes a source of the question.
 
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
 import { useAiStore } from "../../stores/ai-store";
+import { useAssistantAskStore, type AskTable } from "../../stores/assistant-ask-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useNodeStore } from "../../stores/node-store";
+import { parseResourceUri } from "../search/resourceUri";
+import AskPanel from "./AskPanel.vue";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { pageContext } from "./pageContext";
 
 const route = useRoute();
 const aiStore = useAiStore();
+const askStore = useAssistantAskStore();
 const editorStore = useEditorStore();
 const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
@@ -87,13 +92,75 @@ const removeChip = (key: string): void => {
   removed.value = new Set([...removed.value, key]);
 };
 
+// The catalog tables in context are what an ask reads, with the files dropped here.
+const askTables = computed<AskTable[]>(() =>
+  chips.value.flatMap((chip) => {
+    if (chip.kind !== "ref") return [];
+    const ref = parseResourceUri(chip.uri);
+    return ref?.kind === "table" ? [{ key: chip.key, id: Number(ref.id), label: chip.label }] : [];
+  }),
+);
+
+type DockMode = "ask" | "chat";
+const chosenMode = ref<DockMode | null>(null);
+watch(
+  () => route.fullPath,
+  () => {
+    chosenMode.value = null;
+  },
+);
+// "Ask your data" unless chosen otherwise, while a table or a file is there to ask about.
+const mode = computed<DockMode>(
+  () =>
+    chosenMode.value ?? (askTables.value.length > 0 || askStore.files.length > 0 ? "ask" : "chat"),
+);
+
+// The answer stays in view on the page its flow opened on.
+const keepAsking = (): void => {
+  void nextTick(() => {
+    chosenMode.value = "ask";
+  });
+};
+
+const dropping = ref(false);
+const carriesFiles = (event: DragEvent): boolean =>
+  Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+const onDragOver = (event: DragEvent): void => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  dropping.value = true;
+};
+
+const onDragLeave = (event: DragEvent): void => {
+  const dock = event.currentTarget as HTMLElement;
+  if (!dock.contains(event.relatedTarget as Node | null)) dropping.value = false;
+};
+
+const onDrop = async (event: DragEvent): Promise<void> => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  dropping.value = false;
+  chosenMode.value = "ask";
+  for (const file of Array.from(event.dataTransfer?.files ?? [])) await askStore.upload(file);
+};
+
 const close = (): void => {
   editorStore.closeAiDrawer();
 };
 </script>
 
 <template>
-  <aside v-if="open" class="assistant-dock" data-testid="assistant-dock" aria-label="Assistant">
+  <aside
+    v-if="open"
+    class="assistant-dock"
+    :class="{ 'is-dropping': dropping }"
+    data-testid="assistant-dock"
+    aria-label="Assistant"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+  >
     <header class="assistant-dock__header">
       <span class="material-icons assistant-dock__icon" aria-hidden="true">auto_awesome</span>
       <h2 class="assistant-dock__title">Assistant</h2>
@@ -107,9 +174,39 @@ const close = (): void => {
         <span class="material-icons" aria-hidden="true">close</span>
       </button>
     </header>
+    <div class="assistant-dock__modes" role="group" aria-label="Assistant mode">
+      <button
+        type="button"
+        class="assistant-dock__mode"
+        :class="{ 'is-on': mode === 'ask' }"
+        :aria-pressed="mode === 'ask'"
+        data-testid="assistant-mode-ask"
+        @click="chosenMode = 'ask'"
+      >
+        Ask your data
+      </button>
+      <button
+        type="button"
+        class="assistant-dock__mode"
+        :class="{ 'is-on': mode === 'chat' }"
+        :aria-pressed="mode === 'chat'"
+        data-testid="assistant-mode-chat"
+        @click="chosenMode = 'chat'"
+      >
+        Assistant
+      </button>
+    </div>
     <!-- Cards and actions for the page in view go here. -->
     <div class="assistant-dock__cards" data-testid="assistant-dock-cards"></div>
-    <AiAssistant class="assistant-dock__body">
+    <AskPanel
+      v-if="mode === 'ask'"
+      class="assistant-dock__body"
+      :tables="askTables"
+      :dropped="dropped"
+      @remove-table="removeChip"
+      @opened="keepAsking"
+    />
+    <AiAssistant v-show="mode === 'chat'" class="assistant-dock__body">
       <template #context>
         <div
           v-if="chips.length > 0 || dropped.length > 0"
@@ -202,6 +299,41 @@ const close = (): void => {
 
 .assistant-dock__close .material-icons {
   font-size: 18px;
+}
+
+.assistant-dock.is-dropping {
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -4px;
+}
+
+.assistant-dock__modes {
+  display: flex;
+  gap: var(--spacing-1);
+  padding: var(--spacing-1) var(--spacing-3);
+  border-bottom: 1px solid var(--color-border-light);
+}
+
+.assistant-dock__mode {
+  padding: 2px var(--spacing-2);
+  border: 1px solid transparent;
+  border-radius: var(--border-radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.assistant-dock__mode:hover,
+.assistant-dock__mode:focus-visible {
+  background: var(--color-background-soft);
+  color: var(--color-text-primary);
+  outline: none;
+}
+
+.assistant-dock__mode.is-on {
+  border-color: var(--color-border-primary);
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
 }
 
 .assistant-dock__cards:empty {

@@ -2,7 +2,9 @@
 sharing is on, for a signed-in person. No trailing slashes, and never a 401 of their own.
 
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
-id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back.
+id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. ``GET /tasks``
+lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
+again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 """
 
 from __future__ import annotations
@@ -12,17 +14,23 @@ import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from flowfile_core import flow_file_handler
 from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.providers import UnknownProviderError, is_resolvable_provider, resolvable_provider_names
-from flowfile_core.assistant import ask, tasks
+from flowfile_core.assistant import ask, contract, tasks
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.fileExplorer.workspace import checked_data_path
+from flowfile_core.flowfile.manage.io_flowfile import (
+    _flowfile_data_to_flow_information,
+    populate_graph_from_flow_information,
+)
+from flowfile_core.schemas import schemas
 
 
 def _desktop_only() -> None:
@@ -103,6 +111,12 @@ async def ask_route(
     return {"id": task_uuid, "status": "queued"}
 
 
+@router.get("/tasks")
+async def list_tasks(current_user=Depends(get_current_active_user)) -> list[dict[str, Any]]:
+    """The caller's own tasks, newest first."""
+    return await asyncio.to_thread(tasks.list_own, current_user.id)
+
+
 @router.get("/tasks/{task_id}")
 async def read_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """The caller's own task; another person's answers 404 like a missing one."""
@@ -110,3 +124,80 @@ async def read_task(task_id: str, current_user=Depends(get_current_active_user))
     if found is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return found
+
+
+def _kept_flow(user_id: int, task_uuid: str) -> tasks.TaskFlow:
+    found = tasks.flow_of(user_id, task_uuid)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if found.code is None or found.payload is None:
+        raise HTTPException(status_code=404, detail="This answer has no flow behind it.")
+    return found
+
+
+def _open_draft(user: Any, task_uuid: str) -> int:
+    """The answer's flow as an unregistered draft in the caller's session, as quick-create makes one."""
+    kept = _kept_flow(user.id, task_uuid)
+    info = _flowfile_data_to_flow_information(schemas.FlowfileData.model_validate(kept.payload))
+    flow_id = flow_file_handler.add_flow(user_id=user.id, persist=False)
+    graph = flow_file_handler.get_flow(flow_id, user.id)
+    graph._owner_user_id = user.id
+    with graph.rebuilding():
+        populate_graph_from_flow_information(graph, info, owner_of=lambda _node_id: user.id)
+    graph.save_flow(graph.flow_settings.path)
+    graph.mark_as_saved()
+    return flow_id
+
+
+@router.post("/tasks/{task_id}/open")
+async def open_task_flow(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, int]:
+    """Open the flow behind the caller's answer as a draft and answer its flow id; 404 when there is none."""
+    return {"flow_id": await asyncio.to_thread(_open_draft, current_user, task_id)}
+
+
+def _rerun(user: Any, task_uuid: str) -> None:
+    kept = _kept_flow(user.id, task_uuid)
+    if kept.status != "done":
+        raise HTTPException(status_code=409, detail="The answer is not finished yet.")
+    with get_db_context() as db:
+        for source in kept.tables:
+            if source.get("table_id") is not None:
+                _readable_table(db, user, int(source["table_id"]))
+            elif source.get("path"):
+                _checked_file(source["path"], user.id)
+    ask.rerun(kept.task_id, user.id, kept.code)
+
+
+@router.post("/tasks/{task_id}/rerun")
+async def rerun_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
+    """Run the flow behind the caller's answer again and write the sentence from today's rows, with no model call.
+
+    404 no such task or no flow · 409 not finished · 403/404/422 a source the caller may no longer read.
+    """
+    await asyncio.to_thread(_rerun, current_user, task_id)
+    return await asyncio.to_thread(tasks.read, current_user.id, task_id)
+
+
+class VerdictIn(BaseModel):
+    """Right or not right, with an optional note."""
+
+    verdict: str
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("verdict")
+    @classmethod
+    def _known(cls, value: str) -> str:
+        if value not in contract.VERDICTS:
+            raise ValueError(f"verdict is one of {sorted(contract.VERDICTS)}")
+        return value
+
+
+@router.post("/tasks/{task_id}/verdict")
+async def give_verdict(task_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
+    """Keep the caller's verdict on their answer; 404 no such task · 409 not finished."""
+    kept = await asyncio.to_thread(tasks.set_verdict, current_user.id, task_id, body.verdict, body.note)
+    if kept is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if not kept:
+        raise HTTPException(status_code=409, detail="The answer is not finished yet.")
+    return await asyncio.to_thread(tasks.read, current_user.id, task_id)

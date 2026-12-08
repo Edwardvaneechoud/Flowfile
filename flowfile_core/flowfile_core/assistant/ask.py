@@ -541,6 +541,39 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
     }
 
 
+def rerun(task_id: int, user_id: int, code: str) -> None:
+    """Run an answer's kept code again in the sandbox and write the sentence from today's rows; no model is called."""
+    result = sandbox.run(code, user_id)
+    rendered = None
+    if result.refusal:
+        outcome, reason, detail = "refused", "sandbox_refused", result.refusal
+    elif result.error:
+        outcome, detail = "abstain", result.error
+        reason = "not_built" if result.flowfile_data is None else "run_failed"
+    else:
+        rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
+        outcome, reason, detail = "answer", rendered.reason, None
+        if rendered.sentence is None:
+            outcome = "abstain"
+    answered = rendered is not None and rendered.sentence is not None
+    message, next_step = REASONS.get(reason or "", (None, None))
+    state = {
+        "sentence": rendered.sentence if answered else None,
+        "shape": rendered.shape if answered else None,
+        "facts": rendered.facts if answered else [],
+        "label": "new" if answered else None,
+        "reason": reason,
+        "message": message,
+        "next_step": next_step,
+    }
+    kept: dict[str, Any] | None = None
+    if result.rows is not None or detail:
+        kept = _json_table(result.rows, result.truncated) if result.rows is not None else {}
+        if detail:
+            kept["detail"] = detail
+    tasks.keep_rerun(task_id, outcome=outcome, state=state, result=kept)
+
+
 def _keep(task_id: int, o: Outcome) -> None:
     answered = o.outcome == "answer" and o.rendered is not None
     message, next_step = REASONS.get(o.reason or "", (None, None))
