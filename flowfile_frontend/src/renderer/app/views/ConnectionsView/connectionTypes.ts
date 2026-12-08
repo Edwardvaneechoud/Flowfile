@@ -56,7 +56,6 @@ export const connectionTypes: ConnectionType[] = [
     label: "SharePoint",
     icon: "fa-solid fa-folder-tree",
     description: "Manage connections to SharePoint lists and document libraries",
-    sidebarKey: "menu.connectionsSharePoint",
     countUnit: "connection",
   },
   {
