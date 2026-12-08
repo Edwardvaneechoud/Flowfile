@@ -166,8 +166,10 @@ RELIED_ON_MEMBERS = {
 or a field a dataclass or a pydantic model declares. A remote catalog's members are also asked of the one registered."""
 RELIED_ON_ROUTES = (
     ("GET", "/catalog/flows"),
+    ("GET", "/hub_client/publish_check"),
     ("POST", "/hub_client/merge"),
     ("POST", "/hub_client/open"),
+    ("POST", "/hub_client/publish"),
     ("POST", "/project/branches"),
     ("POST", "/project/branches/switch"),
 )
