@@ -183,6 +183,8 @@ RELIED_ON_ROUTES = (
     ("GET", "/catalog/flows"),
     ("POST", "/hub_client/merge"),
     ("POST", "/hub_client/open"),
+    ("POST", "/hub_client/publish"),
+    ("GET", "/hub_client/publish_check"),
     ("POST", "/project/branches"),
     ("POST", "/project/branches/switch"),
 )
