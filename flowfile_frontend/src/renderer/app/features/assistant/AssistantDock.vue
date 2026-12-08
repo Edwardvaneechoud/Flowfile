@@ -13,6 +13,7 @@ import { useFlowStore } from "../../stores/flow-store";
 import { useNodeStore } from "../../stores/node-store";
 import { parseResourceUri } from "../search/resourceUri";
 import AskPanel from "./AskPanel.vue";
+import FixRunCard from "./FixRunCard.vue";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { pageContext } from "./pageContext";
 
@@ -197,7 +198,13 @@ const close = (): void => {
       </button>
     </div>
     <!-- Cards and actions for the page in view go here. -->
-    <div class="assistant-dock__cards" data-testid="assistant-dock-cards"></div>
+    <div class="assistant-dock__cards" data-testid="assistant-dock-cards">
+      <FixRunCard
+        v-if="route.name === 'designer' && flowStore.flowId > 0"
+        :flow-id="flowStore.flowId"
+        @started="chosenMode = 'chat'"
+      />
+    </div>
     <AskPanel
       v-if="mode === 'ask'"
       class="assistant-dock__body"
