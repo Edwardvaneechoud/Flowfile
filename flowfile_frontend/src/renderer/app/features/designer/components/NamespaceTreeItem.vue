@@ -5,17 +5,8 @@
   <div class="ns-tree-item">
     <div
       class="ns-row"
-      :class="{
-        selected: selectedId === node.id,
-        selectable: isSelectable,
-        disabled: isReadOnly,
-        refused: refusal !== null,
-      }"
-      :title="
-        isReadOnly
-          ? 'Read-only — you need edit (manage) access to save here'
-          : (refusal ?? undefined)
-      "
+      :class="{ selected: selectedId === node.id, selectable: isSelectable, disabled: isReadOnly }"
+      :title="isReadOnly ? 'Read-only — you need edit (manage) access to save here' : undefined"
       @click="handleRowClick"
     >
       <i
@@ -25,13 +16,21 @@
         @click.stop="toggle"
       ></i>
       <span v-else class="chevron-placeholder"></span>
-      <i
-        :class="node.level === 0 ? 'fa-solid fa-box-archive' : 'fa-solid fa-layer-group'"
-        class="ns-icon"
-      ></i>
-      <span class="ns-name">{{ node.name }}</span>
-      <span v-if="place?.label" class="ns-tag" data-testid="ns-place-label">{{ place.label }}</span>
-      <i v-if="isReadOnly || refusal !== null" class="fa-solid fa-lock ns-lock"></i>
+      <span
+        class="ns-label"
+        :class="{ refused: refusal !== null }"
+        :title="isReadOnly ? undefined : (refusal ?? undefined)"
+      >
+        <i
+          :class="node.level === 0 ? 'fa-solid fa-box-archive' : 'fa-solid fa-layer-group'"
+          class="ns-icon"
+        ></i>
+        <span class="ns-name">{{ node.name }}</span>
+        <span v-if="place?.label" class="ns-tag" data-testid="ns-place-label">{{
+          place.label
+        }}</span>
+        <i v-if="isReadOnly || refusal !== null" class="fa-solid fa-lock ns-lock"></i>
+      </span>
     </div>
     <div v-if="expanded && node.children && node.children.length > 0" class="ns-children">
       <namespace-tree-item
@@ -90,11 +89,11 @@ const isReadOnly = computed(
       can_write: props.node.can_write,
     }),
 );
-const place = computed(() => props.savePlaces?.get(props.node.id) ?? null);
-const refusal = computed(() => (props.node.level === 1 && place.value?.refusal) || null);
-
 // Only a schema is picked: a flow or table lives in a schema, and a catalog row opens and closes.
 const isSelectable = computed(() => props.node.level === 1 && !isReadOnly.value);
+
+const place = computed(() => props.savePlaces?.get(props.node.id) ?? null);
+const refusal = computed(() => (props.node.level === 1 && place.value?.refusal) || null);
 
 const toggle = () => {
   expanded.value = !expanded.value;
@@ -141,8 +140,16 @@ const handleRowClick = () => {
   color: var(--color-text-muted);
 }
 
-.ns-row.refused .ns-name,
-.ns-row.refused .ns-icon {
+.ns-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ns-label.refused .ns-name,
+.ns-label.refused .ns-icon {
   color: var(--color-text-muted);
 }
 

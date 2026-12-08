@@ -30,7 +30,12 @@ const row = async (savePlaces?: Map<number, SavePlace>) => {
     },
     pinia: createPinia(),
   });
-  return { host, picked, el: host.querySelector(".ns-row") as HTMLElement };
+  return {
+    host,
+    picked,
+    el: host.querySelector(".ns-row") as HTMLElement,
+    label: host.querySelector(".ns-label") as HTMLElement,
+  };
 };
 
 describe("NamespaceTreeItem with save places", () => {
@@ -42,10 +47,10 @@ describe("NamespaceTreeItem with save places", () => {
   it("draws a refused schema muted with a lock and its refusal as title, and still picks it", async () => {
     const refusal =
       "A flow saved here is not published, because ledger.scratch does not exist on the hub.";
-    const { el, picked } = await row(new Map([[22, { namespace_id: 22, refusal }]]));
+    const { el, label, picked } = await row(new Map([[22, { namespace_id: 22, refusal }]]));
 
-    expect(el.classList.contains("refused")).toBe(true);
-    expect(el.getAttribute("title")).toBe(refusal);
+    expect(label.classList.contains("refused")).toBe(true);
+    expect(label.getAttribute("title")).toBe(refusal);
     expect(el.querySelector(".ns-lock")).not.toBeNull();
     el.click();
     await settle();
@@ -53,8 +58,9 @@ describe("NamespaceTreeItem with save places", () => {
   });
 
   it("changes nothing without places", async () => {
-    const { host, el } = await row();
-    expect(el.classList.contains("refused")).toBe(false);
+    const { host, el, label } = await row();
+    expect(label.classList.contains("refused")).toBe(false);
+    expect(label.getAttribute("title")).toBeNull();
     expect(el.getAttribute("title")).toBeNull();
     expect(host.querySelector('[data-testid="ns-place-label"]')).toBeNull();
     expect(el.querySelector(".ns-lock")).toBeNull();
