@@ -71,4 +71,43 @@ describe("CatalogNamespacePicker", () => {
     row("open").click();
     expect(picked).toEqual([-2]);
   });
+
+  it("says why a greyed schema cannot be picked: a use grant needs manage, a closed one is closed to all", async () => {
+    const manage = { is_owner: false, access_level: "manage" as const };
+    const use = { is_owner: false, access_level: "use" as const };
+    tree.rows = [
+      ns({
+        id: -1,
+        name: "main",
+        source: "hub",
+        place: "Acme",
+        children: [
+          ns({
+            id: -2,
+            name: "closed",
+            level: 1,
+            parent_id: -1,
+            source: "hub",
+            access: manage,
+            can_write: false,
+          }),
+          ns({ id: -3, name: "shared", level: 1, parent_id: -1, source: "hub", access: use }),
+          ns({ id: -4, name: "open", level: 1, parent_id: -1, source: "hub", access: manage }),
+        ],
+      }),
+    ];
+
+    const host = await mountIn(CatalogNamespacePicker, {
+      props: { modelValue: null, hub: true, writableOnly: true },
+      pinia: createPinia(),
+    });
+
+    const title = (name: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>(".ns-row"))
+        .find((r) => text(r).trim() === name)!
+        .getAttribute("title");
+    expect(title("closed")).toBe("You cannot save in this schema. Pick another one.");
+    expect(title("shared")).toBe("Read-only — you need edit (manage) access to save here");
+    expect(title("open")).toBeNull();
+  });
 });
