@@ -362,12 +362,10 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                         "Writer-shaped node types (output, database_writer, "
                         "cloud_storage_writer, catalog_writer) are intentionally "
                         "absent from the enum — those write to external destinations "
-                        "and must be added manually by the user. Code nodes (polars_code, "
-                        "sql_query, python_script), run_flow, train_model and custom nodes are "
-                        "absent too: the user adds those. That no longer holds for "
-                        "polars_code, sql_query, run_flow and train_model: they are in "
-                        "the enum again, and the user reviews each one in the staged "
-                        "change before it is applied; python_script stays absent.\n\n"
+                        "and must be added manually by the user. polars_code, sql_query, "
+                        "run_flow and train_model are in the enum, and the user reviews "
+                        "each one in the staged change before it is applied; "
+                        "python_script is absent.\n\n"
                         + _DISAMBIGUATION_TEXT
                     ),
                 },

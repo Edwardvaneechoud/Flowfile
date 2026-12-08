@@ -112,6 +112,12 @@ REFUSED_METHODS: dict[str, str] = {
 }
 """Method names the pre-scan refuses on any receiver, with the reason the model is told."""
 
+CODE_NODE_METHODS: frozenset[str] = frozenset((*_FRAME_CODE_NODES, *_FRAME_PURE))
+"""Frame methods that place a Polars Code or SQL Query node, which Simple build refuses."""
+
+CODE_NODE_TYPES: frozenset[str] = frozenset({"polars_code", "sql_query"})
+"""The code nodes a staging surface may let through :func:`spec_from_flowfile_data`; Simple build lets none."""
+
 STORED_SOURCE_NODE_TYPES: frozenset[str] = frozenset(
     {
         "external_source", "database_reader", "cloud_storage_reader", "catalog_reader", "kafka_source",
@@ -210,6 +216,13 @@ def advertised_names() -> dict[str, tuple[str, ...]]:
     }
 
 
+REFUSED_CALLS_LINE = (
+    "Nothing else exists. ff.concat, collect(), write_*, sink_*, polars_code, sql and database or cloud readers "
+    "are refused."
+)
+"""The dialect block's last line, which a surface that stages code nodes words otherwise."""
+
+
 def render_dialect_block() -> str:
     """The "Available calls" section, built from the allowlist so the prompt never offers a refused call."""
     verdicts = allowlist.FL_VERDICTS
@@ -228,8 +241,7 @@ def render_dialect_block() -> str:
         "Expression methods on ff.col(...): " + ", ".join(f".{n}()" for n in exprs),
         "Text helpers: " + ", ".join(f".str.{n}()" for n in strs),
         "Date helpers: " + ", ".join(f".dt.{n}()" for n in dts),
-        "Nothing else exists. ff.concat, collect(), write_*, sink_*, polars_code, sql and database or cloud readers "
-        "are refused.",
+        REFUSED_CALLS_LINE,
     ]
     return "\n".join(lines)
 
@@ -272,10 +284,12 @@ def ensure_import(code: str) -> str:
     return code if _IMPORT_RE.search(code) else f"{_FLOWFILE_IMPORT}\n{code}"
 
 
-def prescan(code: str, refused_ff: dict[str, str] = REFUSED_FF_NAMES) -> None:
+def prescan(
+    code: str, refused_ff: dict[str, str] = REFUSED_FF_NAMES, refused_methods: dict[str, str] = REFUSED_METHODS
+) -> None:
     """Refuse, with :class:`CodeBuildRefusal`, anything outside plain assignments in the dialect (see the module
-    docstring); reads the ``ast`` only and runs nothing. ``refused_ff`` is the ``ff.<name>`` set refused, with the
-    reason each is told (Simple build's by default)."""
+    docstring); reads the ``ast`` only and runs nothing. ``refused_ff`` is the ``ff.<name>`` set refused and
+    ``refused_methods`` the method names, each with the reason it is told (Simple build's by default)."""
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -309,8 +323,8 @@ def prescan(code: str, refused_ff: dict[str, str] = REFUSED_FF_NAMES) -> None:
                 raise CodeBuildRefusal(f"`.{attr}` is not allowed", line)
             if isinstance(node.value, ast.Name) and node.value.id == "ff" and attr in refused_ff:
                 raise CodeBuildRefusal(f"`ff.{attr}` {refused_ff[attr]}", line)
-            if attr in REFUSED_METHODS:
-                raise CodeBuildRefusal(f"`.{attr}` {REFUSED_METHODS[attr]}", line)
+            if attr in refused_methods:
+                raise CodeBuildRefusal(f"`.{attr}` {refused_methods[attr]}", line)
             if attr.startswith(("write_", "sink_")):
                 raise CodeBuildRefusal(f"`.{attr}` {_WRITES_REASON}", line)
 
@@ -441,7 +455,9 @@ def _relative_paths(settings: Any) -> None:
         _relative_paths(value)
 
 
-def spec_from_flowfile_data(flowfile_data: dict[str, Any], new_ids: set[int] | None = None) -> dict[str, Any]:
+def spec_from_flowfile_data(
+    flowfile_data: dict[str, Any], new_ids: set[int] | None = None, allowed: frozenset[str] = frozenset()
+) -> dict[str, Any]:
     """The clean run's save-format payload as the ``{nodes, edges}`` spec ``_build_simple_diff`` consumes.
 
     Each node keeps its ``setting_input`` minus the identity and wiring keys the diff assigns again (the ids are
@@ -450,7 +466,8 @@ def spec_from_flowfile_data(flowfile_data: dict[str, Any], new_ids: set[int] | N
     split's second frame, a gate's else side). With ``new_ids`` (the nodes the script's own cell built) only
     those become spec nodes, and an input that is not one of them is a live canvas node, carried as
     ``canvas_upstream_ids`` / ``canvas_right_input_id`` with ``canvas_source_handles``.
-    Raises :class:`CodeBuildRefusal` for any node :func:`refused_node_type` refuses or an installed custom node.
+    Raises :class:`CodeBuildRefusal` for any node :func:`refused_node_type` refuses, unless its type is in ``allowed``
+    (one of :data:`CODE_NODE_TYPES`, for a surface that stages them), or an installed custom node.
     """
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
@@ -461,7 +478,7 @@ def spec_from_flowfile_data(flowfile_data: dict[str, Any], new_ids: set[int] | N
         node_type = str(node.get("type") or "")
         settings = node.get("setting_input") if isinstance(node.get("setting_input"), dict) else {}
         label = node.get("description") or node_type
-        if refused_node_type(node_type, settings) or settings.get("is_user_defined"):
+        if (refused_node_type(node_type, settings) and node_type not in allowed) or settings.get("is_user_defined"):
             what = "a Polars Code node" if node_type == "polars_code" else f"a {node_type} node"
             raise CodeBuildRefusal(
                 f"the step `{label}` becomes {what}, which Simple build does not place; "

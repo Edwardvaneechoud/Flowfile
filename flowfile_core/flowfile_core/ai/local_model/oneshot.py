@@ -453,6 +453,8 @@ def _build_simple_diff(
     spec: dict[str, Any],
     rationale: str = "Generated flow (simple mode)",
     user_id: int | None = None,
+    allowed: frozenset[str] = frozenset(),
+    surface: str = "simple_build",
 ) -> dict[str, Any]:
     """Build a :class:`GraphDiff` DIRECTLY from a ``{nodes, edges}`` spec — the
     light "simple" path: no executor, no schema prediction, no dry-run.
@@ -465,20 +467,22 @@ def _build_simple_diff(
     runs ``settings_cls.model_validate`` when the user clicks Add, so a bad node
     fails *then*, not now. Unknown node types and writer/sink types are dropped
     with a warning (a generated flow must never auto-create an external write).
+    Code nodes are dropped too, unless their type is in ``allowed`` (a staging
+    surface that checked them first); ``surface`` names the door on the diff.
     """
     planned = _plan_insertions(spec, _next_node_id(flow), placer=_canvas_placer(flow, {}))
     if not planned:
         raise OneShotError("model output contained no usable nodes")
+
+    def dropped(p: _PlannedNode) -> bool:
+        return node_policy.refused_by_simple_build(p.node_type, p.settings) and p.node_type not in allowed
 
     # Only keep ids that survive filtering, so an addition never references a
     # dropped (writer/unknown) upstream. Live canvas ids a spec node names as
     # its inputs are not the planner's and are always kept.
     planner_ids = {p.node_id for p in planned}
     kept_ids = {
-        p.node_id
-        for p in planned
-        if not node_policy.refused_by_simple_build(p.node_type, p.settings)
-        and get_settings_class_for_node_type(p.node_type) is not None
+        p.node_id for p in planned if not dropped(p) and get_settings_class_for_node_type(p.node_type) is not None
     }
     kept_ids |= {
         u for p in planned for u in (*p.upstream_ids, p.right_input_id) if u is not None and u not in planner_ids
@@ -490,7 +494,7 @@ def _build_simple_diff(
     warnings: list[str] = []
 
     for p in planned:
-        if node_policy.refused_by_simple_build(p.node_type, p.settings):
+        if dropped(p):
             warnings.append(f"{p.str_id} ({p.node_type}): writer, code and custom nodes are added manually — skipped.")
             continue
         if get_settings_class_for_node_type(p.node_type) is None:
@@ -551,7 +555,7 @@ def _build_simple_diff(
         connections_added=connections,
         rationale=rationale,
         user_id=user_id,
-        surface="simple_build",
+        surface=surface,
     )
     diff_id = diff_module.register_diff(graph_diff)
     return {

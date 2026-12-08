@@ -14,6 +14,7 @@ import { useNodeStore } from "../../stores/node-store";
 import { parseResourceUri } from "../search/resourceUri";
 import AskPanel from "./AskPanel.vue";
 import FixRunCard from "./FixRunCard.vue";
+import PasteCard from "./PasteCard.vue";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { pageContext } from "./pageContext";
 
@@ -123,6 +124,13 @@ const keepAsking = (): void => {
   });
 };
 
+// A staged paste is reviewed in the Assistant body, where the diff preview is.
+const showStaged = (): void => {
+  void nextTick(() => {
+    chosenMode.value = "chat";
+  });
+};
+
 const dropping = ref(false);
 const carriesFiles = (event: DragEvent): boolean =>
   Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -204,6 +212,7 @@ const close = (): void => {
         :flow-id="flowStore.flowId"
         @started="chosenMode = 'chat'"
       />
+      <PasteCard @staged="showStaged" />
     </div>
     <AskPanel
       v-if="mode === 'ask'"
