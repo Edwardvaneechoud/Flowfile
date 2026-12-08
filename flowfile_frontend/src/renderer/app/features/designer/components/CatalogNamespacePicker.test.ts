@@ -2,7 +2,7 @@
 import { createPinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { ns } from "../../../__fixtures__/catalogTree";
-import { mountIn, text } from "../../../__fixtures__/mount";
+import { mountIn, settle, text } from "../../../__fixtures__/mount";
 
 const tree = vi.hoisted(() => {
   // A module the picker imports reads localStorage as it loads.
@@ -11,9 +11,17 @@ const tree = vi.hoisted(() => {
     setItem: () => undefined,
     removeItem: () => undefined,
   });
-  return { rows: [] as unknown[] };
+  return { rows: [] as unknown[], places: [] as unknown[], placeCalls: 0 };
 });
-vi.mock("../../../api", () => ({ CatalogApi: { getNamespaceTree: async () => tree.rows } }));
+vi.mock("../../../api", () => ({
+  CatalogApi: {
+    getNamespaceTree: async () => tree.rows,
+    getSavePlaces: async () => {
+      tree.placeCalls += 1;
+      return tree.places;
+    },
+  },
+}));
 vi.mock("../../../services/axios.config", () => ({ default: {} }));
 
 import CatalogNamespacePicker from "./CatalogNamespacePicker.vue";
@@ -32,5 +40,60 @@ describe("CatalogNamespacePicker", () => {
 
     expect(text(host)).toContain("main");
     expect(text(host)).not.toContain("General");
+  });
+});
+
+describe("CatalogNamespacePicker with save places", () => {
+  const localTree = () => [
+    ns({
+      id: 1,
+      name: "General",
+      children: [ns({ id: 11, name: "default", level: 1, parent_id: 1 })],
+    }),
+    ns({
+      id: 2,
+      name: "ledger",
+      children: [ns({ id: 22, name: "ledger_flows", level: 1, parent_id: 2 })],
+    }),
+  ];
+
+  const mountWith = async (props: Record<string, unknown>) => {
+    const picked: (number | null)[] = [];
+    const host = await mountIn(CatalogNamespacePicker, {
+      props: {
+        modelValue: null,
+        "onUpdate:modelValue": (id: number | null) => picked.push(id),
+        ...props,
+      },
+      pinia: createPinia(),
+    });
+    await settle();
+    return { host, picked };
+  };
+
+  it("starts a save target on the preferred schema and labels it", async () => {
+    tree.rows = localTree();
+    tree.places = [{ namespace_id: 22, label: "Project home", preferred: true }];
+    const { host, picked } = await mountWith({ writableOnly: true, savePlaces: true });
+
+    expect(picked).toEqual([22]);
+    expect(text(host.querySelector('[data-testid="ns-place-label"]'))).toBe("Project home");
+  });
+
+  it("starts on nothing when General's default is refused and nothing is preferred", async () => {
+    tree.rows = localTree();
+    tree.places = [{ namespace_id: 11, refusal: "Not in General." }];
+    const { picked } = await mountWith({ writableOnly: true, savePlaces: true });
+
+    expect(picked).toEqual([]);
+  });
+
+  it("asks for no places outside a save target or for a hub's tree", async () => {
+    tree.rows = localTree();
+    tree.placeCalls = 0;
+    await mountWith({ savePlaces: true });
+    await mountWith({ writableOnly: true, savePlaces: true, hub: true });
+
+    expect(tree.placeCalls).toBe(0);
   });
 });

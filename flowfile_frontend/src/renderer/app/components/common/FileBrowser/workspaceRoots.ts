@@ -45,6 +45,11 @@ export function fileTabRegisters(isMultiUser: boolean, ownCatalogOffered: boolea
 export const WORKSPACE_FILE_NOTE =
   "A flow saved here is a file, in no catalog. The Catalog tab saves it into a schema.";
 
+/** What the file tab says in place of `WORKSPACE_FILE_NOTE` while a project is open. */
+export function projectFileNote(project: string): string {
+  return `A flow saved here is a file, in no catalog and in none of the versions of ${project}. The Catalog tab saves it into a schema.`;
+}
+
 /**
  * Whether a browser offers the server's roots, Upload and Download: one of the server's disk that is not
  * held to one folder (`rootPath`), where a root's button would lead out of it.

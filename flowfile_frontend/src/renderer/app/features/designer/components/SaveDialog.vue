@@ -64,7 +64,7 @@
             {{ OWN_CATALOG_NOT_OFFERED }}
           </span>
           <span v-else class="form-hint" data-testid="workspace-file-note">
-            {{ WORKSPACE_FILE_NOTE }}
+            {{ projectName ? projectFileNote(projectName) : WORKSPACE_FILE_NOTE }}
           </span>
         </div>
 
@@ -77,10 +77,26 @@
                 ref="catalogPickerRef"
                 v-model="selectedRegistrationId"
                 :hide-system-namespaces="true"
+                :save-places="true"
                 @select-flow="handleOverwriteTargetSelected"
                 @select-namespace="handleNamespaceSelected"
                 @flows-loaded="handleFlowsLoaded"
+                @places-loaded="places = $event"
               />
+              <span
+                v-if="selectedPlace?.refusal"
+                class="form-hint place-refusal"
+                data-testid="save-dialog-place-refusal"
+              >
+                {{ selectedPlace.refusal }}
+              </span>
+              <span
+                v-else-if="selectedPlace?.note"
+                class="form-hint"
+                data-testid="save-dialog-place-note"
+              >
+                {{ selectedPlace.note }}
+              </span>
               <span v-if="overwriteTargetHint" class="form-hint overwrite-hint">
                 Will overwrite <code>{{ overwriteTargetHint }}</code>
                 <el-button text type="primary" size="small" @click="clearOverwriteSelection">
@@ -130,7 +146,7 @@
                 </span>
                 <span v-else class="form-hint"
                   >File will be saved as <code>{{ catalogFilePath }}</code> in
-                  <strong>{{ selectedNamespaceName || "the selected namespace" }}</strong></span
+                  <strong>{{ selectedNamespaceLabel }}</strong></span
                 >
               </div>
             </div>
@@ -144,6 +160,7 @@
         <el-button
           v-if="shownMode === 'catalog' && movesFlow"
           data-testid="save-dialog-copy"
+          :disabled="placeRefused"
           @click="handleCatalogCopy"
         >
           Save a copy
@@ -188,13 +205,17 @@ import { OWN_CATALOG_NOT_OFFERED } from "../../../views/CatalogView/hubRows";
 import {
   fileTabLabel,
   fileTabRegisters,
+  projectFileNote,
   WORKSPACE_FILE_NOTE,
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
 import { useResourceSharing } from "../../../composables/useResourceSharing";
+import { useProjectStore } from "../../../stores/project-store";
+import type { PlaceMap } from "../savePlaces";
 
 const { isMultiUser } = useMultiUser();
 const { canManage } = useResourceSharing();
+const projectStore = useProjectStore();
 
 const props = defineProps({
   visible: {
@@ -236,6 +257,12 @@ const { ownCatalogOffered, refreshOwnCatalog } = useOwnCatalog();
 const shownMode = computed(() => (ownCatalogOffered.value ? saveMode.value : "file"));
 const registersFromFileTab = computed(() =>
   fileTabRegisters(isMultiUser.value, ownCatalogOffered.value),
+);
+// With a project open, a flow the file tab saves is in none of its versions, so the dialog opens on the Catalog tab.
+const projectName = computed(() =>
+  ownCatalogOffered.value && !registersFromFileTab.value
+    ? (projectStore.activeProject?.name ?? null)
+    : null,
 );
 
 const publishInstead = () => {
@@ -285,10 +312,22 @@ const fileBrowserRef = ref<{
   selectedFile: FileInfo | null;
 } | null>(null);
 
-const catalogPickerRef = ref<{
+interface FlowPickerHandle {
   refresh: () => Promise<void>;
   selectNamespace: (namespaceId: number) => boolean;
-} | null>(null);
+  ready: () => Promise<void>;
+  holds: (namespaceId: number) => boolean;
+  startAt: (own: number | null) => number | null;
+}
+const catalogPickerRef = ref<FlowPickerHandle | null>(null);
+
+// What each schema means for a saved flow, as the picker last read it.
+const places = ref<PlaceMap>(new Map());
+const selectedPlace = computed(() =>
+  selectedNamespaceId.value === null ? null : (places.value.get(selectedNamespaceId.value) ?? null),
+);
+// Counts the opens, so a start decided for an earlier open is dropped.
+let openCount = 0;
 
 watch(
   () => props.visible,
@@ -317,7 +356,24 @@ const handleDialogClosed = () => {
   // No extra cleanup needed
 };
 
+/**
+ * The picker once it is mounted: the dialog draws its content only when first shown, so on the first open the picker
+ * comes after this runs. Null while the dialog is hidden, or when it closes first.
+ */
+const mountedPicker = (): Promise<FlowPickerHandle | null> => {
+  if (catalogPickerRef.value || !isVisible.value) return Promise.resolve(catalogPickerRef.value);
+  return new Promise((resolve) => {
+    const stop = watch([catalogPickerRef, isVisible], ([picker, visible]) => {
+      if (picker || !visible) {
+        stop();
+        resolve(picker);
+      }
+    });
+  });
+};
+
 const updateInitialPath = async () => {
+  const thisOpen = ++openCount;
   // Reset picker state each open so nothing leaks between sessions.
   selectedRegistrationId.value = null;
   overwriteTargetHint.value = "";
@@ -325,11 +381,13 @@ const updateInitialPath = async () => {
   ownNamespaceId.value = null;
   ownRegistrationName.value = null;
   await refreshOwnCatalog();
+  if (projectName.value) saveMode.value = "catalog";
 
   // Re-fetch the catalog listing every open — the dialog content persists
   // across open/close, so without this the picker shows the flow list as it
   // was on first mount (stale after saves/renames).
-  await catalogPickerRef.value?.refresh();
+  const picker = await mountedPicker();
+  await picker?.refresh();
 
   // Always refresh the managed catalog flows directory — this is the target
   // for the Catalog tab and must never be influenced by the user's last
@@ -343,7 +401,7 @@ const updateInitialPath = async () => {
   try {
     const settings = await getFlowSettings(props.flowId);
     ownRegistrationId.value = settings?.source_registration_id ?? null;
-    await selectOwnSchema();
+    if (picker) void startOnSchema(picker, thisOpen);
     if (settings?.path) {
       const fileName = settings.path.split(/[/\\]/).pop() ?? "";
       let stem = fileName.replace(/\.(yaml|yml|json)$/i, "");
@@ -374,26 +432,37 @@ const updateInitialPath = async () => {
     }
   } catch (error) {
     console.error("Error getting flow settings:", error);
+    if (picker) void startOnSchema(picker, thisOpen);
+  }
+};
+
+/** The flow's own registration when the person may manage it, so picking another schema can move it. */
+const manageableRegistration = async (): Promise<FlowRegistration | null> => {
+  const id = ownRegistrationId.value;
+  if (id === null) return null;
+  try {
+    const registration = await CatalogApi.getFlow(id);
+    return canManage(registration) ? registration : null;
+  } catch (error) {
+    console.error("Error reading the flow's catalog registration:", error);
+    return null;
   }
 };
 
 /**
- * Start the Catalog tab on the schema the flow is filed in, so picking another one is a move. Only someone who may
- * manage the flow can move it: for anyone else the dialog saves a new flow, as it always did.
+ * Decide where the Catalog tab starts, on every open, once the tree and the places are known: the flow's own schema
+ * (so picking another one is a move), else the preferred one, else General's default when not refused. A schema the
+ * person picked first stays. Someone who may not manage the flow saves a new flow, as before, so it has no own schema.
  */
-const selectOwnSchema = async () => {
-  const id = ownRegistrationId.value;
-  if (id === null) return;
-  try {
-    const registration = await CatalogApi.getFlow(id);
-    if (!canManage(registration)) return;
-    const namespaceId = registration.namespace_id;
-    if (namespaceId == null || !catalogPickerRef.value?.selectNamespace(namespaceId)) return;
-    ownNamespaceId.value = namespaceId;
+const startOnSchema = async (picker: FlowPickerHandle, thisOpen: number) => {
+  const [registration] = await Promise.all([manageableRegistration(), picker.ready()]);
+  if (thisOpen !== openCount) return;
+  const own = registration?.namespace_id ?? null;
+  if (registration && own !== null && picker.holds(own)) {
+    ownNamespaceId.value = own;
     ownRegistrationName.value = registration.name;
-  } catch (error) {
-    console.error("Error reading the flow's catalog registration:", error);
   }
+  picker.startAt(ownNamespaceId.value);
 };
 
 const isValidSaveExtension = (filePath: string): boolean => {
@@ -463,7 +532,21 @@ const nameCollisionFlow = computed<FlowRegistration | null>(() => {
   return match && match.id === ownRegistrationId.value ? null : match;
 });
 
+// The open flow saved in place in its own schema: under its own name, or over its own registration.
+const savesInPlace = computed(
+  () =>
+    ownNamespaceId.value !== null &&
+    selectedNamespaceId.value === ownNamespaceId.value &&
+    (selectedRegistrationId.value === null
+      ? normalizedCatalogName.value === ownRegistrationName.value
+      : selectedRegistrationId.value === ownRegistrationId.value),
+);
+
+// A refused schema keeps no new flow; only the open flow saved in place there is let through.
+const placeRefused = computed(() => Boolean(selectedPlace.value?.refusal));
+
 const canSaveToCatalog = computed(() => {
+  if (placeRefused.value && !savesInPlace.value) return false;
   if (selectedRegistrationId.value !== null) {
     return true;
   }
@@ -517,7 +600,7 @@ const handleOverwriteTargetSelected = (payload: {
 };
 
 const handleNamespaceSelected = (payload: {
-  namespaceId: number;
+  namespaceId: number | null;
   namespaceName: string | null;
   namespacePath?: string | null;
 }) => {
@@ -576,6 +659,7 @@ const handleMove = async () => {
 };
 
 const handleCatalogCopy = async () => {
+  if (placeRefused.value) return;
   try {
     const newFlowId = await saveFlowToCatalog(
       props.flowId,
@@ -716,6 +800,10 @@ defineExpose({
 
 .move-hint {
   color: var(--color-accent, #1976d2);
+}
+
+.place-refusal {
+  color: var(--color-warning, #c77700);
 }
 
 .collision-hint {

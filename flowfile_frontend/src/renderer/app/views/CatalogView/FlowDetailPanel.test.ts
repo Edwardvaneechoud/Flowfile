@@ -6,10 +6,14 @@ import { defineComponent, h, inject, provide, type FunctionalComponent } from "v
 import { createPinia, setActivePinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { flow, ns } from "../../__fixtures__/catalogTree";
-import { element, mountIn, text } from "../../__fixtures__/mount";
+import { element, mountIn, settle, text } from "../../__fixtures__/mount";
 import type { FlowRegistration, FlowSchedule } from "../../types";
 
-const api = vi.hoisted(() => ({ updateSchedule: vi.fn(), getSchedules: vi.fn() }));
+const api = vi.hoisted(() => ({
+  updateSchedule: vi.fn(),
+  getSchedules: vi.fn(),
+  getSavePlaces: vi.fn(async () => [] as unknown[]),
+}));
 
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: api }));
 vi.mock("../../services/setup.service", () => ({ default: { computes: () => true } }));
@@ -326,6 +330,42 @@ describe("FlowDetailPanel", () => {
       ["Shared / readonly", true],
       ["General / default", false],
     ]);
+  });
+
+  it("offers no move into a schema a new flow would be refused in, and says why", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useCatalogStore();
+    store.tree = [
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 2, name: "default", parent_id: 1, level: 1 })],
+      }),
+      ns({
+        id: 10,
+        name: "ledger",
+        children: [ns({ id: 11, name: "scratch", parent_id: 10, level: 1 })],
+      }),
+    ];
+    const refusal =
+      "A flow saved here is not published, because ledger.scratch does not exist on the hub.";
+    api.getSavePlaces.mockResolvedValueOnce([{ namespace_id: 11, refusal }]);
+    const moved = vi.fn();
+    const host = await mountIn(FlowDetailPanel, {
+      props: { flow: flow({ id: 4, namespace_id: 2 }), artifacts: [], onMoveFlow: moved },
+      pinia,
+      stubs,
+    });
+    await settle();
+
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>(".schema-option"));
+    expect(options.map((o) => [text(o), o.disabled, o.getAttribute("title")])).toEqual([
+      ["General / default", false, null],
+      ["ledger / scratch", true, refusal],
+    ]);
+    options[1].click();
+    expect(moved).not.toHaveBeenCalled();
   });
 
   it("offers a hub flow no schema to move to", async () => {

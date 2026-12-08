@@ -16,14 +16,15 @@
         :selected-id="selectedId"
         :initially-expanded="true"
         :writable-only="writableOnly"
-        @select="handleSelect"
+        :save-places="placesShown ? places : undefined"
+        @select="handlePersonSelect"
       />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, watch } from "vue";
+import { computed, ref, onMounted, watch } from "vue";
 import NamespaceTreeItem from "./NamespaceTreeItem.vue";
 import { CatalogApi } from "../../../api";
 import {
@@ -31,7 +32,8 @@ import {
   findDefaultSaveNamespace,
   findNamespacePath,
 } from "../../../types";
-import type { NamespaceTree } from "../../../types";
+import type { NamespaceTree, SavePlace } from "../../../types";
+import { byNamespace, startSchema, type PlaceMap } from "../savePlaces";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
 import { isHubRow, isOffered, withoutHubRows } from "../../../views/CatalogView/hubRows";
 
@@ -47,6 +49,9 @@ const props = defineProps<{
   writableOnly?: boolean;
   // The connected hub's namespaces instead of this machine's, each with the negative of its hub id.
   hub?: boolean;
+  // Read what each schema means for a saved flow and start where a new flow should go; only with `writableOnly`,
+  // never for a hub's tree.
+  savePlaces?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -58,6 +63,11 @@ const tree = ref<NamespaceTree[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 const selectedId = ref<number | null>(props.modelValue);
+const placesShown = computed(() => Boolean(props.savePlaces && props.writableOnly && !props.hub));
+const places = ref<PlaceMap>(new Map());
+// Set by a person's click, so a reload's start never overrides it; cleared by each reload.
+const touched = ref(false);
+let loads: Promise<unknown> = Promise.resolve();
 
 watch(
   () => props.modelValue,
@@ -79,7 +89,7 @@ const loadTree = async () => {
         : whole.filter(isOffered);
     tree.value = props.hideSystemNamespaces ? filterSelectableNamespaces(fetched) : fetched;
     // Auto-select the most appropriate "General" child when nothing is selected.
-    if (selectedId.value === null && !props.hub) {
+    if (selectedId.value === null && !props.hub && !placesShown.value) {
       const defaultNs = findDefaultSaveNamespace(
         tree.value,
         (c) => !props.writableOnly || isWritableNamespace(c),
@@ -98,11 +108,57 @@ const loadTree = async () => {
   }
 };
 
+const loadPlaces = async () => {
+  if (!placesShown.value) return;
+  try {
+    places.value = byNamespace(await CatalogApi.getSavePlaces());
+  } catch {
+    places.value = new Map();
+  }
+};
+
 const handleSelect = (namespaceId: number) => {
   selectedId.value = namespaceId;
   emit("update:modelValue", namespaceId);
   emit("select", namespaceId);
 };
+
+const handlePersonSelect = (namespaceId: number) => {
+  touched.value = true;
+  handleSelect(namespaceId);
+};
+
+// Where a new flow starts: the preferred schema, else General's default when not refused, else nothing.
+const applyStart = () => {
+  if (!placesShown.value || touched.value) return;
+  const id = startSchema({
+    own: null,
+    places: places.value,
+    tree: tree.value,
+    touched: false,
+    usable: (node) => isWritableNamespace(node),
+  });
+  if (id !== null) handleSelect(id);
+  else if (selectedId.value !== null) {
+    selectedId.value = null;
+    emit("update:modelValue", null);
+  }
+};
+
+const load = async () => {
+  touched.value = false;
+  loads = Promise.allSettled([loadTree(), loadPlaces()]);
+  await loads;
+  applyStart();
+};
+
+/** Resolves once the latest tree and places loads have settled. */
+const ready = async (): Promise<void> => {
+  await loads;
+};
+
+const placeOf = (id: number | null): SavePlace | null =>
+  id === null ? null : (places.value.get(id) ?? null);
 
 // Dotted ancestry label for a namespace (e.g. "General.default"), used to
 // build catalog references like "General.default.my_flow" for the recents list.
@@ -116,10 +172,10 @@ const getNamespacePath = (id: number | null): string | null => {
 const hubIdOf = (id: number | null): number | null => (id !== null && id < 0 ? -id : null);
 
 onMounted(() => {
-  loadTree();
+  void load();
 });
 
-defineExpose({ reload: loadTree, getNamespacePath, hubIdOf });
+defineExpose({ reload: load, getNamespacePath, hubIdOf, placeOf, ready });
 </script>
 
 <style scoped>

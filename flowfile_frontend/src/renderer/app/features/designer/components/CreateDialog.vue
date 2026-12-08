@@ -51,7 +51,7 @@
             {{ OWN_CATALOG_NOT_OFFERED }}
           </span>
           <span v-else class="form-hint" data-testid="workspace-file-note">
-            {{ WORKSPACE_FILE_NOTE }}
+            {{ projectName ? projectFileNote(projectName) : WORKSPACE_FILE_NOTE }}
           </span>
         </div>
 
@@ -76,7 +76,22 @@
                 v-model="selectedNamespaceId"
                 :hide-system-namespaces="true"
                 :writable-only="true"
+                :save-places="true"
               />
+              <span
+                v-if="selectedPlace?.refusal"
+                class="form-hint place-refusal"
+                data-testid="create-dialog-place-refusal"
+              >
+                {{ selectedPlace.refusal }}
+              </span>
+              <span
+                v-else-if="selectedPlace?.note"
+                class="form-hint"
+                data-testid="create-dialog-place-note"
+              >
+                {{ selectedPlace.note }}
+              </span>
             </div>
           </div>
         </div>
@@ -113,11 +128,14 @@ import { OWN_CATALOG_NOT_OFFERED } from "../../../views/CatalogView/hubRows";
 import {
   fileTabLabel,
   fileTabRegisters,
+  projectFileNote,
   WORKSPACE_FILE_NOTE,
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
+import { useProjectStore } from "../../../stores/project-store";
 
 const { isMultiUser } = useMultiUser();
+const projectStore = useProjectStore();
 
 const props = defineProps({
   visible: {
@@ -136,6 +154,12 @@ const { ownCatalogOffered, refreshOwnCatalog } = useOwnCatalog();
 const registersFromFileTab = computed(() =>
   fileTabRegisters(isMultiUser.value, ownCatalogOffered.value),
 );
+// With a project open, a flow the file tab makes is in none of its versions, so the dialog opens on the Catalog tab.
+const projectName = computed(() =>
+  ownCatalogOffered.value && !registersFromFileTab.value
+    ? (projectStore.activeProject?.name ?? null)
+    : null,
+);
 
 // Catalog options
 const registerInCatalog = ref(true);
@@ -144,6 +168,9 @@ const catalogFlowName = ref("");
 const catalogFlowsDir = ref("");
 const filePicker = ref<InstanceType<typeof CatalogRegisterRow> | null>(null);
 const catalogPicker = ref<InstanceType<typeof CatalogNamespacePicker> | null>(null);
+const selectedPlace = computed(
+  () => catalogPicker.value?.placeOf(selectedNamespaceId.value) ?? null,
+);
 
 // Dotted catalog reference ("General.default.my_flow") for the recents list;
 // undefined when the namespace path can't be resolved.
@@ -169,6 +196,9 @@ watch(isVisible, async (newValue) => {
     return;
   }
   if (!(await refreshOwnCatalog())) createMode.value = "file";
+  else if (projectName.value) createMode.value = "catalog";
+  // The picker keeps its tree between opens; read it again so a new flow starts where it should.
+  void catalogPicker.value?.reload();
   try {
     catalogFlowsDir.value = await getCatalogFlowsDirectory();
   } catch (error) {
@@ -228,6 +258,7 @@ const catalogFilePath = computed(() => {
 });
 
 const canCreateInCatalog = computed(() => {
+  if (selectedPlace.value?.refusal) return false;
   return catalogFlowName.value.trim().length > 0 && selectedNamespaceId.value !== null;
 });
 
@@ -355,6 +386,10 @@ defineExpose({
 .form-hint {
   font-size: var(--font-size-xs, 11px);
   color: var(--color-text-muted, #999);
+}
+
+.place-refusal {
+  color: var(--color-warning, #c77700);
 }
 
 .form-hint code {

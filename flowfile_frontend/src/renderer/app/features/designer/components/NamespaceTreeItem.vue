@@ -5,8 +5,17 @@
   <div class="ns-tree-item">
     <div
       class="ns-row"
-      :class="{ selected: selectedId === node.id, selectable: isSelectable, disabled: isReadOnly }"
-      :title="isReadOnly ? 'Read-only — you need edit (manage) access to save here' : undefined"
+      :class="{
+        selected: selectedId === node.id,
+        selectable: isSelectable,
+        disabled: isReadOnly,
+        refused: refusal !== null,
+      }"
+      :title="
+        isReadOnly
+          ? 'Read-only — you need edit (manage) access to save here'
+          : (refusal ?? undefined)
+      "
       @click="handleRowClick"
     >
       <i
@@ -21,7 +30,8 @@
         class="ns-icon"
       ></i>
       <span class="ns-name">{{ node.name }}</span>
-      <i v-if="isReadOnly" class="fa-solid fa-lock ns-lock"></i>
+      <span v-if="place?.label" class="ns-tag" data-testid="ns-place-label">{{ place.label }}</span>
+      <i v-if="isReadOnly || refusal !== null" class="fa-solid fa-lock ns-lock"></i>
     </div>
     <div v-if="expanded && node.children && node.children.length > 0" class="ns-children">
       <namespace-tree-item
@@ -32,6 +42,7 @@
         :initially-expanded="initiallyExpanded"
         :writable-only="writableOnly"
         :inherited-access="node.access ?? inheritedAccess"
+        :save-places="savePlaces"
         @select="$emit('select', $event)"
       />
     </div>
@@ -40,7 +51,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import type { NamespaceTree } from "../../../types";
+import type { NamespaceTree, SavePlace } from "../../../types";
 import type { AccessInfo } from "../../../types/sharing.types";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
 
@@ -54,6 +65,9 @@ const props = defineProps<{
   // Parent namespace's access stamp: the backend stamps direct grants only, so an
   // unstamped schema inherits its catalog's grant level.
   inheritedAccess?: AccessInfo | null;
+  // What each schema means for a saved flow, by id: a label beside the name, and a refused schema drawn muted with
+  // a lock and the refusal as its title. It stays selectable, so the dialog can show why.
+  savePlaces?: Map<number, SavePlace>;
 }>();
 
 const emit = defineEmits<{
@@ -76,6 +90,9 @@ const isReadOnly = computed(
       can_write: props.node.can_write,
     }),
 );
+const place = computed(() => props.savePlaces?.get(props.node.id) ?? null);
+const refusal = computed(() => (props.node.level === 1 && place.value?.refusal) || null);
+
 // Only a schema is picked: a flow or table lives in a schema, and a catalog row opens and closes.
 const isSelectable = computed(() => props.node.level === 1 && !isReadOnly.value);
 
@@ -122,6 +139,20 @@ const handleRowClick = () => {
 .ns-lock {
   font-size: 10px;
   color: var(--color-text-muted);
+}
+
+.ns-row.refused .ns-name,
+.ns-row.refused .ns-icon {
+  color: var(--color-text-muted);
+}
+
+.ns-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--border-radius-sm);
+  font-size: var(--font-size-xs, 11px);
+  color: var(--color-accent, #1976d2);
+  background-color: var(--color-accent-subtle, #e8f0fe);
 }
 
 .ns-row.selected {
