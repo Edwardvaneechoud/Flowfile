@@ -24,6 +24,8 @@ const DESKTOP_CSP: string = JSON.parse(
 ).app.security.csp;
 // The only dev-server addition to the desktop policy (Vite's HMR websocket).
 const DEV_ONLY_SOURCES = "ws://localhost:* ws://127.0.0.1:* ";
+// Graphic Walker's toolbar logo is a remote image the policy keeps out; it falls back to a bundled copy.
+const GRAPHIC_WALKER_LOGO = "https://imagedelivery.net/";
 
 async function getAuthToken(request: APIRequestContext): Promise<string> {
   const tokenResponse = await request.post(`${API_URL}/auth/token`);
@@ -138,14 +140,17 @@ test.describe("Desktop CSP parity", () => {
       // graphic-walker renders inside a shadow root; its stylesheet <link> is the
       // element the desktop CSP used to block. Wait for it to settle either way.
       const linkHandle = await page.waitForFunction(
-        () => {
+        (ignored) => {
+          const blocked = ((window as any).__cspViolations as string[]).some(
+            (v) => !v.includes(ignored),
+          );
           for (const host of document.querySelectorAll("*")) {
             const link = host.shadowRoot?.querySelector<HTMLLinkElement>("link[rel=stylesheet]");
-            if (link && (link.sheet || (window as any).__cspViolations.length)) return link;
+            if (link && (link.sheet || blocked)) return link;
           }
           return null;
         },
-        null,
+        GRAPHIC_WALKER_LOGO,
         { timeout: 30000 },
       );
       const link = await linkHandle.evaluate((el) => ({
@@ -153,7 +158,7 @@ test.describe("Desktop CSP parity", () => {
         loaded: !!(el as HTMLLinkElement).sheet,
       }));
 
-      expect(await violations()).toEqual([]);
+      expect((await violations()).filter((v) => !v.includes(GRAPHIC_WALKER_LOGO))).toEqual([]);
       expect(new URL(link.href).origin).toBe(new URL(BASE_URL).origin);
       expect(link.loaded).toBe(true);
     } finally {

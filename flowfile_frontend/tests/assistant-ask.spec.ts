@@ -145,5 +145,27 @@ test.describe("Ask your data in the dock", () => {
     expect(Object.keys(types).sort()).toEqual(["group_by", "read", "sort"]);
     // The answer stays in the dock beside the opened flow.
     await expect(page.getByTestId("answer-sentence")).toHaveText(SENTENCE);
+
+    // Opened again from the Designer, the new draft gets a tab of its own, and that tab is lit.
+    const tabs = page.locator(".flow-tab");
+    await expect(page.locator(".flow-tab.active")).toHaveCount(1);
+    const before = await tabs.count();
+    const reopened = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
+    );
+    await page.getByTestId("answer-open-flow").click();
+    const secondId = (await (await reopened).json()).flow_id as number;
+    expect(secondId).not.toBe(flowId);
+    await expect(tabs).toHaveCount(before + 1, { timeout: 15_000 });
+    const sessions = await request.get(`${API_URL}/active_flowfile_sessions/`, {
+      headers: authHeaders(token),
+    });
+    type Session = { flow_id: number; name: string; display_name?: string | null };
+    const second = ((await sessions.json()) as Session[]).find((flow) => flow.flow_id === secondId);
+    await expect(page.locator(".flow-tab.active .tab-name")).toHaveText(
+      second?.display_name || second?.name || "",
+    );
   });
 });

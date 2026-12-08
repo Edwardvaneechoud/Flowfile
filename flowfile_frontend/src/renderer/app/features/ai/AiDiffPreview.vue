@@ -487,6 +487,7 @@ const confirmReject = (): void => {
      reachable; the footer below is sticky-bottom so Accept/Reject
      never scroll out of view. */
   max-height: 60vh;
+  min-height: 0;
   overflow-y: auto;
 }
 

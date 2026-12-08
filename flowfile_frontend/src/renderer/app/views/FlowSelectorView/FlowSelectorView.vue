@@ -589,12 +589,13 @@ const handleCloseCancelled = () => {
 
 watch(
   () => nodeStore.flow_id,
-  (newFlowId) => {
-    if (newFlowId && newFlowId !== -1 && newFlowId !== selectedFlowId.value) {
-      const flowExists = flows.value.some((flow) => flow.flow_id === newFlowId);
-      if (flowExists) {
-        selectedFlowId.value = newFlowId;
-      }
+  async (newFlowId) => {
+    if (!newFlowId || newFlowId === -1 || newFlowId === selectedFlowId.value) return;
+    // A flow opened from outside the tab strip (the assistant's new flows) is listed after a load.
+    if (!flows.value.some((flow) => flow.flow_id === newFlowId)) await loadFlows();
+    if (nodeStore.flow_id !== newFlowId) return;
+    if (flows.value.some((flow) => flow.flow_id === newFlowId)) {
+      selectedFlowId.value = newFlowId;
     }
   },
 );

@@ -245,6 +245,7 @@ const openSettings = (): void => {
         data-testid="ask-file-input"
         @change="onPicked"
       />
+      <span v-if="oneSource" class="ask-panel__sep" aria-hidden="true">·</span>
       <button
         v-if="oneSource"
         type="button"
@@ -422,6 +423,11 @@ const openSettings = (): void => {
 
 .ask-panel__file-input {
   display: none;
+}
+
+.ask-panel__sep {
+  padding: 0 var(--spacing-1);
+  color: var(--color-text-tertiary);
 }
 
 .ask-panel__hint {

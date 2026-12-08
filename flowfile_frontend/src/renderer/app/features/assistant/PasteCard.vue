@@ -20,6 +20,8 @@ const flowStore = useFlowStore();
 const pasteStore = useAssistantPasteStore();
 
 const expanded = ref(false);
+// The input folds away once a change is staged, so the change below has room; the outcome stays.
+const composing = ref(true);
 const target = ref<"open" | "new">("open");
 
 const onFlow = computed(() => route.name === "designer" && flowStore.flowId > 0);
@@ -44,6 +46,7 @@ const start = async (): Promise<void> => {
   const flowId = onFlow.value && target.value === "open" ? flowStore.flowId : null;
   const stagedOn = await pasteStore.paste(flowId);
   if (stagedOn === null) return;
+  composing.value = false;
   if (stagedOn !== flowStore.flowId || route.name !== "designer") {
     flowStore.setFlowId(stagedOn);
     await router.push({ name: "designer" });
@@ -81,45 +84,56 @@ const judge = (value: Verdict): void => {
           <span class="material-icons" aria-hidden="true">expand_less</span>
         </button>
       </div>
-      <textarea
-        v-model="pasteStore.text"
-        class="paste-card__text"
-        rows="6"
-        spellcheck="false"
-        placeholder="A SQL query, or a Polars or pandas script"
-        aria-label="The query or script to turn into a flow"
-        data-testid="paste-text"
-        :disabled="working"
-      ></textarea>
-      <div
-        v-if="onFlow"
-        class="paste-card__target"
-        role="radiogroup"
-        aria-label="Where to stage it"
-      >
-        <label>
-          <input v-model="target" type="radio" value="open" :disabled="working" />
-          Add to this flow
-        </label>
-        <label>
-          <input v-model="target" type="radio" value="new" :disabled="working" />
-          New flow
-        </label>
-      </div>
-      <p v-else class="paste-card__hint">It opens as a new flow in the Designer.</p>
+      <template v-if="composing">
+        <textarea
+          v-model="pasteStore.text"
+          class="paste-card__text"
+          rows="6"
+          spellcheck="false"
+          placeholder="A SQL query, or a Polars or pandas script"
+          aria-label="The query or script to turn into a flow"
+          data-testid="paste-text"
+          :disabled="working"
+        ></textarea>
+        <div
+          v-if="onFlow"
+          class="paste-card__target"
+          role="radiogroup"
+          aria-label="Where to stage it"
+        >
+          <label>
+            <input v-model="target" type="radio" value="open" :disabled="working" />
+            Add to this flow
+          </label>
+          <label>
+            <input v-model="target" type="radio" value="new" :disabled="working" />
+            New flow
+          </label>
+        </div>
+        <p v-else class="paste-card__hint">It opens as a new flow in the Designer.</p>
+        <button
+          type="button"
+          class="paste-card__start"
+          data-testid="paste-start"
+          :disabled="!canStart"
+          @click="start"
+        >
+          <span class="material-icons" aria-hidden="true">account_tree</span>
+          Make a flow
+        </button>
+        <p v-if="!aiStore.hasConfiguredProvider" class="paste-card__hint">
+          Set up a provider in Settings → AI to use this.
+        </p>
+      </template>
       <button
+        v-else
         type="button"
-        class="paste-card__start"
-        data-testid="paste-start"
-        :disabled="!canStart"
-        @click="start"
+        class="paste-card__show"
+        data-testid="paste-show"
+        @click="composing = true"
       >
-        <span class="material-icons" aria-hidden="true">account_tree</span>
-        Make a flow
+        Show the paste
       </button>
-      <p v-if="!aiStore.hasConfiguredProvider" class="paste-card__hint">
-        Set up a provider in Settings → AI to use this.
-      </p>
       <p v-if="working" class="paste-card__status" data-testid="paste-status">
         Rewriting the paste as a flow…
       </p>
@@ -266,6 +280,17 @@ const judge = (value: Verdict): void => {
   font-family: var(--font-family-mono, monospace);
   font-size: var(--font-size-xs);
   resize: vertical;
+}
+
+.paste-card__show {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
 }
 
 .paste-card__target {

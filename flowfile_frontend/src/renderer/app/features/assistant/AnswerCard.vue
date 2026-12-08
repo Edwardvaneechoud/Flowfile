@@ -158,8 +158,8 @@ const saveNote = (): void => {
               <td>{{ column.type }}</td>
               <td>{{ emptyText(column, task.profile.rows) }}</td>
               <td>{{ column.distinct === null ? "" : cellText(column.distinct) }}</td>
-              <td>{{ rangeText(column) }}</td>
-              <td>{{ topText(column) }}</td>
+              <td class="answer-card__wrap">{{ rangeText(column) }}</td>
+              <td class="answer-card__wrap">{{ topText(column) }}</td>
             </tr>
           </tbody>
         </table>
@@ -375,6 +375,12 @@ const saveNote = (): void => {
 .answer-card__table th {
   color: var(--color-text-secondary);
   font-weight: var(--font-weight-semibold);
+}
+
+/* A profile's range and commonest values wrap inside the dock instead of running past its edge. */
+.answer-card__table td.answer-card__wrap {
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 .answer-card__more {

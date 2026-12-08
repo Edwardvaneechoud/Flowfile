@@ -100,6 +100,9 @@ const handleDismissStaleNotice = (): void => {
      change list never pushes the composer below the drawer fold. */
   flex-shrink: 1;
   min-height: 0;
+  /* A column, so the preview shrinks to the room left and scrolls inside it. */
+  display: flex;
+  flex-direction: column;
 }
 
 .ai-diff-panel__toast {

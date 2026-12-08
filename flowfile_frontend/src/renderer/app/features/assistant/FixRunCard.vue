@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The dock's card on a flow whose last run failed: "Explain and fix", what it is doing, and Right or
 // Not right once the explanation and the staged fix are in the Assistant below.
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import type { Verdict } from "../../api/assistant.api";
 import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { useAiStore } from "../../stores/ai-store";
@@ -32,6 +32,19 @@ const fix = computed(() => {
   const kept = fixStore.runs[props.flowId];
   return kept && kept.runStart === (lastRun.value?.start_time ?? null) ? kept : null;
 });
+
+// Folded to its first line once the fix is staged, so the change below has room.
+const stagedFix = computed(() =>
+  fix.value?.phase === "done" && fix.value.staged ? fix.value : null,
+);
+const folded = ref(false);
+watch(
+  stagedFix,
+  (current) => {
+    folded.value = current !== null;
+  },
+  { immediate: true },
+);
 
 const shown = computed(() => !aiStore.aiDisabled && (failure.value !== null || fix.value !== null));
 const busy = computed(() => agentStore.status === "running" || aiStore.isStreaming);
@@ -68,10 +81,25 @@ const judge = (value: Verdict): void => {
 
 <template>
   <section v-if="shown" class="fix-run" data-testid="fix-run-card">
-    <p v-if="failure" class="fix-run__line">
-      <span class="material-icons fix-run__icon" aria-hidden="true">error_outline</span>
-      The last run failed at {{ failure.label }}.
-    </p>
+    <div class="fix-run__head">
+      <p v-if="failure" class="fix-run__line">
+        <span class="material-icons fix-run__icon" aria-hidden="true">error_outline</span>
+        The last run failed at {{ failure.label }}.
+      </p>
+      <button
+        v-if="stagedFix"
+        type="button"
+        class="fix-run__fold"
+        :aria-label="folded ? 'Unfold the card' : 'Fold the card'"
+        :aria-expanded="!folded"
+        data-testid="fix-run-fold"
+        @click="folded = !folded"
+      >
+        <span class="material-icons" aria-hidden="true">{{
+          folded ? "expand_more" : "expand_less"
+        }}</span>
+      </button>
+    </div>
     <template v-if="!fix || fix.phase === 'failed'">
       <button
         type="button"
@@ -94,7 +122,7 @@ const judge = (value: Verdict): void => {
     <p v-else-if="fix.phase === 'fixing'" class="fix-run__status" data-testid="fix-run-status">
       Staging a fix in the Assistant below…
     </p>
-    <template v-else>
+    <template v-else-if="!folded">
       <p class="fix-run__status" data-testid="fix-run-status">{{ doneText }}</p>
       <p v-if="!fix.explained && fix.task?.next_step" class="fix-run__hint">
         {{ fix.task.next_step }}
@@ -145,11 +173,40 @@ const judge = (value: Verdict): void => {
   font-size: var(--font-size-sm);
 }
 
+.fix-run__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-1);
+}
+
 .fix-run__line {
   display: flex;
   align-items: center;
   gap: var(--spacing-1);
   margin: 0;
+}
+
+.fix-run__fold {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--border-radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.fix-run__fold:hover,
+.fix-run__fold:focus-visible {
+  background: var(--color-background-soft);
+  color: var(--color-text-primary);
+  outline: none;
 }
 
 .fix-run__icon {
