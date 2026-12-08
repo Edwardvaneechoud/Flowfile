@@ -280,13 +280,30 @@ describe("writableBy: core's can_write for this machine's rows", () => {
     expect(collectWritableSchemaOptions(publicShared, canManage)).toEqual([]);
   });
 
-  it("reads a hub row's access, never a can_write it carries", () => {
+  it("reads a hub row's access when the hub lets it be written, as an older hub's default true does", () => {
     expect(writableBy({ source: "hub", access: access("use"), can_write: true }, canManage)).toBe(
       false,
     );
     expect(
-      writableBy({ source: "hub", access: access("manage"), can_write: false }, canManage),
+      writableBy({ source: "hub", access: access("manage"), can_write: true }, canManage),
     ).toBe(true);
+  });
+
+  it("never offers a hub row the hub marks not writable, whatever its access", () => {
+    expect(
+      writableBy({ source: "hub", access: access("manage"), can_write: false }, canManage),
+    ).toBe(false);
+    expect(writableBy({ source: "hub", access: null, can_write: false }, canManage)).toBe(false);
+  });
+
+  it("leaves a hub schema the hub refuses out of the save targets", () => {
+    const hubTree = [
+      ns(-1, "main", { source: "hub", access: access("manage") }, [
+        ns(-2, "open", { parent_id: -1, level: 1, source: "hub", can_write: true }),
+        ns(-3, "closed", { parent_id: -1, level: 1, source: "hub", can_write: false }),
+      ]),
+    ];
+    expect(collectSaveTargetOptions(hubTree, isWritable).map((o) => o.id)).toEqual([-2]);
   });
 
   it("falls back to the access for a tree that carries no answer", () => {

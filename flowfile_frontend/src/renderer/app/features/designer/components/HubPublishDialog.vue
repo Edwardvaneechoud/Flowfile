@@ -120,6 +120,7 @@
             ref="picker"
             v-model="namespaceId"
             hub
+            writable-only
             data-testid="hub-publish-namespace"
           />
           <p v-if="namespaceId === null" class="hub-dialog-hint">
