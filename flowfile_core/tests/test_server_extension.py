@@ -54,6 +54,7 @@ RELIED_ON = {
     "flowfile_core.database.models": (
         "Base",
         "CatalogNamespace",
+        "FlowRegistration",
         "FlowRun",
         "ResourceGrant",
         "User",
@@ -167,7 +168,13 @@ RELIED_ON_MEMBERS = {
     "flowfile_core.hub_client.vend.HubCredential": ("base_uri",),
     "flowfile_core.hub_client.vend.RunVend": ("credentials", "exchange_credentials", "own"),
     "flowfile_core.hub_client.vend.VendedTarget": ("base", "run_vend", "user_id"),
-    "flowfile_core.project.service.project_sync": ("get_active_project", "open_project", "pull"),
+    "flowfile_core.project.service.project_sync": (
+        "get_active_project",
+        "open_project",
+        "pull",
+        "reload_from_disk",
+        "unsaved_changes",
+    ),
     "flowfile_core.schemas.catalog_schema.NamespaceTree": ("children", "flows"),
 }
 """The members a server's extension uses of an object ``RELIED_ON`` pins, by the object's dotted name: an attribute,
