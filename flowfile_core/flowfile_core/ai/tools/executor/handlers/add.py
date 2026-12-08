@@ -197,9 +197,7 @@ def _handle_add_node(
                 "cannot be staged by the agent — the user adds these "
                 "manually. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
-                "polars_code, select, …) for the next step. "
-                "Code nodes (polars_code, sql_query, python_script), run_flow, "
-                "train_model and custom nodes are refused as well."
+                "polars_code, select, …) for the next step."
             ),
         )
     if node_policy.refused(node_type, "add", tool_args):

@@ -547,7 +547,7 @@ def build_tool_catalog(*, surface: str | None = None) -> list[ToolSpec]:
     add_prefix = mcp_tool_name("graph", "add_")
 
     def _strip_writers(tools: list[ToolSpec]) -> list[ToolSpec]:
-        # Every node type the node policy refuses (writers, code, custom nodes, ...), not only writers.
+        # Every node type the node policy refuses (writers, python_script, promise, ...), not only writers.
         return [
             tool
             for tool in tools

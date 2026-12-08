@@ -449,7 +449,7 @@ RefusalReason = Literal[
 # external side-effects, so the agent can legitimately add it as a
 # debugging step at the end of a flow.
 #
-# The set itself lives in ``node_policy`` (writers, code nodes, run_flow, train_model, promise).
+# The set itself lives in ``node_policy`` (writers, python_script, promise).
 AGENT_BLOCKED_NODE_TYPES: frozenset[str] = node_policy.REFUSED_TYPES
 
 

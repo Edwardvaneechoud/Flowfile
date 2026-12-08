@@ -40,6 +40,10 @@ Discipline:
   Pick the built-in transformation that comes closest (`window_functions`
   and `group_by` cover most aggregations), and name any code step for the
   user to add.
+* That bullet no longer holds: `polars_code`, `sql_query`, `run_flow` and
+  `train_model` are in the enum again, and the user reviews each one in the
+  staged change before it is applied. `python_script` is still not in the
+  enum; for custom Python logic pick `polars_code`.
 
 ## Tool selection rules
 

@@ -4,10 +4,13 @@ Every AI path reads it: the executor's add, update and delete handlers (so ``/ai
 Simple build's one-shot mode), the agent tool catalogs, Simple build's filters, the planner's Live dispatch, Live
 observation, and the re-check when a person accepts a diff.
 
-A node type maps to a class; a class has one decision per operation and surface. A type with no class (a custom node,
-an internal type) is refused. Writers, code nodes, ``run_flow``, ``train_model`` and ``promise`` are refused on every
-surface. A ``read`` whose path has a scheme (``https://``, ``s3://``, ...) is a URL reader; without one it reads a
-local file.
+A node type maps to a class; a class has one decision per operation and surface. A type with no class (a custom node
+that is not installed, an internal type) is refused. An installed custom node is classed per call: a writer when its
+class declares an output node, else code. Writers and ``promise`` are refused on every surface, and so is adding a
+``python_script`` node. Code nodes (``polars_code``, ``sql_query``, ``python_script``), ``run_flow``, ``train_model``
+and custom nodes that do not write are staged for a person to apply; Live never applies one but puts it into the change
+the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`). A
+``read`` whose path has a scheme (``https://``, ``s3://``, ...) is a URL reader; without one it reads a local file.
 
 Decisions: ``propose`` (staged; one click), ``person`` (staged; a person applies it), ``apply`` (Live applies it at
 once) and ``refuse``. In Live, ``propose`` and ``person`` put the step into the change the session ends with.
@@ -47,7 +50,8 @@ _CLASS_OF_TYPE: dict[str, str] = {
         "source",
     ),
     **dict.fromkeys(("output", "database_writer", "cloud_storage_writer", "catalog_writer"), "writer"),
-    **dict.fromkeys(("python_script", "polars_code", "sql_query", "user_defined"), "code"),
+    **dict.fromkeys(("polars_code", "sql_query", "user_defined"), "code"),
+    "python_script": "script",
     "run_flow": "runs_flow",
     "train_model": "trains_model",
     "promise": "never",
@@ -62,6 +66,7 @@ def _row(*, add: tuple, update: tuple, delete: tuple) -> dict[str, dict[str, Dec
 
 _REFUSED = ("refuse", "refuse", "refuse")
 _STAGED_EVERYWHERE = ("propose", "propose", "propose")
+_STAGED_CODE = ("person", "person", "refuse")
 
 # Each operation lists its decision on the surfaces (staged, live, key).
 _TABLE: dict[str, dict[str, dict[str, Decision]]] = {
@@ -79,13 +84,15 @@ _TABLE: dict[str, dict[str, dict[str, Decision]]] = {
         add=("person", "propose", "propose"), update=("person", "propose", "propose"), delete=_STAGED_EVERYWHERE
     ),
     "writer": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
-    "code": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
-    "runs_flow": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
-    "trains_model": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "code": _row(add=_STAGED_CODE, update=_STAGED_CODE, delete=_STAGED_CODE),
+    "script": _row(add=_REFUSED, update=_STAGED_CODE, delete=_STAGED_CODE),
+    "runs_flow": _row(add=_STAGED_CODE, update=_STAGED_CODE, delete=_STAGED_CODE),
+    "trains_model": _row(add=_STAGED_CODE, update=_STAGED_CODE, delete=_STAGED_CODE),
     "never": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
 }
 
 _SAFE_CLASSES = frozenset({"transform", "inline_data", "local_file", "catalog_read", "source"})
+_RUNS_CODE = frozenset({"code", "script", "runs_flow", "trains_model"})
 _OUTPUTS_OTHERS_READ = frozenset({"flow_output", "api_response"})
 
 REFUSED_TYPES: frozenset[str] = frozenset(
@@ -119,12 +126,24 @@ def _reads_a_url(settings: Any) -> bool:
     return any(isinstance(path, str) and len(urlsplit(path).scheme) > 1 for path in paths)
 
 
+def _custom_node_class(node_type: str) -> str | None:
+    """An installed custom node is a writer when its class declares an output node, else code."""
+    from flowfile_core.configs.node_store import CUSTOM_NODE_STORE, node_dict
+
+    template = node_dict.get(node_type)
+    if template is None or not template.custom_node or node_type not in CUSTOM_NODE_STORE:
+        return None
+    return "writer" if template.writes else "code"
+
+
 def node_class(node_type: str, settings: Any = None) -> str | None:
     """The policy class of a node, or ``None`` when the table has no row for it (refused)."""
     cls = _CLASS_OF_TYPE.get(node_type)
+    if cls is None:
+        return _custom_node_class(node_type)
     if cls == "local_file" and _reads_a_url(settings):
         return "source"
-    if cls is not None and _field(settings, "is_user_defined") is True:
+    if _field(settings, "is_user_defined") is True:
         return None
     return cls
 
@@ -142,13 +161,20 @@ def refused(node_type: str, operation: Operation, settings: Any = None) -> bool:
     return decide(node_type, operation, "staged", settings) == "refuse"
 
 
+def refused_by_simple_build(node_type: str, settings: Any = None) -> bool:
+    """Whether Simple build drops a node: what the policy refuses, and every node that runs code or other work (code
+    nodes, ``run_flow``, ``train_model``, custom nodes), which only the staged planner, Cmd+K and ``/ai/diff/stage``
+    propose."""
+    return refused(node_type, "add", settings) or node_class(node_type, settings) in _RUNS_CODE
+
+
 def refusal_detail(node_type: str, operation: Operation) -> str:
     """What the model and the user are told when the policy refuses an operation."""
     verb = {"add": "add", "update": "change", "delete": "delete"}[operation]
     return (
-        f"The assistant does not {verb} a {node_type!r} node. Writers, code nodes (polars_code, sql_query, "
-        "python_script), run_flow, train_model and custom nodes are added and changed by the user. Describe "
-        "the step for the user instead, or use a transformation node."
+        f"The assistant does not {verb} a {node_type!r} node. Writers, custom output nodes among them, are added, "
+        "changed and deleted by the user, and so is a new python_script node. Describe the step for the user "
+        "instead, or use a transformation or polars_code node."
     )
 
 

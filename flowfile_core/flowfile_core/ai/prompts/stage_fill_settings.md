@@ -63,6 +63,11 @@ instead: the tool reply says ``status: staged`` and the user reviews
 them in the change the run ends with. A node is run for an observation
 only when everything above it reads files or manual inputs.)
 
+(A code node — ``polars_code``, ``sql_query``, ``python_script``, a
+custom node — and ``run_flow`` or ``train_model`` is staged the same
+way in ``agent_live``: never applied at once, always in the change the
+run ends with.)
+
 * **Success** — *"✓ Step on node N (...) succeeded.\nOutput
   schema: ...\nSample (3 row(s)): ..."*. The node is on the canvas;
   advance the plan.

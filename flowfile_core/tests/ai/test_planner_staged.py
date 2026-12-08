@@ -3095,3 +3095,33 @@ def test_agent_live_refuses_writer_changes_and_stages_a_database_reader(tmp_path
     assert {node.node_type for node in flow.nodes} == {"manual_input", "output"}
     [complete] = [ev for ev in events if ev.event == "complete"]
     assert [add["node_type"] for add in complete.payload["diff_payload"]["additions"]] == ["database_reader"]
+
+
+def test_agent_live_stages_a_code_node_instead_of_applying_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In Live a Polars Code node is never placed on the canvas: it goes into the change the run ends with, for a
+    person to accept."""
+    from flowfile_core.ai.tools import dry_run as dry_run_module
+    from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
+
+    schema = [FlowfileColumn.from_input(column_name="order_id", data_type="Integer")]
+    monkeypatch.setattr(dry_run_module, "_run_kernel_for_dry_run", lambda *_a, **_k: schema)
+    flow = _make_flow()
+    code = {"polars_code_input": {"polars_code": "output_df = input_df.select('order_id')"}}
+    provider = _ScriptedProvider(
+        [
+            _Step(tool_calls=[ToolCall(id="code", name="flowfile.graph.add_polars_code", arguments=code)]),
+            _Step(content="Done.", finish_reason="stop"),
+        ]
+    )
+
+    session = _make_live_session(flow)
+    events = asyncio.run(
+        _drain(run_planner_session(session=session, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    )
+
+    assert [ev.payload for ev in events if ev.event == "tool_call_rejected"] == []
+    assert {node.node_type for node in flow.nodes} == {"manual_input"}
+    [complete] = [ev for ev in events if ev.event == "complete"]
+    [added] = complete.payload["diff_payload"]["additions"]
+    assert added["node_type"] == "polars_code"
+    assert added["settings"]["polars_code_input"]["polars_code"] == code["polars_code_input"]["polars_code"]

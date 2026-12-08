@@ -18,9 +18,9 @@ The model emits a flow as a compact ``{"nodes": [...], "edges": [...]}`` object
 Reliability rests on a tolerant parser (:func:`extract_flow_json`) plus a tight
 prompt with a small curated node vocabulary — see ``prompts/local_oneshot.md``.
 
-Every node type the node policy refuses (``ai/node_policy.py``: writers, code nodes, ``run_flow``,
-``train_model``, custom nodes) is dropped in both modes, so a generated flow never auto-creates an
-external write or code that runs; the user attaches the destination after inserting.
+Writers, code nodes, ``run_flow``, ``train_model`` and custom nodes are dropped in both modes
+(``ai/node_policy.py``, :func:`~flowfile_core.ai.node_policy.refused_by_simple_build`), so a generated flow
+never auto-creates an external write or code that runs; the user attaches the destination after inserting.
 
 A third mode, ``code`` (:mod:`flowfile_core.ai.local_model.code_build`), asks
 the model for FlowFrame code instead of the JSON object and feeds the notebook's
@@ -372,7 +372,7 @@ def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) 
     warnings: list[str] = []
 
     for p in planned:
-        if node_policy.refused(p.node_type, "add", p.settings):
+        if node_policy.refused_by_simple_build(p.node_type, p.settings):
             warnings.append(
                 f"{p.str_id} ({p.node_type}): writer, code and custom nodes are added manually — "
                 "skipped. Attach your destination after inserting."
@@ -477,7 +477,7 @@ def _build_simple_diff(
     kept_ids = {
         p.node_id
         for p in planned
-        if not node_policy.refused(p.node_type, "add", p.settings)
+        if not node_policy.refused_by_simple_build(p.node_type, p.settings)
         and get_settings_class_for_node_type(p.node_type) is not None
     }
     kept_ids |= {
@@ -490,7 +490,7 @@ def _build_simple_diff(
     warnings: list[str] = []
 
     for p in planned:
-        if node_policy.refused(p.node_type, "add", p.settings):
+        if node_policy.refused_by_simple_build(p.node_type, p.settings):
             warnings.append(f"{p.str_id} ({p.node_type}): writer, code and custom nodes are added manually — skipped.")
             continue
         if get_settings_class_for_node_type(p.node_type) is None:

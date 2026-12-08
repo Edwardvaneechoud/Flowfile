@@ -123,11 +123,11 @@ node policy would stage them: the frame's lookups behind them do not check the c
 
 
 def refused_node_type(node_type: str, settings: Any = None) -> bool:
-    """Whether Simple build refuses a node a clean run produced: what the node policy refuses (writers, code nodes,
-    ``run_flow``, custom and internal types such as ``polars_lazy_frame``) and the stored-source readers. The
-    pre-scan catches the direct routes; this is the second net, for a frame method that falls back to a Polars Code
-    node."""
-    return node_type in STORED_SOURCE_NODE_TYPES or node_policy.refused(node_type, "add", settings)
+    """Whether Simple build refuses a node a clean run produced: what the node policy keeps out of Simple build
+    (writers, code nodes, ``run_flow``, custom and internal types such as ``polars_lazy_frame``) and the stored-source
+    readers. The pre-scan catches the direct routes; this is the second net, for a frame method that falls back to a
+    Polars Code node."""
+    return node_type in STORED_SOURCE_NODE_TYPES or node_policy.refused_by_simple_build(node_type, settings)
 
 
 STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(

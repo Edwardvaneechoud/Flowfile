@@ -74,6 +74,15 @@ transformation nodes (``formula``, ``group_by``, ``window_functions``,
 ``filter``, ``select``, ``pivot``, …), or describe the code node for
 the user to add.
 
+That paragraph no longer holds for staged changes. You may stage
+adding, changing and deleting ``polars_code``, ``sql_query``,
+``run_flow``, ``train_model`` and custom nodes that do not write, and
+changing or deleting a ``python_script`` node: each goes into the
+change the user reviews and applies. In ``agent_live`` such a step is
+never applied at once; it goes into the change the run ends with.
+Adding a ``python_script`` node, and adding, changing or deleting a
+writer (a custom output node is a writer), stay refused.
+
 ``explore_data`` is NOT a writer — it's a read-only viewer that
 renders sample data in the UI panel — so it's fine for you to add
 when the user wants to inspect intermediate results.
