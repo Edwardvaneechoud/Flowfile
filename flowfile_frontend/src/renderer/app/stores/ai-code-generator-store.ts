@@ -10,7 +10,7 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import { AiDisabledError, generateNodeCode, NodeCodeGenerationResponse } from "../api/ai.api";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 
 // Master switch for the in-editor "Generate with AI" button. Off until the
 // feature is ready to ship; flip to true to surface it in all three editors.
@@ -33,9 +33,8 @@ export interface GenerateNodeCodeArgs {
 
 export const useAiCodeGeneratorStore = defineStore("aiCodeGenerator", () => {
   const loading = ref(false);
-  // True iff the backend last returned 503 (AI feature flag off) — lets the
-  // caller render a one-time "AI disabled" hint.
-  const aiDisabled = ref(false);
+  // A 503 turns AI off for every surface; callers read the settings store's flag.
+  const aiSettings = useAiSettingsStore();
   const inflight = ref<AbortController | null>(null);
 
   const cancel = (): void => {
@@ -55,24 +54,24 @@ export const useAiCodeGeneratorStore = defineStore("aiCodeGenerator", () => {
     const controller = new AbortController();
     inflight.value = controller;
     loading.value = true;
-    aiDisabled.value = false;
 
-    const aiStore = useAiStore();
     try {
-      return await generateNodeCode(
+      const result = await generateNodeCode(
         {
           flowId: args.flowId,
           nodeId: args.nodeId,
           prompt: args.prompt,
-          provider: args.provider ?? aiStore.selectedProvider ?? undefined,
-          model: args.model ?? aiStore.selectedModel ?? undefined,
+          provider: args.provider ?? aiSettings.selectedProvider ?? undefined,
+          model: args.model ?? aiSettings.selectedModel ?? undefined,
         },
         controller.signal,
       );
+      aiSettings.aiDisabled = false;
+      return result;
     } catch (error) {
       if (isAbortError(error)) return null;
       if (error instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         return null;
       }
       throw error;
@@ -82,5 +81,5 @@ export const useAiCodeGeneratorStore = defineStore("aiCodeGenerator", () => {
     }
   };
 
-  return { loading, aiDisabled, cancel, generateCode };
+  return { loading, cancel, generateCode };
 });

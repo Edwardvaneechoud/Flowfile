@@ -350,7 +350,7 @@ export const useEditorStore = defineStore("editor", {
       this.openFlowRequest = { flowPath, name, token: this.openFlowRequest.token + 1 };
     },
 
-    // ========== AI Assistant Drawer ==========
+    // ========== AI Assistant Dock (AppLayout) ==========
     openAiDrawer() {
       this.isAiOpen = true;
     },
@@ -371,7 +371,6 @@ export const useEditorStore = defineStore("editor", {
       this.isDrawerOpen = false;
       this.isShowingLogViewer = false;
       this.tableVisible = false;
-      this.isAiOpen = false;
       // Lazy import closes the flow→editor→drawer→flow module cycle (no
       // eval-time edge); drawer-store is already loaded once any panel is open.
       import("./drawer-store")

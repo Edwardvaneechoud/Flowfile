@@ -59,6 +59,8 @@ const mockSymbols = vi.hoisted(() => {
     persistAgentState: vi.fn(),
     clearPersistedAgentState: vi.fn(),
     emptyHydrated,
+    // The one "AI is off" flag, which the store sets on a 503.
+    aiSettings: { aiDisabled: false },
   };
 });
 
@@ -89,6 +91,10 @@ vi.mock("./editor-store", () => ({
   useEditorStore: () => ({
     openAiDrawer: mockSymbols.editorStoreOpenAiDrawer,
   }),
+}));
+
+vi.mock("./ai-settings-store", () => ({
+  useAiSettingsStore: () => mockSymbols.aiSettings,
 }));
 
 vi.mock("./ai-agent-store-persistence", () => ({
@@ -135,6 +141,7 @@ beforeEach(() => {
   mockSymbols.loadPersistedAgentState.mockImplementation(() => mockSymbols.emptyHydrated());
   mockSymbols.persistAgentState.mockReset();
   mockSymbols.clearPersistedAgentState.mockReset();
+  mockSymbols.aiSettings.aiDisabled = false;
   // Reset the flow-store mock so a prior test's selection doesn't
   // leak into the next case.
   flowStoreState.vueFlowInstance = null;
@@ -228,7 +235,7 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start(startBody());
 
-    expect(store.aiDisabled).toBe(true);
+    expect(mockSymbols.aiSettings.aiDisabled).toBe(true);
     expect(store.status).toBe("failed");
   });
 
@@ -905,7 +912,7 @@ describe("useAiAgentStore - followup re-entry", () => {
     const store = useAiAgentStore();
     await store.resumeAfterMessage("sess-x", "hi");
 
-    expect(store.aiDisabled).toBe(true);
+    expect(mockSymbols.aiSettings.aiDisabled).toBe(true);
     expect(store.status).toBe("failed");
   });
 });

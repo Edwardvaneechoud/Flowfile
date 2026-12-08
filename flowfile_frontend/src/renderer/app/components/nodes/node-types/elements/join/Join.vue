@@ -127,6 +127,7 @@ import { ref, computed } from "vue";
 import { CodeLoader } from "vue-content-loader";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useAiAutocompleteStore } from "../../../../../stores/ai-autocomplete-store";
+import { useAiSettingsStore } from "../../../../../stores/ai-settings-store";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import { NodeData } from "../../../baseNode/nodeInterfaces";
 import { SelectInput } from "../../../baseNode/nodeInput";
@@ -152,6 +153,7 @@ const handleJoinTypeError = (error: string) => {
 const result = ref<NodeData | null>(null);
 const nodeStore = useNodeStore();
 const aiAutocompleteStore = useAiAutocompleteStore();
+const aiSettings = useAiSettingsStore();
 const dataLoaded = ref(false);
 const nodeJoin = ref<NodeJoin | null>(null);
 const aiSuggesting = ref(false);
@@ -249,7 +251,7 @@ const suggestJoinKeys = async () => {
       how: nodeJoin.value.join_input.how,
     });
     if (response === null) {
-      aiSuggestNotice.value = aiAutocompleteStore.aiDisabled
+      aiSuggestNotice.value = aiSettings.aiDisabled
         ? "AI is disabled — enable it in settings."
         : "Couldn't reach the AI service.";
       return;

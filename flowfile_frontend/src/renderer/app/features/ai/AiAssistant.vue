@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // AI Assistant chat drawer. Read-only — no tool calls, no graph
-// mutation. Mounted as an independent <draggable-item> from
-// Canvas.vue, so it coexists with the node-settings drawer.
+// mutation. Hosted by AssistantDock (features/assistant), mounted once
+// in AppLayout, which fills the `context` slot with the page's chips.
 //
 // Scope of this component: provider/model picker, message list,
 // composer, abort. Anything more (context pinning, @-mentions, diff
@@ -51,8 +51,7 @@ const messageContainerRef = ref<HTMLElement | null>(null);
 const isDisabledByFlag = computed(() => aiStore.aiDisabled);
 
 // `@`-mention autocomplete. Source the candidate node list from the
-// live VueFlow graph (the chat drawer is mounted from Canvas.vue, so
-// `vueFlowInstance` is populated whenever the drawer is open). When
+// live VueFlow graph (populated once the Designer has shown a flow). When
 // the instance isn't ready yet, surface only the bare kinds
 // (`@flow`, `@selection`).
 const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
@@ -232,10 +231,11 @@ const handleSend = async (): Promise<void> => {
   }
 
   if (aiStore.mode === "agent") {
-    if (flowStore.flowId === null) {
-      // Hard-edge case: agent mode without a flow loaded — surface the gap as
-      // a chat-side error rather than silently no-op'ing.
-      aiStore.streamError = "Open a flow before starting the agent.";
+    const flowId = aiStore.contextFlowId;
+    if (flowId === null) {
+      // Agent mode without the page's flow (outside the Designer, or its chip
+      // removed) — surface the gap as a chat-side error rather than silently no-op'ing.
+      aiStore.streamError = "Open a flow in the Designer before starting the agent.";
       return;
     }
     // Capture the user's typed prompt in the visible chat trail. The
@@ -281,7 +281,7 @@ const handleSend = async (): Promise<void> => {
     // backend's surface-aware routing picks a tool-capable model from
     // ``Provider.surface_models[surface]``.
     await agentStore.start({
-      flow_id: flowStore.flowId,
+      flow_id: flowId,
       prompt: promptWithHistory,
       // Surface is user-selectable under Settings → AI → Assistant.
       // Default is ``agent_staged`` (multi-stage planner with batched diff).
@@ -1146,6 +1146,7 @@ const showStandaloneThinking = computed<boolean>(() => {
     </div>
 
     <footer v-if="!isDisabledByFlag" class="ai-assistant__composer">
+      <slot name="context" />
       <div class="ai-assistant__textarea-wrapper">
         <textarea
           ref="composerTextarea"

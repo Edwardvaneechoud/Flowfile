@@ -181,10 +181,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// The Designer's flow 1, as the dock sets it from the page.
+const FLOW_CONTEXT = [{ kind: "flow" as const, key: "flow:1", label: "This flow", flowId: 1 }];
+
 const _withProvider = (): ReturnType<typeof useAiStore> => {
   const store = useAiStore();
   store.selectedProvider = "anthropic";
   store.selectedModel = "claude-sonnet-4-6";
+  store.setPageContext(FLOW_CONTEXT);
   return store;
 };
 
@@ -389,6 +393,7 @@ describe("useAiStore - sendMessage with mode", () => {
       handlers.onDone?.("stop");
     });
     const store = _withProvider();
+    store.setPageContext([]);
     await store.sendMessage("add a sort node");
 
     expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
@@ -944,6 +949,7 @@ describe("useAiStore - Simple build answers instead of failing on a question", (
       },
     ];
     store.setSelectedProvider("local");
+    store.setPageContext(FLOW_CONTEXT);
     return store;
   };
 
@@ -1005,6 +1011,7 @@ describe("useAiStore - Simple build in code mode", () => {
       },
     ];
     store.setSelectedProvider("local");
+    store.setPageContext(FLOW_CONTEXT);
     return store;
   };
 

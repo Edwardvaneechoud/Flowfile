@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// "Ask AI" toolbar button: toggles the AI sidebar (editorStore.isAiOpen).
-// Its tooltip names Cmd+K, bound to the same toggle in Canvas.vue.
+// "Ask AI" toolbar button: toggles the assistant dock (editorStore.isAiOpen).
+// Its tooltip names Cmd+K, bound to the same toggle in AppLayout.
 
 import { computed } from "vue";
 import { useEditorStore } from "../../stores/editor-store";

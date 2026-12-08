@@ -49,6 +49,7 @@
 <script lang="ts" setup>
 import { ref, computed, nextTick } from "vue";
 import { useAiCodeGeneratorStore } from "../../../stores/ai-code-generator-store";
+import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import type { NodeCodeGenerationResponse } from "../../../api/ai.api";
 
 const props = defineProps<{
@@ -62,6 +63,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: "code-generated", code: string): void }>();
 
 const store = useAiCodeGeneratorStore();
+const aiSettings = useAiSettingsStore();
 
 const open = ref(false);
 const prompt = ref("");
@@ -138,7 +140,7 @@ const submit = async () => {
     });
     if (res === null) {
       isError.value = true;
-      message.value = store.aiDisabled
+      message.value = aiSettings.aiDisabled
         ? "AI features are turned off."
         : "Couldn't reach the AI service.";
       return;

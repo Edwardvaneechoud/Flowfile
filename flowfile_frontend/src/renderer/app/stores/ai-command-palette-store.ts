@@ -34,6 +34,7 @@ import {
   type CommandPaletteResponse,
 } from "../api/ai.api";
 import { useAiDiffStore } from "./ai-diff-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { useEditorStore } from "./editor-store";
 
 const isAbortError = (err: unknown): boolean =>
@@ -53,7 +54,8 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
   const prompt = ref("");
   const loading = ref(false);
   const error = ref<string | null>(null);
-  const aiDisabled = ref(false);
+  // A 503 turns AI off for every surface (the one flag lives in the settings store).
+  const aiSettings = useAiSettingsStore();
   const degradedReason = ref<CommandPaletteDegradedReason | null>(null);
   const rationale = ref<string | null>(null);
   const refused = ref<CommandPaletteRefusal[]>([]);
@@ -82,7 +84,6 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
 
   const clearResult = (): void => {
     error.value = null;
-    aiDisabled.value = false;
     degradedReason.value = null;
     rationale.value = null;
     refused.value = [];
@@ -130,13 +131,14 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
     let response: CommandPaletteResponse | null = null;
     try {
       response = await submitCommandPalette(request, controller.signal);
+      aiSettings.aiDisabled = false;
     } catch (err) {
       if (isAbortError(err)) {
         // user-initiated cancel; leave state as-is for the next attempt.
         return;
       }
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         return;
       }
@@ -193,7 +195,6 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
     prompt,
     loading,
     error,
-    aiDisabled,
     degradedReason,
     rationale,
     refused,

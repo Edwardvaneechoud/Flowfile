@@ -42,6 +42,10 @@ vi.mock("./editor-store", () => ({
   useEditorStore: () => ({ openAiDrawer: mockSymbols.openAiDrawer }),
 }));
 
+vi.mock("./ai-settings-store", () => ({
+  useAiSettingsStore: () => ({ aiDisabled: false }),
+}));
+
 import { useAiCommandPaletteStore } from "./ai-command-palette-store";
 
 const baseSubmitOptions = () => ({
@@ -119,7 +123,6 @@ describe("clearResult() wipes (AC #4)", () => {
     expect(store.refused).toEqual([]);
     expect(store.rationale).toBeNull();
     expect(store.degradedReason).toBeNull();
-    expect(store.aiDisabled).toBe(false);
     expect(store.prompt).toBe("still here after clear");
   });
 });

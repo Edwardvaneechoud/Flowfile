@@ -128,7 +128,7 @@ const handleClose = (): void => {
   if (!palette.loading) palette.close();
 };
 
-const _disabled = computed(() => palette.aiDisabled || aiStore.aiDisabled);
+const _disabled = computed(() => aiStore.aiDisabled);
 </script>
 
 <template>

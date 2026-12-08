@@ -416,7 +416,6 @@ useFlowHotkeys({
   toggleCodeGenerator: () => nodeStore.toggleCodeGenerator(),
   openFlowSettings: () => emit("openSettings"),
   openFile: () => emit("open"),
-  toggleAiDrawer: () => editorStore.toggleAiDrawer(),
 });
 
 // Closing runs the drawer's close save, which persists nothing for a node that is gone.

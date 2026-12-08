@@ -3,7 +3,7 @@ export function isComposingKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
 }
 
-// Cmd/Ctrl+K is the AI assistant on the canvas, so search gets Shift+Cmd/Ctrl+F ("find everywhere").
+// Cmd/Ctrl+K is the assistant dock, so search gets Shift+Cmd/Ctrl+F ("find everywhere").
 export function isGlobalSearchShortcut(event: KeyboardEvent, isMac: boolean): boolean {
   if (event.defaultPrevented || isComposingKey(event) || event.altKey || !event.shiftKey) {
     return false;

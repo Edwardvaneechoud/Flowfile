@@ -14,6 +14,7 @@
       <div class="app-layout__page">
         <router-view />
       </div>
+      <AssistantDock v-if="!presentation.presenting" />
     </div>
 
     <!-- Force password change modal -->
@@ -52,8 +53,11 @@ import TutorialStartButton from "../components/tutorial/TutorialStartButton.vue"
 import TelemetryConsentModal from "../components/settings/TelemetryConsentModal.vue";
 import UpdateAvailableModal from "../components/settings/UpdateAvailableModal.vue";
 import GlobalSearchPalette from "../features/search/GlobalSearchPalette.vue";
+import AssistantDock from "../features/assistant/AssistantDock.vue";
 import { anotherDialogIsOpen, isGlobalSearchShortcut } from "../features/search/globalSearchHotkey";
 import { installPopoutListeners } from "../composables/usePopout";
+import { isEditableKeydownTarget } from "../composables/useFlowHotkeys";
+import { useEditorStore } from "../stores/editor-store";
 import { useAuthStore } from "../stores/auth-store";
 import { useFlowSyncStore } from "../stores/flow-sync-store";
 import { useProjectStore } from "../stores/project-store";
@@ -70,6 +74,7 @@ const telemetryStore = useTelemetryStore();
 const updateStore = useUpdateStore();
 const globalSearch = useGlobalSearchStore();
 const presentation = usePresentationStore();
+const editorStore = useEditorStore();
 
 const onGlobalSearchKey = (event: KeyboardEvent) => {
   if (!isGlobalSearchShortcut(event, IS_MAC)) return;
@@ -79,10 +84,22 @@ const onGlobalSearchKey = (event: KeyboardEvent) => {
   globalSearch.toggle();
 };
 
-onUnmounted(() => window.removeEventListener("keydown", onGlobalSearchKey));
+// Cmd/Ctrl+K opens and closes the assistant dock on every page, except while typing.
+const onAssistantKey = (event: KeyboardEvent) => {
+  if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
+  if (event.key.toLowerCase() !== "k" || isEditableKeydownTarget(event.target)) return;
+  event.preventDefault();
+  editorStore.toggleAiDrawer();
+};
+
+onUnmounted(() => {
+  window.removeEventListener("keydown", onGlobalSearchKey);
+  window.removeEventListener("keydown", onAssistantKey);
+});
 
 onMounted(() => {
   window.addEventListener("keydown", onGlobalSearchKey);
+  window.addEventListener("keydown", onAssistantKey);
   // Follows the active flow's change feed for the whole session (its own flowId watcher).
   useFlowSyncStore();
   // Follow pop-out windows closing or returning, and adopt the ones already open (desktop).

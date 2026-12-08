@@ -41,6 +41,7 @@ import {
   persistAgentState,
 } from "./ai-agent-store-persistence";
 import { useAiDiffStore } from "./ai-diff-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
 
@@ -131,7 +132,8 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const error = ref<string | null>(null);
   const driftDetail = ref<AgentDriftDetail | null>(null);
   const lastResult = ref<AgentCompleteResult | null>(null);
-  const aiDisabled = ref(false);
+  // A 503 here turns AI off for every surface (the one flag lives in the settings store).
+  const aiSettings = useAiSettingsStore();
 
   // Agent_staged state-machine fields. Updated by the
   // ``stage_advanced`` SSE handler so the agent panel can render a
@@ -334,7 +336,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       pickedOpKind.value = null;
       pickedNodeType.value = null;
       currentSurface.value = null;
-      aiDisabled.value = false;
       liveAppliedCount.value = 0;
       liveLayoutPromptVisible.value = false;
     },
@@ -419,7 +420,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     error.value = null;
     driftDetail.value = null;
     lastResult.value = null;
-    aiDisabled.value = false;
     // Fresh run, fresh state machine. The first stage_advanced event
     // from the server will overwrite these as the agent classifies
     // intent / picks node type / etc.
@@ -442,7 +442,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         status.value = "failed";
         return;
@@ -466,7 +466,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     status.value = "running";
     error.value = null;
     driftDetail.value = null;
-    aiDisabled.value = false;
 
     const handlers = _buildHandlers();
     try {
@@ -474,7 +473,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         status.value = "failed";
         return;
@@ -506,7 +505,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     status.value = "running";
     error.value = null;
     driftDetail.value = null;
-    aiDisabled.value = false;
     // ``lastResult`` carries the previous run's diff_payload — clear so
     // the diff store hand-off in onComplete doesn't see a stale entry.
     lastResult.value = null;
@@ -517,7 +515,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         status.value = "failed";
         return;
@@ -570,7 +568,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       driftDetail.value = null;
     } catch (err) {
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         return;
       }
@@ -599,7 +597,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       await abortAgentSession(sid);
     } catch (err) {
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         return;
       }
@@ -626,7 +624,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       return state;
     } catch (err) {
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         return null;
       }
       console.error("ai-agent-store: refreshState failed", err);
@@ -677,7 +675,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
     const controller = _newController();
     error.value = null;
-    aiDisabled.value = false;
 
     const handlers = _buildHandlers();
     try {
@@ -685,7 +682,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         error.value = "AI features are disabled.";
         status.value = "failed";
         return;
@@ -724,7 +721,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     pickedOpKind.value = null;
     pickedNodeType.value = null;
     currentSurface.value = null;
-    aiDisabled.value = false;
     // Also wipe the persisted copy so a fresh refresh doesn't
     // resurrect the cleared state from sessionStorage. Flow-scoped, so
     // ``clear()`` only drops the active flow's bucket; other flows
@@ -771,7 +767,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     error,
     driftDetail,
     lastResult,
-    aiDisabled,
     // staged state-machine refs
     stage,
     pickedOpKind,
