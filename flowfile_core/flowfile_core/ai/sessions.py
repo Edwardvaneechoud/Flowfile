@@ -30,7 +30,7 @@ import logging
 import threading
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -65,6 +65,9 @@ SessionStatus = Literal[
 
 PlannerSurface = Literal["agent_complex", "agent_staged", "agent_live"]
 SamplesMode = Literal["off", "regex"]
+
+SessionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
+"""A session id a request may name; the stores make file names of it under ``ai_sessions``."""
 
 
 PlannerStage = Literal[

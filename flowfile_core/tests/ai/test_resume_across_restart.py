@@ -569,3 +569,26 @@ def test_session_file_carries_schema_tag(
     path = disk_session_repo._session_path(1, session.session_id)
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["_schema"] == SCHEMA_VERSION
+
+
+def test_a_session_id_that_names_a_path_is_refused_on_every_route_that_takes_one(
+    authed_client: TestClient,
+    registered_flow: FlowGraph,
+    disk_session_repo: DiskSessionRepository,
+    disk_diff_repo: DiskDiffRepository,
+    disk_replay_buffer: ReplayBuffer,
+    patch_provider: _FakeProvider,
+    disk_root: Path,
+    tmp_path: Path,
+) -> None:
+    bodies = {
+        "/ai/agent/start": {"flow_id": 1, "prompt": "filter", "surface": "agent_complex", "provider": "anthropic"},
+        "/ai/diff/stage": {"flow_id": 1, "staged_results": []},
+        "/ai/command_palette": {"flow_id": 1, "prompt": "filter", "provider": "anthropic"},
+    }
+    for route, body in bodies.items():
+        for bad_id in ("../../escaped", str(tmp_path / "absolute"), "slashed/name", "x" * 300):
+            response = authed_client.post(route, json={**body, "session_id": bad_id})
+            assert response.status_code == 422, (route, bad_id, response.text)
+            assert any(error["loc"][-1] == "session_id" for error in response.json()["detail"]), response.text
+    assert [path for path in tmp_path.rglob("*") if path.is_file() and disk_root not in path.parents] == []

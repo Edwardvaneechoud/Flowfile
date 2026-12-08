@@ -261,7 +261,8 @@ def _handle_add_node(
     if node_type == "manual_input":
         tool_args = _normalize_manual_input_args(tool_args)
     try:
-        settings = settings_cls.model_validate(tool_args)
+        # The node acts as the caller, whatever user its arguments name.
+        settings = settings_cls.model_validate({**tool_args, "user_id": user_id})
     except ValidationError as exc:
         return _reject_and_audit(
             tool_name=tool_name,

@@ -91,7 +91,7 @@ class AgentStartRequest(BaseModel):
     max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS_HARD_CAP)
     max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=64, le=16_384)
     max_retries_per_step: int = Field(default=DEFAULT_MAX_RETRIES_PER_STEP, ge=1, le=8)
-    session_id: str | None = None
+    session_id: sessions.SessionId | None = None
     selected_node_ids: list[int] | None = None
     skip_plan: bool = False
     verify_plan_completion: bool = False

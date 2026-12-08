@@ -2200,8 +2200,15 @@ def get_catalog_overview(
     )
 
 
+def _require_scheduler_admin(current_user=Depends(get_current_active_user)):
+    """The scheduler runs every user's schedules, so where sharing is on only an admin starts or stops it."""
+    if sharing_enabled() and not getattr(current_user, "is_admin", False):
+        raise HTTPException(403, "Only an administrator can start or stop the scheduler on a shared server.")
+    return current_user
+
+
 @router.post("/scheduler/start", status_code=200)
-async def scheduler_start(current_user=Depends(get_current_active_user)):
+async def scheduler_start(current_user=Depends(_require_scheduler_admin)):
     """Start the embedded scheduler. No-op if already running."""
     scheduler = get_scheduler()
     if scheduler is not None:
@@ -2214,7 +2221,7 @@ async def scheduler_start(current_user=Depends(get_current_active_user)):
 
 
 @router.post("/scheduler/stop", status_code=200)
-async def scheduler_stop(current_user=Depends(get_current_active_user)):
+async def scheduler_stop(current_user=Depends(_require_scheduler_admin)):
     """Stop the embedded scheduler. No-op if not running."""
     scheduler = get_scheduler()
     if scheduler is None:

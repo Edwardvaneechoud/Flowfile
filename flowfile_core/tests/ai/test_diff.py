@@ -467,7 +467,7 @@ def test_accept_route_flips_audit_actions(authed_client: TestClient, registered_
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "rationale": "filter EU rows",
             "staged_results": [
@@ -519,7 +519,7 @@ def test_reject_route_no_mutation(authed_client: TestClient, registered_flow: Fl
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -569,7 +569,7 @@ def test_route_409_drift(authed_client: TestClient, registered_flow: FlowGraph) 
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -616,7 +616,7 @@ def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow:
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -657,7 +657,7 @@ def test_route_422_cross_flow_mismatch(authed_client: TestClient, registered_flo
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -689,7 +689,7 @@ def test_route_503_when_feature_flag_off(authed_client: TestClient) -> None:
     try:
         stage = authed_client.post(
             "/ai/diff/stage",
-            json={"session_id": "s", "flow_id": 1, "staged_results": []},
+            json={"session_id": "session-s", "flow_id": 1, "staged_results": []},
         )
         assert stage.status_code == 503
 
@@ -733,7 +733,7 @@ def test_end_to_end_stage_then_accept(authed_client: TestClient, registered_flow
     stage = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "rationale": "two-op compound diff",
             "staged_results": [

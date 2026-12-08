@@ -441,14 +441,20 @@ def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) 
 
 
 def _build_simple_diff(
-    *, flow: Any, flow_id: int, spec: dict[str, Any], rationale: str = "Generated flow (simple mode)"
+    *,
+    flow: Any,
+    flow_id: int,
+    spec: dict[str, Any],
+    rationale: str = "Generated flow (simple mode)",
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """Build a :class:`GraphDiff` DIRECTLY from a ``{nodes, edges}`` spec — the
     light "simple" path: no executor, no schema prediction, no dry-run.
 
     Each planned node becomes a :class:`StagedAddition` whose ``settings`` carry
     the model's raw props plus the planner-assigned ``flow_id`` / ``node_id`` /
-    ``pos_x`` / ``pos_y``; each wire becomes a :class:`StagedConnection` in the
+    ``pos_x`` / ``pos_y`` and ``user_id``, the person who asked, over any the
+    model wrote; each wire becomes a :class:`StagedConnection` in the
     ``NodeConnection`` dump shape. Nothing is validated here — ``apply_diff``
     runs ``settings_cls.model_validate`` when the user clicks Add, so a bad node
     fails *then*, not now. Unknown node types and writer/sink types are dropped
@@ -511,6 +517,7 @@ def _build_simple_diff(
             "node_id": p.node_id,
             "pos_x": p.pos_x,
             "pos_y": p.pos_y,
+            "user_id": user_id,
         }
         additions.append(
             diff_module.StagedAddition(
@@ -617,5 +624,5 @@ async def generate_flow(
         }
     spec = extract_flow_json(content)
     if mode == "simple":
-        return await asyncio.to_thread(_build_simple_diff, flow=flow, flow_id=flow_id, spec=spec)
+        return await asyncio.to_thread(_build_simple_diff, flow=flow, flow_id=flow_id, spec=spec, user_id=user_id)
     return await asyncio.to_thread(_stage_flow, flow=flow, flow_id=flow_id, user_id=user_id, spec=spec)

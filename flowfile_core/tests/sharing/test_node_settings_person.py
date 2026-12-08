@@ -189,7 +189,7 @@ def _custom_node(client, flow_id, path, user_id):
 def _staged(client, flow_id, node_type: str, settings: dict):
     payload = {"node_type": node_type, "settings": settings, "insertion_context": {}}
     entry = {"tool_name": ai_diff._ADD_PREFIX + node_type, "staged_node_payload": payload}
-    staged = client.post("/ai/diff/stage", json={"session_id": "person", "flow_id": flow_id, "staged_results": [entry]})
+    staged = client.post("/ai/diff/stage", json={"session_id": "person-session", "flow_id": flow_id, "staged_results": [entry]})
     assert staged.status_code == 200, staged.text
     return client.post(f"/ai/diff/{staged.json()['diff_id']}/accept", json={"flow_id": flow_id})
 

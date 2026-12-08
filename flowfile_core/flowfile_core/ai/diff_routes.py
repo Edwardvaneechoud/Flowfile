@@ -39,7 +39,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import audit, diff
+from flowfile_core.ai import audit, diff, sessions
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import SessionLocal, get_db
 
@@ -73,7 +73,7 @@ class StagedToolResult(BaseModel):
 class StageDiffRequest(BaseModel):
     """Body for ``POST /ai/diff/stage``."""
 
-    session_id: str = Field(min_length=1)
+    session_id: sessions.SessionId
     flow_id: int = Field(ge=0)
     staged_results: list[StagedToolResult] = Field(default_factory=list)
     rationale: str | None = Field(default=None, max_length=2_000)

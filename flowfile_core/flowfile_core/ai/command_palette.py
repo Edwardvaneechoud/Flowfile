@@ -45,6 +45,7 @@ from flowfile_core.ai.diff import (
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
+from flowfile_core.ai.sessions import SessionId
 from flowfile_core.ai.tools import (
     InsertionContext,
     ToolExecutionResult,
@@ -114,7 +115,7 @@ class CommandPaletteRequest(BaseModel):
     selected_node_ids: list[int] | None = None
     insertion_context: CommandPaletteInsertionContext | None = None
     max_tokens: int | None = Field(default=None, gt=0)
-    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: SessionId | None = None
     timeout: float | None = Field(default=None, gt=0.0, le=30.0)
 
 

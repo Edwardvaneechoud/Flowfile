@@ -170,14 +170,16 @@ def _resolve_flow_name(flow: Any, flow_id: int) -> str:
     return f"flow-{flow_id}"
 
 
-def _build_catalog_service(db: Session) -> CatalogService:
-    """Construct a ``CatalogService`` for one request.
+def _build_catalog_service(db: Session, user: Any) -> CatalogService:
+    """Construct a ``CatalogService`` for one request, reading as ``user``.
 
     Mirrors :func:`flowfile_core.routes.catalog.get_catalog_service`
-    without taking a hard import dependency on the routes layer.
+    without taking a hard import dependency on the routes layer, so the
+    run history holds only runs the caller may see.
     """
+    from flowfile_core.catalog.access import AccessResolver
 
-    return CatalogService(SQLAlchemyCatalogRepository(db))
+    return CatalogService(SQLAlchemyCatalogRepository(db), access=AccessResolver(db, user))
 
 
 def _node_label_for(flow: Any, node_id: int) -> tuple[str | None, str | None]:
@@ -627,7 +629,7 @@ async def lineage_question(
         local=body.provider == LOCAL_PROVIDER_ID,
     )
 
-    catalog_service = _build_catalog_service(db)
+    catalog_service = _build_catalog_service(db, current_user)
     window = _collect_run_history(flow, body.flow_id, catalog_service, limit=body.history_limit)
     history_block = _format_run_history_block(window, focus_node_id=body.focus_node_id)
     user_text = _compose_lineage_user_message(

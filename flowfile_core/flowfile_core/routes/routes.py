@@ -378,6 +378,8 @@ def create_directory(new_directory: input_schema.NewDirectory, current_user=Depe
 def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_current_active_user)) -> int:
     """Registers a new flow session with the application for the current user.
 
+    The catalog registration is the server's to resolve, as on ``/flow_settings``, so a posted one is dropped.
+
     Args:
         flow_data: The `FlowSettings` for the new flow.
 
@@ -385,6 +387,7 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
         The ID of the newly registered flow.
     """
     user_id = current_user.id if current_user else None
+    flow_data.source_registration_id = None
     if is_server_mode():
         for path in {flow_data.path, flow_data.save_location} - {None, ""}:
             workspace.checked_flow_path(path, user_id)

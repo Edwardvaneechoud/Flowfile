@@ -141,7 +141,8 @@ def _handle_update_node_settings(
 
     # --- Refusal stage 1: Pydantic shape ---
     try:
-        new_settings = settings_cls.model_validate(settings_payload)
+        # The node acts as the caller, whatever user its arguments name.
+        new_settings = settings_cls.model_validate({**settings_payload, "user_id": user_id})
     except ValidationError as exc:
         return _reject_and_audit(
             tool_name=tool_name,
