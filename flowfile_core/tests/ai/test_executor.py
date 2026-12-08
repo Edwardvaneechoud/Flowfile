@@ -731,7 +731,8 @@ def test_connect_invalid_input_class_surfaces_tool_field_name(call_kwargs: dict[
 
 def test_connect_missing_required_field_is_refused(call_kwargs: dict[str, Any]) -> None:
     """Missing ``from_node_id`` / ``to_node_id`` produces a tool-shaped
-    refusal (rather than a KeyError leaking through)."""
+    refusal (rather than a KeyError leaking through). Staged, since the node
+    policy stages a connect with no live source before it reads the fields."""
     flow = _flow_with_orders_and_filter()
     result = execute_tool_call(
         flow_id=flow.flow_id,
@@ -739,6 +740,7 @@ def test_connect_missing_required_field_is_refused(call_kwargs: dict[str, Any]) 
         tool_args={"flow_id": flow.flow_id, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -766,6 +768,7 @@ def test_connect_string_node_ids_get_example_nudge(call_kwargs: dict[str, Any]) 
         },
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -781,7 +784,8 @@ def test_connect_string_node_ids_get_example_nudge(call_kwargs: dict[str, Any]) 
 
 def test_delete_connection_accepts_flat_shape(call_kwargs: dict[str, Any]) -> None:
     """The flat-shape contract applies to ``flowfile.graph.delete_connection``
-    too — the executor copy-pastes the same construction path."""
+    too — the executor copy-pastes the same construction path. A removed
+    connection is always staged for review, never applied at once."""
     flow = _flow_with_orders_and_filter()
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
     assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
@@ -792,45 +796,50 @@ def test_delete_connection_accepts_flat_shape(call_kwargs: dict[str, Any]) -> No
         tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result.status == "applied", result.refusal_detail
-    assert flow.get_node(2).node_inputs.main_inputs == []
+    assert result.status == "staged", result.refusal_detail
+    staged = result.staged_node_payload["delete_connection"]
+    assert (staged["output_connection"]["node_id"], staged["input_connection"]["node_id"]) == (1, 2)
+    assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
 
 
 def test_delete_connection_idempotent_when_already_removed(call_kwargs: dict[str, Any]) -> None:
-    """calling delete_connection on a connection that's
-    already gone returns silently instead of raising 422. This makes
-    the AI diff applier tolerant of redundant ops produced by
-    update_node_settings's implicit rewire (audit log 2026-05-09).
+    """applying a staged delete_connection whose connection is already
+    gone is a silent no-op instead of a 422. This makes the AI diff
+    applier tolerant of redundant ops produced by update_node_settings's
+    implicit rewire (audit log 2026-05-09). The executor stages a removed
+    connection, so the tolerance lives in ``diff.apply_diff``.
     """
+    from flowfile_core.ai.diff import GraphDiff, StagedConnection, apply_diff
+
     flow = _flow_with_orders_and_filter()
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
     assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
 
-    result1 = execute_tool_call(
+    staged = execute_tool_call(
         flow_id=flow.flow_id,
         tool_name="flowfile.graph.delete_connection",
         tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result1.status == "applied"
+    assert staged.status == "staged", staged.refusal_detail
+    removal = GraphDiff(
+        session_id=call_kwargs["session_id"],
+        flow_id=flow.flow_id,
+        user_id=call_kwargs["user_id"],
+        connections_removed=[StagedConnection(connection=staged.staged_node_payload["delete_connection"])],
+    )
+
+    assert apply_diff(flow, removal).removed_connection_count == 1
     assert flow.get_node(2).node_inputs.main_inputs == []
 
-    result2 = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name="flowfile.graph.delete_connection",
-        tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
-        insertion_context=InsertionContext(),
-        flow=flow,
-        **call_kwargs,
-    )
-    assert result2.status == "applied", (
-        "deleting an already-absent connection must be a silent no-op, "
-        f"not a refusal; got status={result2.status} detail={result2.refusal_detail}"
-    )
+    again = apply_diff(flow, removal)
+    assert again.removed_connection_count == 0
     assert flow.get_node(2).node_inputs.main_inputs == []
 
 
@@ -873,13 +882,15 @@ def test_delete_connection_accepts_arrow_id_shape(call_kwargs: dict[str, Any]) -
         tool_args={"flow_id": flow.flow_id, "connection_id": "1→2"},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result.status == "applied", (
+    assert result.status == "staged", (
         f"connection_id arrow shape must coerce to from/to_node_id; "
         f"got status={result.status} detail={result.refusal_detail}"
     )
-    assert flow.get_node(2).node_inputs.main_inputs == []
+    staged = result.staged_node_payload["delete_connection"]
+    assert (staged["output_connection"]["node_id"], staged["input_connection"]["node_id"]) == (1, 2)
 
 
 # 7-9. tiered handling

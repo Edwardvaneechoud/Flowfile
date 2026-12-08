@@ -193,6 +193,7 @@ def _check_self_loop(
 def _op_count(graph_diff) -> int:
     return (
         len(graph_diff.additions)
+        + len(graph_diff.modifications)
         + len(graph_diff.connections_added)
         + len(graph_diff.deletions)
         + len(graph_diff.connections_removed)

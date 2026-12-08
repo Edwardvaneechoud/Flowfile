@@ -1,5 +1,6 @@
 """Paste SQL, get a flow: a scripted model rewrites a pasted two-table SQL join as FlowFrame code, and the paste is
-staged on a new draft as a change holding a join node over both reads, owned by the person who pasted it."""
+staged on a new draft as a change holding a join node over both reads, owned by the person who pasted it. A row count
+the model writes as ``ff.len()`` is listed as not translated, not staged as a column no input has."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,3 +85,34 @@ def test_a_pasted_two_table_sql_join_is_staged_as_a_join_node(client, monkeypatc
         assert diff_module.get_diff(diff["diff_id"]) is not None
     finally:
         flow_file_handler.delete_flow(flow_id, 1)
+
+
+COUNT_PASTE = """SELECT c.segment, SUM(s.amount) AS revenue, COUNT(*) AS orders
+FROM sales s JOIN customers c ON s.customer_id = c.customer_id
+GROUP BY c.segment"""
+
+COUNT_REPLY = """```python
+import flowfile as ff
+sales = ff.read_csv("sales.csv")
+customers = ff.read_csv("customers.csv")
+joined = sales.join(customers, on="customer_id", how="inner")
+totals = joined.group_by(["segment"]).agg(ff.col("amount").sum().alias("revenue"), ff.len().alias("orders"))
+```"""
+
+
+def test_a_row_count_written_as_ff_len_is_listed_instead_of_staged_as_a_missing_column(client, monkeypatch):
+    model = _Scripted(COUNT_REPLY)
+    monkeypatch.setattr(build_routes, "get_configured_provider", lambda *_a, **_k: model)
+
+    answered = client.post("/ai/assistant/paste_flow", json={"text": COUNT_PASTE, "provider": "openai"})
+
+    assert answered.status_code == 200, answered.text
+    body = answered.json()
+    try:
+        [group_by] = [add for add in body["diff"]["additions"] if add["node_type"] == "group_by"]
+        aggregations = [(c["old_name"], c["agg"]) for c in group_by["settings"]["groupby_input"]["agg_cols"]]
+        assert aggregations == [("segment", "groupby"), ("amount", "sum")]
+        assert body["not_translated"] == ['the row count "orders"; count a column for it in the group by on the canvas']
+        assert len(model.calls) == 1
+    finally:
+        flow_file_handler.delete_flow(body["flow_id"], 1)

@@ -1917,6 +1917,39 @@ async def test_planner_stages_modification_with_existing_node_target() -> None:
 
 
 @pytest.mark.asyncio
+async def test_complete_event_counts_a_change_that_only_modifies_a_node() -> None:
+    """A run that stages one settings change ends with ``op_count`` 1, so the app does not say nothing was staged."""
+    flow = _make_flow_with_filter()
+    sess = _make_session(flow, surface="agent_complex")
+    settings = flow.get_node(2).setting_input.model_dump(mode="json")
+    settings["filter_input"]["advanced_filter"] = "[amount] > 50"
+    provider = _ScriptedProvider(
+        [
+            _Step(
+                tool_calls=[
+                    ToolCall(
+                        id="t1",
+                        name="flowfile.graph.update_node_settings",
+                        arguments={"flow_id": 1, "node_id": 2, "settings": settings},
+                    )
+                ],
+                content="tightening the filter",
+                finish_reason="tool_calls",
+            ),
+            _Step(tool_calls=[], content="done.", finish_reason="stop"),
+        ]
+    )
+
+    events = await _drain(
+        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+    )
+
+    [complete] = [e for e in events if e.event == "complete"]
+    assert len(complete.payload["diff_payload"]["modifications"]) == 1
+    assert complete.payload["op_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_planner_connects_output_enabled_by_staged_modification() -> None:
     flow = _make_flow_with_filter()
     downstream = flow.get_node(2).setting_input.model_dump(mode="json")

@@ -13,11 +13,14 @@ the code into a staged change without running it.
    it in the diff preview. A refusal at any gate goes back to the model in one repair round.
 
 The reply lists in plain words each part the model left out (its ``# not translated:`` lines), each node staged as
-code and each step dropped. The task's outcome is ``proposed`` with the diff's id, or ``abstain`` with the reason.
+code and each step dropped. A row count written as ``ff.len()`` inside ``.agg(...)``, which the frame would stage as
+the first value of a column named after the count, is taken out of the script first and listed the same way. The
+task's outcome is ``proposed`` with the diff's id, or ``abstain`` with the reason.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import functools
 import logging
@@ -75,6 +78,11 @@ _NOT_TRANSLATED_RE = re.compile(r"^\s*#\s*not translated:\s*(.+?)\s*$", re.IGNOR
 _CODE_FIELDS = {"polars_code": ("polars_code_input", "polars_code"), "sql_query": ("sql_query_input", "sql_code")}
 _NODE_NAMES = {"polars_code": "a Polars Code node", "sql_query": "a SQL Query node"}
 _NEEDS_KERNEL = "; this needs a kernel"
+_ROW_COUNT_REFUSAL = (
+    "ff.len() inside .agg(...) is no count Flowfile can stage; count a column instead, for example "
+    'ff.col("order_id").count().alias("orders")'
+)
+_COUNT_IT = "count a column for it in the group by on the canvas"
 
 
 @functools.cache
@@ -133,6 +141,7 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
         else:
             staged.code = code = code_build.ensure_import(code)
             try:
+                staged.code = code = _without_row_counts(code)
                 staged.built = await asyncio.to_thread(_build, code, flow=flow, user_id=user_id)
             except code_build.CodeBuildRefusal as exc:
                 staged.reason, refusal = "not_built", exc
@@ -179,6 +188,63 @@ def _build(code: str, *, flow: Any, user_id: int) -> dict[str, Any]:
         )
     except oneshot.OneShotError as exc:
         raise code_build.CodeBuildRefusal(str(exc)) from exc
+
+
+def _is_row_count(node: ast.AST) -> bool:
+    """``ff.len()``, alone or named with ``.alias(...)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "alias":
+        node = node.func.value
+    return (
+        isinstance(node, ast.Call)
+        and not node.args
+        and not node.keywords
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "len"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "ff"
+    )
+
+
+def _row_count_line(item: ast.AST) -> str:
+    name = getattr(item.args[0], "value", None) if isinstance(item, ast.Call) and item.args else None
+    if isinstance(name, str) and name.split():
+        return f'# not translated: the row count "{" ".join(name.split())[:STEP_CHARS]}"; {_COUNT_IT}'
+    return f"# not translated: a row count; {_COUNT_IT}"
+
+
+def _without_row_counts(code: str) -> str:
+    """``code`` with each row count ``ff.len()`` taken out of its ``.agg(...)`` and named on a ``# not translated:``
+    line: the frame stages one as the first value of a column named after the count, which no input has. Raises
+    :class:`code_build.CodeBuildRefusal` when the count is all the call aggregates."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    lines = code.split("\n")
+
+    def offset(lineno: int, col: int) -> int:
+        return sum(len(line) + 1 for line in lines[: lineno - 1]) + len(lines[lineno - 1].encode()[:col].decode())
+
+    edits: list[tuple[int, int, str]] = []
+    notes: list[str] = []
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "agg"):
+            continue
+        listed = len(call.args) == 1 and not call.keywords and isinstance(call.args[0], ast.List | ast.Tuple)
+        items = list(call.args[0].elts) if listed else [*call.args, *call.keywords]
+        counts = [item for item in items if _is_row_count(item)]
+        if not counts:
+            continue
+        if len(counts) == len(items):
+            raise code_build.CodeBuildRefusal(_ROW_COUNT_REFUSAL, call.lineno)
+        kept = ", ".join(ast.get_source_segment(code, item) or "" for item in items if item not in counts)
+        first, last = (call.args[0], call.args[0]) if listed else (items[0], items[-1])
+        start, end = offset(first.lineno, first.col_offset), offset(last.end_lineno, last.end_col_offset)
+        edits.append((start, end, f"[{kept}]" if listed else kept))
+        notes.extend(_row_count_line(item) for item in counts)
+    for start, end, text in sorted(edits, reverse=True):
+        code = code[:start] + text + code[end:]
+    return code.rstrip("\n") + "\n" + "\n".join(notes) + "\n" if notes else code
 
 
 def _code_of(node_type: str, settings: dict[str, Any]) -> str | None:
