@@ -1,10 +1,15 @@
 <script setup lang="ts">
 // The dock's "Ask your data" mode: a question over the catalog tables in context and the files
-// dropped or picked here, "What's in this table?" for the one source there, the answer card, and
-// the person's earlier answers.
+// dropped or picked here, "What's in this table?" for the one source there, the answer card, a
+// follow-up that changes the answer shown, and the person's earlier answers.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { AssistantApi, refusalText, type TaskSummary } from "../../api/assistant.api";
+import {
+  AssistantApi,
+  refusalText,
+  type AssistantTask,
+  type TaskSummary,
+} from "../../api/assistant.api";
 import {
   ASK_SUFFIXES,
   useAssistantAskStore,
@@ -38,14 +43,25 @@ onMounted(() => {
 
 const ready = computed(() => !settings.aiDisabled && settings.hasConfiguredProvider);
 const sourceCount = computed(() => props.tables.length + askStore.files.length);
+// A finished answer on the card: the next question changes it, over its own sources.
+const followed = computed(() => {
+  const task = askStore.task;
+  if (listing.value || !task || task.kind !== "ask" || task.status !== "done") return null;
+  return task.tables.length > 0 ? task : null;
+});
 const canAsk = computed(
   () =>
     ready.value &&
-    sourceCount.value > 0 &&
+    (sourceCount.value > 0 || followed.value !== null) &&
     question.value.trim().length > 0 &&
     !askStore.waiting &&
     askStore.uploading === 0,
 );
+
+const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
+  files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
+  table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
+});
 const status = computed(() => {
   if (askStore.sending) return "Sending…";
   const task = askStore.task;
@@ -92,8 +108,7 @@ const askNext = async (text: string): Promise<void> => {
   listing.value = false;
   await askStore.ask({
     question: text,
-    files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
-    table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
+    ...sourcesOf(task),
     send_values: settings.sendsData,
     provider,
     model,
@@ -107,15 +122,19 @@ const send = async (): Promise<void> => {
   const { provider, model } = settings.resolveSurface("assistant_ask");
   if (!provider) return;
   const text = question.value.trim();
+  const earlier = followed.value;
   question.value = "";
   listing.value = false;
+  const sources = earlier
+    ? sourcesOf(earlier)
+    : { files: askStore.files.map((f) => f.path), table_ids: props.tables.map((t) => t.id) };
   await askStore.ask({
     question: text,
-    files: askStore.files.map((f) => f.path),
-    table_ids: props.tables.map((t) => t.id),
+    ...sources,
     send_values: settings.sendsData,
     provider,
     model,
+    follows: earlier?.id ?? null,
   });
 };
 
@@ -296,12 +315,25 @@ const openSettings = (): void => {
     </div>
 
     <div class="ask-panel__composer">
+      <p v-if="followed" class="ask-panel__hint" data-testid="ask-follows">
+        Your next question changes the answer above.
+        <button
+          type="button"
+          class="ask-panel__link"
+          data-testid="ask-new-question"
+          @click="askStore.clear()"
+        >
+          New question
+        </button>
+      </p>
       <textarea
         v-model="question"
         class="ask-panel__question"
         rows="2"
         maxlength="2000"
-        placeholder="Ask a question about this data"
+        :placeholder="
+          followed ? 'Change the answer, such as “now by month”' : 'Ask a question about this data'
+        "
         aria-label="Your question"
         data-testid="ask-question"
         @keydown="onKeydown"

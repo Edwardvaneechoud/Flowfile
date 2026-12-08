@@ -148,3 +148,36 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt(client, monkey
         assert task["sentence"] == "Highest total first: West: 25.00, East: 12.00 and North: 3.00."
     finally:
         drop_world(world)
+
+
+def test_a_follow_up_sends_the_earlier_question_and_code_never_its_result_and_says_what_changed(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "orders.csv"
+    pl.DataFrame(
+        {
+            "region": ["North", "South", "North", "South"],
+            "month": ["2026-01", "2026-01", "2026-02", "2026-02"],
+            "amount": [11.5, 22.25, 33.5, 44.25],
+        }
+    ).write_csv(path)
+    by_region = (
+        '```python\nanswer = orders.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'
+        '.sort(["total"], descending=[True])\n```'
+    )
+    by_month = (
+        '```python\nanswer = orders.group_by(["month"]).agg(ff.col("amount").sum().alias("total"))'
+        '.sort(["total"], descending=[True])\n```'
+    )
+    recorder = _recorder(monkeypatch, [by_region, by_month])
+
+    first = _ask(client, question="Total amount per region?", files=[str(path)])
+    assert first["sentence"] == "Highest total first: South: 66.50 and North: 45.00."
+    follow_up = _ask(client, question="now by month", files=[str(path)], follows=first["id"])
+
+    prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
+    assert "Total amount per region?" in prompt and 'orders.group_by(["region"])' in prompt
+    assert not [figure for figure in ("66.5", "45.0", "45.00") if figure in prompt]
+    assert follow_up["follows"] == first["id"]
+    assert follow_up["sentence"] == "Highest total first: 2026-02: 77.75 and 2026-01: 33.75."
+    assert follow_up["changed"] == "Changed from the previous answer: grouped by month instead of region."

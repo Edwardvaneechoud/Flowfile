@@ -1,5 +1,6 @@
 // The words an answer card shows, made from the task alone.
 import type { AssistantTask, ProfileColumn } from "../../api/assistant.api";
+import { isNumericDtype } from "../../utils/dtype";
 import { plural } from "../../utils/text";
 
 export const SHOWN_ROWS = 10;
@@ -82,3 +83,68 @@ export const cellText = (value: unknown): string => {
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 };
+
+export interface ChartBar {
+  label: string;
+  value: number | null;
+  text: string;
+  // The bar's length as a share of the longest, 0 to 100.
+  share: number;
+}
+
+export interface ChartPoint {
+  t: number;
+  value: number;
+  label: string;
+  text: string;
+}
+
+export type AnswerChart =
+  | { kind: "bar"; measure: string; labels: string; bars: ChartBar[] }
+  | { kind: "line"; measure: string; labels: string; points: ChartPoint[] };
+
+const numberOf = (value: unknown): number | null => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+/**
+ * The chart an answer's own rows draw: bars for a ranking or a grouping, a line for a trend, else
+ * null. The measure is the one number column the sentence was written from; the rest are labels.
+ */
+export function chartOf(task: AssistantTask): AnswerChart | null {
+  const table = task.table;
+  if (!task.sentence || !table || table.rows.length === 0) return null;
+  if (task.shape !== "ranking" && task.shape !== "grouping" && task.shape !== "trend") return null;
+  const numbers = table.types.flatMap((type, i) => (isNumericDtype(type) ? [i] : []));
+  if (numbers.length !== 1) return null;
+  const m = numbers[0];
+  const labelIdx = table.columns.flatMap((_, i) => (i === m ? [] : [i]));
+  const measure = table.columns[m];
+  const labels = labelIdx.map((i) => table.columns[i]).join(" / ");
+  const labelOfRow = (row: unknown[]): string => labelIdx.map((i) => cellText(row[i])).join(" / ");
+  if (task.shape === "trend") {
+    if (labelIdx.length !== 1) return null;
+    const points = table.rows.flatMap((row) => {
+      const t = Date.parse(String(row[labelIdx[0]]));
+      const value = numberOf(row[m]);
+      return Number.isNaN(t) || value === null
+        ? []
+        : [{ t, value, label: labelOfRow(row), text: cellText(row[m]) }];
+    });
+    return points.length >= 2 ? { kind: "line", measure, labels, points } : null;
+  }
+  const values = table.rows.map((row) => numberOf(row[m]));
+  const longest = Math.max(0, ...values.map((v) => Math.abs(v ?? 0)));
+  const bars = table.rows.map((row, r) => ({
+    label: labelOfRow(row),
+    value: values[r],
+    text: cellText(row[m]),
+    share: longest > 0 && values[r] !== null ? (100 * Math.abs(values[r] as number)) / longest : 0,
+  }));
+  return { kind: "bar", measure, labels, bars };
+}

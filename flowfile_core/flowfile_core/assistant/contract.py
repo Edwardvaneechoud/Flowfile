@@ -3,11 +3,11 @@ and reason codes. Plain sets, never a database enum, so a new kind needs no migr
 
 from __future__ import annotations
 
-TASK_KINDS: frozenset[str] = frozenset({"ask", "profile"})
+TASK_KINDS: frozenset[str] = frozenset({"ask", "profile", "fix_run"})
 
 STATUSES: frozenset[str] = frozenset({"queued", "running", "done", "failed"})
 
-OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused"})
+OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused", "explanation"})
 
 TRUST_LABELS: frozenset[str] = frozenset({"new"})
 

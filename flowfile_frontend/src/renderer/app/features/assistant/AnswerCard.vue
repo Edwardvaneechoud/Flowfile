@@ -1,12 +1,15 @@
 <script setup lang="ts">
-// One answer in the dock: the sentence code wrote from the result, its label, the checks in a line,
-// the first rows, the flow behind it and the person's verdict; or why there is no answer and what
-// to do next. A profile shows one row per column, what looks off and three questions to ask next.
+// One answer in the dock: the sentence code wrote from the result, its label, what a follow-up
+// changed, a chart of its rows, the checks in a line, the first rows, the flow behind it and the
+// person's verdict; or why there is no answer and what to do next. A profile shows one row per
+// column, what looks off and three questions to ask next.
 // Text a model wrote is shown as plain text, marked as the model's.
 import { computed, ref, watch } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
+import AnswerChart from "./AnswerChart.vue";
 import {
   cellText,
+  chartOf,
   checksLine,
   emptyText,
   labelOf,
@@ -29,6 +32,7 @@ const flagged = computed(() => new Set(flags.value.map((f) => f.column)));
 const questions = computed(() => props.task.questions ?? []);
 
 const label = computed(() => labelOf(props.task.label));
+const chart = computed(() => (props.task.kind === "ask" ? chartOf(props.task) : null));
 const checks = computed(() => (props.task.status === "done" ? checksLine(props.task) : ""));
 const rows = computed(() => props.task.table?.rows.slice(0, SHOWN_ROWS) ?? []);
 const moreRows = computed(() => {
@@ -92,6 +96,10 @@ const saveNote = (): void => {
         >{{ label.text }}</span
       >
       <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
+      <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
+        {{ task.changed }}
+      </p>
+      <AnswerChart v-if="chart" :chart="chart" />
     </template>
     <template v-else>
       <p class="answer-card__message" data-testid="answer-message">
@@ -297,6 +305,12 @@ const saveNote = (): void => {
   margin: 0;
   font-size: var(--font-size-base);
   line-height: 1.45;
+}
+
+.answer-card__changed {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
 }
 
 .answer-card__message {

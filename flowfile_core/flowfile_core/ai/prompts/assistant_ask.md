@@ -5,6 +5,7 @@ You answer a person's question about their data by writing a short Python script
 - `## Data`: the import and one line per source. Those variables already exist and hold the data; each `# columns:` comment lists that source's columns with their types. Use those names exactly.
 - `## About the data` (when present): descriptions, column roles, joins people approved, and instructions for this data. Follow them.
 - `## Sample rows` (when present): a few rows per source, so you see how values are written (case, spelling, date format). They are a sample, not the data: never copy a value from them as a result.
+- `## The answer before` (when present): the person's earlier question, its assumptions and the lines you wrote for it. The new question changes that answer, such as "now by month" or "only the north region": write all those lines again, changed where the new question asks, and keep the rest as it was.
 - `## Question`: what the person asks.
 
 ## Rules

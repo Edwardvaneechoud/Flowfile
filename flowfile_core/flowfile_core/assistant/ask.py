@@ -17,6 +17,9 @@
    name kept back is taken out of the feedback too.
 6. :func:`render.render` writes the sentence from the result rows, after the last model call.
 
+A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
+never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
+
 :func:`run_task` runs it on the event loop under the wall clock and keeps the outcome on the task.
 """
 
@@ -42,6 +45,7 @@ from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import render, sandbox, tasks
+from flowfile_core.catalog.semantic import activity
 from flowfile_core.notebook import allowlist
 
 logger = logging.getLogger(__name__)
@@ -132,14 +136,32 @@ class TableSource:
     columns: list[tuple[str, str]] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class Earlier:
+    """The answer a follow-up changes: its question, its assumptions and the model's lines, never its result."""
+
+    task_id: str
+    question: str
+    assumptions: list[str] = field(default_factory=list)
+    lines: str = ""
+
+
+def earlier(found: tasks.Followed) -> Earlier:
+    """The earlier answer as a follow-up sends it: its lines are its kept code without the import and the one source
+    line per file or table that :func:`answer` put before them."""
+    lines = "\n".join(found.code.splitlines()[1 + len(found.tables) :]).strip() if found.code else ""
+    return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines)
+
+
 @dataclass
 class AskRequest:
-    """One question over checked file paths and readable tables."""
+    """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer."""
 
     question: str
     files: list[str] = field(default_factory=list)
     tables: list[TableSource] = field(default_factory=list)
     send_values: bool = True
+    follows: Earlier | None = None
 
 
 @dataclass
@@ -169,6 +191,8 @@ class Outcome:
     code: str | None = None
     payload: dict[str, Any] | None = None
     tables: list[dict[str, Any]] = field(default_factory=list)
+    follows: str | None = None
+    changed: str | None = None
     sent: dict[str, Any] = field(default_factory=lambda: {"calls": [], "sources": [], "joins": 0, "instructions": 0})
     usage: dict[str, int] = field(
         default_factory=lambda: {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
@@ -206,6 +230,7 @@ async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) 
 async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outcome | None = None) -> Outcome:
     """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
     o = outcome or Outcome()
+    o.follows = request.follows.task_id if request.follows is not None else None
     sources = _sources(request)
     o.tables = [s.shown for s in sources]
     withheld = await asyncio.to_thread(_withheld, [t.id for t in request.tables])
@@ -233,12 +258,18 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         for s in sources
     ]
     o.sent["joins"], o.sent["instructions"] = len(joins), len(instructions)
+    kept = [name for s in sources for name in s.kept]
+    before = None
+    if request.follows is not None:
+        before = _without(_earlier_text(request.follows), kept)
+        o.sent["follows"] = request.follows.task_id
     messages = [
         Message(role="system", content=system_prompt()),
-        Message(role="user", content=_user_message(request.question, block, sources, joins, instructions, share)),
+        Message(
+            role="user", content=_user_message(request.question, block, sources, joins, instructions, share, before)
+        ),
     ]
     listed = [name for s in sources for name, _ in s.columns]
-    kept = [name for s in sources for name in s.kept]
     failure = "no_code"
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
         o.sent["calls"].append({"kind": "ask" if attempt == 0 else "repair"})
@@ -265,6 +296,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             failure, feedback = await _try(o, part, header, user.id, listed)
             if failure is None:
                 o.outcome, o.reason = "answer", None
+                if request.follows is not None and request.follows.lines:
+                    o.changed = changes(request.follows.lines, part)
                 return o
         if attempt < code_build.REPAIR_ROUNDS:
             messages = [
@@ -458,7 +491,13 @@ def _data_block(sources: list[_Source]) -> str:
 
 
 def _user_message(
-    question: str, block: str, sources: list[_Source], joins: list[str], instructions: list[str], share: bool
+    question: str,
+    block: str,
+    sources: list[_Source],
+    joins: list[str],
+    instructions: list[str],
+    share: bool,
+    before: str | None = None,
 ) -> str:
     parts = [f"## Data\n```python\n{block}\n```"]
     about = [*(f for s in sources for f in s.facts), *(f"join: {j}" for j in joins), *instructions]
@@ -468,8 +507,128 @@ def _user_message(
         samples = [_sample_text(s) for s in sources if s.sample is not None and s.sample.height]
         if samples:
             parts.append("## Sample rows\n" + "\n".join(samples))
+    if before:
+        parts.append(before)
     parts.append(f"## Question\n{question}")
     return "\n".join(parts)
+
+
+def _earlier_text(e: Earlier) -> str:
+    """The ``## The answer before`` section: the earlier question, its assumptions and lines, never its result."""
+    parts = [
+        "## The answer before",
+        "The question below follows this earlier one. Your lines replace the earlier lines: write them all again, "
+        "changed for the new question, and keep every step the new question does not change.",
+        f"Earlier question: {_one_line(e.question, 2000)}",
+    ]
+    if e.assumptions:
+        parts.append("Earlier assumptions:\n" + "\n".join(f"- {_one_line(a, NOTE_CHARS)}" for a in e.assumptions))
+    parts.append(f"Earlier lines:\n```python\n{e.lines}\n```" if e.lines else "The earlier question got no lines.")
+    return "\n".join(parts)
+
+
+_STEPS: dict[str, str] = {
+    "group_by": "grouping",
+    "agg": "measure",
+    "filter": "filter",
+    "sort": "order",
+    "head": "row limit",
+    "limit": "row limit",
+    "tail": "row limit",
+    "top_k": "row limit",
+    "bottom_k": "row limit",
+    "join": "join",
+    "select": "columns",
+    "with_columns": "computed columns",
+    "unique": "duplicate removal",
+}
+"""The steps :func:`changes` names, by the frame method that makes them."""
+
+
+def changes(before: str, after: str) -> str:
+    """The line a follow-up's card shows, made by code: which steps of the earlier lines the new lines changed."""
+    if _statements(before) == _statements(after):
+        return "The same steps as the previous answer."
+    old, new = _steps(before), _steps(after)
+    said = []
+    for kind in dict.fromkeys(_STEPS.values()):
+        was, now = old.get(kind, []), new.get(kind, [])
+        if sorted(map(_arguments, was)) == sorted(map(_arguments, now)):
+            continue
+        if kind == "grouping":
+            said.append(_grouping_change(was, now))
+        elif not was:
+            said.append(f"{kind} added")
+        elif not now:
+            said.append(f"{kind} removed")
+        else:
+            said.append(f"{kind} changed")
+    return f"Changed from the previous answer: {', '.join(said) if said else 'the code'}."
+
+
+def _statements(code: str) -> list[str] | str:
+    """The code's statements without imports and comments, to tell the same steps from changed ones."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code.strip()
+    return [ast.dump(s) for s in tree.body if not isinstance(s, ast.Import | ast.ImportFrom)]
+
+
+def _steps(code: str) -> dict[str, list[ast.Call]]:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    found: dict[str, list[ast.Call]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _STEPS:
+            found.setdefault(_STEPS[node.func.attr], []).append(node)
+    return found
+
+
+def _arguments(call: ast.Call) -> str:
+    return ", ".join([*(ast.unparse(a) for a in call.args), *(ast.unparse(k) for k in call.keywords)])
+
+
+def _grouping_change(was: list[ast.Call], now: list[ast.Call]) -> str:
+    """``grouped by month instead of region`` when both groupings name plain columns; ``group_by([])`` is one total."""
+    if not now:
+        return "no longer grouped"
+    after = _grouped_by(now)
+    before = _grouped_by(was) if was else None
+    if after is None or (was and (before is None or before == after)):
+        return "grouping added" if not was else "grouping changed"
+    if not after:
+        return f"one total instead of grouped by {activity.listed(before)}" if before else "one total"
+    instead = "" if not was else f" instead of {activity.listed(before) if before else 'one total'}"
+    return f"grouped by {activity.listed(after)}{instead}"
+
+
+def _grouped_by(calls: list[ast.Call]) -> list[str] | None:
+    """The columns the grouping calls name, when each is a plain name; ``None`` when one is an expression."""
+    names: list[str] = []
+    for call in calls:
+        for arg in [*call.args, *(k.value for k in call.keywords if k.arg == "by")]:
+            found = _column_names(arg)
+            if found is None:
+                return None
+            names += found
+    return names
+
+
+def _column_names(node: ast.expr) -> list[str] | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.List | ast.Tuple):
+        found = [_column_names(e) for e in node.elts]
+        return None if any(f is None for f in found) else [name for f in found for name in f]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute | ast.Name) and len(node.args) == 1:
+        func = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
+        arg = node.args[0]
+        if func in ("col", "alias") and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            return [arg.value]
+    return None
 
 
 def _sample_text(s: _Source) -> str:
@@ -590,6 +749,8 @@ def _keep(task_id: int, o: Outcome) -> None:
         "tables": o.tables,
         "sent": o.sent,
         "usage": o.usage,
+        "follows": o.follows,
+        "changed": o.changed if answered else None,
     }
     result: dict[str, Any] | None = None
     if o.rows is not None or o.detail:

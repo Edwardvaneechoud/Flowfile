@@ -144,6 +144,38 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
         return TaskFlow(task.id, task.status, flow.code, payload, json.loads(flow.tables_json or "[]"))
 
 
+@dataclass(frozen=True)
+class Followed:
+    """What a follow-up may take from the earlier task: never its result."""
+
+    task_uuid: str
+    kind: str
+    status: str
+    question: str | None
+    assumptions: list[str]
+    code: str | None
+    tables: list[dict[str, Any]]
+
+
+def followed(owner_id: int, task_uuid: str) -> Followed | None:
+    """The owner's earlier task as a follow-up reads it, or ``None`` (another person's task reads as missing)."""
+    with get_db_context() as db:
+        task = _own(db, owner_id, task_uuid)
+        if task is None:
+            return None
+        flow = _scratch(db, task.id)
+        state = json.loads(task.state_json or "{}")
+        return Followed(
+            task_uuid=task.task_uuid,
+            kind=task.kind,
+            status=task.status,
+            question=json.loads(task.request_json or "{}").get("question"),
+            assumptions=[a["text"] for a in state.get("assumptions") or [] if a.get("text")],
+            code=flow.code if flow is not None else None,
+            tables=json.loads(flow.tables_json or "[]") if flow is not None else [],
+        )
+
+
 def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dict[str, Any] | None) -> None:
     """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now."""
     with get_db_context() as db:
@@ -241,6 +273,8 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
             "error_code": task.error_code,
             "error_message": task.error_message,
             "verdict": state.get("verdict"),
+            "follows": state.get("follows"),
+            "changed": state.get("changed"),
             "created_at": task.created_at.isoformat() if task.created_at else None,
             "profile": result.get("profile"),
             "summary": state.get("summary"),

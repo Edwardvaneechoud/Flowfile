@@ -98,6 +98,9 @@ export interface AssistantTask {
   error_code: string | null;
   error_message: string | null;
   verdict: TaskVerdict | null;
+  // A follow-up's: the answer it changed, and what changed in words code wrote.
+  follows?: string | null;
+  changed?: string | null;
   created_at: string | null;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.
   profile?: TableProfile | null;
@@ -125,6 +128,8 @@ export interface AskBody {
   send_values: boolean;
   provider: string;
   model: string | null;
+  // The earlier answer this question changes.
+  follows?: string | null;
 }
 
 /** One file or one catalog table to profile. */

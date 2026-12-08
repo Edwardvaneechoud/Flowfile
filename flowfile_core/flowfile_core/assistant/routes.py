@@ -2,7 +2,8 @@
 sharing is on, for a signed-in person. No trailing slashes, and never a 401 of their own.
 
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
-id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. ``GET /tasks``
+id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
+``follows`` it changes the caller's earlier answer (:func:`ask.earlier`). ``GET /tasks``
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 ``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
@@ -45,7 +46,8 @@ router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_o
 
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows; the
-    server's ``send_data_allowed`` can still withhold them."""
+    server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier answer this question
+    changes."""
 
     question: str = Field(min_length=1, max_length=2000)
     files: list[str] = Field(default_factory=list)
@@ -53,6 +55,20 @@ class AskIn(BaseModel):
     send_values: bool = True
     provider: str = Field(min_length=1)
     model: str | None = None
+    follows: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+def _followed(user_id: int, task_uuid: str) -> ask.Earlier:
+    """The caller's finished answer a follow-up changes; 404 another person's or none, 422 not an answer, 409 not
+    finished."""
+    found = tasks.followed(user_id, task_uuid)
+    if found is None:
+        raise HTTPException(status_code=404, detail="The answer this question follows was not found.")
+    if found.kind != "ask":
+        raise HTTPException(status_code=422, detail="Only an answer to a question can be followed up.")
+    if found.status != "done":
+        raise HTTPException(status_code=409, detail="The answer this question follows is not finished yet.")
+    return ask.earlier(found)
 
 
 def _checked_file(path: str, user_id: int) -> str:
@@ -86,6 +102,7 @@ def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
 def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     """The sources and the provider checked, and the task written, on one session closed before the model call."""
     _known_provider(body.provider)
+    follows = _followed(user.id, body.follows) if body.follows is not None else None
     with get_db_context() as db:
         tables = [_table_source(db, user, table_id) for table_id in body.table_ids]
         files = [_checked_file(path, user.id) for path in body.files]
@@ -98,7 +115,9 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
             provider=provider.name,
             model=getattr(provider, "model", None),
         )
-        request = ask.AskRequest(question=body.question, files=files, tables=tables, send_values=body.send_values)
+        request = ask.AskRequest(
+            question=body.question, files=files, tables=tables, send_values=body.send_values, follows=follows
+        )
         return task.id, task.task_uuid, provider, request
 
 
@@ -110,6 +129,7 @@ async def ask_route(
 
     422 no source, more than six, or a file that is not CSV, Excel or Parquet · 404 unknown provider or table ·
     403 a table or file the caller may not read · 409 provider not configured · 503 AI off · 404 where sharing is on.
+    With ``follows``: 404 no such answer of the caller's · 422 not an answer · 409 not finished.
     """
     count = len(body.files) + len(body.table_ids)
     if count == 0:
