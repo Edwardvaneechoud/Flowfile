@@ -197,6 +197,9 @@ class LiteLLMProvider:
         session_id: str | None = None,
         user_id: int | None = None,
     ) -> ChatResponse:
+        from flowfile_core.ai.providers.endpoints import check_before_call
+
+        await check_before_call(self.api_base)
         litellm = _lazy_litellm()
 
         kwargs = self._build_kwargs(
@@ -248,6 +251,9 @@ class LiteLLMProvider:
         session_id: str | None = None,
         user_id: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
+        from flowfile_core.ai.providers.endpoints import check_before_call
+
+        await check_before_call(self.api_base)
         litellm = _lazy_litellm()
 
         kwargs = self._build_kwargs(messages, tools, max_tokens, stream=True)

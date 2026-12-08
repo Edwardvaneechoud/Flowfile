@@ -26,7 +26,9 @@ from flowfile_core.ai.credentials import (
     upsert_provider_credential,
 )
 from flowfile_core.ai.providers import PROVIDERS, Message, UnknownProviderError, list_supported_providers
+from flowfile_core.ai.providers.endpoints import api_base_refusal
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
@@ -94,8 +96,20 @@ def upsert_provider(
     Idempotent on the natural key ``(user_id, provider)``. The Pydantic
     validator already rejects ``api_key`` + ``clear_api_key`` together;
     this handler doesn't need to re-check.
+
+    Where sharing is on, only an administrator sets an ``api_base`` (422
+    otherwise), and it must not resolve to a link-local or metadata address.
     """
     _ensure_known_provider(name)
+    if payload.api_base and sharing_enabled():
+        if not current_user.is_admin:
+            raise HTTPException(
+                status_code=422,
+                detail="On a shared server only an administrator can set a provider's address.",
+            )
+        refusal = api_base_refusal(payload.api_base)
+        if refusal is not None:
+            raise HTTPException(status_code=422, detail=refusal)
     cred = upsert_provider_credential(db, current_user.id, name, payload)
     return to_public(cred)
 
