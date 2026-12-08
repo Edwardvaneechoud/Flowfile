@@ -284,8 +284,8 @@ const handleSend = async (): Promise<void> => {
       flow_id: flowStore.flowId,
       prompt: promptWithHistory,
       // Surface is user-selectable under Settings → AI → Assistant.
-      // Default is ``agent_live`` (REPL-style; applies each step live).
-      // ``agent_staged`` (multi-stage planner with batched diff) and
+      // Default is ``agent_staged`` (multi-stage planner with batched diff).
+      // ``agent_live`` (REPL-style; applies each step live) and
       // ``agent_complex`` (single-shot full catalog) are opt-ins.
       surface: aiStore.selectedAgentSurface,
       provider: aiStore.selectedProvider ?? "anthropic",
@@ -943,17 +943,27 @@ const showStandaloneThinking = computed<boolean>(() => {
 
     <div v-else class="ai-assistant__chat">
       <AiDiffPanel />
-      <!-- Promotion banner intentionally hidden. The
-           auto-promote-from-chat dispatch (ai-store.ts
-           ``_dispatchPromotedAgent``) and the underlying
-           ``promotionBanner`` / ``acceptPromotion`` /
-           ``undoPromotion`` store plumbing are kept intact so the
-           banner can be restored cheaply when the UX is wanted
-           again. For now the chat → agent_staged hand-off is silent. -->
-      <div v-if="false && aiStore.promotionBanner !== null" class="ai-assistant__promo-banner">
+      <div
+        v-if="aiStore.liveResetNotice"
+        class="ai-assistant__layout-prompt"
+        role="status"
+        data-testid="ai-live-reset-notice"
+      >
+        <span class="ai-assistant__layout-prompt-text">
+          Live was switched off: the agent now stages its changes. Pick Live again under Settings →
+          AI → Assistant.
+        </span>
+        <div class="ai-assistant__layout-prompt-actions">
+          <button class="ai-assistant__layout-prompt-btn" @click="aiStore.dismissLiveResetNotice">
+            Dismiss
+          </button>
+        </div>
+      </div>
+      <!-- Auto-promotion from chat to the agent; the agent always stages here. -->
+      <div v-if="aiStore.promotionBanner !== null" class="ai-assistant__promo-banner">
         <p class="ai-assistant__promo-text">
           <span class="ai-assistant__promo-icon">✨</span>
-          <span> Switched to Agent mode — {{ aiStore.promotionBanner?.reason }}. </span>
+          <span> Switched to Agent mode, staged — {{ aiStore.promotionBanner?.reason }}. </span>
         </p>
         <div class="ai-assistant__promo-actions">
           <button

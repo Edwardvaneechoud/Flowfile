@@ -57,7 +57,7 @@ vi.mock("../api/node.api", () => ({
   NodeApi: { getTableExample: mocks.getTableExample },
 }));
 vi.mock("../features/ai/markdown", () => ({
-  sanitiseMarkdown: (s: string) => `<md>${s}</md>`,
+  renderSafeMarkdown: (s: string) => `<md>${s}</md>`,
 }));
 
 import {

@@ -22,10 +22,12 @@ export const noteMenuLabel = (tile: DashboardTile): string =>
 
 /**
  * The tile with the dialog's draft as its note (a blank draft removes it), or null when that
- * changes nothing, so an unchanged Save records no undo step.
+ * changes nothing, so an unchanged Save records no undo step. A person's note is no longer the AI builder's.
  */
 export const withNote = (tile: DashboardTile, draft: string): DashboardTile | null => {
   const next = draft.trim() ? draft.trimEnd() : null;
   if (next === (tileNote(tile)?.trimEnd() ?? null)) return null;
-  return { ...tile, note_md: next };
+  const edited: DashboardTile = { ...tile, note_md: next };
+  delete edited.model_written;
+  return edited;
 };

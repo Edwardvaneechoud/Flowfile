@@ -81,6 +81,26 @@ test.describe("Desktop CSP parity", () => {
     expect(header.replace(DEV_ONLY_SOURCES, "")).toBe(DESKTOP_CSP);
   });
 
+  test("an https image from a host other than the map tiles is blocked", async ({ page }) => {
+    const violations = await collectCspViolations(page);
+    await page.goto(`${BASE_URL}/`);
+    await page.waitForLoadState("load");
+
+    await page.evaluate(() => {
+      const img = document.createElement("img");
+      img.src = "https://example.com/flowfile-csp-probe.png";
+      document.body.appendChild(img);
+    });
+
+    await expect
+      .poll(async () =>
+        (await violations()).some(
+          (v) => v.includes("img-src") && v.includes("flowfile-csp-probe.png"),
+        ),
+      )
+      .toBe(true);
+  });
+
   test("designer and catalog load without CSP violations", async ({ page, request }) => {
     const token = await getAuthToken(request);
     const violations = await collectCspViolations(page);

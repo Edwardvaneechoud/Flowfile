@@ -9,9 +9,11 @@ stubbed and a bare app in place of core's, so no port is bound and no browser op
 restored after the test.
 """
 
+import json
 import os
 import re
 import sys
+from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import pytest
@@ -251,6 +253,37 @@ def test_with_a_base_path_a_page_without_a_head_starts_with_the_meta_tag(served,
 
     for path in ("/ui/", "/x/y/ui/"):
         assert client.get(path, follow_redirects=False).text == META + "<html>editor</html>", path
+
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _desktop_policy() -> str:
+    conf = json.loads((REPO / "flowfile_frontend" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    return conf["app"]["security"]["csp"]
+
+
+@pytest.mark.parametrize("prefix", ["", "/x/y"])
+def test_the_editor_s_page_is_sent_with_the_desktop_s_content_security_policy(
+    prefix, served, editor_page, monkeypatch
+):
+    monkeypatch.setenv(web.BASE_PATH_VARIABLE, prefix)
+    web.start_server(open_browser=False)
+    client = TestClient(served["app"])
+
+    for path in ("/ui", "/ui/", "/ui/index.html"):
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code == 200, path
+        assert response.headers["content-security-policy"] == _desktop_policy(), path
+
+
+def test_nginx_sends_the_desktop_s_content_security_policy_with_the_editor_s_page():
+    conf = (REPO / "flowfile_frontend" / "nginx.conf").read_text(encoding="utf-8")
+    page = re.search(r"location / \{(.*?)\}", conf, re.DOTALL).group(1)
+    policy = re.search(r'add_header Content-Security-Policy "([^"]*)" always;', page)
+
+    assert policy is not None
+    assert policy.group(1) == _desktop_policy()
 
 
 def test_with_a_base_path_a_route_answers_under_api_with_or_without_the_prefix(served, editor_page, monkeypatch):

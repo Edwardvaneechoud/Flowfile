@@ -1,7 +1,8 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
+import { renderSafeMarkdown } from "../../lib/markdown";
 
-// Its own instance: `lib/markdown.ts` reconfigures the global `marked` for the whole session.
+// Its own instance, so options another module sets on the global `marked` never reach it.
 const tileMarked = new Marked();
 
 /**
@@ -15,3 +16,12 @@ export const renderTileMarkdown = (md: string | null | undefined): string => {
   const raw = tileMarked.parse(text, { async: false }) as string;
   return DOMPurify.sanitize(raw);
 };
+
+/**
+ * A tile's text block or note as HTML: text the AI builder wrote (`model_written`) goes through the
+ * restricted renderer until a person edits it, text a person wrote through `renderTileMarkdown`.
+ */
+export const renderDashboardMarkdown = (
+  md: string | null | undefined,
+  modelWritten = false,
+): string => (modelWritten ? renderSafeMarkdown(md) : renderTileMarkdown(md));

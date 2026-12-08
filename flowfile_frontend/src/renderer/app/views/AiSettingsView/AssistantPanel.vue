@@ -397,13 +397,13 @@ const AGENT_VARIANTS: ReadonlyArray<{
     value: "agent_live",
     name: "Live (REPL)",
     description:
-      "Applies each step live to the canvas, runs the affected subgraph, retries on failure. Every step commits immediately, no staged diff. The default.",
+      "Applies each step live to the canvas, runs the affected subgraph, retries on failure. Every step commits immediately, no staged diff.",
   },
   {
     value: "agent_staged",
     name: "Staged",
     description:
-      "Multi-stage planner. Reviews each step before staging a diff for you to accept. Reliable on small / local models.",
+      "Multi-stage planner. Reviews each step before staging a diff for you to accept. Reliable on small / local models. The default.",
   },
   {
     value: "agent_complex",

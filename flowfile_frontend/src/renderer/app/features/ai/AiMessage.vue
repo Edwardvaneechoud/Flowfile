@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Single message renderer for the chat surface.
 //
-// Assistant messages render as sanitised markdown (marked + DOMPurify) so
+// Assistant messages render through the restricted markdown renderer so
 // headings, lists, code blocks, and tables format correctly during streaming.
 // User messages stay as plain text — markdown chars the user typed (e.g. a
 // literal `*` in their question) shouldn't be silently transformed into
@@ -14,7 +14,7 @@ import { computed } from "vue";
 import type { ChatMessage } from "../../stores/ai-store";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
-import { sanitiseMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "./markdown";
 
 const props = defineProps<{ message: ChatMessage }>();
 const emit = defineEmits<{ (e: "add-build", messageId: number): void }>();
@@ -50,10 +50,10 @@ const showEmptyHint = computed(
 );
 
 // Assistant content rendered as sanitised HTML via the shared helper —
-// see `./markdown.ts` for the marked + DOMPurify pipeline.
+// see `lib/markdown.ts`: no images, no raw HTML, links as text.
 const renderedHtml = computed<string>(() => {
   if (!isAssistant.value || !props.message.content) return "";
-  return sanitiseMarkdown(props.message.content);
+  return renderSafeMarkdown(props.message.content);
 });
 
 // Compact HH:MM time label, locale-aware via Intl.DateTimeFormat.
@@ -98,7 +98,7 @@ const timeTooltip = computed<string>(() => {
       </span>
     </div>
     <div class="ai-message__body">
-      <!-- Assistant: rendered markdown, sanitised via DOMPurify before v-html. -->
+      <!-- Assistant: rendered by renderSafeMarkdown before v-html. -->
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div
         v-if="isAssistant && message.content"

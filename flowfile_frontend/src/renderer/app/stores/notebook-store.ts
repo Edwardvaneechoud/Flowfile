@@ -67,7 +67,7 @@ import {
   type RuntimeCellRef,
   type SyncState,
 } from "../components/notebook/notebookRuntimeState";
-import { sanitiseMarkdown } from "../features/ai/markdown";
+import { renderSafeMarkdown } from "../features/ai/markdown";
 import {
   loadPersistedNotebooks,
   persistNotebooks,
@@ -146,7 +146,7 @@ function fromWire(cells: NotebookCellWire[]): NotebookCellModel[] {
       code: c.source,
       metadata: c.metadata ?? {},
       output: null,
-      renderedHtml: cellType === "markdown" ? sanitiseMarkdown(c.source) : null,
+      renderedHtml: cellType === "markdown" ? renderSafeMarkdown(c.source) : null,
       execState: "idle",
       editing: false,
     };
@@ -1200,7 +1200,7 @@ export const useNotebookStore = defineStore("notebook", {
     },
 
     runMarkdownCell(cell: NotebookCellModel) {
-      cell.renderedHtml = sanitiseMarkdown(cell.code);
+      cell.renderedHtml = renderSafeMarkdown(cell.code);
       cell.editing = false;
       cell.execState = "idle";
     },

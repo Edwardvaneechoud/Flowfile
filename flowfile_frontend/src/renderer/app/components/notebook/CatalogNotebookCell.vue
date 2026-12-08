@@ -124,8 +124,8 @@
           <span class="nb-cell-meta__count">[{{ execMeta.count }}]</span>
           <span>{{ execMeta.time }}</span>
         </span>
-        <!-- Markdown preview (double-click to edit). Content is sanitised via
-             DOMPurify in sanitiseMarkdown before reaching v-html. -->
+        <!-- Markdown preview (double-click to edit). Content is rendered by
+             renderSafeMarkdown (notebook-store) before reaching v-html. -->
         <!-- eslint-disable vue/no-v-html -->
         <div
           v-if="cell.cellType === 'markdown' && !cell.editing"

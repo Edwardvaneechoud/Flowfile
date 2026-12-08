@@ -27,6 +27,20 @@ _BASE_PATH_CHARACTERS = re.compile(r"[A-Za-z0-9._~/-]*")
 _HEAD_TAG = re.compile(rb"<head(\s[^>]*)?>", re.IGNORECASE)
 _STATIC_FOLDERS = ("css", "js", "img", "fonts", "icons", "images")
 _OWN_ADDRESSES = ("ui", "assets", *_STATIC_FOLDERS, "favicon.ico", "flowfile.svg", "single_mode", "worker")
+# The desktop's Content-Security-Policy (flowfile_frontend/src-tauri/tauri.conf.json), kept equal by a test.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self' https://apis.google.com; "
+    "connect-src 'self' http://127.0.0.1:* http://localhost:* https://accounts.google.com "
+    "https://apis.google.com https://api.github.com ipc: http://ipc.localhost; "
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://apis.google.com; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self' data:; "
+    "img-src 'self' data: blob: https://*.tile.openstreetmap.org; "
+    "worker-src 'self' blob:; "
+    "frame-src 'self' https://accounts.google.com; "
+    "form-action 'none'; "
+    "base-uri 'none'"
+)
 
 
 def base_path() -> str:
@@ -118,8 +132,11 @@ def extend_app(app: FastAPI):
     app.add_middleware(StripApiPrefixMiddleware, prefix=prefix)
 
     def index_page(index_path: Path):
-        """The editor's page: its own bytes without a base path, with the base path's meta tag with one."""
-        return _index_with_base_path(index_path, prefix) if prefix else FileResponse(index_path)
+        """The editor's page: its own bytes without a base path, with the base path's meta tag with one, and the
+        desktop's Content-Security-Policy as a header."""
+        page = _index_with_base_path(index_path, prefix) if prefix else FileResponse(index_path)
+        page.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+        return page
 
     if (static_dir / "index.html").is_file():
         app.state.editor_path = "/ui"

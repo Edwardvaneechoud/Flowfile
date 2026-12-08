@@ -208,12 +208,12 @@ export const useAiStore = defineStore("ai", () => {
     () => localModelStatus.value?.available === true && !localModelStatus.value?.anyModelInstalled,
   );
 
-  // User-selectable agent surface. Defaults to ``agent_live`` so the
-  // REPL-style canvas-mutating surface is what new sessions get; users
-  // can switch to ``agent_staged`` (multi-stage planner) or
-  // ``agent_complex`` (single-shot full catalog) under Settings → AI →
-  // Assistant. Device-wide, persisted with the other AI settings.
-  const selectedAgentSurface = ref<PersistedAgentSurface>("agent_live");
+  // User-selectable agent surface. Defaults to ``agent_staged`` (changes wait in a diff for
+  // Accept); ``agent_live`` and ``agent_complex`` are picked under Settings → AI → Assistant.
+  // Device-wide, persisted with the other AI settings.
+  const selectedAgentSurface = ref<PersistedAgentSurface>("agent_staged");
+  // Set once when a Live pick saved before staging became the default was dropped.
+  const liveResetNotice = ref<boolean>(false);
 
   // Opt-in verify-completion gate. When true, after classify picks
   // ``op_kind="other"`` the agent runs one extra LLM round at
@@ -254,7 +254,7 @@ export const useAiStore = defineStore("ai", () => {
   // hydrate.
   //
   // ``agentModeAccepted`` is the post-promotion accept flag: when the
-  // (currently hidden) promotion banner's "Continue as agent" button
+  // promotion banner's "Continue as agent" button
   // is clicked, this flips to ``true`` and short-circuits
   // classification on subsequent sends so every future message goes
   // straight to the agent. Cleared by ``undoPromotion`` and
@@ -316,9 +316,13 @@ export const useAiStore = defineStore("ai", () => {
   if (_seedSettings.selectedModel !== null) {
     selectedModel.value = _seedSettings.selectedModel;
   }
-  if (_seedSettings.selectedAgentSurface !== null) {
+  // A Live pick saved before staging became the default is dropped once, with a notice.
+  const _staleLive =
+    _seedSettings.selectedAgentSurface === "agent_live" && _settings?.liveChosen !== true;
+  if (_seedSettings.selectedAgentSurface !== null && !_staleLive) {
     selectedAgentSurface.value = _seedSettings.selectedAgentSurface;
   }
+  liveResetNotice.value = _staleLive;
   if (_seedSettings.verifyPlanCompletion !== null) {
     verifyPlanCompletion.value = _seedSettings.verifyPlanCompletion;
   }
@@ -338,12 +342,17 @@ export const useAiStore = defineStore("ai", () => {
     selectedProvider: selectedProvider.value,
     selectedModel: selectedModel.value,
     selectedAgentSurface: selectedAgentSurface.value,
+    liveChosen: selectedAgentSurface.value === "agent_live",
     verifyPlanCompletion: verifyPlanCompletion.value,
     simpleBuildOutput: simpleBuildOutput.value,
     surfaceModels: surfaceModels.value,
     shareData: shareData.value,
   });
-  if (_migrated || (_settings === null && Object.values(_seedSettings).some((v) => v !== null))) {
+  if (
+    _migrated ||
+    _staleLive ||
+    (_settings === null && Object.values(_seedSettings).some((v) => v !== null))
+  ) {
     persistAiSettings(_snapshotSettings());
   }
 
@@ -720,6 +729,10 @@ export const useAiStore = defineStore("ai", () => {
     selectedAgentSurface.value = surface;
   };
 
+  const dismissLiveResetNotice = (): void => {
+    liveResetNotice.value = false;
+  };
+
   // Opt-in verify-completion mode setter. Mirror of the surface setter
   // so the Settings → AI → Assistant checkbox flips the flag through the
   // same store-action pattern as the other agent settings.
@@ -1048,11 +1061,9 @@ export const useAiStore = defineStore("ai", () => {
     await agentStore.start({
       flow_id: flowId,
       prompt: enrichedPrompt,
-      // Auto-promote-from-chat honors the user's selected agent
-      // surface (defaults to ``agent_live``). The direct agent-mode
-      // toggle in ``AiAssistant.vue`` reads the same ref so both
-      // dispatch paths stay consistent.
-      surface: selectedAgentSurface.value,
+      // Auto-promotion always stages; Live runs only from the explicit Agent mode.
+      surface:
+        selectedAgentSurface.value === "agent_live" ? "agent_staged" : selectedAgentSurface.value,
       provider: selectedProvider.value ?? "anthropic",
       model: selectedModel.value ?? null,
       skip_plan: skipPlan,
@@ -1645,6 +1656,8 @@ export const useAiStore = defineStore("ai", () => {
     setSelectedModel,
     selectedAgentSurface,
     setSelectedAgentSurface,
+    liveResetNotice,
+    dismissLiveResetNotice,
     verifyPlanCompletion,
     setVerifyPlanCompletion,
     simpleBuildOutput,

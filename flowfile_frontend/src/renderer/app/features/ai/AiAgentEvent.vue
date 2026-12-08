@@ -5,7 +5,7 @@
 // "Staged filter (node 2)", "Rejected X: <detail>" — and render as
 // plain text. The exception is `thinking`, which carries the LLM's
 // free-form natural-language prose (markdown). Render that through
-// the same sanitised marked + DOMPurify pipeline that AiMessage.vue
+// the same restricted renderer (`renderSafeMarkdown`) that AiMessage.vue
 // uses for regular assistant chat.
 //
 // For ``tool_call_*`` events the renderer prefers the model's
@@ -22,7 +22,7 @@ import { computed, ref } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
 import { isAgentEventHidden } from "./argSummary";
-import { sanitiseMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "./markdown";
 
 const props = defineProps<{ event: AgentEvent }>();
 
@@ -267,7 +267,7 @@ const planHtml = computed<string>(() => {
   if (!isPlanStage.value) return "";
   const planText = _str(props.event.payload ?? {}, "plan");
   if (!planText.trim()) return "";
-  return sanitiseMarkdown(planText);
+  return renderSafeMarkdown(planText);
 });
 
 // Markdown for thinking events only. Other kinds are mechanical summaries
@@ -276,7 +276,7 @@ const planHtml = computed<string>(() => {
 const thinkingHtml = computed<string>(() => {
   if (!isThinking.value) return "";
   const text = _str(props.event.payload ?? {}, "text");
-  return sanitiseMarkdown(text);
+  return renderSafeMarkdown(text);
 });
 </script>
 

@@ -216,10 +216,8 @@ describe("useAiStore - sendMessage with mode", () => {
       expect.objectContaining({
         flow_id: 1,
         prompt: "add a group_by node grouping by status",
-        // Default agent surface is now ``agent_live`` (REPL-style), so
-        // auto-promote dispatches there. Users can override via the
-        // settings popover.
-        surface: "agent_live",
+        // Auto-promotion runs the staged agent.
+        surface: "agent_staged",
         provider: "anthropic",
       }),
     );
@@ -548,6 +546,7 @@ describe("useAiStore - acceptPromotion (round 7)", () => {
     mockSymbols.agentStoreStart.mockResolvedValue(undefined);
 
     const store = _withProvider();
+    store.setSelectedAgentSurface("agent_live");
     // Simulate post-accept state: banner cleared, flag flipped.
     store.agentModeAccepted = true;
     expect(store.messages).toHaveLength(0);
@@ -559,8 +558,8 @@ describe("useAiStore - acceptPromotion (round 7)", () => {
     expect(mockSymbols.streamChat).not.toHaveBeenCalled();
     const agentArgs = mockSymbols.agentStoreStart.mock.calls[0][0];
     expect(agentArgs.flow_id).toBe(1);
-    // Default agent surface is ``agent_live``, so auto-promote dispatches there.
-    expect(agentArgs.surface).toBe("agent_live");
+    // Auto-promotion stages even when Live is the picked surface.
+    expect(agentArgs.surface).toBe("agent_staged");
     // The user message lands in the chat trail exactly once (round 6
     // optimistic-push contract preserved).
     expect(store.messages.filter((m) => m.role === "user")).toHaveLength(1);
@@ -789,8 +788,37 @@ describe("useAiStore - device-wide settings hydration", () => {
   it("uses the defaults without a migration write on a fresh install", () => {
     const store = useAiStore();
     expect(store.selectedProvider).toBeNull();
-    expect(store.selectedAgentSurface).toBe("agent_live");
+    expect(store.selectedAgentSurface).toBe("agent_staged");
     expect(store.verifyPlanCompletion).toBe(false);
+    expect(mockSymbols.persistAiSettings).not.toHaveBeenCalled();
+  });
+
+  it("drops a Live pick saved before staging became the default, once, with a notice", () => {
+    const saved = { selectedProvider: null, selectedModel: null, verifyPlanCompletion: null };
+    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
+      ...saved,
+      selectedAgentSurface: "agent_live",
+      simpleBuildOutput: null,
+    }));
+    const store = useAiStore();
+    expect(store.selectedAgentSurface).toBe("agent_staged");
+    expect(store.liveResetNotice).toBe(true);
+    expect(mockSymbols.persistAiSettings).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedAgentSurface: "agent_staged", liveChosen: false }),
+    );
+
+    setActivePinia(createPinia());
+    mockSymbols.persistAiSettings.mockClear();
+    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
+      ...saved,
+      selectedAgentSurface: "agent_live",
+      liveChosen: true,
+      simpleBuildOutput: null,
+    }));
+    const chosen = useAiStore();
+    expect(chosen.selectedAgentSurface).toBe("agent_live");
+    expect(chosen.liveResetNotice).toBe(false);
     expect(mockSymbols.persistAiSettings).not.toHaveBeenCalled();
   });
 

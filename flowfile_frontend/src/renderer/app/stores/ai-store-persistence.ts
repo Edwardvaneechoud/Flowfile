@@ -52,8 +52,10 @@ export interface PersistedAiSettings {
   splitModels?: boolean | null;
   simpleProvider?: string | null;
   simpleModel?: string | null;
-  /** User-selected agent surface. `null` → the store default (``agent_live``). */
+  /** User-selected agent surface. `null` → the store default (``agent_staged``). */
   selectedAgentSurface: PersistedAgentSurface | null;
+  /** ``agent_live`` was picked since staging became the default; without it a stored Live is dropped once. */
+  liveChosen?: boolean;
   /** Opt-in verify-completion gate. `null` → off. */
   verifyPlanCompletion: boolean | null;
   /** Simple build output. `null` → the store default (``code``). */
@@ -193,6 +195,7 @@ const readSettingsFields = (payload: Record<string, unknown>): PersistedAiSettin
     : null,
   surfaceModels: readSurfaceModels(payload.surfaceModels),
   shareData: typeof payload.shareData === "boolean" ? payload.shareData : null,
+  liveChosen: payload.liveChosen === true ? true : undefined,
 });
 
 /** Parse one JSON entry into a plain object, scrubbing a corrupt entry so
