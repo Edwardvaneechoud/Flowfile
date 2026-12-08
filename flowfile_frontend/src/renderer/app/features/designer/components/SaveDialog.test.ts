@@ -37,6 +37,7 @@ vi.mock("../../../composables/useOwnCatalog", async () => {
     useOwnCatalog: () => ({ ownCatalogOffered: r(true), refreshOwnCatalog: async () => true }),
   };
 });
+vi.mock("../../../stores/auth-store", () => ({ useAuthStore: () => ({ isAdmin: false }) }));
 vi.mock("../../../stores/tutorial-store", () => ({
   useTutorialStore: () => ({ notify: vi.fn() }),
 }));
@@ -237,6 +238,39 @@ describe("SaveDialog's Catalog tab for a flow filed in a schema", () => {
     expect(mocks.saveFlowSilent).not.toHaveBeenCalled();
     expect(mocks.error).toHaveBeenCalledWith(expect.objectContaining({ message: "Taken." }));
     expect(completed).toEqual([]);
+  });
+});
+
+describe("SaveDialog's Catalog tab for a flow the person may only use", () => {
+  it("offers no move and saves a new flow, as before", async () => {
+    mocks.getFlow.mockResolvedValue({
+      id: 4,
+      name: "daily-orders",
+      namespace_id: 11,
+      access: { is_owner: false, access_level: "use" },
+    });
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(text(primary(host))).toBe("Save to Catalog");
+    expect(byTestId(host, "save-dialog-copy")).toBeNull();
+    expect(byTestId(host, "save-dialog-move-hint")).toBeNull();
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.updateFlow).not.toHaveBeenCalled();
+    expect(mocks.saveFlowToCatalog).toHaveBeenCalledWith(42, "daily-orders", 12);
+  });
+
+  it("moves a flow shared with the person at manage", async () => {
+    mocks.getFlow.mockResolvedValue({
+      id: 4,
+      name: "daily-orders",
+      namespace_id: 11,
+      access: { is_owner: false, access_level: "manage" },
+    });
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(text(primary(host))).toBe("Move to Finance.archive");
   });
 });
 

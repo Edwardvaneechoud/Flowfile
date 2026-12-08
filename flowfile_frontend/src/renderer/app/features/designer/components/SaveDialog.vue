@@ -191,8 +191,10 @@ import {
   WORKSPACE_FILE_NOTE,
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
+import { useResourceSharing } from "../../../composables/useResourceSharing";
 
 const { isMultiUser } = useMultiUser();
+const { canManage } = useResourceSharing();
 
 const props = defineProps({
   visible: {
@@ -375,12 +377,16 @@ const updateInitialPath = async () => {
   }
 };
 
-/** Start the Catalog tab on the schema the flow is filed in, so picking another one is a move. */
+/**
+ * Start the Catalog tab on the schema the flow is filed in, so picking another one is a move. Only someone who may
+ * manage the flow can move it: for anyone else the dialog saves a new flow, as it always did.
+ */
 const selectOwnSchema = async () => {
   const id = ownRegistrationId.value;
   if (id === null) return;
   try {
     const registration = await CatalogApi.getFlow(id);
+    if (!canManage(registration)) return;
     const namespaceId = registration.namespace_id;
     if (namespaceId == null || !catalogPickerRef.value?.selectNamespace(namespaceId)) return;
     ownNamespaceId.value = namespaceId;
