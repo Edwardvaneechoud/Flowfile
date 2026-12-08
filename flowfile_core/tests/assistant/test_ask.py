@@ -1,0 +1,150 @@
+"""Ask over a file and a catalog table, through the routes, on the session's worker, with a recorder at the provider:
+the sentence comes from the result; no cell reaches a prompt with the data switch off; a restricted column never
+does."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+from fastapi.testclient import TestClient
+
+from flowfile_core import main
+from flowfile_core.ai.providers import _litellm_base
+from flowfile_core.assistant import sandbox
+from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.models import User
+from flowfile_core.configs.settings import FEATURE_FLAG_AI
+from flowfile_core.database.connection import get_db_context
+from flowfile_core.database.models import AssistantTask
+from flowfile_core.notebook.runner import install_notebook_runner
+from tests.semantic.world import build_world, drop_world, say
+
+SALES = pl.DataFrame(
+    {
+        "city": ["Qorvath", "Lindmere", "Qorvath", "Tessaly", "Lindmere"],
+        "amount": [4817.25, 1296.5, 1000.0, 312.75, 7.5],
+    }
+)
+CANARIES = ("Qorvath", "Lindmere", "Tessaly", "4817.25", "1296.5", "312.75")
+REFERENCE = "Highest total first: Qorvath: 5,817.25, Lindmere: 1,304.00 and Tessaly: 312.75."
+GOOD = (
+    '```python\nanswer = sales.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))'
+    '.sort(["total"], descending=[True])\n```'
+)
+BAD_PART = 'typed = sales.with_columns(ff.col("city").cast(ff.Int64).alias("city_number"))\nanswer = typed'
+
+
+class Recorder:
+    """``litellm.acompletion`` answering each call with the next scripted reply and keeping every prompt."""
+
+    def __init__(self, replies: list[str]) -> None:
+        self.replies = list(replies)
+        self.calls: list[list[dict]] = []
+
+    async def __call__(self, **kwargs):
+        self.calls.append(kwargs["messages"])
+        message = SimpleNamespace(content=self.replies.pop(0), tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+
+    @property
+    def sent(self) -> str:
+        return "\n".join(str(m.get("content")) for call in self.calls for m in call)
+
+    def first_prompt(self) -> str:
+        return next(m["content"] for m in self.calls[0] if m["role"] == "user")
+
+
+@pytest.fixture(autouse=True)
+def _setup(running_worker, monkeypatch):
+    install_notebook_runner()
+    original = FEATURE_FLAG_AI.value
+    FEATURE_FLAG_AI.set(True)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
+    yield
+    FEATURE_FLAG_AI.set(original)
+
+
+@pytest.fixture
+def client():
+    main.app.dependency_overrides[get_current_active_user] = lambda: User(id=1, username="local_user")
+    try:
+        yield TestClient(main.app)
+    finally:
+        main.app.dependency_overrides.pop(get_current_active_user, None)
+
+
+def _recorder(monkeypatch, replies: list[str]) -> Recorder:
+    recorder = Recorder(replies)
+    monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=recorder))
+    return recorder
+
+
+def _ask(client: TestClient, **body) -> dict:
+    started = client.post("/ai/assistant/ask", json={"provider": "openai", **body})
+    assert started.status_code == 200, started.text
+    task = client.get(f"/ai/assistant/tasks/{started.json()['id']}")
+    assert task.status_code == 200, task.text
+    return task.json()
+
+
+def test_a_question_over_a_file_is_answered_by_the_code_with_its_flow(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    recorder = _recorder(monkeypatch, [GOOD])
+
+    task = _ask(client, question="Which city sold the most?", files=[str(path)])
+
+    assert (task["status"], task["outcome"], task["label"]) == ("done", "answer", "new")
+    assert task["sentence"] == REFERENCE
+    totals = dict(SALES.group_by("city").agg(pl.col("amount").sum()).iter_rows())
+    cells = [f for f in task["facts"] if f["kind"] == "cell" and f["column"] == "total"]
+    assert len(cells) == 3
+    for fact in cells:
+        city, total = task["table"]["rows"][fact["row"]]
+        assert total == pytest.approx(totals[city])
+        assert fact["text"] == f"{totals[city]:,.2f}"
+    [read] = task["tables"]
+    assert read["path"].endswith("sales.csv") and read["path"] in task["code"] and "group_by" in task["code"]
+    with get_db_context() as db:
+        expires = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one().result_expires_at
+    ahead = expires - datetime.now(UTC).replace(tzinfo=None)
+    assert timedelta(hours=23, minutes=55) < ahead <= timedelta(hours=24)
+    assert "Qorvath" in recorder.first_prompt() and "4817.25" in recorder.first_prompt()
+
+
+def test_with_the_data_switch_off_no_cell_reaches_a_prompt_even_through_a_failed_run(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    control = sandbox.run(f"import flowfile as ff\nsales = ff.read_csv({str(path)!r})\n{BAD_PART}\n", 1)
+    assert control.error is not None and "Qorvath" in control.error
+
+    for switch in ("person", "server"):
+        recorder = _recorder(monkeypatch, [f"```python\n{BAD_PART}\n```", GOOD])
+        if switch == "server":
+            monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "0")
+        task = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=switch == "server")
+
+        assert len(recorder.calls) == 2
+        assert not [canary for canary in CANARIES if canary in recorder.sent], switch
+        assert task["sentence"] == REFERENCE
+
+
+def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt(client, monkeypatch):
+    world = build_world(owner_id=1)
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        reply = (
+            '```python\nanswer = orders.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'
+            '.sort(["total"], descending=[True])\n```'
+        )
+        recorder = _recorder(monkeypatch, [reply])
+
+        task = _ask(client, question="Total amount per region?", table_ids=[world.orders_id])
+
+        assert "West" in recorder.first_prompt()
+        assert "CARDVAL" not in recorder.sent and "card_number" not in recorder.sent
+        assert task["sentence"] == "Highest total first: West: 25.00, East: 12.00 and North: 3.00."
+    finally:
+        drop_world(world)

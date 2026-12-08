@@ -1,0 +1,35 @@
+"""The short strings the assistant checks: task kinds, statuses, outcomes, trust labels, answer shapes, fact kinds
+and reason codes. Plain sets, never a database enum, so a new kind needs no migration."""
+
+from __future__ import annotations
+
+TASK_KINDS: frozenset[str] = frozenset({"ask"})
+
+STATUSES: frozenset[str] = frozenset({"queued", "running", "done", "failed"})
+
+OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused"})
+
+TRUST_LABELS: frozenset[str] = frozenset({"new"})
+
+SHAPES: frozenset[str] = frozenset({"value", "row", "ranking", "grouping", "trend", "names", "table"})
+"""How the renderer states a result: one value, one row, a ranking of up to 6, a larger grouping summarised, a trend,
+a list of names, or a table it describes without stating a cell."""
+
+FACT_KINDS: frozenset[str] = frozenset({"cell", "count", "difference"})
+
+COUNTS: frozenset[str] = frozenset({"rows", "columns", "groups"})
+"""What a ``count`` fact counts."""
+
+RENDER_REASONS: frozenset[str] = frozenset({"result_not_renderable", "empty_result", "withheld_for_key"})
+"""Why the renderer states no sentence."""
+
+REASONS: frozenset[str] = RENDER_REASONS | frozenset(
+    {
+        "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
+        "run_failed", "sandbox_refused",
+    }
+)  # fmt: skip
+"""Why a task gave no answer: the renderer's reasons and the engine's."""
+
+ERROR_CODES: frozenset[str] = frozenset({"internal"})
+"""Why a task failed: something nobody expected went wrong."""

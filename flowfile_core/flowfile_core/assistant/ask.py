@@ -1,0 +1,574 @@
+"""Ask a file or a catalog table: the model writes FlowFrame code, the sandbox runs it, code writes the sentence.
+
+:func:`answer` does one ask, in order:
+
+1. The sources are written by code, never by the model: one variable and one ``ff.read_*`` line per file or table.
+   A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
+2. Each source is read once in the sandbox, for its column types and, when the person's switch and
+   ``send_data_allowed()`` both allow it, up to :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to
+   :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``).
+3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
+   on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models.
+4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused, so the
+   only sources are the ones named, and run behind the source lines by :func:`sandbox.run`.
+5. One repair round, with feedback made by code: a refusal's or a build error's message and its line within the
+   model's part; for a run error only the Polars exception class and the listed columns its text names, never the
+   text, which can quote cells; a fixed sentence for no code, no rows or a result the renderer refuses. A column
+   name kept back is taken out of the feedback too.
+6. :func:`render.render` writes the sentence from the result rows, after the last model call.
+
+:func:`run_task` runs it on the event loop under the wall clock and keeps the outcome on the task.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import functools
+import keyword
+import logging
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import date, time, timedelta
+from decimal import Decimal
+from typing import Any
+
+import polars as pl
+
+from flowfile_core.ai import safety, semantic_draft
+from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.local_model import code_build, oneshot
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
+from flowfile_core.ai.providers.base import Message
+from flowfile_core.assistant import render, sandbox, tasks
+from flowfile_core.notebook import allowlist
+
+logger = logging.getLogger(__name__)
+
+SURFACE = "assistant_ask"
+PROMPT = "assistant_ask"
+WALL_SECONDS = 120.0
+LOCAL_WALL_SECONDS = 300.0
+MAX_SOURCES = 6
+MAX_TOKENS = 1500
+SAMPLE_ROWS = 20
+SAMPLE_CHARS = 200
+MAX_LISTED_COLUMNS = 80
+NAME_CHARS = 128
+NOTE_CHARS = 200
+MODEL_TEXT_CHARS = 500
+FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
+
+_IMPORT = "import flowfile as ff"
+_READERS = {".csv": "read_csv", ".xlsx": "read_excel", ".xls": "read_excel", ".parquet": "scan_parquet"}
+_RESERVED = allowlist.RESERVED_NAMES | {"answer"}
+_FRAME_STARTS = ("read_csv", "scan_csv", "read_excel", "scan_parquet", "read_catalog_table", "from_raw_data")
+_STARTS_A_FRAME = "starts a frame of its own; the frames in ## Data are the only sources, build on their variables"
+REFUSED_FF_NAMES: dict[str, str] = {**sandbox.REFUSED_FF_NAMES, **{name: _STARTS_A_FRAME for name in _FRAME_STARTS}}
+"""``ff.<name>`` refused in the model's part: the sandbox's set plus every call that starts a frame."""
+
+REASONS: dict[str, tuple[str, str]] = {
+    "source_unreadable": (
+        "A file or table you asked about could not be read.",
+        "Check that the file opens in Flowfile, or ask about another file or table.",
+    ),
+    "kept_from_ai": (
+        "A table you asked about is kept from AI by its confidentiality.",
+        "Ask about another table, or ask a manager of the table to review its confidentiality.",
+    ),
+    "model_unavailable": ("The model could not be reached.", "Check the provider in Settings → AI, then ask again."),
+    "timeout": ("The answer took too long and was stopped.", "Ask a narrower question, or ask again."),
+    "no_code": ("The model wrote no code for this question.", "Ask again, naming the columns the question is about."),
+    "model_cannot": (
+        "The model says the data cannot answer this question.",
+        "Ask about columns the data has, or add the file or table that holds the answer.",
+    ),
+    "not_built": (
+        "The model's code could not be built into a flow.",
+        "Ask again, naming the columns the question is about.",
+    ),
+    "run_failed": ("The flow ran and failed.", "Read the error below, then ask again in other words."),
+    "sandbox_refused": (
+        "The model's code does something an answer may not do: an answer only reads the data named and transforms it.",
+        "Build that step yourself in the Designer.",
+    ),
+    "empty_result": (
+        "The flow ran and found no rows.",
+        "Check the values the question compares with, or ask more broadly.",
+    ),
+    "result_not_renderable": ("The result could not be put into words.", "Read the table below."),
+    "withheld_for_key": ("The answer would state a column that is kept back.", "Ask about other columns."),
+}
+"""Each reason's message and next step, as the person reads them."""
+
+_REPAIR = {
+    "no_code": "Your reply held no ```python block.",
+    "empty_result": (
+        "Your code ran, but its `answer` frame has no rows. Check the filters and the values you compare with."
+    ),
+    "result_not_renderable": (
+        "Your code ran, but its `answer` frame cannot be put into a sentence. Keep only the columns that answer: "
+        "text label columns and one number column, or one row with one value."
+    ),
+}
+_REWRITE = (
+    "Rewrite your lines and fix this. Build on the variables in ## Data and assign the result to `answer` last. "
+    "Output only one ```python block, or the ```json answer block when the data cannot answer."
+)
+_ASSUMES = re.compile(r"^\s*#\s*Assumes:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_NUMBER = re.compile(r"\d(?:[\d,]*\d)?(?:\.\d+)?")
+_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
+
+
+@dataclass(frozen=True)
+class TableSource:
+    """A catalog table the person may read, as the route found it."""
+
+    id: int
+    name: str
+    qualified_name: str | None
+    namespace_id: int | None
+    columns: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class AskRequest:
+    """One question over checked file paths and readable tables."""
+
+    question: str
+    files: list[str] = field(default_factory=list)
+    tables: list[TableSource] = field(default_factory=list)
+    send_values: bool = True
+
+
+@dataclass
+class _Source:
+    var: str
+    line: str
+    shown: dict[str, Any]
+    table: TableSource | None = None
+    columns: list[tuple[str, str]] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+    sample: pl.DataFrame | None = None
+    facts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Outcome:
+    """What an ask came to, filled in as it goes, so a run stopped by the clock still keeps what it sent."""
+
+    outcome: str | None = None
+    reason: str | None = None
+    rendered: render.Rendered | None = None
+    assumptions: list[str] = field(default_factory=list)
+    model_said: str | None = None
+    rows: pl.DataFrame | None = None
+    truncated: bool = False
+    detail: str | None = None
+    code: str | None = None
+    payload: dict[str, Any] | None = None
+    tables: list[dict[str, Any]] = field(default_factory=list)
+    sent: dict[str, Any] = field(default_factory=lambda: {"calls": [], "sources": [], "joins": 0, "instructions": 0})
+    usage: dict[str, int] = field(
+        default_factory=lambda: {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    )
+
+    def abstain(self, reason: str, detail: str | None = None) -> Outcome:
+        self.outcome, self.reason, self.detail = "abstain", reason, detail
+        return self
+
+
+@functools.cache
+def system_prompt() -> str:
+    """``prompts/assistant_ask.md`` plus the dialect block Simple build's code mode offers."""
+    text = semantic_draft.system_prompt(PROMPT).rstrip()
+    return f"{text}\n\n## Available calls\n\n{code_build.render_dialect_block()}\n"
+
+
+async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) -> None:
+    """Run an ask task under its wall clock and keep what it came to; anything unexpected fails the task."""
+    try:
+        await asyncio.to_thread(tasks.start, task_id)
+        outcome = Outcome()
+        limit = LOCAL_WALL_SECONDS if getattr(provider, "name", None) == LOCAL_PROVIDER_ID else WALL_SECONDS
+        try:
+            await asyncio.wait_for(answer(provider, request, user=user, outcome=outcome), limit)
+        except TimeoutError:
+            outcome.abstain("timeout")
+            outcome.rendered = None
+        await asyncio.to_thread(_keep, task_id, outcome)
+    except Exception as exc:
+        logger.exception("assistant ask task %s failed", task_id)
+        await asyncio.to_thread(tasks.fail, task_id, "internal", type(exc).__name__)
+
+
+async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outcome | None = None) -> Outcome:
+    """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
+    o = outcome or Outcome()
+    sources = _sources(request)
+    o.tables = [s.shown for s in sources]
+    withheld = await asyncio.to_thread(_withheld, [t.id for t in request.tables])
+    if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
+        return o.abstain("kept_from_ai")
+    share = request.send_values and send_data_allowed()
+    for s in sources:
+        probe = await asyncio.to_thread(
+            sandbox.run, f"{_IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0
+        )
+        if probe.rows is None:
+            return o.abstain("source_unreadable", probe.refusal or probe.error)
+        _list_columns(s, probe.rows, withheld, share)
+    joins, instructions = await asyncio.to_thread(_semantic_facts, user, sources)
+    header = "\n".join([_IMPORT, *(s.line for s in sources)])
+    block = _data_block(sources)
+    o.sent["sources"] = [
+        {
+            "name": s.var,
+            "columns": [name for name, _ in s.columns[:MAX_LISTED_COLUMNS]],
+            "rows_sampled": s.sample.height if s.sample is not None else 0,
+            "columns_kept_back": len(s.kept),
+            "facts": len(s.facts),
+        }
+        for s in sources
+    ]
+    o.sent["joins"], o.sent["instructions"] = len(joins), len(instructions)
+    messages = [
+        Message(role="system", content=system_prompt()),
+        Message(role="user", content=_user_message(request.question, block, sources, joins, instructions, share)),
+    ]
+    listed = [name for s in sources for name, _ in s.columns]
+    kept = [name for s in sources for name in s.kept]
+    failure = "no_code"
+    for attempt in range(code_build.REPAIR_ROUNDS + 1):
+        o.sent["calls"].append({"kind": "ask" if attempt == 0 else "repair"})
+        o.usage["calls"] += 1
+        try:
+            response = await provider.chat(messages, max_tokens=MAX_TOKENS, surface=SURFACE, user_id=user.id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("assistant ask: the provider raised %s", type(exc).__name__)
+            return o.abstain("model_unavailable", f"The provider raised {type(exc).__name__}.")
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            o.usage[key] += int(getattr(response.usage, key, 0) or 0)
+        content = response.content or ""
+        o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions = None, None, None, None, None, []
+        code = code_build.extract_code(content)
+        if code is None:
+            # only an answer object ends the ask; extract_answer returns plain prose as it is
+            said = oneshot.extract_answer(content) if "{" in content else None
+            if said:
+                o.model_said = said[:MODEL_TEXT_CHARS]
+                return o.abstain("model_cannot")
+            failure, feedback = "no_code", _REPAIR["no_code"]
+        else:
+            part = code_build.strip_echoed(code, code_build.CanvasContext(block=block))
+            failure, feedback = await _try(o, part, header, user.id, listed)
+            if failure is None:
+                o.outcome, o.reason = "answer", None
+                return o
+        if attempt < code_build.REPAIR_ROUNDS:
+            messages = [
+                *messages,
+                Message(role="assistant", content=content),
+                Message(role="user", content=f"{_without(feedback, kept)}\n{_REWRITE}"),
+            ]
+    o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
+    return o
+
+
+async def _try(o: Outcome, part: str, header: str, user_id: int, listed: list[str]) -> tuple[str | None, str]:
+    """Pre-scan the model's part, run it behind the source lines and render; the reason and feedback when it fails."""
+    try:
+        code_build.prescan(part, REFUSED_FF_NAMES)
+    except code_build.CodeBuildRefusal as refused:
+        o.detail = refused.message
+        return "sandbox_refused", _failed_at(refused.message, refused.line)
+    if not any(isinstance(statement, ast.Assign) for statement in ast.parse(part).body):
+        return "no_code", "Your lines assign no frame."
+    script = f"{header}\n{part}"
+    offset = header.count("\n") + 1
+    result = await asyncio.to_thread(sandbox.run, script, user_id)
+    o.code, o.payload, o.assumptions = script, result.flowfile_data, _assumptions(part)
+    line = result.line - offset if result.line and result.line > offset else None
+    if result.refusal:
+        o.detail = result.refusal
+        return "sandbox_refused", _failed_at(result.refusal, line)
+    if result.error:
+        o.detail = result.error
+        if result.flowfile_data is None:
+            return "not_built", _failed_at(result.error, line)
+        return "run_failed", _run_feedback(result.error, listed)
+    o.rows, o.truncated = result.rows, result.truncated
+    o.rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
+    if o.rendered.sentence is not None:
+        return None, ""
+    return o.rendered.reason, _REPAIR.get(o.rendered.reason, _REPAIR["result_not_renderable"])
+
+
+def _without(text: str, names: list[str]) -> str:
+    """``text`` with every column name kept back replaced, so a build error that lists a table's columns names none."""
+    for name in names:
+        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<kept back>", text)
+    return text
+
+
+def _failed_at(message: str, line: int | None) -> str:
+    where = f" at line {line} of your lines" if line else ""
+    return f"Your code failed{where}: {message}"
+
+
+def _run_feedback(error: str, listed: list[str]) -> str:
+    """The run error as the model may see it: the Polars exception class and the listed columns its text names."""
+    import polars.exceptions
+
+    match = _EXCEPTION.match(error)
+    kind = match.group(1) if match and isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+    named = [n for n in listed if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", error)]
+    text = "Your code built, but running it failed"
+    if kind:
+        text += f" with {kind}"
+    if named:
+        text += f"; the error names the columns {', '.join(named)}"
+    return text + ". Check the types of the columns you use and the values you compare them with."
+
+
+def _sources(request: AskRequest) -> list[_Source]:
+    taken: set[str] = set()
+    out = []
+    for path in request.files:
+        stem = re.split(r"[\\/]", path)[-1].rsplit(".", 1)[0]
+        reader = _READERS[next(s for s in FILE_SUFFIXES if path.lower().endswith(s))]
+        var = _var_name(stem, taken)
+        out.append(_Source(var=var, line=f"{var} = ff.{reader}({path!r})", shown={"path": path}))
+    for table in request.tables:
+        var = _var_name(table.name, taken)
+        namespace, _, name = (table.qualified_name or "").rpartition(".")
+        line = (
+            f"{var} = ff.read_catalog_table({name!r}, namespace_full_name={namespace!r})"
+            if namespace
+            else f"{var} = ff.read_catalog_table({table.name!r})"
+        )
+        out.append(_Source(var=var, line=line, shown={"table_id": table.id, "name": table.qualified_name}, table=table))
+    return out
+
+
+def _var_name(raw: str, taken: set[str]) -> str:
+    """A valid identifier made from a file stem or a table name, distinct from the ones taken."""
+    base = re.sub(r"[^a-z0-9]+", "_", raw.lower()).strip("_") or "data"
+    if not base.isidentifier() or keyword.iskeyword(base) or base in _RESERVED:
+        base = f"data_{base}" if f"data_{base}".isidentifier() else "data"
+    name, n = base, 2
+    while name in taken:
+        name, n = f"{base}_{n}", n + 1
+    taken.add(name)
+    return name
+
+
+def _withheld(table_ids: list[int]) -> Any:
+    from flowfile_core.catalog.semantic.confidentiality import Withheld, read_withheld
+    from flowfile_core.database.connection import get_db_context
+
+    if not table_ids:
+        return Withheld()
+    with get_db_context() as db:
+        return read_withheld(db, table_ids)
+
+
+def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
+    """The source's column list, kept columns taken out; the listing, its facts and its sample all read from it."""
+    columns = (s.table.columns if s.table is not None else []) or [(n, str(t)) for n, t in frame.schema.items()]
+    kept = set(withheld.names(s.table.id, [n for n, _ in columns])) if s.table is not None else set()
+    s.columns = [(n, t) for n, t in columns if n not in kept]
+    s.kept = [n for n, _ in columns if n in kept]
+    if share:
+        s.sample = frame.select([n for n, _ in s.columns if n in frame.columns]).head(SAMPLE_ROWS)
+
+
+def _one_line(text: Any, limit: int) -> str:
+    line = " ".join(str(text).split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def _semantic_facts(user: Any, sources: list[_Source]) -> tuple[list[str], list[str]]:
+    """The accepted facts of the tables asked about: descriptions and roles per source, joins between them, the
+    schemas' instructions. A model that cannot be read leaves its facts out."""
+    tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
+    if not tables:
+        return [], []
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.database.connection import get_db_context
+
+    by_id = {s.table.id: s for s in tables}
+    joins: dict[str, str] = {}
+    instructions: list[str] = []
+    with get_db_context() as db:
+        service = SemanticModelService(db, user, AccessResolver(db, user))
+        for namespace_id in sorted({s.table.namespace_id for s in tables}):
+            try:
+                snap, _scope = service.snapshot(namespace_id, accepted_only=True)
+            except Exception:  # noqa: BLE001
+                logger.warning("assistant ask: the semantic model of namespace %s was not read", namespace_id,
+                               exc_info=True)  # fmt: skip
+                continue
+            for s in tables:
+                if s.table.namespace_id == namespace_id:
+                    s.facts = _table_facts(s, snap.table(s.table.qualified_name or s.table.name))
+            for j in snap.joins:
+                left, right = by_id.get(j.from_uid), by_id.get(j.to_uid)
+                if left is None or right is None or j.key in joins:
+                    continue
+                if not set(j.from_columns) <= {n for n, _ in left.columns}:
+                    continue
+                if not set(j.to_columns) <= {n for n, _ in right.columns}:
+                    continue
+                pairs = zip(j.from_columns, j.to_columns, strict=False)
+                joins[j.key] = " and ".join(f"{left.var}.{a} = {right.var}.{b}" for a, b in pairs)
+            told = snap.value("ai_instructions")
+            if isinstance(told, str) and told.strip():
+                instructions.append(_one_line(told, NOTE_CHARS * 5))
+    return list(joins.values()), instructions
+
+
+def _table_facts(s: _Source, table: Any) -> list[str]:
+    if table is None:
+        return []
+    facts = []
+    if table.description:
+        facts.append(f"{s.var}: {_one_line(table.description, NOTE_CHARS)}")
+    for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
+        column = table.column(name)
+        if column is None:
+            continue
+        said = [_one_line(column.value("description"), NOTE_CHARS)] if column.value("description") else []
+        if isinstance(column.value("role"), str):
+            said.append(f"role: {column.value('role')}")
+        if said:
+            facts.append(f"{s.var}.{_one_line(name, NAME_CHARS)}: {'; '.join(said)}")
+    return facts
+
+
+def _data_block(sources: list[_Source]) -> str:
+    lines = [_IMPORT]
+    for s in sources:
+        shown = [f"{_one_line(n, NAME_CHARS)} ({t})" for n, t in s.columns[:MAX_LISTED_COLUMNS]]
+        more = len(s.columns) - MAX_LISTED_COLUMNS
+        lines.append(f"{s.line}  # columns: {', '.join(shown)}{f', … ({more} more)' if more > 0 else ''}")
+    return "\n".join(lines)
+
+
+def _user_message(
+    question: str, block: str, sources: list[_Source], joins: list[str], instructions: list[str], share: bool
+) -> str:
+    parts = [f"## Data\n```python\n{block}\n```"]
+    about = [*(f for s in sources for f in s.facts), *(f"join: {j}" for j in joins), *instructions]
+    if about:
+        parts.append("## About the data\n" + "\n".join(f"- {line}" for line in about))
+    if share:
+        samples = [_sample_text(s) for s in sources if s.sample is not None and s.sample.height]
+        if samples:
+            parts.append("## Sample rows\n" + "\n".join(samples))
+    parts.append(f"## Question\n{question}")
+    return "\n".join(parts)
+
+
+def _sample_text(s: _Source) -> str:
+    """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters."""
+
+    def cell(value: Any) -> str:
+        return "null" if value is None else _one_line(safety.scrub_value_regex(str(value)), SAMPLE_CHARS)
+
+    rows = [" | ".join(_one_line(c, NAME_CHARS) for c in s.sample.columns)]
+    rows += [" | ".join(cell(v) for v in row) for row in s.sample.iter_rows()]
+    return f"### {s.var}\n" + "\n".join(rows)
+
+
+def _assumptions(part: str) -> list[str]:
+    """The ``# Assumes:`` lines of the code, each cut to :data:`NOTE_CHARS`; one holding a number that is not a
+    literal of the code is dropped."""
+    literals = _literal_numbers(part)
+    out = []
+    for match in _ASSUMES.finditer(part):
+        text = match.group(1).strip()[:NOTE_CHARS]
+        if text and all(_number(token) in literals for token in _NUMBER.findall(text)):
+            out.append(text)
+    return out
+
+
+def _number(token: str) -> float:
+    return float(token.replace(",", ""))
+
+
+def _literal_numbers(code: str) -> set[float]:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return set()
+    found: set[float] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, int | float) and not isinstance(node.value, bool):
+            found.add(float(node.value))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found |= {_number(token) for token in _NUMBER.findall(node.value)}
+    return found
+
+
+def _json_cell(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, date | time):
+        return value.isoformat()
+    if isinstance(value, timedelta | Decimal):
+        return str(value)
+    if isinstance(value, bytes | bytearray):
+        return None
+    if isinstance(value, list):
+        return [_json_cell(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _json_cell(v) for k, v in value.items()}
+    return value
+
+
+def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
+    """The result as JSON: temporal values as ISO text, NaN and infinity as null, binary columns left out."""
+    columns = [c for c in rows.columns if not isinstance(rows.schema[c], pl.Binary)]
+    frame = rows.select(columns)
+    return {
+        "columns": columns,
+        "types": [str(frame.schema[c]) for c in columns],
+        "rows": [[_json_cell(v) for v in row] for row in frame.iter_rows()],
+        "truncated": truncated,
+    }
+
+
+def _keep(task_id: int, o: Outcome) -> None:
+    answered = o.outcome == "answer" and o.rendered is not None
+    message, next_step = REASONS.get(o.reason or "", (None, None))
+    state = {
+        "sentence": o.rendered.sentence if answered else None,
+        "shape": o.rendered.shape if answered else None,
+        "facts": o.rendered.facts if answered else [],
+        "label": "new" if answered else None,
+        "assumptions": [{"text": a, "model_written": True} for a in o.assumptions],
+        "model_said": {"text": o.model_said, "model_written": True} if o.model_said else None,
+        "reason": o.reason,
+        "message": message,
+        "next_step": next_step,
+        "tables": o.tables,
+        "sent": o.sent,
+        "usage": o.usage,
+    }
+    result: dict[str, Any] | None = None
+    if o.rows is not None or o.detail:
+        result = _json_table(o.rows, o.truncated) if o.rows is not None else {}
+        if o.detail:
+            result["detail"] = o.detail
+    tasks.finish(
+        task_id,
+        outcome=o.outcome or "abstain",
+        state=state,
+        result=result,
+        code=o.code,
+        payload=o.payload,
+        tables=o.tables,
+    )

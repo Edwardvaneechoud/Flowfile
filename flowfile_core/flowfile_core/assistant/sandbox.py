@@ -25,7 +25,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import polars as pl
@@ -75,6 +75,8 @@ class SandboxResult:
     ``rows`` holds at most the rows asked for and ``truncated`` says the result had more. ``refusal`` says why the
     code was not run or was stopped (a refused call, node type, file or table, too many nodes, the wall clock),
     ``error`` why it did not build or failed while it ran; ``line`` is the line of the code either names, when known.
+    ``flowfile_data`` is the built payload, set once it passed the payload check (also when the run then failed), and
+    ``node_id`` the node the rows were read from.
     """
 
     rows: pl.DataFrame | None = None
@@ -82,6 +84,8 @@ class SandboxResult:
     refusal: str | None = None
     error: str | None = None
     line: int | None = None
+    node_id: int | None = None
+    flowfile_data: dict[str, Any] | None = None
 
 
 def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS) -> SandboxResult:
@@ -108,8 +112,10 @@ def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS) -> SandboxResult:
         return SandboxResult(refusal=refusal)
     node_id = next((node_id for node_id, bound in built.names.items() if bound == name), None)
     if node_id is None:
-        return SandboxResult(refusal=f"`{name}` is not a frame; assign the answer last")
-    return _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started)
+        refusal = f"`{name}` is not a frame; assign the answer last"
+        return SandboxResult(refusal=refusal, flowfile_data=built.flowfile_data)
+    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started)
+    return replace(result, node_id=node_id, flowfile_data=built.flowfile_data)
 
 
 def _last_assigned_name(code: str) -> str | None:
@@ -146,7 +152,8 @@ def _payload_refusal(nodes: list[dict[str, Any]]) -> str | None:
 def _catalog_refusal(settings: dict[str, Any]) -> str | None:
     """Why a catalog read may not run in the sandbox: it is not a table of this catalog read as it is now."""
     try:
-        reader = input_schema.NodeCatalogReader.model_validate(settings)
+        # The save format keeps a node's ids beside its settings, not in them.
+        reader = input_schema.NodeCatalogReader.model_validate({"flow_id": 0, "node_id": 0, **settings})
     except ValidationError as exc:
         return f"A catalog read cannot be read ({exc.error_count()} errors)"
     if reader.source != "local" or reader.sql_query or reader.cdc_mode != "off":
