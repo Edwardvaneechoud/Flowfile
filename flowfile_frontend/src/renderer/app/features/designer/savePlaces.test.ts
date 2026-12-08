@@ -1,7 +1,15 @@
 // Where a save dialog starts, and how a schema's place is named.
 import { describe, expect, it } from "vitest";
 import { ns } from "../../__fixtures__/catalogTree";
-import { byNamespace, isRefused, placePath, preferredSchema, startSchema } from "./savePlaces";
+import {
+  byNamespace,
+  isRefused,
+  lastSchema,
+  placePath,
+  preferredSchema,
+  rememberSchema,
+  startSchema,
+} from "./savePlaces";
 
 const tree = [
   ns({
@@ -62,10 +70,56 @@ describe("startSchema", () => {
     expect(startSchema({ own: 99, places, tree, touched: false })).toBe(22);
   });
 
-  it("starts on General's default without places, and on nothing when it is refused", () => {
+  it("starts on General's default without places, and on the first schema not refused when it is refused", () => {
     expect(startSchema({ own: null, places: byNamespace([]), tree, touched: false })).toBe(11);
     const refused = byNamespace([{ namespace_id: 11, refusal: "Not in General." }]);
-    expect(startSchema({ own: null, places: refused, tree, touched: false })).toBeNull();
+    expect(startSchema({ own: null, places: refused, tree, touched: false })).toBe(21);
+  });
+
+  it("starts on a refused schema when every schema is refused, so its refusal shows", () => {
+    const general = [tree[0]];
+    const refused = byNamespace([{ namespace_id: 11, refusal: "Not in General." }]);
+    expect(startSchema({ own: null, places: refused, tree: general, touched: false })).toBe(11);
+    const all = byNamespace([11, 21, 22].map((id) => ({ namespace_id: id, refusal: "No." })));
+    expect(startSchema({ own: null, places: all, tree, touched: false })).toBe(11);
+    const noGeneral = [tree[1]];
+    expect(startSchema({ own: null, places: all, tree: noGeneral, touched: false })).toBe(21);
+  });
+
+  it("starts on nothing only when no schema is usable", () => {
+    expect(
+      startSchema({
+        own: null,
+        places: byNamespace([]),
+        tree,
+        touched: false,
+        usable: () => false,
+      }),
+    ).toBeNull();
+  });
+
+  it("starts on the last schema used before the preferred one, after the flow's own", () => {
+    expect(startSchema({ own: null, places, tree, touched: false, last: 21 })).toBe(21);
+    expect(startSchema({ own: 11, places, tree, touched: false, last: 21 })).toBe(11);
+  });
+
+  it("skips a last schema that is refused, not in the tree or not usable", () => {
+    const refused = byNamespace([
+      { namespace_id: 22, preferred: true },
+      { namespace_id: 21, refusal: "No." },
+    ]);
+    expect(startSchema({ own: null, places: refused, tree, touched: false, last: 21 })).toBe(22);
+    expect(startSchema({ own: null, places, tree, touched: false, last: 99 })).toBe(22);
+    expect(
+      startSchema({
+        own: null,
+        places,
+        tree,
+        touched: false,
+        last: 21,
+        usable: (n) => n.id !== 21,
+      }),
+    ).toBe(22);
   });
 
   it("starts nowhere once the person picked a schema", () => {
@@ -76,5 +130,14 @@ describe("startSchema", () => {
     expect(
       startSchema({ own: null, places, tree, touched: false, usable: (n) => n.id !== 22 }),
     ).toBe(11);
+  });
+});
+
+describe("rememberSchema", () => {
+  it("keeps the last schema for the session until another is remembered", () => {
+    rememberSchema(22);
+    expect(lastSchema()).toBe(22);
+    rememberSchema(null);
+    expect(lastSchema()).toBeNull();
   });
 });

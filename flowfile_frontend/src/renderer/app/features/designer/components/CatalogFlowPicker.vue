@@ -53,7 +53,7 @@ import { CatalogApi } from "../../../api";
 import { filterSelectableNamespaces, findNamespacePath } from "../../../types";
 import type { FlowRegistration, NamespaceTree, SavePlace } from "../../../types";
 import { withoutHubRows } from "../../../views/CatalogView/hubRows";
-import { byNamespace, startSchema, type PlaceMap } from "../savePlaces";
+import { byNamespace, lastSchema, rememberSchema, startSchema, type PlaceMap } from "../savePlaces";
 
 const props = defineProps<{
   modelValue: number | null;
@@ -94,6 +94,8 @@ const places = ref<PlaceMap>(new Map());
 const touched = ref(false);
 let treeLoad: Promise<void> = Promise.resolve();
 let placesLoad: Promise<void> = Promise.resolve();
+// Counts the loads, so only the latest one writes the tree and the places.
+let loadSeq = 0;
 
 const findNamespaceName = (nodes: NamespaceTree[], targetId: number): string | null => {
   for (const node of nodes) {
@@ -123,11 +125,12 @@ const findDefaultNamespace = (nodes: NamespaceTree[]): NamespaceTree | null => {
   return null;
 };
 
-const loadTree = async () => {
+const loadTree = async (seq: number) => {
   treeLoading.value = true;
   treeError.value = null;
   try {
     const fetched = withoutHubRows(await CatalogApi.getNamespaceTree());
+    if (seq !== loadSeq) return;
     tree.value = props.hideSystemNamespaces ? filterSelectableNamespaces(fetched) : fetched;
     if (!props.savePlaces && selectedNamespaceId.value === null) {
       const defaultNs = findDefaultNamespace(tree.value);
@@ -136,27 +139,32 @@ const loadTree = async () => {
       }
     }
   } catch (err: unknown) {
+    if (seq !== loadSeq) return;
     console.error("Failed to load namespace tree", err);
     treeError.value = "Failed to load namespaces";
   } finally {
-    treeLoading.value = false;
+    if (seq === loadSeq) treeLoading.value = false;
   }
 };
 
-const loadPlaces = async () => {
+const loadPlaces = async (seq: number) => {
   if (!props.savePlaces) return;
+  let answer: PlaceMap;
   try {
-    places.value = byNamespace(await CatalogApi.getSavePlaces());
+    answer = byNamespace(await CatalogApi.getSavePlaces());
   } catch {
-    places.value = new Map();
+    answer = new Map();
   }
+  if (seq !== loadSeq) return;
+  places.value = answer;
   emit("places-loaded", places.value);
 };
 
 // The tree is drawn as soon as it arrives; the places load beside it and never hold it.
 const startLoads = () => {
-  treeLoad = loadTree();
-  placesLoad = loadPlaces();
+  const seq = ++loadSeq;
+  treeLoad = loadTree(seq);
+  placesLoad = loadPlaces(seq);
   return treeLoad;
 };
 
@@ -197,6 +205,7 @@ const handleSelectNamespace = (namespaceId: number) => {
 
 const handlePersonSelect = (namespaceId: number) => {
   touched.value = true;
+  rememberSchema(namespaceId);
   handleSelectNamespace(namespaceId);
 };
 
@@ -241,6 +250,11 @@ const refresh = async () => {
   }
 };
 
+/** Resolves once the latest tree load has settled, whether it worked or not; the places may still be out. */
+const treeReady = async (): Promise<void> => {
+  await Promise.allSettled([treeLoad]);
+};
+
 /** Resolves once the latest tree and places loads have settled, whether they worked or not. */
 const ready = async (): Promise<void> => {
   await Promise.allSettled([treeLoad, placesLoad]);
@@ -250,12 +264,21 @@ const holds = (namespaceId: number): boolean =>
   findNamespacePath(tree.value, namespaceId).length > 0;
 
 /**
- * Select where the dialog starts (`startSchema`): the flow's own schema `own`, else the preferred one, else General's
- * default when not refused, else nothing. A schema the person picked themselves stays. Answers the schema selected.
+ * Select where the dialog starts (`startSchema`): the flow's own schema `own`, else the last schema used in the
+ * session, else the preferred one, else General's default when not refused, else the first schema, refused or not, so
+ * its refusal shows. `usable` leaves out schemas the person may not write. A schema the person picked themselves
+ * stays. Answers the schema selected.
  */
-const startAt = (own: number | null): number | null => {
+const startAt = (own: number | null, usable?: (node: NamespaceTree) => boolean): number | null => {
   if (touched.value) return selectedNamespaceId.value;
-  const id = startSchema({ own, places: places.value, tree: tree.value, touched: false });
+  const id = startSchema({
+    own,
+    places: places.value,
+    tree: tree.value,
+    touched: false,
+    last: lastSchema(),
+    usable,
+  });
   if (id === null) clearSelection();
   else handleSelectNamespace(id);
   return id;
@@ -271,7 +294,16 @@ const selectNamespace = (namespaceId: number): boolean => {
 const placeOf = (namespaceId: number | null): SavePlace | null =>
   namespaceId === null ? null : (places.value.get(namespaceId) ?? null);
 
-defineExpose({ reload: loadTree, refresh, selectNamespace, ready, holds, startAt, placeOf });
+defineExpose({
+  reload: startLoads,
+  refresh,
+  selectNamespace,
+  treeReady,
+  ready,
+  holds,
+  startAt,
+  placeOf,
+});
 </script>
 
 <style scoped>

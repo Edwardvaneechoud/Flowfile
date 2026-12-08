@@ -59,6 +59,7 @@
             v-if="registersFromFileTab"
             v-model="registerInCatalog"
             v-model:namespace-id="selectedNamespaceId"
+            @picked="chipTouched = true"
           />
           <span v-else-if="!ownCatalogOffered" class="form-hint" data-testid="own-catalog-note">
             {{ OWN_CATALOG_NOT_OFFERED }}
@@ -156,11 +157,18 @@
     </div>
     <template #footer>
       <div class="dialog-footer">
+        <span
+          v-if="shownMode === 'catalog' && waitingForPlaces"
+          class="form-hint footer-status"
+          data-testid="save-dialog-waiting"
+        >
+          Reading where this flow can be saved.
+        </span>
         <el-button @click="isVisible = false">Cancel</el-button>
         <el-button
           v-if="shownMode === 'catalog' && movesFlow"
           data-testid="save-dialog-copy"
-          :disabled="placeRefused"
+          :disabled="placeRefused || waitingForPlaces"
           @click="handleCatalogCopy"
         >
           Save a copy
@@ -210,11 +218,14 @@ import {
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
 import { useResourceSharing } from "../../../composables/useResourceSharing";
+import { writableBy } from "../../../composables/useWritableNamespaces";
 import { useProjectStore } from "../../../stores/project-store";
-import type { PlaceMap } from "../savePlaces";
+import { rememberSchema, type PlaceMap } from "../savePlaces";
+import type { NamespaceTree } from "../../../types";
 
 const { isMultiUser } = useMultiUser();
 const { canManage } = useResourceSharing();
+const isWritable = (node: NamespaceTree) => writableBy(node, canManage);
 const projectStore = useProjectStore();
 
 const props = defineProps({
@@ -315,9 +326,10 @@ const fileBrowserRef = ref<{
 interface FlowPickerHandle {
   refresh: () => Promise<void>;
   selectNamespace: (namespaceId: number) => boolean;
+  treeReady: () => Promise<void>;
   ready: () => Promise<void>;
   holds: (namespaceId: number) => boolean;
-  startAt: (own: number | null) => number | null;
+  startAt: (own: number | null, usable?: (node: NamespaceTree) => boolean) => number | null;
 }
 const catalogPickerRef = ref<FlowPickerHandle | null>(null);
 
@@ -328,6 +340,12 @@ const selectedPlace = computed(() =>
 );
 // Counts the opens, so a start decided for an earlier open is dropped.
 let openCount = 0;
+// This open has not yet decided the flow's own schema, so a save could not tell a move from a copy.
+const starting = ref(false);
+// This open's places have not arrived, so a schema's refusal is not known yet.
+const placesPending = ref(false);
+// The person changed the File tab's catalog chip during this open, so the Catalog tab's start leaves it.
+const chipTouched = ref(false);
 
 watch(
   () => props.visible,
@@ -374,6 +392,11 @@ const mountedPicker = (): Promise<FlowPickerHandle | null> => {
 
 const updateInitialPath = async () => {
   const thisOpen = ++openCount;
+  starting.value = true;
+  placesPending.value = true;
+  chipTouched.value = false;
+  // A picker mounted by this open has started its loads already; one kept from an earlier open reads them again.
+  const wasMounted = catalogPickerRef.value !== null;
   // Reset picker state each open so nothing leaks between sessions.
   selectedRegistrationId.value = null;
   overwriteTargetHint.value = "";
@@ -387,7 +410,11 @@ const updateInitialPath = async () => {
   // across open/close, so without this the picker shows the flow list as it
   // was on first mount (stale after saves/renames).
   const picker = await mountedPicker();
-  await picker?.refresh();
+  if (picker === null && thisOpen === openCount) {
+    starting.value = false;
+    placesPending.value = false;
+  }
+  if (picker && wasMounted) await picker.refresh();
 
   // Always refresh the managed catalog flows directory — this is the target
   // for the Catalog tab and must never be influenced by the user's last
@@ -450,19 +477,31 @@ const manageableRegistration = async (): Promise<FlowRegistration | null> => {
 };
 
 /**
- * Decide where the Catalog tab starts, on every open, once the tree and the places are known: the flow's own schema
- * (so picking another one is a move), else the preferred one, else General's default when not refused. A schema the
- * person picked first stays. Someone who may not manage the flow saves a new flow, as before, so it has no own schema.
+ * Decide where the Catalog tab starts, on every open, in two steps. First the flow's own schema, as soon as its
+ * registration and the tree are in: until then Save is off, so a slow call never makes a filed flow save as a copy.
+ * Then, once the places are in, the start (`startSchema`): the own schema (so picking another one is a move), else the
+ * last schema used, else the preferred one, else General's default when not refused, else the first schema, refused
+ * or not, so its refusal shows. Until the places are in only a save in place is let through, since a schema's refusal
+ * is not known yet. A schema the person picked first stays, and so does a pick on the File tab's catalog chip.
+ * Someone who may not manage the flow saves a new flow, as before, so it has no own schema.
  */
 const startOnSchema = async (picker: FlowPickerHandle, thisOpen: number) => {
-  const [registration] = await Promise.all([manageableRegistration(), picker.ready()]);
+  const [registration] = await Promise.all([manageableRegistration(), picker.treeReady()]);
   if (thisOpen !== openCount) return;
   const own = registration?.namespace_id ?? null;
   if (registration && own !== null && picker.holds(own)) {
     ownNamespaceId.value = own;
     ownRegistrationName.value = registration.name;
   }
-  picker.startAt(ownNamespaceId.value);
+  starting.value = false;
+  await picker.ready();
+  if (thisOpen !== openCount) return;
+  placesPending.value = false;
+  if (chipTouched.value) {
+    if (selectedNamespaceId.value !== null) picker.selectNamespace(selectedNamespaceId.value);
+    return;
+  }
+  picker.startAt(ownNamespaceId.value, isWritable);
 };
 
 const isValidSaveExtension = (filePath: string): boolean => {
@@ -492,6 +531,7 @@ const handleSaveFlow = async (flowPath: string) => {
     const registers = registerInCatalog.value && registersFromFileTab.value;
     const namespaceId = registers ? selectedNamespaceId.value : undefined;
     const newFlowId = await saveFlow(props.flowId, flowPath, namespaceId ?? undefined, registers);
+    if (registers && namespaceId != null) rememberSchema(namespaceId);
     ElMessage.success(
       ownCatalogOffered.value ? "Flow saved" : "Flow saved as a file on this server",
     );
@@ -545,7 +585,13 @@ const savesInPlace = computed(
 // A refused schema keeps no new flow; only the open flow saved in place there is let through.
 const placeRefused = computed(() => Boolean(selectedPlace.value?.refusal));
 
+// Save waits for the flow's own schema; a new or moved save also waits for the places, which say what is refused.
+const waitingForPlaces = computed(
+  () => starting.value || (placesPending.value && !savesInPlace.value),
+);
+
 const canSaveToCatalog = computed(() => {
+  if (waitingForPlaces.value) return false;
   if (placeRefused.value && !savesInPlace.value) return false;
   if (selectedRegistrationId.value !== null) {
     return true;
@@ -644,6 +690,7 @@ const handleMove = async () => {
     return;
   }
   ownNamespaceId.value = selectedNamespaceId.value;
+  rememberSchema(selectedNamespaceId.value);
   try {
     const savedFlowId = await saveFlowSilent(props.flowId);
     ElMessage.success(`Flow moved to ${target}`);
@@ -659,13 +706,14 @@ const handleMove = async () => {
 };
 
 const handleCatalogCopy = async () => {
-  if (placeRefused.value) return;
+  if (placeRefused.value || waitingForPlaces.value) return;
   try {
     const newFlowId = await saveFlowToCatalog(
       props.flowId,
       catalogFlowName.value.trim(),
       selectedNamespaceId.value as number,
     );
+    rememberSchema(selectedNamespaceId.value);
     ElMessage.success("Copy saved and registered in catalog");
     isVisible.value = false;
     emit("save-complete", newFlowId || props.flowId);
@@ -675,7 +723,7 @@ const handleCatalogCopy = async () => {
 };
 
 const handleCatalogSave = async () => {
-  if (!canSaveToCatalog.value) return;
+  if (starting.value || !canSaveToCatalog.value) return;
   if (movesFlow.value) {
     await handleMove();
     return;
@@ -693,6 +741,7 @@ const handleCatalogSave = async () => {
       );
       ElMessage.success("Flow saved and registered in catalog");
     }
+    rememberSchema(selectedNamespaceId.value);
     isVisible.value = false;
     emit("save-complete", newFlowId || props.flowId);
   } catch (error: any) {
@@ -704,8 +753,8 @@ const handleCatalogSave = async () => {
   }
 };
 
+// Showing the dialog runs this open's work once, through the `isVisible` watcher, as the `visible` prop does.
 const open = async () => {
-  await updateInitialPath();
   isVisible.value = true;
 };
 
@@ -800,6 +849,11 @@ defineExpose({
 
 .move-hint {
   color: var(--color-accent, #1976d2);
+}
+
+.footer-status {
+  margin-right: auto;
+  align-self: center;
 }
 
 .place-refusal {

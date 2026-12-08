@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from "pinia";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ns } from "../../../__fixtures__/catalogTree";
 import { mountIn, settle, text } from "../../../__fixtures__/mount";
 
@@ -25,6 +25,9 @@ vi.mock("../../../api", () => ({
 vi.mock("../../../services/axios.config", () => ({ default: {} }));
 
 import CatalogNamespacePicker from "./CatalogNamespacePicker.vue";
+import { lastSchema, rememberSchema } from "../savePlaces";
+
+beforeEach(() => rememberSchema(null));
 
 describe("CatalogNamespacePicker", () => {
   it("browses only the catalogs core offers: a joined server's own is left out", async () => {
@@ -80,12 +83,40 @@ describe("CatalogNamespacePicker with save places", () => {
     expect(text(host.querySelector('[data-testid="ns-place-label"]'))).toBe("Project home");
   });
 
-  it("starts on nothing when General's default is refused and nothing is preferred", async () => {
+  it("starts on the first schema not refused when General's default is refused", async () => {
     tree.rows = localTree();
     tree.places = [{ namespace_id: 11, refusal: "Not in General." }];
     const { picked } = await mountWith({ writableOnly: true, savePlaces: true });
 
-    expect(picked).toEqual([]);
+    expect(picked).toEqual([22]);
+  });
+
+  it("starts on the refused default when every schema is refused, so its refusal shows", async () => {
+    tree.rows = localTree();
+    tree.places = [
+      { namespace_id: 11, refusal: "Not in General." },
+      { namespace_id: 22, refusal: "Not here either." },
+    ];
+    const { host, picked } = await mountWith({ writableOnly: true, savePlaces: true });
+
+    expect(picked).toEqual([11]);
+    const selected = host.querySelector(".ns-row.selected .ns-label");
+    expect(selected?.getAttribute("title")).toBe("Not in General.");
+  });
+
+  it("starts on the last schema used in the session, and remembers a person's pick", async () => {
+    tree.rows = localTree();
+    tree.places = [];
+    rememberSchema(22);
+    const { host, picked } = await mountWith({ writableOnly: true, savePlaces: true });
+    expect(picked).toEqual([22]);
+
+    const general = Array.from(host.querySelectorAll(".ns-row")).find((el) =>
+      text(el).startsWith("default"),
+    ) as HTMLElement;
+    general.click();
+    await settle();
+    expect(lastSchema()).toBe(11);
   });
 
   it("asks for no places outside a save target or for a hub's tree", async () => {

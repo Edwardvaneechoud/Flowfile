@@ -33,7 +33,7 @@ import {
   findNamespacePath,
 } from "../../../types";
 import type { NamespaceTree, SavePlace } from "../../../types";
-import { byNamespace, startSchema, type PlaceMap } from "../savePlaces";
+import { byNamespace, lastSchema, rememberSchema, startSchema, type PlaceMap } from "../savePlaces";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
 import { isHubRow, isOffered, withoutHubRows } from "../../../views/CatalogView/hubRows";
 
@@ -125,10 +125,19 @@ const handleSelect = (namespaceId: number) => {
 
 const handlePersonSelect = (namespaceId: number) => {
   touched.value = true;
+  if (placesShown.value) rememberSchema(namespaceId);
   handleSelect(namespaceId);
 };
 
-// Where a new flow starts: the preferred schema, else General's default when not refused, else nothing.
+/** Keep the current selection through this load's start, as a person's click in the tree does. */
+const keepSelection = () => {
+  touched.value = true;
+};
+
+/**
+ * Where a new flow starts (`startSchema`): the last schema used in the session, else the preferred one, else General's
+ * default when not refused, else the first schema, refused or not, so its refusal shows.
+ */
 const applyStart = () => {
   if (!placesShown.value || touched.value) return;
   const id = startSchema({
@@ -136,6 +145,7 @@ const applyStart = () => {
     places: places.value,
     tree: tree.value,
     touched: false,
+    last: lastSchema(),
     usable: (node) => isWritableNamespace(node),
   });
   if (id !== null) handleSelect(id);
@@ -175,7 +185,7 @@ onMounted(() => {
   void load();
 });
 
-defineExpose({ reload: load, getNamespacePath, hubIdOf, placeOf, ready });
+defineExpose({ reload: load, getNamespacePath, hubIdOf, placeOf, ready, keepSelection });
 </script>
 
 <style scoped>

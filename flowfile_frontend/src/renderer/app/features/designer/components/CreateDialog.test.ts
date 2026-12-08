@@ -84,6 +84,7 @@ vi.mock("./CatalogNamespacePicker.vue", async () => {
 });
 
 import CreateDialog from "./CreateDialog.vue";
+import { lastSchema, rememberSchema } from "../savePlaces";
 
 const stubs: Record<string, FunctionalComponent> = {
   "el-dialog": (_, { slots }) => h("div", [slots.default?.(), slots.footer?.()]),
@@ -114,6 +115,7 @@ beforeEach(() => {
   mocks.project = null;
   mocks.places = new Map();
   mocks.reloads = 0;
+  rememberSchema(null);
 });
 
 describe("CreateDialog's file tab", () => {
@@ -225,5 +227,17 @@ describe("CreateDialog's Catalog tab with what each schema means", () => {
     );
     await nameIt(host, "churn");
     expect(createButton(host)?.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("remembers the schema a flow was created in, where the next Save or Create starts", async () => {
+    mocks.project = { name: "Ledger" };
+    mocks.multiUser = true;
+    const { host } = await showDialog();
+    await nameIt(host, "churn");
+    createButton(host)!.click();
+    await settle();
+
+    expect(mocks.createFlow).toHaveBeenCalledWith("/data/user/flows/churn.yaml", null, 22);
+    expect(lastSchema()).toBe(22);
   });
 });

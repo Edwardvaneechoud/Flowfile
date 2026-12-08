@@ -18,9 +18,11 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
-// The picker's loads: `ready` settles once the tree and the places are in; until then the tree holds nothing.
+// The picker's loads: `tree` settles once the tree is in, until then it holds nothing; `ready` once the places are in.
 const picker = vi.hoisted(() => ({
+  tree: Promise.resolve() as Promise<void>,
   ready: Promise.resolve() as Promise<void>,
+  loads: 0,
   places: [] as {
     namespace_id: number;
     note?: string;
@@ -35,7 +37,7 @@ const picker = vi.hoisted(() => ({
 // Schemas the picker offers, by id: their dotted path and the flows in them.
 const SCHEMAS: Record<
   number,
-  { name: string; path: string; flows: { id: number; name: string }[] }
+  { name: string; path: string; flows: { id: number; name: string }[]; can_write?: boolean }
 > = {
   11: { name: "reports", path: "Finance.reports", flows: [{ id: 4, name: "daily-orders" }] },
   12: { name: "archive", path: "Finance.archive", flows: [] },
@@ -82,12 +84,42 @@ vi.mock("element-plus", () => ({ ElMessage: { error: mocks.error, success: mocks
 vi.mock("../../../components/common/FileBrowser/fileBrowser.vue", () => ({
   default: { render: () => null },
 }));
-vi.mock("./CatalogRegisterRow.vue", () => ({ default: { render: () => null } }));
+// The File tab's catalog chip, reduced to its label and one button per schema that picks it as the real chip does.
+vi.mock("./CatalogRegisterRow.vue", async () => {
+  const { h: el } = await import("vue");
+  const { rememberSchema } = await import("../savePlaces");
+  return {
+    default: {
+      props: { modelValue: Boolean, namespaceId: { type: Number, default: null } },
+      emits: ["update:modelValue", "update:namespaceId", "picked"],
+      setup(props: { namespaceId: number | null }, { emit }: any) {
+        return () =>
+          el("div", [
+            el(
+              "span",
+              { "data-testid": "chip-label" },
+              props.namespaceId === null ? "" : SCHEMAS[props.namespaceId].path,
+            ),
+            ...Object.keys(SCHEMAS).map((id) =>
+              el("button", {
+                "data-testid": `chip-${id}`,
+                onClick: () => {
+                  rememberSchema(Number(id));
+                  emit("update:namespaceId", Number(id));
+                  emit("picked", Number(id));
+                },
+              }),
+            ),
+          ]);
+      },
+    },
+  };
+});
 // The catalog picker, reduced to one button per schema that selects it as a click in the tree does. Where it starts
 // is the real `startSchema` over a tree of those schemas.
 vi.mock("./CatalogFlowPicker.vue", async () => {
   const { h: el } = await import("vue");
-  const { byNamespace, startSchema } = await import("../savePlaces");
+  const { byNamespace, lastSchema, rememberSchema, startSchema } = await import("../savePlaces");
   const groups: Record<string, number[]> = { Finance: [11, 12], Sales: [13], General: [14] };
   const treeOf = () =>
     Object.entries(groups).map(([name, ids], i) => ({
@@ -101,6 +133,7 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
         level: 1,
         parent_id: i + 1,
         children: [],
+        can_write: SCHEMAS[id].can_write,
       })),
     }));
   return {
@@ -117,12 +150,17 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
         let loaded = false;
         let touched = false;
         let places = byNamespace([]);
-        const load = () =>
-          picker.ready.then(() => {
+        const load = () => {
+          picker.loads += 1;
+          const tree = picker.tree.then(() => {
             loaded = true;
+          });
+          const placesIn = picker.ready.then(() => {
             places = byNamespace(picker.places as any);
             emit("places-loaded", places);
           });
+          return { tree, all: Promise.all([tree, placesIn]).then(() => undefined) };
+        };
         let loading = load();
         const select = (id: number | null) => {
           const schema = id === null ? null : SCHEMAS[id];
@@ -138,17 +176,26 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
           refresh: async () => {
             touched = false;
             loading = load();
+            await loading.tree;
           },
-          ready: () => loading,
+          treeReady: () => loading.tree,
+          ready: () => loading.all,
           holds: (id: number) => loaded && Boolean(SCHEMAS[id]),
           selectNamespace: (id: number) => {
             if (!loaded || !SCHEMAS[id]) return false;
             select(id);
             return true;
           },
-          startAt: (own: number | null) => {
+          startAt: (own: number | null, usable?: (node: any) => boolean) => {
             if (touched) return null;
-            const id = startSchema({ own, places, tree: treeOf() as any, touched: false });
+            const id = startSchema({
+              own,
+              places,
+              tree: treeOf() as any,
+              touched: false,
+              last: lastSchema(),
+              usable,
+            });
             select(id);
             return id;
           },
@@ -161,6 +208,7 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
                 "data-testid": `pick-${id}`,
                 onClick: () => {
                   touched = true;
+                  rememberSchema(Number(id));
                   select(Number(id));
                 },
               }),
@@ -172,6 +220,7 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
 });
 
 import SaveDialog from "./SaveDialog.vue";
+import { lastSchema, rememberSchema } from "../savePlaces";
 
 const elInput: FunctionalComponent = (_, { attrs }) =>
   h("input", {
@@ -184,8 +233,21 @@ const elInput: FunctionalComponent = (_, { attrs }) =>
   });
 elInput.inheritAttrs = false;
 
+// Draws its content from the first time it is shown, as Element Plus's dialog does.
+const LazyDialog = defineComponent({
+  inheritAttrs: false,
+  props: { modelValue: Boolean },
+  setup(props, { slots }) {
+    let rendered = false;
+    return () => {
+      if (props.modelValue) rendered = true;
+      return h("div", rendered ? [slots.default?.(), slots.footer?.()] : []);
+    };
+  },
+});
+
 const stubs: Record<string, FunctionalComponent> = {
-  "el-dialog": (_, { slots }) => h("div", [slots.default?.(), slots.footer?.()]),
+  "el-dialog": LazyDialog as unknown as FunctionalComponent,
   "el-button": element("button"),
   "el-input": elInput,
 };
@@ -237,7 +299,11 @@ beforeEach(() => {
   storage.setItem("openDialog_mode", "catalog");
   vi.stubGlobal("localStorage", storage);
   for (const fn of Object.values(mocks)) fn.mockReset();
+  rememberSchema(null);
+  picker.tree = Promise.resolve();
   picker.ready = Promise.resolve();
+  picker.loads = 0;
+  delete SCHEMAS[14].can_write;
   picker.places = [];
   picker.project = null;
   picker.multiUser = false;
@@ -428,6 +494,8 @@ const NEW_FLOW = {
   name: "daily-orders",
 };
 
+const WEEKLY = { ...NEW_FLOW, name: "weekly" };
+
 describe("SaveDialog's start when the places arrive late", () => {
   it("still starts on the flow's own schema, so picking another one moves the flow", async () => {
     const late = deferred<void>();
@@ -444,14 +512,30 @@ describe("SaveDialog's start when the places arrive late", () => {
     expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
   });
 
-  it("starts a new flow on the preferred schema on every open, not where the last one went", async () => {
+  it("starts a new flow on the preferred schema, then on the schema last picked in the session", async () => {
     mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
     picker.places = [{ namespace_id: 12, label: "Project home", preferred: true }];
     const host = await openDialog();
     expect(text(host)).toContain("in Finance.archive");
 
-    await click(host, "pick-13");
-    expect(text(host)).not.toContain("in Finance.archive");
+    await click(host, "pick-14");
+    dialogHandle!.close();
+    await settle();
+    await dialogHandle!.open();
+    await settle();
+
+    expect(text(host)).toContain("in General.default");
+  });
+
+  it("skips the last schema once it is refused", async () => {
+    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+    picker.places = [{ namespace_id: 12, preferred: true }];
+    const host = await openDialog();
+    await click(host, "pick-14");
+    picker.places = [
+      { namespace_id: 12, preferred: true },
+      { namespace_id: 14, refusal: "Not in General." },
+    ];
     dialogHandle!.close();
     await settle();
     await dialogHandle!.open();
@@ -460,8 +544,8 @@ describe("SaveDialog's start when the places arrive late", () => {
     expect(text(host)).toContain("in Finance.archive");
   });
 
-  it("starts on General's default when nothing is preferred, and on nothing when that is refused", async () => {
-    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+  it("starts on General's default when nothing is preferred, and on the first schema not refused when that is refused", async () => {
+    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
     const host = await openDialog();
     expect(text(host)).toContain("in General.default");
 
@@ -470,8 +554,171 @@ describe("SaveDialog's start when the places arrive late", () => {
     await settle();
     await dialogHandle!.open();
     await settle();
-    expect(text(host)).toContain("in the selected schema");
+    expect(text(host)).toContain("in Finance.reports");
+    expect(byTestId(host, "save-dialog-place-refusal")).toBeNull();
+  });
+
+  it("starts on a refused schema, saying why, when every schema is refused", async () => {
+    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+    const sentence = "A flow saved here is in none of the project's versions.";
+    picker.places = [11, 12, 13, 14].map((id) => ({ namespace_id: id, refusal: sentence }));
+    const host = await openDialog();
+
+    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(sentence);
+    expect(text(host)).toContain("in General.default");
     expect(primary(host).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("does not start on a General default the person may not write", async () => {
+    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
+    SCHEMAS[14].can_write = false;
+    const host = await openDialog();
+
+    expect(text(host)).not.toContain("in General.default");
+    expect(text(host)).toContain("in Finance.reports");
+  });
+});
+
+describe("SaveDialog's last schema and the File tab's catalog chip", () => {
+  it("starts the next new flow where the last one was saved, on both tabs", async () => {
+    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
+    const host = await openDialog();
+    await click(host, "pick-13");
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.saveFlowToCatalog).toHaveBeenCalledWith(42, "weekly", 13);
+
+    await dialogHandle!.open();
+    await settle();
+
+    expect(text(host)).toContain("in Sales.main");
+    expect(text(byTestId(host, "chip-label"))).toBe("Sales.main");
+  });
+
+  it("remembers the schema a copy was saved into", async () => {
+    const host = await openDialog();
+    await click(host, "pick-12");
+    rememberSchema(14);
+    await click(host, "save-dialog-copy");
+
+    expect(mocks.saveFlowToCatalog).toHaveBeenCalledWith(42, "daily-orders", 12);
+    expect(lastSchema()).toBe(12);
+  });
+
+  it("keeps a schema picked on the chip when the dialog opens again", async () => {
+    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
+    const host = await openDialog();
+    await click(host, "chip-12");
+    dialogHandle!.close();
+    await settle();
+    await dialogHandle!.open();
+    await settle();
+
+    expect(text(byTestId(host, "chip-label"))).toBe("Finance.archive");
+    expect(text(host)).toContain("in Finance.archive");
+  });
+
+  it("leaves a chip pick made while the places load, even in a schema the start would skip", async () => {
+    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
+    const late = deferred<void>();
+    picker.ready = late.promise;
+    picker.places = [{ namespace_id: 13, refusal: "A flow saved here is not published." }];
+    const host = await openDialog();
+    await click(host, "chip-13");
+
+    late.resolve();
+    await settle();
+
+    expect(text(byTestId(host, "chip-label"))).toBe("Sales.main");
+  });
+});
+
+describe("SaveDialog while it decides where the flow starts", () => {
+  it("saves nothing while the places load, then moves the flow once they are in", async () => {
+    const late = deferred<void>();
+    picker.ready = late.promise;
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+    expect(byTestId(host, "save-dialog-copy")!.hasAttribute("disabled")).toBe(true);
+    expect(text(byTestId(host, "save-dialog-waiting"))).toBe(
+      "Reading where this flow can be saved.",
+    );
+    await click(host, "save-dialog-catalog-save");
+    await click(host, "save-dialog-copy");
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+    expect(mocks.updateFlow).not.toHaveBeenCalled();
+
+    late.resolve();
+    await settle();
+    expect(byTestId(host, "save-dialog-waiting")).toBeNull();
+    expect(text(primary(host))).toBe("Move to Finance.archive");
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.updateFlow).toHaveBeenCalledWith(4, { namespace_id: 12 });
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+  });
+
+  it("saves nothing until the flow's own registration is read", async () => {
+    const registration = deferred<{ id: number; name: string; namespace_id: number }>();
+    mocks.getFlow.mockReturnValue(registration.promise);
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+
+    registration.resolve({ id: 4, name: "daily-orders", namespace_id: 11 });
+    await settle();
+    expect(text(primary(host))).toBe("Move to Finance.archive");
+    expect(primary(host).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("saves nothing into the last open's schema before this open's start is decided", async () => {
+    const host = await openDialog();
+    await click(host, "pick-12");
+    dialogHandle!.close();
+    await settle();
+
+    const registration = deferred<{ id: number; name: string; namespace_id: number }>();
+    const late = deferred<void>();
+    mocks.getFlow.mockReturnValue(registration.promise);
+    picker.ready = late.promise;
+    await dialogHandle!.open();
+    await settle();
+    await click(host, "save-dialog-catalog-save");
+
+    registration.resolve({ id: 4, name: "daily-orders", namespace_id: 11 });
+    await settle();
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+    expect(mocks.updateFlow).not.toHaveBeenCalled();
+
+    late.resolve();
+    await settle();
+    expect(text(primary(host))).toBe("Save to Catalog");
+    expect(text(host)).toContain("in Finance.reports");
+  });
+
+  it("lets the flow be saved in place in its own schema while the places load", async () => {
+    const late = deferred<void>();
+    picker.ready = late.promise;
+    const host = await openDialog();
+    await click(host, "pick-11");
+
+    expect(byTestId(host, "save-dialog-waiting")).toBeNull();
+    expect(primary(host).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("reads the places once per open", async () => {
+    await openDialog();
+    expect(picker.loads).toBe(1);
+
+    dialogHandle!.close();
+    await settle();
+    await dialogHandle!.open();
+    await settle();
+    expect(picker.loads).toBe(2);
   });
 });
 

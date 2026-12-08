@@ -46,6 +46,7 @@
             ref="filePicker"
             v-model="registerInCatalog"
             v-model:namespace-id="selectedNamespaceId"
+            @picked="catalogPicker?.keepSelection()"
           />
           <span v-else-if="!ownCatalogOffered" class="form-hint" data-testid="own-catalog-note">
             {{ OWN_CATALOG_NOT_OFFERED }}
@@ -133,6 +134,7 @@ import {
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
 import { useProjectStore } from "../../../stores/project-store";
+import { rememberSchema } from "../savePlaces";
 
 const { isMultiUser } = useMultiUser();
 const projectStore = useProjectStore();
@@ -233,6 +235,7 @@ const handleCreateAtPath = async (flowPath: string) => {
     const registers = registerInCatalog.value && registersFromFileTab.value;
     const namespaceId = registers ? selectedNamespaceId.value : null;
     const newFlowId = await createFlow(flowPath, null, namespaceId, registers);
+    if (registers && namespaceId !== null) rememberSchema(namespaceId);
     ElMessage.success("Flow created");
     isVisible.value = false;
     const catalogRef =
@@ -266,6 +269,7 @@ const handleCreateInCatalog = async () => {
   if (!canCreateInCatalog.value) return;
   try {
     const newFlowId = await createFlow(catalogFilePath.value, null, selectedNamespaceId.value);
+    rememberSchema(selectedNamespaceId.value);
     ElMessage.success("Flow created and registered in catalog");
     isVisible.value = false;
     const catalogRef = catalogRefFor(basenameNoExt(catalogFlowName.value.trim()));
