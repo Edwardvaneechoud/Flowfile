@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The Publish to hub dialog for a flow already on the hub: the next version by default, or a new flow in a schema.
-import { h, type FunctionalComponent, type SetupContext } from "vue";
+import { defineComponent, h, ref, type FunctionalComponent, type SetupContext } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { element, mountIn, settle, text } from "../../../__fixtures__/mount";
 import { httpError } from "../../../__fixtures__/promises";
@@ -344,5 +344,56 @@ describe("HubPublishDialog when the hub moved on", () => {
     expect(byTestId("hub-publish-error")?.getAttribute("title")).toBe(
       "No open merge conflict step:2 in this flow.",
     );
+  });
+});
+
+describe("HubPublishDialog when the server refuses publishing here", () => {
+  // The dialog runs its check when it is shown, so it is mounted hidden and then shown.
+  const show = async () => {
+    const visible = ref(false);
+    const Host = defineComponent({
+      setup: () => () =>
+        h(HubPublishDialog, {
+          visible: visible.value,
+          flowId: 42,
+          hubOrigin: null,
+          "onUpdate:visible": (value: boolean) => (visible.value = value),
+        }),
+    });
+    host = await mountIn(Host, { stubs });
+    visible.value = true;
+    await settle();
+    return visible;
+  };
+
+  it("shows only the server's sentence and one Close button on a 403 at the check", async () => {
+    mocks.publishCheck.mockRejectedValue(
+      httpError(403, "Flows are published from your branch. Save a version and push it."),
+    );
+    const visible = await show();
+
+    expect(text(byTestId("hub-publish-refused"))).toBe(
+      "Flows are published from your branch. Save a version and push it.",
+    );
+    expect(byTestId("hub-publish")).toBeNull();
+    expect(byTestId("hub-publish-message")).toBeNull();
+    expect(byTestId("pick-schema")).toBeNull();
+    expect(byTestId("hub-publish-error")).toBeNull();
+    expect(text(byTestId("hub-publish-close"))).toBe("Close");
+
+    await click("hub-publish-close");
+    expect(visible.value).toBe(false);
+  });
+
+  it("keeps the form and the error box when the check fails another way", async () => {
+    mocks.publishCheck.mockRejectedValue(httpError(500, "The hub did not answer."));
+    await show();
+
+    expect(byTestId("hub-publish-refused")).toBeNull();
+    expect(byTestId("hub-publish-close")).toBeNull();
+    expect(byTestId("hub-publish-message")).not.toBeNull();
+    expect(byTestId("pick-schema")).not.toBeNull();
+    expect(byTestId("hub-publish")).not.toBeNull();
+    expect(byTestId("hub-publish-error")?.getAttribute("title")).toBe("The hub did not answer.");
   });
 });

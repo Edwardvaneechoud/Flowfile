@@ -88,6 +88,10 @@
         </p>
       </template>
 
+      <p v-else-if="refused" class="hub-dialog-hint" data-testid="hub-publish-refused">
+        {{ refused }}
+      </p>
+
       <template v-else>
         <template v-if="hubOrigin && !asNew">
           <p class="hub-dialog-hint">
@@ -240,6 +244,11 @@
             {{ mergeLabel(conflict.current) }}
           </el-button>
         </template>
+        <template v-else-if="refused">
+          <el-button size="small" data-testid="hub-publish-close" @click="isVisible = false">
+            Close
+          </el-button>
+        </template>
         <template v-else>
           <el-button size="small" :disabled="busy" @click="isVisible = false">Cancel</el-button>
           <el-button
@@ -315,6 +324,8 @@ const picker = ref<InstanceType<typeof CatalogNamespacePicker> | null>(null);
 const loading = ref(false);
 const busy = ref(false);
 const error = ref("");
+/** The server's one sentence when it refuses publishing here (a 403 at the check); the dialog shows only it. */
+const refused = ref("");
 const namespaceId = ref<number | null>(null);
 const message = ref("");
 const warnings = ref<string[]>([]);
@@ -342,6 +353,7 @@ watch(isVisible, (v) => {
 async function prepare() {
   loading.value = true;
   error.value = "";
+  refused.value = "";
   result.value = null;
   conflict.value = null;
   merged.value = null;
@@ -356,7 +368,11 @@ async function prepare() {
   try {
     warnings.value = warningLines(await publishCheck(props.flowId));
   } catch (err) {
-    error.value = detailOf(err, "Couldn't reach the hub.");
+    if ((err as { response?: { status?: number } })?.response?.status === 403) {
+      refused.value = detailOf(err, "Publishing is not available here.");
+    } else {
+      error.value = detailOf(err, "Couldn't reach the hub.");
+    }
   } finally {
     loading.value = false;
   }
