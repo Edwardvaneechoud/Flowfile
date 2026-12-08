@@ -5,6 +5,7 @@ import os
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from flowfile_core.assistant import retention as assistant_retention
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import (
     create_access_token,
@@ -375,6 +376,7 @@ def delete_user(user_id: int, current_user: User = Depends(get_current_admin_use
         synchronize_session=False
     )
     db.query(db_models.FlowSchedule).filter_by(owner_id=user_id).delete(synchronize_session=False)
+    assistant_retention.delete_for_user(db, user_id)
 
     db.delete(user)
     try:

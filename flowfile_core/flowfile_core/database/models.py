@@ -1,3 +1,4 @@
+import datetime
 import uuid
 
 import sqlalchemy as sa
@@ -1009,6 +1010,143 @@ class AiProviderCredential(Base):
     api_key_secret = relationship("Secret", foreign_keys=[api_key_secret_id], lazy="joined")
 
     __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_ai_provider_per_user"),)
+
+
+ASSISTANT_CONTENT_DAYS = 30
+"""How long a task, a pending change and the flow behind an answer are kept, counted from when they were written."""
+
+
+def _assistant_content_expiry() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None) + datetime.timedelta(days=ASSISTANT_CONTENT_DAYS)
+
+
+class AssistantTask(Base):
+    """One request to the assistant: what was asked, how it went and what it answered.
+
+    ``kind``, ``status``, ``outcome`` and ``source`` are short strings the assistant's contract checks, never a database
+    enum, so a new kind needs no migration. ``source`` is ``app``, ``key:<id>`` or ``system:<event>``; an
+    ``idempotency_key`` is unique per owner and source. ``result_json`` (the capped result rows) is cleared once
+    ``result_expires_at`` passes; the row and its events go once ``expires_at`` passes (``assistant/retention.py``).
+    A task may own many changes, each pointing back at it.
+    """
+
+    __tablename__ = "assistant_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_uuid = Column(String(36), nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    kind = Column(String, nullable=False)
+    job = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="queued")
+    outcome = Column(String, nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    source = Column(String, nullable=False, default="app")
+    key_id = Column(Integer, nullable=True)
+    flow_id = Column(Integer, nullable=True)
+    flow_uuid = Column(String(36), nullable=True)
+    registration_id = Column(Integer, ForeignKey("flow_registrations.id"), nullable=True, index=True)
+    request_json = Column(Text, nullable=True)
+    request_hash = Column(String(64), nullable=True)
+    idempotency_key = Column(String, nullable=True)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    state_json = Column(Text, nullable=True)
+    result_json = Column(Text, nullable=True)
+    result_expires_at = Column(DateTime, nullable=True)
+    # What an answer case needs from the task: tables read with versions and columns, answer shape, trust label.
+    case_json = Column(Text, nullable=True)
+    budget_json = Column(Text, nullable=True)
+    error_code = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    runner_id = Column(String, nullable=True)
+    heartbeat_at = Column(DateTime, nullable=True)
+    cancel_requested_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    expires_at = Column(DateTime, nullable=False, default=_assistant_content_expiry, index=True)
+
+    __table_args__ = (UniqueConstraint("owner_id", "source", "idempotency_key", name="uq_assistant_task_idempotency"),)
+
+
+class AssistantTaskEvent(Base):
+    """One step of a task, in order (``seq``); its payload names what happened and never holds a data value."""
+
+    __tablename__ = "assistant_task_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(Integer, ForeignKey("assistant_tasks.id"), nullable=False, index=True)
+    seq = Column(Integer, nullable=False)
+    type = Column(String, nullable=False)
+    payload_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("task_id", "seq", name="uq_assistant_task_event_seq"),)
+
+
+class AssistantChange(Base):
+    """A change the assistant proposed, with its owner, the flow it targets, its effects and how it was applied.
+
+    ``kind`` and ``status`` are strings the contract checks. ``tainted_by`` names what marked the context the change
+    came from; ``depends_on_change_id`` the change it waits on. The apply record ``apply_json`` is
+    ``{flow_uuid, flow_path, nodes: [{node_id, node_type, op, settings_digest, inputs, prior_settings}], id_map,
+    result_ref}``, so a revert can rebuild the settings it replaced. A change that is not applied goes once
+    ``expires_at`` passes; an applied one stays with its flow and goes with its registration or its owner.
+    """
+
+    __tablename__ = "assistant_changes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    change_uuid = Column(String(36), nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    kind = Column(String, nullable=False)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    source = Column(String, nullable=False, default="app")
+    task_id = Column(Integer, ForeignKey("assistant_tasks.id"), nullable=True, index=True)
+    depends_on_change_id = Column(Integer, ForeignKey("assistant_changes.id"), nullable=True, index=True)
+    flow_uuid = Column(String(36), nullable=True)
+    registration_id = Column(Integer, ForeignKey("flow_registrations.id"), nullable=True, index=True)
+    flow_id = Column(Integer, nullable=True)
+    flow_path = Column(String, nullable=True)
+    flow_file_hash = Column(String(64), nullable=True)
+    payload_json = Column(Text, nullable=False)
+    base_json = Column(Text, nullable=True)
+    summary_json = Column(Text, nullable=True)
+    required_level = Column(String, nullable=True)
+    max_data_level = Column(String, nullable=True)
+    verified = Column(String, nullable=True)
+    tainted_by = Column(Text, nullable=True)
+    status = Column(String, nullable=False, default="pending")
+    rejected_note = Column(Text, nullable=True)
+    reverted_at = Column(DateTime, nullable=True)
+    applied_at = Column(DateTime, nullable=True)
+    applied_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    applied_source = Column(String, nullable=True)
+    apply_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    expires_at = Column(DateTime, nullable=False, default=_assistant_content_expiry, index=True)
+
+
+class AssistantScratchFlow(Base):
+    """The flow behind an answer: the code the model wrote, its built payload and the tables it read.
+
+    Kept on its task's clock (``expires_at``, written with the task's); ``kept_by`` names what keeps it past that (a
+    save, a verdict), and a kept flow has no expiry. Its owner's alone; never in a project export or telemetry.
+    """
+
+    __tablename__ = "assistant_scratch_flows"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scratch_uuid = Column(String(36), nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("assistant_tasks.id"), nullable=True, index=True)
+    code = Column(Text, nullable=False)
+    payload_json = Column(Text, nullable=True)
+    parameters_json = Column(Text, nullable=True)
+    tables_json = Column(Text, nullable=True)
+    kept_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    expires_at = Column(DateTime, nullable=True, default=_assistant_content_expiry, index=True)
 
 
 # ==================== User Groups & Resource Sharing ====================

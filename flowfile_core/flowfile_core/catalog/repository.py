@@ -13,6 +13,7 @@ from typing import Protocol, runtime_checkable
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
+from flowfile_core.assistant import retention as assistant_retention
 from flowfile_core.auth import sharing
 from flowfile_core.catalog.constants import KEPT_ELSEWHERE_FORMAT
 from flowfile_core.database.models import (
@@ -701,6 +702,7 @@ class SQLAlchemyCatalogRepository:
         # Drop sharing grants on this flow (SQLite reuses rowids; a stale grant
         # would otherwise attach to a future flow created with the same id).
         sharing.delete_grants_for_resource(self._db, "flow", registration_id)
+        assistant_retention.delete_for_registration(self._db, registration_id)
         flow = self._db.get(FlowRegistration, registration_id)
         if flow is not None:
             self._db.delete(flow)

@@ -263,9 +263,10 @@ def ensure_import(code: str) -> str:
     return code if _IMPORT_RE.search(code) else f"{_FLOWFILE_IMPORT}\n{code}"
 
 
-def prescan(code: str) -> None:
+def prescan(code: str, refused_ff: dict[str, str] = REFUSED_FF_NAMES) -> None:
     """Refuse, with :class:`CodeBuildRefusal`, anything outside plain assignments in the dialect (see the module
-    docstring); reads the ``ast`` only and runs nothing."""
+    docstring); reads the ``ast`` only and runs nothing. ``refused_ff`` is the ``ff.<name>`` set refused, with the
+    reason each is told (Simple build's by default)."""
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -297,8 +298,8 @@ def prescan(code: str) -> None:
             attr = node.attr
             if attr.startswith("_"):
                 raise CodeBuildRefusal(f"`.{attr}` is not allowed", line)
-            if isinstance(node.value, ast.Name) and node.value.id == "ff" and attr in REFUSED_FF_NAMES:
-                raise CodeBuildRefusal(f"`ff.{attr}` {REFUSED_FF_NAMES[attr]}", line)
+            if isinstance(node.value, ast.Name) and node.value.id == "ff" and attr in refused_ff:
+                raise CodeBuildRefusal(f"`ff.{attr}` {refused_ff[attr]}", line)
             if attr in REFUSED_METHODS:
                 raise CodeBuildRefusal(f"`.{attr}` {REFUSED_METHODS[attr]}", line)
             if attr.startswith(("write_", "sink_")):

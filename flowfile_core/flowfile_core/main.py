@@ -35,6 +35,7 @@ from flowfile_core import telemetry as core_telemetry
 from flowfile_core.ai import router as ai_router
 from flowfile_core.ai.admin_routes import router as ai_admin_router
 from flowfile_core.artifacts import router as artifacts_router
+from flowfile_core.assistant import retention as assistant_retention
 from flowfile_core.auth.jwt import shared_token_valid
 from flowfile_core.configs.access_log import install_access_log_redaction
 from flowfile_core.configs.settings import (
@@ -144,6 +145,13 @@ async def shutdown_handler(app: FastAPI):
             print(f"Removed {removed} expired log file(s)")
     except Exception:
         logging.getLogger(__name__).exception("Startup log retention sweep failed")
+
+    try:
+        removed = assistant_retention.sweep()
+        if removed:
+            print(f"Removed or cleared {removed} expired assistant record(s)")
+    except Exception:
+        logging.getLogger(__name__).exception("Startup assistant record sweep failed")
 
     publish("app_started")
     stop_extension = server_extension.call("serving", "core", serving_port, app)
