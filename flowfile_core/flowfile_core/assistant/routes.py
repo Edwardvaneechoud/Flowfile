@@ -212,7 +212,8 @@ def _kept_flow(user_id: int, task_uuid: str) -> tasks.TaskFlow:
 
 
 def _open_draft(user: Any, task_uuid: str) -> int:
-    """The answer's flow as an unregistered draft in the caller's session, as quick-create makes one."""
+    """The answer's flow as an unregistered draft in the caller's session, as quick-create makes one, its nodes laid
+    out in layers since the built payload stacks them."""
     kept = _kept_flow(user.id, task_uuid)
     info = _flowfile_data_to_flow_information(schemas.FlowfileData.model_validate(kept.payload))
     flow_id = flow_file_handler.add_flow(user_id=user.id, persist=False)
@@ -220,6 +221,7 @@ def _open_draft(user: Any, task_uuid: str) -> int:
     graph._owner_user_id = user.id
     with graph.rebuilding():
         populate_graph_from_flow_information(graph, info, owner_of=lambda _node_id: user.id)
+        graph.apply_layout()
     graph.save_flow(graph.flow_settings.path)
     graph.mark_as_saved()
     return flow_id

@@ -181,3 +181,105 @@ def test_a_follow_up_sends_the_earlier_question_and_code_never_its_result_and_sa
     assert follow_up["follows"] == first["id"]
     assert follow_up["sentence"] == "Highest total first: 2026-02: 77.75 and 2026-01: 33.75."
     assert follow_up["changed"] == "Changed from the previous answer: grouped by month instead of region."
+
+
+def _py(code: str) -> str:
+    return f"```python\n{code}\n```"
+
+
+def _repair_prompt(recorder: Recorder) -> str:
+    return recorder.calls[1][-1]["content"]
+
+
+def test_a_unique_over_some_columns_that_keeps_any_row_goes_back_to_the_model(client, monkeypatch, tmp_path):
+    path = tmp_path / "products.csv"
+    pl.DataFrame(
+        {
+            "category": ["Desk", "Desk", "Desk", "Lamp", "Lamp"],
+            "product": ["Monitor arm", "Pen tray", "Desk mat", "Floor lamp", "Bulb"],
+            "unit_price": [89.5, 4.25, 19.0, 120.0, 6.75],
+        }
+    ).write_csv(path)
+    ranked = 'ranked = products.sort(["category", "unit_price"])\n'
+    tail = '.sort(["category"]).select(["category", "product", "unit_price"])'
+    recorder = _recorder(
+        monkeypatch,
+        [
+            _py(f'{ranked}answer = ranked.unique(["category"]){tail}'),
+            _py(f'{ranked}answer = ranked.unique(["category"], keep="first"){tail}'),
+        ],
+    )
+
+    task = _ask(client, question="cheapest product in each category", files=[str(path)])
+
+    assert len(recorder.calls) == 2
+    assert 'keep="first"' in _repair_prompt(recorder)
+    assert task["sentence"] == "Lowest unit_price first: Desk / Pen tray: 4.25 and Lamp / Bulb: 6.75."
+
+
+def test_a_total_or_a_count_over_no_matching_rows_is_no_number(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    for measure in ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")'):
+        reply = _py(f'big = sales.filter(ff.col("amount") > 100000)\nanswer = big.group_by([]).agg({measure})')
+        recorder = _recorder(monkeypatch, [reply])
+
+        task = _ask(client, question="What did we sell above 100,000?", files=[str(path)])
+
+        assert (task["outcome"], task["reason"], task["sentence"], task["table"]) == (
+            "abstain",
+            "no_rows_match",
+            None,
+            None,
+        ), measure
+        assert len(recorder.calls) == 1 and "group_by" in task["code"]
+
+
+def test_rows_cut_by_head_and_then_grouped_need_an_assumption(client, monkeypatch, tmp_path):
+    orders, customers = tmp_path / "orders.csv", tmp_path / "customers.csv"
+    pl.DataFrame({"customer_id": [1, 2, 3, 3, 4, 5], "amount": [50.0, 40.0, 30.0, 35.0, 500.0, 300.0]}).write_csv(
+        orders
+    )
+    pl.DataFrame({"customer_id": [1, 2, 3, 4, 5], "country": ["Peru", "Peru", "Chile", "Spain", "Japan"]}).write_csv(
+        customers
+    )
+    top = (
+        'by_customer = orders.group_by(["customer_id"]).agg(ff.col("amount").sum().alias("spend"))\n'
+        'biggest = by_customer.sort(["spend"], descending=[True]).head(2)\n'
+        'with_country = biggest.join(customers, left_on="customer_id", right_on="customer_id", how="left")\n'
+    )
+    grouped = (
+        'answer = with_country.group_by(["country"]).agg(ff.col("spend").sum().alias("total_spent"))'
+        '.sort(["total_spent"], descending=[True])'
+    )
+    said = "# Assumes: the biggest spenders are the 2 customers who spent the most\n"
+    recorder = _recorder(monkeypatch, [_py(top + grouped), _py(top + said + grouped)])
+
+    task = _ask(client, question="where do our biggest spenders come from?", files=[str(orders), str(customers)])
+
+    assert len(recorder.calls) == 2 and "# Assumes:" in _repair_prompt(recorder)
+    assert [a["text"] for a in task["assumptions"]] == ["the biggest spenders are the 2 customers who spent the most"]
+    assert task["sentence"] == "Highest total_spent first: Spain: 500.00 and Japan: 300.00."
+
+
+def test_a_column_of_another_frame_is_named_in_the_repair_with_the_join_it_needs(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    frames = (
+        'top = sales.group_by([]).agg(ff.col("amount").max().alias("top_revenue"))\n'
+        'total = sales.group_by([]).agg(ff.col("amount").sum().alias("total_revenue"))\n'
+    )
+    share = '.with_columns((ff.col("top_revenue") / ff.col("total_revenue") * 100).alias("top_share"))'
+    recorder = _recorder(
+        monkeypatch,
+        [
+            _py(f'{frames}answer = top{share}.select(["top_share"])'),
+            _py(f'{frames}both = top.join(total, how="cross")\nanswer = both{share}.select(["top_share"])'),
+        ],
+    )
+
+    task = _ask(client, question="what share of revenue is the biggest sale?", files=[str(path)])
+
+    repair = _repair_prompt(recorder)
+    assert "`total_revenue`" in repair and 'how="cross"' in repair
+    assert task["sentence"] == "top_share is 64.80."

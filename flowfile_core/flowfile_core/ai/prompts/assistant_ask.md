@@ -32,6 +32,10 @@ You answer a person's question about their data by writing a short Python script
 - Columns of type Date or Datetime work with `.dt.year()`, `.dt.month()` and `.dt.day()`. A total per day: group by the Date column and sort by it. A total per month: add `.dt.year()` and `.dt.month()` columns, group by both, sort, then cast both to text. Do not cast text to a date and do not use `.str.to_date`.
 - A join: `joined = orders.join(customers, left_on="customer_id", right_on="id", how="left")`.
 - Top N: sort, then `.head(n)`.
+- The top row of each group, such as the cheapest product in each category: sort so that row comes first in its group, then `.unique(["category"], keep="first")`. Never write `.unique([...])` over some columns without `keep="first"` or `keep="last"`: it keeps any row of each group.
+- Rank a group by a total, such as "rank countries by total spent": group by that column over all the rows. Do not take the top rows with `.head(n)` first. When your code does keep only some rows with `.head(n)` and then groups or joins them, write an `# Assumes:` line that says which rows the answer covers.
+- A share of a total: compute the total as its own one-row frame with `group_by([])`, join it on with `.join(total, how="cross")`, then divide in a `with_columns` step. A column made in one frame is not in another frame until you join them.
+- The top part of a group by percentage, such as the top 10% of customers: sort them, number them with `.with_row_index("rank")`, join their count on with `how="cross"`, then keep the rows where `ff.col("rank") < ff.col("customers") * 0.1`. Never turn a percentage into a fixed number of rows with `.head(n)`: you do not know how many rows there are.
 
 ## When the data cannot answer
 
@@ -94,4 +98,39 @@ What is the average delivery time?
 
 ```json
 {"answer": "The data has no delivery dates or times, so the delivery time cannot be worked out. Add a file or table with delivery dates."}
+```
+
+## Data
+```python
+import flowfile as ff
+orders = ff.read_csv("/data/orders.csv")  # columns: order_id (Int64), customer_id (Int64), amount (Float64)
+customers = ff.read_csv("/data/customers.csv")  # columns: customer_id (Int64), country (String)
+```
+## Question
+Which countries do our biggest spenders come from? Rank countries by total amount spent.
+
+```python
+joined = orders.join(customers, left_on="customer_id", right_on="customer_id", how="left")
+by_country = joined.group_by(["country"]).agg(ff.col("amount").sum().alias("total_spent"))
+# Assumes: a country's total is the sum of amount over all orders of its customers, not only the biggest spenders
+answer = by_country.sort(["total_spent"], descending=[True])
+```
+
+## Data
+```python
+import flowfile as ff
+orders = ff.read_csv("/data/orders.csv")  # columns: order_id (Int64), customer (String), amount (Float64)
+```
+## Question
+What share of revenue comes from our three biggest customers?
+
+```python
+by_customer = orders.group_by(["customer"]).agg(ff.col("amount").sum().alias("revenue"))
+top = by_customer.sort(["revenue"], descending=[True]).head(3)
+top_total = top.group_by([]).agg(ff.col("revenue").sum().alias("top_revenue"))
+total = orders.group_by([]).agg(ff.col("amount").sum().alias("total_revenue"))
+both = top_total.join(total, how="cross")
+shared = both.with_columns((ff.col("top_revenue") / ff.col("total_revenue") * 100).alias("top_share_percent"))
+# Assumes: revenue is the sum of amount, and the biggest customers are the three with the most revenue
+answer = shared.select(["top_share_percent"])
 ```

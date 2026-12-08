@@ -10,12 +10,17 @@
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models.
 4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused, so the
-   only sources are the ones named, and run behind the source lines by :func:`sandbox.run`.
+   only sources are the ones named, and run behind the source lines by :func:`sandbox.run`. A check before the run
+   refuses lines that can state a wrong number without saying so: a ``unique`` over some columns that keeps any row,
+   and rows cut by ``head`` and then grouped with no ``# Assumes:`` line (``code_check``).
 5. One repair round, with feedback made by code: a refusal's or a build error's message and its line within the
-   model's part; for a run error only the Polars exception class and the listed columns its text names, never the
-   text, which can quote cells; a fixed sentence for no code, no rows or a result the renderer refuses. A column
-   name kept back is taken out of the feedback too.
-6. :func:`render.render` writes the sentence from the result rows, after the last model call.
+   model's part; for a run error only the Polars exception class and the columns its text names of those listed or
+   named by the model's own lines, never the text, which can quote cells; a missing column of either kind gets a line
+   on joining the frame that holds it; a fixed sentence for no code, no rows or a result the renderer refuses. A
+   column name kept back is taken out of the feedback too.
+6. A result of one row whose numbers are 0 or empty is counted back: when the frame its last aggregate reads holds no
+   rows, the ask ends with ``no_rows_match`` and no number, without a repair round. :func:`rerun` does the same.
+7. :func:`render.render` writes the sentence from the result rows, after the last model call.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
@@ -32,7 +37,7 @@ import keyword
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -103,6 +108,15 @@ REASONS: dict[str, tuple[str, str]] = {
     ),
     "result_not_renderable": ("The result could not be put into words.", "Read the table below."),
     "withheld_for_key": ("The answer would state a column that is kept back.", "Ask about other columns."),
+    "code_check": (
+        "The model's code could give a wrong number without saying so, so it was not run.",
+        "Ask again in other words, naming the columns the question is about.",
+    ),
+    "no_rows_match": (
+        "No rows match the question, so there is no number to give.",
+        "Check the period and the values the question names: the data may not hold any. Open the flow to see "
+        "which step leaves no rows.",
+    ),
 }
 """Each reason's message and next step, as the person reads them."""
 
@@ -123,6 +137,22 @@ _REWRITE = (
 _ASSUMES = re.compile(r"^\s*#\s*Assumes:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _NUMBER = re.compile(r"\d(?:[\d,]*\d)?(?:\.\d+)?")
 _EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
+_NOT_FOUND = re.compile(r"""column ['"]([^'"]+)['"] not found|unable to find column ['"]([^'"]+)['"]""")
+_LIMITS = frozenset({"head", "limit", "tail", "top_k", "bottom_k"})
+_UNIQUE_ANY = (
+    "`.unique(...)` over some columns keeps any one row of each group, so the row it keeps can change from run to "
+    'run. For the top row of each group, sort first, then write keep="first" (or keep="last").'
+)
+_CUT_UNSAID = (
+    "Your code keeps only some rows (`.head`) and then groups them, so the answer covers only those rows. When the "
+    "question ranks by a total, group over all the rows; otherwise add a `# Assumes:` line before `answer` that says "
+    "which rows the answer covers."
+)
+_CUT_NUMBER_UNSAID = (
+    "Your code keeps only some rows (`.head`) and then groups them, and your `# Assumes:` line holds a number your "
+    "code does not use, so it is not shown. Say which rows the answer covers with the numbers your code uses."
+)
+_FED = "rows_fed"
 
 
 @dataclass(frozen=True)
@@ -299,6 +329,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
                 return o
+            if failure == "no_rows_match":
+                # the code ran as asked; a repair could only change the question
+                return o.abstain(failure)
         if attempt < code_build.REPAIR_ROUNDS:
             messages = [
                 *messages,
@@ -318,19 +351,27 @@ async def _try(o: Outcome, part: str, header: str, user_id: int, listed: list[st
         return "sandbox_refused", _failed_at(refused.message, refused.line)
     if not any(isinstance(statement, ast.Assign) for statement in ast.parse(part).body):
         return "no_code", "Your lines assign no frame."
+    checked = _checked(part)
+    if checked is not None:
+        o.detail = checked[0]
+        return "code_check", f"Your code was not run; line {checked[1]} of your lines: {checked[0]}"
     script = f"{header}\n{part}"
     offset = header.count("\n") + 1
     result = await asyncio.to_thread(sandbox.run, script, user_id)
     o.code, o.payload, o.assumptions = script, result.flowfile_data, _assumptions(part)
     line = result.line - offset if result.line and result.line > offset else None
+    own = [*listed, *_own_names(part)]
     if result.refusal:
         o.detail = result.refusal
         return "sandbox_refused", _failed_at(result.refusal, line)
     if result.error:
         o.detail = result.error
         if result.flowfile_data is None:
-            return "not_built", _failed_at(result.error, line)
-        return "run_failed", _run_feedback(result.error, listed)
+            return "not_built", _failed_at(result.error, line) + _join_hint(result.error, own)
+        return "run_failed", _run_feedback(result.error, own)
+    if not result.truncated and _nothing_counted(result.rows):
+        if await asyncio.to_thread(_rows_fed, script, user_id) == 0:
+            return "no_rows_match", ""
     o.rows, o.truncated = result.rows, result.truncated
     o.rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
     if o.rendered.sentence is not None:
@@ -351,18 +392,131 @@ def _failed_at(message: str, line: int | None) -> str:
 
 
 def _run_feedback(error: str, listed: list[str]) -> str:
-    """The run error as the model may see it: the Polars exception class and the listed columns its text names."""
+    """The run error as the model may see it: the Polars exception class and the columns its text names, of those
+    listed or named by the model's own lines."""
     import polars.exceptions
 
     match = _EXCEPTION.match(error)
     kind = match.group(1) if match and isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
-    named = [n for n in listed if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", error)]
+    named = [n for n in dict.fromkeys(listed) if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", error)]
     text = "Your code built, but running it failed"
     if kind:
         text += f" with {kind}"
     if named:
         text += f"; the error names the columns {', '.join(named)}"
-    return text + ". Check the types of the columns you use and the values you compare them with."
+    text += ". Check the types of the columns you use and the values you compare them with."
+    return text + _join_hint(error, listed)
+
+
+def _join_hint(error: str, known: list[str]) -> str:
+    """For a column the error says is missing, of those listed or named by the model's own lines: where it went."""
+    for match in _NOT_FOUND.finditer(error):
+        name = match.group(1) or match.group(2)
+        if name in known:
+            return (
+                f" The frame you used has no column `{name}`: a column made in another frame is there only after you "
+                'join that frame on; join a one-row total with how="cross", then divide.'
+            )
+    return ""
+
+
+def _own_names(part: str) -> list[str]:
+    """The column names the model's lines write themselves: the text in each ``ff.col(...)`` and ``.alias(...)``."""
+    names = []
+    for node in ast.walk(ast.parse(part)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("col", "alias"):
+            names += [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+    return names
+
+
+def _method_call(node: Any, *names: str) -> bool:
+    return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names
+
+
+def _checked(part: str) -> tuple[str, int] | None:
+    """What the check before the run refuses, with its line in the model's lines: a ``unique`` over some columns
+    that may keep any row, or rows cut by ``head`` and then grouped with no ``# Assumes:`` line."""
+    tree = ast.parse(part)
+    for node in ast.walk(tree):
+        if _method_call(node, "unique") and _over_some_columns(node):
+            keep = next((k.value for k in node.keywords if k.arg == "keep"), None)
+            if not (isinstance(keep, ast.Constant) and keep.value in ("first", "last")):
+                return _UNIQUE_ANY, node.lineno
+    cut: set[str] = set()
+    for statement in tree.body:
+        for node in ast.walk(statement):
+            if _method_call(node, "group_by") and _reads_cut_rows(node.func.value, cut) and not _assumptions(part):
+                return (_CUT_NUMBER_UNSAID if _ASSUMES.search(part) else _CUT_UNSAID), node.lineno
+        if isinstance(statement, ast.Assign) and _reads_cut_rows(statement.value, cut):
+            cut |= {t.id for t in statement.targets if isinstance(t, ast.Name)}
+    return None
+
+
+def _over_some_columns(call: ast.Call) -> bool:
+    """A ``unique`` call given a subset of columns; an expression's ``unique()`` takes none."""
+    subset = [k.value for k in call.keywords if k.arg == "subset"] or call.args[:1]
+    return any(not (isinstance(s, ast.Constant) and (s.value is None or isinstance(s.value, bool))) for s in subset)
+
+
+def _reads_cut_rows(node: ast.expr, cut: set[str]) -> bool:
+    return any(_method_call(n, *_LIMITS) or (isinstance(n, ast.Name) and n.id in cut) for n in ast.walk(node))
+
+
+def _nothing_counted(rows: pl.DataFrame) -> bool:
+    """One row whose number cells are all 0 or empty, or whose cells are all empty: what an aggregate gives over no
+    rows."""
+    if rows.height != 1 or not rows.columns:
+        return False
+    cells = rows.row(0, named=True)
+    if all(value is None for value in cells.values()):
+        return True
+    numbers = [c for c in rows.columns if rows.schema[c].is_numeric()]
+    return bool(numbers) and all(cells[c] is None or cells[c] == 0 for c in numbers)
+
+
+def _rows_fed(script: str, user_id: int) -> int | None:
+    """How many rows the frame the script's answer last aggregates holds, counted in the sandbox; ``None`` when the
+    answer aggregates nothing the script can name or the count does not run."""
+    cut = _fed_script(script)
+    if cut is None:
+        return None
+    result = sandbox.run(cut, user_id, rows=1, plan=lambda frame, _schema: frame.select(pl.len().alias("rows")))
+    if result.rows is None or result.rows.shape != (1, 1):
+        return None
+    return int(result.rows.item())
+
+
+def _fed_script(script: str) -> str | None:
+    """The script cut so its last line binds the frame the answer's last ``group_by(...).agg(...)`` reads, following
+    the answer back through the names its lines build on."""
+    try:
+        body = ast.parse(script).body
+    except SyntaxError:
+        return None
+    i: int | None = len(body) - 1
+    while i is not None and isinstance(body[i], ast.Assign):
+        node = body[i].value
+        while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr == "agg" and _method_call(node.func.value, "group_by"):
+                frame = node.func.value.func.value
+                if isinstance(frame, ast.Name):
+                    j = _bound_at(body, i, frame.id)
+                    return None if j is None else "\n".join(ast.unparse(s) for s in body[: j + 1])
+                taken = {n.id for n in ast.walk(ast.parse(script)) if isinstance(n, ast.Name)}
+                fed = next(name for n in range(len(taken) + 1) if (name := f"{_FED}_{n}" if n else _FED) not in taken)
+                return "\n".join([*(ast.unparse(s) for s in body[:i]), f"{fed} = {ast.unparse(frame)}"])
+            node = node.func.value
+        i = _bound_at(body, i, node.id) if isinstance(node, ast.Name) else None
+    return None
+
+
+def _bound_at(body: list[ast.stmt], before: int, name: str) -> int | None:
+    """The index of the last statement before ``before`` that assigns ``name``."""
+    for j in range(before - 1, -1, -1):
+        targets = body[j].targets if isinstance(body[j], ast.Assign) else []
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
+            return j
+    return None
 
 
 def _sources(request: AskRequest) -> list[_Source]:
@@ -709,6 +863,9 @@ def rerun(task_id: int, user_id: int, code: str) -> None:
     elif result.error:
         outcome, detail = "abstain", result.error
         reason = "not_built" if result.flowfile_data is None else "run_failed"
+    elif not result.truncated and _nothing_counted(result.rows) and _rows_fed(code, user_id) == 0:
+        outcome, reason, detail = "abstain", "no_rows_match", None
+        result = replace(result, rows=None)
     else:
         rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
         outcome, reason, detail = "answer", rendered.reason, None

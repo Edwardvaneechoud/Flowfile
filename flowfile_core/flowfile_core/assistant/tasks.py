@@ -280,4 +280,5 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
             "summary": state.get("summary"),
             "questions": state.get("questions") or [],
             "flags": state.get("flags") or [],
+            "not_translated": state.get("not_translated") or [],
         }

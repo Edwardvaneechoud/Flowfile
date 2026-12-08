@@ -1,5 +1,5 @@
-"""The flow behind an answer opens as an unregistered draft holding the answer's nodes; a verdict is kept on the task
-and listed with the caller's own tasks."""
+"""The flow behind an answer opens as an unregistered draft holding the answer's nodes, laid out; a verdict is kept on
+the task and listed with the caller's own tasks; a paste task reads back the parts it did not translate."""
 
 import uuid
 from pathlib import Path
@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai.local_model import code_build
-from flowfile_core.assistant import retention, tasks
+from flowfile_core.assistant import contract, retention, tasks
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as AuthUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
@@ -75,6 +75,8 @@ def test_the_opened_draft_holds_the_nodes_of_the_answers_code(client, tmp_path):
         wanted = sorted(node["type"] for node in built.flowfile_data["nodes"])
         assert wanted == ["group_by", "read", "sort"]
         assert sorted(node.node_type for node in flow.nodes) == wanted
+        x = {node.node_type: node.setting_input.pos_x for node in flow.nodes}
+        assert x["read"] < x["group_by"] < x["sort"]
         assert flow.flow_settings.source_registration_id is None
         with get_db_context() as db:
             assert db.query(FlowRegistration).filter_by(flow_path=flow.flow_settings.path).count() == 0
@@ -118,3 +120,25 @@ def test_a_verdict_is_kept_on_the_task_and_listed(client):
             retention.delete_for_user(db, other_id)
             db.query(User).filter_by(id=other_id).delete()
             db.commit()
+
+
+def test_a_paste_task_reads_back_the_parts_it_did_not_translate(client):
+    with get_db_context() as db:
+        request = {"question": "Make a flow from: SELECT 1"}
+        task = tasks.create(db, owner_id=1, kind="paste_flow", request=request, provider=None, model=None)
+        task_id, task_uuid = task.id, task.task_uuid
+    left_out = ["the nightly refresh by the report job; schedule the flow for it"]
+    tasks.finish(
+        task_id,
+        outcome="proposed",
+        state={"message": "Staged 2 nodes for review.", "not_translated": left_out},
+        result=None,
+        code=None,
+        payload=None,
+        tables=[],
+    )
+
+    read = client.get(f"/ai/assistant/tasks/{task_uuid}").json()
+
+    assert read["kind"] in contract.TASK_KINDS and read["outcome"] in contract.OUTCOMES
+    assert read["not_translated"] == left_out

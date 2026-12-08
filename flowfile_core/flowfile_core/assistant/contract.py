@@ -3,11 +3,12 @@ and reason codes. Plain sets, never a database enum, so a new kind needs no migr
 
 from __future__ import annotations
 
-TASK_KINDS: frozenset[str] = frozenset({"ask", "profile", "fix_run"})
+TASK_KINDS: frozenset[str] = frozenset({"ask", "profile", "fix_run", "paste_flow"})
 
 STATUSES: frozenset[str] = frozenset({"queued", "running", "done", "failed"})
 
-OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused", "explanation"})
+OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused", "explanation", "proposed"})
+"""``proposed``: a change staged for a person to accept or reject."""
 
 TRUST_LABELS: frozenset[str] = frozenset({"new"})
 
@@ -26,11 +27,12 @@ RENDER_REASONS: frozenset[str] = frozenset({"result_not_renderable", "empty_resu
 REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
-        "run_failed", "sandbox_refused", "no_summary",
+        "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match",
     }
 )  # fmt: skip
 """Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
-no usable summary or questions."""
+no usable summary or questions. ``code_check``: code the check before the run refused, as it could state a wrong
+number without saying so. ``no_rows_match``: the last aggregate read no rows, so its 0 or empty value is no answer."""
 
 FLAG_KINDS: frozenset[str] = frozenset({"mostly_empty", "one_value", "mixed_dates", "key_repeats"})
 """What a table's profile says looks off in a column."""
