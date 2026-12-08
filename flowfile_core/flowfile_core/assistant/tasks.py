@@ -2,7 +2,8 @@
 read back by their owner only.
 
 The result rows go into ``result_json`` with ``result_expires_at`` 24 hours ahead, in the same write; :func:`read`
-checks that time itself, since the sweep runs only at startup. A person's verdict is kept in ``state_json``.
+checks that time itself, since the sweep runs only at startup; a profile's values go there too. A person's verdict is
+kept in ``state_json``.
 """
 
 from __future__ import annotations
@@ -241,4 +242,8 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
             "error_message": task.error_message,
             "verdict": state.get("verdict"),
             "created_at": task.created_at.isoformat() if task.created_at else None,
+            "profile": result.get("profile"),
+            "summary": state.get("summary"),
+            "questions": state.get("questions") or [],
+            "flags": state.get("flags") or [],
         }

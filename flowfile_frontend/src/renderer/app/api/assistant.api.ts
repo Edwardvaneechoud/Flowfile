@@ -1,5 +1,6 @@
 // The assistant's routes under /ai/assistant (core's assistant/routes.py): ask about files and
-// catalog tables, read a task, list one's own, open the flow behind an answer, run it again, judge it.
+// catalog tables, profile one, read a task, list one's own, open the flow behind an answer, run it
+// again, judge it.
 import axios from "../services/axios.config";
 
 export type TaskStatus = "queued" | "running" | "done" | "failed";
@@ -35,6 +36,31 @@ export interface SentSource {
   facts: number;
 }
 
+/** One column of a profile, as code computed it from every row. */
+export interface ProfileColumn {
+  name: string;
+  type: string;
+  kept_back: boolean;
+  profiled: boolean;
+  empty?: number;
+  distinct?: number | null;
+  min?: unknown;
+  max?: unknown;
+  top?: { value: unknown; count: number }[];
+}
+
+export interface TableProfile {
+  rows: number;
+  columns: ProfileColumn[];
+}
+
+/** Something code found that looks off in a column. */
+export interface ProfileFlag {
+  kind: "mostly_empty" | "one_value" | "mixed_dates" | "key_repeats";
+  column: string;
+  text: string;
+}
+
 export interface TaskVerdict {
   verdict: Verdict;
   note: string | null;
@@ -55,7 +81,12 @@ export interface AssistantTask {
   table: ResultTable | null;
   code: string | null;
   tables: { path?: string; table_id?: number; name?: string | null }[];
-  sent: { sources?: SentSource[] } | null;
+  sent: {
+    sources?: SentSource[];
+    values?: boolean;
+    columns?: string[];
+    columns_kept_back?: number;
+  } | null;
   reason: string | null;
   message: string | null;
   next_step: string | null;
@@ -68,6 +99,11 @@ export interface AssistantTask {
   error_message: string | null;
   verdict: TaskVerdict | null;
   created_at: string | null;
+  // A profile's: the values for 24 hours, the model's summary and questions, the flags.
+  profile?: TableProfile | null;
+  summary?: ModelText | null;
+  questions?: ModelText[];
+  flags?: ProfileFlag[];
 }
 
 export interface TaskSummary {
@@ -91,11 +127,24 @@ export interface AskBody {
   model: string | null;
 }
 
+/** One file or one catalog table to profile. */
+export interface ProfileBody {
+  file: string | null;
+  table_id: number | null;
+  send_values: boolean;
+  provider: string;
+  model: string | null;
+}
+
 const BASE = "/ai/assistant";
 
 export class AssistantApi {
   static async ask(body: AskBody): Promise<{ id: string; status: TaskStatus }> {
     return (await axios.post(`${BASE}/ask`, body)).data;
+  }
+
+  static async profile(body: ProfileBody): Promise<{ id: string; status: TaskStatus }> {
+    return (await axios.post(`${BASE}/profile`, body)).data;
   }
 
   static async task(id: string): Promise<AssistantTask> {

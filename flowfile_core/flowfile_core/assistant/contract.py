@@ -3,7 +3,7 @@ and reason codes. Plain sets, never a database enum, so a new kind needs no migr
 
 from __future__ import annotations
 
-TASK_KINDS: frozenset[str] = frozenset({"ask"})
+TASK_KINDS: frozenset[str] = frozenset({"ask", "profile"})
 
 STATUSES: frozenset[str] = frozenset({"queued", "running", "done", "failed"})
 
@@ -26,10 +26,14 @@ RENDER_REASONS: frozenset[str] = frozenset({"result_not_renderable", "empty_resu
 REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
-        "run_failed", "sandbox_refused",
+        "run_failed", "sandbox_refused", "no_summary",
     }
 )  # fmt: skip
-"""Why a task gave no answer: the renderer's reasons and the engine's."""
+"""Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
+no usable summary or questions."""
+
+FLAG_KINDS: frozenset[str] = frozenset({"mostly_empty", "one_value", "mixed_dates", "key_repeats"})
+"""What a table's profile says looks off in a column."""
 
 ERROR_CODES: frozenset[str] = frozenset({"internal"})
 """Why a task failed: something nobody expected went wrong."""

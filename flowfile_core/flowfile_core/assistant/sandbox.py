@@ -11,7 +11,8 @@ The desktop form. :func:`run` takes the code and the person it runs for and answ
 4. The graph lives for the call (``ephemeral_graph._ephemeral_graph``: a fresh flow id, never handed to the flow
    handler, so no tab, feed event or run record), every node stamped with the person, in Performance mode on the
    default backend, and runs with ``commit_sources=False`` inside ``registry.acting_for``.
-5. One capped read (``bounded.capped_rows``) of the frame the code's last assignment binds.
+5. One capped read (``bounded.capped_rows``) of the frame the code's last assignment binds, or of the aggregate a
+   caller's ``plan`` builds over it.
 
 A timer stops the run and the read once :data:`WALL_SECONDS` have passed since the call began. Where sharing is on,
 the frame's catalog lookups check no grant, so the sandbox refuses to run there.
@@ -25,6 +26,7 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -64,6 +66,9 @@ REFUSED_FF_NAMES: dict[str, str] = {
 }
 """Simple build's refused ``ff.<name>`` set, less the catalog table read the sandbox runs."""
 
+Plan = Callable[[pl.LazyFrame, pl.Schema], pl.LazyFrame]
+"""A plan built over the last frame and its schema, read in its place (an aggregate of one row, say)."""
+
 _SCHEME = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]+://")
 _ON_A_SERVER = "The assistant's sandbox runs on a desktop only"
 
@@ -88,9 +93,9 @@ class SandboxResult:
     flowfile_data: dict[str, Any] | None = None
 
 
-def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS) -> SandboxResult:
+def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS, plan: Plan | None = None) -> SandboxResult:
     """Run the FlowFrame ``code`` for ``user_id`` and read at most ``rows`` (at most :data:`MAX_ROWS`) of the frame
-    its last assignment binds."""
+    its last assignment binds; with ``plan``, of the plan it builds from that frame and its schema."""
     if sharing.sharing_enabled():
         return SandboxResult(refusal=_ON_A_SERVER)
     started = time.monotonic()
@@ -114,7 +119,7 @@ def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS) -> SandboxResult:
     if node_id is None:
         refusal = f"`{name}` is not a frame; assign the answer last"
         return SandboxResult(refusal=refusal, flowfile_data=built.flowfile_data)
-    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started)
+    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan)
     return replace(result, node_id=node_id, flowfile_data=built.flowfile_data)
 
 
@@ -195,8 +200,11 @@ class _Clock:
             return not self.fired
 
 
-def _run_graph(flowfile_data: dict[str, Any], node_id: int, user_id: int, n: int, started: float) -> SandboxResult:
-    """Build the payload on a graph that lives for the call, run it and read ``n`` rows of node ``node_id``."""
+def _run_graph(
+    flowfile_data: dict[str, Any], node_id: int, user_id: int, n: int, started: float, plan: Plan | None = None
+) -> SandboxResult:
+    """Build the payload on a graph that lives for the call, run it and read ``n`` rows of node ``node_id``, or of
+    ``plan`` over it."""
     stopped = SandboxResult(refusal=f"The run took longer than {WALL_SECONDS:.0f} seconds and was stopped")
     remaining = WALL_SECONDS - (time.monotonic() - started)
     if remaining <= 0:
@@ -227,7 +235,10 @@ def _run_graph(flowfile_data: dict[str, Any], node_id: int, user_id: int, n: int
                     read_id = f"sandbox_{uuid.uuid4().hex}"
                     if not clock.reading(backend, read_id):
                         return stopped
-                    table, truncated = capped_rows(backend, engine.data_frame, n, result_id=read_id)
+                    frame = engine.data_frame
+                    if plan is not None:
+                        frame = plan(frame.lazy(), engine.polars_schema())
+                    table, truncated = capped_rows(backend, frame, n, result_id=read_id)
                     if clock.fired:
                         return stopped
             finally:

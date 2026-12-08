@@ -5,6 +5,7 @@ sharing is on, for a signed-in person. No trailing slashes, and never a 401 of t
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. ``GET /tasks``
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
+``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_pro
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.providers import UnknownProviderError, is_resolvable_provider, resolvable_provider_names
-from flowfile_core.assistant import ask, contract, tasks
+from flowfile_core.assistant import ask, contract, profile, tasks
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
@@ -61,25 +62,34 @@ def _checked_file(path: str, user_id: int) -> str:
     return checked
 
 
+def _known_provider(name: str) -> None:
+    if not is_resolvable_provider(name):
+        detail = f"Unknown provider {name!r}; supported: {resolvable_provider_names()}"
+        raise HTTPException(status_code=404, detail=detail)
+
+
+def _configured_provider(db: Any, user_id: int, name: str, model: str | None) -> Any:
+    try:
+        return get_configured_provider(db, user_id, name, surface=ask.SURFACE, model=model)
+    except ProviderNotConfiguredError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UnknownProviderError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
+    table = _readable_table(db, user, table_id)
+    columns = [(c.name, c.dtype) for c in table.schema_columns]
+    return ask.TableSource(table.id, table.name, table.qualified_name, table.namespace_id, columns)
+
+
 def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     """The sources and the provider checked, and the task written, on one session closed before the model call."""
-    if not is_resolvable_provider(body.provider):
-        raise HTTPException(
-            status_code=404, detail=f"Unknown provider {body.provider!r}; supported: {resolvable_provider_names()}"
-        )
+    _known_provider(body.provider)
     with get_db_context() as db:
-        tables = []
-        for table_id in body.table_ids:
-            table = _readable_table(db, user, table_id)
-            columns = [(c.name, c.dtype) for c in table.schema_columns]
-            tables.append(ask.TableSource(table.id, table.name, table.qualified_name, table.namespace_id, columns))
+        tables = [_table_source(db, user, table_id) for table_id in body.table_ids]
         files = [_checked_file(path, user.id) for path in body.files]
-        try:
-            provider = get_configured_provider(db, user.id, body.provider, surface=ask.SURFACE, model=body.model)
-        except ProviderNotConfiguredError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except UnknownProviderError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        provider = _configured_provider(db, user.id, body.provider, body.model)
         task = tasks.create(
             db,
             owner_id=user.id,
@@ -108,6 +118,52 @@ async def ask_route(
         raise HTTPException(status_code=422, detail=f"Ask about at most {ask.MAX_SOURCES} files and tables at once.")
     task_id, task_uuid, provider, request = await asyncio.to_thread(_prepare, current_user, body)
     background_tasks.add_task(ask.run_task, task_id, current_user, provider, request)
+    return {"id": task_uuid, "status": "queued"}
+
+
+class ProfileIn(BaseModel):
+    """One file or one catalog table to profile; ``send_values`` as for an ask."""
+
+    file: str | None = Field(default=None, min_length=1)
+    table_id: int | None = Field(default=None, ge=1)
+    send_values: bool = True
+    provider: str = Field(min_length=1)
+    model: str | None = None
+
+
+def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile.ProfileRequest]:
+    """The source and the provider checked, and the task written, as :func:`_prepare` does for an ask."""
+    _known_provider(body.provider)
+    with get_db_context() as db:
+        if body.table_id is not None:
+            request = profile.ProfileRequest(table=_table_source(db, user, body.table_id), send_values=body.send_values)
+        else:
+            request = profile.ProfileRequest(file=_checked_file(body.file, user.id), send_values=body.send_values)
+        provider = _configured_provider(db, user.id, body.provider, body.model)
+        task = tasks.create(
+            db,
+            owner_id=user.id,
+            kind="profile",
+            request={**body.model_dump(), "question": f"What's in {profile.source_name(request)}?"},
+            provider=provider.name,
+            model=getattr(provider, "model", None),
+        )
+        return task.id, task.task_uuid, provider, request
+
+
+@router.post("/profile")
+async def profile_route(
+    body: ProfileIn, background_tasks: BackgroundTasks, current_user=Depends(get_current_active_user)
+) -> dict[str, Any]:
+    """Start a profile of one file or table; answers ``{id, status}`` and profiles it after the response.
+
+    422 neither or both of ``file`` and ``table_id``, or a file that is not CSV, Excel or Parquet · otherwise as
+    ``POST /ask``.
+    """
+    if (body.file is None) == (body.table_id is None):
+        raise HTTPException(status_code=422, detail="Name one file or one catalog table to profile.")
+    task_id, task_uuid, provider, request = await asyncio.to_thread(_prepare_profile, current_user, body)
+    background_tasks.add_task(profile.run_task, task_id, current_user, provider, request)
     return {"id": task_uuid, "status": "queued"}
 
 

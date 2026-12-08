@@ -1,5 +1,5 @@
-// The one answer the dock's card shows, followed until its task ends, and the files dropped on the
-// dock as the question's sources. Kept outside the dock so closing it loses neither.
+// The one answer or profile the dock's card shows, followed until its task ends, and the files
+// dropped on the dock as the question's sources. Kept outside the dock so closing it loses neither.
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
@@ -7,6 +7,7 @@ import {
   refusalText,
   type AskBody,
   type AssistantTask,
+  type ProfileBody,
   type Verdict,
 } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
@@ -62,22 +63,29 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     }
   };
 
-  const ask = async (body: AskBody): Promise<void> => {
+  const begin = async (send: () => Promise<{ id: string }>, failure: string): Promise<void> => {
     const token = ++followed;
     error.value = null;
     task.value = null;
     sending.value = true;
     try {
-      const started = await AssistantApi.ask(body);
+      const started = await send();
       if (token !== followed) return;
       sending.value = false;
       await follow(started.id, token, Date.now());
     } catch (err) {
-      if (token === followed) error.value = refusalText(err, "The question could not be sent.");
+      if (token === followed) error.value = refusalText(err, failure);
     } finally {
       if (token === followed) sending.value = false;
     }
   };
+
+  const ask = (body: AskBody): Promise<void> =>
+    begin(() => AssistantApi.ask(body), "The question could not be sent.");
+
+  /** "What's in this table?": a profile of one file or table, followed like an answer. */
+  const profile = (body: ProfileBody): Promise<void> =>
+    begin(() => AssistantApi.profile(body), "The profile could not be started.");
 
   const show = async (id: string): Promise<void> => {
     const token = ++followed;
@@ -155,6 +163,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     uploading,
     rerunning,
     ask,
+    profile,
     show,
     clear,
     judge,

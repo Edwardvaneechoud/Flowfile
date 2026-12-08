@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // The dock's "Ask your data" mode: a question over the catalog tables in context and the files
-// dropped or picked here, the answer card, and the person's earlier answers.
+// dropped or picked here, "What's in this table?" for the one source there, the answer card, and
+// the person's earlier answers.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { AssistantApi, refusalText, type TaskSummary } from "../../api/assistant.api";
@@ -46,12 +47,58 @@ const canAsk = computed(
     askStore.uploading === 0,
 );
 const status = computed(() => {
-  if (askStore.sending) return "Sending the question…";
+  if (askStore.sending) return "Sending…";
   const task = askStore.task;
   if (task?.status === "queued") return "Waiting to start…";
+  if (task?.status === "running" && task.kind === "profile") {
+    return "Counting every column and writing a summary…";
+  }
   if (task?.status === "running") return "Writing a flow and running it…";
   return "";
 });
+
+// "What's in this table?" profiles the one file or table in the dock.
+const oneSource = computed(() => {
+  if (sourceCount.value !== 1) return null;
+  const [table] = props.tables;
+  if (table) return { file: null, table_id: table.id, noun: "table" };
+  return { file: askStore.files[0].path, table_id: null, noun: "file" };
+});
+const canProfile = computed(
+  () => ready.value && oneSource.value !== null && !askStore.waiting && askStore.uploading === 0,
+);
+
+const profileSource = async (): Promise<void> => {
+  const source = oneSource.value;
+  if (!source || !canProfile.value) return;
+  const { provider, model } = settings.resolveSurface("assistant_ask");
+  if (!provider) return;
+  listing.value = false;
+  await askStore.profile({
+    file: source.file,
+    table_id: source.table_id,
+    send_values: settings.sendsData,
+    provider,
+    model,
+  });
+};
+
+// A question a profile suggests is asked about that profile's own file or table.
+const askNext = async (text: string): Promise<void> => {
+  const task = askStore.task;
+  if (!task || !ready.value || askStore.waiting) return;
+  const { provider, model } = settings.resolveSurface("assistant_ask");
+  if (!provider) return;
+  listing.value = false;
+  await askStore.ask({
+    question: text,
+    files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
+    table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
+    send_values: settings.sendsData,
+    provider,
+    model,
+  });
+};
 
 const accept = ASK_SUFFIXES.join(",");
 
@@ -179,6 +226,16 @@ const openSettings = (): void => {
         data-testid="ask-file-input"
         @change="onPicked"
       />
+      <button
+        v-if="oneSource"
+        type="button"
+        class="ask-panel__link"
+        :disabled="!canProfile"
+        data-testid="ask-profile"
+        @click="profileSource"
+      >
+        What's in this {{ oneSource.noun }}?
+      </button>
       <p v-if="sourceCount === 0" class="ask-panel__hint ask-panel__hint--block">
         Drop a CSV, Excel or Parquet file on the assistant, or open a table in the catalog.
       </p>
@@ -230,6 +287,7 @@ const openSettings = (): void => {
           @open="openFlow"
           @rerun="askStore.rerun"
           @judge="askStore.judge"
+          @ask="askNext"
         />
       </template>
       <p v-if="askStore.error" class="ask-panel__error" data-testid="ask-error">
@@ -461,5 +519,10 @@ const openSettings = (): void => {
   font: inherit;
   font-size: var(--font-size-xs);
   cursor: pointer;
+}
+
+.ask-panel__link:disabled {
+  color: var(--color-text-tertiary);
+  cursor: default;
 }
 </style>
