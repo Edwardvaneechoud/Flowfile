@@ -168,7 +168,8 @@ describe("SaveDialog's Catalog tab for a flow filed in a schema", () => {
     expect(text(primary(host))).toBe("Move to Finance.archive");
     expect(text(byTestId(host, "save-dialog-copy"))).toBe("Save a copy");
     expect(text(byTestId(host, "save-dialog-move-hint"))).toContain(
-      "Moves this flow to Finance.archive. It stays the same flow",
+      "Moves this flow to Finance.archive. It stays the same flow, with its runs, schedules and file. Save a " +
+        "copy makes a new flow there instead.",
     );
 
     await click(host, "save-dialog-catalog-save");
@@ -189,6 +190,28 @@ describe("SaveDialog's Catalog tab for a flow filed in a schema", () => {
     expect(mocks.updateFlow).not.toHaveBeenCalled();
     expect(mocks.saveFlowSilent).not.toHaveBeenCalled();
     expect(completed).toEqual([77]);
+  });
+
+  it("offers no move under another name, says a move keeps the name, and saves a new flow", async () => {
+    mocks.getFlowSettings.mockResolvedValue({
+      source_registration_id: 4,
+      path: "/home/u/.flowfile/flows/42_daily-orders.yaml",
+      display_name: "orders-renamed",
+      name: "orders-renamed",
+    });
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(text(primary(host))).toBe("Save to Catalog");
+    expect(byTestId(host, "save-dialog-copy")).toBeNull();
+    expect(byTestId(host, "save-dialog-move-hint")).toBeNull();
+    expect(text(byTestId(host, "save-dialog-rename-hint"))).toBe(
+      "Saving under another name makes a new flow. To move this flow, keep its name daily-orders.",
+    );
+
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.updateFlow).not.toHaveBeenCalled();
+    expect(mocks.saveFlowToCatalog).toHaveBeenCalledWith(42, "orders-renamed", 12);
   });
 
   it("offers no move into a schema that holds a flow of the same name", async () => {
@@ -229,7 +252,7 @@ describe("SaveDialog's move when the save after it fails", () => {
     expect(mocks.updateFlow).toHaveBeenCalledWith(4, { namespace_id: 12 });
     expect(mocks.error).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: "Flow moved to Finance.archive, but saving it failed: Disk full.",
+        message: "Flow moved to Finance.archive, but it was not saved. Disk full.",
       }),
     );
     expect(completed).toEqual([]);

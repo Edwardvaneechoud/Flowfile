@@ -110,8 +110,17 @@
                   data-testid="save-dialog-move-hint"
                 >
                   Moves this flow to <strong>{{ selectedNamespaceLabel }}</strong
-                  >. It stays the same flow, with its runs, schedules and file; Save a copy makes a
+                  >. It stays the same flow, with its runs, schedules and file. Save a copy makes a
                   new flow there instead.
+                </span>
+                <span
+                  v-else-if="renamesInMove"
+                  class="form-hint"
+                  data-testid="save-dialog-rename-hint"
+                >
+                  Saving under another name makes a new flow. To move this flow, keep its name
+                  <code>{{ ownRegistrationName }}</code
+                  >.
                 </span>
                 <span v-else-if="nameCollisionFlow" class="form-hint collision-hint">
                   A flow named <code>{{ nameCollisionFlow.name }}</code> already exists here.
@@ -460,8 +469,8 @@ const selectedNamespaceLabel = computed(
   () => selectedNamespacePath.value || selectedNamespaceName.value || "the selected schema",
 );
 
-// A flow filed in one schema, saved into another under a free name, moves there and stays the same flow.
-const movesFlow = computed(
+// A flow filed in one schema, saved into another that does not hold its name, under the same name.
+const intoOtherSchema = computed(
   () =>
     ownRegistrationId.value !== null &&
     ownNamespaceId.value !== null &&
@@ -471,6 +480,14 @@ const movesFlow = computed(
     nameCollisionFlow.value === null &&
     normalizedCatalogName.value.length > 0,
 );
+
+// A move keeps the flow's name: a hub that holds the flow moves it under the name it has.
+const movesFlow = computed(
+  () => intoOtherSchema.value && normalizedCatalogName.value === ownRegistrationName.value,
+);
+
+// Another schema under another name saves a new flow, so the dialog says how to move this one instead.
+const renamesInMove = computed(() => intoOtherSchema.value && !movesFlow.value);
 
 const catalogPrimaryLabel = computed(() => {
   if (movesFlow.value) {
@@ -531,8 +548,6 @@ const handleMove = async () => {
   const registrationId = ownRegistrationId.value as number;
   const target = selectedNamespaceLabel.value;
   const body: FlowRegistrationUpdate = { namespace_id: selectedNamespaceId.value };
-  const name = normalizedCatalogName.value;
-  if (name && name !== ownRegistrationName.value) body.name = name;
   try {
     await CatalogApi.updateFlow(registrationId, body);
   } catch (error: any) {
@@ -548,7 +563,7 @@ const handleMove = async () => {
   } catch (error: any) {
     console.error("Error saving moved flow:", error);
     ElMessage.error({
-      message: `Flow moved to ${target}, but saving it failed: ${catalogSaveErrorMessage(error, "no reason given")}`,
+      message: `Flow moved to ${target}, but it was not saved. ${catalogSaveErrorMessage(error, "No reason was given.")}`,
       duration: 5000,
     });
   }
