@@ -462,6 +462,21 @@ describe("pickers by place and reach", () => {
       expect(writerDefault(options)?.full).toBe("main.team");
     });
 
+    it("greys a schema the catalog marks can_write false, even one the person manages", () => {
+      const tree = [
+        hubCatalog(10, "finance", [
+          { id: -11, name: "finance", access: MANAGE },
+          { id: -12, name: "finance_main", access: MANAGE, can_write: false },
+        ]),
+      ];
+      const options = namespaceOptions(tree);
+      expect(options.map((o) => [o.full, o.writable, o.readOnly, writeBlock(o)])).toEqual([
+        ["finance.finance", true, false, null],
+        ["finance.finance_main", false, true, READ_ONLY],
+      ]);
+      expect(hubDefaultSchema(options)?.full).toBe("finance.finance");
+    });
+
     it("never greys a schema of this machine's own, whatever grant it carries", () => {
       const tree = [
         ns({
