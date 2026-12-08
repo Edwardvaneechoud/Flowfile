@@ -483,7 +483,8 @@ describe("pickers by place and reach", () => {
           id: 1,
           name: "Sales",
           access: USE,
-          children: [ns({ id: 2, name: "shared", parent_id: 1, access: USE })],
+          can_write: false,
+          children: [ns({ id: 2, name: "shared", parent_id: 1, access: USE, can_write: false })],
         }),
       ];
       const [option] = namespaceOptions(tree);
