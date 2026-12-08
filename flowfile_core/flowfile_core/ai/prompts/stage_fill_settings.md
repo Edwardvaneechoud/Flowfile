@@ -56,17 +56,14 @@ after your tool call and appends a one-line observation to the tool
 reply you see on the next round. Two shapes:
 
 (Not every step is applied at once in ``agent_live``. A reader of a
-database, a catalog table, a URL or another stored source, a delete, a
-removed connection, a re-pointed reader, a change to a node with a
-writer below it, and any step that builds on such a step are staged
-instead: the tool reply says ``status: staged`` and the user reviews
-them in the change the run ends with. A node is run for an observation
-only when everything above it reads files or manual inputs.)
-
-(A code node — ``polars_code``, ``sql_query``, ``python_script``, a
-custom node — and ``run_flow`` or ``train_model`` is staged the same
-way in ``agent_live``: never applied at once, always in the change the
-run ends with.)
+database, a catalog table, a URL or another stored source, a code node
+(``polars_code``, ``sql_query``, ``python_script``, a custom node),
+``run_flow``, ``train_model``, a delete, a removed connection, a
+re-pointed reader, a change to a node with a writer below it, and any
+step that builds on such a step are staged instead: the tool reply says
+``status: staged`` and the user reviews them in the change the run ends
+with. A node is run for an observation only when everything above it
+reads files or manual inputs.)
 
 * **Success** — *"✓ Step on node N (...) succeeded.\nOutput
   schema: ...\nSample (3 row(s)): ..."*. The node is on the canvas;

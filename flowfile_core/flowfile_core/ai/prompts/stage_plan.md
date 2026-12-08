@@ -202,15 +202,10 @@ User asked a question; will respond without staging changes.
   authorized to stage these — describe the writer the user could
   add manually if relevant in the *Edge cases / caveats* section,
   but don't put it in your numbered plan.
-* **Code nodes and nodes that run other work** (``polars_code``,
-  ``sql_query``, ``python_script``, custom nodes, ``run_flow``,
-  ``train_model``). The agent isn't authorized to stage these either;
-  plan the step with transformation nodes, or describe it as a caveat.
-* **Correction to the bullet above.** ``polars_code``, ``sql_query``,
-  ``run_flow``, ``train_model`` and custom nodes that do not write may be
-  planned and staged again, and an existing ``python_script`` node may be
-  changed or deleted; the user reviews each one before it is applied.
-  Adding a new ``python_script`` node stays out of the plan.
+* **A new ``python_script`` node** (changing or deleting an existing
+  one is fine). ``polars_code``, ``sql_query``, ``run_flow``,
+  ``train_model`` and custom nodes that do not write may be planned and
+  staged; the user reviews each one before it is applied.
 * **Settings-level detail.** *Don't* say *"group_by city
   aggregating customer_id with count and renaming to
   customer_count"* in the plan body; the fill_settings stage
