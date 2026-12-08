@@ -541,15 +541,18 @@ def build_tool_catalog(*, surface: str | None = None) -> list[ToolSpec]:
     Raises ``KeyError`` for unknown surface names so callers get a hard
     failure rather than a silently empty catalog.
     """
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai import node_policy
 
     catalog = _full_catalog()
+    add_prefix = mcp_tool_name("graph", "add_")
 
     def _strip_writers(tools: list[ToolSpec]) -> list[ToolSpec]:
-        blocked_names = {
-            mcp_tool_name("graph", f"add_{nt}") for nt in AGENT_BLOCKED_NODE_TYPES
-        }
-        return [tool for tool in tools if tool.name not in blocked_names]
+        # Every node type the node policy refuses (writers, code, custom nodes, ...), not only writers.
+        return [
+            tool
+            for tool in tools
+            if not (tool.name.startswith(add_prefix) and node_policy.refused(tool.name[len(add_prefix) :], "add", {}))
+        ]
 
     if surface is None:
         return catalog

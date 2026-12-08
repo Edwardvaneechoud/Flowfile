@@ -200,6 +200,7 @@ def test_unknown_columns_refusal(call_kwargs: dict[str, Any]) -> None:
 
 
 def test_dynamic_node_dry_run_cache(call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]]) -> None:
+    """A code node is refused by the node policy before any dry run reaches the kernel."""
     flow = _flow_with_orders()
     cache = DryRunCache()
     code = "main.select(['order_id', 'amount'])"
@@ -221,23 +222,9 @@ def test_dynamic_node_dry_run_cache(call_kwargs: dict[str, Any], stub_kernel: li
         mode="stage",  # avoid mutating the real graph for this assertion focus
         **call_kwargs,
     )
-    assert first.status == "staged"
-    assert first.predicted_output_schema is not None
-    assert len(stub_kernel) == 1
-
-    polars_settings_2 = polars_settings.model_copy(update={"node_id": 11})
-    second = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name="flowfile.graph.add_polars_code",
-        tool_args=polars_settings_2.model_dump(mode="json"),
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        flow=flow,
-        dry_run_cache=cache,
-        mode="stage",
-        **call_kwargs,
-    )
-    assert second.status == "staged"
-    assert len(stub_kernel) == 1, "second identical call should hit cache"
+    assert first.status == "rejected"
+    assert first.refusal_reason == "node_policy"
+    assert len(stub_kernel) == 0
 
 
 # 4. Source target via mirror-graph (no upstream needed)
@@ -291,8 +278,7 @@ def test_network_egress_refusal(call_kwargs: dict[str, Any], stub_kernel: list[d
         **call_kwargs,
     )
     assert result.status == "rejected"
-    assert result.refusal_reason == "network_egress"
-    assert "requests" in (result.refusal_detail or "")
+    assert result.refusal_reason == "node_policy"
     assert len(stub_kernel) == 0, "egress-flagged code must not reach the kernel"
     assert flow.get_node(20) is None
 
@@ -331,12 +317,7 @@ def test_polars_code_with_import_refuses_with_guidance(
         **call_kwargs,
     )
     assert result.status == "rejected"
-    assert result.refusal_reason == "polars_code_import_forbidden"
-    detail = result.refusal_detail or ""
-    detail_lower = detail.lower()
-    assert "import" in detail_lower
-    assert "already" in detail_lower or "available" in detail_lower
-    assert "``pl``" in detail or "`pl`" in detail
+    assert result.refusal_reason == "node_policy"
     assert len(stub_kernel) == 0, "import-rejected code must not reach the kernel"
     assert flow.get_node(20) is None
 
@@ -1817,7 +1798,7 @@ def test_update_node_settings_network_egress_refusal(
         **call_kwargs,
     )
     assert result.status == "rejected"
-    assert result.refusal_reason == "network_egress"
+    assert result.refusal_reason == "node_policy"
     assert len(stub_kernel) == 0, "egress-flagged code must not reach the kernel"
 
 

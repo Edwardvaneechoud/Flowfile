@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
@@ -182,7 +182,7 @@ def _handle_add_node(
     # call name (or a future regression could re-expose the tool);
     # refuse here so the safety property holds regardless of how the
     # call reached us.
-    if node_type in safety.AGENT_BLOCKED_NODE_TYPES:
+    if node_type in node_policy.WRITER_TYPES:
         return _reject_and_audit(
             tool_name=tool_name,
             tool_args=redacted_args,
@@ -197,8 +197,20 @@ def _handle_add_node(
                 "cannot be staged by the agent — the user adds these "
                 "manually. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
-                "polars_code, select, …) for the next step."
+                "polars_code, select, …) for the next step. "
+                "Code nodes (polars_code, sql_query, python_script), run_flow, "
+                "train_model and custom nodes are refused as well."
             ),
+        )
+    if node_policy.refused(node_type, "add", tool_args):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=node_policy.refusal_detail(node_type, "add"),
         )
 
     settings_cls = get_settings_class_for_node_type(node_type)

@@ -6,24 +6,32 @@ all three endpoints through the parent ``ai_router``.
 
 Three endpoints:
 
-* ``POST /ai/diff/stage`` — register a
-  :class:`flowfile_core.ai.diff.GraphDiff` composed from a list of
-  staged tool results. Returns the server-generated ``diff_id``.
+* ``POST /ai/diff/stage`` — replay a list of staged tool results through
+  the executor (``execute_tool_call(mode="stage")``) as the caller and
+  register the :class:`flowfile_core.ai.diff.GraphDiff` the replay
+  builds, owned by the caller. Settings, audit ids and ``user_id`` the
+  client sent are never taken as given. Returns the ``diff_id``.
 * ``POST /ai/diff/{diff_id}/accept`` — drift check, atomic apply via
   :func:`flowfile_core.ai.diff.apply_diff`, and one-transaction flip
-  of every collected ``audit_id`` to ``"accepted"`` via
+  of every collected ``audit_id`` of the caller's to ``"accepted"`` via
   :func:`flowfile_core.ai.audit.update_diff_action`.
 * ``POST /ai/diff/{diff_id}/reject`` — flip every collected
-  ``audit_id`` to ``"rejected"``, pop from the store, no graph
-  mutation.
+  ``audit_id`` of the caller's to ``"rejected"``, pop from the store,
+  no graph mutation.
+
+A diff is accepted or rejected only by its owner; anyone else, and every
+caller of a diff with no owner, gets the same 404 as an unknown id.
 
 Error mapping:
 
-* ``404`` — unknown ``diff_id``; flow not found.
-* ``409`` — drift detected before mutation (diff stays in store).
-* ``422`` — Pydantic validation; cross-flow id mismatch; staged-diff
-  inconsistency (staged connection references a node id that's
-  neither live nor in the diff's additions; diff stays in store);
+* ``404`` — unknown ``diff_id`` or another person's; flow not found.
+* ``409`` — drift detected before mutation: a referenced node is
+  missing, or a node the diff modifies or deletes was edited since
+  staging (diff stays in store).
+* ``422`` — Pydantic validation; cross-flow id mismatch; a staged op the
+  executor refuses on replay; an op the node policy refuses at accept;
+  staged-diff inconsistency (staged connection references a node id
+  that's neither live nor in the diff's additions; diff stays in store);
   mid-batch raise (graph is rolled back; diff stays in store so user
   can fix-and-retry).
 * ``503`` — ``FEATURE_FLAG_AI`` off (inherited router-level).
@@ -40,6 +48,8 @@ from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import audit, diff, sessions
+from flowfile_core.ai.tools.dry_run import DryRunCache
+from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import SessionLocal, get_db
 
@@ -51,6 +61,7 @@ _ADD_PREFIX = "flowfile.graph.add_"
 _CONNECT_NAME = "flowfile.graph.connect"
 _DELETE_NODE_NAME = "flowfile.graph.delete_node"
 _DELETE_CONNECTION_NAME = "flowfile.graph.delete_connection"
+_UPDATE_SETTINGS_NAME = "flowfile.graph.update_node_settings"
 
 
 # Request / response shapes
@@ -129,45 +140,119 @@ def _resolve_flow(flow_id: int, user_id: int):
     return flow
 
 
-def _bin_staged_results(staged: list[StagedToolResult]) -> diff.GraphDiff:
-    """Bin staged results into the four :class:`GraphDiff` buckets.
+def _flat_connection(connection: Any) -> dict[str, Any]:
+    """A staged ``NodeConnection`` dump as the flat arguments the connect tools take."""
+    if not isinstance(connection, dict):
+        raise ValueError("a connection payload must be an object")
+    to_side = connection.get("input_connection") or {}
+    from_side = connection.get("output_connection") or {}
+    return {
+        "from_node_id": from_side.get("node_id"),
+        "to_node_id": to_side.get("node_id"),
+        "input_class": to_side.get("connection_class", "input-0"),
+        "output_class": from_side.get("connection_class", "output-0"),
+    }
 
-    Thin route-layer adapter around
-    :func:`flowfile_core.ai.diff.bundle_staged_results`: converts the
-    ``StagedToolResult`` route models into the public
-    :class:`flowfile_core.ai.diff.StagedToolEntry` shape and maps any
-    ``ValueError`` from the bundler to ``HTTPException(422)``. The
-    bundler itself is shared with the planner (which builds diffs
-    without going through the HTTP route).
+
+def _as_tool_call(entry: StagedToolResult) -> tuple[dict[str, Any], InsertionContext]:
+    """The tool arguments and insertion context a staged payload describes, for replaying it through the executor."""
+    payload = entry.staged_node_payload
+    if entry.tool_name.startswith(_ADD_PREFIX):
+        settings = payload.get("settings")
+        if not isinstance(settings, dict):
+            raise ValueError(f"{entry.tool_name}: the payload holds no settings object")
+        context = diff.StagedInsertionContext(**(payload.get("insertion_context") or {}))
+        return dict(settings), InsertionContext(**context.model_dump())
+    if entry.tool_name == _UPDATE_SETTINGS_NAME:
+        if payload.get("kind") != "modification":
+            raise ValueError(f"update_node_settings payload missing kind='modification': {payload!r}")
+        return {"node_id": payload.get("node_id"), "settings": payload.get("new_settings") or {}}, InsertionContext()
+    if entry.tool_name == _CONNECT_NAME:
+        return _flat_connection(payload.get("connection")), InsertionContext()
+    if entry.tool_name == _DELETE_NODE_NAME:
+        return {"node_id": payload.get("delete_node_id")}, InsertionContext()
+    if entry.tool_name == _DELETE_CONNECTION_NAME:
+        return _flat_connection(payload.get("delete_connection")), InsertionContext()
+    if entry.tool_name.startswith(_GRAPH_PREFIX):
+        raise ValueError(f"unsupported graph op for diff staging: {entry.tool_name!r}")
+    raise ValueError(f"diff staging only accepts flowfile.graph.* tools; got {entry.tool_name!r}")
+
+
+def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[diff.StagedToolEntry]:
+    """Run each staged op through the executor in stage mode as ``user_id``, in order.
+
+    The executor validates, stamps the caller on every node and applies the node policy, and writes its own audit
+    rows; the client's settings, audit ids and ``user_id`` are never kept. Raises ``HTTPException(422)`` for the
+    first op that does not parse or that the executor refuses.
     """
-    entries = [
-        diff.StagedToolEntry(
+    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
+
+    cache = DryRunCache()
+    entries: list[diff.StagedToolEntry] = []
+    staged_ids: list[int] = []
+    modified_ids: list[int] = []
+    staged_schemas: dict[int, list[Any]] = {}
+    for index, entry in enumerate(body.staged_results):
+        try:
+            tool_args, context = _as_tool_call(entry)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        result = execute_tool_call(
+            flow_id=flow.flow_id,
             tool_name=entry.tool_name,
-            audit_id=entry.audit_id,
-            staged_node_payload=entry.staged_node_payload,
+            tool_args=tool_args,
+            insertion_context=context,
+            session_id=body.session_id,
+            user_id=user_id,
+            mode="stage",
+            flow=flow,
+            dry_run_cache=cache,
+            audit_meta={
+                "staged_node_ids_at_stage": list(staged_ids),
+                "staged_modified_node_ids_at_stage": list(modified_ids),
+            },
+            extra_upstream_schemas=staged_schemas or None,
         )
-        for entry in staged
-    ]
-    try:
-        return diff.bundle_staged_results(entries)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if result.status not in ("staged", "warned") or result.staged_node_payload is None:
+            reason = result.refusal_detail or result.refusal_reason or "refused"
+            raise HTTPException(status_code=422, detail=f"staged_results[{index}] ({entry.tool_name}): {reason}")
+        payload = result.staged_node_payload
+        entries.append(
+            diff.StagedToolEntry(tool_name=entry.tool_name, audit_id=result.audit_id, staged_node_payload=payload)
+        )
+        if entry.tool_name.startswith(_ADD_PREFIX):
+            node_id = (payload.get("settings") or {}).get("node_id")
+            if isinstance(node_id, int):
+                staged_ids.append(node_id)
+                columns = [_staged_dict_to_flowfile_column(c) for c in payload.get("predicted_output_schema") or []]
+                if columns:
+                    staged_schemas[node_id] = columns
+        elif entry.tool_name == _UPDATE_SETTINGS_NAME and isinstance(payload.get("node_id"), int):
+            modified_ids.append(payload["node_id"])
+    return entries
 
 
-def _flip_audit_actions(audit_ids: list[int], action: audit.DiffAction) -> list[int]:
-    """Update ``diff_action`` on every audit row under one DB transaction.
+def _owned_diff(diff_id: str, user_id: int) -> diff.GraphDiff:
+    """The stored diff when ``user_id`` owns it; otherwise the 404 an unknown id gets."""
+    graph_diff = diff.get_diff(diff_id)
+    if graph_diff is None or graph_diff.user_id is None or graph_diff.user_id != user_id:
+        raise HTTPException(status_code=404, detail=f"Unknown diff_id {diff_id!r}")
+    return graph_diff
 
-    Returns the subset of ``audit_ids`` that resolved to a real row;
-    stale ids (DB reset between staging and accept) are skipped
-    silently rather than failing the request — matches the audit
-    contract.
+
+def _flip_audit_actions(audit_ids: list[int], action: audit.DiffAction, user_id: int) -> list[int]:
+    """Update ``diff_action`` on every audit row of ``user_id``'s under one DB transaction.
+
+    Returns the subset of ``audit_ids`` that resolved to a row of theirs;
+    stale ids (DB reset between staging and accept) and another person's
+    rows are skipped silently rather than failing the request.
     """
     if not audit_ids:
         return []
     updated: list[int] = []
     with SessionLocal() as session:
         for aid in audit_ids:
-            row = audit.update_diff_action(aid, action, db=session)
+            row = audit.update_diff_action(aid, action, user_id=user_id, db=session)
             if row is not None:
                 updated.append(aid)
         session.commit()
@@ -182,33 +267,37 @@ async def stage_diff(
     body: StageDiffRequest,
     current_user=Depends(get_current_active_user),
 ) -> StageDiffResponse:
-    """Register a :class:`GraphDiff` from a list of staged tool results.
+    """Register a :class:`GraphDiff` built by replaying a list of staged tool results as the caller.
 
-    The staged results come from prior
-    ``execute_tool_call(mode="stage")`` calls — typically driven by the
-    planner, but this endpoint is callable directly so the diff
-    machinery is testable in isolation.
+    Each result names a tool and the payload ``execute_tool_call(mode="stage")`` emits for it; the route runs
+    the tool again through the executor as the caller, so the diff holds only what the executor staged now.
 
     Errors:
 
     * ``404`` — ``flow_id`` is not open in the caller's session.
-    * ``422`` — unsupported tool name / bad payload shape.
+    * ``422`` — unsupported tool name / bad payload shape, or an op the executor refuses.
     * ``503`` — ``FEATURE_FLAG_AI`` off.
     """
-    _resolve_flow(body.flow_id, current_user.id)
-    bundled = _bin_staged_results(body.staged_results)
-    graph_diff = diff.GraphDiff(
-        session_id=body.session_id,
-        flow_id=body.flow_id,
-        additions=bundled.additions,
-        connections_added=bundled.connections_added,
-        deletions=bundled.deletions,
-        connections_removed=bundled.connections_removed,
-        rationale=body.rationale,
+    flow = _resolve_flow(body.flow_id, current_user.id)
+    # The executor's schema prediction and graph reads are synchronous; keep them off the event loop.
+    entries = await asyncio.to_thread(_replay_staged_results, flow, body, current_user.id)
+    try:
+        bundled = diff.bundle_staged_results(entries)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    graph_diff = bundled.model_copy(
+        update={
+            "session_id": body.session_id,
+            "flow_id": body.flow_id,
+            "rationale": body.rationale,
+            "user_id": current_user.id,
+            "surface": "diff_stage",
+        }
     )
     diff_id = diff.register_diff(graph_diff)
     op_count = (
         len(graph_diff.additions)
+        + len(graph_diff.modifications)
         + len(graph_diff.connections_added)
         + len(graph_diff.deletions)
         + len(graph_diff.connections_removed)
@@ -231,9 +320,10 @@ async def accept_diff(
 
     Errors:
 
-    * ``404`` — unknown ``diff_id``; or stored ``flow_id`` is not open
-      in the caller's session.
-    * ``409`` — drift (one or more referenced node ids missing). Diff
+    * ``404`` — unknown ``diff_id``, another person's or one with no
+      owner; or stored ``flow_id`` is not open in the caller's session.
+    * ``409`` — drift (one or more referenced node ids missing, or a
+      node the diff modifies or deletes edited since staging). Diff
       stays in the store so the user can fix the underlying graph and
       retry.
     * ``422`` — body ``flow_id`` doesn't match the stored diff's
@@ -244,9 +334,7 @@ async def accept_diff(
       rolled back; diff stays in store).
     * ``503`` — ``FEATURE_FLAG_AI`` off.
     """
-    graph_diff = diff.get_diff(diff_id)
-    if graph_diff is None:
-        raise HTTPException(status_code=404, detail=f"Unknown diff_id {diff_id!r}")
+    graph_diff = _owned_diff(diff_id, current_user.id)
     if body.flow_id != graph_diff.flow_id:
         raise HTTPException(
             status_code=422,
@@ -267,6 +355,17 @@ async def accept_diff(
                 "diff_id": diff_id,
             },
         ) from exc
+    except diff.DiffNodeChangedError as exc:
+        names = ", ".join(str(node_id) for node_id in exc.node_ids)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "node_changed",
+                "node_ids": exc.node_ids,
+                "diff_id": diff_id,
+                "message": f"Node {names} was edited after this change was staged. Rebuild on the current flow.",
+            },
+        ) from exc
     except diff.DiffInconsistentError as exc:
         raise HTTPException(
             status_code=422,
@@ -276,13 +375,22 @@ async def accept_diff(
                 "diff_id": diff_id,
             },
         ) from exc
+    except diff.DiffRefusedError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "node_policy",
+                "refused": [{"node_id": nid, "node_type": nt, "operation": op} for nid, nt, op in exc.refused],
+                "diff_id": diff_id,
+            },
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=422,
             detail=f"apply_diff failed: {exc}",
         ) from exc
 
-    updated = _flip_audit_actions(result.audit_ids, "accepted")
+    updated = _flip_audit_actions(result.audit_ids, "accepted", current_user.id)
     diff.pop_diff(diff_id)
     return AcceptDiffResponse(
         diff_id=diff_id,
@@ -302,7 +410,7 @@ async def accept_diff(
 )
 async def reject_diff(
     diff_id: str,
-    current_user=Depends(get_current_active_user),  # noqa: ARG001 — auth gate only
+    current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),  # noqa: ARG001 — ensures session import path
 ) -> RejectDiffResponse:
     """Discard ``diff_id`` and flip every audit row to ``"rejected"``.
@@ -314,14 +422,15 @@ async def reject_diff(
 
     Errors:
 
-    * ``404`` — unknown ``diff_id``.
+    * ``404`` — unknown ``diff_id``, another person's or one with no owner.
     * ``503`` — ``FEATURE_FLAG_AI`` off.
     """
+    _owned_diff(diff_id, current_user.id)
     graph_diff = diff.pop_diff(diff_id)
     if graph_diff is None:
         raise HTTPException(status_code=404, detail=f"Unknown diff_id {diff_id!r}")
     audit_ids = diff.collect_audit_ids(graph_diff)
-    updated = _flip_audit_actions(audit_ids, "rejected")
+    updated = _flip_audit_actions(audit_ids, "rejected", current_user.id)
     return RejectDiffResponse(diff_id=diff_id, audit_ids_updated=updated)
 
 

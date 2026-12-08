@@ -11,6 +11,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
+from flowfile_core.ai import node_policy
 from flowfile_core.configs.node_store.nodes import get_source_node_types_str
 from flowfile_core.flowfile.flow_graph import (
     add_connection,
@@ -426,6 +427,18 @@ def _handle_delete_node(
             ),
         )
 
+    target = flow.get_node(node_id)
+    if target is not None and node_policy.refused(target.node_type, "delete", target.setting_input):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=node_policy.refusal_detail(target.node_type, "delete"),
+        )
+
     if mode == "stage":
         audit_row = _record_event(
             session_id=session_id,
@@ -435,12 +448,15 @@ def _handle_delete_node(
             tool_args=redacted_args,
             result_status="success",
         )
+        payload: dict[str, Any] = {"delete_node_id": node_id}
+        if target is not None:
+            payload["settings_digest"] = target.settings_digest()
         return ToolExecutionResult(
             status="staged",
             tool_name=tool_name,
             audit_id=audit_row.id if audit_row is not None else None,
             executed_args=redacted_args,
-            staged_node_payload={"delete_node_id": node_id},
+            staged_node_payload=payload,
         )
 
     try:

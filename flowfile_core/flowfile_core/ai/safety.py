@@ -59,6 +59,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.audit import (
     MAX_ARGS_BYTES,
     AuditEvent,
@@ -427,6 +428,7 @@ RefusalReason = Literal[
     "join_wire_invalid",
     "unrequested_wire_to_live",
     "writer_blocked",
+    "node_policy",
     "polars_code_import_forbidden",
     "polars_code_validation",
     "sql_query_validation",
@@ -446,15 +448,9 @@ RefusalReason = Literal[
 # — it's a read-only viewer that renders sample data in the UI, no
 # external side-effects, so the agent can legitimately add it as a
 # debugging step at the end of a flow.
-AGENT_BLOCKED_NODE_TYPES: frozenset[str] = frozenset(
-    {
-        "output",
-        "database_writer",
-        "cloud_storage_writer",
-        "catalog_writer",
-        "python_script",
-    }
-)
+#
+# The set itself lives in ``node_policy`` (writers, code nodes, run_flow, train_model, promise).
+AGENT_BLOCKED_NODE_TYPES: frozenset[str] = node_policy.REFUSED_TYPES
 
 
 def validate_column_references(

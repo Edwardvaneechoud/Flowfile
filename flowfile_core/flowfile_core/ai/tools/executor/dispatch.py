@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.dry_run import DryRunCache
 
 from ._internal import (
@@ -210,6 +210,19 @@ def _handle_graph(
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
 ) -> ToolExecutionResult:
+    if mode == "apply" and node_policy.live_choice(flow, tool_name, tool_args, insertion_context) == "stage":
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=(
+                "Live applies transformations, manual inputs and local file reads at once; this step "
+                "goes into the change the user reviews. Stage it instead."
+            ),
+        )
     if op.startswith("add_"):
         node_type = op[len("add_") :]
         return _handle_add_node(

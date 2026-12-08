@@ -28,6 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.diff_store import (
     DiffRepository,
     DiskDiffRepository,
@@ -90,10 +91,15 @@ class StagedConnection(BaseModel):
 
 
 class StagedDeletion(BaseModel):
-    """A ``flowfile.graph.delete_node`` op pending in a :class:`GraphDiff`."""
+    """A ``flowfile.graph.delete_node`` op pending in a :class:`GraphDiff`.
+
+    ``settings_digest`` is the node's :meth:`FlowNode.settings_digest` when it was staged; accept refuses the
+    deletion once the node has changed since, or, without a digest, once any node holds the id.
+    """
 
     delete_node_id: int
     audit_id: int | None = None
+    settings_digest: str | None = None
 
 
 class StagedSettingsUpdate(BaseModel):
@@ -114,6 +120,7 @@ class StagedSettingsUpdate(BaseModel):
     new_settings: dict[str, Any] = Field(default_factory=dict)
     predicted_output_schema: list[StagedSchemaColumn] | None = None
     audit_id: int | None = None
+    settings_digest: str | None = None
 
 
 # GraphDiff bundle
@@ -136,11 +143,16 @@ class GraphDiff(BaseModel):
     addition); they do not create new node ids. Drift detection is NOT
     influenced by modifications — the planner does NOT append to
     ``staged_node_ids`` when a modification is staged.
+
+    ``user_id`` is the person the diff was built for; only they accept or reject it, and a diff without one
+    (stored before diffs had owners) is accepted by nobody. ``surface`` names the door that built it.
     """
 
     diff_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     session_id: str
     flow_id: int
+    user_id: int | None = None
+    surface: str | None = None
     additions: list[StagedAddition] = Field(default_factory=list)
     modifications: list[StagedSettingsUpdate] = Field(default_factory=list)
     connections_added: list[StagedConnection] = Field(default_factory=list)
@@ -199,6 +211,26 @@ class DiffInconsistentError(Exception):
     def __init__(self, missing_endpoints: list[tuple[int, str]]) -> None:
         self.missing_endpoints: list[tuple[int, str]] = list(missing_endpoints)
         super().__init__(f"diff has inconsistent connection endpoints: {self.missing_endpoints}")
+
+
+class DiffNodeChangedError(Exception):
+    """Raised when a node the diff modifies or deletes was edited after the diff was staged.
+
+    Its :meth:`FlowNode.settings_digest` no longer matches the one stored at staging. The route maps this to
+    ``409``; nothing is applied and the diff stays in the store.
+    """
+
+    def __init__(self, node_ids: list[int]) -> None:
+        self.node_ids: list[int] = list(node_ids)
+        super().__init__(f"nodes edited since this change was staged: {self.node_ids}")
+
+
+class DiffRefusedError(Exception):
+    """Raised when the node policy refuses an operation of the diff at accept. The route maps this to ``422``."""
+
+    def __init__(self, refused: list[tuple[int, str, str]]) -> None:
+        self.refused: list[tuple[int, str, str]] = list(refused)
+        super().__init__(f"the node policy refuses: {self.refused}")
 
 
 # DiffStore — repository-backed. Public surface stable across backends
@@ -366,6 +398,7 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
                         new_settings=payload.get("new_settings") or {},
                         predicted_output_schema=payload.get("predicted_output_schema"),
                         audit_id=entry.audit_id,
+                        settings_digest=payload.get("settings_digest"),
                     )
                 )
             except Exception as exc:
@@ -387,6 +420,7 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
                 StagedDeletion(
                     delete_node_id=node_id,
                     audit_id=entry.audit_id,
+                    settings_digest=payload.get("settings_digest"),
                 )
             )
         elif tool_name == _DELETE_CONNECTION_NAME:
@@ -562,6 +596,127 @@ def validate_diff_against_flow(flow, diff: GraphDiff) -> None:
         raise DiffInconsistentError(inconsistent)
 
 
+def _addition_id(add: StagedAddition) -> int | None:
+    try:
+        return int(add.settings.get("node_id"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _remap_settings(settings: dict[str, Any], id_map: dict[int, int]) -> dict[str, Any]:
+    out = dict(settings)
+    for key in ("node_id", "depending_on_id"):
+        value = out.get(key)
+        if isinstance(value, int) and value in id_map:
+            out[key] = id_map[value]
+    if isinstance(out.get("depending_on_ids"), list):
+        out["depending_on_ids"] = [id_map.get(v, v) if isinstance(v, int) else v for v in out["depending_on_ids"]]
+    return out
+
+
+def _remap_connection(connection: dict[str, Any], id_map: dict[int, int]) -> dict[str, Any]:
+    out = dict(connection)
+    for side in ("input_connection", "output_connection"):
+        part = out.get(side)
+        if isinstance(part, dict) and isinstance(part.get("node_id"), int) and part["node_id"] in id_map:
+            out[side] = {**part, "node_id": id_map[part["node_id"]]}
+    return out
+
+
+def renumber_taken_additions(flow, diff: GraphDiff) -> GraphDiff:
+    """``diff`` with every addition whose id is now on the canvas moved to a free id above ``node_id_ceiling``.
+
+    Every reference to a moved id in the diff moves with it (upstreams, settings, connections, modifications and
+    deletions), so an addition never replaces a node that took its id after staging. Returns ``diff`` itself when
+    no id is taken.
+    """
+    added = [i for i in (_addition_id(add) for add in diff.additions) if i is not None]
+    taken = [i for i in added if flow.get_node(i) is not None]
+    if not taken:
+        return diff
+    next_id = max([int(getattr(flow, "node_id_ceiling", 0) or 0), *added]) + 1
+    id_map: dict[int, int] = {}
+    for old in taken:
+        if old not in id_map:
+            id_map[old] = next_id
+            next_id += 1
+
+    def _id(node_id: int | None) -> int | None:
+        return id_map.get(node_id, node_id) if node_id is not None else None
+
+    return diff.model_copy(
+        update={
+            "additions": [
+                add.model_copy(
+                    update={
+                        "settings": _remap_settings(add.settings, id_map),
+                        "insertion_context": add.insertion_context.model_copy(
+                            update={
+                                "upstream_node_ids": [_id(u) for u in add.insertion_context.upstream_node_ids],
+                                "right_input_node_id": _id(add.insertion_context.right_input_node_id),
+                            }
+                        ),
+                    }
+                )
+                for add in diff.additions
+            ],
+            "modifications": [
+                mod.model_copy(
+                    update={"node_id": _id(mod.node_id), "new_settings": _remap_settings(mod.new_settings, id_map)}
+                )
+                for mod in diff.modifications
+            ],
+            "connections_added": [
+                c.model_copy(update={"connection": _remap_connection(c.connection, id_map)})
+                for c in diff.connections_added
+            ],
+            "connections_removed": [
+                c.model_copy(update={"connection": _remap_connection(c.connection, id_map)})
+                for c in diff.connections_removed
+            ],
+            "deletions": [d.model_copy(update={"delete_node_id": _id(d.delete_node_id)}) for d in diff.deletions],
+        }
+    )
+
+
+def recheck_against_flow(flow, diff: GraphDiff) -> None:
+    """Raise :class:`DiffRefusedError` for an operation the node policy refuses now, then
+    :class:`DiffNodeChangedError` for a node the diff modifies or deletes whose settings digest moved since staging.
+    A deletion staged without a digest named no node then, so a node holding its id now counts as changed.
+    """
+    added = {i for i in (_addition_id(add) for add in diff.additions) if i is not None}
+    refused: list[tuple[int, str, str]] = []
+    changed: list[int] = []
+    for add in diff.additions:
+        if node_policy.refused(add.node_type, "add", add.settings):
+            refused.append((_addition_id(add) or 0, add.node_type, "add"))
+    for mod in diff.modifications:
+        node = None if mod.node_id in added else flow.get_node(mod.node_id)
+        node_type = node.node_type if node is not None else mod.node_type
+        live_settings = node.setting_input if node is not None else None
+        if node_policy.refused(node_type, "update", mod.new_settings) or (
+            node is not None and node_policy.refused(node_type, "update", live_settings)
+        ):
+            refused.append((mod.node_id, node_type, "update"))
+        if node is not None and (
+            node.node_type != mod.node_type
+            or (mod.settings_digest is not None and node.settings_digest() != mod.settings_digest)
+        ):
+            changed.append(mod.node_id)
+    for deletion in diff.deletions:
+        node = None if deletion.delete_node_id in added else flow.get_node(deletion.delete_node_id)
+        if node is None:
+            continue
+        if node_policy.refused(node.node_type, "delete", node.setting_input):
+            refused.append((deletion.delete_node_id, node.node_type, "delete"))
+        if deletion.settings_digest is None or node.settings_digest() != deletion.settings_digest:
+            changed.append(deletion.delete_node_id)
+    if refused:
+        raise DiffRefusedError(refused)
+    if changed:
+        raise DiffNodeChangedError(sorted(set(changed)))
+
+
 # Apply orchestrator
 
 
@@ -576,9 +731,20 @@ def apply_diff(flow, diff: GraphDiff) -> ApplyResult:
     undo/redo stacks untouched. The diff itself stays in the :data:`_DIFFS`
     store; the route layer decides whether to surface the error as 422
     (mid-batch raise), 409 (drift detected), or other.
-    """
-    validate_diff_against_flow(flow, diff)
 
+    Under one hold of the flow's edit lock, before anything changes: additions on ids taken since staging are
+    renumbered (:func:`renumber_taken_additions`), the references are checked, and the node policy and the
+    staged settings digests are checked again (:func:`recheck_against_flow`).
+    """
+    with flow.edit_lock():
+        diff = renumber_taken_additions(flow, diff)
+        validate_diff_against_flow(flow, diff)
+        recheck_against_flow(flow, diff)
+        return _apply_checked(flow, diff)
+
+
+def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
+    """The batch itself, one transaction; :func:`apply_diff` checks the diff first."""
     op_count = (
         len(diff.additions)
         + len(diff.modifications)
@@ -679,6 +845,8 @@ __all__ = [
     "ApplyResult",
     "DiffDriftError",
     "DiffInconsistentError",
+    "DiffNodeChangedError",
+    "DiffRefusedError",
     "GraphDiff",
     "StagedAddition",
     "StagedConnection",
@@ -694,7 +862,9 @@ __all__ = [
     "get_diff",
     "get_diff_repo",
     "pop_diff",
+    "recheck_against_flow",
     "register_diff",
+    "renumber_taken_additions",
     "set_diff_repo",
     "validate_diff_against_flow",
 ]

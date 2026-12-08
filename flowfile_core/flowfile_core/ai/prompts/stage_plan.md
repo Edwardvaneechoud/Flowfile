@@ -202,6 +202,10 @@ User asked a question; will respond without staging changes.
   authorized to stage these — describe the writer the user could
   add manually if relevant in the *Edge cases / caveats* section,
   but don't put it in your numbered plan.
+* **Code nodes and nodes that run other work** (``polars_code``,
+  ``sql_query``, ``python_script``, custom nodes, ``run_flow``,
+  ``train_model``). The agent isn't authorized to stage these either;
+  plan the step with transformation nodes, or describe it as a caveat.
 * **Settings-level detail.** *Don't* say *"group_by city
   aggregating customer_id with count and renaming to
   customer_count"* in the plan body; the fill_settings stage

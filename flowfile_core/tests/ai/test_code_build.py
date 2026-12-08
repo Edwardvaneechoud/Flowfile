@@ -255,6 +255,18 @@ def test_generate_code_flow_builds_a_linear_flow():
     assert {n.node_type for n in flow.nodes} == {"read", "filter", "group_by", "sort"}
 
 
+def test_generate_code_flow_stages_its_nodes_as_the_person_who_asked():
+    flow = _empty_flow()
+    result = asyncio.run(
+        code_build.generate_code_flow(
+            provider=StubProvider(fenced(LINEAR)), flow=flow, flow_id=flow.flow_id, user_id=7, user_request="build"
+        )
+    )
+    graph_diff = diff.get_diff(result["diff_id"])
+    assert graph_diff is not None and graph_diff.user_id == 7
+    assert {addition.settings["user_id"] for addition in graph_diff.additions} == {7}
+
+
 def test_generate_code_flow_wires_a_join_and_numbers_above_the_canvas():
     flow = _empty_flow()
     first = _generate(StubProvider(fenced(LINEAR)), flow)

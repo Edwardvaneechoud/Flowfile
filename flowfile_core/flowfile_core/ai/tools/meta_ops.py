@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from typing import Final
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.providers.base import ToolSpec
-from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
 from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
 
 JSON_SCHEMA_DIALECT: Final[str] = "https://json-schema.org/draft/2020-12/schema"
@@ -353,7 +353,7 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                     "enum": sorted(
                         nt
                         for nt in NODE_TYPE_TO_SETTINGS_CLASS.keys()
-                        if nt not in AGENT_BLOCKED_NODE_TYPES
+                        if not node_policy.refused(nt, "add", {})
                     ),
                     "description": (
                         "The chosen node type. Must be one of Flowfile's registered "
@@ -362,7 +362,9 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                         "Writer-shaped node types (output, database_writer, "
                         "cloud_storage_writer, catalog_writer) are intentionally "
                         "absent from the enum — those write to external destinations "
-                        "and must be added manually by the user.\n\n"
+                        "and must be added manually by the user. Code nodes (polars_code, "
+                        "sql_query, python_script), run_flow, train_model and custom nodes are "
+                        "absent too: the user adds those.\n\n"
                         + _DISAMBIGUATION_TEXT
                     ),
                 },

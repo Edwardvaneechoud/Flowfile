@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from flowfile_core.ai import audit as audit_module
 from flowfile_core.ai import diff as diff_module
-from flowfile_core.ai import safety, sessions
+from flowfile_core.ai import node_policy, safety, sessions
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 from flowfile_core.ai.tools.classification import classify_node_type
@@ -976,7 +976,13 @@ async def _run_planner_loop(
             # ``agent_staged`` + ``agent_complex`` stay on mode="stage" —
             # they bundle the staged ops into a diff for batch user
             # review at the end.
-            dispatch_mode: str = "apply" if session.surface == "agent_live" else "stage"
+            # In Live the node policy decides per call; what it does not apply goes into the closing diff.
+            dispatch_mode: str = (
+                "apply"
+                if session.surface == "agent_live"
+                and node_policy.live_choice(flow, tc.name, tool_args, insertion_context) == "apply"
+                else "stage"
+            )
             # Dispatch — execute_tool_call is meant to never raise (returns rejected
             # result instead) but we wrap defensively. Offload to a worker
             # thread: the apply path runs ``flow.add_<node_type>(settings)``
@@ -1721,6 +1727,8 @@ async def _run_planner_loop(
             "session_id": session.session_id,
             "flow_id": session.flow_id,
             "rationale": rationale,
+            "user_id": session.user_id,
+            "surface": session.surface,
         }
     )
     diff_id = diff_module.register_diff(graph_diff)

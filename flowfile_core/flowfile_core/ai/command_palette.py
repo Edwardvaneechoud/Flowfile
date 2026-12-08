@@ -380,6 +380,7 @@ def _bin_tool_results_to_diff(
     flow_id: int,
     rationale: str | None,
     results: list[ToolExecutionResult],
+    user_id: int,
 ) -> GraphDiff:
     """Compose a :class:`GraphDiff` from staged tool results.
 
@@ -424,6 +425,7 @@ def _bin_tool_results_to_diff(
                         new_settings=payload.get("new_settings") or {},
                         predicted_output_schema=payload.get("predicted_output_schema"),
                         audit_id=result.audit_id,
+                        settings_digest=payload.get("settings_digest"),
                     )
                 )
         elif tool_name == _CONNECT_NAME:
@@ -440,6 +442,7 @@ def _bin_tool_results_to_diff(
                     StagedDeletion(
                         delete_node_id=node_id,
                         audit_id=result.audit_id,
+                        settings_digest=payload.get("settings_digest"),
                     )
                 )
         elif tool_name == _DELETE_CONNECTION_NAME:
@@ -453,6 +456,8 @@ def _bin_tool_results_to_diff(
     return GraphDiff(
         session_id=session_id,
         flow_id=flow_id,
+        user_id=user_id,
+        surface="cmd_k",
         rationale=rationale,
         additions=additions,
         modifications=modifications,
@@ -666,6 +671,7 @@ async def run_command_palette(
         flow_id=flow_id,
         rationale=rationale,
         results=staged_results,
+        user_id=user_id,
     )
     diff_id = register_diff(graph_diff)
     op_count = (

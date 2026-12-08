@@ -3043,3 +3043,55 @@ def test_stage_three_formula_tool_spec_exposes_both_shapes() -> None:
     properties = spec.parameters["properties"]
     assert "function" in properties and "functions" in properties
     assert "flow_id" not in properties, "planner-injected fields stay hidden"
+
+
+def test_agent_live_refuses_writer_changes_and_stages_a_database_reader(tmp_path) -> None:
+    """In Live (Performance mode) the node policy refuses a writer's mode change and its delete, and a database
+    reader goes into the change the run ends with: never placed, so never run. Every node type has a row."""
+    from flowfile_core.ai import node_policy
+    from flowfile_core.flowfile.flow_graph import add_connection
+
+    assert node_policy.missing_rows() == []
+    flow = _make_flow()
+    flow.add_node_promise(input_schema.NodePromise(flow_id=flow.flow_id, node_id=2, node_type="output"))
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    target = input_schema.OutputSettings(
+        name="out.csv", directory=str(tmp_path), file_type="csv", table_settings=input_schema.OutputCsvTable()
+    )
+    flow.add_output(input_schema.NodeOutput(flow_id=flow.flow_id, node_id=2, output_settings=target))
+    written = flow.get_node(2).settings_digest()
+    appending = flow.get_node(2).setting_input.model_dump(mode="json")
+    appending["output_settings"]["write_mode"] = "append"
+    reader = {
+        "database_settings": {
+            "connection_mode": "reference",
+            "database_connection_name": "warehouse",
+            "schema_name": "public",
+            "table_name": "orders",
+        }
+    }
+    provider = _ScriptedProvider(
+        [
+            _Step(
+                tool_calls=[
+                    ToolCall(
+                        id="mode", name="flowfile.graph.update_node_settings", arguments={"node_id": 2, "settings": appending}
+                    ),
+                    ToolCall(id="drop", name="flowfile.graph.delete_node", arguments={"node_id": 2}),
+                    ToolCall(id="db", name="flowfile.graph.add_database_reader", arguments=reader),
+                ]
+            ),
+            _Step(content="Done.", finish_reason="stop"),
+        ]
+    )
+
+    events = asyncio.run(
+        _drain(run_planner_session(session=_make_live_session(flow), flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    )
+
+    rejected = {ev.payload["id"]: ev.payload["reason"] for ev in events if ev.event == "tool_call_rejected"}
+    assert rejected == {"mode": "node_policy", "drop": "node_policy"}
+    assert flow.get_node(2).settings_digest() == written
+    assert {node.node_type for node in flow.nodes} == {"manual_input", "output"}
+    [complete] = [ev for ev in events if ev.event == "complete"]
+    assert [add["node_type"] for add in complete.payload["diff_payload"]["additions"]] == ["database_reader"]

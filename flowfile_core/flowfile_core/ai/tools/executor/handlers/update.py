@@ -16,7 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
@@ -114,6 +114,19 @@ def _handle_update_node_settings(
             flow_id=flow.flow_id,
             refusal_reason=None,
             refusal_detail=f"node {node_id} has no resolvable node_type",
+        )
+
+    if node_policy.refused(node_type, "update", getattr(target_node, "setting_input", None)) or node_policy.refused(
+        node_type, "update", settings_payload
+    ):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=node_policy.refusal_detail(node_type, "update"),
         )
 
     settings_cls = get_settings_class_for_node_type(node_type)
@@ -302,6 +315,7 @@ def _handle_update_node_settings(
             "new_settings": new_settings.model_dump(mode="json"),
             "predicted_output_schema": schema_to_dict_list(predicted),
             "high_risk": db_query_changed,
+            "settings_digest": target_node.settings_digest(),
         }
         audit_row = _record_event(
             session_id=session_id,

@@ -36,6 +36,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.run_lock import get_flow_run_lock
 
@@ -119,7 +120,10 @@ async def observe_after_apply(flow: Any, node_id: int) -> ObservationResult:
         pass
 
     # explore_data always runs for real, so its panel has data by the time the LLM points the user at it.
-    if node_type == "explore_data" or execution_mode.lower() == "performance":
+    # Only a lineage of files and manual inputs is run; any other source is never fetched for a look.
+    if (node_type == "explore_data" or execution_mode.lower() == "performance") and node_policy.observable(
+        flow, node_id
+    ):
         return await _observe_performance(flow, node, node_id, node_type)
     return await _observe_development(node, node_id, node_type)
 

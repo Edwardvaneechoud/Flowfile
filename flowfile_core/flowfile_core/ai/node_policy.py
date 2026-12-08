@@ -1,0 +1,245 @@
+"""The one node policy: what the AI may do to a node, by node type, operation and surface.
+
+Every AI path reads it: the executor's add, update and delete handlers (so ``/ai/diff/stage``, the planner, Cmd+K and
+Simple build's one-shot mode), the agent tool catalogs, Simple build's filters, the planner's Live dispatch, Live
+observation, and the re-check when a person accepts a diff.
+
+A node type maps to a class; a class has one decision per operation and surface. A type with no class (a custom node,
+an internal type) is refused. Writers, code nodes, ``run_flow``, ``train_model`` and ``promise`` are refused on every
+surface. A ``read`` whose path has a scheme (``https://``, ``s3://``, ...) is a URL reader; without one it reads a
+local file.
+
+Decisions: ``propose`` (staged; one click), ``person`` (staged; a person applies it), ``apply`` (Live applies it at
+once) and ``refuse``. In Live, ``propose`` and ``person`` put the step into the change the session ends with.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+Surface = Literal["staged", "live", "key"]
+Operation = Literal["add", "update", "delete"]
+Decision = Literal["propose", "person", "apply", "refuse"]
+
+_GRAPH_PREFIX = "flowfile.graph."
+_ADD = "add_"
+
+_CLASS_OF_TYPE: dict[str, str] = {
+    **dict.fromkeys(
+        (
+            "filter", "formula", "multi_field_formula", "dynamic_rename", "data_cleansing", "select", "sort",
+            "record_id", "sample", "random_split", "unique", "group_by", "window_functions", "pivot", "unpivot",
+            "text_to_rows", "graph_solver", "explode_hierarchy", "join", "cross_join", "fuzzy_match", "record_count",
+            "explore_data", "union", "gate", "wait_for", "evaluate_model", "flow_output", "api_response",
+        ),
+        "transform",
+    ),
+    **dict.fromkeys(("manual_input", "flow_input"), "inline_data"),
+    "read": "local_file",
+    **dict.fromkeys(("catalog_reader", "apply_model"), "catalog_read"),
+    **dict.fromkeys(
+        (
+            "list_files", "database_reader", "cloud_storage_reader", "kafka_source", "google_analytics_reader",
+            "rest_api_reader", "external_source",
+        ),
+        "source",
+    ),
+    **dict.fromkeys(("output", "database_writer", "cloud_storage_writer", "catalog_writer"), "writer"),
+    **dict.fromkeys(("python_script", "polars_code", "sql_query", "user_defined"), "code"),
+    "run_flow": "runs_flow",
+    "train_model": "trains_model",
+    "promise": "never",
+}  # fmt: skip
+
+
+def _row(*, add: tuple, update: tuple, delete: tuple) -> dict[str, dict[str, Decision]]:
+    surfaces = ("staged", "live", "key")
+    ops = (("add", add), ("update", update), ("delete", delete))
+    return {op: dict(zip(surfaces, values, strict=True)) for op, values in ops}
+
+
+_REFUSED = ("refuse", "refuse", "refuse")
+_STAGED_EVERYWHERE = ("propose", "propose", "propose")
+
+# Each operation lists its decision on the surfaces (staged, live, key).
+_TABLE: dict[str, dict[str, dict[str, Decision]]] = {
+    "transform": _row(
+        add=("propose", "apply", "propose"), update=("propose", "apply", "propose"), delete=_STAGED_EVERYWHERE
+    ),
+    "inline_data": _row(
+        add=("propose", "apply", "propose"), update=("propose", "apply", "propose"), delete=_STAGED_EVERYWHERE
+    ),
+    "local_file": _row(
+        add=("propose", "apply", "propose"), update=("person", "propose", "propose"), delete=_STAGED_EVERYWHERE
+    ),
+    "catalog_read": _row(add=_STAGED_EVERYWHERE, update=("person", "propose", "propose"), delete=_STAGED_EVERYWHERE),
+    "source": _row(
+        add=("person", "propose", "propose"), update=("person", "propose", "propose"), delete=_STAGED_EVERYWHERE
+    ),
+    "writer": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "code": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "runs_flow": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "trains_model": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+    "never": _row(add=_REFUSED, update=_REFUSED, delete=_REFUSED),
+}
+
+_SAFE_CLASSES = frozenset({"transform", "inline_data", "local_file", "catalog_read", "source"})
+_OUTPUTS_OTHERS_READ = frozenset({"flow_output", "api_response"})
+
+REFUSED_TYPES: frozenset[str] = frozenset(
+    node_type for node_type, cls in _CLASS_OF_TYPE.items() if _TABLE[cls]["add"]["staged"] == "refuse"
+)
+"""Node types no AI surface adds."""
+
+WRITER_TYPES: frozenset[str] = frozenset(t for t, cls in _CLASS_OF_TYPE.items() if cls == "writer")
+
+
+def missing_rows() -> list[str]:
+    """Node types of the settings registry the table does not class (empty when every type has a row)."""
+    from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
+
+    return sorted(set(NODE_TYPE_TO_SETTINGS_CLASS) - set(_CLASS_OF_TYPE))
+
+
+def _field(settings: Any, name: str) -> Any:
+    if isinstance(settings, dict):
+        return settings.get(name)
+    return getattr(settings, name, None)
+
+
+def _reads_a_url(settings: Any) -> bool:
+    received = _field(settings, "received_file")
+    if received is None:
+        return True
+    paths = [_field(received, "path"), _field(received, "abs_file_path")]
+    if not any(isinstance(path, str) and path for path in paths):
+        return True
+    return any(isinstance(path, str) and len(urlsplit(path).scheme) > 1 for path in paths)
+
+
+def node_class(node_type: str, settings: Any = None) -> str | None:
+    """The policy class of a node, or ``None`` when the table has no row for it (refused)."""
+    cls = _CLASS_OF_TYPE.get(node_type)
+    if cls == "local_file" and _reads_a_url(settings):
+        return "source"
+    if cls is not None and _field(settings, "is_user_defined") is True:
+        return None
+    return cls
+
+
+def decide(node_type: str, operation: Operation, surface: Surface, settings: Any = None) -> Decision:
+    """The decision for one operation on one node type on one surface; ``settings`` decide a ``read``'s row."""
+    cls = node_class(node_type, settings)
+    if cls is None:
+        return "refuse"
+    return _TABLE[cls][operation][surface]
+
+
+def refused(node_type: str, operation: Operation, settings: Any = None) -> bool:
+    """Whether every surface refuses this operation (the staged surface refuses nothing the others allow)."""
+    return decide(node_type, operation, "staged", settings) == "refuse"
+
+
+def refusal_detail(node_type: str, operation: Operation) -> str:
+    """What the model and the user are told when the policy refuses an operation."""
+    verb = {"add": "add", "update": "change", "delete": "delete"}[operation]
+    return (
+        f"The assistant does not {verb} a {node_type!r} node. Writers, code nodes (polars_code, sql_query, "
+        "python_script), run_flow, train_model and custom nodes are added and changed by the user. Describe "
+        "the step for the user instead, or use a transformation node."
+    )
+
+
+def _node(flow: Any, node_id: Any) -> Any:
+    try:
+        return flow.get_node(int(node_id))
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_live(flow: Any, node_id: Any) -> bool:
+    return node_id is not None and _node(flow, node_id) is not None
+
+
+def _person_level(node: Any) -> bool:
+    node_type = getattr(node, "node_type", "") or ""
+    if node_type in _OUTPUTS_OTHERS_READ:
+        return True
+    return node_class(node_type, getattr(node, "setting_input", None)) not in _SAFE_CLASSES
+
+
+def _walk(start: Any, step: str) -> Iterable[Any]:
+    seen: set[int] = set()
+    pending = [start]
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        yield node
+        nxt = getattr(node, step, None) or []
+        pending.extend(nxt)
+
+
+def _feeds_an_output(node: Any) -> bool:
+    return any(_person_level(n) for n in _walk(node, "leads_to_nodes"))
+
+
+def live_choice(flow: Any, tool_name: str, tool_args: dict[str, Any], insertion_context: Any = None) -> str:
+    """How Live handles one tool call: ``apply`` it at once, ``stage`` it into the closing change, or ``refuse``.
+
+    ``apply`` only when the call's row says so, every node it names is on the canvas, and nothing at or below the
+    node it changes is a writer, a flow or API output, or a node with no safe row. Deletes and removed connections
+    are always staged. Calls outside ``flowfile.graph`` change nothing and answer ``apply``.
+    """
+    if not tool_name.startswith(_GRAPH_PREFIX):
+        return "apply"
+    op = tool_name[len(_GRAPH_PREFIX) :]
+    args = tool_args or {}
+    if op.startswith(_ADD):
+        node_type = op[len(_ADD) :]
+        decision = decide(node_type, "add", "live", args)
+        if decision != "apply":
+            return "refuse" if decision == "refuse" else "stage"
+        upstream = list(getattr(insertion_context, "upstream_node_ids", None) or [])
+        right = getattr(insertion_context, "right_input_node_id", None)
+        named = [*upstream, *([right] if right is not None else [])]
+        return "apply" if all(_is_live(flow, node_id) for node_id in named) else "stage"
+    if op == "update_node_settings":
+        node = _node(flow, args.get("node_id"))
+        if node is None:
+            return "stage"
+        decision = decide(node.node_type, "update", "live", args.get("settings"))
+        if decision != "apply":
+            return "refuse" if decision == "refuse" else "stage"
+        return "stage" if _feeds_an_output(node) else "apply"
+    if op == "delete_node":
+        node = _node(flow, args.get("node_id"))
+        if node is not None and refused(node.node_type, "delete", node.setting_input):
+            return "refuse"
+        return "stage"
+    if op == "connect":
+        target = _node(flow, args.get("to_node_id"))
+        if target is None or not _is_live(flow, args.get("from_node_id")):
+            return "stage"
+        return "stage" if _feeds_an_output(target) else "apply"
+    return "stage"
+
+
+def observable(flow: Any, node_id: int) -> bool:
+    """Whether Live may run ``node_id`` to look at its result: it and every node above it read only files and
+    manual inputs, or transform them."""
+    node = _node(flow, node_id)
+    if node is None:
+        return False
+    return all(
+        decide(getattr(n, "node_type", "") or "", "add", "live", getattr(n, "setting_input", None)) == "apply"
+        for n in _walk(node, "all_inputs")
+    )
+
+
+# Fails at import when a node type has no row.
+if missing_rows():
+    raise RuntimeError(f"node types with no row in the AI node policy: {missing_rows()}")

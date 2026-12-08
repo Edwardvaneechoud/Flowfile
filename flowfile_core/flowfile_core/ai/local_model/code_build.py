@@ -21,8 +21,8 @@ Nothing the model writes ever executes in core. The script passes three gates, i
    :mod:`flowfile_core.notebook.allowlist` and builds the nodes in frame build mode, executing none of them.
 3. :func:`spec_from_flowfile_data`: the clean run's save-format payload becomes the ``{nodes, edges}`` spec
    :func:`~flowfile_core.ai.local_model.oneshot._build_simple_diff` already consumes, after refusing any node that
-   would carry executable text or reach a stored resource (:data:`REFUSED_NODE_TYPES`). Writers are dropped there
-   as in every other mode.
+   would carry executable text or reach a stored resource (:func:`refused_node_type`, which reads the node
+   policy). Writers are dropped there as in every other mode.
 
 A failure at any gate names a line when it has one. The model gets exactly one repair round
 (:data:`REPAIR_ROUNDS`), so a small model cannot loop; a second failure is a :class:`CodeBuildError` with the line and
@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.auth import sharing
 from flowfile_core.notebook import allowlist, reconcile
@@ -112,19 +112,28 @@ REFUSED_METHODS: dict[str, str] = {
 }
 """Method names the pre-scan refuses on any receiver, with the reason the model is told."""
 
-REFUSED_NODE_TYPES: frozenset[str] = safety.AGENT_BLOCKED_NODE_TYPES | frozenset(
+STORED_SOURCE_NODE_TYPES: frozenset[str] = frozenset(
     {
-        "polars_code", "sql_query", "polars_lazy_frame", "run_flow", "external_source", "database_reader",
-        "cloud_storage_reader", "catalog_reader", "kafka_reader", "rest_api_reader", "google_analytics",
+        "external_source", "database_reader", "cloud_storage_reader", "catalog_reader", "kafka_source",
+        "rest_api_reader", "google_analytics_reader", "list_files",
     }
 )  # fmt: skip
-"""Node types a clean run may still produce that Simple build never places (the pre-scan catches the direct routes;
-this is the second net, for a frame method that falls back to a Polars Code node)."""
+"""Readers of a stored connection, a catalog table or a folder listing, which Simple build never places though the
+node policy would stage them: the frame's lookups behind them do not check the caller's grants."""
+
+
+def refused_node_type(node_type: str, settings: Any = None) -> bool:
+    """Whether Simple build refuses a node a clean run produced: what the node policy refuses (writers, code nodes,
+    ``run_flow``, custom and internal types such as ``polars_lazy_frame``) and the stored-source readers. The
+    pre-scan catches the direct routes; this is the second net, for a frame method that falls back to a Polars Code
+    node."""
+    return node_type in STORED_SOURCE_NODE_TYPES or node_policy.refused(node_type, "add", settings)
+
 
 STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(
     {
         "database_reader", "database_writer", "cloud_storage_reader", "cloud_storage_writer", "catalog_reader",
-        "catalog_writer", "kafka_reader", "rest_api_reader", "google_analytics", "external_source", "run_flow",
+        "catalog_writer", "kafka_source", "rest_api_reader", "google_analytics_reader", "external_source", "run_flow",
     }
 )  # fmt: skip
 """Live node types whose rendered cell makes a grant-less lookup when the clean run rebuilds it; with sharing
@@ -441,7 +450,7 @@ def spec_from_flowfile_data(flowfile_data: dict[str, Any], new_ids: set[int] | N
     split's second frame, a gate's else side). With ``new_ids`` (the nodes the script's own cell built) only
     those become spec nodes, and an input that is not one of them is a live canvas node, carried as
     ``canvas_upstream_ids`` / ``canvas_right_input_id`` with ``canvas_source_handles``.
-    Raises :class:`CodeBuildRefusal` for any node in :data:`REFUSED_NODE_TYPES` or an installed custom node.
+    Raises :class:`CodeBuildRefusal` for any node :func:`refused_node_type` refuses or an installed custom node.
     """
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
@@ -452,7 +461,7 @@ def spec_from_flowfile_data(flowfile_data: dict[str, Any], new_ids: set[int] | N
         node_type = str(node.get("type") or "")
         settings = node.get("setting_input") if isinstance(node.get("setting_input"), dict) else {}
         label = node.get("description") or node_type
-        if node_type in REFUSED_NODE_TYPES or settings.get("is_user_defined"):
+        if refused_node_type(node_type, settings) or settings.get("is_user_defined"):
             what = "a Polars Code node" if node_type == "polars_code" else f"a {node_type} node"
             raise CodeBuildRefusal(
                 f"the step `{label}` becomes {what}, which Simple build does not place; "
@@ -503,7 +512,7 @@ def _build(code: str, *, flow: Any, flow_id: int, user_id: int, context: CanvasC
     spec = spec_from_flowfile_data(result.flowfile_data, new_ids)
     try:
         built = oneshot._build_simple_diff(
-            flow=flow, flow_id=flow_id, spec=spec, rationale="Generated flow (code mode)"
+            flow=flow, flow_id=flow_id, spec=spec, rationale="Generated flow (code mode)", user_id=user_id
         )
     except oneshot.OneShotError as exc:
         raise CodeBuildRefusal(str(exc)) from exc
