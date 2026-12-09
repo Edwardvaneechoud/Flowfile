@@ -46,11 +46,8 @@ router = APIRouter()
 AnswerT = TypeVar("AnswerT", bound=BaseModel)
 Held = place_record.Opened | None
 _DECLINED = ("no_chart", "no_plan")
-_FILTERS_HELD = (
-    "The current chart's filters were not sent to the model, as data values are not shared; they are kept on the "
-    "answer as they were."
-)
-_FILTERS_NOT_KEPT = "The current chart's filters do not fit the new chart, so they were left out."
+_FILTERS_HELD = "The current chart's filters were not sent (data values are off) and are kept as they were."
+_FILTERS_NOT_KEPT = "The current chart's filters do not fit the new chart and were left out."
 
 
 def begin_record(user_id: int, kind: str, request: dict[str, Any], provider: Any, model: str | None = None) -> Held:
@@ -154,10 +151,7 @@ def answered_by(result: AnswerT, provider: Any) -> AnswerT:
 
 
 def _profile_warning(problem: str) -> str:
-    return (
-        f"Column statistics and example values were not available ({problem}); "
-        "the model saw the column names, types and roles only."
-    )
+    return f"No column statistics or example values ({problem}); the model saw names, types and roles only."
 
 
 def without_private_filters(chart: Any, profile: TableProfile) -> tuple[Any, list[str]]:
@@ -171,7 +165,7 @@ def without_private_filters(chart: Any, profile: TableProfile) -> tuple[Any, lis
         return chart, []
     names = ", ".join(f'"{n}"' for n in sorted({f["field"] for f in dropped}))
     return {**chart, "filters": [f for f in filters if f not in dropped] or None}, [
-        f"The current chart's filters on {names} were not sent to the model: the column is kept from AI."
+        f"The current chart's filters on {names} were not sent: kept from AI."
     ]
 
 

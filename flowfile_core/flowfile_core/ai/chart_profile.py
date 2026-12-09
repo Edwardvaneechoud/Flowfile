@@ -171,12 +171,9 @@ def private_columns(table: Any) -> tuple[tuple[str, ...], Literal["columns", "ta
 def private_warning(profile: TableProfile) -> str | None:
     """The warning a response carries when columns of ``profile`` were kept from AI, else None."""
     if profile.private_reason == "unreadable":
-        return (
-            "The confidentiality of this table could not be read from its semantic model, "
-            "so the model saw column names and types only."
-        )
+        return "This table's confidentiality could not be read; the model saw column names and types only."
     if profile.private_reason == "table":
-        return "This table is marked confidential, so the model saw column names and types only."
+        return "This table is marked confidential; the model saw column names and types only."
     if profile.private_columns:
         names = ", ".join(f'"{n}"' for n in profile.private_columns)
         return f"Kept from AI (confidential): {names}; the model saw their names and types only."

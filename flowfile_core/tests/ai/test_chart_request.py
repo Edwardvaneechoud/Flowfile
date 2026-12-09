@@ -243,7 +243,7 @@ async def test_follow_up_with_an_invalid_current_chart_goes_on_without_it() -> N
     resp = await _generate(provider, prompt="only 2025", current_chart={**BAR, "x": {"field": "nope"}})
     assert resp.degraded is False
     [warning] = resp.warnings
-    assert warning.startswith("The current chart could not be used for a change (")
+    assert warning.startswith("The current chart could not be used (")
     assert 'x.field "nope" is not a column.' in warning
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 
@@ -258,8 +258,8 @@ async def test_follow_up_with_an_oversized_current_chart_goes_on_without_it() ->
     assert [call.args[0] for call in review.call_args_list] == [BAR]
     assert resp.degraded is False
     assert resp.warnings == [
-        f"The current chart could not be used for a change (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
-        "characters.); the chart was built from the prompt alone."
+        f"The current chart could not be used (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
+        "characters.); built from the prompt alone."
     ]
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 
@@ -686,8 +686,7 @@ def test_route_warns_when_the_profile_fails(
     body = resp.json()
     assert body["degraded"] is False
     assert body["warnings"] == [
-        "Column statistics and example values were not available (failed); "
-        "the model saw the column names, types and roles only."
+        "No column statistics or example values (failed); the model saw names, types and roles only."
     ]
     assert "Statistics and example values are not available" in provider.calls[0]["messages"][1].content
 
@@ -707,8 +706,8 @@ def test_route_drops_an_oversized_current_chart_with_a_warning(
     body = resp.json()
     assert body["degraded"] is False
     assert body["warnings"] == [
-        f"The current chart could not be used for a change (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
-        "characters.); the chart was built from the prompt alone."
+        f"The current chart could not be used (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
+        "characters.); built from the prompt alone."
     ]
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 

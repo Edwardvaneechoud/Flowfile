@@ -57,8 +57,8 @@ _GROUP_REASON = "is not available here; a proposed change cannot carry a visual 
 REFUSED_FF: dict[str, str] = {**code_build.REFUSED_FF_NAMES, "FlowGroup": _GROUP_REASON}
 REFUSED_METHODS: dict[str, str] = {**code_build.REFUSED_METHODS, "add_to_group": _GROUP_REASON}
 
-VALUES_OFF = "Sending data values is off, and a one-step change sends the flow's settings as they are."
-KEPT_BACK = "This flow reads a column kept back from AI, and a one-step change sends the flow as it is."
+VALUES_OFF = "Sending data values is off, so it went step by step."
+KEPT_BACK = "This flow reads a column kept back from AI, so it went step by step."
 NOT_RENDERED = "This flow could not be written as a script."
 CANNOT_REWRITE = "This flow has a step a one-step change cannot rewrite."
 TOO_LONG = "This flow is too long to rewrite in one answer."
@@ -147,10 +147,7 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
         if node_policy.refused_by_code_build(node.node_type, settings) or getattr(settings, "is_user_defined", False):
             name = _shown_name(node.node_type)
             article = "an" if name[:1].lower() in "aeiou" else "a"
-            raise FallBack(
-                f"This flow has {article} {name} step, which a one-step change cannot edit, "
-                "so the change was made step by step."
-            )
+            raise FallBack(f"A one-step change cannot edit {article} {name} step, so it went step by step.")
     try:
         rendering = render(flow)
         snapshot = seed_snapshot(flow)

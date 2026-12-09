@@ -52,7 +52,7 @@ MAX_LISTED = 20
 LINE_CHARS = 200
 STEP_CHARS = 80
 QUESTION_CHARS = 120
-NEXT_STEP = "Review the staged change, then accept or reject it."
+NEXT_STEP = "Accept or reject the staged change."
 
 REFUSED_FF_NAMES: dict[str, str] = {
     name: reason for name, reason in code_build.REFUSED_FF_NAMES.items() if name not in ("polars_code", "sql")
@@ -66,15 +66,12 @@ REFUSED_METHODS: dict[str, str] = {
 
 REASONS: dict[str, tuple[str, str]] = {
     "model_unavailable": ask.REASONS["model_unavailable"],
-    "no_code": (
-        "The assistant wrote no flow for this paste.",
-        "Paste the query or the script again, or a smaller part of it.",
-    ),
+    "no_code": ("The assistant wrote no flow for this paste.", "Paste it again, or a smaller part."),
     "not_built": (
         "The assistant could not turn this paste into nodes.",
-        "Paste a smaller part, or build the step it names by hand.",
+        "Paste a smaller part, or build the named step by hand.",
     ),
-    "timeout": ("The assistant took too long and was stopped.", "Paste a smaller part, or paste it again."),
+    "timeout": ("The assistant took too long.", "Paste a smaller part, or paste it again."),
 }
 """Each reason's message and next step, as the person reads them."""
 
@@ -285,7 +282,7 @@ def _listed(code: str, built: dict[str, Any]) -> list[str]:
         node_type = addition.get("node_type")
         text = _code_of(node_type, addition.get("settings") or {})
         if text is not None:
-            lines.append(f'"{_step(text)}" has no node of its own, so it is staged as {_NODE_NAMES[node_type]}.')
+            lines.append(f'"{_step(text)}" is staged as {_NODE_NAMES[node_type]}.')
     lines.extend(f"Left out: {warning}" for warning in built.get("warnings") or [])
     return lines[:MAX_LISTED]
 

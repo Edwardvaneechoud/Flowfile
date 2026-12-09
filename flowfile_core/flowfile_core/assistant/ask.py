@@ -142,47 +142,39 @@ REFUSED_FF_NAMES: dict[str, str] = {**sandbox.REFUSED_FF_NAMES, **{name: _STARTS
 
 REASONS: dict[str, tuple[str, str]] = {
     "source_unreadable": (
-        "A file or table you asked about could not be read.",
-        "Check that the file opens in Flowfile, or ask about another file or table.",
+        "A file or table could not be read.",
+        "Check that the file opens in Flowfile, or ask about another.",
     ),
     "kept_from_ai": (
-        "A table you asked about is kept from AI by its confidentiality.",
-        "Ask about another table, or ask a manager of the table to review its confidentiality.",
+        "A table is kept from AI by its confidentiality.",
+        "Ask about another table, or ask a manager to review its confidentiality.",
     ),
-    "model_unavailable": ("The model could not be reached.", "Check the provider in Settings → AI, then ask again."),
-    "timeout": ("The answer took too long and was stopped.", "Ask a narrower question, or ask again."),
-    "no_code": ("The model wrote no code for this question.", "Ask again, naming the columns the question is about."),
+    "model_unavailable": ("The model could not be reached.", "Check the provider in Settings → AI."),
+    "timeout": ("The answer took too long.", "Ask a narrower question, or ask again."),
+    "no_code": ("The model wrote no code.", "Ask again, naming the columns."),
     "model_cannot": (
-        "The model says the data cannot answer this question.",
-        "Ask about columns the data has, or add the file or table that holds the answer.",
+        "The model says the data cannot answer this.",
+        "Ask about columns the data has, or add the file or table that has the answer.",
     ),
-    "not_built": (
-        "The model's code could not be built into a flow.",
-        "Ask again, naming the columns the question is about.",
-    ),
-    "run_failed": ("The flow ran and failed.", "Read the error below, then ask again in other words."),
+    "not_built": ("The model's code could not be built.", "Ask again, naming the columns."),
+    "run_failed": ("The flow failed.", "See the error below, then rephrase."),
     "sandbox_refused": (
-        "The model's code does something an answer may not do: an answer only reads the data named and transforms it.",
-        "Build that step yourself in the Designer.",
+        "The model's code does more than read and transform the named data.",
+        "Build that step in the Designer.",
     ),
-    "empty_result": (
-        "The flow ran and found no rows.",
-        "Check the values the question compares with, or ask more broadly.",
-    ),
-    "result_not_renderable": ("The result could not be put into words.", "Read the table below."),
+    "empty_result": ("The flow found no rows.", "Check the values the question uses, or ask more broadly."),
+    "result_not_renderable": ("The result could not be put into words.", "See the table below."),
     "code_check": (
-        "The model's code could give a wrong number without saying so, so it was not run.",
-        "Ask again in other words, naming the columns the question is about.",
+        "The code was not run; it could give a wrong number without saying so.",
+        "Rephrase, naming the columns.",
     ),
     "no_rows_match": (
-        "No rows match the question, so there is no number to give.",
-        "Check the period and the values the question names: the data may not hold any. Open the flow to see "
-        "which step leaves no rows.",
+        "No rows match, so there is no number.",
+        "Check the period and values named; the flow shows which step leaves no rows.",
     ),
     "count_skips_empty": (
-        "The model's code counts a column that is empty in some rows, and a count skips empty values, so the number "
-        "is not the number of rows.",
-        "Ask again, naming a column that is never empty, such as an id.",
+        "The code counts a column that is empty in some rows, so the number is not the row count.",
+        "Ask again, naming a column that is never empty.",
     ),
 }
 """Each reason's message and next step, as the person reads them."""
@@ -291,7 +283,7 @@ _ASSUMPTION_UNSHOWN = (
     "Your `# Assumes:` line holds a number your code does not use, so it would not be shown with the answer. Say what "
     "the answer assumes with the numbers your code uses, or without a number."
 )
-_ASSUMPTION_LEFT_OUT = "The model stated an assumption that is not shown: it held a number the code does not use."
+_ASSUMPTION_LEFT_OUT = "An assumption is not shown: it held a number the code does not use."
 _TEXT_ORDER = (
     '`{name}` is text, so `{op}` compares it letter by letter, not as a number or a date: "2025-1-1" comes after '
     '"2025-03-07". Compare text with `==`, `.is_in([...])` or `.str.starts_with(...)`; use `<`, `<=`, `>` and `>=` '
@@ -925,7 +917,7 @@ def _judge(
             column, empty, rows = skipped
             asked = (question and _names_column(question, column)) or lineage.left_empty(column, user_id)
             if asked and rows is not None and empty < rows:
-                said = f"Counts only the rows where `{column}` has a value: it is empty in {empty:,} of {rows:,} rows."
+                said = f"Counts only rows with a value in `{column}`; {empty:,} of {rows:,} are empty."
                 notes.append(_note("rows", said))
             else:
                 said = f"The count reads `{column}`, which is empty in some of the rows it counts."
@@ -1831,7 +1823,7 @@ class _Lineage:
                 if self.count(cut, user_id) == 0:
                     return "no_rows_match", sentence
             if piece.readers and all(self._counts_only(reader) for reader in piece.readers):
-                return "empty", f"No rows are left {piece.said}, so the count is 0."
+                return "empty", f"No rows left {piece.said}, so the count is 0."
             return "no_rows_match", None
         return None
 
@@ -1877,7 +1869,7 @@ class _Lineage:
             return []
         sort = _sort_call(receiver, self.body, i)
         if sort is None and _straight_on_source(receiver, self.body, i):
-            return [_note("shown", f"These are the first {n:,} of {rows:,} rows, in the order the file holds them.")]
+            return [_note("shown", f"The first {n:,} of {rows:,} rows, in file order.")]
         notes = [_note("shown", f"Shows {n:,} of {rows:,} rows.")]
         columns = _sort_columns(sort) if sort is not None else None
         tied = self._tied(i, receiver, columns, n, user_id) if columns else None
@@ -1971,7 +1963,7 @@ def _written_notes(script: str, user_id: int, sources: list[_Source], about: _Ab
         path = s.shown.get("path")
         sheets = get_sheet_names(path) if path and path.lower().endswith((".xlsx", ".xls")) else None
         if sheets and len(sheets) > 1:
-            notes.append(_note("sheet", f"Read the first sheet of the workbook {_file_name(path)}, {sheets[0]!r}."))
+            notes.append(_note("sheet", f"Read the first sheet of {_file_name(path)}, {sheets[0]!r}."))
     lineage = _Lineage.of(script)
     if lineage is None:
         return notes
@@ -1996,7 +1988,7 @@ def _written_notes(script: str, user_id: int, sources: list[_Source], about: _Ab
                 held = lineage.columns(lineage.cut(i, frame), user_id)
                 if held is not None and not read & held:
                     continue
-            said = f"After this join a row of {side} appears more than once: {rows:,} rows for {alone:,}."
+            said = f"This join repeats rows of {side}: {rows:,} rows for {alone:,}."
             notes.append(_note("fan_out", said))
     return notes
 
@@ -2575,11 +2567,11 @@ def _period_line(part: str, dated: frozenset[str]) -> str:
         others += [f"`{one_line(ast.unparse(k.value), NOTE_CHARS)}`" for k in node.keywords]
     whens = any(_is_when(n) for n in ast.walk(tree))
     if kept:
-        return f"The code keeps the rows where {' and '.join(dict.fromkeys(kept))} (asked on {today})."
+        return f"Keeps rows where {' and '.join(dict.fromkeys(kept))} (asked on {today})."
     if others or whens:
         listed = " and ".join(dict.fromkeys(others)) or "an `ff.when` condition"
-        return f"The code does not limit the rows by a date column; it keeps {listed} (asked on {today})."
-    return f"The code does not limit the rows (asked on {today})."
+        return f"No date filter; the code keeps {listed} (asked on {today})."
+    return f"No row filter (asked on {today})."
 
 
 def _is_when(node: ast.AST) -> bool:
@@ -2687,21 +2679,20 @@ def changes(before: str, after: str) -> str:
     """The line a follow-up's card shows, made by code: which steps of the earlier lines the new lines changed."""
     said = _changed_steps(before, after)
     if said is None:
-        return "The same steps as the previous answer."
-    return f"Changed from the previous answer: {', '.join(said) if said else 'the code'}."
+        return "Same steps as before."
+    return f"Changed: {', '.join(said) if said else 'the code'}."
 
 
 _CHECKED_WHY: tuple[tuple[tuple[str, ...], str], ...] = (
     ((_ONE_NAME, _GROUP_THEN_AGG, _ANSWER_LAST), "The first try was sent back for how its steps were written."),
     ((_UNSORTED, _UNSORTED_HEAD), "The first try took rows from a frame it had not sorted."),
-    ((_UNIQUE_ANY,), "The first try kept any one row of each group, which can change from run to run."),
+    ((_UNIQUE_ANY,), "The first try kept any one row per group, which can change between runs."),
     ((_CUT_UNSAID,), "The first try grouped only some of the rows without saying which."),
     (
         (_CUT_NUMBER_UNSAID,),
-        "The first try grouped only some of the rows, and its `# Assumes:` line did not say which with the numbers "
-        "its code uses.",
+        "The first try grouped only some rows; its `# Assumes:` line did not say which in numbers its code uses.",
     ),
-    ((_TYPED_IN,), "The first try wrote a value of the answer into the code instead of reading it from the data."),
+    ((_TYPED_IN,), "The first try wrote a value of the answer into the code, not read from the data."),
     ((_TEXT_ORDER,), "The first try compared text letter by letter, not as a number or a date."),
     ((_ASSUMPTION_UNSHOWN, _PERIOD_UNSAID), "The first try was sent back for its `# Assumes:` line."),
 )

@@ -221,8 +221,7 @@ def test_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, op
     assert provider.calls and not _uses_one_call(provider)
     assert any(name == "info" and "Read from Catalog" in payload["message"] for name, payload in events)
     assert _closing(events)["fallback_reason"] == (
-        "This flow has a Read from Catalog step, which a one-step change cannot edit, "
-        "so the change was made step by step."
+        "A one-step change cannot edit a Read from Catalog step, so it went step by step."
     )
 
 

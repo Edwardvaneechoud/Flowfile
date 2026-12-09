@@ -113,7 +113,7 @@ def test_a_fact_saved_on_a_column_goes_first_says_when_too_long_and_names_its_qu
     orders = next(t for t in model["tables"] if t["table_id"] == world.orders_id)
     fact = next(f for f in orders["fields"] if f["name"] == "amount")["facts"]["description"]
     assert (fact["value"], fact["status"], fact["source_kind"]) == ("In euros. Net of tax.", "accepted", "human")
-    assert fact["rationale"] == "From the answer to: Total amount? The words were drafted by AI."
+    assert fact["rationale"] == "From the answer to: Total amount? Drafted by AI."
 
     say(world.dataset("orders"), "description", "Orders as the shop took them. " + "x" * 380)
     long = admin_client.post(

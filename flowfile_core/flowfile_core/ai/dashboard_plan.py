@@ -240,8 +240,8 @@ def _relation(raw: Any, source: PlanSource, title: str, warnings: list[str]) -> 
     names = [_resolve(p, by_name, "relation")[0] for p in pair]
     if None in names or names[0] == names[1] or any(by_name[n].type not in _NUMERIC for n in names):
         warnings.append(
-            f'The relation of "{title}" ({pair[0]}, {pair[1]}) does not name two different number columns '
-            f'of "{source.key}"; it is not measured.'
+            f'The relation of "{title}" ({pair[0]}, {pair[1]}) is not two different number columns of '
+            f'"{source.key}"; it is not measured.'
         )
         return None
     return PlannedRelation(x=names[0], y=names[1])

@@ -711,10 +711,8 @@ def build_script(
 NO_BLOCK = "the reply held no ```python block with the script"
 """The refusal a reply without a script gets, for the repair round."""
 
-CANVAS_VALUES_OFF = "Sending data values is off, so the flow on the canvas was not sent; the steps start from scratch."
-CANVAS_KEPT_BACK = (
-    "The flow on the canvas names a column kept back from AI, so it was not sent; the steps start from scratch."
-)
+CANVAS_VALUES_OFF = "Sending data values is off, so the canvas was not sent; the steps start from scratch."
+CANVAS_KEPT_BACK = "The canvas names a column kept back from AI, so it was not sent; the steps start from scratch."
 
 
 _VALID_COLUMNS = re.compile(r";?[ \t]*valid columns: [^\n]*")

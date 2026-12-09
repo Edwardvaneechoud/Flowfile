@@ -154,7 +154,7 @@ def test_a_follow_up_sends_the_earlier_question_and_code_never_its_result_and_sa
     assert not [figure for figure in ("66.5", "45.0", "45.00") if figure in prompt]
     assert follow_up["follows"] == first["id"]
     assert follow_up["sentence"] == "Highest total first: 2026-02: 77.75 and 2026-01: 33.75."
-    assert follow_up["changed"] == "Changed from the previous answer: grouped by month instead of region."
+    assert follow_up["changed"] == "Changed: grouped by month instead of region."
 
 
 def _py(code: str) -> str:
@@ -197,7 +197,7 @@ def test_a_total_over_no_matching_rows_is_no_number_and_a_count_is_0_with_the_em
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
     big = 'big = sales.filter(ff.col("amount") > 100000)\n'
-    step = "No rows are left after `big = sales.filter(ff.col('amount') > 100000)`, so the count is 0."
+    step = "No rows left after `big = sales.filter(ff.col('amount') > 100000)`, so the count is 0."
     measures = ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")')
     for measure, last_line in [(m, "") for m in measures] + [(measures[1], "\nanswer")]:
         reply = _py(f"{big}answer = big.group_by([]).agg({measure}){last_line}")
@@ -672,10 +672,10 @@ def test_code_notes_say_the_sheet_read_the_rows_covered_the_join_and_a_join_that
 
     assert task["sentence"] == "total_amount is 61.50."
     assert [(n["kind"], n["text"]) for n in task["notes"]] == [
-        ("sheet", "Read the first sheet of the workbook orders.xlsx, '2024'."),
+        ("sheet", "Read the first sheet of orders.xlsx, '2024'."),
         ("rows", "Covers only the first 2 rows of orders."),
         ("join", "Joined orders to items on order_id = order_id (not an approved join)."),
-        ("fan_out", "After this join a row of top appears more than once: 4 rows for 2."),
+        ("fan_out", "This join repeats rows of top: 4 rows for 2."),
     ]
 
 
@@ -861,7 +861,7 @@ def test_a_sum_over_nothing_is_no_number_when_a_count_stands_on_the_other_side_o
 
     assert summed[:3] == ("no_rows_match", None, None)
     assert counted[2].sentence == "refunded_orders is 0."
-    step = "No rows are left after `none = orders.filter((ff.col('status') == 'R') & (ff.col('city') == 'Kelth'))`"
+    step = "No rows left after `none = orders.filter((ff.col('status') == 'R') & (ff.col('city') == 'Kelth'))`"
     assert counted[3] == [{"kind": "empty", "text": f"{step}, so the count is 0."}]
 
 
@@ -882,7 +882,7 @@ def test_a_count_of_0_names_the_earliest_empty_step_and_a_value_no_row_has_is_no
     reason, _detail, rendered, notes = _judged(_script(paths, none))
     assert (reason, rendered.sentence) == (None, "big_orders is 0.")
     step = "after `big = orders.filter((ff.col('city') == 'Qorvath') & (ff.col('amount') > 10000))`"
-    assert notes == [{"kind": "empty", "text": f"No rows are left {step}, so the count is 0."}]
+    assert notes == [{"kind": "empty", "text": f"No rows left {step}, so the count is 0."}]
 
 
 def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_what_changed(
@@ -901,7 +901,7 @@ def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_
     task = _ask(client, question="What did paid orders bring in?", files=[paths["orders"]])
 
     said = (
-        "The first try kept any one row of each group, which can change from run to run. "
+        "The first try kept any one row per group, which can change between runs. "
         "Changed since: filter removed, duplicate removal removed."
     )
     assert (task["sentence"], task["notes"]) == ("total is 100.00.", [{"kind": "retry", "text": said}])
@@ -930,7 +930,7 @@ def test_a_join_that_repeats_the_rows_of_either_side_is_said_whichever_way_it_is
         f'j = items.join(orders, left_on="order_id", right_on="order_id", how="left")\n{total}',
         f'j = orders.join(other=items, on="order_id", how="left")\n{total}',
     ]
-    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    said = "This join repeats rows of orders: 12 rows for 6."
     for part in scripts:
         notes = ask._code_notes(_script(paths, part), 1, [], None)
 
@@ -983,7 +983,7 @@ def test_run_again_counts_again_and_writes_the_join_that_now_repeats_rows(client
     again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun").json()
 
     assert again["sentence"] == "total_amount is 200.00."
-    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    said = "This join repeats rows of orders: 12 rows for 6."
     assert {"kind": "fan_out", "text": said} in again["notes"] and task["notes"][0] in again["notes"]
 
 
@@ -1010,7 +1010,7 @@ def test_a_question_about_a_period_relative_to_today_goes_back_once_then_the_cod
     task = _ask(client, question="What is our revenue this year?", files=[paths["orders"]])
 
     assert len(recorder.calls) == 2 and ask._PERIOD_UNSAID in _repair_prompt(recorder)
-    period = f"The code does not limit the rows (asked on {date.today().isoformat()})."
+    period = f"No row filter (asked on {date.today().isoformat()})."
     assert task["sentence"] == "revenue is 100.00." and {"kind": "period", "text": period} in task["notes"]
 
 
@@ -1034,7 +1034,7 @@ def test_text_of_one_length_compares_by_order_and_a_count_of_the_column_asked_ab
     with_email = _script(paths, 'answer = customers.group_by([]).agg(ff.col("email").count().alias("with_email"))')
     reason, _detail, rendered, notes = _judged(with_email, "How many customers have an email?")
     assert (reason, rendered.sentence) == (None, "with_email is 2.")
-    assert notes == [{"kind": "rows", "text": "Counts only the rows where `email` has a value: it is empty in 2 of 4 rows."}]
+    assert notes == [{"kind": "rows", "text": "Counts only rows with a value in `email`; 2 of 4 are empty."}]
 
 
 def test_a_pivot_with_an_aggregate_function_is_an_aggregate_for_the_row_cut_and_the_join_that_repeats_rows(tmp_path):
@@ -1045,7 +1045,7 @@ def test_a_pivot_with_an_aggregate_function_is_an_aggregate_for_the_row_cut_and_
 
     assert ask._checked(cut) == (ask._CUT_UNSAID, 3)
     notes = ask._code_notes(_script(paths, joined), 1, [], None)
-    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    said = "This join repeats rows of orders: 12 rows for 6."
     assert {"kind": "fan_out", "text": said} in notes
 
 
@@ -1114,7 +1114,7 @@ def test_a_count_of_the_other_tables_id_after_a_left_join_runs_with_the_rows_lin
     reason, _detail, rendered, notes = _judged(_script(paths, part), "How many paid orders per customer?")
 
     assert reason is None and rendered is not None
-    assert [n["kind"] for n in notes] == ["rows"] and "`order_id` has a value" in notes[0]["text"]
+    assert [n["kind"] for n in notes] == ["rows"] and "a value in `order_id`" in notes[0]["text"]
 
 
 def test_a_count_that_is_truly_0_through_filters_written_one_per_line_says_0_and_a_text_no_row_has_still_stops(tmp_path):
@@ -1176,7 +1176,7 @@ def test_the_fan_out_line_is_written_only_for_a_side_an_aggregate_reads_and_a_un
         return [n["text"] for n in ask._code_notes(_script(paths, part + total), 1, [], None) if n["kind"] == "fan_out"]
 
     assert fan_out(lookup) == [] and fan_out(reset) == []
-    assert fan_out(reads) == ["After this join a row of orders appears more than once: 12 rows for 6."]
+    assert fan_out(reads) == ["This join repeats rows of orders: 12 rows for 6."]
 
 
 def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_has(tmp_path):
@@ -1185,9 +1185,9 @@ def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_h
     filtered = 'p = orders.filter(ff.col("status") == "P")\nanswer = p.group_by([]).agg(ff.col("amount").sum().alias("t"))'
     flagged = 'f = orders.with_columns(ff.when(ff.col("status") == "P").then(1).otherwise(0).alias("paid"))\nanswer = f'
 
-    assert ask._period_line(plain, frozenset()) == f"The code does not limit the rows (asked on {today})."
+    assert ask._period_line(plain, frozenset()) == f"No row filter (asked on {today})."
     said = ask._period_line(filtered, frozenset())
-    assert "status" in said and "does not limit the rows by a date column" in said and f"asked on {today}" in said
+    assert "status" in said and "No date filter" in said and f"asked on {today}" in said
     assert "ff.when" in ask._period_line(flagged, frozenset()) and "today is" not in said
 
 
@@ -1206,4 +1206,4 @@ def test_a_head_straight_on_a_source_runs_with_a_line_saying_these_are_the_first
     assert ask._checked("answer = orders.head(5)") is None
     notes = ask._code_notes(_script(paths, "answer = orders.head(5)"), 1, [], None)
 
-    assert notes == [{"kind": "shown", "text": "These are the first 5 of 6 rows, in the order the file holds them."}]
+    assert notes == [{"kind": "shown", "text": "The first 5 of 6 rows, in file order."}]

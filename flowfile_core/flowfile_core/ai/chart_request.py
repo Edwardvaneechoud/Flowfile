@@ -1490,11 +1490,7 @@ async def generate_chart(
         else:
             current, problems = review_chart(current_chart, columns)
         if current is None:
-            notes.append(
-                "The current chart could not be used for a change ("
-                + " ".join(problems)
-                + "); the chart was built from the prompt alone."
-            )
+            notes.append(f"The current chart could not be used ({' '.join(problems)}); built from the prompt alone.")
 
     messages = [
         Message(role="system", content=system_prompt()),

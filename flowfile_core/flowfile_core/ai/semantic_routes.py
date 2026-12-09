@@ -243,7 +243,7 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
     usage = Usage()
     if not menu.items:
         out.no_metric_fits, out.degraded, out.reason = True, True, "no_accepted_metrics"
-        out.notes.append("This model has no approved metrics yet. Approve one in Review, then ask again.")
+        out.notes.append("No approved metrics yet. Approve one in Review.")
         out.record_id = await asyncio.to_thread(
             finish_record, held, outcome="abstain", state={"reason": out.reason}, sent=sent_of(menu, 0), usage=usage
         )

@@ -71,8 +71,8 @@ DATE_LAYOUTS: tuple[tuple[str, str], ...] = (
 REASONS: dict[str, tuple[str, str]] = {
     **ask.REASONS,
     "kept_from_ai": (
-        "This table is kept from AI by its confidentiality, so no summary was written.",
-        "Ask a manager of the table to review its confidentiality.",
+        "This table is kept from AI, so there is no summary.",
+        "Ask a manager to review its confidentiality.",
     ),
     "no_summary": ("The model wrote no summary or questions.", "Ask your own question below."),
 }

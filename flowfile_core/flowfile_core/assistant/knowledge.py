@@ -42,8 +42,8 @@ PROMPT = "assistant_fact"
 MAX_TOKENS = 300
 TEXT_CHARS = 1000
 EXAMPLES = 3
-NO_TABLE = "This answer read no catalog table, so there is no table to keep a fact on."
-NOT_WRITABLE = "You may not change the semantic model of the schemas this answer read."
+NO_TABLE = "This answer read no catalog table to keep a fact on."
+NOT_WRITABLE = "You may not change the semantic model of these schemas."
 NOT_A_PLACE = "That is not a place this answer read."
 NO_TEXT = "Write the fact before saving it."
 QUESTION_CHARS = 200
@@ -449,7 +449,7 @@ def source_comment(question: str | None, drafted: bool = False) -> str:
     that AI drafted the words when it did."""
     asked = " ".join((question or "").split())[:QUESTION_CHARS]
     said = f"From the answer to: {asked}" if asked else "From an answer."
-    return f"{said} The words were drafted by AI." if drafted else said
+    return f"{said} Drafted by AI." if drafted else said
 
 
 def _read_chars(kind: str) -> int:

@@ -276,9 +276,7 @@ async def draft_words(
     for out in outcomes.values():
         if withheld.whole_table(out.table_id):
             out.ok, out.reason = True, "kept_private"
-            out.message = (
-                "This table is kept from AI: it was not sent to the model and keeps its rule-based candidates only."
-            )
+            out.message = "This table is kept from AI: not sent, so it keeps its rule-based candidates only."
             continue
         out.ok = not out.words.empty()
         if not out.ok and out.reason is None:
@@ -287,7 +285,7 @@ async def draft_words(
             note = f"Kept from AI (sent by name and type only): {', '.join(out.withheld_columns)}."
             if out.words.dropped:
                 dropped = ", ".join(sorted(out.words.dropped))
-                note += f" The model described {dropped} anyway; that was dropped, not stored."
+                note += f" The model described {dropped} anyway; not stored."
             out.message = f"{out.message} {note}" if out.message else note
     return list(outcomes.values())
 

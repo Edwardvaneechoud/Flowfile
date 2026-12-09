@@ -36,11 +36,11 @@ SURFACE = "explain"
 MAX_TOKENS = 1000
 ERROR_CHARS = 1500
 EXPLANATION_CHARS = 2500
-NEXT_STEP = "Review the fix the assistant stages, then accept or reject it."
+NEXT_STEP = "Accept or reject the fix the assistant stages."
 
 REASONS: dict[str, tuple[str, str]] = {
     "model_unavailable": ask.REASONS["model_unavailable"],
-    "timeout": ("The explanation took too long and was stopped.", "Run Explain and fix again."),
+    "timeout": ("The explanation took too long.", "Run Explain and fix again."),
 }
 """Each reason's message and next step, as the person reads them."""
 
