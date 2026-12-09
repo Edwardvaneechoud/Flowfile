@@ -2,19 +2,22 @@
 
 :func:`answer` does one profile, in order:
 
-1. The source line is the ask's (``ask._sources``), so the file or table is checked and read as an ask reads it.
+1. The source line is the ask's (``ask.sources_of``), so the file or table is checked and read as an ask reads it.
 2. The sandbox runs it and reads one row: the aggregate :class:`_Plan` builds over the whole frame, computed on the
    compute backend. It holds the row count and, per column, how many rows are empty, how many different values there
    are, the range of a number or date column, the commonest values seen more than once, and for a text column how
-   many values match each of :data:`DATE_LAYOUTS`. Core collects nothing.
+   many values match each of :data:`DATE_LAYOUTS`. Core collects nothing. A read the sandbox's clock stops abstains
+   with ``timeout``.
 3. :func:`flags` says by rule what looks off: a column empty in at least half the rows, one holding one value only,
    dates written in more than one layout, a likely key whose values repeat.
-4. One model call words a short summary and three questions. With the data switch off it gets names, types and the
-   flags without their numbers; with it on, also the counts, ranges and commonest values, masked. A column
-   ``read_withheld`` names is shown to the person and never put in the prompt; with no column left no call is made.
+4. One model call (:func:`model.call`) words a short summary and three questions. With the data switch off it gets
+   names, types and the flags without their numbers; with it on, also the counts, ranges and commonest values,
+   masked. A column ``read_withheld`` names is shown to the person and never put in the prompt; with no column left
+   no call is made.
 
-:func:`run_task` runs it under the ask's wall clock and keeps it on the task: the line code wrote as the sentence, the
-summary and the questions as the model's words, the profile's values in the result, which goes after 24 hours.
+:func:`run_task` runs it under the assistant's wall clock (:func:`model.wall_seconds`) and keeps it on the task: the
+line code wrote as the sentence, the summary and the questions as the model's words, the profile's values in the
+result, which goes after 24 hours.
 """
 
 from __future__ import annotations
@@ -28,12 +31,11 @@ from typing import Any
 
 import polars as pl
 
-from flowfile_core.ai import safety, semantic_draft
+from flowfile_core.ai import semantic_draft
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.json_payload import parse_json_payload
-from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import Message
-from flowfile_core.assistant import ask, sandbox, tasks
+from flowfile_core.assistant import ask, model, sandbox, tasks
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +111,7 @@ class Profiled:
     sent: dict[str, Any] = field(
         default_factory=lambda: {"calls": [], "values": False, "columns": [], "columns_kept_back": 0, "flags": 0}
     )
-    usage: dict[str, int] = field(
-        default_factory=lambda: {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    )
+    usage: dict[str, int] = field(default_factory=model.new_usage)
 
     def abstain(self, reason: str, detail: str | None = None) -> Profiled:
         self.outcome, self.reason, self.detail = "abstain", reason, detail
@@ -135,9 +135,8 @@ async def run_task(task_id: int, user: Any, provider: Any, request: ProfileReque
     try:
         await asyncio.to_thread(tasks.start, task_id)
         p = Profiled()
-        limit = ask.LOCAL_WALL_SECONDS if getattr(provider, "name", None) == LOCAL_PROVIDER_ID else ask.WALL_SECONDS
         try:
-            await asyncio.wait_for(answer(provider, request, user=user, profiled=p), limit)
+            await asyncio.wait_for(answer(provider, request, user=user, profiled=p), model.wall_seconds(provider))
         except TimeoutError:
             if p.columns:
                 p.outcome, p.reason = "answer", "timeout"
@@ -155,14 +154,14 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     p.name = source_name(request)
     tables = [request.table] if request.table is not None else []
     files = [request.file] if request.file else []
-    [source] = ask._sources(ask.AskRequest(question="", files=files, tables=tables))
+    [source] = ask.sources_of(ask.AskRequest(question="", files=files, tables=tables))
     p.tables = [source.shown]
     planned = _Plan()
-    result = await asyncio.to_thread(sandbox.run, f"{ask._IMPORT}\n{source.line}\n", user.id, rows=1, plan=planned)
+    result = await asyncio.to_thread(sandbox.run, f"{ask.IMPORT}\n{source.line}\n", user.id, rows=1, plan=planned)
     if result.rows is None or result.rows.height != 1 or planned.schema is None:
-        return p.abstain("source_unreadable", result.refusal or result.error)
+        return p.abstain("timeout" if result.stopped else "source_unreadable", result.refusal or result.error)
     row = result.rows.row(0, named=True)
-    withheld = await asyncio.to_thread(ask._withheld, [t.id for t in tables])
+    withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables])
     kept = set(withheld.names(request.table.id, planned.schema.names())) if request.table is not None else set()
     p.rows = int(row["__rows"])
     p.columns = _columns(planned.schema, row, kept)
@@ -184,22 +183,20 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
         Message(role="user", content=_user_message(p, shown, kept, share)),
     ]
     p.sent["calls"].append({"kind": "profile"})
-    p.usage["calls"] += 1
     try:
-        response = await provider.chat(
+        content = await model.call(
+            provider,
             messages,
-            max_tokens=MAX_TOKENS,
-            response_format={"type": "json_object"},
             surface=SURFACE,
+            max_tokens=MAX_TOKENS,
             user_id=user.id,
+            usage=p.usage,
+            response_format={"type": "json_object"},
         )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("assistant profile: the provider raised %s", type(exc).__name__)
-        p.reason = "model_unavailable"
+    except model.ModelUnavailable as exc:
+        p.reason, p.detail = "model_unavailable", exc.detail
         return p
-    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-        p.usage[key] += int(getattr(response.usage, key, 0) or 0)
-    p.summary, p.questions = _words(response.content)
+    p.summary, p.questions = _words(content)
     if p.summary is None and not p.questions:
         p.reason = "no_summary"
     return p
@@ -247,8 +244,8 @@ def _has_top(dtype: pl.DataType) -> bool:
 
 def _value(value: Any) -> Any:
     """A value as the card shows it: JSON-safe, text cut to :data:`VALUE_CHARS`."""
-    value = ask._json_cell(value)
-    return ask._one_line(value, VALUE_CHARS) if isinstance(value, str) else value
+    value = ask.json_cell(value)
+    return ask.one_line(value, VALUE_CHARS) if isinstance(value, str) else value
 
 
 def _columns(schema: pl.Schema, row: dict[str, Any], kept: set[str]) -> list[dict[str, Any]]:
@@ -315,26 +312,23 @@ def flags(columns: list[dict[str, Any]], rows: int) -> list[Flag]:
     return out
 
 
-def _masked(value: Any) -> str:
-    return ask._one_line(safety.scrub_value_regex(str(value)), VALUE_CHARS)
-
-
 def _column_line(c: dict[str, Any], share: bool) -> str:
-    line = f"- {ask._one_line(c['name'], ask.NAME_CHARS)} ({c['type']})"
+    line = f"- {ask.one_line(c['name'], ask.NAME_CHARS)} ({c['type']})"
     if not share or not c["profiled"]:
         return line
     said = [f"{c['empty']:,} empty"]
     if c["distinct"] is not None:
         said.append(f"{c['distinct']:,} different")
     if c["min"] is not None:
-        said.append(f"from {_masked(c['min'])} to {_masked(c['max'])}")
+        said.append(f"from {ask.masked(c['min'], VALUE_CHARS)} to {ask.masked(c['max'], VALUE_CHARS)}")
     if c["top"]:
-        said.append("commonest: " + ", ".join(f"{_masked(t['value'])} ({t['count']:,})" for t in c["top"]))
+        commonest = (f"{ask.masked(t['value'], VALUE_CHARS)} ({t['count']:,})" for t in c["top"])
+        said.append("commonest: " + ", ".join(commonest))
     return f"{line}: {'; '.join(said)}"
 
 
 def _user_message(p: Profiled, shown: list[dict[str, Any]], kept: set[str], share: bool) -> str:
-    title = f"`{ask._one_line(p.name, ask.NAME_CHARS)}`" + (f": {p.rows:,} rows" if share else "")
+    title = f"`{ask.one_line(p.name, ask.NAME_CHARS)}`" + (f": {p.rows:,} rows" if share else "")
     lines = [_column_line(c, share) for c in shown[: ask.MAX_LISTED_COLUMNS]]
     more = len(shown) - ask.MAX_LISTED_COLUMNS
     if more > 0:
@@ -352,11 +346,11 @@ def _words(content: str | None) -> tuple[str | None, list[str]]:
     if not isinstance(payload, dict):
         return None, []
     said = payload.get("summary")
-    summary = ask._one_line(said, SUMMARY_CHARS) if isinstance(said, str) and said.strip() else None
+    summary = ask.one_line(said, SUMMARY_CHARS) if isinstance(said, str) and said.strip() else None
     questions: list[str] = []
     for item in payload.get("questions") or []:
         if isinstance(item, str) and item.strip():
-            question = ask._one_line(item, QUESTION_CHARS)
+            question = ask.one_line(item, QUESTION_CHARS)
             if question not in questions:
                 questions.append(question)
     return summary, questions[:QUESTIONS]
@@ -373,7 +367,6 @@ def _line(p: Profiled) -> str:
 
 def _keep(task_id: int, p: Profiled) -> None:
     profiled = p.outcome == "answer" and p.rows is not None
-    message, next_step = REASONS.get(p.reason or "", (None, None))
     state = {
         "sentence": _line(p) if profiled else None,
         "shape": None,
@@ -382,9 +375,7 @@ def _keep(task_id: int, p: Profiled) -> None:
         "summary": {"text": p.summary, "model_written": True} if p.summary else None,
         "questions": [{"text": q, "model_written": True} for q in p.questions],
         "flags": [{"kind": f.kind, "column": f.column, "text": f.text} for f in p.flags],
-        "reason": p.reason,
-        "message": message,
-        "next_step": next_step,
+        **tasks.reason_fields(REASONS, p.reason),
         "tables": p.tables,
         "sent": p.sent,
         "usage": p.usage,
@@ -395,6 +386,4 @@ def _keep(task_id: int, p: Profiled) -> None:
         result = {"profile": {"rows": p.rows, "columns": columns}}
     if p.detail:
         result = {**(result or {}), "detail": p.detail}
-    tasks.finish(
-        task_id, outcome=p.outcome or "abstain", state=state, result=result, code=None, payload=None, tables=p.tables
-    )
+    tasks.finish(task_id, outcome=p.outcome or "abstain", state=state, result=result, tables=p.tables)

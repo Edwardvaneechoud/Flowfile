@@ -15,11 +15,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
 from flowfile_core.ai.feature_flag import require_ai_enabled
-from flowfile_core.ai.providers import UnknownProviderError, is_resolvable_provider, resolvable_provider_names
 from flowfile_core.assistant import fix_run, paste_flow, tasks
-from flowfile_core.assistant.routes import _desktop_only
+from flowfile_core.assistant.routes import _configured_provider, _desktop_only, _known_provider, _new_draft
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 
@@ -37,10 +35,7 @@ class FixRunIn(BaseModel):
 
 def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]:
     """The flow, its failure and the provider checked, and the task written, on one session closed before the call."""
-    if not is_resolvable_provider(body.provider):
-        raise HTTPException(
-            status_code=404, detail=f"Unknown provider {body.provider!r}; supported: {resolvable_provider_names()}"
-        )
+    _known_provider(body.provider)
     flow = flow_file_handler.get_flow(body.flow_id, user.id)
     if flow is None:
         raise HTTPException(status_code=404, detail="Flow not found")
@@ -49,12 +44,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
         raise HTTPException(status_code=409, detail="The last run of this flow has no failed node to explain.")
     failure = fix_run.prepare(flow, node_id, body.provider)
     with get_db_context() as db:
-        try:
-            provider = get_configured_provider(db, user.id, body.provider, surface=fix_run.SURFACE, model=body.model)
-        except ProviderNotConfiguredError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except UnknownProviderError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        provider = _configured_provider(db, user.id, body.provider, body.model, surface=fix_run.SURFACE)
         request = {
             "question": f"Why did {failure.label} fail, and what fixes it?",
             "flow_id": body.flow_id,
@@ -62,14 +52,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
             "provider": body.provider,
             "model": body.model,
         }
-        task = tasks.create(
-            db,
-            owner_id=user.id,
-            kind=fix_run.KIND,
-            request=request,
-            provider=provider.name,
-            model=getattr(provider, "model", None),
-        )
+        task = tasks.create_for(db, owner_id=user.id, kind=fix_run.KIND, request=request, provider=provider)
         return task.id, task.task_uuid, provider, failure
 
 
@@ -100,33 +83,17 @@ class PasteIn(BaseModel):
     model: str | None = None
 
 
-def _new_draft(user_id: int) -> Any:
-    """An empty unregistered draft in the caller's session, as an answer's flow is opened."""
-    flow_id = flow_file_handler.add_flow(user_id=user_id, persist=False)
-    flow = flow_file_handler.get_flow(flow_id, user_id)
-    flow._owner_user_id = user_id
-    return flow
-
-
 def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
     """The provider and the flow checked and the task written on one session closed before the call; a new draft
     when the body names no flow."""
-    if not is_resolvable_provider(body.provider):
-        raise HTTPException(
-            status_code=404, detail=f"Unknown provider {body.provider!r}; supported: {resolvable_provider_names()}"
-        )
+    _known_provider(body.provider)
     flow = None
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, user.id)
         if flow is None:
             raise HTTPException(status_code=404, detail="Flow not found")
     with get_db_context() as db:
-        try:
-            provider = get_configured_provider(db, user.id, body.provider, surface=paste_flow.SURFACE, model=body.model)
-        except ProviderNotConfiguredError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        except UnknownProviderError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        provider = _configured_provider(db, user.id, body.provider, body.model, surface=paste_flow.SURFACE)
         request = {
             "question": paste_flow.question(body.text),
             "paste": body.text,
@@ -134,14 +101,7 @@ def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
             "provider": body.provider,
             "model": body.model,
         }
-        task = tasks.create(
-            db,
-            owner_id=user.id,
-            kind=paste_flow.KIND,
-            request=request,
-            provider=provider.name,
-            model=getattr(provider, "model", None),
-        )
+        task = tasks.create_for(db, owner_id=user.id, kind=paste_flow.KIND, request=request, provider=provider)
         task_id, task_uuid = task.id, task.task_uuid
     return task_id, task_uuid, provider, flow if flow is not None else _new_draft(user.id)
 

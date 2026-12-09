@@ -5,24 +5,23 @@ The desktop form. :func:`run` takes the code and the person it runs for and answ
 1. Simple build's ``ast`` pre-scan (``code_build.prescan``), with ``ff.read_catalog_table`` let through.
 2. The notebook's clean run builds the nodes on a fresh graph and executes none of them.
 3. The built payload is checked before any graph exists: at most :data:`MAX_NODES` nodes, each of a type on
-   :data:`ALLOWED_NODE_TYPES`; a file read names a local file, never a URL or object storage; a catalog read names a
-   table of this catalog read as it is now (no SQL, no changes), and neither a virtual table, whose producer flow
-   may run, nor a table another catalog keeps.
+   :data:`ALLOWED_NODE_TYPES`; a file read names a local file as the AI node policy decides (``node_class``), never a
+   URL or object storage; a catalog read names a table of this catalog read as it is now (no SQL, no changes), and
+   neither a virtual table, whose producer flow may run, nor a table another catalog keeps.
 4. The graph lives for the call (``ephemeral_graph._ephemeral_graph``: a fresh flow id, never handed to the flow
    handler, so no tab, feed event or run record), every node stamped with the person, in Performance mode on the
    default backend, and runs with ``commit_sources=False`` inside ``registry.acting_for``.
 5. One capped read (``bounded.capped_rows``) of the frame the code's last assignment binds, or of the aggregate a
    caller's ``plan`` builds over it.
 
-A timer stops the run and the read once :data:`WALL_SECONDS` have passed since the call began. Where sharing is on,
-the frame's catalog lookups check no grant, so the sandbox refuses to run there.
+A timer stops the run and the read once :data:`WALL_SECONDS` have passed since the call began; the result then says
+``stopped``. Where sharing is on, the frame's catalog lookups check no grant, so the sandbox refuses to run there.
 """
 
 from __future__ import annotations
 
 import ast
 import contextlib
-import re
 import threading
 import time
 import uuid
@@ -33,6 +32,7 @@ from typing import Any
 import polars as pl
 from pydantic import ValidationError
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.auth import sharing
 from flowfile_core.flowfile.execution import registry
@@ -69,7 +69,6 @@ REFUSED_FF_NAMES: dict[str, str] = {
 Plan = Callable[[pl.LazyFrame, pl.Schema], pl.LazyFrame]
 """A plan built over the last frame and its schema, read in its place (an aggregate of one row, say)."""
 
-_SCHEME = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]+://")
 _ON_A_SERVER = "The assistant's sandbox runs on a desktop only"
 
 
@@ -80,8 +79,9 @@ class SandboxResult:
     ``rows`` holds at most the rows asked for and ``truncated`` says the result had more. ``refusal`` says why the
     code was not run or was stopped (a refused call, node type, file or table, too many nodes, the wall clock),
     ``error`` why it did not build or failed while it ran; ``line`` is the line of the code either names, when known.
-    ``flowfile_data`` is the built payload, set once it passed the payload check (also when the run then failed), and
-    ``node_id`` the node the rows were read from.
+    ``stopped`` is set with the refusal when the wall clock stopped the run or the read. ``flowfile_data`` is the
+    built payload, set once it passed the payload check (also when the run then failed), and ``node_id`` the node the
+    rows were read from.
     """
 
     rows: pl.DataFrame | None = None
@@ -91,6 +91,7 @@ class SandboxResult:
     line: int | None = None
     node_id: int | None = None
     flowfile_data: dict[str, Any] | None = None
+    stopped: bool = False
 
 
 def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS, plan: Plan | None = None) -> SandboxResult:
@@ -142,11 +143,12 @@ def _payload_refusal(nodes: list[dict[str, Any]]) -> str | None:
         if node_type not in ALLOWED_NODE_TYPES or settings.get("is_user_defined"):
             label = node.get("description") or node_type
             return f"The step `{label}` becomes a {node_type} node, which the sandbox does not run"
-        if node_type == "read":
+        if node_type == "read" and node_policy.node_class(node_type, settings) != "local_file":
             received = settings.get("received_file") or {}
-            for path in (received.get("path"), received.get("abs_file_path")):
-                if isinstance(path, str) and _SCHEME.match(path):
-                    return f"`{path}` is not a local file; the sandbox reads local files only"
+            path = received.get("path") or received.get("abs_file_path")
+            if path:
+                return f"`{path}` is not a local file; the sandbox reads local files only"
+            return "The read names no file; the sandbox reads local files only"
         if node_type == "catalog_reader":
             refusal = _catalog_refusal(settings)
             if refusal is not None:
@@ -205,7 +207,8 @@ def _run_graph(
 ) -> SandboxResult:
     """Build the payload on a graph that lives for the call, run it and read ``n`` rows of node ``node_id``, or of
     ``plan`` over it."""
-    stopped = SandboxResult(refusal=f"The run took longer than {WALL_SECONDS:.0f} seconds and was stopped")
+    took = f"The run took longer than {WALL_SECONDS:.0f} seconds and was stopped"
+    stopped = SandboxResult(refusal=took, stopped=True)
     remaining = WALL_SECONDS - (time.monotonic() - started)
     if remaining <= 0:
         return stopped

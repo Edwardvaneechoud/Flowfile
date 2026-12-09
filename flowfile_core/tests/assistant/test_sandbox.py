@@ -1,17 +1,17 @@
-"""The sandbox run, on the session's worker: a writer is refused and nothing is written; a large read comes back capped."""
+"""The sandbox run, on the session's worker: a writer is refused and nothing is written; a large read comes back capped;
+a read is run only when the AI node policy calls it a local file."""
 
 import polars as pl
 import pytest
 
 from flowfile_core.assistant import sandbox
-from flowfile_core.notebook.runner import install_notebook_runner
 
 USER_ID = 1
 
 
 @pytest.fixture(autouse=True)
-def clean_runner(running_worker):
-    install_notebook_runner()
+def _worker(running_worker):
+    """The runs here read through the session's worker."""
 
 
 def test_code_with_a_writer_is_refused_and_writes_nothing(tmp_path):
@@ -36,3 +36,14 @@ def test_a_ten_thousand_row_read_comes_back_capped(tmp_path):
     assert (result.refusal, result.error) == (None, None)
     assert result.rows.height == sandbox.MAX_ROWS
     assert result.truncated
+
+
+def test_a_read_the_node_policy_does_not_call_a_local_file_is_refused(tmp_path):
+    local = str(tmp_path / "orders.csv")
+
+    def read(received: dict) -> list[dict]:
+        return [{"type": "read", "setting_input": {"received_file": received}}]
+
+    assert sandbox._payload_refusal(read({"path": local, "abs_file_path": local})) is None
+    assert "s3:bucket/orders.csv" in sandbox._payload_refusal(read({"path": "s3:bucket/orders.csv"}))
+    assert "names no file" in sandbox._payload_refusal(read({}))

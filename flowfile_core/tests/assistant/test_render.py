@@ -94,13 +94,10 @@ def test_every_number_in_a_sentence_is_a_cell_count_or_difference_of_the_result(
     for _ in range(600):
         rows = _frame(rng)
         truncated = rng.random() < 0.2
-        withheld = frozenset(c for c in rows.columns if rng.random() < 0.1)
-        result = render(rows, truncated=truncated, node=NODE, withheld=withheld)
+        result = render(rows, truncated=truncated, node=NODE)
         if result.sentence is None:
             assert result.reason in contract.RENDER_REASONS and result.reason in contract.REASONS
             assert result.facts == []
-            if result.reason == "withheld_for_key":
-                assert result.omitted and set(result.omitted) <= withheld
             reasons[result.reason] += 1
             continue
         sentence = result.sentence
@@ -109,7 +106,6 @@ def test_every_number_in_a_sentence_is_a_cell_count_or_difference_of_the_result(
         for fact in result.facts:
             assert fact["kind"] in contract.FACT_KINDS and fact["node"] == NODE
             assert sentence[fact["at"] : fact["at"] + len(fact["text"])] == fact["text"]
-            assert fact["column"] not in withheld
             if fact["kind"] == "cell":
                 value = rows[fact["column"]][fact["row"]]
                 assert fact["text"] == format_cell(value)

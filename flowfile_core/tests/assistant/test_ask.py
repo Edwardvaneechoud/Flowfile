@@ -1,6 +1,7 @@
 """Ask over a file and a catalog table, through the routes, on the session's worker, with a recorder at the provider:
 the sentence comes from the result; no cell reaches a prompt with the data switch off; a restricted column never
-does."""
+does; an answer frame typed in by the model is refused; a run the clock stops is a timeout; Run again rewrites the
+sentence from today's rows with no model call."""
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -9,15 +10,10 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from flowfile_core import main
 from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.assistant import sandbox
-from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.models import User
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
-from flowfile_core.notebook.runner import install_notebook_runner
 from tests.semantic.world import build_world, drop_world, say
 
 SALES = pl.DataFrame(
@@ -57,22 +53,13 @@ class Recorder:
 
 @pytest.fixture(autouse=True)
 def _setup(running_worker, monkeypatch):
-    install_notebook_runner()
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
-    yield
-    FEATURE_FLAG_AI.set(original)
 
 
 @pytest.fixture
-def client():
-    main.app.dependency_overrides[get_current_active_user] = lambda: User(id=1, username="local_user")
-    try:
-        yield TestClient(main.app)
-    finally:
-        main.app.dependency_overrides.pop(get_current_active_user, None)
+def client(admin_client):
+    return admin_client
 
 
 def _recorder(monkeypatch, replies: list[str]) -> Recorder:
@@ -283,3 +270,64 @@ def test_a_column_of_another_frame_is_named_in_the_repair_with_the_join_it_needs
     repair = _repair_prompt(recorder)
     assert "`total_revenue`" in repair and 'how="cross"' in repair
     assert task["sentence"] == "top_share is 64.80."
+
+
+def test_an_answer_frame_the_model_types_in_is_refused(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    made_up = [_py(f'answer = ff.{name}({{"total_amount": [1234]}})') for name in ("DataFrame", "LazyFrame")]
+    recorder = _recorder(monkeypatch, made_up)
+
+    task = _ask(client, question="What is the total amount?", files=[str(path)])
+
+    assert (task["outcome"], task["reason"], task["sentence"], task["table"]) == (
+        "refused",
+        "sandbox_refused",
+        None,
+        None,
+    )
+    assert "ff.LazyFrame" in task["detail"] and "ff.DataFrame" in _repair_prompt(recorder)
+
+
+def test_a_run_the_sandbox_clock_stops_is_a_timeout_with_no_repair_round(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    recorder = _recorder(monkeypatch, [GOOD, GOOD])
+    run = sandbox.run
+
+    def stopped_once_the_model_writes(code, user_id, **kwargs):
+        if "answer =" in code:
+            monkeypatch.setattr(sandbox, "WALL_SECONDS", 0.0)
+        return run(code, user_id, **kwargs)
+
+    monkeypatch.setattr(sandbox, "run", stopped_once_the_model_writes)
+
+    task = _ask(client, question="Which city sold the most?", files=[str(path)])
+
+    assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "timeout", None)
+    assert "was stopped" in task["detail"] and len(recorder.calls) == 1
+
+
+def test_run_again_writes_the_sentence_from_todays_rows_without_a_model_call(client, monkeypatch, tmp_path, new_user):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    recorder = _recorder(monkeypatch, [GOOD])
+    task = _ask(client, question="Which city sold the most?", files=[str(path)])
+    assert task["sentence"] == REFERENCE
+    pl.DataFrame({"city": ["Tessaly", "Qorvath"], "amount": [900.5, 100.25]}).write_csv(path)
+
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun")
+
+    assert again.status_code == 200, again.text
+    assert again.json()["sentence"] == "Highest total first: Tessaly: 900.50 and Qorvath: 100.25."
+    assert len(recorder.calls) == 1
+    with get_db_context() as db:
+        row = db.query(AssistantTask).filter_by(task_uuid=task["id"]).one()
+        row.status = "running"
+        db.commit()
+    assert client.post(f"/ai/assistant/tasks/{task['id']}/rerun").status_code == 409
+    with get_db_context() as db:
+        row = db.query(AssistantTask).filter_by(task_uuid=task["id"]).one()
+        row.status, row.owner_id = "done", new_user(db)
+        db.commit()
+    assert client.post(f"/ai/assistant/tasks/{task['id']}/rerun").status_code == 404

@@ -84,9 +84,10 @@ def _known_provider(name: str) -> None:
         raise HTTPException(status_code=404, detail=detail)
 
 
-def _configured_provider(db: Any, user_id: int, name: str, model: str | None) -> Any:
+def _configured_provider(db: Any, user_id: int, name: str, model: str | None, *, surface: str) -> Any:
+    """The named provider as configured for the caller on ``surface``; 409 not configured, 404 unknown."""
     try:
-        return get_configured_provider(db, user_id, name, surface=ask.SURFACE, model=model)
+        return get_configured_provider(db, user_id, name, surface=surface, model=model)
     except ProviderNotConfiguredError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except UnknownProviderError as exc:
@@ -106,15 +107,8 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     with get_db_context() as db:
         tables = [_table_source(db, user, table_id) for table_id in body.table_ids]
         files = [_checked_file(path, user.id) for path in body.files]
-        provider = _configured_provider(db, user.id, body.provider, body.model)
-        task = tasks.create(
-            db,
-            owner_id=user.id,
-            kind="ask",
-            request=body.model_dump(),
-            provider=provider.name,
-            model=getattr(provider, "model", None),
-        )
+        provider = _configured_provider(db, user.id, body.provider, body.model, surface=ask.SURFACE)
+        task = tasks.create_for(db, owner_id=user.id, kind="ask", request=body.model_dump(), provider=provider)
         request = ask.AskRequest(
             question=body.question, files=files, tables=tables, send_values=body.send_values, follows=follows
         )
@@ -159,14 +153,10 @@ def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile
             request = profile.ProfileRequest(table=_table_source(db, user, body.table_id), send_values=body.send_values)
         else:
             request = profile.ProfileRequest(file=_checked_file(body.file, user.id), send_values=body.send_values)
-        provider = _configured_provider(db, user.id, body.provider, body.model)
-        task = tasks.create(
-            db,
-            owner_id=user.id,
-            kind="profile",
-            request={**body.model_dump(), "question": f"What's in {profile.source_name(request)}?"},
-            provider=provider.name,
-            model=getattr(provider, "model", None),
+        provider = _configured_provider(db, user.id, body.provider, body.model, surface=profile.SURFACE)
+        question = f"What's in {profile.source_name(request)}?"
+        task = tasks.create_for(
+            db, owner_id=user.id, kind="profile", request={**body.model_dump(), "question": question}, provider=provider
         )
         return task.id, task.task_uuid, provider, request
 
@@ -211,14 +201,21 @@ def _kept_flow(user_id: int, task_uuid: str) -> tasks.TaskFlow:
     return found
 
 
+def _new_draft(user_id: int) -> Any:
+    """An empty unregistered draft in the caller's session, as quick-create makes one."""
+    flow_id = flow_file_handler.add_flow(user_id=user_id, persist=False)
+    graph = flow_file_handler.get_flow(flow_id, user_id)
+    graph._owner_user_id = user_id
+    return graph
+
+
 def _open_draft(user: Any, task_uuid: str) -> int:
-    """The answer's flow as an unregistered draft in the caller's session, as quick-create makes one, its nodes laid
-    out in layers since the built payload stacks them."""
+    """The answer's flow as an unregistered draft in the caller's session, its nodes laid out in layers since the built
+    payload stacks them."""
     kept = _kept_flow(user.id, task_uuid)
     info = _flowfile_data_to_flow_information(schemas.FlowfileData.model_validate(kept.payload))
-    flow_id = flow_file_handler.add_flow(user_id=user.id, persist=False)
-    graph = flow_file_handler.get_flow(flow_id, user.id)
-    graph._owner_user_id = user.id
+    graph = _new_draft(user.id)
+    flow_id = graph.flow_id
     with graph.rebuilding():
         populate_graph_from_flow_information(graph, info, owner_of=lambda _node_id: user.id)
         graph.apply_layout()

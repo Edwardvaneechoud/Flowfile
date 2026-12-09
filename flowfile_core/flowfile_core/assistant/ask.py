@@ -6,26 +6,30 @@
    A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
 2. Each source is read once in the sandbox, for its column types and, when the person's switch and
    ``send_data_allowed()`` both allow it, up to :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to
-   :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``).
+   :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``), one its clock
+   stops abstains with ``timeout``.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models.
-4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused, so the
-   only sources are the ones named, and run behind the source lines by :func:`sandbox.run`. A check before the run
-   refuses lines that can state a wrong number without saying so: a ``unique`` over some columns that keeps any row,
-   and rows cut by ``head`` and then grouped with no ``# Assumes:`` line (``code_check``).
+4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused (the
+   readers, ``ff.from_raw_data`` and the frame constructors ``ff.DataFrame`` and ``ff.LazyFrame``), so the only sources
+   are the ones named and no answer frame is typed in, and run behind the source lines by :func:`sandbox.run`. A check
+   before the run refuses lines that can state a wrong number without saying so: a ``unique`` over some columns that
+   keeps any row, and rows cut by ``head`` and then grouped with no ``# Assumes:`` line (``code_check``).
 5. One repair round, with feedback made by code: a refusal's or a build error's message and its line within the
    model's part; for a run error only the Polars exception class and the columns its text names of those listed or
    named by the model's own lines, never the text, which can quote cells; a missing column of either kind gets a line
    on joining the frame that holds it; a fixed sentence for no code, no rows or a result the renderer refuses. A
    column name kept back is taken out of the feedback too.
 6. A result of one row whose numbers are 0 or empty is counted back: when the frame its last aggregate reads holds no
-   rows, the ask ends with ``no_rows_match`` and no number, without a repair round. :func:`rerun` does the same.
+   rows, the ask ends with ``no_rows_match`` and no number, without a repair round. A run the sandbox's clock stopped
+   ends with ``timeout``, also without a repair round. :func:`rerun` judges a run the same way (:func:`_judge`).
 7. :func:`render.render` writes the sentence from the result rows, after the last model call.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
 
-:func:`run_task` runs it on the event loop under the wall clock and keeps the outcome on the task.
+:func:`run_task` runs it on the event loop under the wall clock (:func:`model.wall_seconds`) and keeps the outcome on
+the task. Every model call goes through :func:`model.call`.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ import keyword
 import logging
 import math
 import re
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -47,9 +51,8 @@ import polars as pl
 from flowfile_core.ai import safety, semantic_draft
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.local_model import code_build, oneshot
-from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import Message
-from flowfile_core.assistant import render, sandbox, tasks
+from flowfile_core.assistant import model, render, sandbox, tasks
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.notebook import allowlist
 
@@ -57,8 +60,6 @@ logger = logging.getLogger(__name__)
 
 SURFACE = "assistant_ask"
 PROMPT = "assistant_ask"
-WALL_SECONDS = 120.0
-LOCAL_WALL_SECONDS = 300.0
 MAX_SOURCES = 6
 MAX_TOKENS = 1500
 SAMPLE_ROWS = 20
@@ -69,10 +70,13 @@ NOTE_CHARS = 200
 MODEL_TEXT_CHARS = 500
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
-_IMPORT = "import flowfile as ff"
+IMPORT = "import flowfile as ff"
 _READERS = {".csv": "read_csv", ".xlsx": "read_excel", ".xls": "read_excel", ".parquet": "scan_parquet"}
 _RESERVED = allowlist.RESERVED_NAMES | {"answer"}
-_FRAME_STARTS = ("read_csv", "scan_csv", "read_excel", "scan_parquet", "read_catalog_table", "from_raw_data")
+_FRAME_STARTS = (
+    "read_csv", "scan_csv", "read_excel", "scan_parquet", "read_catalog_table", "from_raw_data",
+    *allowlist.INPUT_ONLY["ff"],
+)  # fmt: skip
 _STARTS_A_FRAME = "starts a frame of its own; the frames in ## Data are the only sources, build on their variables"
 REFUSED_FF_NAMES: dict[str, str] = {**sandbox.REFUSED_FF_NAMES, **{name: _STARTS_A_FRAME for name in _FRAME_STARTS}}
 """``ff.<name>`` refused in the model's part: the sandbox's set plus every call that starts a frame."""
@@ -107,7 +111,6 @@ REASONS: dict[str, tuple[str, str]] = {
         "Check the values the question compares with, or ask more broadly.",
     ),
     "result_not_renderable": ("The result could not be put into words.", "Read the table below."),
-    "withheld_for_key": ("The answer would state a column that is kept back.", "Ask about other columns."),
     "code_check": (
         "The model's code could give a wrong number without saying so, so it was not run.",
         "Ask again in other words, naming the columns the question is about.",
@@ -224,9 +227,7 @@ class Outcome:
     follows: str | None = None
     changed: str | None = None
     sent: dict[str, Any] = field(default_factory=lambda: {"calls": [], "sources": [], "joins": 0, "instructions": 0})
-    usage: dict[str, int] = field(
-        default_factory=lambda: {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    )
+    usage: dict[str, int] = field(default_factory=model.new_usage)
 
     def abstain(self, reason: str, detail: str | None = None) -> Outcome:
         self.outcome, self.reason, self.detail = "abstain", reason, detail
@@ -245,9 +246,8 @@ async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) 
     try:
         await asyncio.to_thread(tasks.start, task_id)
         outcome = Outcome()
-        limit = LOCAL_WALL_SECONDS if getattr(provider, "name", None) == LOCAL_PROVIDER_ID else WALL_SECONDS
         try:
-            await asyncio.wait_for(answer(provider, request, user=user, outcome=outcome), limit)
+            await asyncio.wait_for(answer(provider, request, user=user, outcome=outcome), model.wall_seconds(provider))
         except TimeoutError:
             outcome.abstain("timeout")
             outcome.rendered = None
@@ -261,21 +261,19 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
     o = outcome or Outcome()
     o.follows = request.follows.task_id if request.follows is not None else None
-    sources = _sources(request)
+    sources = sources_of(request)
     o.tables = [s.shown for s in sources]
-    withheld = await asyncio.to_thread(_withheld, [t.id for t in request.tables])
+    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
     share = request.send_values and send_data_allowed()
     for s in sources:
-        probe = await asyncio.to_thread(
-            sandbox.run, f"{_IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0
-        )
+        probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
-            return o.abstain("source_unreadable", probe.refusal or probe.error)
+            return o.abstain("timeout" if probe.stopped else "source_unreadable", probe.refusal or probe.error)
         _list_columns(s, probe.rows, withheld, share)
     joins, instructions = await asyncio.to_thread(_semantic_facts, user, sources)
-    header = "\n".join([_IMPORT, *(s.line for s in sources)])
+    header = "\n".join([IMPORT, *(s.line for s in sources)])
     block = _data_block(sources)
     o.sent["sources"] = [
         {
@@ -303,15 +301,12 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     failure = "no_code"
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
         o.sent["calls"].append({"kind": "ask" if attempt == 0 else "repair"})
-        o.usage["calls"] += 1
         try:
-            response = await provider.chat(messages, max_tokens=MAX_TOKENS, surface=SURFACE, user_id=user.id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("assistant ask: the provider raised %s", type(exc).__name__)
-            return o.abstain("model_unavailable", f"The provider raised {type(exc).__name__}.")
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            o.usage[key] += int(getattr(response.usage, key, 0) or 0)
-        content = response.content or ""
+            content = await model.call(
+                provider, messages, surface=SURFACE, max_tokens=MAX_TOKENS, user_id=user.id, usage=o.usage
+            )
+        except model.ModelUnavailable as exc:
+            return o.abstain("model_unavailable", exc.detail)
         o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions = None, None, None, None, None, []
         code = code_build.extract_code(content)
         if code is None:
@@ -329,9 +324,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
                 return o
-            if failure == "no_rows_match":
-                # the code ran as asked; a repair could only change the question
-                return o.abstain(failure)
+            if failure in ("no_rows_match", "timeout"):
+                # the code ran as asked; a repair could only change the question or run as long again
+                return o.abstain(failure, o.detail)
         if attempt < code_build.REPAIR_ROUNDS:
             messages = [
                 *messages,
@@ -361,22 +356,37 @@ async def _try(o: Outcome, part: str, header: str, user_id: int, listed: list[st
     o.code, o.payload, o.assumptions = script, result.flowfile_data, _assumptions(part)
     line = result.line - offset if result.line and result.line > offset else None
     own = [*listed, *_own_names(part)]
-    if result.refusal:
-        o.detail = result.refusal
-        return "sandbox_refused", _failed_at(result.refusal, line)
-    if result.error:
-        o.detail = result.error
-        if result.flowfile_data is None:
-            return "not_built", _failed_at(result.error, line) + _join_hint(result.error, own)
-        return "run_failed", _run_feedback(result.error, own)
-    if not result.truncated and _nothing_counted(result.rows):
-        if await asyncio.to_thread(_rows_fed, script, user_id) == 0:
-            return "no_rows_match", ""
-    o.rows, o.truncated = result.rows, result.truncated
-    o.rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
-    if o.rendered.sentence is not None:
+    reason, detail, rendered = await asyncio.to_thread(_judge, result, script, user_id)
+    o.detail = detail
+    if reason == "sandbox_refused":
+        return reason, _failed_at(detail, line)
+    if reason == "not_built":
+        return reason, _failed_at(detail, line) + _join_hint(detail, own)
+    if reason == "run_failed":
+        return reason, _run_feedback(detail, own)
+    if rendered is None:
+        return reason, ""
+    o.rows, o.truncated, o.rendered = result.rows, result.truncated, rendered
+    if reason is None:
         return None, ""
-    return o.rendered.reason, _REPAIR.get(o.rendered.reason, _REPAIR["result_not_renderable"])
+    return reason, _REPAIR.get(reason, _REPAIR["result_not_renderable"])
+
+
+def _judge(
+    result: sandbox.SandboxResult, script: str, user_id: int
+) -> tuple[str | None, str | None, render.Rendered | None]:
+    """What a sandbox run of ``script`` came to: its reason (``None`` when it answered), the detail kept with it, and
+    the rendered sentence once rows were read; counts back a result of nothing in the sandbox."""
+    if result.stopped:
+        return "timeout", result.refusal, None
+    if result.refusal:
+        return "sandbox_refused", result.refusal, None
+    if result.error:
+        return ("not_built" if result.flowfile_data is None else "run_failed"), result.error, None
+    if not result.truncated and _nothing_counted(result.rows) and _rows_fed(script, user_id) == 0:
+        return "no_rows_match", None, None
+    rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
+    return rendered.reason, None, rendered
 
 
 def _without(text: str, names: list[str]) -> str:
@@ -519,7 +529,8 @@ def _bound_at(body: list[ast.stmt], before: int, name: str) -> int | None:
     return None
 
 
-def _sources(request: AskRequest) -> list[_Source]:
+def sources_of(request: AskRequest) -> list[_Source]:
+    """One variable and one source line per file and per table, in that order, as the model reads them."""
     taken: set[str] = set()
     out = []
     for path in request.files:
@@ -551,7 +562,8 @@ def _var_name(raw: str, taken: set[str]) -> str:
     return name
 
 
-def _withheld(table_ids: list[int]) -> Any:
+def withheld_columns(table_ids: list[int]) -> Any:
+    """What ``read_withheld`` keeps from AI in the tables asked about."""
     from flowfile_core.catalog.semantic.confidentiality import Withheld, read_withheld
     from flowfile_core.database.connection import get_db_context
 
@@ -571,9 +583,15 @@ def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -
         s.sample = frame.select([n for n, _ in s.columns if n in frame.columns]).head(SAMPLE_ROWS)
 
 
-def _one_line(text: Any, limit: int) -> str:
+def one_line(text: Any, limit: int) -> str:
+    """``text`` on one line, cut to ``limit`` characters."""
     line = " ".join(str(text).split())
     return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+def masked(value: Any, limit: int) -> str:
+    """A value as it may leave for a model: masked, on one line, cut to ``limit`` characters."""
+    return one_line(safety.scrub_value_regex(str(value)), limit)
 
 
 def _semantic_facts(user: Any, sources: list[_Source]) -> tuple[list[str], list[str]]:
@@ -613,7 +631,7 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> tuple[list[str], list[
                 joins[j.key] = " and ".join(f"{left.var}.{a} = {right.var}.{b}" for a, b in pairs)
             told = snap.value("ai_instructions")
             if isinstance(told, str) and told.strip():
-                instructions.append(_one_line(told, NOTE_CHARS * 5))
+                instructions.append(one_line(told, NOTE_CHARS * 5))
     return list(joins.values()), instructions
 
 
@@ -622,23 +640,23 @@ def _table_facts(s: _Source, table: Any) -> list[str]:
         return []
     facts = []
     if table.description:
-        facts.append(f"{s.var}: {_one_line(table.description, NOTE_CHARS)}")
+        facts.append(f"{s.var}: {one_line(table.description, NOTE_CHARS)}")
     for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
         column = table.column(name)
         if column is None:
             continue
-        said = [_one_line(column.value("description"), NOTE_CHARS)] if column.value("description") else []
+        said = [one_line(column.value("description"), NOTE_CHARS)] if column.value("description") else []
         if isinstance(column.value("role"), str):
             said.append(f"role: {column.value('role')}")
         if said:
-            facts.append(f"{s.var}.{_one_line(name, NAME_CHARS)}: {'; '.join(said)}")
+            facts.append(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}")
     return facts
 
 
 def _data_block(sources: list[_Source]) -> str:
-    lines = [_IMPORT]
+    lines = [IMPORT]
     for s in sources:
-        shown = [f"{_one_line(n, NAME_CHARS)} ({t})" for n, t in s.columns[:MAX_LISTED_COLUMNS]]
+        shown = [f"{one_line(n, NAME_CHARS)} ({t})" for n, t in s.columns[:MAX_LISTED_COLUMNS]]
         more = len(s.columns) - MAX_LISTED_COLUMNS
         lines.append(f"{s.line}  # columns: {', '.join(shown)}{f', … ({more} more)' if more > 0 else ''}")
     return "\n".join(lines)
@@ -673,10 +691,10 @@ def _earlier_text(e: Earlier) -> str:
         "## The answer before",
         "The question below follows this earlier one. Your lines replace the earlier lines: write them all again, "
         "changed for the new question, and keep every step the new question does not change.",
-        f"Earlier question: {_one_line(e.question, 2000)}",
+        f"Earlier question: {one_line(e.question, 2000)}",
     ]
     if e.assumptions:
-        parts.append("Earlier assumptions:\n" + "\n".join(f"- {_one_line(a, NOTE_CHARS)}" for a in e.assumptions))
+        parts.append("Earlier assumptions:\n" + "\n".join(f"- {one_line(a, NOTE_CHARS)}" for a in e.assumptions))
     parts.append(f"Earlier lines:\n```python\n{e.lines}\n```" if e.lines else "The earlier question got no lines.")
     return "\n".join(parts)
 
@@ -789,9 +807,9 @@ def _sample_text(s: _Source) -> str:
     """The one place sample text is made: masked cells, each one line of at most :data:`SAMPLE_CHARS` characters."""
 
     def cell(value: Any) -> str:
-        return "null" if value is None else _one_line(safety.scrub_value_regex(str(value)), SAMPLE_CHARS)
+        return "null" if value is None else masked(value, SAMPLE_CHARS)
 
-    rows = [" | ".join(_one_line(c, NAME_CHARS) for c in s.sample.columns)]
+    rows = [" | ".join(one_line(c, NAME_CHARS) for c in s.sample.columns)]
     rows += [" | ".join(cell(v) for v in row) for row in s.sample.iter_rows()]
     return f"### {s.var}\n" + "\n".join(rows)
 
@@ -826,7 +844,8 @@ def _literal_numbers(code: str) -> set[float]:
     return found
 
 
-def _json_cell(value: Any) -> Any:
+def json_cell(value: Any) -> Any:
+    """A cell as JSON keeps it: temporal values as ISO text, NaN and infinity as null, binary as null."""
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     if isinstance(value, date | time):
@@ -836,9 +855,9 @@ def _json_cell(value: Any) -> Any:
     if isinstance(value, bytes | bytearray):
         return None
     if isinstance(value, list):
-        return [_json_cell(v) for v in value]
+        return [json_cell(v) for v in value]
     if isinstance(value, dict):
-        return {k: _json_cell(v) for k, v in value.items()}
+        return {k: json_cell(v) for k, v in value.items()}
     return value
 
 
@@ -849,7 +868,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
     return {
         "columns": columns,
         "types": [str(frame.schema[c]) for c in columns],
-        "rows": [[_json_cell(v) for v in row] for row in frame.iter_rows()],
+        "rows": [[json_cell(v) for v in row] for row in frame.iter_rows()],
         "truncated": truncated,
     }
 
@@ -857,68 +876,52 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
 def rerun(task_id: int, user_id: int, code: str) -> None:
     """Run an answer's kept code again in the sandbox and write the sentence from today's rows; no model is called."""
     result = sandbox.run(code, user_id)
-    rendered = None
-    if result.refusal:
-        outcome, reason, detail = "refused", "sandbox_refused", result.refusal
-    elif result.error:
-        outcome, detail = "abstain", result.error
-        reason = "not_built" if result.flowfile_data is None else "run_failed"
-    elif not result.truncated and _nothing_counted(result.rows) and _rows_fed(code, user_id) == 0:
-        outcome, reason, detail = "abstain", "no_rows_match", None
-        result = replace(result, rows=None)
-    else:
-        rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
-        outcome, reason, detail = "answer", rendered.reason, None
-        if rendered.sentence is None:
-            outcome = "abstain"
+    reason, detail, rendered = _judge(result, code, user_id)
     answered = rendered is not None and rendered.sentence is not None
-    message, next_step = REASONS.get(reason or "", (None, None))
-    state = {
-        "sentence": rendered.sentence if answered else None,
-        "shape": rendered.shape if answered else None,
-        "facts": rendered.facts if answered else [],
-        "label": "new" if answered else None,
-        "reason": reason,
-        "message": message,
-        "next_step": next_step,
+    outcome = "answer" if answered else "refused" if reason == "sandbox_refused" else "abstain"
+    rows = result.rows if rendered is not None else None
+    state = {**_state(rendered if answered else None), **tasks.reason_fields(REASONS, reason)}
+    tasks.keep_rerun(task_id, outcome=outcome, state=state, result=_result(rows, result.truncated, detail))
+
+
+def _state(rendered: render.Rendered | None) -> dict[str, Any]:
+    """The sentence a task states, with its shape, facts and trust label; empty without an answer."""
+    return {
+        "sentence": rendered.sentence if rendered is not None else None,
+        "shape": rendered.shape if rendered is not None else None,
+        "facts": rendered.facts if rendered is not None else [],
+        "label": "new" if rendered is not None else None,
     }
-    kept: dict[str, Any] | None = None
-    if result.rows is not None or detail:
-        kept = _json_table(result.rows, result.truncated) if result.rows is not None else {}
-        if detail:
-            kept["detail"] = detail
-    tasks.keep_rerun(task_id, outcome=outcome, state=state, result=kept)
+
+
+def _result(rows: pl.DataFrame | None, truncated: bool, detail: str | None) -> dict[str, Any] | None:
+    """The result rows as JSON with the detail beside them, or ``None`` when there is neither."""
+    if rows is None and not detail:
+        return None
+    result = _json_table(rows, truncated) if rows is not None else {}
+    if detail:
+        result["detail"] = detail
+    return result
 
 
 def _keep(task_id: int, o: Outcome) -> None:
     answered = o.outcome == "answer" and o.rendered is not None
-    message, next_step = REASONS.get(o.reason or "", (None, None))
     state = {
-        "sentence": o.rendered.sentence if answered else None,
-        "shape": o.rendered.shape if answered else None,
-        "facts": o.rendered.facts if answered else [],
-        "label": "new" if answered else None,
+        **_state(o.rendered if answered else None),
         "assumptions": [{"text": a, "model_written": True} for a in o.assumptions],
         "model_said": {"text": o.model_said, "model_written": True} if o.model_said else None,
-        "reason": o.reason,
-        "message": message,
-        "next_step": next_step,
+        **tasks.reason_fields(REASONS, o.reason),
         "tables": o.tables,
         "sent": o.sent,
         "usage": o.usage,
         "follows": o.follows,
         "changed": o.changed if answered else None,
     }
-    result: dict[str, Any] | None = None
-    if o.rows is not None or o.detail:
-        result = _json_table(o.rows, o.truncated) if o.rows is not None else {}
-        if o.detail:
-            result["detail"] = o.detail
     tasks.finish(
         task_id,
         outcome=o.outcome or "abstain",
         state=state,
-        result=result,
+        result=_result(o.rows, o.truncated, o.detail),
         code=o.code,
         payload=o.payload,
         tables=o.tables,

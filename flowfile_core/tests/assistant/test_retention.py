@@ -1,9 +1,6 @@
 """The assistant's records go with the user and the flow registration they name, and expire on their own clocks."""
 
-import uuid
 from datetime import UTC, datetime, timedelta
-
-import pytest
 
 from flowfile_core.assistant import retention
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
@@ -13,29 +10,7 @@ from flowfile_core.database.models import (
     AssistantScratchFlow,
     AssistantTask,
     AssistantTaskEvent,
-    User,
 )
-
-
-@pytest.fixture
-def new_user():
-    """Makes users for the test; each, with what the assistant keeps for it, goes after the test."""
-    made: list[int] = []
-
-    def make(db) -> int:
-        name = f"assistant_{uuid.uuid4().hex[:10]}"
-        user = User(username=name, email=f"{name}@example.com", hashed_password="x", must_change_password=False)
-        db.add(user)
-        db.flush()
-        made.append(user.id)
-        return user.id
-
-    yield make
-    with get_db_context() as db:
-        for user_id in made:
-            retention.delete_for_user(db, user_id)
-            db.query(User).filter_by(id=user_id).delete()
-        db.commit()
 
 
 def _task(db, owner_id: int, **fields) -> int:

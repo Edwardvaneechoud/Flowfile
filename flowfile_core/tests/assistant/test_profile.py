@@ -1,18 +1,15 @@
-"""What's in a file, through the route, on the session's worker, with a recorder at the provider."""
+"""What's in a file or a catalog table, through the route, on the session's worker, with a recorder at the provider: a
+mostly empty column is flagged; a restricted column of a table never reaches the prompt, and with none left no call is
+made."""
 
 import json
 from types import SimpleNamespace
 
 import polars as pl
 import pytest
-from fastapi.testclient import TestClient
 
-from flowfile_core import main
 from flowfile_core.ai.providers import _litellm_base
-from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.models import User
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
-from flowfile_core.notebook.runner import install_notebook_runner
+from tests.semantic.world import build_world, drop_world, say
 
 CUSTOMERS = pl.DataFrame(
     {
@@ -27,20 +24,12 @@ QUESTIONS = ["What is the total spend per city?", "Which city has the most rows?
 
 @pytest.fixture(autouse=True)
 def _setup(running_worker, monkeypatch):
-    install_notebook_runner()
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
-    main.app.dependency_overrides[get_current_active_user] = lambda: User(id=1, username="local_user")
-    yield
-    main.app.dependency_overrides.pop(get_current_active_user, None)
-    FEATURE_FLAG_AI.set(original)
 
 
-def test_the_profile_of_a_file_flags_its_mostly_empty_column(monkeypatch, tmp_path):
-    path = tmp_path / "customers.csv"
-    CUSTOMERS.write_csv(path)
+def _recorder(monkeypatch) -> list[str]:
+    """Every prompt line the provider is sent; it answers a summary and three questions."""
     prompts: list[str] = []
 
     async def acompletion(**kwargs):
@@ -50,11 +39,21 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(monkeypatch, tmp_pa
         return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
 
     monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=acompletion))
-    client = TestClient(main.app)
+    return prompts
 
-    started = client.post("/ai/assistant/profile", json={"provider": "openai", "file": str(path), "send_values": False})
+
+def _profile(client, **body) -> dict:
+    started = client.post("/ai/assistant/profile", json={"provider": "openai", **body})
     assert started.status_code == 200, started.text
-    task = client.get(f"/ai/assistant/tasks/{started.json()['id']}").json()
+    return client.get(f"/ai/assistant/tasks/{started.json()['id']}").json()
+
+
+def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monkeypatch, tmp_path):
+    path = tmp_path / "customers.csv"
+    CUSTOMERS.write_csv(path)
+    prompts = _recorder(monkeypatch)
+
+    task = _profile(admin_client, file=str(path), send_values=False)
 
     assert (task["kind"], task["status"], task["outcome"]) == ("profile", "done", "answer")
     columns = {c["name"]: c for c in task["profile"]["columns"]}
@@ -65,3 +64,28 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(monkeypatch, tmp_pa
     sent = "\n".join(prompts)
     assert "`notes` is mostly empty." in sent and "spend (Float64)" in sent
     assert not [canary for canary in CANARIES if canary in sent]
+
+
+def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_means_no_call(
+    admin_client, monkeypatch
+):
+    world = build_world(owner_id=1)
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        prompts = _recorder(monkeypatch)
+
+        task = _profile(admin_client, table_id=world.orders_id)
+
+        sent = "\n".join(prompts)
+        assert task["outcome"] == "answer" and "West" in sent
+        assert "card_number" not in sent and "CARDVAL" not in sent
+        assert {c["name"]: c["kept_back"] for c in task["profile"]["columns"]}["card_number"] is True
+        calls = len(prompts)
+
+        say(world.dataset("orders"), "confidentiality", "restricted")
+        whole = _profile(admin_client, table_id=world.orders_id)
+
+        assert (whole["outcome"], whole["reason"], whole["summary"]) == ("answer", "kept_from_ai", None)
+        assert len(prompts) == calls
+    finally:
+        drop_world(world)

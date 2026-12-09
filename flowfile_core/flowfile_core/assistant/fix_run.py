@@ -1,25 +1,23 @@
 """Explain a flow's failed run, then seed the staged agent with the fix.
 
 The failed node and its error come from the flow's last run. The explanation is what ``/ai/explain_run_failure``
-asks for, the same messages in one model call. The answer carries the body that starts the staged agent on that node,
-so the fix ends in the diff preview for the person to accept or reject. Each request is a ``fix_run`` task: the node in
-its state, the model's words as ``model_said``, the error as its result detail (kept 24 hours), and the person's
-verdict on it like on an answer.
+asks for, the same messages in one model call (:func:`model.call`) under the assistant's wall clock
+(:func:`model.wall_seconds`); a call that outlasts it abstains with ``timeout``. The answer carries the body that starts
+the staged agent on that node, so the fix ends in the diff preview for the person to accept or reject. Each request is
+a ``fix_run`` task: the node in its state, the model's words as ``model_said``, the error as its result detail (kept 24
+hours), and the person's verdict on it like on an answer.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from dataclasses import dataclass
 from typing import Any
 
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
-from flowfile_core.assistant import ask, tasks
-
-logger = logging.getLogger(__name__)
+from flowfile_core.assistant import ask, model, tasks
 
 KIND = "fix_run"
 SURFACE = "explain"
@@ -27,6 +25,12 @@ MAX_TOKENS = 1000
 ERROR_CHARS = 1500
 EXPLANATION_CHARS = 2500
 NEXT_STEP = "Review the fix the assistant stages, then accept or reject it."
+
+REASONS: dict[str, tuple[str, str]] = {
+    "model_unavailable": ask.REASONS["model_unavailable"],
+    "timeout": ("The explanation took too long and was stopped.", "Run Explain and fix again."),
+}
+"""Each reason's message and next step, as the person reads them."""
 
 
 @dataclass(frozen=True)
@@ -84,30 +88,27 @@ def agent_prompt(failure: Failure, explanation: str) -> str:
 
 
 async def explain(task_id: int, failure: Failure, provider: Any, user_id: int) -> dict[str, Any] | None:
-    """Explain the failure on the task; answer the staged agent's start body, or ``None`` when the model failed."""
+    """Explain the failure on the task; answer the staged agent's start body, or ``None`` when the model failed or
+    outlasted the clock."""
     await asyncio.to_thread(tasks.start, task_id)
+    usage = model.new_usage()
     state: dict[str, Any] = {
         "flow_id": failure.flow_id,
         "node_id": failure.node_id,
         "node": failure.label,
         "message": f"{failure.label} failed in the last run.",
+        "usage": usage,
     }
+    asked = model.call(provider, failure.messages, surface=SURFACE, max_tokens=MAX_TOKENS, user_id=user_id, usage=usage)
     try:
-        response = await provider.chat(failure.messages, max_tokens=MAX_TOKENS, surface=SURFACE, user_id=user_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("assistant fix_run: the provider raised %s", type(exc).__name__)
-        message, next_step = ask.REASONS["model_unavailable"]
-        state.update(reason="model_unavailable", message=message, next_step=next_step)
-        detail = {"detail": f"The provider raised {type(exc).__name__}."}
+        explanation = (await asyncio.wait_for(asked, model.wall_seconds(provider))).strip()
+    except (model.ModelUnavailable, TimeoutError) as exc:
+        reason = "timeout" if isinstance(exc, TimeoutError) else "model_unavailable"
+        state.update(tasks.reason_fields(REASONS, reason))
+        detail = {"detail": exc.detail} if isinstance(exc, model.ModelUnavailable) else None
         await asyncio.to_thread(_finish, task_id, "abstain", state, detail)
         return None
-    explanation = (response.content or "").strip()
-    usage = {key: int(getattr(response.usage, key, 0) or 0) for key in ("prompt_tokens", "completion_tokens")}
-    state.update(
-        model_said={"text": explanation, "model_written": True} if explanation else None,
-        next_step=NEXT_STEP,
-        usage={"calls": 1, **usage},
-    )
+    state.update(model_said={"text": explanation, "model_written": True} if explanation else None, next_step=NEXT_STEP)
     await asyncio.to_thread(_finish, task_id, "explanation", state, {"detail": failure.error})
     return {
         "surface": "agent_staged",
@@ -117,5 +118,5 @@ async def explain(task_id: int, failure: Failure, provider: Any, user_id: int) -
     }
 
 
-def _finish(task_id: int, outcome: str, state: dict[str, Any], result: dict[str, Any]) -> None:
-    tasks.finish(task_id, outcome=outcome, state=state, result=result, code=None, payload=None, tables=[])
+def _finish(task_id: int, outcome: str, state: dict[str, Any], result: dict[str, Any] | None) -> None:
+    tasks.finish(task_id, outcome=outcome, state=state, result=result)

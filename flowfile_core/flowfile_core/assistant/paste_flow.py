@@ -12,6 +12,9 @@ the code into a staged change without running it.
 3. ``oneshot._build_simple_diff`` registers the change with the caller as its owner, and a person accepts or rejects
    it in the diff preview. A refusal at any gate goes back to the model in one repair round.
 
+Every model call goes through :func:`model.call`, under the surface ``assistant_paste``, and the whole paste runs under
+the assistant's wall clock (:func:`model.wall_seconds`); a paste that outlasts it abstains with ``timeout``.
+
 The reply lists in plain words each part the model left out (its ``# not translated:`` lines), each node staged as
 code and each step dropped. A row count written as ``ff.len()`` inside ``.agg(...)``, which the frame would stage as
 the first value of a column named after the count, is taken out of the script first and listed the same way. The
@@ -31,14 +34,14 @@ from typing import Any
 from flowfile_core.ai import safety, semantic_draft
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
-from flowfile_core.assistant import ask, tasks
+from flowfile_core.assistant import ask, model, tasks
 from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
 
 logger = logging.getLogger(__name__)
 
 KIND = "paste_flow"
 PROMPT = "assistant_paste"
-SURFACE = code_build.SURFACE
+SURFACE = "assistant_paste"
 MAX_CHARS = 20_000
 MAX_TOKENS = 2000
 MAX_LISTED = 20
@@ -67,7 +70,9 @@ REASONS: dict[str, tuple[str, str]] = {
         "The assistant could not turn this paste into nodes.",
         "Paste a smaller part, or build the step it names by hand.",
     ),
+    "timeout": ("The assistant took too long and was stopped.", "Paste a smaller part, or paste it again."),
 }
+"""Each reason's message and next step, as the person reads them."""
 
 _CODE_STEPS_LINE = (
     'Code steps, only for a step no call above expresses: .polars_code("output_df = input_df...") and '
@@ -108,32 +113,35 @@ class Staged:
     detail: str | None = None
     code: str | None = None
     not_translated: list[str] = field(default_factory=list)
-    usage: dict[str, int] = field(default_factory=lambda: {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
+    usage: dict[str, int] = field(default_factory=model.new_usage)
 
 
 async def run(task_id: int, provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
-    """Stage ``text`` on ``flow`` as the task ``task_id`` and keep what it came to on the task."""
+    """Stage ``text`` on ``flow`` as the task ``task_id`` under the wall clock and keep what it came to on the task."""
     await asyncio.to_thread(tasks.start, task_id)
-    staged = await stage(provider, text, flow=flow, user_id=user_id)
+    staged = Staged()
+    work = stage(provider, text, flow=flow, user_id=user_id, staged=staged)
+    try:
+        await asyncio.wait_for(work, model.wall_seconds(provider))
+    except TimeoutError:
+        staged.built, staged.reason, staged.detail = None, "timeout", None
     await asyncio.to_thread(_keep, task_id, staged, flow.flow_id)
     return staged
 
 
-async def stage(provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
-    """The model's script for ``text`` through the gates, with one repair round; nothing is applied."""
-    staged = Staged()
+async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: Staged | None = None) -> Staged:
+    """The model's script for ``text`` through the gates, with one repair round; nothing is applied. ``staged`` is
+    filled in as it goes, so a paste stopped by the clock still keeps its usage."""
+    staged = staged or Staged()
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=text)]
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
         try:
-            response = await provider.chat(messages, max_tokens=MAX_TOKENS, surface=SURFACE, user_id=user_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("assistant paste_flow: the provider raised %s", type(exc).__name__)
-            staged.reason, staged.detail = "model_unavailable", f"The provider raised {type(exc).__name__}."
+            content = await model.call(
+                provider, messages, surface=SURFACE, max_tokens=MAX_TOKENS, user_id=user_id, usage=staged.usage
+            )
+        except model.ModelUnavailable as exc:
+            staged.reason, staged.detail = "model_unavailable", exc.detail
             return staged
-        staged.usage["calls"] += 1
-        for key in ("prompt_tokens", "completion_tokens"):
-            staged.usage[key] += int(getattr(response.usage, key, 0) or 0)
-        content = response.content or ""
         code = code_build.extract_code(content)
         if code is None:
             staged.reason = "no_code"
@@ -301,9 +309,8 @@ def _keep(task_id: int, staged: Staged, flow_id: int) -> None:
             next_step=NEXT_STEP,
             not_translated=staged.not_translated,
         )
-        tasks.finish(task_id, outcome="proposed", state=state, result=None, code=None, payload=None, tables=[])
+        tasks.finish(task_id, outcome="proposed", state=state, result=None)
         return
-    message, next_step = REASONS[staged.reason or "not_built"]
-    state.update(reason=staged.reason, message=message, next_step=next_step)
+    state.update(tasks.reason_fields(REASONS, staged.reason or "not_built"))
     result = {"detail": staged.detail} if staged.detail else None
-    tasks.finish(task_id, outcome="abstain", state=state, result=result, code=None, payload=None, tables=[])
+    tasks.finish(task_id, outcome="abstain", state=state, result=result)

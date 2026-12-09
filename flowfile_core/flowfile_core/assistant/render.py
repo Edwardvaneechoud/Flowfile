@@ -14,7 +14,7 @@ Two number columns are never guessed into a label and a measure. Labels are colu
 :func:`format_cell`. The only numbers a sentence holds are cells, counts and differences, each a fact with its row,
 column, the node it was read from and its place (``at``) in the sentence. A cell it cannot state (nested, binary, NaN,
 infinite, a null value) refuses the result, and so does a trend over part of the rows; a truncated list or table says
-"more than". A column in ``withheld`` that the sentence would state refuses it with ``withheld_for_key``.
+"more than".
 """
 
 from __future__ import annotations
@@ -38,20 +38,18 @@ TEXT_CHARS = 80
 
 @dataclass(frozen=True)
 class Rendered:
-    """A sentence with the facts it was written from, or the reason there is none (and the withheld columns)."""
+    """A sentence with the facts it was written from, or the reason there is none."""
 
     shape: str | None = None
     sentence: str | None = None
     facts: list[dict[str, Any]] = field(default_factory=list)
     reason: str | None = None
-    omitted: list[str] = field(default_factory=list)
 
 
 class _Refused(Exception):
-    def __init__(self, reason: str, omitted: list[str] | None = None) -> None:
+    def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
-        self.omitted = omitted or []
 
 
 def format_cell(value: Any) -> str:
@@ -142,17 +140,15 @@ class _Sentence:
         return Rendered(shape=shape, sentence="".join(self.parts), facts=self.facts)
 
 
-def render(
-    rows: pl.DataFrame, *, truncated: bool, node: int | None, withheld: frozenset[str] = frozenset()
-) -> Rendered:
+def render(rows: pl.DataFrame, *, truncated: bool, node: int | None) -> Rendered:
     """The sentence for ``rows`` (read from node ``node``; ``truncated`` when the result had more), or a refusal."""
     try:
-        return _render(rows, truncated, node, frozenset(withheld))
+        return _render(rows, truncated, node)
     except _Refused as refused:
-        return Rendered(reason=refused.reason, omitted=refused.omitted)
+        return Rendered(reason=refused.reason)
 
 
-def _render(rows: pl.DataFrame, truncated: bool, node: int | None, withheld: frozenset[str]) -> Rendered:
+def _render(rows: pl.DataFrame, truncated: bool, node: int | None) -> Rendered:
     columns = rows.columns
     if not columns:
         raise _Refused("result_not_renderable")
@@ -161,7 +157,6 @@ def _render(rows: pl.DataFrame, truncated: bool, node: int | None, withheld: fro
     schema = rows.schema
     s = _Sentence(rows, node)
     if not truncated and rows.height == 1 and len(columns) <= MAX_LISTED:
-        _check_withheld(columns, withheld)
         if len(columns) == 1:
             if rows[columns[0]][0] is None:
                 raise _Refused("result_not_renderable")
@@ -185,27 +180,18 @@ def _render(rows: pl.DataFrame, truncated: bool, node: int | None, withheld: fro
             if truncated:
                 raise _Refused("result_not_renderable")
             if _ascending(rows[labels[0]]):
-                _check_withheld(columns, withheld)
                 return _trend(s, labels[0], measure)
         # a summary of groups only when each row is its own group
         one_per_group = rows.height <= MAX_LISTED or bool(rows.select(labels).is_unique().all())
         if not truncated and rows.height <= MAX_GROUPS and one_per_group:
-            _check_withheld(columns, withheld)
             if rows[measure].null_count() == rows.height:
                 raise _Refused("result_not_renderable")
             if rows.height <= MAX_LISTED:
                 return _ranking(s, labels, measure)
             return _grouping(s, labels, measure)
     if len(columns) == 1 and _is_text(schema[columns[0]]):
-        _check_withheld(columns, withheld)
         return _names(s, columns[0], truncated)
     return _table(s, truncated)
-
-
-def _check_withheld(stated: list[str], withheld: frozenset[str]) -> None:
-    kept = [c for c in stated if c in withheld]
-    if kept:
-        raise _Refused("withheld_for_key", kept)
 
 
 def _ascending(series: pl.Series) -> bool:

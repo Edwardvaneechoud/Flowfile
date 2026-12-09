@@ -4,18 +4,13 @@ kept as a task, and the staged agent started from it ends with a change on that 
 import json
 
 import pytest
-from fastapi.testclient import TestClient
 
-from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import agent_routes, sessions
-from flowfile_core.ai import diff as diff_module
+from flowfile_core import flow_file_handler
+from flowfile_core.ai import agent_routes
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.ai.tools.meta_ops import CLASSIFY_INTENT_TOOL_NAME
-from flowfile_core.assistant import build_routes
-from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.models import User as AuthUser
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
-from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
+from flowfile_core.assistant import routes as assistant_routes
+from flowfile_core.flowfile.flow_graph import add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
 
 _FLOW_ID = 9931
@@ -43,25 +38,20 @@ class _Scripted:
 
 
 @pytest.fixture
-def client():
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
-    main.app.dependency_overrides[get_current_active_user] = lambda: AuthUser(id=1, username="local_user")
-    try:
-        yield TestClient(main.app)
-    finally:
-        main.app.dependency_overrides.pop(get_current_active_user, None)
-        FEATURE_FLAG_AI.set(original)
-        sessions.clear_for_tests()
-        diff_module.clear_for_tests()
+def client(admin_client):
+    return admin_client
 
 
 @pytest.fixture
 def failed_flow(tmp_path):
     settings = schemas.FlowSettings(
-        flow_id=_FLOW_ID, execution_mode="Development", execution_location="local", path=str(tmp_path / "fix.yaml")
+        flow_id=_FLOW_ID,
+        name="fix_run_test",
+        execution_mode="Development",
+        execution_location="local",
+        path=str(tmp_path / "fix.yaml"),
     )
-    flow = FlowGraph(flow_settings=settings, name="fix_run_test")
+    flow = flow_file_handler.register_flow(settings, user_id=1)
     columns = [
         input_schema.MinimalFieldInfo(name="region", data_type="String"),
         input_schema.MinimalFieldInfo(name="amount", data_type="Double"),
@@ -82,20 +72,18 @@ def failed_flow(tmp_path):
         )
     )
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
-    flow.run_graph()
-    flow_file_handler._flows[_FLOW_ID] = flow
-    flow_file_handler._register_user_session(1, _FLOW_ID)
     try:
+        flow.run_graph()
         yield flow
     finally:
-        flow_file_handler._flows.pop(_FLOW_ID, None)
+        flow_file_handler.delete_flow(_FLOW_ID, 1)
 
 
 def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_right_one(client, failed_flow, monkeypatch):
     [failed] = [r for r in failed_flow.latest_run_info.node_step_result if r.success is False]
     assert failed.node_id == 2 and "regin" in failed.error
     explainer = _Scripted([("The filter reads `regin`, but the column is called `region`.", [])])
-    monkeypatch.setattr(build_routes, "get_configured_provider", lambda *_a, **_k: explainer)
+    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: explainer)
 
     explained = client.post("/ai/assistant/fix_run", json={"flow_id": _FLOW_ID, "provider": "openai"})
 
