@@ -38,6 +38,7 @@ from flowfile_core.ai.admin_routes import router as ai_admin_router
 from flowfile_core.ai.record_routes import router as ai_record_router
 from flowfile_core.artifacts import router as artifacts_router
 from flowfile_core.assistant.build_routes import router as assistant_build_router
+from flowfile_core.assistant.knowledge_routes import router as assistant_knowledge_router
 from flowfile_core.assistant.routes import router as assistant_router
 from flowfile_core.auth.jwt import shared_token_valid
 from flowfile_core.configs.access_log import install_access_log_redaction
@@ -316,6 +317,7 @@ app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(ai_record_router, prefix="/ai", tags=["ai"])
 app.include_router(assistant_router, prefix="/ai/assistant", tags=["ai"])
 app.include_router(assistant_build_router, prefix="/ai/assistant", tags=["ai"])
+app.include_router(assistant_knowledge_router, prefix="/ai/assistant", tags=["ai"])
 # On /system, not /ai or /lsp, so an admin can flip a feature gate without passing it first.
 app.include_router(ai_admin_router, prefix="/system", tags=["system"])
 app.include_router(lsp_admin_router, prefix="/system", tags=["system"])
