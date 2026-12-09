@@ -8,6 +8,8 @@ const props = defineProps<{
   recordId: string;
   verdict: AiVerdict | null;
   note?: string | null;
+  /** The verdict was given before the result was run again, so it does not cover the one shown. */
+  beforeRerun?: boolean;
   testid: string;
 }>();
 const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
@@ -19,16 +21,18 @@ const THUMBS: { value: AiVerdict; label: string; icon: string; suffix: string }[
 
 const current = ref<AiVerdict | null>(props.verdict);
 const currentNote = ref<string | null>(props.note ?? null);
+const stale = ref(props.beforeRerun === true);
 const asking = ref(false);
 const why = ref("");
 const saving = ref(false);
 const error = ref<string | null>(null);
 
 watch(
-  () => [props.recordId, props.verdict, props.note] as const,
-  ([, verdict, note]) => {
+  () => [props.recordId, props.verdict, props.note, props.beforeRerun] as const,
+  ([, verdict, note, beforeRerun]) => {
     current.value = verdict;
     currentNote.value = note ?? null;
+    stale.value = beforeRerun === true;
   },
 );
 watch(
@@ -41,10 +45,15 @@ watch(
 );
 
 const label = computed(() => {
+  if (stale.value && current.value === "right") return "Judged right before the last run.";
+  if (stale.value && current.value === "not_right") return "Judged not right before the last run.";
   if (current.value === "right") return "You marked this right.";
   if (current.value === "not_right") return "You marked this not right.";
   return "Was this right?";
 });
+
+// A verdict from before the last run is not shown as a pressed thumb: it does not cover this result.
+const pressed = computed(() => (stale.value ? null : current.value));
 
 const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> => {
   saving.value = true;
@@ -53,6 +62,7 @@ const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> =
     await judgeRecord(props.recordId, verdict, note);
     current.value = verdict;
     currentNote.value = note;
+    stale.value = false;
     emit("judged", verdict, note);
     return true;
   } catch (err) {
@@ -67,13 +77,13 @@ const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> =
 const press = async (value: AiVerdict): Promise<void> => {
   if (saving.value) return;
   if (value === "not_right") {
-    if (current.value !== "not_right" && !(await keep("not_right", null))) return;
+    if (pressed.value !== "not_right" && !(await keep("not_right", null))) return;
     why.value = currentNote.value ?? "";
     asking.value = true;
     return;
   }
   asking.value = false;
-  if (current.value !== "right") await keep("right", null);
+  if (pressed.value !== "right") await keep("right", null);
 };
 
 const saveWhy = async (): Promise<void> => {
@@ -95,10 +105,10 @@ const saveWhy = async (): Promise<void> => {
         :key="thumb.value"
         type="button"
         class="btn btn-ghost btn-icon btn-sm verdict-thumbs__thumb"
-        :class="{ 'is-on': current === thumb.value }"
+        :class="{ 'is-on': pressed === thumb.value }"
         :aria-label="thumb.label"
         :title="thumb.label"
-        :aria-pressed="current === thumb.value"
+        :aria-pressed="pressed === thumb.value"
         :disabled="saving"
         :data-testid="`${testid}-${thumb.suffix}`"
         @click="press(thumb.value)"

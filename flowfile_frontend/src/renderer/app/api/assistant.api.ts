@@ -77,6 +77,12 @@ export interface AnswerMetric {
   version: number | string | null;
 }
 
+/** A line code wrote about what an answer's code chose: the rows it covers, the join, a retry. */
+export interface CodeNote {
+  kind: string;
+  text: string;
+}
+
 /** A join an answer's code made between catalog tables; `known` when the model holds it already. */
 export interface KnowledgeJoin {
   index: number;
@@ -161,8 +167,14 @@ export interface AssistantTask {
   follows?: string | null;
   changed?: string | null;
   created_at: string | null;
-  // The approved metrics an answer's code says it used, by name.
+  // The approved metrics code confirmed an answer's code follows, by name.
   uses?: string[] | null;
+  // The approved metrics the model says it used and code could not confirm, by name.
+  claims?: string[] | null;
+  // Lines code wrote about what the answer's code chose.
+  notes?: CodeNote[] | null;
+  // The verdict was given before the last Run again.
+  judged_before_rerun?: boolean;
   // An answer that came from one approved metric, with no model-written code.
   metric?: AnswerMetric | null;
   // A checked answer run again, with no model call.

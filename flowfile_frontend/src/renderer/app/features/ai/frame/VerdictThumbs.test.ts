@@ -35,6 +35,22 @@ describe("VerdictThumbs", () => {
     expect(text(pick(el, "paste-verdict"))).toBe("You marked this right.");
   });
 
+  it("says a verdict came before the last run, presses no thumb, and judges this result on a press", async () => {
+    mocks.judgeRecord.mockReset().mockResolvedValue(undefined);
+    const el = await mountIn(VerdictThumbs, {
+      props: { recordId: "r3", verdict: "right", beforeRerun: true, testid: "answer" },
+      pinia: createPinia(),
+    });
+    expect(text(pick(el, "answer-verdict"))).toBe("Judged right before the last run.");
+    expect(pick(el, "answer-right")?.getAttribute("aria-pressed")).toBe("false");
+
+    (pick(el, "answer-right") as HTMLButtonElement).click();
+    await settle();
+    expect(mocks.judgeRecord).toHaveBeenCalledWith("r3", "right", null);
+    expect(text(pick(el, "answer-verdict"))).toBe("You marked this right.");
+    expect(pick(el, "answer-right")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("asks why on Not right and keeps the reason", async () => {
     mocks.judgeRecord.mockReset().mockResolvedValue(undefined);
     const el = await mountIn(VerdictThumbs, {

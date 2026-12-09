@@ -114,7 +114,11 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
   /** The verdict core kept on the task shown, so the card keeps it. */
   const judged = (id: string, verdict: Verdict, note: string | null): void => {
     if (task.value?.id !== id) return;
-    task.value = { ...task.value, verdict: { verdict, note, at: new Date().toISOString() } };
+    task.value = {
+      ...task.value,
+      verdict: { verdict, note, at: new Date().toISOString() },
+      judged_before_rerun: false,
+    };
   };
 
   const rerunning = ref(false);

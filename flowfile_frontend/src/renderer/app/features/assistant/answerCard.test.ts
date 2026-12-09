@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
-import { chartOf, checksLine } from "./answerCard";
+import { chartOf, checksLine, claimsText, notesOf } from "./answerCard";
 
 const answer = (over: Partial<AssistantTask>): AssistantTask =>
   ({
@@ -69,6 +69,29 @@ describe("checksLine", () => {
         }),
       ),
     ).toBe("First 1 row of the result · names and types sent, no values");
+  });
+});
+
+describe("notesOf and claimsText", () => {
+  it("marks the notes that change what the number covers, and words the model's claims as its own", () => {
+    const notes = notesOf(
+      answer({
+        notes: [
+          { kind: "rows", text: "Covers only the first 50 rows of orders." },
+          { kind: "join", text: "Joined orders to customers on cust_ref = acct." },
+          { kind: "fan_out", text: "This join returns more rows than orders has." },
+          { kind: "retry", text: "The first try matched no rows. Changed since: filter removed." },
+          { kind: "metric_reading", text: "Read as: revenue, where region = west." },
+          { kind: "ties", text: "" },
+        ],
+      }),
+    );
+    expect(notes.map((note) => note.warning)).toEqual([true, false, true, true, false]);
+    expect(notesOf(answer({}))).toEqual([]);
+
+    expect(claimsText(["revenue"])).toBe("Says it used the metric revenue");
+    expect(claimsText(["revenue", "orders"])).toBe("Says it used the metrics revenue, orders");
+    expect(claimsText(null)).toBe("");
   });
 });
 

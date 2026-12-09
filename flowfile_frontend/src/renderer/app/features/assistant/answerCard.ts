@@ -76,6 +76,30 @@ export function usesText(uses: AssistantTask["uses"]): string {
   return `Used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
 }
 
+/** The approved metrics the model says it used and code could not confirm, as the model's claim. */
+export function claimsText(claims: AssistantTask["claims"]): string {
+  const names = (claims ?? []).filter((name) => typeof name === "string" && name);
+  if (names.length === 0) return "";
+  return `Says it used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
+}
+
+// Notes that change what the number covers: a row limit, a join that multiplies rows, a retry.
+const WARNING_NOTES = new Set(["rows", "fan_out", "retry"]);
+
+export interface ShownNote {
+  text: string;
+  warning: boolean;
+}
+
+/** The lines code wrote about what the answer's code chose, the ones that change its number marked. */
+export function notesOf(task: AssistantTask): ShownNote[] {
+  return (task.notes ?? []).flatMap((note) =>
+    note && typeof note.text === "string" && note.text
+      ? [{ text: note.text, warning: WARNING_NOTES.has(note.kind) }]
+      : [],
+  );
+}
+
 /** The checked answers the model was shown as examples, in one sentence. */
 export const examplesText = (n: number | undefined): string =>
   n ? `Used ${n} of your checked answers as examples` : "";

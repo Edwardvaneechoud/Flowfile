@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// One answer in the dock: the sentence code wrote from the result, its label, what the model's code
-// assumed, what a follow-up changed, a chart of its rows, the checks in a line, the first rows, the
-// flow behind it and the person's verdict, with what it can teach kept as a fact; or why there is no
-// answer and what to do next. A profile shows one row per column, what looks off and three
+// One answer in the dock: the sentence code wrote from the result, its label, code's notes on what
+// the code chose, what the model's code assumed and the metrics it says it used, what a follow-up
+// changed, a chart of its rows, the checks in a line, the first rows, the flow behind it and the
+// person's verdict, with what it can teach kept as a fact; or why there is no answer and what to do
+// next. A profile shows one row per column, what looks off and three
 // questions to ask next. An answer from an approved metric names the metric and has no model text.
 // Text a model wrote is shown as plain text, marked as the model's.
 import { computed } from "vue";
@@ -15,12 +16,14 @@ import {
   cellText,
   chartOf,
   checksLine,
+  claimsText,
   emptyText,
   examplesText,
   failedText,
   labelOf,
   metricText,
   noAnswerText,
+  notesOf,
   rangeText,
   REUSED_TEXT,
   SHOWN_ROWS,
@@ -62,6 +65,8 @@ const rowsExpired = computed(
 const uses = computed(() => (metric.value ? "" : usesText(props.task.uses)));
 const examples = computed(() => examplesText(props.task.examples_used));
 const assumptions = computed(() => (metric.value ? [] : props.task.assumptions));
+const claims = computed(() => (metric.value ? "" : claimsText(props.task.claims)));
+const notes = computed(() => notesOf(props.task));
 const failed = computed(() => props.task.status === "failed");
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
 const settings = useAiSettingsStore();
@@ -88,6 +93,7 @@ const knowledge = useAnswerKnowledge(
       :answered="task.reused ? REUSED_TEXT : null"
       :verdict="task.verdict?.verdict ?? null"
       :note="task.verdict?.note ?? null"
+      :judged-before-rerun="task.judged_before_rerun === true"
       testid="answer"
       @judged="(verdict, note) => emit('judged', verdict, note)"
     >
@@ -102,12 +108,31 @@ const knowledge = useAnswerKnowledge(
         >
         <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
         <p v-if="metric" class="answer-card__uses" data-testid="answer-metric">{{ metric }}</p>
+        <ul v-if="notes.length > 0" class="answer-card__notes" data-testid="answer-notes">
+          <li
+            v-for="(note, i) in notes"
+            :key="i"
+            :class="{ 'is-warning': note.warning }"
+            data-testid="answer-note"
+            :data-warning="note.warning ? 'true' : null"
+          >
+            <span
+              v-if="note.warning"
+              class="material-icons answer-card__note-icon"
+              role="img"
+              aria-label="Warning"
+              >warning_amber</span
+            >
+            <span>{{ note.text }}</span>
+          </li>
+        </ul>
         <div
-          v-else-if="assumptions.length > 0"
+          v-if="assumptions.length > 0 || claims"
           class="answer-card__model answer-card__assumes"
           data-testid="answer-assumptions"
         >
           <span class="answer-card__model-tag">The model wrote</span>
+          <p v-if="claims" data-testid="answer-claims">{{ claims }}</p>
           <p v-for="(assumption, i) in assumptions" :key="i" data-testid="answer-assumption">
             <strong>Assumes:</strong> {{ assumption.text }}
             <span v-if="task.status === 'done'" class="answer-card__assume-actions">
@@ -351,6 +376,31 @@ const knowledge = useAnswerKnowledge(
   margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
+}
+
+/* Code's own notes on what the code chose: plain lines, a warning where the number covers less. */
+.answer-card__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.answer-card__notes li.is-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+  color: var(--color-text-primary);
+}
+
+.answer-card__note-icon {
+  font-size: 14px;
+  line-height: inherit;
+  color: var(--color-warning);
 }
 
 .answer-card__detail {

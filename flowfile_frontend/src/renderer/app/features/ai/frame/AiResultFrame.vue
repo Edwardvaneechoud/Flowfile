@@ -23,6 +23,8 @@ const props = withDefaults(
     error?: object | string | null;
     verdict?: AiVerdict | null;
     note?: string | null;
+    /** The verdict was given before the result was run again. */
+    judgedBeforeRerun?: boolean;
     /** Prefix of the thumbs' test ids. */
     testid?: string;
     /** Empty when the slot shows its own waiting sign. */
@@ -39,6 +41,7 @@ const props = withDefaults(
     error: null,
     verdict: null,
     note: null,
+    judgedBeforeRerun: false,
     testid: "ai",
     waitingText: "Working on it…",
     localAvailable: false,
@@ -108,6 +111,7 @@ const hasFooter = computed(
         :record-id="recordId"
         :verdict="verdict"
         :note="note"
+        :before-rerun="judgedBeforeRerun"
         :testid="testid"
         @judged="(v, n) => emit('judged', v, n)"
       />
