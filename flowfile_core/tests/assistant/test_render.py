@@ -116,7 +116,10 @@ def test_every_number_in_a_sentence_is_a_cell_count_or_difference_of_the_result(
             elif fact["kind"] == "count":
                 assert fact["counts"] in contract.COUNTS
                 expected = {"rows": rows.height, "columns": rows.width}.get(fact["counts"])
-                if fact["counts"] == "groups":
+                if fact["counts"] == "groups" and fact["column"] is not None:
+                    column = rows[fact["column"]]
+                    expected = (column == column[fact["row"]]).sum()
+                elif fact["counts"] == "groups":
                     expected = rows.select(fact["of"]).unique().height
                     assert result.shape != "grouping" or expected == rows.height, ("labels repeat", sentence)
                 assert int(fact["text"].replace(",", "")) == expected
@@ -130,3 +133,32 @@ def test_every_number_in_a_sentence_is_a_cell_count_or_difference_of_the_result(
     print("shapes:", dict(sorted(shapes.items())), "refusals:", dict(sorted(reasons.items())))
     assert set(shapes) == contract.SHAPES
     assert set(reasons) == contract.RENDER_REASONS
+
+
+def test_a_small_share_is_not_written_as_zero():
+    share = render(pl.DataFrame({"refunded_share": [57 / 5000]}), truncated=False, node=NODE)
+    assert share.sentence == "refunded_share is 0.0114."
+    assert format_cell(0.0042) == "0.00420"
+    assert format_cell(-0.0000004) == "-0.000000400"
+
+
+def test_groups_that_share_the_highest_or_lowest_value_are_counted():
+    labels = [f"cat_{i}" for i in range(12)]
+    all_tied = render(pl.DataFrame({"category": labels, "n": [5] * 12}), truncated=False, node=NODE)
+    assert all_tied.sentence == "n by category across 12 groups: every group has 5."
+    values = [9, 1, 9, 2, 9, 3, 4, 5, 6, 7, 8, 1]
+    some_tied = render(pl.DataFrame({"category": labels, "n": values}), truncated=False, node=NODE)
+    assert some_tied.sentence == (
+        "n by category across 12 groups: the highest is cat_0: 9 (3 groups share it), "
+        "the lowest is cat_1: 1 (2 groups share it)."
+    )
+
+
+def test_a_metric_by_month_names_the_month():
+    rows = pl.DataFrame(
+        {"order_date_month": [date(2025, 1, 1), date(2025, 2, 1), date(2025, 3, 1)], "revenue": [100, 120, 150]}
+    )
+    monthly = render(rows, truncated=False, node=NODE, grain="month")
+    assert monthly.sentence == (
+        "revenue by order_date_month went from 100 in January 2025 to 150 in March 2025, a change of +50, over 3 rows."
+    )

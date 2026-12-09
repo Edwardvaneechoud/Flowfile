@@ -6,7 +6,7 @@
 - one row and one column: ``value``; one row and up to six columns: ``row``;
 - exactly one number column (the measure) and the rest text, boolean or temporal (the labels): ``trend`` when the one
   label is a date and the rows ascend by it, ``ranking`` up to six rows, ``grouping`` up to forty when no two rows
-  share their labels (highest, lowest, number of groups);
+  share their labels (highest, lowest, number of groups, and how many groups share the highest or the lowest value);
 - one text column: ``names``;
 - anything else: ``table``, its row and column counts and its column names, no cell stated.
 
@@ -52,15 +52,23 @@ class _Refused(Exception):
         self.reason = reason
 
 
+def _number(value: int | float) -> str:
+    """Thousands separators and two decimals for a fraction, but a fraction below 1 with three significant digits, so
+    a share of 0.0114 reads ``0.0114`` and a value that is not zero never reads as zero."""
+    if isinstance(value, float) and value != 0 and abs(value) < 1:
+        return f"{value:.{2 - math.floor(math.log10(abs(value)))}f}"
+    return format_number(value)
+
+
 def format_cell(value: Any) -> str:
-    """How a sentence states a cell: numbers with thousands separators (two decimals for a fraction), dates as
-    ``2 March 2026``, text as one line of at most :data:`TEXT_CHARS` characters, a null as ``(empty)``."""
+    """How a sentence states a cell: numbers as :func:`_number` writes them, dates as ``2 March 2026``, text as one
+    line of at most :data:`TEXT_CHARS` characters, a null as ``(empty)``."""
     if value is None:
         return "(empty)"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
-        return format_number(value)
+        return _number(value)
     if isinstance(value, datetime):
         day = format_period(value.date().isoformat(), "day")
         return day if value.time() == time() else f"{day} {value.strftime('%H:%M:%S')}"
@@ -103,9 +111,10 @@ def _noun(n: int, word: str) -> str:
 class _Sentence:
     """A sentence built from fixed words and facts, so each fact knows its place in it."""
 
-    def __init__(self, rows: pl.DataFrame, node: int | None) -> None:
+    def __init__(self, rows: pl.DataFrame, node: int | None, grain: str | None = None) -> None:
         self.rows = rows
         self.node = node
+        self.grain = grain
         self.parts: list[str] = []
         self.facts: list[dict[str, Any]] = []
         self.length = 0
@@ -124,7 +133,8 @@ class _Sentence:
         value = self.rows[column][row]
         if not _stateable(value):
             raise _Refused("result_not_renderable")
-        self.fact("cell", format_cell(value), row=row, column=column)
+        text = format_period(value, self.grain) if self.grain and isinstance(value, date) else format_cell(value)
+        self.fact("cell", text, row=row, column=column)
 
     def count(self, n: int, counts: str, **extra: Any) -> None:
         self.fact("count", format_number(n), counts=counts, **extra)
@@ -140,22 +150,25 @@ class _Sentence:
         return Rendered(shape=shape, sentence="".join(self.parts), facts=self.facts)
 
 
-def render(rows: pl.DataFrame, *, truncated: bool, node: int | None) -> Rendered:
-    """The sentence for ``rows`` (read from node ``node``; ``truncated`` when the result had more), or a refusal."""
+def render(rows: pl.DataFrame, *, truncated: bool, node: int | None, grain: str | None = None) -> Rendered:
+    """The sentence for ``rows`` (read from node ``node``; ``truncated`` when the result had more), or a refusal.
+
+    ``grain`` is a metric query's (``month``, ``quarter``, ...): every date cell is then written as that period, so the
+    month of January reads ``January 2025``, not ``1 January 2025``."""
     try:
-        return _render(rows, truncated, node)
+        return _render(rows, truncated, node, grain)
     except _Refused as refused:
         return Rendered(reason=refused.reason)
 
 
-def _render(rows: pl.DataFrame, truncated: bool, node: int | None) -> Rendered:
+def _render(rows: pl.DataFrame, truncated: bool, node: int | None, grain: str | None) -> Rendered:
     columns = rows.columns
     if not columns:
         raise _Refused("result_not_renderable")
     if rows.height == 0:
         raise _Refused("empty_result")
     schema = rows.schema
-    s = _Sentence(rows, node)
+    s = _Sentence(rows, node, grain)
     if not truncated and rows.height == 1 and len(columns) <= MAX_LISTED:
         if len(columns) == 1:
             if rows[columns[0]][0] is None:
@@ -244,12 +257,40 @@ def _grouping(s: _Sentence, labels: list[str], measure: str) -> Rendered:
     lowest = min(present, key=lambda p: (p[0], p[1]))[1]
     s.words(f"{measure} by {listed(labels)} across ")
     s.count(s.rows.select(labels).unique().height, "groups", of=labels)
+    if values[highest] == values[lowest]:
+        if len(present) == len(values):
+            s.words(" groups: every group has ")
+        else:
+            s.words(" groups: ")
+            _holding(s, highest, labels, measure)
+            s.words(" has " if len(present) == 1 else " have ")
+        s.cell(highest, measure)
+        s.words("." if len(present) == len(values) else " and the rest are empty.")
+        return s.done("grouping")
     s.words(" groups: the highest is ")
     _entry(s, highest, labels, measure)
+    _shared(s, highest, labels, measure)
     s.words(", the lowest is ")
     _entry(s, lowest, labels, measure)
+    _shared(s, lowest, labels, measure)
     s.words(".")
     return s.done("grouping")
+
+
+def _holding(s: _Sentence, row: int, labels: list[str], measure: str) -> None:
+    """States how many groups hold the value of ``measure`` in ``row``: a ``groups`` count whose ``row`` and
+    ``column`` name that cell."""
+    value = s.rows[measure][row]
+    s.count(sum(v == value for v in s.rows[measure].to_list()), "groups", of=labels, row=row, column=measure)
+
+
+def _shared(s: _Sentence, row: int, labels: list[str], measure: str) -> None:
+    """`` (3 groups share it)`` after an entry whose value other groups hold too; nothing when it is the only one."""
+    value = s.rows[measure][row]
+    if sum(v == value for v in s.rows[measure].to_list()) > 1:
+        s.words(" (")
+        _holding(s, row, labels, measure)
+        s.words(" groups share it)")
 
 
 def _trend(s: _Sentence, label: str, measure: str) -> Rendered:
@@ -258,17 +299,18 @@ def _trend(s: _Sentence, label: str, measure: str) -> Rendered:
     if len(present) < 2:
         raise _Refused("result_not_renderable")
     first, last = present[0], present[-1]
+    at = " on " if s.grain in (None, "day") else " in "
     s.words(f"{measure} by {label} went from ")
     s.cell(first, measure)
-    s.words(" on ")
+    s.words(at)
     s.cell(first, label)
     s.words(" to ")
     s.cell(last, measure)
-    s.words(" on ")
+    s.words(at)
     s.cell(last, label)
     change = values[last] - values[first]
     s.words(", a change of ")
-    s.fact("difference", ("+" if change > 0 else "") + format_number(change), row=last, column=measure, minus_row=first)
+    s.fact("difference", ("+" if change > 0 else "") + _number(change), row=last, column=measure, minus_row=first)
     s.words(", over ")
     s.count(s.rows.height, "rows")
     s.words(f" {_noun(s.rows.height, 'row')}.")
