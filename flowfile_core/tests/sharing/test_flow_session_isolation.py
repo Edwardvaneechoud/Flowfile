@@ -234,7 +234,7 @@ def ai_enabled(monkeypatch):
     original = FEATURE_FLAG_AI.value
     FEATURE_FLAG_AI.set(True)
     # Chat resolves its provider before the flow; the test only needs to get past it.
-    monkeypatch.setattr(chat_routes, "get_configured_provider", lambda *args, **kwargs: object())
+    monkeypatch.setattr(chat_routes, "resolve", lambda *args, **kwargs: SimpleNamespace(name="stub", model="stub"))
     yield
     FEATURE_FLAG_AI.set(original)
 

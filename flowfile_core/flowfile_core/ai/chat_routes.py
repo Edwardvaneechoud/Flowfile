@@ -9,10 +9,13 @@ provider's ``stream()``, no tool-call branch ever fires. Tool
 execution lands in the executor / planner against the same provider
 seam.
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows +
-env-var fallback + surface-keyed model defaults are honoured
-identically to the BYOK test ping.
+The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
+``AI_NOT_SET_UP``) and the answer streams through
+:func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
+``chat`` record per request. A flow's context follows
+:mod:`flowfile_core.ai.data_rule`: data values only when the person's
+``send_values`` and the server allow them (the on-device model keeps
+today's context), never a column the semantic model keeps from AI.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -22,8 +25,8 @@ always grounded in Flowfile's contract before it sees the client's
 first turn. Client-supplied ``system`` messages remain accepted and
 follow the server prompt in order.
 
-The SSE wire format: ``event: chunk`` deltas, ``event: done`` finish,
-keepalive comments every 15s.
+The SSE wire format: ``event: chunk`` deltas, ``event: done`` finish
+(with the record's ``record_id``), keepalive comments every 15s.
 """
 
 from __future__ import annotations
@@ -36,27 +39,26 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import (
     SURFACE_TO_LEVEL,
     assemble_system_prompt,
     parse_mentions,
     render_prompt_context,
 )
-from flowfile_core.ai.providers import (
-    LOCAL_PROVIDER_ID,
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
-from flowfile_core.ai.streaming import make_streaming_response, sse_stream
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
+from flowfile_core.ai.record import Sent
+from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+KIND = "chat"
 
 
 _ALLOWED_ROLES: tuple[str, ...] = ("system", "user", "assistant")
@@ -84,7 +86,7 @@ class ChatMessageInput(BaseModel):
 class ChatStreamRequest(BaseModel):
     """Body for ``POST /ai/chat/stream``."""
 
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     surface: str | None = None
     messages: list[ChatMessageInput] = Field(min_length=1)
@@ -105,14 +107,7 @@ class ChatStreamRequest(BaseModel):
     selected_node_ids: list[int] | None = None
     mentions: list[str] | None = None
     chat_mode: Literal["chat", "auto_agent"] | None = None
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
+    send_values: bool | None = None
 
 
 def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
@@ -163,17 +158,22 @@ def _resolve_prompt_surface(requested: str | None) -> str:
     return _DEFAULT_SURFACE
 
 
-def _build_chat_messages(body: ChatStreamRequest, current_user) -> list[Message]:
+def _build_chat_messages(
+    body: ChatStreamRequest, current_user, db: Session, provider_name: str
+) -> tuple[list[Message], Sent]:
     """The exact message list ``/chat/stream`` sends — shared with
-    ``/chat/preview`` so the preview can never drift from the stream.
+    ``/chat/preview`` so the preview can never drift from the stream — and
+    what it sends of the flow.
 
     With a ``flow_id`` the system prompt is context-rich (subgraph
-    snapshot + per-node schemas, samples off); without one it is the
-    identity-only layered prompt, so callers without a flow keep working.
-    Raises the 422 for a flow that is not open in ``current_user``'s session.
+    snapshot + per-node schemas, samples off), under the data rule;
+    without one it is the identity-only layered prompt, so callers without
+    a flow keep working. Raises the 422 for a flow that is not open in
+    ``current_user``'s session.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
-    is_local = body.provider == LOCAL_PROVIDER_ID
+    is_local = provider_name == LOCAL_PROVIDER_ID
+    sent = Sent()
 
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
@@ -199,6 +199,8 @@ def _build_chat_messages(body: ChatStreamRequest, current_user) -> list[Message]
             body.selected_node_ids,
             mention_text,
         )
+        values = is_local or may_send_values(body.send_values)
+        kept = kept_columns(db, flow)
         ctx = render_prompt_context(
             flow,
             body.selected_node_ids or [],
@@ -211,12 +213,16 @@ def _build_chat_messages(body: ChatStreamRequest, current_user) -> list[Message]
             compact_settings=is_local,
             max_columns_per_node=12 if is_local else None,
             local=is_local,
+            send_values=values,
+            kept_columns=kept,
         )
         messages = [
             Message(role="system", content=ctx.system),
             Message(role="user", content=ctx.user),
             *_to_provider_messages(body.messages),
         ]
+        name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
+        sent = flow_sent(ctx, name=name, kind="flow", values=values, kept=kept)
     else:
         system_prompt = assemble_system_prompt(prompt_surface, local=is_local)
         messages = [
@@ -224,10 +230,21 @@ def _build_chat_messages(body: ChatStreamRequest, current_user) -> list[Message]
             *_to_provider_messages(body.messages),
         ]
 
-    footer_override = _chat_mode_footer_override(body.chat_mode, body.provider)
+    footer_override = _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
         messages.append(Message(role="system", content=footer_override))
-    return messages
+    return messages, sent
+
+
+def _chat_request(body: ChatStreamRequest) -> dict:
+    """The person's own words for the record: their last turn, and what it points at."""
+    question = next((m.content for m in reversed(body.messages) if m.role == "user"), "")
+    return {
+        "question": question,
+        "flow_id": body.flow_id,
+        "selected_node_ids": body.selected_node_ids,
+        "mentions": body.mentions,
+    }
 
 
 @router.post("/chat/stream", tags=["ai"])
@@ -245,43 +262,38 @@ async def chat_stream(
     Errors before the stream opens:
 
     * ``404`` — provider name is not in :data:`PROVIDERS`.
-    * ``409`` — no BYOK row, no env-var fallback, not Ollama
-      (:class:`ProviderNotConfiguredError`).
+    * ``409`` — ``AI_NOT_SET_UP``: nothing can answer.
     * ``503`` — ``FEATURE_FLAG_AI`` is off (inherited from the parent
       router-level dependency).
-    * ``422`` — Pydantic validation (empty ``messages``, missing ``provider``,
-      etc.).
+    * ``422`` — Pydantic validation (empty ``messages``, etc.).
 
     Once the stream opens, transient provider errors surface as
-    ``event: error`` payloads from :func:`sse_stream` and the response
-    closes.
+    ``event: error`` payloads and the response closes; the last event of
+    an answer is ``done`` with the record's ``record_id``.
     """
-    _ensure_known_provider(body.provider)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface=body.surface,
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    messages = _build_chat_messages(body, current_user)
-
-    provider_stream = provider.stream(
-        messages=messages,
-        tools=None,
-        max_tokens=body.max_tokens,
+    surface = body.surface or KIND
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
+    messages, sent = _build_chat_messages(body, current_user, db, provider.name)
+    opened = record_request(
+        db,
+        current_user.id,
+        kind=KIND,
+        request=_chat_request(body),
+        provider=provider,
+        flow_id=body.flow_id,
     )
-
-    return make_streaming_response(sse_stream(provider_stream))
+    return make_streaming_response(
+        answer_stream(
+            provider,
+            messages,
+            kind=KIND,
+            surface=surface,
+            user_id=current_user.id,
+            max_tokens=body.max_tokens,
+            opened=opened,
+            sent=sent,
+        )
+    )
 
 
 class ChatPreviewMessage(BaseModel):
@@ -328,23 +340,9 @@ async def chat_preview(
     The response is plain JSON (not SSE) so any HTTP client can read it.
     """
 
-    _ensure_known_provider(body.provider)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface=body.surface,
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=body.surface or KIND)
     prompt_surface = _resolve_prompt_surface(body.surface)
-    messages = _build_chat_messages(body, current_user)
+    messages, _sent = _build_chat_messages(body, current_user, db, provider.name)
 
     preview_messages: list[ChatPreviewMessage] = []
     total_chars = 0
@@ -355,7 +353,7 @@ async def chat_preview(
         preview_messages.append(ChatPreviewMessage(role=msg.role, content=content, char_count=char_count))
 
     return ChatPreviewResponse(
-        provider=body.provider,
+        provider=body.provider or provider.name,
         # ``provider.model`` is the resolved model after BYOK / surface-keyed
         # default lookup — what the actual stream call would use.
         model=getattr(provider, "model", body.model or ""),

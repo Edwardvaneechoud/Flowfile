@@ -22,8 +22,8 @@ class _Recorder:
     def __init__(self):
         self.messages = []
 
-    def stream(self, **kwargs):
-        self.messages = kwargs["messages"]
+    def stream(self, messages, **kwargs):
+        self.messages = messages
 
         async def _chunks():
             yield StreamChunk(finish_reason="stop")
@@ -58,7 +58,7 @@ def test_another_persons_registration_id_reads_none_of_their_runs(users, client_
         run_type="manual",
     )
     recorder = _Recorder()
-    monkeypatch.setattr(lineage_routes, "get_configured_provider", lambda *_a, **_kw: recorder)
+    monkeypatch.setattr(lineage_routes, "resolve", lambda *_a, **_kw: recorder)
 
     bob = client_for("bob")
     registered = bob.post(

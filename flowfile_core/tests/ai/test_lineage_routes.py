@@ -41,7 +41,7 @@ Cases:
 * ``test_lineage_question_unknown_provider_returns_404`` — bogus
   ``provider`` → 404.
 * ``test_lineage_question_unconfigured_returns_409`` — no BYOK row +
-  no env var → 409 with the ``ProviderNotConfiguredError`` message.
+  no env var → 409 ``AI_NOT_SET_UP``.
 * ``test_lineage_question_disabled_returns_503`` — flipping
   ``FEATURE_FLAG_AI`` off short-circuits at's gate.
 * ``test_lineage_question_validates_required_fields`` — request
@@ -76,6 +76,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import call
 from flowfile_core.ai import lineage_routes as lineage_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.context import budget as context_budget
@@ -130,8 +131,8 @@ class FakeProvider:
         self.supports_tools = True
         self.supports_streaming = True
 
-    def stream(self, **kwargs: Any) -> AsyncIterator[StreamChunk]:
-        self.last_call_kwargs = kwargs
+    def stream(self, messages: Any, **kwargs: Any) -> AsyncIterator[StreamChunk]:
+        self.last_call_kwargs = {"messages": messages, **kwargs}
 
         async def _gen() -> AsyncIterator[StreamChunk]:
             for chunk in self.chunks:
@@ -147,7 +148,7 @@ def patch_get_configured_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[F
     def _factory(*_args: Any, **_kwargs: Any) -> FakeProvider:
         return fake
 
-    monkeypatch.setattr(lineage_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(lineage_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -384,7 +385,7 @@ def test_lineage_question_emits_provider_chunks(
 
     body = response.text
     assert 'event: chunk\ndata: {"content_delta": "Looking at the last 3 runs..."}' in body
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in body
+    assert 'event: done\ndata: {"finish_reason": "stop"' in body
 
     captured = patch_get_configured_provider.last_call_kwargs["messages"]
     assert len(captured) == 2
@@ -776,14 +777,14 @@ def test_lineage_question_unconfigured_returns_409(
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(lineage_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/lineage_question",
         json={"flow_id": _FLOW_ID, "provider": "anthropic", "question": "?"},
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 def test_lineage_question_disabled_returns_503(
@@ -815,10 +816,9 @@ def test_lineage_question_disabled_returns_503(
     "missing_field, payload",
     [
         ("flow_id", {"provider": "anthropic", "question": "x"}),
-        ("provider", {"flow_id": _FLOW_ID, "question": "x"}),
         ("question", {"flow_id": _FLOW_ID, "provider": "anthropic"}),
     ],
-    ids=["missing_flow_id", "missing_provider", "missing_question"],
+    ids=["missing_flow_id", "missing_question"],
 )
 def test_lineage_question_validates_required_fields(
     authed_client: TestClient, missing_field: str, payload: dict[str, Any]
@@ -1041,6 +1041,7 @@ def test_lineage_question_local_provider_takes_on_device_prompt(
     """``provider="local"`` renders the on-device assist suffix (no
     agent-mode footer a small model would parrot, one-line node
     reference); every other provider keeps the cloud prompt verbatim."""
+    patch_get_configured_provider.name = provider
     response = authed_client.post(
         "/ai/lineage_question",
         json={"flow_id": _FLOW_ID, "provider": provider, "question": "Why is customer_id null?"},

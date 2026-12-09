@@ -25,10 +25,11 @@ user]`` message pair is streamed through the SSE primitives exactly
 so the wire format matches ``/ai/chat/stream`` and
 ``/ai/explain_run_failure``.
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows
-+ env-var fallback + surface-keyed model defaults are honoured
-identically to the chat route.
+The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
+``AI_NOT_SET_UP``) and the answer streams through
+:func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
+``lineage`` record per request. What the context carries follows
+:mod:`flowfile_core.ai.data_rule`, like the other assist routes.
 """
 
 from __future__ import annotations
@@ -45,16 +46,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.providers import (
-    LOCAL_PROVIDER_ID,
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
-from flowfile_core.ai.streaming import make_streaming_response, sse_stream
+from flowfile_core.ai.data_rule import kept_columns, may_send_values, without_names
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
+from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
 from flowfile_core.database.connection import get_db
@@ -62,6 +59,9 @@ from flowfile_core.database.connection import get_db
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+SURFACE = "lineage"
+KIND = "lineage"
 
 
 SamplesMode = Literal["off", "regex"]
@@ -88,12 +88,13 @@ class LineageQuestionRequest(BaseModel):
 
     flow_id: int
     question: str = Field(min_length=1)
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     focus_node_id: int | None = None
     history_limit: int = Field(default=_HISTORY_LIMIT_DEFAULT, ge=1, le=_HISTORY_LIMIT_MAX)
     samples_mode: SamplesMode = "off"
     max_tokens: int | None = Field(default=None, gt=0)
+    send_values: bool | None = None
 
 
 @dataclass(slots=True)
@@ -146,14 +147,6 @@ class _LineageWindow:
     registration_id: int | None
     runs: list[_RunSummary]
     per_node: dict[int, _NodeAggregate]
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
 
 
 def _resolve_flow_name(flow: Any, flow_id: int) -> str:
@@ -575,20 +568,16 @@ async def lineage_question(
     Errors before the stream opens:
 
     * ``404`` — provider name is not in :data:`PROVIDERS`.
-    * ``409`` — no BYOK row, no env-var fallback, not Ollama
-      (:class:`ProviderNotConfiguredError`).
+    * ``409`` — ``AI_NOT_SET_UP``: nothing can answer.
     * ``422`` — flow not found, flow has no nodes, focus node not found,
       empty question, or Pydantic validation.
     * ``503`` — ``FEATURE_FLAG_AI`` is off (inherited from the parent
       router-level dependency).
 
     Once the stream opens, transient provider errors surface as
-    ``event: error`` payloads from :func:`sse_stream` and the response
-    closes — same posture as :mod:`flowfile_core.ai.chat_routes` and
-    :mod:`flowfile_core.ai.run_failure_routes`.
+    ``event: error`` payloads and the response closes; the last event of
+    an answer is ``done`` with the record's ``record_id``.
     """
-
-    _ensure_known_provider(body.provider)
 
     flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
     if flow is None:
@@ -602,21 +591,10 @@ async def lineage_question(
 
     pinned_node_ids = _resolve_pinned_node_ids(flow, body.focus_node_id, body.flow_id)
 
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface="lineage",
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
+    local = provider.name == LOCAL_PROVIDER_ID
+    values = local or may_send_values(body.send_values)
+    kept = kept_columns(db, flow)
     ctx = render_prompt_context(
         flow,
         pinned_node_ids,
@@ -624,9 +602,11 @@ async def lineage_question(
         samples_mode=body.samples_mode,
         # Local model: shrink verbose settings + cap columns to fit its window,
         # and take the on-device system prompt.
-        compact_settings=body.provider == LOCAL_PROVIDER_ID,
-        max_columns_per_node=12 if body.provider == LOCAL_PROVIDER_ID else None,
-        local=body.provider == LOCAL_PROVIDER_ID,
+        compact_settings=local,
+        max_columns_per_node=12 if local else None,
+        local=local,
+        send_values=values,
+        kept_columns=kept,
     )
 
     catalog_service = _build_catalog_service(db, current_user)
@@ -634,21 +614,34 @@ async def lineage_question(
     history_block = _format_run_history_block(window, focus_node_id=body.focus_node_id)
     user_text = _compose_lineage_user_message(
         rendered_user=ctx.user,
-        history_block=history_block,
+        history_block=without_names(history_block, kept),
         question=body.question,
     )
     messages = [
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),
     ]
-
-    provider_stream = provider.stream(
-        messages=messages,
-        tools=None,
-        max_tokens=body.max_tokens,
+    opened = record_request(
+        db,
+        current_user.id,
+        kind=KIND,
+        request={"question": body.question, "flow_id": body.flow_id, "focus_node_id": body.focus_node_id},
+        provider=provider,
+        flow_id=body.flow_id,
     )
-
-    return make_streaming_response(sse_stream(provider_stream))
+    sent = flow_sent(ctx, name=window.flow_name, kind="flow", values=values, kept=kept)
+    return make_streaming_response(
+        answer_stream(
+            provider,
+            messages,
+            kind=KIND,
+            surface=SURFACE,
+            user_id=current_user.id,
+            max_tokens=body.max_tokens,
+            opened=opened,
+            sent=sent,
+        )
+    )
 
 
 __all__ = ["router"]

@@ -8,7 +8,7 @@ Cases:
 * ``test_chat_stream_unknown_provider_404`` — bogus provider name returns
   404 with the supported-list detail.
 * ``test_chat_stream_unconfigured_returns_409`` — no BYOK row + no env var
-  + not ollama → 409 with the ``ProviderNotConfiguredError`` message.
+  + not ollama → 409 ``AI_NOT_SET_UP``.
 * ``test_chat_stream_disabled_returns_503`` — ``FEATURE_FLAG_AI=False``
   short-circuits with's 503 (the gate inherited from ``ai_router``).
 * ``test_chat_stream_validates_messages_present`` — empty ``messages``
@@ -47,6 +47,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import call
 from flowfile_core.ai import chat_routes as chat_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import StreamChunk
@@ -96,8 +97,8 @@ class FakeProvider:
         self.supports_tools = True
         self.supports_streaming = True
 
-    def stream(self, **kwargs: Any) -> AsyncIterator[StreamChunk]:
-        self.last_call_kwargs = kwargs
+    def stream(self, messages: Any, **kwargs: Any) -> AsyncIterator[StreamChunk]:
+        self.last_call_kwargs = {"messages": messages, **kwargs}
 
         async def _gen() -> AsyncIterator[StreamChunk]:
             for chunk in self.chunks:
@@ -110,13 +111,13 @@ class FakeProvider:
 def patch_get_configured_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[FakeProvider]:
-    """Replace ``chat_routes.get_configured_provider`` with a fake."""
+    """Replace ``chat_routes.resolve`` with a fake."""
     fake = FakeProvider()
 
     def _factory(*_args: Any, **_kwargs: Any) -> FakeProvider:
         return fake
 
-    monkeypatch.setattr(chat_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(chat_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -139,7 +140,7 @@ def test_chat_stream_emits_provider_chunks(
     body = response.text
     assert 'event: chunk\ndata: {"content_delta": "hello "}' in body
     assert 'event: chunk\ndata: {"content_delta": "world"}' in body
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in body
+    assert 'event: done\ndata: {"finish_reason": "stop"' in body
     assert body.index('"hello "') < body.index('"world"') < body.index("done")
 
 
@@ -165,7 +166,7 @@ def test_chat_stream_unconfigured_returns_409(authed_client: TestClient, monkeyp
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(chat_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/chat/stream",
@@ -175,7 +176,7 @@ def test_chat_stream_unconfigured_returns_409(authed_client: TestClient, monkeyp
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 # ---------- 4. feature flag off ----------
@@ -1069,6 +1070,7 @@ def test_chat_stream_local_chat_mode_has_no_footer_override(
     agent-mode wording anywhere in the system prompt, and the on-device
     suffix in its place. A 3B model repeats the last exact block it
     sees, and on-device has no agent mode to switch to."""
+    patch_get_configured_provider.name = "local"
     response = authed_client.post(
         "/ai/chat/stream",
         json={
@@ -1129,6 +1131,7 @@ def test_chat_preview_matches_stream_messages(
 ) -> None:
     """``/chat/preview`` returns exactly what ``/chat/stream`` sends —
     including the chat-mode override, which the preview used to omit."""
+    patch_get_configured_provider.name = provider
     body: dict[str, Any] = {
         "provider": provider,
         "chat_mode": "chat",

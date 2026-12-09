@@ -19,36 +19,38 @@ instruction. The composed ``[system, user]`` message pair is
 streamed through the SSE primitives exactly so the wire format
 matches ``/ai/chat/stream``.
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows +
-env-var fallback + surface-keyed model defaults are honoured
-identically to the chat route.
+The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
+``AI_NOT_SET_UP``) and the answer streams through
+:func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
+``explain`` record per request. What the context carries follows
+:mod:`flowfile_core.ai.data_rule`: data values only when the person's
+``send_values`` and the server allow them (the on-device model keeps
+today's context), never a column the semantic model keeps from AI.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.providers import (
-    LOCAL_PROVIDER_ID,
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
-from flowfile_core.ai.streaming import make_streaming_response, sse_stream
+from flowfile_core.ai.data_rule import kept_columns, may_send_values, without_names
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
+from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
 
+SURFACE = "explain"
+KIND = "explain"
 
 SamplesMode = Literal["off", "regex"]
 
@@ -69,19 +71,12 @@ class ExplainRunFailureRequest(BaseModel):
 
     flow_id: int
     node_id: int
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     error_message: str | None = None
     samples_mode: SamplesMode = "off"
     max_tokens: int | None = Field(default=None, gt=0)
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
+    send_values: bool | None = None
 
 
 def _resolve_error_message(flow, node_id: int, override: str | None) -> str:
@@ -130,6 +125,63 @@ def _compose_failure_user_message(*, rendered_user: str, node_label: str, node_i
     )
 
 
+def failure_messages(
+    flow: Any,
+    node_id: int,
+    provider_name: str,
+    error_text: str,
+    samples_mode: SamplesMode,
+    *,
+    send_values: bool = True,
+    kept: Iterable[str] = frozenset(),
+) -> tuple[str, list[Message]]:
+    """The failed node's label and the ``[system, user]`` messages that ask the model to explain ``error_text``.
+
+    The on-device provider gets its own prompt and a context shrunk to its window. ``send_values`` and ``kept`` are
+    the data rule's; the defaults send what this route always sent.
+    """
+    label, messages, _ctx = _failure_context(
+        flow, node_id, provider_name, error_text, samples_mode, send_values=send_values, kept=kept
+    )
+    return label, messages
+
+
+def _failure_context(
+    flow: Any,
+    node_id: int,
+    provider_name: str,
+    error_text: str,
+    samples_mode: SamplesMode,
+    *,
+    send_values: bool,
+    kept: Iterable[str],
+) -> tuple[str, list[Message], Any]:
+    node = flow.get_node(node_id)
+    local = provider_name == LOCAL_PROVIDER_ID
+    kept = frozenset(kept)
+    ctx = render_prompt_context(
+        flow,
+        [node_id],
+        surface="explain",
+        samples_mode=samples_mode,
+        # Local model: shrink verbose settings + cap columns to fit its window,
+        # and take the on-device system prompt.
+        compact_settings=local,
+        max_columns_per_node=12 if local else None,
+        local=local,
+        send_values=send_values,
+        kept_columns=kept,
+    )
+    label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
+    user = _compose_failure_user_message(
+        rendered_user=ctx.user,
+        node_label=label,
+        node_id=node_id,
+        error_text=without_names(error_text, kept),
+    )
+    return label, [Message(role="system", content=ctx.system), Message(role="user", content=user)], ctx
+
+
 @router.post("/explain_run_failure", tags=["ai"])
 async def explain_run_failure(
     body: ExplainRunFailureRequest,
@@ -141,19 +193,16 @@ async def explain_run_failure(
     Errors before the stream opens:
 
     * ``404`` — provider name is not in :data:`PROVIDERS`.
-    * ``409`` — no BYOK row, no env-var fallback, not Ollama
-      (:class:`ProviderNotConfiguredError`).
+    * ``409`` — ``AI_NOT_SET_UP``: nothing can answer.
     * ``422`` — flow not found, node not found, no recorded failure for
       the node, or Pydantic validation.
     * ``503`` — ``FEATURE_FLAG_AI`` is off (inherited from the parent
       router-level dependency).
 
     Once the stream opens, transient provider errors surface as
-    ``event: error`` payloads from :func:`sse_stream` and the response
-    closes — same posture as :mod:`flowfile_core.ai.chat_routes`.
+    ``event: error`` payloads and the response closes; the last event of
+    an answer is ``done`` with the record's ``record_id``.
     """
-
-    _ensure_known_provider(body.provider)
 
     flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
     if flow is None:
@@ -176,52 +225,33 @@ async def explain_run_failure(
             ),
         )
 
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface="explain",
-            model=body.model,
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
+    values = provider.name == LOCAL_PROVIDER_ID or may_send_values(body.send_values)
+    kept = kept_columns(db, flow)
+    label, messages, ctx = _failure_context(
+        flow, body.node_id, provider.name, error_text, body.samples_mode, send_values=values, kept=kept
+    )
+    opened = record_request(
+        db,
+        current_user.id,
+        kind=KIND,
+        request={"action": "explain_run_failure", "flow_id": body.flow_id, "node_id": body.node_id},
+        provider=provider,
+        flow_id=body.flow_id,
+    )
+    sent = flow_sent(ctx, name=label, kind="node", values=values, kept=kept)
+    return make_streaming_response(
+        answer_stream(
+            provider,
+            messages,
+            kind=KIND,
+            surface=SURFACE,
+            user_id=current_user.id,
+            max_tokens=body.max_tokens,
+            opened=opened,
+            sent=sent,
         )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-    ctx = render_prompt_context(
-        flow,
-        [body.node_id],
-        surface="explain",
-        samples_mode=body.samples_mode,
-        # Local model: shrink verbose settings + cap columns to fit its window,
-        # and take the on-device system prompt.
-        compact_settings=body.provider == LOCAL_PROVIDER_ID,
-        max_columns_per_node=12 if body.provider == LOCAL_PROVIDER_ID else None,
-        local=body.provider == LOCAL_PROVIDER_ID,
     )
 
-    node_label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{body.node_id}"
-    failure_user = _compose_failure_user_message(
-        rendered_user=ctx.user,
-        node_label=node_label,
-        node_id=body.node_id,
-        error_text=error_text,
-    )
-    messages = [
-        Message(role="system", content=ctx.system),
-        Message(role="user", content=failure_user),
-    ]
 
-    provider_stream = provider.stream(
-        messages=messages,
-        tools=None,
-        max_tokens=body.max_tokens,
-    )
-
-    return make_streaming_response(sse_stream(provider_stream))
-
-
-__all__ = ["router"]
+__all__ = ["failure_messages", "router"]

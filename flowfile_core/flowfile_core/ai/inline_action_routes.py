@@ -21,10 +21,11 @@ block with an action-specific instruction. The composed ``[system,
 user]`` message pair is streamed through the SSE primitives so the
 wire format matches the sibling routes.
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows +
-env-var fallback + surface-keyed model defaults are honoured the
-same way the chat / run-failure / docgen routes do.
+The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
+``AI_NOT_SET_UP``) and the answer streams through
+:func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
+``explain`` record per request. What the context carries follows
+:mod:`flowfile_core.ai.data_rule`, like the other assist routes.
 """
 
 from __future__ import annotations
@@ -36,20 +37,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.providers import (
-    LOCAL_PROVIDER_ID,
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
-from flowfile_core.ai.streaming import make_streaming_response, sse_stream
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
+from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
+
+SURFACE = "explain"
+KIND = "explain"
 
 
 SamplesMode = Literal["off", "regex"]
@@ -87,18 +87,11 @@ class InlineActionRequest(BaseModel):
     flow_id: int
     node_id: int
     action: InlineActionType
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     samples_mode: SamplesMode = "off"
     max_tokens: int | None = Field(default=None, gt=0)
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
+    send_values: bool | None = None
 
 
 def _ensure_action_compatible(action: InlineActionType, node_type: str) -> None:
@@ -202,19 +195,16 @@ async def inline_action(
     Errors before the stream opens:
 
     * ``404`` — provider name is not in :data:`PROVIDERS`.
-    * ``409`` — no BYOK row, no env-var fallback, not Ollama
-      (:class:`ProviderNotConfiguredError`).
+    * ``409`` — ``AI_NOT_SET_UP``: nothing can answer.
     * ``422`` — flow not found, node not found, ``regenerate_code`` on a
       non-code-bearing node, or Pydantic validation.
     * ``503`` — ``FEATURE_FLAG_AI`` is off (inherited from the parent
       router-level dependency).
 
     Once the stream opens, transient provider errors surface as
-    ``event: error`` payloads from :func:`sse_stream` and the response
-    closes — same posture as :mod:`flowfile_core.ai.chat_routes`.
+    ``event: error`` payloads and the response closes; the last event of
+    an answer is ``done`` with the record's ``record_id``.
     """
-
-    _ensure_known_provider(body.provider)
 
     flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
     if flow is None:
@@ -230,21 +220,10 @@ async def inline_action(
     node_type = getattr(node, "node_type", None) or ""
     _ensure_action_compatible(body.action, node_type)
 
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface="explain",
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
+    local = provider.name == LOCAL_PROVIDER_ID
+    values = local or may_send_values(body.send_values)
+    kept = kept_columns(db, flow)
     ctx = render_prompt_context(
         flow,
         [body.node_id],
@@ -252,9 +231,11 @@ async def inline_action(
         samples_mode=body.samples_mode,
         # Local model: shrink verbose settings + cap columns to fit its window,
         # and take the on-device system prompt.
-        compact_settings=body.provider == LOCAL_PROVIDER_ID,
-        max_columns_per_node=12 if body.provider == LOCAL_PROVIDER_ID else None,
-        local=body.provider == LOCAL_PROVIDER_ID,
+        compact_settings=local,
+        max_columns_per_node=12 if local else None,
+        local=local,
+        send_values=values,
+        kept_columns=kept,
     )
 
     node_label = getattr(node, "name", None) or node_type or f"node-{body.node_id}"
@@ -269,14 +250,27 @@ async def inline_action(
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),
     ]
-
-    provider_stream = provider.stream(
-        messages=messages,
-        tools=None,
-        max_tokens=body.max_tokens,
+    opened = record_request(
+        db,
+        current_user.id,
+        kind=KIND,
+        request={"action": body.action, "flow_id": body.flow_id, "node_id": body.node_id},
+        provider=provider,
+        flow_id=body.flow_id,
     )
-
-    return make_streaming_response(sse_stream(provider_stream))
+    sent = flow_sent(ctx, name=node_label, kind="node", values=values, kept=kept)
+    return make_streaming_response(
+        answer_stream(
+            provider,
+            messages,
+            kind=KIND,
+            surface=SURFACE,
+            user_id=current_user.id,
+            max_tokens=body.max_tokens,
+            opened=opened,
+            sent=sent,
+        )
+    )
 
 
 __all__ = ["router", "InlineActionRequest", "InlineActionType"]

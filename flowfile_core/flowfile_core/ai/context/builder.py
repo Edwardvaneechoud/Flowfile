@@ -213,6 +213,8 @@ def render_prompt_context(
     picked_node_type: str | None = None,
     compact_settings: bool = False,
     local: bool = False,
+    send_values: bool = True,
+    kept_columns: frozenset[str] | set[str] = frozenset(),
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -230,8 +232,18 @@ def render_prompt_context(
     ``local`` selects the on-device system prompt (see
     :func:`assemble_system_prompt`); ``False`` renders exactly the cloud
     prompt.
+
+    ``send_values=False`` sends no sample rows and each node's settings
+    without the data typed into them (:func:`flowfile_core.ai.data_rule.settings_without_values`).
+    ``kept_columns`` (names :func:`flowfile_core.ai.data_rule.kept_columns`
+    keeps from AI) are taken out of every node's schema and settings, and
+    any of them sends no sample rows either, since a column computed from a
+    kept one under another name would carry its values. The defaults render
+    exactly as before.
     """
 
+    if not send_values or kept_columns:
+        samples_mode = "off"
     pinned_list = _coerce_to_list(pinned_node_ids)
     mention_list, raw_text = _coerce_mentions(mentions)
     resolved = resolve_mentions(mention_list, graph, selection_node_ids=selection_node_ids)
@@ -248,6 +260,7 @@ def render_prompt_context(
 
     snapshot = extract_subgraph(graph, pinned_list, depth=depth, resolve_schemas=resolve_schemas)
     snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows)
+    snapshot = _apply_data_rule(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
     snapshot.samples_mode = samples_mode
 
     rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
@@ -1119,6 +1132,33 @@ def _attach_samples(
         new_cols = _attach_samples_to_columns(node_snapshot.schema_columns, scrubbed_rows)
         enriched.append(node_snapshot.model_copy(update={"schema_columns": new_cols}))
     return snapshot.model_copy(update={"nodes": enriched})
+
+
+def _apply_data_rule(
+    snapshot: SubgraphSnapshot,
+    graph: FlowGraph,
+    *,
+    send_values: bool,
+    kept_columns: frozenset[str] | set[str],
+) -> SubgraphSnapshot:
+    """The snapshot as :mod:`flowfile_core.ai.data_rule` lets it go: settings without data when values may not be
+    sent, and the kept-back columns out of every node's schema and settings."""
+    if send_values and not kept_columns:
+        return snapshot
+    from flowfile_core.ai import data_rule
+
+    hidden = set(kept_columns) | {_sanitize_column_name(name) for name in kept_columns}
+    nodes: list[NodeSnapshot] = []
+    for node_snapshot in snapshot.nodes:
+        settings = node_snapshot.settings
+        if not send_values:
+            node = graph.get_node(node_snapshot.node_id)
+            settings = data_rule.settings_without_values(node.setting_input) if node is not None else {}
+        update: dict[str, Any] = {"settings": data_rule.without_names(settings, kept_columns)}
+        if kept_columns and node_snapshot.schema_columns is not None:
+            update["schema_columns"] = [c for c in node_snapshot.schema_columns if c.name not in hidden]
+        nodes.append(node_snapshot.model_copy(update=update))
+    return snapshot.model_copy(update={"nodes": nodes})
 
 
 def _settings_to_dict(setting_input: Any) -> dict[str, Any]:
