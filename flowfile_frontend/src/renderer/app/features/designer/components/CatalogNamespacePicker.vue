@@ -33,7 +33,14 @@ import {
   findNamespacePath,
 } from "../../../types";
 import type { NamespaceTree, SavePlace } from "../../../types";
-import { byNamespace, lastSchema, rememberSchema, startSchema, type PlaceMap } from "../savePlaces";
+import {
+  byNamespace,
+  lastSchema,
+  rememberSchema,
+  schemaRefusal,
+  startSchema,
+  type PlaceMap,
+} from "../savePlaces";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
 import { isHubRow, isOffered, withoutHubRows } from "../../../views/CatalogView/hubRows";
 
@@ -170,6 +177,10 @@ const ready = async (): Promise<void> => {
 const placeOf = (id: number | null): SavePlace | null =>
   id === null ? null : (places.value.get(id) ?? null);
 
+/** Why a new flow cannot be saved in the schema `id` (`schemaRefusal`); null outside a save dialog's places. */
+const refusalOf = (id: number | null): string | null =>
+  placesShown.value ? schemaRefusal(tree.value, places.value, id) : null;
+
 // Dotted ancestry label for a namespace (e.g. "General.default"), used to
 // build catalog references like "General.default.my_flow" for the recents list.
 const getNamespacePath = (id: number | null): string | null => {
@@ -185,7 +196,15 @@ onMounted(() => {
   void load();
 });
 
-defineExpose({ reload: load, getNamespacePath, hubIdOf, placeOf, ready, keepSelection });
+defineExpose({
+  reload: load,
+  getNamespacePath,
+  hubIdOf,
+  placeOf,
+  refusalOf,
+  ready,
+  keepSelection,
+});
 </script>
 
 <style scoped>

@@ -19,11 +19,11 @@ import NamespaceTreeItem from "./NamespaceTreeItem.vue";
 
 const schema = ns({ id: 22, name: "ledger_flows", level: 1, parent_id: 2 });
 
-const row = async (savePlaces?: Map<number, SavePlace>) => {
+const row = async (savePlaces?: Map<number, SavePlace>, node = schema) => {
   const picked: number[] = [];
   const host = await mountIn(NamespaceTreeItem, {
     props: {
-      node: schema,
+      node,
       selectedId: null,
       savePlaces,
       onSelect: (id: number) => picked.push(id),
@@ -55,6 +55,39 @@ describe("NamespaceTreeItem with save places", () => {
     el.click();
     await settle();
     expect(picked).toEqual([22]);
+  });
+
+  it("draws a schema the person may not write muted with a lock and the sentence, and still picks it", async () => {
+    const closed = { ...schema, can_write: false };
+    const { el, label, picked } = await row(new Map(), closed);
+
+    expect(label.classList.contains("refused")).toBe(true);
+    expect(label.getAttribute("title")).toBe("You cannot save in this schema. Pick another one.");
+    expect(el.querySelector(".ns-lock")).not.toBeNull();
+    el.click();
+    await settle();
+    expect(picked).toEqual([22]);
+  });
+
+  it("titles a schema the person may not write with its place's own refusal when it has one", async () => {
+    const closed = { ...schema, can_write: false };
+    const { label } = await row(
+      new Map([[22, { namespace_id: 22, refusal: "Not on the hub." }]]),
+      closed,
+    );
+    expect(label.getAttribute("title")).toBe("Not on the hub.");
+  });
+
+  it("never refuses a schema without can_write, as a desktop's own are", async () => {
+    const { label, el } = await row(new Map(), { ...schema, can_write: undefined });
+    expect(label.classList.contains("refused")).toBe(false);
+    expect(el.querySelector(".ns-lock")).toBeNull();
+  });
+
+  it("does not mark a schema the person may not write outside a save dialog", async () => {
+    const { label, el } = await row(undefined, { ...schema, can_write: false });
+    expect(label.classList.contains("refused")).toBe(false);
+    expect(el.querySelector(".ns-lock")).toBeNull();
   });
 
   it("changes nothing without places", async () => {

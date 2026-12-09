@@ -53,7 +53,14 @@ import { CatalogApi } from "../../../api";
 import { filterSelectableNamespaces, findNamespacePath } from "../../../types";
 import type { FlowRegistration, NamespaceTree, SavePlace } from "../../../types";
 import { withoutHubRows } from "../../../views/CatalogView/hubRows";
-import { byNamespace, lastSchema, rememberSchema, startSchema, type PlaceMap } from "../savePlaces";
+import {
+  byNamespace,
+  findSchema,
+  lastSchema,
+  rememberSchema,
+  startSchema,
+  type PlaceMap,
+} from "../savePlaces";
 
 const props = defineProps<{
   modelValue: number | null;
@@ -74,6 +81,8 @@ const emit = defineEmits<{
       namespaceName: string | null;
       namespacePath: string | null;
       place: SavePlace | null;
+      // The schema's `can_write`: false where the person may not write it, absent where core does not say.
+      canWrite?: boolean;
     },
   ): void;
   (e: "flows-loaded", flows: FlowRegistration[]): void;
@@ -199,6 +208,7 @@ const handleSelectNamespace = (namespaceId: number) => {
     namespaceName: findNamespaceName(tree.value, namespaceId),
     namespacePath: path.length ? path.join(".") : null,
     place: places.value.get(namespaceId) ?? null,
+    canWrite: findSchema(tree.value, namespaceId)?.can_write,
   });
   loadFlows(namespaceId);
 };

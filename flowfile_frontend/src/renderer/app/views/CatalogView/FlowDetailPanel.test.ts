@@ -332,6 +332,36 @@ describe("FlowDetailPanel", () => {
     ]);
   });
 
+  it("offers no move into a schema the person may not write, whatever its place says", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useCatalogStore();
+    store.tree = [
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 2, name: "default", parent_id: 1, level: 1 })],
+      }),
+      ns({
+        id: 10,
+        name: "finance7",
+        children: [ns({ id: 11, name: "flows", parent_id: 10, level: 1, can_write: false })],
+      }),
+    ];
+    api.getSavePlaces.mockResolvedValueOnce([
+      { namespace_id: 11, label: "Project home", preferred: true },
+    ]);
+    const host = await mountIn(FlowDetailPanel, {
+      props: { flow: flow({ id: 4, namespace_id: 2 }), artifacts: [] },
+      pinia,
+      stubs,
+    });
+    await settle();
+
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>(".schema-option"));
+    expect(options.map((o) => text(o))).toEqual(["General / default"]);
+  });
+
   it("offers no move into a schema a new flow would be refused in, and says why", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

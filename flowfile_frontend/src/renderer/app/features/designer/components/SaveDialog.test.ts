@@ -169,6 +169,7 @@ vi.mock("./CatalogFlowPicker.vue", async () => {
             namespaceName: schema?.name ?? null,
             namespacePath: schema?.path ?? null,
             place: id === null ? null : (places.get(id) ?? null),
+            canWrite: schema?.can_write,
           });
           emit("flows-loaded", schema?.flows ?? []);
         };
@@ -303,7 +304,7 @@ beforeEach(() => {
   picker.tree = Promise.resolve();
   picker.ready = Promise.resolve();
   picker.loads = 0;
-  delete SCHEMAS[14].can_write;
+  for (const schema of Object.values(SCHEMAS)) delete schema.can_write;
   picker.places = [];
   picker.project = null;
   picker.multiUser = false;
@@ -766,6 +767,59 @@ describe("SaveDialog's Catalog tab with what each schema means", () => {
     picker.places = [{ namespace_id: 11, refusal: "A flow saved here is not published." }];
     const host = await openDialog();
 
+    expect(primary(host).hasAttribute("disabled")).toBe(false);
+    await typeName(host, "orders-two");
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+  });
+});
+
+describe("SaveDialog's Catalog tab with a schema the person may not write", () => {
+  const CANNOT_WRITE = "You cannot save in this schema. Pick another one.";
+
+  it("disables Save in it and says why", async () => {
+    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+    SCHEMAS[13].can_write = false;
+    const host = await openDialog();
+    expect(primary(host).hasAttribute("disabled")).toBe(false);
+    await click(host, "pick-13");
+
+    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(CANNOT_WRITE);
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+  });
+
+  it("disables both the move and Save a copy into it", async () => {
+    SCHEMAS[12].can_write = false;
+    const host = await openDialog();
+    await click(host, "pick-12");
+
+    expect(text(primary(host))).toBe("Move to Finance.archive");
+    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(CANNOT_WRITE);
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+    expect(byTestId(host, "save-dialog-copy")!.hasAttribute("disabled")).toBe(true);
+    await click(host, "save-dialog-copy");
+    expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
+    expect(mocks.updateFlow).not.toHaveBeenCalled();
+  });
+
+  it("says the place's own refusal when it has one", async () => {
+    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+    SCHEMAS[13].can_write = false;
+    picker.places = [{ namespace_id: 13, refusal: "A flow saved here is not published." }];
+    const host = await openDialog();
+    await click(host, "pick-13");
+
+    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(
+      "A flow saved here is not published.",
+    );
+  });
+
+  it("still saves the open flow in place in its own schema, but nothing under another name", async () => {
+    SCHEMAS[11].can_write = false;
+    const host = await openDialog();
+
+    expect(text(host)).toContain("in Finance.reports");
     expect(primary(host).hasAttribute("disabled")).toBe(false);
     await typeName(host, "orders-two");
     expect(primary(host).hasAttribute("disabled")).toBe(true);

@@ -53,6 +53,7 @@ import { computed, ref } from "vue";
 import type { NamespaceTree, SavePlace } from "../../../types";
 import type { AccessInfo } from "../../../types/sharing.types";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
+import { refusalOf } from "../savePlaces";
 
 const props = defineProps<{
   node: NamespaceTree;
@@ -64,8 +65,9 @@ const props = defineProps<{
   // Parent namespace's access stamp: the backend stamps direct grants only, so an
   // unstamped schema inherits its catalog's grant level.
   inheritedAccess?: AccessInfo | null;
-  // What each schema means for a saved flow, by id: a label beside the name, and a refused schema drawn muted with
-  // a lock and the refusal as its title. It stays selectable, so the dialog can show why.
+  // What each schema means for a saved flow, by id: a label beside the name, and a refused schema (its place's refusal,
+  // or `can_write: false`) drawn muted with a lock and the refusal as its title. It stays selectable, so the dialog can
+  // show why.
   savePlaces?: Map<number, SavePlace>;
 }>();
 
@@ -93,7 +95,10 @@ const isReadOnly = computed(
 const isSelectable = computed(() => props.node.level === 1 && !isReadOnly.value);
 
 const place = computed(() => props.savePlaces?.get(props.node.id) ?? null);
-const refusal = computed(() => (props.node.level === 1 && place.value?.refusal) || null);
+// Only in a save dialog (`savePlaces` given): a schema the person may not write is refused as a refused place is.
+const refusal = computed(() =>
+  props.savePlaces && props.node.level === 1 ? refusalOf(props.node, place.value) : null,
+);
 
 const toggle = () => {
   expanded.value = !expanded.value;

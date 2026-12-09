@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   ownCatalog: true,
   project: null as { name: string } | null,
   places: new Map<number, { namespace_id: number; note?: string; refusal?: string }>(),
+  // Each schema's `can_write`, as the picker's tree holds it.
+  canWrite: new Map<number, boolean>(),
   reloads: 0,
 }));
 
@@ -65,6 +67,7 @@ vi.mock("./CatalogRegisterRow.vue", async () => {
 // The schema picker, reduced to the schema it starts on with a project open (22) and what each schema means.
 vi.mock("./CatalogNamespacePicker.vue", async () => {
   const { h: el, onMounted } = await import("vue");
+  const { refusalOf } = await import("../savePlaces");
   return {
     default: {
       props: { modelValue: { type: Number, default: null }, savePlaces: Boolean },
@@ -72,6 +75,10 @@ vi.mock("./CatalogNamespacePicker.vue", async () => {
       setup(props: { savePlaces: boolean }, { emit, expose }: any) {
         expose({
           placeOf: (id: number | null) => (id === null ? null : (mocks.places.get(id) ?? null)),
+          refusalOf: (id: number | null) =>
+            id === null
+              ? null
+              : refusalOf({ can_write: mocks.canWrite.get(id) }, mocks.places.get(id)),
           reload: async () => void (mocks.reloads += 1),
           getNamespacePath: () => "ledger.ledger_flows",
         });
@@ -114,6 +121,7 @@ beforeEach(() => {
   mocks.ownCatalog = true;
   mocks.project = null;
   mocks.places = new Map();
+  mocks.canWrite = new Map();
   mocks.reloads = 0;
   rememberSchema(null);
 });
@@ -214,6 +222,22 @@ describe("CreateDialog's Catalog tab with what each schema means", () => {
       "A flow saved here is not published.",
     );
     expect(createButton(host)?.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("disables Create in a schema the person may not write and says why", async () => {
+    mocks.canWrite = new Map([[22, false]]);
+    mocks.project = { name: "Ledger" };
+    mocks.multiUser = true;
+    const { host } = await showDialog();
+    await nameIt(host, "churn");
+
+    expect(text(byTestId(host, "create-dialog-place-refusal"))).toBe(
+      "You cannot save in this schema. Pick another one.",
+    );
+    expect(createButton(host)?.hasAttribute("disabled")).toBe(true);
+    createButton(host)!.click();
+    await settle();
+    expect(mocks.createFlow).not.toHaveBeenCalled();
   });
 
   it("opens on the Catalog tab while a project is open, its File tab naming the project", async () => {

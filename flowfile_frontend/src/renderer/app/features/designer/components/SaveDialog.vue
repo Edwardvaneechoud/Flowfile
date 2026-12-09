@@ -85,11 +85,11 @@
                 @places-loaded="places = $event"
               />
               <span
-                v-if="selectedPlace?.refusal"
+                v-if="selectedRefusal"
                 class="form-hint place-refusal"
                 data-testid="save-dialog-place-refusal"
               >
-                {{ selectedPlace.refusal }}
+                {{ selectedRefusal }}
               </span>
               <span
                 v-else-if="selectedPlace?.note"
@@ -220,7 +220,7 @@ import { useMultiUser } from "../../../composables/useMultiUser";
 import { useResourceSharing } from "../../../composables/useResourceSharing";
 import { writableBy } from "../../../composables/useWritableNamespaces";
 import { useProjectStore } from "../../../stores/project-store";
-import { rememberSchema, type PlaceMap } from "../savePlaces";
+import { refusalOf, rememberSchema, type PlaceMap } from "../savePlaces";
 import type { NamespaceTree } from "../../../types";
 
 const { isMultiUser } = useMultiUser();
@@ -338,6 +338,16 @@ const places = ref<PlaceMap>(new Map());
 const selectedPlace = computed(() =>
   selectedNamespaceId.value === null ? null : (places.value.get(selectedNamespaceId.value) ?? null),
 );
+// The `can_write` the picker sent with its last pick, kept with that pick's schema: the File tab's chip moves the
+// schema without it, and offers only schemas the person may write.
+const pickedWrite = ref<{ id: number | null; canWrite?: boolean }>({ id: null });
+// Why a new flow cannot be saved in the picked schema: its place's refusal, else that the person may not write it.
+const selectedRefusal = computed(() => {
+  const id = selectedNamespaceId.value;
+  if (id === null) return null;
+  const canWrite = pickedWrite.value.id === id ? pickedWrite.value.canWrite : undefined;
+  return refusalOf({ can_write: canWrite }, selectedPlace.value);
+});
 // Counts the opens, so a start decided for an earlier open is dropped.
 let openCount = 0;
 // This open has not yet decided the flow's own schema, so a save could not tell a move from a copy.
@@ -583,7 +593,7 @@ const savesInPlace = computed(
 );
 
 // A refused schema keeps no new flow; only the open flow saved in place there is let through.
-const placeRefused = computed(() => Boolean(selectedPlace.value?.refusal));
+const placeRefused = computed(() => selectedRefusal.value !== null);
 
 // Save waits for the flow's own schema; a new or moved save also waits for the places, which say what is refused.
 const waitingForPlaces = computed(
@@ -649,8 +659,10 @@ const handleNamespaceSelected = (payload: {
   namespaceId: number | null;
   namespaceName: string | null;
   namespacePath?: string | null;
+  canWrite?: boolean;
 }) => {
   selectedNamespaceId.value = payload.namespaceId;
+  pickedWrite.value = { id: payload.namespaceId, canWrite: payload.canWrite };
   selectedNamespaceName.value = payload.namespaceName;
   selectedNamespacePath.value = payload.namespacePath ?? null;
 };

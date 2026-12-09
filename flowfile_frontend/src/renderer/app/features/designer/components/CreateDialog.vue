@@ -80,11 +80,11 @@
                 :save-places="true"
               />
               <span
-                v-if="selectedPlace?.refusal"
+                v-if="selectedRefusal"
                 class="form-hint place-refusal"
                 data-testid="create-dialog-place-refusal"
               >
-                {{ selectedPlace.refusal }}
+                {{ selectedRefusal }}
               </span>
               <span
                 v-else-if="selectedPlace?.note"
@@ -172,6 +172,10 @@ const filePicker = ref<InstanceType<typeof CatalogRegisterRow> | null>(null);
 const catalogPicker = ref<InstanceType<typeof CatalogNamespacePicker> | null>(null);
 const selectedPlace = computed(
   () => catalogPicker.value?.placeOf(selectedNamespaceId.value) ?? null,
+);
+// Why a new flow cannot be made in the picked schema: its place's refusal, else that the person may not write it.
+const selectedRefusal = computed(
+  () => catalogPicker.value?.refusalOf(selectedNamespaceId.value) ?? null,
 );
 
 // Dotted catalog reference ("General.default.my_flow") for the recents list;
@@ -261,7 +265,7 @@ const catalogFilePath = computed(() => {
 });
 
 const canCreateInCatalog = computed(() => {
-  if (selectedPlace.value?.refusal) return false;
+  if (selectedRefusal.value) return false;
   return catalogFlowName.value.trim().length > 0 && selectedNamespaceId.value !== null;
 });
 
