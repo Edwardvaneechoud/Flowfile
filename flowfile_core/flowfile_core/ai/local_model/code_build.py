@@ -134,6 +134,7 @@ STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(
     {
         "database_reader", "database_writer", "cloud_storage_reader", "cloud_storage_writer", "catalog_reader",
         "catalog_writer", "kafka_source", "rest_api_reader", "google_analytics_reader", "external_source", "run_flow",
+        "apply_model", "list_files",
     }
 )  # fmt: skip
 """Live node types whose rendered cell makes a grant-less lookup when the clean run rebuilds it; with sharing

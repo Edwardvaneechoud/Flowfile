@@ -1163,7 +1163,8 @@ async def _run_planner_loop(
             dispatch_mode: str = (
                 "apply"
                 if session.surface == "agent_live"
-                and node_policy.live_choice(flow, tc.name, tool_args, insertion_context) == "apply"
+                and node_policy.live_choice(flow, tc.name, tool_args, insertion_context, words=session.user_prompt)
+                == "apply"
                 else "stage"
             )
             # Dispatch — execute_tool_call is meant to never raise (returns rejected

@@ -1,7 +1,8 @@
 """What a judged answer adds to the semantic model: the joins its code made, each saying whether the model holds it; a
 fact saved on a column is added to its description and counts at once on a desktop; a reversed join is refused with
 the join check's sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the
-person's own right answers over the same tables are examples, and a right answer to the same question is found."""
+person's own right answers over the same tables are examples, and a right answer to the same question is found, unless
+the question or its code depends on today's date."""
 
 import pytest
 
@@ -164,3 +165,23 @@ def test_examples_are_the_persons_own_right_answers_over_the_same_tables(new_use
     again = knowledge.same_question(owner_id, "  which CITY   sold most? ", [9001, 9002], [])
     assert again is not None and again.task_id == older
     assert knowledge.same_question(owner_id, "Which city sold most?", [9001], []) is None
+
+
+def test_a_kept_answer_that_depends_on_todays_date_is_not_run_again(new_user):
+    with get_db_context() as db:
+        owner_id = new_user(db)
+        db.commit()
+    tables = [{"table_id": 9101, "name": "shop.sales.orders"}]
+    source = "import flowfile as ff\norders = ff.read_catalog_table('orders', namespace_full_name='shop.sales')\n"
+    total = source + "answer = orders.select(ff.col('amount').sum())\n"
+    since = source + (
+        "recent = orders.filter(ff.col('ordered_on') >= ff.lit('2026-11-01'))\n"
+        "answer = recent.select(ff.col('amount').sum())\n"
+    )
+    _task(owner_id, "Revenue last month?", total, tables, verdict="right")
+    _task(owner_id, "Revenue since November?", since, tables, verdict="right")
+    _task(owner_id, "Total revenue?", total, tables, verdict="right")
+
+    assert knowledge.same_question(owner_id, "Revenue last month?", [9101], []) is None
+    assert knowledge.same_question(owner_id, "Revenue since November?", [9101], []) is None
+    assert knowledge.same_question(owner_id, "Total revenue?", [9101], []) is not None

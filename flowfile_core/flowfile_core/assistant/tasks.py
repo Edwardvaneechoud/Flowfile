@@ -184,7 +184,8 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
 
 
 def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dict[str, Any] | None) -> None:
-    """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now."""
+    """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now. A verdict stays, and
+    the state says it was given before this run (``judged_before_rerun``)."""
     _checked(outcome, contract.OUTCOMES, "outcome")
     _checked(state.get("reason"), contract.REASONS, "reason")
     with get_db_context() as db:
@@ -193,6 +194,8 @@ def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dic
             return
         kept = json.loads(task.state_json or "{}")
         kept.update(state)
+        if task.verdict is not None:
+            kept["judged_before_rerun"] = True
         task.outcome, task.state_json = outcome, json.dumps(kept)
         task.result_json = json.dumps(result) if result is not None else None
         task.result_expires_at = _now() + timedelta(hours=RESULT_HOURS) if result is not None else None

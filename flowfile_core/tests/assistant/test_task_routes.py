@@ -94,6 +94,23 @@ def test_a_verdict_is_kept_on_the_task_and_listed(admin_client, new_user):
     assert admin_client.post(f"/ai/assistant/tasks/{theirs}/verdict", json={"verdict": "right"}).status_code == 404
 
 
+def test_run_again_keeps_a_verdict_and_says_it_was_given_before_the_run(admin_client):
+    judged, unjudged = _task(1, "Total amount?"), _task(1, "How many orders?")
+    assert tasks.set_verdict(1, judged, "right", None)
+    with get_db_context() as db:
+        rows = db.query(AssistantTask).filter(AssistantTask.task_uuid.in_([judged, unjudged])).all()
+        ids = {row.task_uuid: row.id for row in rows}
+    for task_uuid in (judged, unjudged):
+        tasks.keep_rerun(ids[task_uuid], outcome="answer", state={"sentence": "amount is 12."}, result=None)
+
+    read = admin_client.get(f"/ai/assistant/tasks/{judged}").json()
+    other = admin_client.get(f"/ai/assistant/tasks/{unjudged}").json()
+
+    assert (read["sentence"], read["verdict"]["verdict"]) == ("amount is 12.", "right")
+    assert read["judged_before_rerun"] is True
+    assert other["sentence"] == "amount is 12." and "judged_before_rerun" not in other
+
+
 def test_a_paste_task_reads_back_the_parts_it_did_not_translate(admin_client):
     with get_db_context() as db:
         request = {"question": "Make a flow from: SELECT 1"}

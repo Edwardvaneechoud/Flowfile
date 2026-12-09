@@ -442,7 +442,7 @@ def test_a_follow_up_sends_the_previous_chart_or_the_fallback() -> None:
     with fake.client() as client:
         results = runner.run_case(runner.Core.login(client), case, 9, provider="openai", model="m")
     first, second, third = fake.chart_bodies
-    assert first == {"table_id": 9, "prompt": "one", "provider": "openai", "model": "m"}
+    assert first == {"table_id": 9, "prompt": "one", "send_values": True, "provider": "openai", "model": "m"}
     assert second["current_chart"] == BAR and not results[1].fallback
     assert third["current_chart"] == {"mark": "area"} and results[2].fallback
     assert [r.score.met for r in results] == [True, False, True]

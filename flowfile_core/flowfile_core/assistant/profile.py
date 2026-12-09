@@ -16,7 +16,7 @@
 4. One model call (:func:`model.call`) words a short summary and three questions. With the data switch off it gets
    names, types and the flags without their numbers; with it on, also the counts, ranges and commonest values,
    masked. A column ``read_withheld`` names is shown to the person and never put in the prompt; with no column left
-   no call is made.
+   no call is made. A summary that states a number the message did not hold is dropped.
 
 :func:`run_task` runs it under the assistant's wall clock (:func:`model.wall_seconds`) and keeps it on the task: the
 line code wrote as the sentence, the summary and the questions as the model's words, the profile's values in the
@@ -56,6 +56,7 @@ DATE_SHARE = 0.5
 KEY_BY_NAME = 0.9
 KEY_BY_VALUES = 0.99
 KEY_MIN_ROWS = 100
+_NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 
 DATE_LAYOUTS: tuple[tuple[str, str], ...] = (
     ("YYYY-MM-DD", r"^\d{4}-\d{1,2}-\d{1,2}"),
@@ -182,10 +183,8 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
         "columns_kept_back": len(kept),
     }
     p.sent = record.Sent(level="values" if share else "structure", sources=[source], calls=["profile"])
-    messages = [
-        Message(role="system", content=system_prompt()),
-        Message(role="user", content=_user_message(p, shown, kept, share)),
-    ]
+    given = _user_message(p, shown, kept, share)
+    messages = [Message(role="system", content=system_prompt()), Message(role="user", content=given)]
     try:
         content = await model.call(
             provider,
@@ -199,7 +198,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     except model.ModelUnavailable as exc:
         p.reason, p.detail = "model_unavailable", str(exc)
         return p
-    p.summary, p.questions = _words(content)
+    p.summary, p.questions = _words(content, given)
     if p.summary is None and not p.questions:
         p.reason = "no_summary"
     return p
@@ -383,13 +382,27 @@ def _user_message(p: Profiled, shown: list[dict[str, Any]], kept: set[str], shar
     return "\n".join(parts)
 
 
-def _words(content: str | None) -> tuple[str | None, list[str]]:
-    """The summary and at most :data:`QUESTIONS` distinct questions of the model's reply, each one line, cut."""
+def _numbers(text: str) -> set[str]:
+    """The numbers written in ``text``, without thousands separators, leading or trailing zeros; digits inside a
+    word (``Int64``, ``q1``) are not numbers."""
+    out = set()
+    for found in _NUMBER.findall(text):
+        whole, _, part = found.replace(",", "").partition(".")
+        part = part.rstrip("0")
+        out.add((whole.lstrip("0") or "0") + (f".{part}" if part else ""))
+    return out
+
+
+def _words(content: str | None, given: str) -> tuple[str | None, list[str]]:
+    """The summary and at most :data:`QUESTIONS` distinct questions of the model's reply, each one line, cut. A
+    summary that states a number ``given`` (the message the model was sent) does not hold is dropped."""
     payload, _problem = parse_json_payload(content, extract_object=True)
     if not isinstance(payload, dict):
         return None, []
     said = payload.get("summary")
     summary = ask.one_line(said, SUMMARY_CHARS) if isinstance(said, str) and said.strip() else None
+    if summary is not None and not _numbers(summary) <= _numbers(given):
+        summary = None
     questions: list[str] = []
     for item in payload.get("questions") or []:
         if isinstance(item, str) and item.strip():

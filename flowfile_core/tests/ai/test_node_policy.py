@@ -151,6 +151,7 @@ def test_live_applies_a_local_read_only_when_named_or_on_the_canvas() -> None:
 
 
 def test_fixed_node_lists_stay_inside_the_policy() -> None:
+    from flowfile_core.ai.local_model import code_build
     from flowfile_core.ai.tools.registry import SURFACE_PRESETS
     from flowfile_core.assistant.sandbox import ALLOWED_NODE_TYPES
 
@@ -164,3 +165,5 @@ def test_fixed_node_lists_stay_inside_the_policy() -> None:
         assert types, name
         outside = sorted(t for t in types if node_policy.decide(t, "add", "staged", local_read) != "propose")
         assert outside == [], name
+    stored = {t for t in schemas.NODE_TYPE_TO_SETTINGS_CLASS if node_policy.reads_stored_resource(t)}
+    assert sorted(stored - code_build.STORED_RESOURCE_NODE_TYPES) == []

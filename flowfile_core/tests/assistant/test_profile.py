@@ -1,6 +1,6 @@
 """What's in a file or a catalog table, through the route, on the session's worker, with a recorder at the provider: a
 mostly empty column is flagged; a restricted column of a table never reaches the prompt, and with none left no call is
-made."""
+made; a summary stating a number the model was not sent is dropped."""
 
 import json
 from types import SimpleNamespace
@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 
 from flowfile_core.ai.providers import _litellm_base
+from flowfile_core.assistant import profile
 from tests.semantic.world import build_world, drop_world, say
 
 CUSTOMERS = pl.DataFrame(
@@ -95,6 +96,18 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_
         assert len(prompts) == calls
     finally:
         drop_world(world)
+
+
+def test_a_summary_that_states_a_number_the_model_was_not_sent_is_dropped():
+    given = (
+        "## Table\n`orders.csv`: 1,200 rows\n## Columns\n- amount (Float64): 4 empty\n"
+        "## What looks off\n- `note` is empty in 80% of rows (960 of 1,200)."
+    )
+    invented = json.dumps({"summary": "About 1,150 orders, mostly from Qorvath.", "questions": QUESTIONS})
+    grounded = json.dumps({"summary": "1200 orders; the note is empty in 80% of them.", "questions": QUESTIONS})
+
+    assert profile._words(invented, given) == (None, QUESTIONS)
+    assert profile._words(grounded, given) == ("1200 orders; the note is empty in 80% of them.", QUESTIONS)
 
 
 def test_a_key_role_that_repeats_by_design_is_not_flagged_but_a_repeated_primary_key_is(admin_client, monkeypatch):

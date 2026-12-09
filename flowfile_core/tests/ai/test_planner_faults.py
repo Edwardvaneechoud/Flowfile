@@ -201,6 +201,21 @@ def test_live_sends_no_rows_and_no_error_text_to_the_model_with_values_off() -> 
     assert "ComputeError:" in block and "ERR-x1" not in block
 
 
+def test_live_applies_at_once_a_read_of_a_file_the_person_named(tmp_path) -> None:
+    path = tmp_path / "returns.csv"
+    path.write_text("order_id,reason\n1,late\n2,damaged\n")
+    flow = _make_flow()
+    sess = _session(flow, "agent_live")
+    sess.user_prompt = f"add the returns in {path}"
+    sessions.register_session(sess)
+    read = {"received_file": {"path": str(path), "file_type": "csv"}}
+
+    events = _run(sess, flow, [*_add_cycle("read", None, read), _Step(content="Done.")])
+
+    assert not _named(events, "tool_call_staged"), [e.payload for e in _named(events, "tool_call_staged")]
+    assert [e.payload["name"] for e in _named(events, "tool_call_applied")] == ["flowfile.graph.add_read"]
+
+
 def test_complex_join_takes_the_left_input_the_model_names() -> None:
     flow = _make_flow()
     sess = _session(flow, "agent_complex")

@@ -491,7 +491,9 @@ def test_route_reads_nothing_when_the_user_or_the_server_withholds_values(
     monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", env)
     provider = ScriptedProvider(json.dumps(_story()))
     _use_provider(monkeypatch, provider)
-    resp = authed_client.post("/ai/dashboard_story", json=_body(table_id, send_values=send_values))
+    body = _body(table_id, send_values=send_values)
+    body["charts"][0]["chart"] = {**BAR, "filters": [{"field": "region", "oneOf": ["Zelgrove"]}]}
+    resp = authed_client.post("/ai/dashboard_story", json=body)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["degraded"], body["grounded"]) == (False, False)
@@ -499,7 +501,7 @@ def test_route_reads_nothing_when_the_user_or_the_server_withholds_values(
     assert (compute.payloads, compute.sql) == ([], [])
     user = provider.calls[0]["messages"][1].content
     assert "Data values are not shared. Nothing was measured." in user
-    assert "48210.5" not in user and "West" not in user
+    assert "48210.5" not in user and "West" not in user and "Zelgrove" not in user
 
 
 def test_route_marks_a_failed_query_not_measured_and_still_writes(

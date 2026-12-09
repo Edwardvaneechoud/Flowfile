@@ -10,8 +10,9 @@ description gets the person's words added to the one there, a schema's instructi
 the service's own join check. A desktop's own proposal counts at once; with team review it waits. AI only drafts the
 words (:func:`draft_messages`, :func:`read_draft`) and never accepts anything.
 
-:func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources.
-Every ``glosslayer`` import stays inside the service.
+:func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources;
+:func:`same_question` leaves out a question or kept code that depends on today's date. Every ``glosslayer`` import
+stays inside the service.
 """
 
 from __future__ import annotations
@@ -44,6 +45,13 @@ NOT_A_PLACE = "That is not a place this answer read."
 NO_TEXT = "Write the fact before saving it."
 _SOURCE_CALLS = frozenset({"read_catalog_table", "read_csv", "read_excel", "scan_parquet"})
 _FOLLOWED = 64
+_TODAY_WORDS = re.compile(
+    r"\b(?:today|tonight|yesterday|tomorrow|ytd|mtd|qtd|so far|year[- ]to[- ]date"
+    r"|(?:this|last|next|past|previous|current|coming)(?: \d+)? (?:days?|weeks?|months?|quarters?|years?))\b"
+)
+_DATE = re.compile(r"\b(?:19|20)\d\d[-/.]\d\d?\b|\b\d\d?[/.-]\d\d?[/.-]\d{2,4}\b")
+_YEAR = re.compile(r"(?:19|20)\d\d")
+_YEARS = range(1900, 2100)
 
 
 @dataclass(frozen=True)
@@ -521,8 +529,28 @@ def _same_words(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _dated(code: str) -> bool:
+    """Whether kept code, its source lines aside, holds a date or a year: the model chose it on the day it was
+    judged."""
+    for statement in _parsed(code).body:
+        if _source_call(statement) is not None:
+            continue
+        for node in ast.walk(statement):
+            if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
+                continue
+            if isinstance(node.value, int) and node.value in _YEARS:
+                return True
+            if isinstance(node.value, str) and (_DATE.search(node.value) or _YEAR.fullmatch(node.value.strip())):
+                return True
+    return False
+
+
 def same_question(owner_id: int, question: str, table_ids: Iterable[int], files: Iterable[str]) -> RightAnswer | None:
     """The owner's newest answer judged right to the same question (case and extra spaces aside) over the same
-    sources, or ``None``."""
+    sources, or ``None``. A question about a period relative to today ("last month", "this year") is never answered
+    again from kept code, nor is a kept answer whose code holds a date or a year."""
     asked = _same_words(question)
-    return next((a for a in _right_answers(owner_id, table_ids, files) if _same_words(a.question) == asked), None)
+    if _TODAY_WORDS.search(asked):
+        return None
+    right = _right_answers(owner_id, table_ids, files)
+    return next((a for a in right if _same_words(a.question) == asked and not _dated(a.code)), None)

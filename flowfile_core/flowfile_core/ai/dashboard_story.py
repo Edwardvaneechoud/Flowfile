@@ -453,7 +453,8 @@ def keep_private(
     """Split the story's items by the columns ``withheld`` (``confidentiality.Withheld``) keeps from AI.
 
     No evidence query selects, groups by or filters on a kept column: a KPI over one, and a chart whose query, chart
-    request or relation names one, is not measured; nor is anything of a table kept whole.
+    request or relation names one, is not measured; nor is anything of a table kept whole. When nothing is measured
+    (data values not shared) no chart's filters go to the model either: their values are data.
     """
     out = PrivateSplit([], [], [], [], [])
 
@@ -477,11 +478,12 @@ def keep_private(
         relation = chart.relation.model_dump() if chart.relation is not None else None
         found = kept(chart, "chart", f'"{chart.title}"', _strings([chart.payload, request, relation]))
         filters = request.get("filters") or []
-        shown = [f for f in filters if f.get("field") not in found]
+        shown = [f for f in filters if f.get("field") not in found] if measuring else []
         if len(shown) != len(filters):
             new_request = ChartRequest.model_validate({**request, "filters": shown or None})
             chart = chart.model_copy(update={"chart": new_request})
-            out.warnings.append(f'"{chart.title}": its filters on kept columns were not sent to the model.')
+            if measuring:
+                out.warnings.append(f'"{chart.title}": its filters on kept columns were not sent to the model.')
         out.shown_charts.append(chart)
     return out
 
