@@ -16,8 +16,6 @@ const props = withDefaults(
     state: AiResultState;
     recordId?: string | null;
     model?: { provider: string | null; model: string | null } | null;
-    /** Said in place of the model line, when no model answered. */
-    answered?: string | null;
     sent?: Sent | null;
     /** A failed request (axios or stream) or a sentence already made. */
     error?: object | string | null;
@@ -25,6 +23,8 @@ const props = withDefaults(
     note?: string | null;
     /** The verdict was given before the result was run again. */
     judgedBeforeRerun?: boolean;
+    /** What the thumbs do, said under them until a verdict is given. */
+    verdictHint?: string | null;
     /** Prefix of the thumbs' test ids. */
     testid?: string;
     /** Empty when the slot shows its own waiting sign. */
@@ -36,19 +36,21 @@ const props = withDefaults(
   {
     recordId: null,
     model: null,
-    answered: null,
     sent: null,
     error: null,
     verdict: null,
     note: null,
     judgedBeforeRerun: false,
+    verdictHint: null,
     testid: "ai",
     waitingText: "Working on it…",
     localAvailable: false,
     change: null,
   },
 );
-const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
+const emit = defineEmits<{
+  (e: "judged", verdict: AiVerdict | null, note: string | null): void;
+}>();
 
 // A chat reply keeps its error as the sentence already, so the not-set-up one is told by its text.
 const notSetUp = computed(() => {
@@ -63,7 +65,7 @@ const errorText = computed(() =>
   typeof props.error === "string" && props.error ? props.error : aiErrorText(props.error),
 );
 
-const modelText = computed(() => props.answered || modelLine(props.model));
+const modelText = computed(() => modelLine(props.model));
 const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
 const hasFooter = computed(
   () =>
@@ -112,6 +114,7 @@ const hasFooter = computed(
         :verdict="verdict"
         :note="note"
         :before-rerun="judgedBeforeRerun"
+        :hint="verdictHint"
         :testid="testid"
         @judged="(v, n) => emit('judged', v, n)"
       />

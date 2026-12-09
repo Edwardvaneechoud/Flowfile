@@ -43,6 +43,8 @@ const GIVE_UP_MS = 330_000;
 
 export const useAssistantAskStore = defineStore("assistant-ask", () => {
   const task = ref<AssistantTask | null>(null);
+  // The answer the person checked before, run again from the card shown, as a card of its own.
+  const checked = ref<AssistantTask | null>(null);
   const error = ref<string | null>(null);
   const sending = ref(false);
   const files = ref<AskFile[]>([]);
@@ -77,6 +79,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     const token = ++followed;
     error.value = null;
     task.value = null;
+    checked.value = null;
     sending.value = true;
     try {
       const started = await send();
@@ -101,24 +104,38 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     const token = ++followed;
     error.value = null;
     sending.value = false;
+    checked.value = null;
     await follow(id, token, Date.now());
   };
 
   const clear = (): void => {
     followed++;
     task.value = null;
+    checked.value = null;
     error.value = null;
     sending.value = false;
   };
 
-  /** The verdict core kept on the task shown, so the card keeps it. */
-  const judged = (id: string, verdict: Verdict, note: string | null): void => {
-    if (task.value?.id !== id) return;
-    task.value = {
-      ...task.value,
-      verdict: { verdict, note, at: new Date().toISOString() },
-      judged_before_rerun: false,
-    };
+  /** The verdict core kept on a task shown, or none when it was taken back, so its card keeps it. */
+  const judged = (id: string, verdict: Verdict | null, note: string | null): void => {
+    const kept = verdict ? { verdict, note, at: new Date().toISOString() } : null;
+    if (task.value?.id === id) {
+      task.value = { ...task.value, verdict: kept, judged_before_rerun: false };
+    }
+    if (checked.value?.id === id) {
+      checked.value = { ...checked.value, verdict: kept, judged_before_rerun: false };
+    }
+  };
+
+  /** A forgotten answer leaves the dock; the other card, if one is shown, stays. */
+  const forgot = (id: string): void => {
+    if (checked.value?.id === id) checked.value = null;
+    if (task.value?.id === id) {
+      followed++;
+      task.value = null;
+      error.value = null;
+      sending.value = false;
+    }
   };
 
   const rerunning = ref(false);
@@ -133,6 +150,21 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       if (task.value?.id === fresh.id) task.value = fresh;
     } catch (err) {
       error.value = failureLine(err, "The flow could not be run again.");
+    } finally {
+      rerunning.value = false;
+    }
+  };
+
+  /** The answer the person checked before, run again on today's data and shown as its own card. */
+  const rerunChecked = async (id: string): Promise<void> => {
+    const shownWith = task.value?.id ?? null;
+    error.value = null;
+    rerunning.value = true;
+    try {
+      const fresh = await AssistantApi.rerun(id);
+      if ((task.value?.id ?? null) === shownWith) checked.value = fresh;
+    } catch (err) {
+      error.value = failureLine(err, "The answer you checked could not be run again.");
     } finally {
       rerunning.value = false;
     }
@@ -183,6 +215,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
 
   return {
     task,
+    checked,
     error,
     sending,
     waiting,
@@ -195,7 +228,9 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     show,
     clear,
     judged,
+    forgot,
     rerun,
+    rerunChecked,
     upload,
     removeFile,
     addTable,

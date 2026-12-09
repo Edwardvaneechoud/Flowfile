@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
-import { chartOf, checksLine, claimsText, notesOf } from "./answerCard";
+import { chartOf, checkedBeforeText, checksLine, claimsText, notesOf } from "./answerCard";
 
 const answer = (over: Partial<AssistantTask>): AssistantTask =>
   ({
@@ -92,6 +92,19 @@ describe("notesOf and claimsText", () => {
     expect(claimsText(["revenue"])).toBe("Says it used the metric revenue");
     expect(claimsText(["revenue", "orders"])).toBe("Says it used the metrics revenue, orders");
     expect(claimsText(null)).toBe("");
+  });
+});
+
+describe("checkedBeforeText", () => {
+  it("names the day the person checked an answer to the question, and says nothing without one", () => {
+    expect(checkedBeforeText({ task_id: "t0", judged_at: "2026-03-04T12:00:00Z" })).toBe(
+      "You checked an answer to this question on 4 March 2026.",
+    );
+    expect(checkedBeforeText({ task_id: "t0", judged_at: "not a date" })).toBe(
+      "You checked an answer to this question before.",
+    );
+    expect(checkedBeforeText(null)).toBe("");
+    expect(checkedBeforeText(undefined)).toBe("");
   });
 });
 

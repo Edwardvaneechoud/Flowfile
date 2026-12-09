@@ -5,7 +5,8 @@
 // person's verdict, with what it can teach kept as a fact; or why there is no answer and what to do
 // next. A profile shows one row per column, what looks off and three
 // questions to ask next. An answer from an approved metric names the metric and has no model text.
-// Text a model wrote is shown as plain text, marked as the model's.
+// Text a model wrote is shown as plain text, marked as the model's. An answer to a question the
+// person checked before offers that answer, run again; any finished answer can be forgotten.
 import { computed } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
@@ -15,6 +16,7 @@ import AnswerKnowledge from "./AnswerKnowledge.vue";
 import {
   cellText,
   chartOf,
+  checkedBeforeText,
   checksLine,
   claimsText,
   emptyText,
@@ -25,10 +27,10 @@ import {
   noAnswerText,
   notesOf,
   rangeText,
-  REUSED_TEXT,
   SHOWN_ROWS,
   topText,
   usesText,
+  VERDICT_HINT,
 } from "./answerCard";
 import { useAnswerKnowledge } from "./answerKnowledge";
 
@@ -36,8 +38,10 @@ const props = defineProps<{ task: AssistantTask; busy?: boolean }>();
 const emit = defineEmits<{
   (e: "open"): void;
   (e: "rerun"): void;
-  (e: "judged", verdict: Verdict, note: string | null): void;
+  (e: "judged", verdict: Verdict | null, note: string | null): void;
   (e: "ask", question: string): void;
+  (e: "rerun-checked", taskId: string): void;
+  (e: "forget"): void;
 }>();
 
 const isProfile = computed(() => props.task.kind === "profile" && props.task.status === "done");
@@ -69,6 +73,10 @@ const claims = computed(() => (metric.value ? "" : claimsText(props.task.claims)
 const notes = computed(() => notesOf(props.task));
 const failed = computed(() => props.task.status === "failed");
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
+const checkedBefore = computed(() => checkedBeforeText(props.task.checked_before));
+const hint = computed(() =>
+  props.task.kind === "ask" && props.task.outcome === "answer" ? VERDICT_HINT : null,
+);
 const settings = useAiSettingsStore();
 // The fact's wording is drafted on the model the dock's questions use.
 const knowledge = useAnswerKnowledge(
@@ -90,10 +98,10 @@ const knowledge = useAnswerKnowledge(
       :error="failed ? failedText(task) : null"
       :record-id="task.status === 'done' ? task.id : null"
       :model="model"
-      :answered="task.reused ? REUSED_TEXT : null"
       :verdict="task.verdict?.verdict ?? null"
       :note="task.verdict?.note ?? null"
       :judged-before-rerun="task.judged_before_rerun === true"
+      :verdict-hint="hint"
       testid="answer"
       @judged="(verdict, note) => emit('judged', verdict, note)"
     >
@@ -178,6 +186,19 @@ const knowledge = useAnswerKnowledge(
         </p>
         <pre v-if="task.detail" class="answer-card__detail">{{ task.detail }}</pre>
       </template>
+
+      <p v-if="checkedBefore" class="answer-card__checked" data-testid="answer-checked-before">
+        {{ checkedBefore }}
+        <button
+          type="button"
+          class="assistant-link"
+          :disabled="busy"
+          data-testid="answer-checked-rerun"
+          @click="emit('rerun-checked', task.checked_before!.task_id)"
+        >
+          Run that one again
+        </button>
+      </p>
 
       <template v-if="isProfile && task.sentence">
         <p v-if="task.summary" class="answer-card__model" data-testid="profile-summary">
@@ -272,8 +293,9 @@ const knowledge = useAnswerKnowledge(
         </button>
       </p>
 
-      <div v-if="task.status === 'done' && hasFlow" class="answer-card__actions">
+      <div v-if="task.status === 'done' || failed" class="answer-card__actions">
         <button
+          v-if="task.status === 'done' && hasFlow"
           type="button"
           class="btn btn-sm btn-secondary"
           data-testid="answer-open-flow"
@@ -282,6 +304,15 @@ const knowledge = useAnswerKnowledge(
         >
           <span class="material-icons" aria-hidden="true">account_tree</span>
           Open the flow
+        </button>
+        <button
+          type="button"
+          class="assistant-link answer-card__forget"
+          data-testid="answer-forget"
+          :disabled="busy"
+          @click="emit('forget')"
+        >
+          Forget this
         </button>
       </div>
 
@@ -511,5 +542,15 @@ const knowledge = useAnswerKnowledge(
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
+}
+
+.answer-card__forget {
+  margin-left: auto;
+}
+
+.answer-card__checked {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
 }
 </style>

@@ -74,7 +74,7 @@ const sent = computed<Sent | null>(() => {
     : { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
 });
 
-const judged = (verdict: AiVerdict, note: string | null): void => {
+const judged = (verdict: AiVerdict | null, note: string | null): void => {
   useAiStore().keepVerdict(props.message.id, verdict, note);
 };
 

@@ -25,9 +25,16 @@ export interface FactFormApi {
 // The longest note a verdict keeps (core's verdict body).
 const NOTE_MAX = 1000;
 
+// Said after "Saved" when the place's text now runs past what the assistant reads of it.
+const TOO_LONG =
+  "The text here is now longer than the assistant reads: shorten it in the semantic model.";
+
 /** The sentence a kept fact or join shows. */
-export const savedSentence = (saved: SavedFact): string =>
-  saved.status === "accepted" ? `Saved: ${saved.label}.` : `Waiting for review: ${saved.label}.`;
+export const savedSentence = (saved: SavedFact): string => {
+  const sentence =
+    saved.status === "accepted" ? `Saved: ${saved.label}.` : `Waiting for review: ${saved.label}.`;
+  return saved.too_long ? `${sentence} ${TOO_LONG}` : sentence;
+};
 
 /** The reason a "No" on an assumption keeps as the verdict's note. */
 export const assumptionReason = (assumption: string): string =>

@@ -85,7 +85,7 @@ const start = (): void => {
   );
 };
 
-const judged = (value: Verdict, note: string | null): void => {
+const judged = (value: Verdict | null, note: string | null): void => {
   fixStore.judged(props.flowId, value, note);
 };
 </script>

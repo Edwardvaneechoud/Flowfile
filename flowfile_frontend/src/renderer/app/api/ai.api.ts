@@ -117,16 +117,29 @@ export const isAiDisabledError = (error: unknown): boolean => {
 
 export type AiVerdict = "right" | "not_right";
 
-/** Keep Right or Not right, and why, on one AI record of the caller's: `POST /ai/records/{id}/verdict`. */
+/**
+ * Keep Right or Not right, and why, on one AI record of the caller's, or take the verdict back with
+ * `null`: `POST /ai/records/{id}/verdict`.
+ */
 export const judgeRecord = async (
   recordId: string,
-  verdict: AiVerdict,
+  verdict: AiVerdict | null,
   note: string | null,
 ): Promise<void> => {
   try {
-    const body: { verdict: AiVerdict; note?: string } = { verdict };
-    if (note) body.note = note;
+    const body: { verdict: AiVerdict | null; note?: string } = { verdict };
+    if (verdict && note) body.note = note;
     await axios.post(`/ai/records/${encodeURIComponent(recordId)}/verdict`, body);
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
+};
+
+/** Delete one AI record of the caller's, with what it kept: `DELETE /ai/records/{id}`. */
+export const forgetRecord = async (recordId: string): Promise<void> => {
+  try {
+    await axios.delete(`/ai/records/${encodeURIComponent(recordId)}`);
   } catch (error) {
     if (isAiDisabledError(error)) throw new AiDisabledError();
     throw error;

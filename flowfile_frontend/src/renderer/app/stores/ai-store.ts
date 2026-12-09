@@ -170,7 +170,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** Keep the verdict core accepted on a reply, so it shows again after a reload. */
-  const keepVerdict = (messageId: number, verdict: AiVerdict, note: string | null): void => {
+  const keepVerdict = (messageId: number, verdict: AiVerdict | null, note: string | null): void => {
     const message = messages.value.find((m) => m.id === messageId);
     if (!message) return;
     message.verdict = verdict;

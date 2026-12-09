@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// Right and Not right on one AI record, kept by core, with "why" asked on Not right.
+// Right and Not right on one AI record, kept by core, with "why" asked on Not right. Pressing the
+// lit thumb again takes the verdict back.
 import { computed, ref, watch } from "vue";
 import { AiDisabledError, judgeRecord, type AiVerdict } from "../../../api/ai.api";
 import { aiErrorText } from "./aiError";
@@ -10,9 +11,13 @@ const props = defineProps<{
   note?: string | null;
   /** The verdict was given before the result was run again, so it does not cover the one shown. */
   beforeRerun?: boolean;
+  /** One quiet line saying what the thumbs do, shown until a verdict is given. */
+  hint?: string | null;
   testid: string;
 }>();
-const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
+const emit = defineEmits<{
+  (e: "judged", verdict: AiVerdict | null, note: string | null): void;
+}>();
 
 const THUMBS: { value: AiVerdict; label: string; icon: string; suffix: string }[] = [
   { value: "right", label: "Right", icon: "thumb_up", suffix: "right" },
@@ -55,7 +60,7 @@ const label = computed(() => {
 // A verdict from before the last run is not shown as a pressed thumb: it does not cover this result.
 const pressed = computed(() => (stale.value ? null : current.value));
 
-const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> => {
+const keep = async (verdict: AiVerdict | null, note: string | null): Promise<boolean> => {
   saving.value = true;
   error.value = null;
   try {
@@ -76,14 +81,19 @@ const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> =
 
 const press = async (value: AiVerdict): Promise<void> => {
   if (saving.value) return;
+  if (pressed.value === value) {
+    asking.value = false;
+    await keep(null, null);
+    return;
+  }
   if (value === "not_right") {
-    if (pressed.value !== "not_right" && !(await keep("not_right", null))) return;
-    why.value = currentNote.value ?? "";
+    if (!(await keep("not_right", null))) return;
+    why.value = "";
     asking.value = true;
     return;
   }
   asking.value = false;
-  if (pressed.value !== "right") await keep("right", null);
+  await keep("right", null);
 };
 
 const saveWhy = async (): Promise<void> => {
@@ -107,7 +117,9 @@ const saveWhy = async (): Promise<void> => {
         class="btn btn-ghost btn-icon btn-sm verdict-thumbs__thumb"
         :class="{ 'is-on': pressed === thumb.value }"
         :aria-label="thumb.label"
-        :title="thumb.label"
+        :title="
+          pressed === thumb.value ? `${thumb.label}: press again to take it back` : thumb.label
+        "
         :aria-pressed="pressed === thumb.value"
         :disabled="saving"
         :data-testid="`${testid}-${thumb.suffix}`"
@@ -116,6 +128,9 @@ const saveWhy = async (): Promise<void> => {
         <span class="material-icons" aria-hidden="true">{{ thumb.icon }}</span>
       </button>
     </span>
+    <p v-if="hint && current === null" class="verdict-thumbs__hint" :data-testid="`${testid}-hint`">
+      {{ hint }}
+    </p>
     <div v-if="asking" class="verdict-thumbs__why">
       <textarea
         v-model="why"
@@ -172,6 +187,13 @@ const saveWhy = async (): Promise<void> => {
 .verdict-thumbs__thumb.is-on {
   border-color: var(--color-border-primary);
   color: var(--color-accent);
+}
+
+.verdict-thumbs__hint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 
 .verdict-thumbs__why {

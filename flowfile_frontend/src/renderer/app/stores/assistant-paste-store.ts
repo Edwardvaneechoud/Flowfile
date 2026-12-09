@@ -50,9 +50,10 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
   };
 
   /** The verdict core kept on the paste's task, so the card keeps it. */
-  const judged = (verdict: Verdict, note: string | null): void => {
+  const judged = (verdict: Verdict | null, note: string | null): void => {
     if (!task.value) return;
-    task.value = { ...task.value, verdict: { verdict, note, at: new Date().toISOString() } };
+    const kept = verdict ? { verdict, note, at: new Date().toISOString() } : null;
+    task.value = { ...task.value, verdict: kept };
   };
 
   return { text, phase, task, notTranslated, staged, error, paste, judged };

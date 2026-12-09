@@ -15,6 +15,7 @@
 import { computed, ref } from "vue";
 
 import { useFlowStore } from "../../stores/flow-store";
+import { useNodeStore } from "../../stores/node-store";
 import type {
   DiffStoreError,
   GraphDiffPayload,
@@ -25,8 +26,11 @@ import type {
 } from "./aiDiffTypes";
 import { buildAdditionNodeTypes, opCount, richConnectionLabel } from "./aiDiffTypes";
 import { renderSafeMarkdown } from "../../lib/markdown";
+import StagedCodeBlock from "./StagedCodeBlock.vue";
+import { codeChangeOf, codeOfNode } from "./stagedCode";
 
 const flowStore = useFlowStore();
+const nodeStore = useNodeStore();
 
 const lookupExistingNodeType = (nodeId: number): string | undefined => {
   // Vue Flow keys nodes by stringified id; `node.data.nodeTemplate.item` is the
@@ -163,6 +167,20 @@ const formatNodeRef = (nodeId: number): string => {
   const nodeType = nodeTypeById.value.get(nodeId);
   return nodeType ? `${nodeType} #${nodeId}` : `#${nodeId}`;
 };
+
+// A node to delete, as the canvas shows it: its type's name and the description above it.
+const deletedNode = (nodeId: number): { type: string; name: string | null } | null => {
+  const template = flowStore.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate;
+  const type = typeof template?.name === "string" && template.name ? template.name : null;
+  if (!type) return null;
+  const name = nodeStore.nodeDescriptions[props.diff.flow_id]?.[nodeId]?.description || null;
+  return { type, name };
+};
+
+const additionCodes = computed(() =>
+  props.diff.additions.map((add) => codeOfNode(add.node_type, add.settings)),
+);
+const codeChanges = computed(() => props.diff.modifications.map(codeChangeOf));
 
 const renderConnection = (c: StagedConnection): string =>
   richConnectionLabel(c, nodeTypeById.value);
@@ -315,6 +333,10 @@ const confirmReject = (): void => {
           <p v-else class="ai-diff-preview__schema ai-diff-preview__schema--unknown">
             Predicted output schema unavailable
           </p>
+          <div v-if="additionCodes[idx]" class="ai-diff-preview__code">
+            <span class="ai-diff-preview__mod-label">Code</span>
+            <StagedCodeBlock :code="additionCodes[idx]!" />
+          </div>
           <button
             type="button"
             class="ai-diff-preview__settings-toggle"
@@ -361,6 +383,26 @@ const confirmReject = (): void => {
               {{ formatSchemaColumn(col) }}
             </span>
           </p>
+          <div v-if="codeChanges[idx]" class="ai-diff-preview__code">
+            <template v-if="codeChanges[idx]!.same">
+              <span class="ai-diff-preview__mod-label">Code, unchanged</span>
+              <StagedCodeBlock :code="codeChanges[idx]!.after" />
+            </template>
+            <template v-else>
+              <span class="ai-diff-preview__mod-label">Code before</span>
+              <StagedCodeBlock
+                :code="codeChanges[idx]!.before"
+                :marked="codeChanges[idx]!.removed"
+                tone="removed"
+              />
+              <span class="ai-diff-preview__mod-label">Code after</span>
+              <StagedCodeBlock
+                :code="codeChanges[idx]!.after"
+                :marked="codeChanges[idx]!.added"
+                tone="added"
+              />
+            </template>
+          </div>
           <button
             type="button"
             class="ai-diff-preview__settings-toggle"
@@ -404,7 +446,23 @@ const confirmReject = (): void => {
           class="ai-diff-preview__card ai-diff-preview__card--delete"
         >
           <span class="ai-diff-preview__chip ai-diff-preview__chip--danger">delete node</span>
-          <span class="ai-diff-preview__upstream">{{ formatNodeRef(d.delete_node_id) }}</span>
+          <span
+            v-if="deletedNode(d.delete_node_id)"
+            class="ai-diff-preview__card-header"
+            data-testid="ai-diff-deleted-node"
+          >
+            <span class="ai-diff-preview__deleted-type">{{
+              deletedNode(d.delete_node_id)!.type
+            }}</span>
+            <span
+              v-if="deletedNode(d.delete_node_id)!.name"
+              class="ai-diff-preview__deleted-name"
+              >{{ deletedNode(d.delete_node_id)!.name }}</span
+            >
+          </span>
+          <span v-else class="ai-diff-preview__upstream">{{
+            formatNodeRef(d.delete_node_id)
+          }}</span>
         </article>
       </section>
 
@@ -894,6 +952,22 @@ const confirmReject = (): void => {
   word-break: break-word;
   max-height: 200px;
   overflow-y: auto;
+}
+
+.ai-diff-preview__code {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-diff-preview__deleted-type {
+  font-weight: 600;
+  color: var(--color-text-primary, #24292e);
+}
+
+.ai-diff-preview__deleted-name {
+  color: var(--color-text-secondary, #4a5560);
 }
 
 .ai-diff-preview__connection-line {

@@ -51,6 +51,25 @@ describe("VerdictThumbs", () => {
     expect(pick(el, "answer-right")?.getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("takes the verdict back when the lit thumb is pressed again, and says what the thumbs do until one is given", async () => {
+    mocks.judgeRecord.mockReset().mockResolvedValue(undefined);
+    const onJudged = vi.fn();
+    const hint = "Right keeps this answer for a year.";
+    const el = await mountIn(VerdictThumbs, {
+      props: { recordId: "r4", verdict: "right", hint, testid: "answer", onJudged },
+      pinia: createPinia(),
+    });
+    expect(pick(el, "answer-hint")).toBeNull();
+
+    (pick(el, "answer-right") as HTMLButtonElement).click();
+    await settle();
+    expect(mocks.judgeRecord).toHaveBeenCalledWith("r4", null, null);
+    expect(onJudged).toHaveBeenCalledWith(null, null);
+    expect(pick(el, "answer-right")?.getAttribute("aria-pressed")).toBe("false");
+    expect(text(pick(el, "answer-verdict"))).toBe("Was this right?");
+    expect(text(pick(el, "answer-hint"))).toBe(hint);
+  });
+
   it("asks why on Not right and keeps the reason", async () => {
     mocks.judgeRecord.mockReset().mockResolvedValue(undefined);
     const el = await mountIn(VerdictThumbs, {

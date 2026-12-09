@@ -129,6 +129,14 @@ export interface FactBody {
 export interface SavedFact {
   status: "accepted" | "waiting";
   label: string;
+  // The place's text is now longer than the assistant reads.
+  too_long?: boolean;
+}
+
+/** An earlier answer to the same question that the person checked, offered to run again. */
+export interface CheckedBefore {
+  task_id: string;
+  judged_at: string;
 }
 
 export interface AssistantTask {
@@ -177,8 +185,8 @@ export interface AssistantTask {
   judged_before_rerun?: boolean;
   // An answer that came from one approved metric, with no model-written code.
   metric?: AnswerMetric | null;
-  // A checked answer run again, with no model call.
-  reused?: boolean;
+  // An answer to the same question the person checked before, offered to run again.
+  checked_before?: CheckedBefore | null;
   // How many of the person's checked answers went to the model as examples.
   examples_used?: number;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.

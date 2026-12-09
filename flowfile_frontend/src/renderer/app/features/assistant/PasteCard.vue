@@ -57,7 +57,7 @@ const start = async (): Promise<void> => {
   emit("staged");
 };
 
-const judged = (value: Verdict, note: string | null): void => {
+const judged = (value: Verdict | null, note: string | null): void => {
   pasteStore.judged(value, note);
 };
 </script>

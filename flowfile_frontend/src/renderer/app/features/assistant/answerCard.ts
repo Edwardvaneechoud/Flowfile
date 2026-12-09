@@ -83,8 +83,9 @@ export function claimsText(claims: AssistantTask["claims"]): string {
   return `Says it used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
 }
 
-// Notes that change what the number covers: a row limit, a join that multiplies rows, a retry.
-const WARNING_NOTES = new Set(["rows", "fan_out", "retry"]);
+// Notes that change what the number covers: a row limit, a join that multiplies rows, a retry, an
+// assumption the code made.
+const WARNING_NOTES = new Set(["rows", "fan_out", "retry", "assumption"]);
 
 export interface ShownNote {
   text: string;
@@ -104,8 +105,19 @@ export function notesOf(task: AssistantTask): ShownNote[] {
 export const examplesText = (n: number | undefined): string =>
   n ? `Used ${n} of your checked answers as examples` : "";
 
-/** Said in place of the model for a checked answer run again with no model call. */
-export const REUSED_TEXT = "A checked answer, run again";
+/** What the thumbs on an answer do, said under them until a verdict is given. */
+export const VERDICT_HINT =
+  "Right keeps this answer for a year and uses it as an example for later questions. " +
+  "Not right lets you save why as a fact.";
+
+/** The earlier answer to this question the person checked, with its day; "" when there is none. */
+export function checkedBeforeText(checked: AssistantTask["checked_before"]): string {
+  if (!checked?.task_id) return "";
+  const when = new Date(checked.judged_at);
+  if (Number.isNaN(when.getTime())) return "You checked an answer to this question before.";
+  const day = when.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  return `You checked an answer to this question on ${day}.`;
+}
 
 /** An answer that came from one approved metric: "From the approved metric revenue". */
 export const metricText = (metric: AssistantTask["metric"]): string =>

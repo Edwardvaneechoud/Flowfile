@@ -85,10 +85,11 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
   };
 
   /** The verdict core kept on the fix's task, so the card keeps it. */
-  const judged = (flowId: number, verdict: Verdict, note: string | null): void => {
+  const judged = (flowId: number, verdict: Verdict | null, note: string | null): void => {
     const run = runs.value[flowId];
     if (!run?.task) return;
-    run.task = { ...run.task, verdict: { verdict, note, at: new Date().toISOString() } };
+    const kept = verdict ? { verdict, note, at: new Date().toISOString() } : null;
+    run.task = { ...run.task, verdict: kept };
   };
 
   return { runs, explainAndFix, judged };

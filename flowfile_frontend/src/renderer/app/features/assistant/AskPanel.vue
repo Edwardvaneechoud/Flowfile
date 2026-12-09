@@ -1,9 +1,11 @@
 <script setup lang="ts">
 // The dock's "Ask your data" mode: a question over the catalog tables in context, the tables picked
 // here and the files dropped or chosen here, "What's in this table?" for the one source there, the
-// answer card, a follow-up that changes the answer shown, and the person's earlier answers.
+// answer card, a follow-up that changes the answer shown, the answer checked before when it is run
+// again, and the person's earlier answers, each of which can be forgotten.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import { forgetRecord } from "../../api/ai.api";
 import {
   AssistantApi,
   type AssistantTask,
@@ -168,9 +170,7 @@ const onPicked = async (event: Event): Promise<void> => {
   for (const file of picked) await askStore.upload(file);
 };
 
-const openFlow = async (): Promise<void> => {
-  const task = askStore.task;
-  if (!task) return;
+const openFlow = async (task: AssistantTask): Promise<void> => {
   opening.value = true;
   try {
     const flowId = await AssistantApi.openFlow(task.id);
@@ -201,8 +201,24 @@ const showAnswer = (id: string): void => {
   void askStore.show(id);
 };
 
-const onJudged = (verdict: Verdict, note: string | null): void => {
-  if (askStore.task) askStore.judged(askStore.task.id, verdict, note);
+const onJudged = (id: string, verdict: Verdict | null, note: string | null): void => {
+  askStore.judged(id, verdict, note);
+};
+
+const forgetting = ref(false);
+
+// Forgotten for good: the card or the row goes once core has deleted the answer.
+const forget = async (id: string): Promise<void> => {
+  forgetting.value = true;
+  try {
+    await forgetRecord(id);
+    askStore.forgot(id);
+    if (answers.value) answers.value = answers.value.filter((row) => row.id !== id);
+  } catch (err) {
+    askStore.error = failureLine(err, "The answer could not be forgotten.");
+  } finally {
+    forgetting.value = false;
+  }
 };
 
 const summaryOf = (row: TaskSummary): string =>
@@ -287,23 +303,32 @@ const summaryOf = (row: TaskSummary): string =>
         <p v-if="listError" class="assistant-error">{{ listError }}</p>
         <p v-else-if="answers === null" class="assistant-status">Loading…</p>
         <p v-else-if="answers.length === 0" class="assistant-status">No answers yet.</p>
-        <button
-          v-for="row in answers ?? []"
-          :key="row.id"
-          type="button"
-          class="ask-panel__answer"
-          data-testid="ask-answer-row"
-          @click="showAnswer(row.id)"
-        >
-          <span class="ask-panel__answer-question">{{ row.question }}</span>
-          <span class="ask-panel__answer-summary">{{ summaryOf(row) }}</span>
-          <span
-            v-if="row.verdict"
-            class="material-icons ask-panel__answer-verdict"
-            :aria-label="row.verdict.verdict === 'right' ? 'Marked right' : 'Marked not right'"
-            >{{ row.verdict.verdict === "right" ? "thumb_up" : "thumb_down" }}</span
+        <div v-for="row in answers ?? []" :key="row.id" class="ask-panel__answer-line">
+          <button
+            type="button"
+            class="ask-panel__answer"
+            data-testid="ask-answer-row"
+            @click="showAnswer(row.id)"
           >
-        </button>
+            <span class="ask-panel__answer-question">{{ row.question }}</span>
+            <span class="ask-panel__answer-summary">{{ summaryOf(row) }}</span>
+            <span
+              v-if="row.verdict"
+              class="material-icons ask-panel__answer-verdict"
+              :aria-label="row.verdict.verdict === 'right' ? 'Marked right' : 'Marked not right'"
+              >{{ row.verdict.verdict === "right" ? "thumb_up" : "thumb_down" }}</span
+            >
+          </button>
+          <button
+            type="button"
+            class="assistant-link ask-panel__forget"
+            :disabled="forgetting"
+            data-testid="ask-answer-forget"
+            @click="forget(row.id)"
+          >
+            Forget this
+          </button>
+        </div>
       </div>
 
       <template v-else>
@@ -311,11 +336,25 @@ const summaryOf = (row: TaskSummary): string =>
         <AnswerCard
           v-if="askStore.task && !status"
           :task="askStore.task"
-          :busy="opening || askStore.rerunning"
-          @open="openFlow"
+          :busy="opening || askStore.rerunning || forgetting"
+          @open="askStore.task && openFlow(askStore.task)"
           @rerun="askStore.rerun"
-          @judged="onJudged"
+          @judged="(verdict, note) => askStore.task && onJudged(askStore.task.id, verdict, note)"
           @ask="askNext"
+          @rerun-checked="askStore.rerunChecked"
+          @forget="askStore.task && forget(askStore.task.id)"
+        />
+        <AnswerCard
+          v-if="askStore.checked && !status"
+          :task="askStore.checked"
+          :busy="opening || askStore.rerunning || forgetting"
+          data-testid="ask-checked-card"
+          @open="askStore.checked && openFlow(askStore.checked)"
+          @rerun="askStore.checked && askStore.rerunChecked(askStore.checked.id)"
+          @judged="
+            (verdict, note) => askStore.checked && onJudged(askStore.checked.id, verdict, note)
+          "
+          @forget="askStore.checked && forget(askStore.checked.id)"
         />
       </template>
       <p v-if="askStore.error" class="assistant-error" data-testid="ask-error">
@@ -423,7 +462,20 @@ const summaryOf = (row: TaskSummary): string =>
   gap: var(--spacing-1);
 }
 
+.ask-panel__answer-line {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ask-panel__forget {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .ask-panel__answer {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 2px var(--spacing-2);
