@@ -1,5 +1,6 @@
 """The flow behind an answer opens as an unregistered draft holding the answer's nodes, laid out; a verdict is kept on
-the task and listed with the caller's own tasks; a paste task reads back the parts it did not translate; the contract's
+the task and listed with the caller's own tasks; My answers lists the assistant's own rows only, and every assistant
+route reads another AI place's row as missing; a paste task reads back the parts it did not translate; the contract's
 strings are checked when a task is written; a task left running by a stopped process reads as failed, and one past its
 expiry as gone."""
 
@@ -10,7 +11,7 @@ import polars as pl
 import pytest
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import byok, call
+from flowfile_core.ai import byok, call, record
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.assistant import ask, contract, fix_run, paste_flow, profile, tasks
 from flowfile_core.database.connection import get_db_context
@@ -92,6 +93,35 @@ def test_a_verdict_is_kept_on_the_task_and_listed(admin_client, new_user):
     assert listed[ids.index(newer)]["verdict"] is None
     assert admin_client.post(f"/ai/assistant/tasks/{judged}/verdict", json={"verdict": "maybe"}).status_code == 422
     assert admin_client.post(f"/ai/assistant/tasks/{theirs}/verdict", json={"verdict": "right"}).status_code == 404
+
+
+def test_my_answers_lists_answers_only_and_another_ai_places_row_reads_as_missing(new_user):
+    with get_db_context() as db:
+        owner = new_user(db)
+        db.commit()
+    answer = _task(owner, "How many orders?")
+    with get_db_context() as db:
+        chats = [
+            record.create(db, owner_id=owner, kind="chat", request={"message": f"hi {n}"}, provider=None, model=None)
+            for n in range(50)
+        ]
+        chat = chats[-1].task_uuid
+    signed_in = _client_as(owner, f"chatter_{owner}", is_admin=False)
+    client = next(signed_in)
+    try:
+        listed = client.get("/ai/assistant/tasks").json()
+        answers = [
+            client.get(f"/ai/assistant/tasks/{chat}"),
+            client.post(f"/ai/assistant/tasks/{chat}/open"),
+            client.post(f"/ai/assistant/tasks/{chat}/rerun"),
+            client.post(f"/ai/assistant/tasks/{chat}/verdict", json={"verdict": "right"}),
+            client.get(f"/ai/assistant/tasks/{chat}/knowledge"),
+        ]
+    finally:
+        signed_in.close()
+
+    assert [row["id"] for row in listed] == [answer]
+    assert [a.status_code for a in answers] == [404, 404, 404, 404, 404]
 
 
 def test_run_again_keeps_a_verdict_and_says_it_was_given_before_the_run(admin_client):

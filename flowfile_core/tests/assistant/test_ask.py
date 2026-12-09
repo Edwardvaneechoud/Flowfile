@@ -5,9 +5,10 @@ sentence from today's rows with no model call; approved metrics, other names and
 column in none of them, and what was sent and the metrics used are read back; an answer column typed in goes back,
 also when a variable holds it; with values off a follow-up's earlier lines go with their literals masked; answers
 judged right over the same table are worked examples, never one naming a kept column; the same question judged right
-runs its code again with no model call; a share over a condition no row meets is no number; a count of a column with
-empty values goes back; a second try after no rows says what changed; code writes its own notes; a reply in words
-holding a number is not shown; and the checks before the run."""
+is offered and asked again, never answered from it by itself; a share over a condition no row meets is no number; a
+count of a column with empty values goes back; a second try after no rows says what changed; code writes its own
+notes; an assumption holding a number the code does not use goes back once, then is noted as left out; a reply in
+words holding a number is not shown; the checks before the run; and the ask's call list offers no call it refuses."""
 
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -213,24 +214,34 @@ def test_a_unique_over_some_columns_that_keeps_any_row_goes_back_to_the_model(cl
     assert task["sentence"] == "Lowest unit_price first: Desk / Pen tray: 4.25 and Lamp / Bulb: 6.75."
 
 
-def test_a_total_or_a_count_over_no_matching_rows_is_no_number(client, monkeypatch, tmp_path):
+def test_a_total_over_no_matching_rows_is_no_number_and_a_count_is_0_with_the_empty_step(
+    client, monkeypatch, tmp_path
+):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
+    big = 'big = sales.filter(ff.col("amount") > 100000)\n'
+    step = "No rows are left after `big = sales.filter(ff.col('amount') > 100000)`, so the count is 0."
     measures = ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")')
     for measure, last_line in [(m, "") for m in measures] + [(measures[1], "\nanswer")]:
-        big = 'big = sales.filter(ff.col("amount") > 100000)\n'
         reply = _py(f"{big}answer = big.group_by([]).agg({measure}){last_line}")
         recorder = _recorder(monkeypatch, [reply])
 
         task = _ask(client, question="What did we sell above 100,000?", files=[str(path)])
 
-        assert (task["outcome"], task["reason"], task["sentence"], task["table"]) == (
-            "abstain",
-            "no_rows_match",
-            None,
-            None,
-        ), measure
         assert len(recorder.calls) == 1 and "group_by" in task["code"]
+        if measure == measures[0]:
+            assert (task["outcome"], task["reason"], task["sentence"], task["table"]) == (
+                "abstain",
+                "no_rows_match",
+                None,
+                None,
+            )
+        else:
+            assert (task["outcome"], task["sentence"], task["notes"]) == (
+                "answer",
+                "orders is 0.",
+                [{"kind": "empty", "text": step}],
+            ), last_line
 
 
 def test_rows_cut_by_head_and_then_grouped_need_an_assumption(client, monkeypatch, tmp_path):
@@ -507,29 +518,32 @@ def test_answers_judged_right_over_the_same_table_are_worked_examples_never_one_
         assert "## Worked examples\nQuestion: What did our biggest region sell?" in prompt
         assert "ff.col('region') == <value>" in prompt and "West" not in prompt
         assert "How many cards per region?" not in prompt and "card_number" not in recorder.sent
-        assert (task["examples_used"], task["reused"]) == (1, False)
+        assert (task["examples_used"], task["checked_before"]) == (1, None)
     finally:
         signed_in.close()
         drop_world(world)
 
 
-def test_the_same_question_judged_right_runs_its_code_again_with_no_model_call(monkeypatch, tmp_path, new_user):
+def test_the_same_question_judged_right_is_offered_and_asked_again_never_answered_from_it(
+    monkeypatch, tmp_path, new_user
+):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
     signed_in = _signed_in(new_user)
     client = next(signed_in)
     try:
-        recorder = _recorder(monkeypatch, [GOOD])
+        recorder = _recorder(monkeypatch, [GOOD, GOOD])
         first = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=True)
-        assert first["sentence"] == REFERENCE
+        assert first["sentence"] == REFERENCE and first["checked_before"] is None
         _judged_right(client, first)
+        judged_at = client.get(f"/ai/assistant/tasks/{first['id']}").json()["verdict"]["at"]
         pl.DataFrame({"city": ["Tessaly", "Qorvath"], "amount": [900.5, 100.25]}).write_csv(path)
 
         again = _ask(client, question="  which city SOLD the most? ", files=[str(path)], send_values=True)
 
-        assert (again["outcome"], again["reused"]) == ("answer", True)
+        assert len(recorder.calls) == 2 and again["sent"]["calls"] == ["ask"] and "reused" not in again
         assert again["sentence"] == "Highest total first: Tessaly: 900.50 and Qorvath: 100.25."
-        assert len(recorder.calls) == 1 and again["sent"]["calls"] == []
+        assert again["checked_before"] == {"task_id": first["id"], "judged_at": judged_at}
     finally:
         signed_in.close()
 
@@ -632,6 +646,26 @@ def test_code_notes_say_the_sheet_read_the_rows_covered_the_join_and_a_join_that
     ]
 
 
+def test_an_assumption_holding_a_number_the_code_does_not_use_goes_back_once_then_is_noted_as_left_out(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "orders.csv"
+    ORDERS.write_csv(path)
+    reply = _py(
+        'paid = orders.filter(ff.col("status") == "paid")\n'
+        "# Assumes: only paid orders count, as over the last 30 days\n"
+        'answer = paid.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    )
+    recorder = _recorder(monkeypatch, [reply, reply])
+
+    task = _ask(client, question="What did paid orders bring in?", files=[str(path)])
+
+    repair = _repair_prompt(recorder)
+    assert len(recorder.calls) == 2 and f"line 2 of your lines: {ask._ASSUMPTION_UNSHOWN}" in repair
+    assert (task["sentence"], task["assumptions"]) == ("total is 70.00.", [])
+    assert task["notes"] == [{"kind": "assumption", "text": ask._ASSUMPTION_LEFT_OUT}]
+
+
 def test_an_answer_in_words_holding_a_number_the_data_block_does_not_hold_is_not_shown(client, monkeypatch, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
@@ -651,11 +685,27 @@ def test_a_frame_assigned_after_answer_is_refused():
     )
 
 
-def test_rows_taken_at_random_are_a_row_cut_and_not_offered():
+def test_rows_taken_at_random_are_a_row_cut_and_the_ask_offers_no_call_it_refuses():
     sampled = 'some = orders.sample(100)\nanswer = some.group_by([]).agg(ff.col("amount").sum().alias("total"))'
 
     assert ask._checked(sampled) == (ask._CUT_UNSAID, 2)
-    assert "- .sample(" not in ask.system_prompt()
+    calls = ask.system_prompt().split("## Available calls", 1)[1]
+    for refused in ("- .sample(", "ff.read_csv", "ff.read_excel", "ff.scan_parquet", "ff.from_raw_data", "ff.len,"):
+        assert refused not in calls, refused
+    assert '- .unique(["a"], keep="first")\n' in calls and '- .unique(["a"])\n' not in calls
+    assert "ff.col, ff.lit, ff.when" in calls
+
+
+def test_a_text_column_compared_by_order_with_text_is_refused():
+    recent = (
+        'recent = customers.filter(ff.col("signup") >= "2025-1-1")\n'
+        'answer = recent.group_by([]).agg(ff.col("customer_id").count().alias("signups"))'
+    )
+    refused = (ask._TEXT_ORDER.format(name="signup", op=">="), 1)
+
+    assert ask._checked(recent, frozenset({"signup"})) == refused
+    assert ask._checked(recent.replace('"2025-1-1"', 'ff.lit("2025-1-1")'), frozenset({"signup"})) == refused
+    assert ask._checked(recent) is None
 
 
 def test_a_first_or_last_row_kept_from_a_frame_not_sorted_first_is_refused():

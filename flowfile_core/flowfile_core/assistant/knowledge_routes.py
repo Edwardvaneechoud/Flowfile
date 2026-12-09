@@ -4,8 +4,9 @@ as missing). No trailing slashes, and never a 401 of their own.
 
 ``GET …/knowledge`` answers whether the answer can keep a fact, the joins its code made and where a fact can go.
 ``POST …/fact/draft`` has the model word a fact from the person's reason in one call, and answers nulls when AI is not
-set up. ``POST …/fact`` and ``POST …/remember`` write a fact or a join as the person (:mod:`knowledge`); a join the
-service's check refuses is a 422 with its sentence.
+set up. ``POST …/fact`` and ``POST …/remember`` write a fact or a join as the person (:mod:`knowledge`), its history
+naming the answer's question; a fact answers ``too_long`` when the text at its place is longer than the ask sends, and
+a join the service's check refuses is a 422 with its sentence.
 """
 
 from __future__ import annotations
@@ -75,12 +76,13 @@ class DraftOut(BaseModel):
 
 class FactIn(BaseModel):
     """A fact the person words and places: a column's or a table's description, or a line of a schema's
-    instructions (named by a table in it)."""
+    instructions (named by a table in it). ``drafted`` when the words started as the model's draft."""
 
     kind: Literal["column", "table", "schema"]
     table_id: int = Field(ge=1)
     column: str | None = None
     text: str = Field(min_length=1, max_length=knowledge.TEXT_CHARS)
+    drafted: bool = False
 
 
 class RememberIn(BaseModel):
@@ -88,10 +90,12 @@ class RememberIn(BaseModel):
 
 
 class SavedOut(BaseModel):
-    """``accepted`` when it counts at once, ``waiting`` when it waits for review."""
+    """``accepted`` when it counts at once, ``waiting`` when it waits for review. ``too_long`` when the text at the
+    place is now longer than the ask sends a model: the new fact is first, the end of the rest is not read."""
 
     status: Literal["accepted", "waiting"]
     label: str
+    too_long: bool = False
 
 
 def _answer(user: Any, task_id: str) -> tasks.TaskFlow:
@@ -105,13 +109,13 @@ def _service(db: Any, user: Any) -> SemanticModelService:
     return SemanticModelService(db, user, AccessResolver(db, user))
 
 
-def _saveable(user: Any, task_id: str, db: Any) -> tuple[SemanticModelService, knowledge.Knowledge]:
+def _saveable(user: Any, task_id: str, db: Any) -> tuple[SemanticModelService, knowledge.Knowledge, tasks.TaskFlow]:
     found = _answer(user, task_id)
     service = _service(db, user)
     k = knowledge.read(service, found.code, found.tables)
     if not k.can_save:
         raise HTTPException(status_code=422, detail=k.why_not)
-    return service, k
+    return service, k, found
 
 
 @router.get("/tasks/{task_id}/knowledge", response_model=KnowledgeOut)
@@ -169,29 +173,32 @@ async def draft_fact(task_id: str, body: DraftIn, current_user=Depends(get_curre
 @router.post("/tasks/{task_id}/fact", response_model=SavedOut)
 @handle_catalog_exceptions()
 def save_fact(task_id: str, body: FactIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
-    """Write the person's fact at a place of their answer, as them. 404 another person's answer or none · 422 a place
-    the answer did not read, a blank text, or an answer that keeps no fact · 403 a schema the caller may not change."""
+    """Write the person's fact first at a place of their answer, as them, its history naming the answer's question.
+    404 another person's answer or none · 422 a place the answer did not read, a blank text, or an answer that keeps no
+    fact · 403 a schema the caller may not change."""
     with get_db_context() as db:
-        service, k = _saveable(current_user, task_id, db)
+        service, k, found = _saveable(current_user, task_id, db)
         place = k.place(body.kind, body.table_id, body.column)
         if place is None:
             raise HTTPException(status_code=422, detail=knowledge.NOT_A_PLACE)
         text = " ".join(body.text.split())
         if not text:
             raise HTTPException(status_code=422, detail=knowledge.NO_TEXT)
-        status = knowledge.save_fact(service, k, place, text)
-    return {"status": status, "label": place.label}
+        comment = knowledge.source_comment(found.question, body.drafted)
+        status, too_long = knowledge.save_fact(service, k, place, text, comment=comment)
+    return {"status": status, "label": place.label, "too_long": too_long}
 
 
 @router.post("/tasks/{task_id}/remember", response_model=SavedOut)
 @handle_catalog_exceptions()
 def remember_join(task_id: str, body: RememberIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Propose one of the answer's joins as the person, through the service's join check. 404 another person's
-    answer or none · 422 no such join, or the check's refusal (a reversed or many-to-many join) with its sentence."""
+    answer or none · 422 no such join, or the check's refusal (a reversed or many-to-many join) with its sentence. Its
+    history names the answer's question."""
     with get_db_context() as db:
-        service, k = _saveable(current_user, task_id, db)
+        service, k, found = _saveable(current_user, task_id, db)
         if body.index >= len(k.joins):
             raise HTTPException(status_code=422, detail="This answer made no such join.")
         join = k.joins[body.index]
-        status = knowledge.remember(service, k, join)
+        status = knowledge.remember(service, k, join, comment=knowledge.source_comment(found.question))
     return {"status": status, "label": join.label}

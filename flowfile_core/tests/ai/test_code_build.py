@@ -156,6 +156,40 @@ def test_dialect_block_offers_the_frame_methods_and_no_refused_call():
         assert refused not in block
 
 
+def test_the_dialect_block_is_simple_builds_when_a_surface_refuses_nothing_more():
+    assert code_build.render_dialect_block() == "\n".join(
+        [
+            "Readers and helpers: ff.read_csv, ff.read_excel, ff.scan_parquet, ff.from_raw_data, ff.col, ff.lit, ff.len, "
+            "ff.when",
+            "Types for cast: ff.Int64, ff.Float64, ff.String, ff.Boolean, ff.Date, ff.Datetime",
+            "Frame methods (each is one node):",
+            '- .filter(ff.col("a") > 1)',
+            '- .select(["a", "b"])',
+            '- .rename({"old": "new"})',
+            '- .drop(["a"])',
+            '- .with_columns(<expr>.alias("name"), ...)',
+            '- .group_by(["a"]).agg(<expr>.sum().alias("name"), ...)',
+            '- .sort(["a"], descending=[True])',
+            '- .unique(["a"])',
+            "- .head(n)",
+            "- .sample(n)",
+            '- .join(other, left_on="a", right_on="b", how="left")',
+            '- .pivot(on="col", index=["a"], values="v", aggregate_function="sum")',
+            '- .unpivot(on=["jan", "feb"], index=["region"])',
+            '- .text_to_rows("col", delimiter=",")',
+            '- .with_row_index("id")',
+            '- .data_cleansing(["a"], trim_whitespace=True)',
+            "Expression methods on ff.col(...): .alias(), .cast(), .is_in(), .is_null(), .is_not_null(), .fill_null(), "
+            ".round(), .sum(), .mean(), .min(), .max(), .count(), .n_unique(), .first(), .last(), .median(), .std(), "
+            ".abs(), .floor(), .ceil()",
+            "Text helpers: .str.to_uppercase(), .str.to_lowercase(), .str.to_titlecase(), .str.len_chars(), "
+            ".str.starts_with(), .str.ends_with()",
+            "Date helpers: .dt.year(), .dt.month(), .dt.day()",
+            code_build.REFUSED_CALLS_LINE,
+        ]
+    )
+
+
 def test_system_prompt_fits_a_small_context():
     prompt = code_build.system_prompt()
     assert "```python" in prompt and "## Available calls" in prompt

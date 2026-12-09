@@ -1,5 +1,7 @@
 """The assistant's task rows, written through the AI record (``ai/record.py``): written when a request arrives,
-started, finished with the flow behind the answer, and read back by their owner only.
+started, finished with the flow behind the answer, and read back by their owner only. The record's table holds every AI
+place's rows; every reader here keeps to the assistant's own kinds (``contract.TASK_KINDS``), so another place's row
+reads as missing and is not listed.
 
 The result rows go into ``result_json`` with ``result_expires_at`` 24 hours ahead, in the same write; :func:`read`
 checks that time itself, since the sweep may not have run yet; a profile's values go there too. A person's verdict is
@@ -101,7 +103,9 @@ def fail(task_id: int, error_code: str, message: str) -> None:
 
 
 def _own(db: Session, owner_id: int, task_uuid: str) -> AssistantTask | None:
-    return record.own_row(db, owner_id, task_uuid)
+    """The owner's row of one of the assistant's own kinds; another AI place's row reads as missing."""
+    row = record.own_row(db, owner_id, task_uuid)
+    return row if row is not None and row.kind in contract.TASK_KINDS else None
 
 
 def _status(task: AssistantTask) -> tuple[str, str | None, str | None]:
@@ -126,7 +130,7 @@ def _scratch(db: Session, task_id: int) -> AssistantScratchFlow | None:
 @dataclass(frozen=True)
 class TaskFlow:
     """The flow behind an owner's answer: the task's row id and status, the code, its built payload and its sources;
-    for an answer from an approved metric, the metric's query (``namespace_id`` and ``query``)."""
+    for an answer from an approved metric, the metric's query (``namespace_id`` and ``query``); the question asked."""
 
     task_id: int
     status: str
@@ -134,6 +138,7 @@ class TaskFlow:
     payload: dict[str, Any] | None
     tables: list[dict[str, Any]]
     metric_query: dict[str, Any] | None = None
+    question: str | None = None
 
 
 def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
@@ -142,12 +147,14 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
         task = _own(db, owner_id, task_uuid)
         if task is None:
             return None
+        question = json.loads(task.request_json or "{}").get("question")
         flow = _scratch(db, task.id)
         if flow is None:
-            return TaskFlow(task.id, task.status, None, None, [])
+            return TaskFlow(task.id, task.status, None, None, [], question=question)
         payload = json.loads(flow.payload_json) if flow.payload_json else None
         metric_query = json.loads(task.state_json or "{}").get("metric_query")
-        return TaskFlow(task.id, task.status, flow.code, payload, json.loads(flow.tables_json or "[]"), metric_query)
+        tables = json.loads(flow.tables_json or "[]")
+        return TaskFlow(task.id, task.status, flow.code, payload, tables, metric_query, question)
 
 
 @dataclass(frozen=True)
@@ -183,9 +190,17 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
         )
 
 
-def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dict[str, Any] | None) -> None:
+def keep_rerun(
+    task_id: int,
+    *,
+    outcome: str,
+    state: dict[str, Any],
+    result: dict[str, Any] | None,
+    empty: Sequence[dict[str, str]] = (),
+) -> None:
     """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now. A verdict stays, and
-    the state says it was given before this run (``judged_before_rerun``)."""
+    the state says it was given before this run (``judged_before_rerun``). The step that left no rows is this run's
+    (``empty``): an ``empty`` note an earlier run wrote is replaced, the other notes stay."""
     _checked(outcome, contract.OUTCOMES, "outcome")
     _checked(state.get("reason"), contract.REASONS, "reason")
     with get_db_context() as db:
@@ -194,6 +209,8 @@ def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dic
             return
         kept = json.loads(task.state_json or "{}")
         kept.update(state)
+        if empty or "notes" in kept:
+            kept["notes"] = [*empty, *(n for n in kept.get("notes") or [] if n.get("kind") != "empty")]
         if task.verdict is not None:
             kept["judged_before_rerun"] = True
         task.outcome, task.state_json = outcome, json.dumps(kept)
@@ -203,17 +220,25 @@ def keep_rerun(task_id: int, *, outcome: str, state: dict[str, Any], result: dic
 
 
 def set_verdict(owner_id: int, task_uuid: str, verdict: str, note: str | None) -> bool | None:
-    """Keep the owner's verdict on a finished task: ``None`` when there is no such task, ``False`` when it is not
-    finished yet."""
+    """Keep the owner's verdict on a finished task: ``None`` when there is no such task (another AI place's row
+    included), ``False`` when it is not finished yet."""
+    with get_db_context() as db:
+        if _own(db, owner_id, task_uuid) is None:
+            return None
     return record.set_verdict(owner_id, task_uuid, verdict, note)
 
 
 def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
-    """The owner's tasks, newest first, as one line each."""
+    """The owner's tasks of the assistant's own kinds, newest first, as one line each; other AI places' rows are not
+    listed."""
     with get_db_context() as db:
         rows = (
             db.query(AssistantTask)
-            .filter(AssistantTask.owner_id == owner_id, AssistantTask.expires_at > _now())
+            .filter(
+                AssistantTask.owner_id == owner_id,
+                AssistantTask.kind.in_(contract.TASK_KINDS),
+                AssistantTask.expires_at > _now(),
+            )
             .order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc())
             .limit(limit)
             .all()

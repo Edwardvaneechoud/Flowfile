@@ -38,7 +38,7 @@ import functools
 import logging
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -218,13 +218,24 @@ REFUSED_CALLS_LINE = (
 """The dialect block's last line, which a surface that stages code nodes words otherwise."""
 
 
-def render_dialect_block() -> str:
-    """The "Available calls" section, built from the allowlist so the prompt never offers a refused call."""
+def render_dialect_block(refused: Collection[str] = (), signatures: Mapping[str, str] | None = None) -> str:
+    """The "Available calls" section, built from the allowlist so the prompt never offers a refused call. A surface
+    that refuses more names those ``ff`` calls and frame methods in ``refused``, and writes a frame method its own way
+    in ``signatures``; with neither the block is Simple build's."""
     verdicts = allowlist.FL_VERDICTS
     frame = allowlist.ALLOWLIST["FlowFrame"]
-    ff_calls = [n for n in _ADVERTISED_FF if verdicts.get(n, ("",))[0] == allowlist.ALLOW and n not in REFUSED_FF_NAMES]
+    ff_calls = [
+        n
+        for n in _ADVERTISED_FF
+        if verdicts.get(n, ("",))[0] == allowlist.ALLOW and n not in REFUSED_FF_NAMES and n not in refused
+    ]
     dtypes = [n for n in _ADVERTISED_DTYPES if verdicts.get(n, ("",))[0] == allowlist.ALLOW]
-    methods = [sig for name, sig in _FRAME_SIGNATURES.items() if name in frame and name not in REFUSED_METHODS]
+    written = signatures or {}
+    methods = [
+        written.get(name, sig)
+        for name, sig in _FRAME_SIGNATURES.items()
+        if name in frame and name not in REFUSED_METHODS and name not in refused
+    ]
     exprs = [n for n in _ADVERTISED_EXPR if n in allowlist.ALLOWLIST["Expr"]]
     strs = [n for n in _ADVERTISED_STR if n in allowlist.ALLOWLIST["StringNS"]]
     dts = [n for n in _ADVERTISED_DT if n in allowlist.ALLOWLIST["DateTimeNS"]]

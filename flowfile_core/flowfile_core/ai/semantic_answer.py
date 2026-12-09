@@ -161,7 +161,7 @@ def format_period(value: Any, grain: str | None) -> str:
 def _label(value: Any) -> str:
     if value is None or value == "":
         return "(empty)"
-    return format_number(value) if isinstance(value, int | float) and not isinstance(value, bool) else str(value)
+    return format_number(value) if isinstance(value, float) else str(value)
 
 
 def _column_words(field_name: str) -> str:

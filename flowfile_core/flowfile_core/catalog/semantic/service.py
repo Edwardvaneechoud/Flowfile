@@ -301,11 +301,14 @@ class SemanticModelService:
             x.can_remove = allowed.get(x.key, False)
         return out
 
-    def update_model(self, namespace_id: int, body: s.SemanticModelUpdate) -> s.SemanticModelOut:
+    def update_model(
+        self, namespace_id: int, body: s.SemanticModelUpdate, *, comment: str | None = None
+    ) -> s.SemanticModelOut:
+        """Propose the model's own facts; ``comment`` goes into each fact's history."""
         from glosslayer.ledger import Proposal
 
         _ns, path = self.namespace(namespace_id, writable=True)
-        props = [Proposal(f"model:{path}", attr, value) for attr, value in body if value is not None]
+        props = [Proposal(f"model:{path}", attr, value, comment=comment) for attr, value in body if value is not None]
         if props:
             with _ledger_errors(self.user_id):
                 self.view.propose_many(props)

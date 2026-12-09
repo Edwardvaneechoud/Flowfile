@@ -1,8 +1,9 @@
 """What a judged answer adds to the semantic model: the joins its code made, each saying whether the model holds it; a
-fact saved on a column is added to its description and counts at once on a desktop; a reversed join is refused with
-the join check's sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the
-person's own right answers over the same tables are examples, and a right answer to the same question is found, unless
-the question or its code depends on today's date."""
+fact saved on a column goes first in its description, counts at once on a desktop, says when the text is longer than
+the ask sends and names the answer's question in its history; a reversed join is refused with the join check's
+sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the person's own
+right answers over the same tables are examples, and a right answer to the same question is found, unless the question
+or its code depends on today's date or a later Not right was given to its code."""
 
 import pytest
 
@@ -85,7 +86,7 @@ def test_the_joins_of_a_two_table_answer_say_which_the_model_already_holds(admin
     ]
 
 
-def test_a_fact_saved_on_a_column_is_added_to_its_description_and_counts_at_once_on_a_desktop(admin_client, world):
+def test_a_fact_saved_on_a_column_goes_first_says_when_too_long_and_names_its_question(admin_client, world):
     say(world.field("orders", "amount"), "description", "Net of tax.")
     code = _code(world, "answer = orders.select(ff.col('amount').sum())")
     task_uuid = _task(1, "Total amount?", code, _sources(world), verdict="not_right")
@@ -97,15 +98,23 @@ def test_a_fact_saved_on_a_column_is_added_to_its_description_and_counts_at_once
 
     saved = admin_client.post(
         f"/ai/assistant/tasks/{task_uuid}/fact",
-        json={"kind": "column", "table_id": world.orders_id, "column": "amount", "text": "In euros."},
+        json={"kind": "column", "table_id": world.orders_id, "column": "amount", "text": "In euros.", "drafted": True},
     )
 
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"status": "accepted", "label": "Column orders.amount"}
+    assert saved.json() == {"status": "accepted", "label": "Column orders.amount", "too_long": False}
     model = admin_client.get(f"/catalog/namespaces/{world.sales_id}/semantic-model").json()
     orders = next(t for t in model["tables"] if t["table_id"] == world.orders_id)
     fact = next(f for f in orders["fields"] if f["name"] == "amount")["facts"]["description"]
-    assert (fact["value"], fact["status"], fact["source_kind"]) == ("Net of tax. In euros.", "accepted", "human")
+    assert (fact["value"], fact["status"], fact["source_kind"]) == ("In euros. Net of tax.", "accepted", "human")
+    assert fact["rationale"] == "From the answer to: Total amount? The words were drafted by AI."
+
+    say(world.dataset("orders"), "description", "Orders as the shop took them. " + "x" * 380)
+    long = admin_client.post(
+        f"/ai/assistant/tasks/{task_uuid}/fact",
+        json={"kind": "table", "table_id": world.orders_id, "text": "One row per order line."},
+    )
+    assert (long.status_code, long.json()["too_long"]) == (200, True)
 
 
 def test_a_reversed_join_is_refused_with_the_join_checks_sentence(admin_client, world):
@@ -167,7 +176,7 @@ def test_examples_are_the_persons_own_right_answers_over_the_same_tables(new_use
     assert knowledge.same_question(owner_id, "Which city sold most?", [9001], []) is None
 
 
-def test_a_kept_answer_that_depends_on_todays_date_is_not_run_again(new_user):
+def test_a_kept_answer_on_todays_date_or_judged_not_right_later_is_neither_offered_nor_an_example(new_user):
     with get_db_context() as db:
         owner_id = new_user(db)
         db.commit()
@@ -178,10 +187,15 @@ def test_a_kept_answer_that_depends_on_todays_date_is_not_run_again(new_user):
         "recent = orders.filter(ff.col('ordered_on') >= ff.lit('2026-11-01'))\n"
         "answer = recent.select(ff.col('amount').sum())\n"
     )
+    mean = source + "answer = orders.select(ff.col('amount').mean())\n"
     _task(owner_id, "Revenue last month?", total, tables, verdict="right")
     _task(owner_id, "Revenue since November?", since, tables, verdict="right")
-    _task(owner_id, "Total revenue?", total, tables, verdict="right")
+    kept = _task(owner_id, "Total revenue?", total, tables, verdict="right")
+    _task(owner_id, "Average order?", mean, tables, verdict="right")
+    _task(owner_id, "Average order?", mean, tables, verdict="not_right")
 
     assert knowledge.same_question(owner_id, "Revenue last month?", [9101], []) is None
     assert knowledge.same_question(owner_id, "Revenue since November?", [9101], []) is None
-    assert knowledge.same_question(owner_id, "Total revenue?", [9101], []) is not None
+    assert knowledge.same_question(owner_id, "Average order?", [9101], []) is None
+    assert knowledge.same_question(owner_id, "Total revenue?", [9101], []).task_id == kept
+    assert [a.task_id for a in knowledge.examples_for(owner_id, [9101], [])] == [kept]

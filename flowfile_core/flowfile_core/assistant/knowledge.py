@@ -5,14 +5,16 @@ its ``join`` calls and the ``read_catalog_table`` lines that name each source), 
 it already, accepted or open, and the places a fact can go: each table, each column of those tables its code names and
 each schema's instructions. Only tables in a schema the person may change offer anything.
 
-:func:`save_fact` and :func:`remember` write through ``SemanticModelService`` as the person: a column's or a table's
-description gets the person's words added to the one there, a schema's instructions a line, and a join goes through
-the service's own join check. A desktop's own proposal counts at once; with team review it waits. AI only drafts the
-words (:func:`draft_messages`, :func:`read_draft`) and never accepts anything.
+:func:`save_fact` and :func:`remember` write through ``SemanticModelService`` as the person: the person's words go
+first in a column's or a table's description and as the first line of a schema's instructions, since the ask sends
+only the start of each, and a join goes through the service's own join check. Each carries a comment naming the
+question it came from and whether AI drafted the words (:func:`source_comment`), so its history says where it came
+from. A desktop's own proposal counts at once; with team review it waits. AI only drafts the words
+(:func:`draft_messages`, :func:`read_draft`) and never accepts anything.
 
-:func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources;
-:func:`same_question` leaves out a question or kept code that depends on today's date. Every ``glosslayer`` import
-stays inside the service.
+:func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources,
+leaving out one whose question or kept code depends on today's date and one whose kept code a later answer of theirs,
+judged not right, ran too. Every ``glosslayer`` import stays inside the service.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ NO_TABLE = "This answer read no catalog table, so there is no table to keep a fa
 NOT_WRITABLE = "You may not change the semantic model of the schemas this answer read."
 NOT_A_PLACE = "That is not a place this answer read."
 NO_TEXT = "Write the fact before saving it."
+QUESTION_CHARS = 200
 _SOURCE_CALLS = frozenset({"read_catalog_table", "read_csv", "read_excel", "scan_parquet"})
 _FOLLOWED = 64
 _TODAY_WORDS = re.compile(
@@ -122,11 +125,12 @@ class Knowledge:
 
 @dataclass(frozen=True)
 class RightAnswer:
-    """One of the person's answers judged right: its task id, question and kept code."""
+    """One of the person's answers judged right: its task id, question, kept code and when it was judged."""
 
     task_id: str
     question: str
     code: str
+    judged_at: datetime | None = None
 
 
 def _pairs(left: int, left_columns: Sequence[str], right: int, right_columns: Sequence[str]) -> frozenset:
@@ -399,27 +403,46 @@ def read_draft(payload: dict[str, Any], sent: set[int]) -> tuple[int | None, str
 
 
 def _added(existing: Any, text: str) -> str:
-    """``text`` added to a description already there."""
+    """``text`` put before a description already there, so the start the ask sends holds it."""
     before = existing.strip() if isinstance(existing, str) else ""
     if not before:
         return text
-    return f"{before} {text}" if before[-1] in ".!?" else f"{before}. {text}"
+    return f"{text} {before}" if text[-1] in ".!?" else f"{text}. {before}"
 
 
 def _settled(facts: Iterable[Any]) -> str:
     return "accepted" if all(f.status == ACCEPTED for f in facts) else "waiting"
 
 
-def save_fact(service: SemanticModelService, k: Knowledge, place: Place, text: str) -> str:
-    """Write ``text`` at ``place`` as the person: ``accepted`` when it counts at once, else ``waiting``."""
+def source_comment(question: str | None, drafted: bool = False) -> str:
+    """The comment a fact or a join saved from an answer carries into its history: the question the answer was to, and
+    that AI drafted the words when it did."""
+    asked = " ".join((question or "").split())[:QUESTION_CHARS]
+    said = f"From the answer to: {asked}" if asked else "From an answer."
+    return f"{said} The words were drafted by AI." if drafted else said
+
+
+def _read_chars(kind: str) -> int:
+    """How much of the text at a place of ``kind`` the ask sends a model."""
+    from flowfile_core.assistant import ask
+
+    return ask.INSTRUCTION_CHARS if kind == "schema" else ask.DESCRIPTION_CHARS
+
+
+def save_fact(
+    service: SemanticModelService, k: Knowledge, place: Place, text: str, *, comment: str | None = None
+) -> tuple[str, bool]:
+    """Write ``text`` first at ``place`` as the person, with ``comment`` in its history: ``accepted`` when it counts
+    at once, else ``waiting``, and whether the text there is now longer than the ask sends a model."""
     table = k.tables[place.table_id]
     snap, _scope = service.snapshot(table.namespace_id, accepted_only=True)
     if place.kind == "schema":
         before = snap.value("ai_instructions")
-        after = f"{before.rstrip()}\n{text}" if isinstance(before, str) and before.strip() else text
-        service.update_model(table.namespace_id, s.SemanticModelUpdate(ai_instructions=after))
+        after = f"{text}\n{before.strip()}" if isinstance(before, str) and before.strip() else text
+        service.update_model(table.namespace_id, s.SemanticModelUpdate(ai_instructions=after), comment=comment)
         now, _scope = service.snapshot(table.namespace_id, accepted_only=True)
-        return "accepted" if now.value("ai_instructions") == after else "waiting"
+        status = "accepted" if now.value("ai_instructions") == after else "waiting"
+        return status, len(" ".join(after.split())) > _read_chars(place.kind)
     shown = snap.table(table.key)
     if place.kind == "column":
         column = shown.column(place.column) if shown is not None else None
@@ -430,7 +453,8 @@ def save_fact(service: SemanticModelService, k: Knowledge, place: Place, text: s
     else:
         value = _added(shown.description if shown is not None else None, text)
         proposal = s.TableProposal(kind="table", table_id=table.id, attribute="description", value=value)
-    return _settled(service.propose(table.namespace_id, [proposal]))
+    status = _settled(service.propose(table.namespace_id, [proposal], comment=comment))
+    return status, len(" ".join(value.split())) > _read_chars(place.kind)
 
 
 def _clean_name(text: str) -> str:
@@ -457,8 +481,9 @@ def _join_name(join: Join, taken: set[str]) -> str:
     return name
 
 
-def remember(service: SemanticModelService, k: Knowledge, join: Join) -> str:
-    """Propose ``join`` as the person through the service's join check; one the model holds is not proposed again."""
+def remember(service: SemanticModelService, k: Knowledge, join: Join, *, comment: str | None = None) -> str:
+    """Propose ``join`` as the person through the service's join check, with ``comment`` in its history; one the
+    model holds is not proposed again."""
     if join.known is not None:
         return "accepted" if join.known == ACCEPTED else "waiting"
     proposal = s.JoinProposal(
@@ -469,7 +494,7 @@ def remember(service: SemanticModelService, k: Knowledge, join: Join) -> str:
         from_columns=list(join.from_columns),
         to_columns=list(join.to_columns),
     )
-    return _settled(service.propose(join.from_table.namespace_id, [proposal]))
+    return _settled(service.propose(join.from_table.namespace_id, [proposal], comment=comment))
 
 
 def _now() -> datetime:
@@ -483,7 +508,9 @@ def _sources(entries: Iterable[dict[str, Any]]) -> tuple[frozenset[int], frozens
 
 
 def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]) -> list[RightAnswer]:
-    """The owner's answers judged right over exactly these tables and files, newest first."""
+    """The owner's answers judged right over exactly these tables and files, newest first. Left out: one whose
+    question or kept code depends on today's date (:func:`_depends_on_today`), and one whose kept code an answer of
+    theirs judged not right after it ran too (Run again of it, or the same code asked again)."""
     wanted = (frozenset(int(t) for t in table_ids), frozenset(str(f) for f in files))
     now = _now()
     with get_db_context() as db:
@@ -492,13 +519,13 @@ def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]
             .filter(
                 AssistantTask.owner_id == owner_id,
                 AssistantTask.kind == "ask",
-                AssistantTask.verdict == "right",
+                AssistantTask.verdict.in_(("right", "not_right")),
                 AssistantTask.expires_at > now,
             )
             .order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc())
             .all()
         )
-        if not rows:
+        if not any(row.verdict == "right" for row in rows):
             return []
         unexpired = AssistantScratchFlow.expires_at.is_(None) | (AssistantScratchFlow.expires_at > now)
         flows: dict[int, AssistantScratchFlow] = {}
@@ -508,14 +535,23 @@ def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]
             .order_by(AssistantScratchFlow.id)
         ):
             flows[flow.task_id] = flow
+        rejected: dict[str, datetime] = {}
+        for row in rows:
+            flow = flows.get(row.id)
+            if row.verdict == "not_right" and flow is not None and flow.code:
+                at = row.verdict_at or datetime.min
+                rejected[flow.code] = max(rejected.get(flow.code, at), at)
         out = []
         for row in rows:
             flow = flows.get(row.id)
             question = json.loads(row.request_json or "{}").get("question")
-            if flow is None or not flow.code or not isinstance(question, str):
+            if row.verdict != "right" or flow is None or not flow.code or not isinstance(question, str):
                 continue
-            if _sources(json.loads(flow.tables_json or "[]")) == wanted:
-                out.append(RightAnswer(row.task_uuid, question, flow.code))
+            if _sources(json.loads(flow.tables_json or "[]")) != wanted or _depends_on_today(question, flow.code):
+                continue
+            if rejected.get(flow.code, datetime.min) > (row.verdict_at or datetime.min):
+                continue
+            out.append(RightAnswer(row.task_uuid, question, flow.code, row.verdict_at))
         return out
 
 
@@ -527,6 +563,12 @@ def examples_for(owner_id: int, table_ids: Iterable[int], files: Iterable[str]) 
 
 def _same_words(text: str) -> str:
     return " ".join(text.split()).casefold()
+
+
+def _depends_on_today(question: str, code: str) -> bool:
+    """Whether a question names a period relative to today ("last month", "this year"), or kept code holds a date or
+    a year (:func:`_dated`)."""
+    return bool(_TODAY_WORDS.search(_same_words(question))) or _dated(code)
 
 
 def _dated(code: str) -> bool:
@@ -547,10 +589,9 @@ def _dated(code: str) -> bool:
 
 def same_question(owner_id: int, question: str, table_ids: Iterable[int], files: Iterable[str]) -> RightAnswer | None:
     """The owner's newest answer judged right to the same question (case and extra spaces aside) over the same
-    sources, or ``None``. A question about a period relative to today ("last month", "this year") is never answered
-    again from kept code, nor is a kept answer whose code holds a date or a year."""
+    sources, as :func:`_right_answers` keeps them, or ``None``. A question about a period relative to today ("last
+    month", "this year") finds none."""
     asked = _same_words(question)
     if _TODAY_WORDS.search(asked):
         return None
-    right = _right_answers(owner_id, table_ids, files)
-    return next((a for a in right if _same_words(a.question) == asked and not _dated(a.code)), None)
+    return next((a for a in _right_answers(owner_id, table_ids, files) if _same_words(a.question) == asked), None)

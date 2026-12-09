@@ -19,9 +19,12 @@
    are the ones named and no answer frame is typed in, and run behind the source lines by :func:`sandbox.run`. A check
    before the run refuses lines that can state a wrong number without saying so: a last assignment that is not to
    ``answer``, a ``unique`` over some columns that keeps any row, a first or last row kept from a frame not sorted
-   first, rows cut by ``head``, ``sample`` and the like and then grouped with no ``# Assumes:`` line, and a column of
+   first, rows cut by ``head``, ``sample`` and the like and then grouped with no ``# Assumes:`` line, a column of
    the ``answer`` frame made from no column, such as a bare ``ff.lit(...)`` given a name, followed through the
-   variables that hold it; a variable assigned more than once counts as unknown and is refused too (``code_check``).
+   variables that hold it, and a column the Data block lists as text compared with ``<``, ``<=``, ``>`` or ``>=``
+   against text, which compares letter by letter; a variable assigned more than once counts as unknown and is refused
+   too (``code_check``). An ``# Assumes:`` line holding a number the code does not use goes back once; still there
+   after the repair round, it is not shown and an ``assumption`` note says one was left out.
    The ``# Uses:`` lines naming a metric that was sent are kept as ``uses`` when the code names every column the
    metric's expression, filter and time column name, else as ``claims``, the model's words.
 5. One repair round, with feedback made by code: a refusal's or a build error's message and its line within the
@@ -31,7 +34,8 @@
    column name kept back is taken out of the feedback too.
 6. A result of one row whose numbers are 0 or empty is counted back piece by piece (:class:`_Lineage`): when the
    frame an aggregate on its way reads, on either side of a join, or the rows where an ``ff.when`` condition making a
-   column it reads holds, number no rows, the ask ends with ``no_rows_match`` and no number, without a repair round.
+   column it reads holds, number no rows, the ask ends with ``no_rows_match`` and no number, without a repair round;
+   when the last aggregate is a count, 0 is the answer and an ``empty`` note names the step that left no rows.
    A total ``count()`` of a column below the rows it reads skips empty values (``count_skips_empty``, one repair
    round). A run the sandbox's clock stopped ends with ``timeout``, also without a repair round. :func:`rerun` judges
    a run the same way (:func:`_judge`).
@@ -55,11 +59,13 @@ never the earlier result, and the model writes its lines again; :func:`changes` 
 With values off, the literals in those lines and assumptions are masked (:func:`without_literals`), since they may
 have been copied from sample rows.
 
-Before anything is read for the model, a question the person asked before over the same sources, whose answer they
-judged right and whose code is kept, runs that code again with no model call (:func:`_reused`, ``reused`` on the
-task). Otherwise up to three of the person's own answers judged right over the same sources go into the prompt as
-worked examples (:func:`_examples`, ``examples_used`` on the task): the question and the model's lines, masked as a
-follow-up's are with values off, never one that names a kept-back column.
+A question the person asked before over the same sources, whose answer they judged right, is offered, never answered
+from that answer by itself: the ask runs as for a new question, and the task's ``checked_before`` names the checked
+answer (``task_id``, ``judged_at``), which Run again runs (:func:`_checked_before`, :func:`knowledge.same_question`).
+Up to three of the person's own answers judged right over the same sources go into the prompt as worked examples
+(:func:`_examples`, ``examples_used`` on the task): the question and the model's lines, masked as a follow-up's are
+with values off, never one that names a kept-back column. Neither is one whose question or code depends on today's
+date, nor one a later Not right was given to.
 
 :func:`run_task` runs it on the event loop under the wall clock (:func:`model.wall_seconds`) and keeps the outcome on
 the task. Every model call goes through :func:`model.call`.
@@ -215,6 +221,22 @@ _CUT_NUMBER_UNSAID = (
     "holds a number your code does not use, so it is not shown. Say which rows the answer covers with the numbers your "
     "code uses."
 )
+_ASSUMPTION_UNSHOWN = (
+    "Your `# Assumes:` line holds a number your code does not use, so it would not be shown with the answer. Say what "
+    "the answer assumes with the numbers your code uses, or without a number."
+)
+_ASSUMPTION_LEFT_OUT = "The model stated an assumption that is not shown: it held a number the code does not use."
+_TEXT_ORDER = (
+    '`{name}` is text, so `{op}` compares it letter by letter, not as a number or a date: "2025-1-1" comes after '
+    '"2025-03-07". Compare text with `==`, `.is_in([...])` or `.str.starts_with(...)`; use `<`, `<=`, `>` and `>=` '
+    "only on number and date columns."
+)
+_ORDERS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+_TEXT_TYPES = frozenset({"string", "str", "utf8"})
+_COUNTS = frozenset({"count", "len", "n_unique"})
+_NOT_OFFERED = ("read_csv", "read_excel", "scan_parquet", "from_raw_data", "len", "sample")
+"""The calls of Simple build's list the ask leaves out of its own: readers, ``ff.len`` and ``.sample(n)``."""
+_WRITTEN = {"unique": 'unique(["a"], keep="first")'}
 _FED = "rows_fed"
 _USES = re.compile(r"^\s*#\s*Uses:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
 _TYPED_IN = (
@@ -338,7 +360,7 @@ class Outcome:
     changed: str | None = None
     metric: dict[str, Any] | None = None
     metric_query: dict[str, Any] | None = None
-    reused: bool = False
+    checked_before: dict[str, Any] | None = None
     examples_used: int = 0
     sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
@@ -350,11 +372,12 @@ class Outcome:
 
 @functools.cache
 def system_prompt() -> str:
-    """``prompts/assistant_ask.md`` plus the dialect block Simple build's code mode offers, less ``.sample(n)``, whose
-    random rows an answer may not total."""
+    """``prompts/assistant_ask.md`` plus the dialect block of Simple build's code mode as the ask offers it: no
+    reader (the sources are written for the model), no ``ff.len`` (it does not build), no ``.sample(n)`` (random rows
+    an answer may not total), and ``.unique`` with the ``keep`` the check asks for."""
     text = semantic_draft.system_prompt(PROMPT).rstrip()
-    calls = [line for line in code_build.render_dialect_block().splitlines() if not line.startswith("- .sample(")]
-    return f"{text}\n\n## Available calls\n\n" + "\n".join(calls) + "\n"
+    calls = code_build.render_dialect_block(refused=_NOT_OFFERED, signatures=_WRITTEN)
+    return f"{text}\n\n## Available calls\n\n{calls}\n"
 
 
 async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) -> None:
@@ -382,8 +405,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
-    if request.follows is None and await _reused(o, request, user):
-        return o
+    if request.follows is None:
+        o.checked_before = await asyncio.to_thread(_checked_before, user.id, request)
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
@@ -419,6 +442,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         Message(role="user", content=_user_message(request.question, block, sources, about, share, before, examples)),
     ]
     listed = [name for s in sources for name, _ in s.columns]
+    text = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower() in _TEXT_TYPES)
     failure = "no_code"
     empty: str | None = None
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
@@ -430,7 +454,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         except model.ModelUnavailable as exc:
             return o.abstain("model_unavailable", str(exc))
         o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions, o.uses = None, None, None, None, None, [], []
-        o.claims = []
+        o.claims, o.notes = [], []
         code = code_build.extract_code(content)
         if code is None:
             # only an answer object ends the ask; extract_answer returns plain prose as it is
@@ -443,14 +467,17 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             failure, feedback = "no_code", _REPAIR["no_code"]
         else:
             part = code_build.strip_echoed(code, code_build.CanvasContext(block=block))
-            failure, feedback = await _try(o, part, header, user.id, listed, about.metric_columns)
+            repair_left = attempt < code_build.REPAIR_ROUNDS
+            failure, feedback = await _try(o, part, header, user.id, listed, about.metric_columns, text, repair_left)
             if failure is None:
                 o.outcome, o.reason = "answer", None
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
-                o.notes = await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
+                o.notes += await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
                 if empty is not None:
                     o.notes.append(_note("retry", _retried(empty, part)))
+                if _unshown(part) is not None:
+                    o.notes.append(_note("assumption", _ASSUMPTION_LEFT_OUT))
                 return o
             if failure in ("no_rows_match", "timeout"):
                 # the code ran as asked; a repair could only change the question or run as long again
@@ -471,27 +498,17 @@ def _flowframe_code(code: str) -> bool:
     return code.startswith(f"{IMPORT}\n")
 
 
-async def _reused(o: Outcome, request: AskRequest, user: Any) -> bool:
-    """Run again, with no model call, the code of the person's own answer judged right to the same question over the
-    same sources (:func:`knowledge.same_question`); answers whether it gave a sentence. Anything less leaves ``o`` as
-    it was."""
-    tables = [t.id for t in request.tables]
+def _checked_before(user_id: int, request: AskRequest) -> dict[str, Any] | None:
+    """The person's own answer judged right to the same question over the same sources (:func:`knowledge.same_question`)
+    as the card offers it: its task id and when it was judged; ``None`` when there is none."""
     try:
-        found = await asyncio.to_thread(knowledge.same_question, user.id, request.question, tables, request.files)
+        found = knowledge.same_question(user_id, request.question, [t.id for t in request.tables], request.files)
     except Exception:  # noqa: BLE001
         logger.warning("assistant ask: the person's checked answers were not read", exc_info=True)
-        return False
-    if found is None or not _flowframe_code(found.code):
-        return False
-    result = await asyncio.to_thread(sandbox.run, found.code, user.id)
-    reason, _detail, rendered = await asyncio.to_thread(_judge, result, found.code, user.id)
-    if reason is not None or rendered is None or rendered.sentence is None:
-        return False
-    o.outcome, o.reason, o.reused = "answer", None, True
-    o.rows, o.truncated, o.rendered = result.rows, result.truncated, rendered
-    o.code, o.payload, o.assumptions = found.code, result.flowfile_data, _assumptions(found.code)
-    o.notes = await asyncio.to_thread(_code_notes, found.code, user.id, sources_of(request), None)
-    return True
+        return None
+    if found is None:
+        return None
+    return {"task_id": found.task_id, "judged_at": found.judged_at.isoformat() if found.judged_at else None}
 
 
 def _examples(user_id: int, request: AskRequest, sources: int, kept: list[str], share: bool) -> list[tuple[str, str]]:
@@ -555,7 +572,7 @@ async def _from_metric(
     if query.filters and not truncated and _nothing_counted(rows):
         # a filter may match nothing; the code path counts what feeds the number
         return False
-    rendered = render.render(rows, truncated=truncated, node=_sql_node(payload))
+    rendered = render.render(rows, truncated=truncated, node=_sql_node(payload), grain=query.grain)
     if rendered.sentence is None:
         return False
     o.outcome, o.reason = "answer", None
@@ -675,11 +692,20 @@ def _metric_cut(result: Any, query: Any, intent: Any) -> bool:
 
 
 async def _try(
-    o: Outcome, part: str, header: str, user_id: int, listed: list[str], metrics: dict[str, set[str]]
+    o: Outcome,
+    part: str,
+    header: str,
+    user_id: int,
+    listed: list[str],
+    metrics: dict[str, set[str]],
+    text: frozenset[str] = frozenset(),
+    repair_left: bool = False,
 ) -> tuple[str | None, str]:
     """Pre-scan the model's part, run it behind the source lines and render; the reason and feedback when it fails.
     A metric its ``# Uses:`` lines name is kept in ``uses`` when the code names every column the metric's definition
-    names (``metrics``), else in ``claims``."""
+    names (``metrics``), else in ``claims``. ``text`` are the listed text columns the check before the run knows; with
+    a repair round left an ``# Assumes:`` line the number rule drops goes back before the run. The step that left no
+    rows for a count of 0 is the first of ``o.notes``."""
     try:
         code_build.prescan(part, REFUSED_FF_NAMES)
     except code_build.CodeBuildRefusal as refused:
@@ -687,7 +713,9 @@ async def _try(
         return "sandbox_refused", _failed_at(refused.message, refused.line)
     if not any(isinstance(statement, ast.Assign) for statement in ast.parse(part).body):
         return "no_code", "Your lines assign no frame."
-    checked = _checked(part)
+    checked = _checked(part, text)
+    if checked is None and repair_left and (line := _unshown(part)) is not None:
+        checked = _ASSUMPTION_UNSHOWN, line
     if checked is not None:
         o.detail = checked[0]
         return "code_check", f"Your code was not run; line {checked[1]} of your lines: {checked[0]}"
@@ -701,7 +729,7 @@ async def _try(
     o.claims = [m for m in claimed if m not in o.uses]
     line = result.line - offset if result.line and result.line > offset else None
     own = [*listed, *_own_names(part)]
-    reason, detail, rendered = await asyncio.to_thread(_judge, result, script, user_id)
+    reason, detail, rendered, o.notes = await asyncio.to_thread(_judge, result, script, user_id)
     o.detail = detail
     if reason == "sandbox_refused":
         return reason, _failed_at(detail, line)
@@ -721,26 +749,31 @@ async def _try(
 
 def _judge(
     result: sandbox.SandboxResult, script: str, user_id: int
-) -> tuple[str | None, str | None, render.Rendered | None]:
-    """What a sandbox run of ``script`` came to: its reason (``None`` when it answered), the detail kept with it, and
-    the rendered sentence once rows were read. A result of nothing is counted back in the sandbox piece by piece
-    (:meth:`_Lineage.nothing_fed`), and a total count below the rows it reads skips empty values."""
+) -> tuple[str | None, str | None, render.Rendered | None, list[dict[str, str]]]:
+    """What a sandbox run of ``script`` came to: its reason (``None`` when it answered), the detail kept with it, the
+    rendered sentence once rows were read, and the ``empty`` note of a count of 0. A result of nothing is counted back
+    in the sandbox piece by piece (:meth:`_Lineage.empty_step`): no number, unless the last aggregate is a count, whose
+    0 is the answer, with the step that left no rows named. A total count below the rows it reads skips empty values."""
     if result.stopped:
-        return "timeout", result.refusal, None
+        return "timeout", result.refusal, None, []
     if result.refusal:
-        return "sandbox_refused", result.refusal, None
+        return "sandbox_refused", result.refusal, None, []
     if result.error:
-        return ("not_built" if result.flowfile_data is None else "run_failed"), result.error, None
+        return ("not_built" if result.flowfile_data is None else "run_failed"), result.error, None, []
     lineage = None if result.truncated else _Lineage.of(script)
+    notes = []
     if lineage is not None:
-        if _nothing_counted(result.rows) and lineage.nothing_fed(user_id):
-            return "no_rows_match", None, None
+        step = lineage.empty_step(user_id) if _nothing_counted(result.rows) else None
+        if step is not None and not lineage.counts_last():
+            return "no_rows_match", None, None, []
+        if step is not None:
+            notes.append(_note("empty", f"No rows are left {step}, so the count is 0."))
         skipped = lineage.skipped_empty(result.rows, user_id)
         if skipped is not None:
             said = f"The count reads `{skipped}`, which is empty in some of the rows it counts."
-            return "count_skips_empty", said, None
+            return "count_skips_empty", said, None, []
     rendered = render.render(result.rows, truncated=result.truncated, node=result.node_id)
-    return rendered.reason, None, rendered
+    return rendered.reason, None, rendered, notes
 
 
 def without_kept(text: str, names: list[str]) -> str:
@@ -834,11 +867,12 @@ def _method_call(node: Any, *names: str) -> bool:
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in names
 
 
-def _checked(part: str) -> tuple[str, int] | None:
+def _checked(part: str, text: frozenset[str] = frozenset()) -> tuple[str, int] | None:
     """What the check before the run refuses, with its line in the model's lines: a last assignment that is not to
     ``answer`` (the frame the sandbox reads), a ``unique`` over some columns that may keep any row, a first or last
-    row kept from a frame not sorted first, rows cut by ``head`` and then grouped with no ``# Assumes:`` line, or a
-    column of the ``answer`` frame made from no column (:func:`_typed_in`)."""
+    row kept from a frame not sorted first, rows cut by ``head`` and then grouped with no ``# Assumes:`` line, a
+    column of the ``answer`` frame made from no column (:func:`_typed_in`), or one of the ``text`` columns compared
+    with ``<``, ``<=``, ``>`` or ``>=`` against text (:func:`_text_ordered`)."""
     tree = ast.parse(part)
     last = next((s for s in reversed(tree.body) if isinstance(s, ast.Assign)), None)
     if last is not None and [ast.unparse(t) for t in last.targets] != ["answer"]:
@@ -863,7 +897,34 @@ def _checked(part: str) -> tuple[str, int] | None:
     typed = _typed_in(tree.body)
     if typed is not None:
         return _TYPED_IN.format(name=typed[0]), typed[1]
+    for node in ast.walk(tree):
+        ordered = _text_ordered(node, text)
+        if ordered is not None:
+            return _TEXT_ORDER.format(name=ordered[0], op=ordered[1]), node.lineno
     return None
+
+
+def _text_ordered(node: ast.AST, text: frozenset[str]) -> tuple[str, str] | None:
+    """The column and the operator of a comparison by order (``<``, ``<=``, ``>``, ``>=``) between one of the
+    ``text`` columns, as ``ff.col("name")``, and text written into the code, either way round."""
+    if not isinstance(node, ast.Compare):
+        return None
+    sides = [node.left, *node.comparators]
+    for op, left, right in zip(node.ops, sides, sides[1:], strict=False):
+        if type(op) not in _ORDERS:
+            continue
+        for column, other in ((left, right), (right, left)):
+            name = _plain_column(column)
+            if name in text and _text_literal(other):
+                return name, _ORDERS[type(op)]
+    return None
+
+
+def _text_literal(node: ast.expr) -> bool:
+    """A text written into the code: ``"x"`` or ``ff.lit("x")``."""
+    if _method_call(node, "lit") and len(node.args) == 1:
+        node = node.args[0]
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
 def _kept_by_order(node: ast.AST) -> tuple[str, ast.expr] | None:
@@ -1236,15 +1297,31 @@ class _Lineage:
         i, _agg, frame = self.aggregates[0]
         return self.count(self.cut(i, frame), user_id)
 
-    def nothing_fed(self, user_id: int) -> bool:
-        """Whether a piece a result of nothing is made from holds no rows: the frame an aggregate reads, on either
-        side of a join, or for a condition that makes a column an aggregate reads, the rows where it holds."""
-        cuts = [self.cut(i, frame) for i, _agg, frame in self.aggregates]
+    def empty_step(self, user_id: int) -> str | None:
+        """Where a result of nothing lost its rows, in words for its note: the first piece it is made from that holds
+        no rows (the frame an aggregate reads, on either side of a join, named by the line that makes it; or for a
+        condition that makes a column an aggregate reads, the rows where it holds); ``None`` when each holds rows."""
+        pieces: dict[str, str] = {}
+        for i, _agg, frame in self.aggregates:
+            at = _bound_at(self.body, i, frame.id) if isinstance(frame, ast.Name) else None
+            line = ast.unparse(self.body[at] if at is not None else frame)
+            pieces.setdefault(self.cut(i, frame) or "", f"after `{one_line(line, NOTE_CHARS)}`")
         for i, receiver, condition, name in self.whens:
             if name in self.read:
                 held = ast.Call(ast.Attribute(receiver, "filter", ast.Load()), [condition], [])
-                cuts.append(self.cut(i, held))
-        return any(self.count(cut, user_id) == 0 for cut in list(dict.fromkeys(c for c in cuts if c))[:_PIECES])
+                said = f"where `{one_line(ast.unparse(condition), NOTE_CHARS)}` holds"
+                pieces.setdefault(self.cut(i, held) or "", said)
+        pieces.pop("", None)
+        return next((said for cut, said in list(pieces.items())[:_PIECES] if self.count(cut, user_id) == 0), None)
+
+    def counts_last(self) -> bool:
+        """Whether every column the last aggregate on the way makes is a count (``count``, ``len``, ``n_unique``),
+        whose 0 over no rows is the answer."""
+        if not self.aggregates:
+            return False
+        _i, agg, _frame = self.aggregates[0]
+        items = _items(agg, self.assigned)
+        return bool(items) and all(expr is not None and _counts(expr) for _name, expr in items)
 
     def skipped_empty(self, rows: pl.DataFrame, user_id: int) -> str | None:
         """The column a total's ``count()`` reads when the result's count is below the rows that aggregate reads."""
@@ -1267,6 +1344,15 @@ class _Lineage:
         before = self.count(self.cut(i, join.func.value), user_id)
         after = self.count(self.cut(i, join), user_id)
         return (after, before) if before is not None and after is not None and after > before else None
+
+
+def _counts(expr: ast.expr) -> bool:
+    """Whether an aggregate expression is a count: ``ff.col("x").count()``, ``.n_unique()`` or ``ff.len()``, with or
+    without an alias."""
+    node = expr
+    while _method_call(node, "alias"):
+        node = node.func.value
+    return _method_call(node, *_COUNTS)
 
 
 def _counted_column(expr: ast.expr) -> str | None:
@@ -1860,16 +1946,27 @@ def _sample_text(s: _Source) -> str:
     return f"### {s.var}\n" + "\n".join(rows)
 
 
-def _assumptions(part: str) -> list[str]:
-    """The ``# Assumes:`` lines of the code, each cut to :data:`NOTE_CHARS`; one holding a number that is not a
-    literal of the code is dropped."""
+def _stated(part: str) -> list[tuple[str, int, bool]]:
+    """Each ``# Assumes:`` line of the code, cut to :data:`NOTE_CHARS`, with its line and whether it is shown: one
+    holding a number that is not a literal of the code is not."""
     literals = _literal_numbers(part)
     out = []
     for match in _ASSUMES.finditer(part):
         text = match.group(1).strip()[:NOTE_CHARS]
-        if text and all(_number(token) in literals for token in _NUMBER.findall(text)):
-            out.append(text)
+        if text:
+            shown = all(_number(token) in literals for token in _NUMBER.findall(text))
+            out.append((text, part.count("\n", 0, match.start(1)) + 1, shown))
     return out
+
+
+def _assumptions(part: str) -> list[str]:
+    """The ``# Assumes:`` lines of the code that are shown (:func:`_stated`)."""
+    return [text for text, _line, shown in _stated(part) if shown]
+
+
+def _unshown(part: str) -> int | None:
+    """The line of the first ``# Assumes:`` line that is not shown (:func:`_stated`), or ``None``."""
+    return next((line for _text, line, shown in _stated(part) if not shown), None)
 
 
 def _number(token: str) -> float:
@@ -1927,14 +2024,21 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
 
 
 def rerun(task_id: int, user_id: int, code: str) -> None:
-    """Run an answer's kept code again in the sandbox and write the sentence from today's rows; no model is called."""
+    """Run an answer's kept code again in the sandbox and write the sentence from today's rows, with this run's step
+    that left no rows for a count of 0; no model is called."""
     result = sandbox.run(code, user_id)
-    reason, detail, rendered = _judge(result, code, user_id)
+    reason, detail, rendered, empty = _judge(result, code, user_id)
     answered = rendered is not None and rendered.sentence is not None
     outcome = "answer" if answered else "refused" if reason == "sandbox_refused" else "abstain"
     rows = result.rows if rendered is not None else None
     state = {**_state(rendered if answered else None), **tasks.reason_fields(REASONS, reason)}
-    tasks.keep_rerun(task_id, outcome=outcome, state=state, result=_result(rows, result.truncated, detail))
+    tasks.keep_rerun(
+        task_id,
+        outcome=outcome,
+        state=state,
+        result=_result(rows, result.truncated, detail),
+        empty=empty if answered else [],
+    )
 
 
 def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
@@ -1956,7 +2060,7 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
         if query.filters and not truncated and _nothing_counted(rows):
             reason = "no_rows_match"
         else:
-            rendered = render.render(rows, truncated=truncated, node=_sql_node(kept.payload))
+            rendered = render.render(rows, truncated=truncated, node=_sql_node(kept.payload), grain=query.grain)
             metric = {"name": result.metric.name, "version": result.metric.version}
     answered = rendered is not None and rendered.sentence is not None
     reason = None if answered else rendered.reason if rendered is not None else reason
@@ -2005,7 +2109,7 @@ def _keep(task_id: int, o: Outcome) -> None:
         "changed": o.changed if answered else None,
         "metric": o.metric if answered else None,
         "metric_query": o.metric_query if answered else None,
-        "reused": o.reused,
+        "checked_before": o.checked_before,
         "examples_used": o.examples_used,
     }
     tasks.finish(

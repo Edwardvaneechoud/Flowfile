@@ -2,9 +2,11 @@
 provider: a whole pick is the answer, with the metric on the task, its rows and no model-written code; a pick that
 drops a filter falls through to the code path; a question that names a file never tries the metric; the flow behind a
 metric answer is catalog readers into one SQL Query node, and Run again runs the metric with no model call; a metric
-named only by closeness and a count of nothing under a filter fall through; a metric the code does not follow is the
+named only by closeness and a count of nothing under a filter fall through, the count then 0 with the step that left
+no rows named; a metric by month reads its periods as months, run again too; a metric the code does not follow is the
 model's claim."""
 
+from datetime import date
 from pathlib import Path
 
 import polars as pl
@@ -12,7 +14,7 @@ import pytest
 
 from flowfile_core import flow_file_handler
 from tests.assistant.test_ask import GOOD, SALES, _ask, _proposed, _py, _recorder
-from tests.semantic.world import build_world, drop_world, say
+from tests.semantic.world import add_table, build_world, drop_world, say
 
 REVENUE = '{"metric": "revenue", "dimensions": [], "filters": []}'
 
@@ -126,7 +128,9 @@ def test_a_metric_name_matched_only_by_closeness_falls_through_to_the_code(clien
     assert (task["outcome"], task["sentence"]) == ("answer", "total is 40.00.")
 
 
-def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_finds_no_rows(client, monkeypatch, world):
+def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_counts_0_naming_the_empty_step(
+    client, monkeypatch, world
+):
     count = {"kind": "metric", "table_id": world.orders_id, "name": "order_count", "expression": "COUNT(order_id)"}
     _proposed(client, world.sales_id, count)
     picked = '{"metric": "order_count", "filters": [{"field": "amount", "op": ">", "value": 1000}]}'
@@ -139,7 +143,25 @@ def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_finds_no_row
     task = _ask(client, question="How many orders above 1000?", table_ids=[world.orders_id])
 
     assert len(recorder.calls) == 2 and task["metric"] is None and task["sent"]["calls"] == ["metric", "ask"]
-    assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "no_rows_match", None)
+    assert (task["outcome"], task["reason"], task["sentence"]) == ("answer", None, "orders is 0.")
+    step = "No rows are left after `big = orders.filter(ff.col('amount') > 1000)`, so the count is 0."
+    assert task["notes"] == [{"kind": "empty", "text": step}]
+
+
+def test_a_metric_by_month_reads_each_period_as_a_month_and_so_does_run_again(client, monkeypatch, world):
+    days = pl.DataFrame({"day": [date(2025, 1, 3), date(2025, 1, 20), date(2025, 2, 4)], "amount": [5.0, 7.5, 12.0]})
+    daily_id = add_table(world, world.sales_id, "daily", days, owner_id=1)
+    metric = {"kind": "metric", "table_id": daily_id, "name": "takings", "expression": "SUM(amount)"}
+    _proposed(client, world.sales_id, {**metric, "time_column": "day"})
+    recorder = _recorder(monkeypatch, ['{"metric": "takings", "dimensions": [], "filters": [], "grain": "month"}'])
+
+    task = _ask(client, question="Takings per month?", table_ids=[daily_id])
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun")
+
+    assert task["metric"]["name"] == "takings", task
+    assert "January 2025" in task["sentence"] and "1 January" not in task["sentence"], task["sentence"]
+    assert again.status_code == 200 and again.json()["sentence"] == task["sentence"]
+    assert len(recorder.calls) == 1
 
 
 def test_a_metric_the_code_does_not_follow_is_the_models_claim_not_a_use(client, monkeypatch, world):
