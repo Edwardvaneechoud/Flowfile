@@ -11,10 +11,10 @@
         aria-hidden="true"
         @click="railDrawerOpen = false"
       ></div>
-      <div class="app-layout__page">
+      <div ref="pageEl" class="app-layout__page">
         <router-view />
       </div>
-      <AssistantDock v-if="!presentation.presenting" />
+      <AssistantDock v-if="!presentation.presenting" :page="pageEl" />
     </div>
 
     <!-- Force password change modal -->
@@ -114,6 +114,7 @@ onMounted(() => {
 });
 
 const showPasswordModal = ref(false);
+const pageEl = ref<HTMLElement | null>(null);
 
 const mustShowPasswordModal = computed(() => {
   return authStore.mustChangePassword && !authService.isInDesktopMode();
@@ -142,6 +143,7 @@ const handlePasswordChanged = () => {
   flex-direction: column;
 
   &__content {
+    position: relative;
     display: flex;
     flex-grow: 1;
     min-height: 0;
@@ -160,6 +162,7 @@ const handlePasswordChanged = () => {
   }
 
   &__page {
+    order: 1;
     flex-grow: 1;
     overflow-y: auto;
   }
