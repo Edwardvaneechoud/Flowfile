@@ -290,7 +290,7 @@ def _rerun(user: Any, task_uuid: str) -> None:
     if kept.metric_query is not None:
         ask.rerun_metric(kept, user)
     else:
-        ask.rerun(kept.task_id, user.id, kept.code)
+        ask.rerun(kept.task_id, user.id, kept.code, kept.tables, kept.question)
 
 
 @router.post("/tasks/{task_id}/rerun", response_model=TaskOut)

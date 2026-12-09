@@ -10,8 +10,14 @@ judged right is offered and asked again, never answered from it by itself; a sha
 no number; a
 count of a column with empty values goes back; a second try after no rows says what changed; code writes its own
 notes; an assumption holding a number the code does not use goes back once, then is noted as left out; a reply in
-words holding a number is not shown; the checks before the run; and the ask's call list offers no call it refuses."""
+words holding a number is not shown; the checks before the run; and the ask's call list offers no call it refuses.
+Then each class the second review named: a zero over a value no row has however it is written, a script narrowed to
+one name per step, the reader of the empty piece, the earliest empty step, the retry line after any refusal, a count
+with empty values grouped or renamed, a join that repeats either side, a metric's aggregate and filter, the join
+line's sides, Run again counting again, a head the answer is read from, a period relative to today, text of one
+length, a pivot, the rows line, an example's source order and the notes' clock."""
 
+import functools
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -676,7 +682,7 @@ def test_code_notes_say_the_sheet_read_the_rows_covered_the_join_and_a_join_that
         ("sheet", "Read the first sheet of the workbook orders.xlsx, '2024'."),
         ("rows", "Covers only the first 2 rows of orders."),
         ("join", "Joined orders to items on order_id = order_id (not an approved join)."),
-        ("fan_out", "This join returns more rows than top has (4 for 2), and a sum follows it."),
+        ("fan_out", "After this join a row of top appears more than once: 4 rows for 2."),
     ]
 
 
@@ -697,7 +703,10 @@ def test_an_assumption_holding_a_number_the_code_does_not_use_goes_back_once_the
     repair = _repair_prompt(recorder)
     assert len(recorder.calls) == 2 and f"line 2 of your lines: {ask._ASSUMPTION_UNSHOWN}" in repair
     assert (task["sentence"], task["assumptions"]) == ("total is 70.00.", [])
-    assert task["notes"] == [{"kind": "assumption", "text": ask._ASSUMPTION_LEFT_OUT}]
+    assert task["notes"] == [
+        {"kind": "retry", "text": "The first try was sent back for its `# Assumes:` line. The steps are the same."},
+        {"kind": "assumption", "text": ask._ASSUMPTION_LEFT_OUT},
+    ]
 
 
 def test_an_answer_in_words_holding_a_number_the_data_block_does_not_hold_is_not_shown(client, monkeypatch, tmp_path):
@@ -764,3 +773,336 @@ def test_a_number_in_a_column_name_does_not_back_an_assumption():
     named = 'top = orders.with_columns(ff.col("amount").alias("top_99"))\n# Assumes: the top 99 customers\nanswer = top'
 
     assert ask._assumptions(named) == []
+
+
+SHOP = {
+    "orders": pl.DataFrame(
+        {
+            "order_id": [1, 2, 3, 4, 5, 6],
+            "customer_id": [1, 1, 2, 3, 3, 4],
+            "city": ["Qorvath", "Lindmere", "Qorvath", "Tessaly", "Kelth", "Lindmere"],
+            "amount": [40.0, 25.0, 10.0, 5.0, 12.5, 7.5],
+            "status": ["P", "P", "C", "R", "P", "R"],
+        }
+    ),
+    "items": pl.DataFrame({"order_id": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6], "sku": [f"s{i}" for i in range(12)]}),
+    "customers": pl.DataFrame(
+        {
+            "customer_id": [1, 2, 3, 4],
+            "email": ["a@x.org", None, "c@x.org", None],
+            "segment": ["K", "K", "S", "S"],
+        }
+    ),
+}
+
+
+def _shop(tmp_path, *names: str) -> dict[str, str]:
+    """The shop's files, written as CSV, by the variable each source line gives them."""
+    paths = {}
+    for name in names or tuple(SHOP):
+        paths[name] = str(tmp_path / f"{name}.csv")
+        SHOP[name].write_csv(paths[name])
+    return paths
+
+
+def _script(paths: dict[str, str], part: str) -> str:
+    return "\n".join(["import flowfile as ff", *(f"{n} = ff.read_csv({p!r})" for n, p in paths.items()), part])
+
+
+def _judged(script: str, question: str | None = None):
+    return ask._judge(sandbox.run(script, 1), script, 1, question)
+
+
+def _sources(paths: dict[str, str]) -> list:
+    return [
+        ask._Source(var=n, line="", shown={"path": p}, columns=[(c, str(t)) for c, t in SHOP[n].schema.items()])
+        for n, p in paths.items()
+    ]
+
+
+def test_a_share_or_a_conditional_sum_over_a_value_no_row_has_is_no_number_grouped_or_written_another_way(tmp_path):
+    paths = _shop(tmp_path, "orders")
+    when = 'ff.when(ff.col("status") == "refunded").then(1).otherwise(0).alias("is_refunded")'
+    scripts = [
+        f"flagged = orders.with_columns({when})\n"
+        'answer = flagged.group_by(["city"]).agg(ff.col("is_refunded").mean().alias("refunded_share"))',
+        'f = orders.with_columns((ff.col("status") == "refunded").cast(ff.Int64).alias("is_ref"))\n'
+        'answer = f.group_by([]).agg(ff.col("is_ref").sum().alias("refunded_orders"))',
+        f"f = orders.with_columns({when})\n"
+        'g = f.with_columns((ff.col("is_refunded") * ff.col("amount")).alias("ref_amount"))\n'
+        'answer = g.group_by([]).agg(ff.col("ref_amount").sum().alias("refunded_amount"))',
+    ]
+    for part in scripts:
+        reason, detail, rendered, _notes = _judged(_script(paths, part))
+
+        assert (reason, detail, rendered) == ("no_rows_match", "No row of orders has status 'refunded'.", None), part
+
+
+def test_a_script_that_unpacks_frames_or_keeps_a_grouping_in_a_variable_goes_back_to_the_model():
+    total = '.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    unpacked = [
+        f'x, y = orders.with_columns(ff.lit(42).alias("total")), orders\nanswer = x.select(["total"]).head(1)',
+        f"[top] = [orders.head(50)]\nanswer = top{total}",
+        f"top = also = orders.head(50)\nanswer = top{total}",
+    ]
+    for part in unpacked:
+        assert ask._checked(part) == (ask._ONE_NAME, 1), part
+    grouped = 'g = customers.group_by(["segment"])\nanswer = g.agg(ff.col("country").last().alias("country"))'
+    assert ask._checked(grouped) == (ask._GROUP_THEN_AGG, 1)
+
+
+def test_a_sum_over_nothing_is_no_number_when_a_count_stands_on_the_other_side_of_the_join(tmp_path):
+    paths = _shop(tmp_path, "orders")
+    none = 'none = orders.filter((ff.col("status") == "R") & (ff.col("city") == "Kelth"))\n'
+    total = 'total = orders.group_by([]).agg(ff.col("order_id").count().alias("orders"))\n'
+
+    def script(measure: str, name: str) -> str:
+        return _script(
+            paths,
+            f"{none}part = none.group_by([]).agg({measure}.alias({name!r}))\n{total}"
+            f'both = total.join(part, how="cross")\nanswer = both.select([{name!r}])',
+        )
+
+    summed = _judged(script('ff.col("amount").sum()', "refunded_amount"))
+    counted = _judged(script('ff.col("order_id").count()', "refunded_orders"))
+
+    assert summed[:3] == ("no_rows_match", None, None)
+    assert counted[2].sentence == "refunded_orders is 0."
+    step = "No rows are left after `none = orders.filter((ff.col('status') == 'R') & (ff.col('city') == 'Kelth'))`"
+    assert counted[3] == [{"kind": "empty", "text": f"{step}, so the count is 0."}]
+
+
+def test_a_count_of_0_names_the_earliest_empty_step_and_a_value_no_row_has_is_no_number(tmp_path):
+    paths = _shop(tmp_path, "orders")
+    refunded = (
+        'refunded = orders.filter(ff.col("status") == "refunded")\n'
+        'by_city = refunded.group_by(["city"]).agg(ff.col("amount").sum().alias("rev"))\n'
+        'big = by_city.filter(ff.col("rev") > 1000)\n'
+        'answer = big.group_by([]).agg(ff.col("city").count().alias("cities"))'
+    )
+    none = (
+        'big = orders.filter((ff.col("city") == "Qorvath") & (ff.col("amount") > 10000))\n'
+        'answer = big.group_by([]).agg(ff.col("order_id").count().alias("big_orders"))'
+    )
+
+    assert _judged(_script(paths, refunded))[:2] == ("no_rows_match", "No row of orders has status 'refunded'.")
+    reason, _detail, rendered, notes = _judged(_script(paths, none))
+    assert (reason, rendered.sentence) == (None, "big_orders is 0.")
+    step = "after `big = orders.filter((ff.col('city') == 'Qorvath') & (ff.col('amount') > 10000))`"
+    assert notes == [{"kind": "empty", "text": f"No rows are left {step}, so the count is 0."}]
+
+
+def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_what_changed(
+    client, monkeypatch, tmp_path
+):
+    paths = _shop(tmp_path, "orders")
+    total = '.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    _recorder(
+        monkeypatch,
+        [
+            _py(f'paid = orders.filter(ff.col("status") == "P")\nanswer = paid.unique(["customer_id"]){total}'),
+            _py(f"answer = orders{total}"),
+        ],
+    )
+
+    task = _ask(client, question="What did paid orders bring in?", files=[paths["orders"]])
+
+    why = ask.REASONS["code_check"][0]
+    said = f"The first try gave no answer: {why[0].lower()}{why[1:]} Changed since: filter removed, duplicate removal removed."
+    assert (task["sentence"], task["notes"]) == ("total is 100.00.", [{"kind": "retry", "text": said}])
+
+
+def test_a_grouped_count_of_a_column_with_empty_values_and_a_count_renamed_later_go_back_to_the_model(tmp_path):
+    paths = _shop(tmp_path, "customers")
+    grouped = (
+        'answer = customers.group_by(["segment"]).agg(ff.col("email").count().alias("customers"))'
+        '.sort(["customers"], descending=[True])'
+    )
+    renamed = (
+        'c = customers.group_by([]).agg(ff.col("email").count().alias("n"))\n'
+        'answer = c.select([ff.col("n").alias("customers")])'
+    )
+    for part in (grouped, renamed):
+        reason, detail, _rendered, _notes = _judged(_script(paths, part))
+
+        assert reason == "count_skips_empty" and "`email`" in detail, part
+
+
+def test_a_join_that_repeats_the_rows_of_either_side_is_said_whichever_way_it_is_written(tmp_path):
+    paths = _shop(tmp_path, "orders", "items")
+    total = 'answer = j.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))'
+    scripts = [
+        f'j = items.join(orders, left_on="order_id", right_on="order_id", how="left")\n{total}',
+        f'j = orders.join(other=items, on="order_id", how="left")\n{total}',
+    ]
+    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    for part in scripts:
+        notes = ask._code_notes(_script(paths, part), 1, [], None)
+
+        assert {"kind": "fan_out", "text": said} in notes, (part, notes)
+
+
+def test_a_metric_is_used_only_when_the_code_applies_its_aggregate_and_its_filter():
+    columns = {"amount", "status", "order_date"}
+    sorted_by = 'o = kept.sort(["order_date"])\n'
+    mean_not_paid = f'kept = orders.filter(ff.col("status") != "P")\n{sorted_by}answer = o.group_by([]).agg(ff.col("amount").mean().alias("revenue"))'
+    other_value = f'kept = orders.filter(ff.col("status") == "C")\n{sorted_by}answer = o.group_by([]).agg(ff.col("amount").sum().alias("revenue"))'
+    paid = other_value.replace('"C"', '"P"')
+
+    assert not ask._does_metric(mean_not_paid, columns, "SUM(amount)", "status = 'P'")
+    assert not ask._does_metric(other_value, columns, "SUM(amount)", "status = 'P'")
+    assert ask._does_metric(paid, columns, "SUM(amount)", "status = 'P'")
+
+
+def test_the_join_line_names_the_table_that_holds_the_key_and_says_nothing_of_approval_for_a_key_made_on_the_way(
+    tmp_path,
+):
+    paths = _shop(tmp_path)
+    about = ask._About(approved=[("orders", "customers", frozenset({("customer_id", "customer_id")}))])
+    total = 'answer = j.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    through = f'io = items.join(orders, on="order_id", how="inner")\nj = io.join(customers, on="customer_id", how="left")\n{total}'
+    renamed = (
+        'r = orders.rename({"customer_id": "buyer", "order_id": "customer_id"})\n'
+        f'j = r.join(customers, on="customer_id", how="left")\n{total}'
+    )
+
+    joins = [n["text"] for n in ask._code_notes(_script(paths, through), 1, _sources(paths), about) if n["kind"] == "join"]
+    assert "Joined orders to customers on customer_id = customer_id (an approved join)." in joins
+    joins = [n["text"] for n in ask._code_notes(_script(paths, renamed), 1, _sources(paths), about) if n["kind"] == "join"]
+    assert joins == ["Joined orders to customers on customer_id = customer_id."]
+
+
+def test_run_again_counts_again_and_writes_the_join_that_now_repeats_rows(client, monkeypatch, tmp_path):
+    paths = _shop(tmp_path, "orders")
+    items = tmp_path / "items.csv"
+    pl.DataFrame({"order_id": [1, 2, 3, 4, 5, 6], "sku": ["a", "b", "c", "d", "e", "f"]}).write_csv(items)
+    part = (
+        'j = orders.join(items, left_on="order_id", right_on="order_id", how="left")\n'
+        'answer = j.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))'
+    )
+    _recorder(monkeypatch, [_py(part)])
+    task = _ask(client, question="What is the total amount?", files=[paths["orders"], str(items)])
+    assert task["sentence"] == "total_amount is 100.00." and [n["kind"] for n in task["notes"]] == ["join"]
+    SHOP["items"].write_csv(items)
+
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun").json()
+
+    assert again["sentence"] == "total_amount is 200.00."
+    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    assert {"kind": "fan_out", "text": said} in again["notes"] and task["notes"][0] in again["notes"]
+
+
+def test_a_head_the_answer_is_read_from_needs_a_sort_and_a_sorted_one_says_how_many_it_shows_and_the_ties(tmp_path):
+    tied = tmp_path / "tied.csv"
+    pl.DataFrame({"category": [f"cat_{i}" for i in range(12)], "n": [5] * 12}).write_csv(tied)
+
+    assert ask._checked('answer = orders.select(["order_id", "amount"]).head(1)') == (ask._UNSORTED_HEAD, 1)
+    assert ask._checked('answer = orders.select(["city"]).unique().head(3)') == (ask._UNSORTED_HEAD, 1)
+    script = _script({"tied": str(tied)}, 'answer = tied.sort(["n"], descending=[True]).head(3)')
+    assert ask._code_notes(script, 1, [], None) == [
+        {"kind": "rows", "text": "Shows 3 of 12 rows."},
+        {"kind": "ties", "text": "9 more rows tie with the last one shown."},
+    ]
+
+
+def test_a_question_about_a_period_relative_to_today_goes_back_once_then_the_code_says_its_period(
+    client, monkeypatch, tmp_path
+):
+    paths = _shop(tmp_path, "orders")
+    reply = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("revenue"))')
+    recorder = _recorder(monkeypatch, [reply, reply])
+
+    task = _ask(client, question="What is our revenue this year?", files=[paths["orders"]])
+
+    assert len(recorder.calls) == 2 and ask._PERIOD_UNSAID in _repair_prompt(recorder)
+    period = f"The code does not limit the rows by a date column (today is {date.today().isoformat()})."
+    assert task["sentence"] == "revenue is 100.00." and {"kind": "period", "text": period} in task["notes"]
+
+
+def test_text_of_one_length_compares_by_order_and_a_count_of_the_column_asked_about_runs(tmp_path):
+    members = tmp_path / "members.parquet"
+    pl.DataFrame({"id": [1, 2, 3, 4], "joined": ["2024-11-30", "2025-03-07", "2025-07-01", "2025-12-01"]}).write_parquet(
+        members
+    )
+    header = f"import flowfile as ff\nmembers = ff.scan_parquet({str(members)!r})"
+    count = '\nanswer = recent.group_by([]).agg(ff.col("id").count().alias("signups"))'
+    padded = 'day = members.with_columns(ff.col("joined").alias("day"))\nrecent = day.filter(ff.col("day") >= "2025-01-01")'
+    unpadded = 'cutoff = "2025-1-1"\nrecent = members.filter(ff.col("joined") >= cutoff)'
+    text = frozenset({"joined"})
+
+    def checked(part: str):
+        return ask._checked(part, text, functools.partial(ask._lengths_match, header, part, 1))
+
+    assert checked(padded + count) is None
+    assert checked(unpadded + count) == (ask._TEXT_ORDER.format(name="joined", op=">="), 2)
+    paths = _shop(tmp_path, "customers")
+    with_email = _script(paths, 'answer = customers.group_by([]).agg(ff.col("email").count().alias("with_email"))')
+    reason, _detail, rendered, notes = _judged(with_email, "How many customers have an email?")
+    assert (reason, rendered.sentence) == (None, "with_email is 2.")
+    assert notes == [{"kind": "rows", "text": "Counts only the rows where `email` has a value: it is empty in 2 of 4 rows."}]
+
+
+def test_a_pivot_with_an_aggregate_function_is_an_aggregate_for_the_row_cut_and_the_join_that_repeats_rows(tmp_path):
+    paths = _shop(tmp_path, "orders", "items")
+    pivot = 'answer = paid.pivot(on="status", index=["city"], values="amount", aggregate_function="sum")'
+    cut = f'top = orders.head(3)\npaid = top.filter(ff.col("status") == "P")\n{pivot}'
+    joined = f'j = orders.join(items, on="order_id", how="inner")\npaid = j.filter(ff.col("status") == "P")\n{pivot}'
+
+    assert ask._checked(cut) == (ask._CUT_UNSAID, 3)
+    notes = ask._code_notes(_script(paths, joined), 1, [], None)
+    said = "After this join a row of orders appears more than once: 12 rows for 6."
+    assert {"kind": "fan_out", "text": said} in notes
+
+
+def test_the_rows_line_is_left_out_for_a_cut_that_keeps_every_row_and_says_what_a_cut_on_a_lookup_or_a_join_covers(
+    tmp_path,
+):
+    paths = _shop(tmp_path, "orders", "customers")
+    total = '\nanswer = j.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    every = 'j = orders.head(100000)'
+    lookup = 'few = customers.head(2)\nj = orders.join(few, on="customer_id", how="left")'
+    joined = 'j = orders.join(customers, on="customer_id", how="left").head(3)'
+
+    def rows(part: str) -> list[str]:
+        return [n["text"] for n in ask._code_notes(_script(paths, part + total), 1, [], None) if n["kind"] == "rows"]
+
+    assert rows(every) == []
+    assert rows(lookup) == ["Joins on only the first 2 rows of customers."]
+    assert rows(joined) == ["Covers only the first 3 rows of `orders.join(customers, on='customer_id', how='left')`."]
+
+
+def test_an_example_is_used_only_when_its_source_lines_are_the_questions_in_the_same_order(
+    monkeypatch, tmp_path, new_user
+):
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    SALES.write_csv(first)
+    SALES.write_csv(second)
+    signed_in = _signed_in(new_user)
+    client = next(signed_in)
+    try:
+        reply = _py('answer = first.group_by([]).agg(ff.col("amount").sum().alias("total"))')
+        recorder = _recorder(monkeypatch, [reply, reply, reply])
+        task = _ask(client, question="What did the first file sell?", files=[str(first), str(second)])
+        _judged_right(client, task)
+
+        _ask(client, question="And in total?", files=[str(second), str(first)])
+        _ask(client, question="And in total?", files=[str(first), str(second)])
+
+        prompts = [next(m["content"] for m in call if m["role"] == "user") for call in recorder.calls[1:]]
+        assert "## Worked examples" not in prompts[0] and "## Worked examples" in prompts[1]
+    finally:
+        signed_in.close()
+
+
+def test_the_notes_stop_counting_when_their_clock_runs_out_and_the_answer_keeps_its_other_notes(monkeypatch, tmp_path):
+    paths = _shop(tmp_path, "orders", "items")
+    part = (
+        'j = orders.join(items, on="order_id", how="left")\n'
+        'answer = j.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    )
+    about = ask._About()
+    monkeypatch.setattr(ask, "NOTES_SECONDS", 0.0)
+
+    notes = ask._code_notes(_script(paths, part), 1, _sources(paths), about)
+
+    assert notes == [{"kind": "join", "text": "Joined orders to items on order_id = order_id (not an approved join)."}]

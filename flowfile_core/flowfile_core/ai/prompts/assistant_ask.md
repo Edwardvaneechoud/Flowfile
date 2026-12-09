@@ -32,6 +32,8 @@ You answer a person's question about their data by writing a short Python script
 - A single total over all rows: `answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))`. Do not use `.select(ff.col(...).sum())` or `.sum()` on a frame.
 - To count rows, count a column: `ff.col("order_id").count().alias("orders")`. Do not use `ff.len()`.
 - `.count()` skips empty values: it counts the rows where the column has a value. To count rows, count a column that is never empty, such as an id; to count the rows that have a value, such as customers with an email, filter with `.is_not_null()` first and count an id.
+- `.n_unique()` counts an empty value as one more value: to count the different values a column holds, filter with `.is_not_null()` first.
+- Write `.agg(...)` straight after `.group_by(...)` in the same step, and assign each step to one name: never keep a grouping in a variable, and never assign two frames in one line.
 - When the question asks for two things, such as a total and an average, keep both in the `answer` frame; if you answer only part of it, say which part in an `# Assumes:` line.
 - Inside `.agg(...)` use plain aggregations only: `ff.col("x").sum()`, `.mean()`, `.min()`, `.max()`, `.count()`, `.n_unique()`, `.median()`, `.first()`, `.last()`, each with `.alias(...)`. To round or to divide one aggregate by another, aggregate first, then add a column in the next step: `share = totals.with_columns((ff.col("paid") / ff.col("orders")).alias("paid_share"))`.
 - Answer the question asked: when it asks for a share, a rate, an average or a difference, the `answer` frame holds that number, not the counts it was made from.

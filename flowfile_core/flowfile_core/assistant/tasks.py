@@ -196,11 +196,12 @@ def keep_rerun(
     outcome: str,
     state: dict[str, Any],
     result: dict[str, Any] | None,
-    empty: Sequence[dict[str, str]] = (),
+    notes: Sequence[dict[str, str]] = (),
+    replaces: frozenset[str] = frozenset({"empty"}),
 ) -> None:
     """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now. A verdict stays, and
-    the state says it was given before this run (``judged_before_rerun``). The step that left no rows is this run's
-    (``empty``): an ``empty`` note an earlier run wrote is replaced, the other notes stay."""
+    the state says it was given before this run (``judged_before_rerun``). The notes of the kinds this run counts
+    again (``replaces``) are this run's (``notes``): those an earlier run wrote are replaced, the other notes stay."""
     _checked(outcome, contract.OUTCOMES, "outcome")
     _checked(state.get("reason"), contract.REASONS, "reason")
     with get_db_context() as db:
@@ -209,8 +210,8 @@ def keep_rerun(
             return
         kept = json.loads(task.state_json or "{}")
         kept.update(state)
-        if empty or "notes" in kept:
-            kept["notes"] = [*empty, *(n for n in kept.get("notes") or [] if n.get("kind") != "empty")]
+        if notes or "notes" in kept:
+            kept["notes"] = [*notes, *(n for n in kept.get("notes") or [] if n.get("kind") not in replaces)]
         if task.verdict is not None:
             kept["judged_before_rerun"] = True
         task.outcome, task.state_json = outcome, json.dumps(kept)

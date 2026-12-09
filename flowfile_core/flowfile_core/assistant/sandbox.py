@@ -14,8 +14,9 @@ The desktop form. :func:`run` takes the code and the person it runs for and answ
 5. One capped read (``bounded.capped_rows``) of the frame the code's last assignment binds, or of the aggregate a
    caller's ``plan`` builds over it.
 
-A timer stops the run and the read once :data:`WALL_SECONDS` have passed since the call began; the result then says
-``stopped``. Where sharing is on, the frame's catalog lookups check no grant, so the sandbox refuses to run there.
+A timer stops the run and the read once :data:`WALL_SECONDS` (or the shorter ``wall`` a caller gives) have passed since
+the call began; the result then says ``stopped``. Where sharing is on, the frame's catalog lookups check no grant, so
+the sandbox refuses to run there.
 """
 
 from __future__ import annotations
@@ -94,12 +95,16 @@ class SandboxResult:
     stopped: bool = False
 
 
-def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS, plan: Plan | None = None) -> SandboxResult:
+def run(
+    code: str, user_id: int, *, rows: int = DEFAULT_ROWS, plan: Plan | None = None, wall: float | None = None
+) -> SandboxResult:
     """Run the FlowFrame ``code`` for ``user_id`` and read at most ``rows`` (at most :data:`MAX_ROWS`) of the frame
-    its last assignment binds; with ``plan``, of the plan it builds from that frame and its schema."""
+    its last assignment binds; with ``plan``, of the plan it builds from that frame and its schema. ``wall`` is a
+    shorter clock for this call, never a longer one than :data:`WALL_SECONDS`."""
     if sharing.sharing_enabled():
         return SandboxResult(refusal=_ON_A_SERVER)
     started = time.monotonic()
+    limit = WALL_SECONDS if wall is None else min(wall, WALL_SECONDS)
     code = code_build.ensure_import(code)
     try:
         code_build.prescan(code, REFUSED_FF_NAMES)
@@ -120,7 +125,7 @@ def run(code: str, user_id: int, *, rows: int = DEFAULT_ROWS, plan: Plan | None 
     if node_id is None:
         refusal = f"`{name}` is not a frame; assign the answer last"
         return SandboxResult(refusal=refusal, flowfile_data=built.flowfile_data)
-    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan)
+    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan, limit)
     return replace(result, node_id=node_id, flowfile_data=built.flowfile_data)
 
 
@@ -203,13 +208,20 @@ class _Clock:
 
 
 def _run_graph(
-    flowfile_data: dict[str, Any], node_id: int, user_id: int, n: int, started: float, plan: Plan | None = None
+    flowfile_data: dict[str, Any],
+    node_id: int,
+    user_id: int,
+    n: int,
+    started: float,
+    plan: Plan | None = None,
+    wall: float | None = None,
 ) -> SandboxResult:
     """Build the payload on a graph that lives for the call, run it and read ``n`` rows of node ``node_id``, or of
-    ``plan`` over it."""
-    took = f"The run took longer than {WALL_SECONDS:.0f} seconds and was stopped"
+    ``plan`` over it, stopped once ``wall`` seconds (:data:`WALL_SECONDS` when not given) have passed."""
+    wall = WALL_SECONDS if wall is None else wall
+    took = f"The run took longer than {wall:.0f} seconds and was stopped"
     stopped = SandboxResult(refusal=took, stopped=True)
-    remaining = WALL_SECONDS - (time.monotonic() - started)
+    remaining = wall - (time.monotonic() - started)
     if remaining <= 0:
         return stopped
     info = _flowfile_data_to_flow_information(schemas.FlowfileData.model_validate(flowfile_data))
