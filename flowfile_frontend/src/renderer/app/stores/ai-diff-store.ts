@@ -97,7 +97,7 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
         return {
           kind: "drift",
           status: 409,
-          message: `Graph changed since this diff was staged — ${candidate.missing_node_ids.length} node id(s) no longer exist.`,
+          message: `The flow changed since this was staged: ${candidate.missing_node_ids.length} node id(s) are gone.`,
           missingNodeIds: candidate.missing_node_ids,
         };
       }
@@ -117,8 +117,7 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
         return {
           kind: "inconsistent",
           status: 422,
-          message:
-            "This proposed change is inconsistent — a connection references a node id that doesn't exist. Reject and ask the agent to retry.",
+          message: "A connection here names a node that does not exist. Reject it and ask again.",
           missingEndpoints,
         };
       }
@@ -140,9 +139,7 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
 };
 
 const STALE_NOTICE_TIMEOUT_MS = 6000;
-const STALE_NOTICE_MESSAGE =
-  "This proposed change is no longer available — the backend lost track of it. " +
-  "Ask the agent again if you still want the change.";
+const STALE_NOTICE_MESSAGE = "This change is no longer available. Ask the agent again.";
 
 export const useAiDiffStore = defineStore("aiDiff", () => {
   const currentDiff = ref<GraphDiffPayload | null>(null);

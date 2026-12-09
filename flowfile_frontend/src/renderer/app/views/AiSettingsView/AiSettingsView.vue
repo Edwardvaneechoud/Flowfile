@@ -34,14 +34,12 @@
                       </el-button>
                     </div>
                     <p class="hint-text">
-                      This enables AI for the running process. To persist across restarts, add
-                      <code>FEATURE_FLAG_AI=true</code> to your <code>.env</code> file.
+                      Turns AI on until restart. To keep it on, add
+                      <code>FEATURE_FLAG_AI=true</code> to <code>.env</code>.
                     </p>
                   </template>
                   <template v-else>
-                    <p class="hint-text">
-                      Ask your administrator to enable AI features for this Flowfile install.
-                    </p>
+                    <p class="hint-text">Ask an administrator to turn AI on.</p>
                   </template>
                 </div>
               </div>

@@ -169,7 +169,7 @@ test.describe("Chart builder AI prompt", () => {
     const input = page.getByTestId("chart-prompt-input");
     await expect(input).toHaveAttribute("placeholder", "Describe a chart");
     await expect(page.getByTestId("chart-prompt-sends")).toHaveText(
-      "The AI sees the column names and types, summary statistics and some of the values.",
+      "The AI sees column names and types, statistics and some values.",
     );
 
     await generate(page, "revenue by region");
@@ -366,7 +366,7 @@ test.describe("Chart builder AI prompt", () => {
     await expect(message).toContainText(
       "The AI provider could not be reached or returned an error",
     );
-    await expect(message).toContainText("Check it under Settings → AI and try again.");
+    await expect(message).toContainText("Check it in Settings → AI.");
     await expect(page.getByTestId("chart-prompt-input")).toHaveAttribute(
       "placeholder",
       "Describe a chart",

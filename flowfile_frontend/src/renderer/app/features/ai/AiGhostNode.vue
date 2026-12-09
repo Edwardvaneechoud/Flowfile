@@ -103,17 +103,17 @@ const onDismiss = (): void => {
 const degradedMessage = computed(() => {
   switch (degradedReason.value) {
     case "upstream_schema_unknown":
-      return "Run the upstream node first so AI can ground suggestions in its schema.";
+      return "Run the upstream node first.";
     case "missing_upstream":
       return "Upstream node not found.";
     case "timeout":
-      return "AI took too long — try again.";
+      return "AI took too long. Try again.";
     case "provider_error":
-      return "AI provider error — check your provider configuration.";
+      return "AI provider error. Check the provider in Settings, AI.";
     case "parse_error":
       return "AI returned an invalid response.";
     case "no_valid_suggestions":
-      return "No suggestion fits this node's schema — try rephrasing.";
+      return "No suggestion fits this node's schema. Try rephrasing.";
     default:
       return "AI couldn't suggest a next node.";
   }

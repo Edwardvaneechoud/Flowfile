@@ -59,17 +59,17 @@ const ACTIONS: readonly ActionItem[] = [
   {
     action: "explain",
     label: "Explain",
-    description: "Plain-language description of what this node does.",
+    description: "What this node does, in plain words.",
   },
   {
     action: "add_description",
     label: "Add description",
-    description: "Generate a description and write it to the node's description field.",
+    description: "Write the node's description.",
   },
   {
     action: "regenerate_code",
     label: "Regenerate code",
-    description: "Rewrite the code snippet, preserving the schema.",
+    description: "Rewrite the code, keeping the schema.",
     requiresNodeType: CODE_BEARING_NODE_TYPES,
   },
 ];
@@ -103,7 +103,7 @@ const isBusy = computed(() => aiStore.isStreaming);
 const usable = computed(() => aiSettings.aiUsable);
 
 const disabledReason = computed<string | null>(() =>
-  isBusy.value ? "Another AI request is in progress — wait or cancel it first." : null,
+  isBusy.value ? "Another AI request is running. Wait or cancel it." : null,
 );
 
 const handlePick = async (action: InlineActionType): Promise<void> => {

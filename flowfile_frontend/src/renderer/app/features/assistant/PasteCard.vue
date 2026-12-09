@@ -41,7 +41,7 @@ const doneText = computed(() => {
   const task = pasteStore.task;
   if (!task) return "";
   if (!pasteStore.staged) return task.message ?? "Nothing could be staged from this paste.";
-  return `${task.message ?? "Staged for review."} Accept or reject it in the Assistant below.`;
+  return `${task.message ?? "Staged for review."} Review it in the Assistant below.`;
 });
 
 const start = async (): Promise<void> => {
@@ -118,7 +118,7 @@ const judged = (value: Verdict | null, note: string | null): void => {
             New flow
           </label>
         </div>
-        <p v-else class="assistant-status">It opens as a new flow in the Designer.</p>
+        <p v-else class="assistant-status">Opens as a new flow.</p>
         <button
           type="button"
           class="btn btn-sm btn-secondary assistant-btn assistant-action"

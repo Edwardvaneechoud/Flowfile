@@ -14,10 +14,10 @@
           <template v-if="localLoading">Checking this machine…</template>
           <template v-else-if="localError">{{ localError }}</template>
           <template v-else-if="status && !status.available">
-            No prebuilt runtime exists for this OS / architecture.
+            No prebuilt runtime for this OS and architecture.
           </template>
           <template v-else-if="status && !status.anyModelInstalled">
-            <span>A small model that runs on this machine — offline, no key, no account.</span>
+            <span>A small model on this computer: offline, no key, no account.</span>
             <span class="separator">•</span>
             <span class="muted">Chat and simple builds only, no Agent</span>
           </template>
@@ -101,31 +101,28 @@
       <!-- Plain-language expectations. A model this size is genuinely useful
            for some things and genuinely not for others; say so up front. -->
       <section class="local-expect">
-        <h4 class="local-expect__title">What to expect from a model this size</h4>
+        <h4 class="local-expect__title">What to expect</h4>
         <ul class="local-expect__list">
           <li class="local-expect__item local-expect__item--yes">
             <i class="fa-solid fa-check"></i>
             <span>
-              <strong>Good at:</strong> chatting about your flow, explaining nodes, writing
-              descriptions, and building a simple flow from one sentence (Simple build). Nothing
-              leaves your machine.
+              <strong>Good at:</strong> chat, explaining nodes, descriptions and simple builds.
+              Nothing leaves this computer.
             </span>
           </li>
           <li class="local-expect__item local-expect__item--no">
             <i class="fa-solid fa-xmark"></i>
             <span>
-              <strong>Can't do:</strong> the Agent. Auto-agent and Agent modes build step by step
-              through tool calls, which these small models don't support, so the chat offers only
-              Chat and Simple build while On-device AI is selected.
+              <strong>Can't do:</strong> the Agent (no tool calls), so the chat offers only Chat and
+              Simple build.
             </span>
           </li>
           <li class="local-expect__item local-expect__item--meh">
             <i class="fa-solid fa-minus"></i>
             <span>
-              <strong>Rougher edges:</strong> simpler answers than a cloud model, the occasional
-              wrong column name, and slower replies on CPU. Flowfile sends it a trimmed view of your
-              flow (at most 12 columns per node) to fit its memory, and next-node suggestions miss
-              more often. For bigger flows, add a cloud provider or Ollama.
+              <strong>Rougher edges:</strong> simpler answers, some wrong column names, slower on
+              CPU. It sees at most 12 columns per node, and next-node suggestions miss more often.
+              For bigger flows, use a cloud provider or Ollama.
             </span>
           </li>
         </ul>
@@ -216,8 +213,8 @@
           </button>
         </div>
         <p class="hint-text">
-          {{ status.ctxSizeMin }}–{{ status.ctxSizeMax }} for {{ status.modelName }}. Larger fits
-          more flow context but uses more RAM.
+          {{ status.ctxSizeMin }}–{{ status.ctxSizeMax }} for {{ status.modelName }}. Larger: more
+          context, more RAM.
           <template v-if="status.running"> Applying restarts the local server.</template>
         </p>
       </div>
@@ -359,7 +356,7 @@ const loadLocalModel = async () => {
       aiSettings.applyLocalModelStatus(null);
       localError.value =
         (error as { response?: { status?: number } })?.response?.status === 404
-          ? "On-device AI endpoints not found. Restart flowfile_core to pick up this feature, then Retry."
+          ? "On-device AI endpoints not found. Restart flowfile_core, then Retry."
           : (error as Error)?.message || "Couldn't reach the on-device AI service.";
     }
   } finally {

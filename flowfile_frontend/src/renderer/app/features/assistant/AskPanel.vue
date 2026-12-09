@@ -92,7 +92,7 @@ const status = computed(() => {
   const task = askStore.task;
   if (task?.status === "queued") return "Waiting to start…";
   if (task?.status === "running" && task.kind === "profile") {
-    return "Counting every column and writing a summary…";
+    return "Profiling every column…";
   }
   if (task?.status === "running") return "Writing a flow and running it…";
   return "";
@@ -297,7 +297,7 @@ const summaryOf = (row: TaskSummary): string =>
         @close="picking = false"
       />
       <p v-if="sourceCount === 0 && !picking" class="assistant-hint ask-panel__block">
-        Drop a CSV, Excel or Parquet file on the assistant, or add a catalog table.
+        Drop a CSV, Excel or Parquet file here, or add a table.
       </p>
       <p v-if="dropped.length > 0" class="assistant-hint ask-panel__block">
         {{ droppedText(dropped) }}
@@ -375,7 +375,7 @@ const summaryOf = (row: TaskSummary): string =>
 
     <div class="ask-panel__composer">
       <p v-if="followed" class="assistant-hint" data-testid="ask-follows">
-        Your next question changes the answer above.
+        Your next question changes this answer.
         <button
           type="button"
           class="assistant-link"
@@ -390,9 +390,7 @@ const summaryOf = (row: TaskSummary): string =>
         class="assistant-field ask-panel__question"
         rows="2"
         maxlength="2000"
-        :placeholder="
-          followed ? 'Change the answer, such as “now by month”' : 'Ask a question about this data'
-        "
+        :placeholder="followed ? 'Change the answer' : 'Ask about this data'"
         aria-label="Your question"
         data-testid="ask-question"
         @keydown="onKeydown"

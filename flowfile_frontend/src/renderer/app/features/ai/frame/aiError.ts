@@ -4,7 +4,7 @@ import { AI_DISABLED_DETAIL } from "../../../views/AiSettingsView/aiProviderType
 export const NOT_SET_UP_TEXT =
   "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI.";
 export const AI_OFF_TEXT =
-  "AI is turned off on this server. An administrator can turn it on in Settings, AI.";
+  "AI is off on this server. An administrator can turn it on in Settings, AI.";
 
 // Core's text for a provider with no key, before AI_NOT_SET_UP had a code.
 const OLD_NOT_SET_UP =
@@ -95,7 +95,7 @@ export function aiErrorText(err: unknown, fallback = "Something went wrong. Try 
   }
   if (typeof err === "string" && err) return err;
   if ((err as { code?: unknown } | null)?.code === "ERR_NETWORK") {
-    return "Flowfile's server did not answer. Check that it is running and try again.";
+    return "Flowfile's server did not answer. Check that it is running.";
   }
   return fallback;
 }

@@ -103,7 +103,7 @@ const toolStepHeadline = computed<string>(() => {
   }
   if (props.event.kind === "tool_call_staged") return name ? `Staged ${name}` : "Staged a step";
   if (props.event.kind === "tool_call_warned")
-    return `${name ? `Staged ${name}` : "Staged a step"} — with warnings`;
+    return `${name ? `Staged ${name}` : "Staged a step"}, with warnings`;
   if (props.event.kind === "tool_call_rejected") {
     const detail = _str(props.event.payload ?? {}, "detail");
     return detail ? `Rejected ${name}: ${detail}` : `Rejected ${name}`;
@@ -191,7 +191,7 @@ const _renderStageAdvanced = (p: Record<string, unknown>): string => {
     const shortName = completedOp.startsWith("flowfile.graph.add_")
       ? completedOp.slice("flowfile.graph.add_".length)
       : completedOp.replace(/^flowfile\.graph\./, "");
-    return `Staged ${shortName} — ready for the next step.`;
+    return `Staged ${shortName}.`;
   }
 
   // Forward transitions:
@@ -226,7 +226,7 @@ const summary = computed<string>(() => {
     case "thinking":
       return _str(p, "text") || "Thinking…";
     case "drift_detected":
-      return "Graph changed since the agent started — pausing.";
+      return "Graph changed since the agent started. Paused.";
     case "paused":
       return "Paused, waiting for your decision.";
     case "retry": {
@@ -242,15 +242,15 @@ const summary = computed<string>(() => {
       if (p.stopped_early === true) return stoppedEarlyText(_str(p, "rationale"), ops, staged);
       const applied = Array.isArray(p.applied) ? p.applied.length : 0;
       if (ops === 0 && applied > 0) {
-        return `Agent finished — ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
+        return `Agent finished: ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
       }
       if (ops === 0) {
         const said = _str(p, "rationale");
         return said
           ? `Nothing to stage. The model says: ${said}`
-          : "Agent finished — nothing to stage.";
+          : "Agent finished: nothing to stage.";
       }
-      return `Agent finished — ${staged}.`;
+      return `Agent finished: ${staged}.`;
     }
     case "info": {
       const msg = _str(p, "message");

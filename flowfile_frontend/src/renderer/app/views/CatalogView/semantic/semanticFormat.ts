@@ -36,9 +36,8 @@ export const CONFIDENTIALITY_OPTIONS: Option[] = [
 ];
 
 export const CONFIDENTIALITY_HELP =
-  "Confidential and restricted columns are kept from AI: no value, description or synonym " +
-  "is sent to a model, only the column's name and type. This applies as soon as the level is " +
-  "proposed. People who can open this schema still see everything.";
+  "Confidential and restricted columns are kept from AI: only their name and type are sent, " +
+  "from the moment the level is proposed. People who can open this schema still see everything.";
 
 export const ROLE_HELP =
   "How this column is used when you ask for a number: an identifier is counted, " +

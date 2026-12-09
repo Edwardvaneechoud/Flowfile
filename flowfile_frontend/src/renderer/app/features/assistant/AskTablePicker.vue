@@ -86,13 +86,9 @@ const onKeydown = (event: KeyboardEvent): void => {
         Done
       </button>
     </div>
-    <p v-if="full" class="assistant-status">
-      Ask about at most {{ maxSources }} files and tables at once.
-    </p>
+    <p v-if="full" class="assistant-status">At most {{ maxSources }} files and tables.</p>
     <p v-if="loading" class="assistant-status">Loading the catalog…</p>
-    <p v-else-if="tables.length === 0" class="assistant-status">
-      There are no catalog tables you can read.
-    </p>
+    <p v-else-if="tables.length === 0" class="assistant-status">No tables you can read.</p>
     <p v-else-if="matching.length === 0" class="assistant-status">No table matches.</p>
     <ul v-else class="ask-table-picker__list">
       <li v-for="{ table, name } in shown" :key="table.id">
@@ -110,7 +106,7 @@ const onKeydown = (event: KeyboardEvent): void => {
         </button>
       </li>
     </ul>
-    <p v-if="hidden > 0" class="assistant-status">{{ hidden }} more. Type to narrow the list.</p>
+    <p v-if="hidden > 0" class="assistant-status">{{ hidden }} more. Type to narrow.</p>
   </div>
 </template>
 

@@ -66,9 +66,7 @@ describe("degradedMessage", () => {
     ] as const;
     const texts = reasons.map((reason) => degradedMessage(response({ reason })).text);
     expect(new Set(texts).size).toBe(reasons.length);
-    expect(texts[2]).toBe(
-      "The AI took too long to answer. Try again, or ask for something simpler.",
-    );
+    expect(texts[2]).toBe("The AI took too long to answer. Try again, or ask for less.");
   });
 
   it("names the provider's error class without the rest of the server text", () => {
@@ -79,7 +77,7 @@ describe("degradedMessage", () => {
       }),
     );
     expect(message.text).toBe(
-      "The AI provider could not be reached or returned an error (APIConnectionError). Check it under Settings → AI and try again.",
+      "The AI provider could not be reached or returned an error (APIConnectionError). Check it in Settings → AI.",
     );
   });
 
@@ -141,7 +139,7 @@ describe("the bar's wording", () => {
     );
     expect(cannotCarryOverMessage(["a map", "a pattern filter"])).toEqual({
       tone: "warning",
-      text: "This chart has a map and a pattern filter, which the AI cannot carry over. Generate builds a new chart from your prompt alone; undo brings this one back.",
+      text: "This chart has a map and a pattern filter, which the AI cannot carry over. Generate starts a new chart; undo brings this one back.",
     });
   });
 });
@@ -204,7 +202,7 @@ describe("chartFromAnswer", () => {
       ok: false,
       message: {
         tone: "error",
-        text: "The AI's chart could not be drawn here. Try again, or put it another way.",
+        text: "The AI's chart could not be drawn here. Try rewording.",
         detail: '"nope" is not a column of this table.',
       },
     });

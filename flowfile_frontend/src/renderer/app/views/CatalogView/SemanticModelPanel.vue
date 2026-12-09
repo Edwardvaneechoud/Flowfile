@@ -40,7 +40,7 @@
           <SemanticInlineText
             class="ai-instructions"
             :value="model.ai_instructions ?? ''"
-            placeholder="Add instructions for the AI, such as which metric to prefer"
+            placeholder="Instructions for the AI"
             multiline
             data-testid="semantic-ai-instructions"
             @commit="saveModel({ ai_instructions: $event })"
@@ -314,7 +314,7 @@ function summarize(out: SuggestOut): string {
 function warningsFor(out: SuggestOut | SemanticDraftOut): string[] {
   const lines: string[] = [];
   if (!out.stats_available) {
-    lines.push("Column statistics were not available, so roles come from names and types only.");
+    lines.push("No column statistics: roles come from names and types only.");
   }
   if ("table_outcomes" in out) {
     const failed = out.table_outcomes.filter((t) => !t.ok).map((t) => t.table);

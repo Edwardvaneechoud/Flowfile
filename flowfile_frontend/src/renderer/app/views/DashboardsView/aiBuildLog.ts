@@ -37,8 +37,8 @@ export interface BuildLogEntry {
 export type EntryChange = Partial<Omit<BuildLogEntry, "key" | "step" | "startedAt">>;
 
 export const PROMPT_LOG_HINT =
-  "To see the full prompts and the models' replies, start Flowfile with " +
-  "FLOWFILE_AI_LOG_PROMPTS=true and read them with: python -m flowfile_core.ai.prompt_log tail 20";
+  "Full prompts and replies: start Flowfile with FLOWFILE_AI_LOG_PROMPTS=true, then run " +
+  "python -m flowfile_core.ai.prompt_log tail 20";
 
 const STEP_LABELS: Record<LogStep, string> = {
   plan: "Plan",

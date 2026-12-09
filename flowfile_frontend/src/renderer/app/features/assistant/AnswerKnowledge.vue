@@ -59,11 +59,11 @@ const onText = (event: Event): void => {
         data-testid="answer-knowledge-keep"
         @click="k.keepReason()"
       >
-        Save this as a fact about the data
+        Save as a fact
       </button>
     </p>
 
-    <p v-if="k.form.state.step === 'drafting'" class="assistant-status">Drafting the wording…</p>
+    <p v-if="k.form.state.step === 'drafting'" class="assistant-status">Drafting…</p>
     <form
       v-else-if="k.form.state.step === 'editing' || k.form.state.step === 'saving'"
       class="answer-knowledge__form"
@@ -85,7 +85,7 @@ const onText = (event: Event): void => {
         </select>
       </label>
       <label class="answer-knowledge__field">
-        <span>The fact, in your words</span>
+        <span>The fact</span>
         <textarea
           class="assistant-field answer-knowledge__input"
           :value="k.form.state.text"
@@ -108,7 +108,7 @@ const onText = (event: Event): void => {
         <button type="button" class="btn btn-sm btn-ghost" @click="k.form.close()">Cancel</button>
       </span>
       <p class="answer-knowledge__note" data-testid="answer-knowledge-sent">
-        A saved fact is sent to the model with every later question that uses it.
+        The fact is sent to the model with later questions that use it.
       </p>
     </form>
     <p

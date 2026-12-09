@@ -64,7 +64,7 @@ const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
 });
 
 // With no provider the notice above says what to do, so the box keeps one prompt.
-const placeholder = "Ask anything about Flowfile or your data...";
+const placeholder = "Ask about Flowfile or your data…";
 
 // User-facing provider label: the wire id stays "local"; users see "On-device AI".
 const providerLabel = (id: string): string =>
@@ -231,7 +231,7 @@ const handleSend = async (): Promise<void> => {
     if (flowId === null) {
       // Agent mode without the page's flow (outside the Designer, or its chip
       // removed) — surface the gap as a chat-side error rather than silently no-op'ing.
-      aiStore.streamError = "Open a flow in the Designer before starting the agent.";
+      aiStore.streamError = "Open a flow in the Designer first.";
       return;
     }
     // Capture the user's typed prompt in the visible chat trail. The
@@ -333,14 +333,14 @@ const handleModeChange = (event: Event): void => {
 const modeTooltip = computed<string>(() => {
   switch (aiStore.mode) {
     case "chat":
-      return "Chat mode — every message stays in chat. The AI answers but never proposes graph changes.";
+      return "Chat: answers only, never changes the flow.";
     case "agent":
-      return "Agent mode — every Send runs the agent and proposes a GraphDiff for review.";
+      return "Agent: every message proposes changes for review.";
     case "simple":
-      return "Simple build — the model writes the flow as FlowFrame code, Flowfile turns it into nodes; add them to the canvas with one click.";
+      return "Simple build: the model writes a whole flow; add it to the canvas in one click.";
     case "auto":
     default:
-      return "Auto-agent — chat by default; the classifier auto-promotes to agent when a build intent is detected.";
+      return "Auto-agent: chats, and switches to the agent when you ask for a change.";
   }
 });
 
@@ -697,8 +697,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">About</h4>
             <p class="ai-assistant__info-paragraph">
-              Chat about your data and canvas, or describe a change and the assistant proposes graph
-              edits for you to review.
+              Ask about your data and flow, or describe a change to review.
             </p>
           </div>
           <div class="ai-assistant__info-section">
@@ -707,48 +706,42 @@ const showStandaloneThinking = computed<boolean>(() => {
                  providers (Chat / Simple build, no Auto-agent or Agent). -->
             <template v-if="!isLocalSelected">
               <ul class="ai-assistant__info-list">
-                <li><strong>Chat</strong> — Q&amp;A only; never modifies the canvas.</li>
+                <li><strong>Chat</strong>: answers only, never changes the canvas.</li>
                 <li>
-                  <strong>Auto-agent</strong> (default) — chats; auto-promotes to the agent when you
-                  describe a build.
+                  <strong>Auto-agent</strong> (default): chats, and switches to the agent when you
+                  describe a change.
                 </li>
-                <li>
-                  <strong>Agent</strong> — every send runs the agent and proposes graph changes.
-                </li>
+                <li><strong>Agent</strong>: every message proposes changes.</li>
               </ul>
               <p class="ai-assistant__info-note">
-                Agent variant (Staged / Single-shot / Live) is under
-                <strong>Settings → AI → Assistant</strong>.
+                Agent variant: <strong>Settings → AI → Assistant</strong>.
               </p>
             </template>
             <template v-else>
               <ul class="ai-assistant__info-list">
-                <li><strong>Chat</strong> — Q&amp;A only; never modifies the canvas.</li>
+                <li><strong>Chat</strong>: answers only, never changes the canvas.</li>
                 <li>
-                  <strong>Simple build</strong> — generates a whole flow from one prompt; review and
-                  add it to the canvas with one click.
+                  <strong>Simple build</strong>: a whole flow from one prompt, added in one click.
                 </li>
               </ul>
               <p class="ai-assistant__info-note">
-                On-device AI can't run Auto-agent or Agent: those build step by step through tool
-                calls, which this small model doesn't support.
+                On-device AI can't run Auto-agent or Agent (no tool calls).
               </p>
             </template>
           </div>
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">On-device AI</h4>
             <p class="ai-assistant__info-paragraph">
-              On-device AI runs on your machine and nothing leaves it. It's a small model: fine for
-              questions, explanations and simple builds, but it can't run the Agent and it gets
-              column names wrong more often than a cloud model. For bigger flows, add a provider
-              (e.g. Ollama or OpenRouter) under <strong>Settings → AI</strong>.
+              Runs on this computer; nothing leaves it. Good for questions, explanations and simple
+              builds. No Agent, and more wrong column names than a cloud model. For bigger flows,
+              add a provider in <strong>Settings → AI</strong>.
             </p>
           </div>
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">Mention with @</h4>
             <ul class="ai-assistant__info-list">
-              <li><code>@flow</code> — the whole graph</li>
-              <li><code>@name</code> or <code>@id</code> — a specific node</li>
+              <li><code>@flow</code>: the whole flow</li>
+              <li><code>@name</code> or <code>@id</code>: one node</li>
             </ul>
           </div>
           <div class="ai-assistant__info-section">
@@ -756,15 +749,13 @@ const showStandaloneThinking = computed<boolean>(() => {
             <ul class="ai-assistant__info-list">
               <li>"Group by city, count unique customers"</li>
               <li>"Filter to the last 30 days"</li>
-              <li>"What columns have nulls?"</li>
               <li>"Why is this filter dropping all rows?"</li>
-              <li>"Explain what this formula does"</li>
             </ul>
           </div>
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">Tips</h4>
             <ul class="ai-assistant__info-list">
-              <li><kbd>↑</kbd> in the composer recalls your last prompt.</li>
+              <li><kbd>↑</kbd> recalls your last prompt.</li>
               <li v-if="!isLocalSelected">
                 <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles modes (Chat →
                 Auto-agent → Agent).
@@ -773,13 +764,9 @@ const showStandaloneThinking = computed<boolean>(() => {
                 <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> toggles modes (Chat ↔
                 Simple build).
               </li>
+              <li>History is kept per flow, across reloads.</li>
               <li>
-                Chat history is per-flow and persists across reloads. Switching flows is automatic —
-                no need to clear.
-              </li>
-              <li>
-                <strong>Clear</strong> wipes this flow's history. Use it when switching tasks so
-                earlier context doesn't bleed into the next question.
+                <strong>Clear</strong> wipes this flow's history; use it when you change task.
               </li>
             </ul>
           </div>
@@ -852,13 +839,10 @@ const showStandaloneThinking = computed<boolean>(() => {
               </option>
             </select>
             <p v-if="isLocalSelected" class="ai-assistant__settings-hint">
-              Best for simple tasks. For more capable models, use a cloud provider (e.g. Ollama or
-              OpenRouter).
+              Best for simple tasks; a cloud provider or Ollama does more.
             </p>
           </div>
-          <p class="ai-assistant__settings-hint">
-            Applies to every AI feature that has no model of its own in Settings, AI.
-          </p>
+          <p class="ai-assistant__settings-hint">Used by every AI feature without its own model.</p>
           <!-- Footer link: the full settings page — API keys, per-task
                models, agent variant and verification, on-device AI. -->
           <div class="ai-assistant__settings-footer">
@@ -906,8 +890,8 @@ const showStandaloneThinking = computed<boolean>(() => {
         data-testid="ai-live-reset-notice"
       >
         <span class="ai-assistant__layout-prompt-text">
-          Live was switched off: the agent now stages its changes. Pick Live again under Settings →
-          AI → Assistant.
+          Live was switched off: the agent stages its changes now. Pick Live in Settings → AI →
+          Assistant.
         </span>
         <div class="ai-assistant__layout-prompt-actions">
           <button
@@ -922,13 +906,13 @@ const showStandaloneThinking = computed<boolean>(() => {
       <div v-if="aiStore.promotionBanner !== null" class="ai-assistant__promo-banner">
         <p class="ai-assistant__promo-text">
           <span class="ai-assistant__promo-icon">✨</span>
-          <span> Switched to Agent mode, staged — {{ aiStore.promotionBanner?.reason }}. </span>
+          <span> Switched to the agent (staged): {{ aiStore.promotionBanner?.reason }}. </span>
         </p>
         <div class="ai-assistant__promo-actions">
           <button
             type="button"
             class="ai-assistant__promo-accept"
-            title="Skip the classifier on subsequent sends; every message goes to the agent until you Clear or undo."
+            title="Every message goes to the agent until you Clear or undo."
             @click="handleAcceptPromotion"
           >
             Continue as agent
@@ -1034,15 +1018,12 @@ const showStandaloneThinking = computed<boolean>(() => {
           <h3 class="ai-assistant__empty-heading">What can I help you with?</h3>
           <p class="ai-assistant__empty-subtitle">
             <template v-if="aiStore.mode === 'agent'">
-              Agent mode — describe a goal and I'll propose the steps for review.
+              Describe a goal; I'll propose steps for review.
             </template>
             <template v-else-if="aiStore.mode === 'chat'">
-              Chat mode — I'll answer but won't change the graph.
+              I'll answer, but won't change the flow.
             </template>
-            <template v-else>
-              Ask about your data or describe a transformation. I'll auto-promote to agent when you
-              describe a build.
-            </template>
+            <template v-else> Ask about your data, or describe a change. </template>
           </p>
           <div class="ai-assistant__suggestions">
             <button
@@ -1135,7 +1116,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         <span
           v-if="isLocalSelected"
           class="ai-assistant__local-chip"
-          title="On-device AI runs on your machine. It handles chat and simple builds, but can't run the Agent (no tool calling) and gives rougher answers than a cloud model."
+          title="Runs on this computer. Chat and simple builds only, no Agent; rougher answers than a cloud model."
         >
           <i class="fa-solid fa-microchip" aria-hidden="true"></i>
           On-device · chat &amp; simple build

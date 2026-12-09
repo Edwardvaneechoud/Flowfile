@@ -23,7 +23,7 @@ describe("sentLine", () => {
     };
     // Approved facts go with the switch off too, so the line does not claim that no value went.
     expect(sentLine(structure)).toBe(
-      "Names and types sent, no values outside the approved facts · 1 column kept back · " +
+      "Names and types sent, values only in approved facts · 1 column kept back · " +
         "approved facts sent: the metric revenue, 2 descriptions",
     );
     expect(sentLine({ ...structure, facts: {} })).toBe(
@@ -31,7 +31,7 @@ describe("sentLine", () => {
     );
     // Facts left out for naming a kept-back column are counted beside the columns, never as sent.
     expect(sentLine({ ...structure, facts: { metrics: ["revenue"], kept_back: 2 } })).toBe(
-      "Names and types sent, no values outside the approved facts · 1 column kept back · " +
+      "Names and types sent, values only in approved facts · 1 column kept back · " +
         "2 facts kept back · approved facts sent: the metric revenue",
     );
     expect(sentLine({ ...structure, facts: { kept_back: 0 } })).toBe(
@@ -56,7 +56,7 @@ describe("sentLine", () => {
       on_device: true,
     };
     expect(sentLine(onDevice)).toBe(
-      "Sent to the on-device model, nothing left this computer · 1 column kept back",
+      "On-device model, nothing left this computer · 1 column kept back",
     );
     expect(sentLine({ ...onDevice, on_device: false })).toBe(
       "Names, types and 5 sample rows sent · 1 column kept back",

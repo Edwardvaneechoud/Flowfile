@@ -80,7 +80,7 @@
     </section>
 
     <p v-if="metrics.length === 0" class="hint" data-testid="ask-empty">
-      A metric has to exist before you can ask for a number.
+      Asking for a number needs a metric.
       <a href="#" @click.prevent="emit('open-tab', 'metrics')">Add one in the Metrics tab.</a>
     </p>
 

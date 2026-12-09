@@ -69,8 +69,8 @@ const doneText = computed(() => {
   if (!current) return "";
   if (!current.explained) return current.task?.message ?? "The failed run could not be explained.";
   return current.staged
-    ? "The explanation and the fix are below: accept or reject the fix there."
-    : "The explanation is below. No fix was staged; the Assistant says why.";
+    ? "Explanation and fix below: accept or reject the fix there."
+    : "Explanation below. No fix was staged; the Assistant says why.";
 });
 
 const start = (): void => {

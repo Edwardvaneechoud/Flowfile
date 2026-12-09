@@ -154,7 +154,7 @@ function describeScopedOutcome(
   }
   if (ai) notes.push(...ai.notes);
   if (!rules.stats_available) {
-    notes.push("Column statistics were not available, so the rules used names and types only.");
+    notes.push("No column statistics: the rules used names and types only.");
   }
   const who = ai ? "the rules and the AI" : "the rules";
   let line: string;

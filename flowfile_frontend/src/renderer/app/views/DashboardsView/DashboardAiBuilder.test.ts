@@ -278,15 +278,15 @@ describe("the form", () => {
 
   it("says what the AI sees and which models run it", async () => {
     const { find } = await mountBuilder();
-    expect(text(find("dashboard-ai-data-line"))).toContain("some of the values");
+    expect(text(find("dashboard-ai-data-line"))).toContain("some values");
     expect(text(find("dashboard-ai-data-line"))).toContain("reads what each chart returns");
     expect(text(find("dashboard-ai-models"))).toBe(
-      "Page planned and written by openai (planner); charts built by openai. Change them under Settings → AI.",
+      "Page by openai (planner); charts by openai. Change them in Settings → AI.",
     );
     mocks.ai.sendsData = false;
     const names = await mountBuilder();
     expect(text(names.find("dashboard-ai-data-line"))).toContain("column names and types only");
-    expect(text(names.find("dashboard-ai-data-line"))).toContain("without stating what they show");
+    expect(text(names.find("dashboard-ai-data-line"))).toContain("not what they show");
   });
 
   it("loads the tables when it has none", async () => {

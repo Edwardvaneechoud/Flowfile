@@ -117,9 +117,7 @@ const saveWhy = async (): Promise<void> => {
         class="btn btn-ghost btn-icon btn-sm verdict-thumbs__thumb"
         :class="{ 'is-on': pressed === thumb.value }"
         :aria-label="thumb.label"
-        :title="
-          pressed === thumb.value ? `${thumb.label}: press again to take it back` : thumb.label
-        "
+        :title="pressed === thumb.value ? `${thumb.label}: press again to undo` : thumb.label"
         :aria-pressed="pressed === thumb.value"
         :disabled="saving"
         :data-testid="`${testid}-${thumb.suffix}`"
@@ -140,7 +138,7 @@ const saveWhy = async (): Promise<void> => {
         class="verdict-thumbs__why-input"
         rows="2"
         maxlength="1000"
-        placeholder="What was wrong about it? (optional)"
+        placeholder="What was wrong? (optional)"
         aria-label="Why it was not right"
         :data-testid="`${testid}-why`"
       ></textarea>

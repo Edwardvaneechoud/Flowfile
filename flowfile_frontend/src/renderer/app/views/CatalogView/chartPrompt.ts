@@ -25,13 +25,12 @@ export interface ChartPromptMessage {
 
 export const PLACEHOLDER_NEW = "Describe a chart";
 /** The same line when data values are not sent (the user's choice or the server's rule). */
-export const NAMES_ONLY_LINE = "The AI sees the column names and types only, no data values.";
+export const NAMES_ONLY_LINE = "The AI sees column names and types only.";
 
 export const PLACEHOLDER_CHANGE = "Describe a change";
 
 /** The line that says what the AI sees. */
-export const SENDS_LINE =
-  "The AI sees the column names and types, summary statistics and some of the values.";
+export const SENDS_LINE = "The AI sees column names and types, statistics and some values.";
 
 /** `a`, `a and b`, `a, b and c`. */
 export function listPhrases(parts: string[]): string {
@@ -43,7 +42,7 @@ export function listPhrases(parts: string[]): string {
 export function cannotCarryOverMessage(parts: string[]): ChartPromptMessage {
   return {
     tone: "warning",
-    text: `This chart has ${listPhrases(parts)}, which the AI cannot carry over. Generate builds a new chart from your prompt alone; undo brings this one back.`,
+    text: `This chart has ${listPhrases(parts)}, which the AI cannot carry over. Generate starts a new chart; undo brings this one back.`,
   };
 }
 
@@ -69,8 +68,7 @@ export function planRequest(
 const providerErrorName = (message: string | null): string | null =>
   message ? (/\(([A-Za-z_][\w.]*)\)\.?\s*$/.exec(message)?.[1] ?? null) : null;
 
-const UNUSABLE_ANSWER =
-  "The AI's answer was not a chart this builder can draw. Try again, or put it another way.";
+const UNUSABLE_ANSWER = "The AI's answer was not a chart this builder can draw. Try rewording.";
 
 /** The message for an answer core marked degraded; the chart on screen is left as it is. */
 export function degradedMessage(response: ChartGenerationResponse): ChartPromptMessage {
@@ -83,13 +81,13 @@ export function degradedMessage(response: ChartGenerationResponse): ChartPromptM
     case "timeout":
       return {
         tone: "error",
-        text: "The AI took too long to answer. Try again, or ask for something simpler.",
+        text: "The AI took too long to answer. Try again, or ask for less.",
       };
     case "provider_error": {
       const name = providerErrorName(serverMessage);
       return {
         tone: "error",
-        text: `The AI provider could not be reached or returned an error${name ? ` (${name})` : ""}. Check it under Settings → AI and try again.`,
+        text: `The AI provider could not be reached or returned an error${name ? ` (${name})` : ""}. Check it in Settings → AI.`,
       };
     }
     case "empty_response":
@@ -100,7 +98,7 @@ export function degradedMessage(response: ChartGenerationResponse): ChartPromptM
         tone: "warning",
         text: why
           ? `The AI did not make a chart: ${why}`
-          : "The AI did not make a chart for this. Try putting it another way.",
+          : "The AI did not make a chart for this. Try rewording.",
       };
     }
     case "parse_error":
@@ -134,7 +132,7 @@ export function chartFromAnswer(response: ChartGenerationResponse, ctx: ChartCon
       ok: false,
       message: {
         tone: "error",
-        text: "The AI's chart could not be drawn here. Try again, or put it another way.",
+        text: "The AI's chart could not be drawn here. Try rewording.",
         detail: built.error,
       },
     };
@@ -165,12 +163,12 @@ export function requestFailureMessage(error: unknown): ChartPromptMessage {
     if (err?.code === "ECONNABORTED" || err?.code === "ETIMEDOUT") {
       return {
         tone: "error",
-        text: "No answer came back in time, so the request was stopped. Try again.",
+        text: "No answer came back in time; the request was stopped.",
       };
     }
     return {
       tone: "error",
-      text: "Could not reach the Flowfile server. Check the connection and try again.",
+      text: "Could not reach the Flowfile server. Check the connection.",
     };
   }
   const detail = httpDetail(error);
@@ -188,7 +186,7 @@ export function requestFailureMessage(error: unknown): ChartPromptMessage {
     case 422:
       return {
         tone: "error",
-        text: "The request was refused. Shorten the prompt and try again.",
+        text: "The request was refused. Shorten the prompt.",
         ...(detail ? { detail } : {}),
       };
     default:
@@ -209,7 +207,7 @@ export const CANCELLED_MESSAGE: ChartPromptMessage = {
 
 export const BUILDER_RELOADED_MESSAGE: ChartPromptMessage = {
   tone: "warning",
-  text: "The chart builder reloaded while the AI was working, so its answer was not applied. Generate again to use it.",
+  text: "The chart builder reloaded, so the AI's answer was not applied. Generate again.",
 };
 
 export const EDITED_MEANWHILE_MESSAGE: ChartPromptMessage = {

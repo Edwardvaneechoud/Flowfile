@@ -388,7 +388,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
           status: "failed",
           message: {
             tone: "error",
-            text: "None of the planned charts could be built. Try again, or put the question another way.",
+            text: "None of the planned charts could be built. Try again or reword the question.",
             ...(first ? { detail: first } : {}),
           },
         };

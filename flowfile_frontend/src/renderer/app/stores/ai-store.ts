@@ -717,7 +717,7 @@ export const useAiStore = defineStore("ai", () => {
     if (flowId === null) {
       // Defensive — sendMessage gates on the page's flow before classifying, but we
       // double-check so undoPromotion's fall-through logic is sound.
-      streamError.value = "Open a flow in the Designer before starting the agent.";
+      streamError.value = "Open a flow in the Designer first.";
       streamingState.value = "error";
       return;
     }
@@ -1219,7 +1219,7 @@ export const useAiStore = defineStore("ai", () => {
     }
     const flowId = contextFlowId.value;
     if (flowId === null) {
-      streamError.value = "Open a flow in the Designer before generating.";
+      streamError.value = "Open a flow in the Designer first.";
       streamingState.value = "error";
       return;
     }
@@ -1261,15 +1261,13 @@ export const useAiStore = defineStore("ai", () => {
         // Not a pipeline description — the model replied instead of building.
         reactivePlaceholder.content =
           result.answer ??
-          "That doesn't describe a pipeline to build. Describe the steps, or switch to Chat mode to ask about the flow.";
+          "That is not a flow to build. Describe the steps, or use Chat to ask about the flow.";
         return;
       }
       reactivePlaceholder.buildDiffId = result.diffId;
       reactivePlaceholder.buildOpCount = result.opCount;
       reactivePlaceholder.buildCode = result.code;
-      const lines = [
-        `Built a flow with ${result.opCount} node(s). Click "Add to canvas" to insert it.`,
-      ];
+      const lines = [`Built a flow with ${result.opCount} node(s).`];
       if (result.warnings.length > 0) {
         lines.push("", "Notes:", ...result.warnings.map((w) => `• ${w}`));
       }

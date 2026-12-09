@@ -187,7 +187,7 @@ const renderConnection = (c: StagedConnection): string =>
 
 const additionUpstreamLabel = (add: StagedAddition): string => {
   const ids = add.insertion_context.upstream_node_ids;
-  if (ids.length === 0) return "(no upstream — source node)";
+  if (ids.length === 0) return "(source node)";
   const right = add.insertion_context.right_input_node_id;
   const main = ids.map(formatNodeRef).join(", ");
   return right !== null ? `main: ${main} | right: ${formatNodeRef(right)}` : main;
@@ -310,7 +310,7 @@ const confirmReject = (): void => {
             </span>
           </p>
           <p v-else class="ai-diff-preview__schema ai-diff-preview__schema--unknown">
-            Predicted output schema unavailable
+            No predicted output
           </p>
           <div v-if="additionCodes[idx]" class="ai-diff-preview__code">
             <span class="ai-diff-preview__mod-label">Code</span>
@@ -477,15 +477,14 @@ const confirmReject = (): void => {
       </template>
       <div v-else class="ai-diff-preview__reject-confirm">
         <label class="ai-diff-preview__reject-label" for="ai-diff-preview-reject-note">
-          Why are you rejecting this? Without a reason the agent stops here; with one it tries
-          again.
+          Why reject it? With a reason the agent tries again; without one it stops.
         </label>
         <textarea
           id="ai-diff-preview-reject-note"
           v-model="rejectionNote"
           class="ai-diff-preview__reject-input"
           rows="2"
-          placeholder="e.g. use the read node directly, not after the filter"
+          placeholder="Optional"
         ></textarea>
         <div class="ai-diff-preview__reject-actions">
           <button

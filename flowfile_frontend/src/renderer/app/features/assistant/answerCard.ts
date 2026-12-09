@@ -11,8 +11,7 @@ export const SHOWN_ROWS = 10;
 const LABELS: Record<string, { text: string; title: string }> = {
   new: {
     text: "New answer",
-    title:
-      "Code wrote this sentence from the result of the flow below. No person has checked it yet.",
+    title: "Written by code from the flow's result. Not checked by a person yet.",
   },
 };
 
@@ -103,12 +102,11 @@ export function notesOf(task: AssistantTask): ShownNote[] {
 
 /** The checked answers the model was shown as examples, in one sentence. */
 export const examplesText = (n: number | undefined): string =>
-  n ? `Used ${n} of your checked answers as examples` : "";
+  n ? `Used ${plural(n, "checked answer")} as examples` : "";
 
 /** What the thumbs on an answer do, said under them until a verdict is given. */
 export const VERDICT_HINT =
-  "Right keeps this answer for a year and uses it as an example for later questions. " +
-  "Not right lets you save why as a fact.";
+  "Right: kept for a year, used as an example. Not right: save why as a fact.";
 
 /** The earlier answer to this question the person checked, with its day; "" when there is none. */
 export function checkedBeforeText(checked: AssistantTask["checked_before"]): string {
@@ -133,8 +131,8 @@ export const failedText = (task: AssistantTask): string =>
 export const noAnswerText = (task: AssistantTask): string =>
   task.message ??
   (task.reason === "timeout"
-    ? "The answer took too long and was stopped."
-    : "There is no answer to this question.");
+    ? "The answer took too long."
+    : "No answer to this question.");
 
 function profileChecksLine(task: AssistantTask): string {
   const parts: string[] = [];

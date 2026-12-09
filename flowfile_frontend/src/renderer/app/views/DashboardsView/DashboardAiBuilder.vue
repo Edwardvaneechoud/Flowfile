@@ -79,8 +79,8 @@
           </el-option-group>
         </el-select>
         <p class="dash-ai__hint">
-          Up to {{ MAX_SOURCES }}. Each chart reads one of them; to combine two, save a query that
-          joins them and select it.
+          Up to {{ MAX_SOURCES }}. Each chart reads one; to combine two, select a saved query that
+          joins them.
         </p>
 
         <label class="dash-ai__label" for="dash-ai-question">Question</label>
@@ -91,7 +91,7 @@
           rows="3"
           :maxlength="MAX_PROMPT"
           :disabled="running"
-          placeholder="What should this page answer? For example: how are sales doing, and what drives them?"
+          placeholder="What should this page answer?"
           data-testid="dashboard-ai-question"
           @keydown="onKeydown"
         ></textarea>
@@ -100,10 +100,10 @@
           {{ aiSettings.sendsData ? READS_LINE : NO_READS_LINE }}
         </p>
         <p class="dash-ai__hint" data-testid="dashboard-ai-models">
-          {{ modelsLine }} Change them under Settings → AI.
+          {{ modelsLine }} Change them in Settings → AI.
         </p>
         <p v-if="usesLocal" class="dash-ai__hint is-warning">
-          The on-device model is small: expect a simpler page, and some charts may fail to build.
+          The on-device model is small: expect a simpler page and some failed charts.
         </p>
 
         <ol v-if="running" class="dash-ai__steps" data-testid="dashboard-ai-progress">
@@ -183,8 +183,8 @@
         >
           <p class="dash-ai__headline">{{ headline }}</p>
           <p v-if="!result.page.grounded" class="dash-ai__hint">
-            The text was written without numbers read from the data, so it describes the charts and
-            draws no conclusions.
+            Written without numbers read from the data: it describes the charts and draws no
+            conclusions.
           </p>
           <p v-if="result.placed.filters.length" data-testid="dashboard-ai-filters">
             {{ result.placed.filters.length === 1 ? "Filter" : "Filters" }} in the strip above the
@@ -225,7 +225,7 @@
           </section>
           <DashboardAiBuildLog :entries="store.log" />
           <p class="dash-ai__hint">
-            Undo takes the whole page back. The charts stay in the chart library either way.
+            Undo takes the whole page back; the charts stay in the library.
           </p>
         </AiResultFrame>
         <div class="dash-ai__actions">
@@ -286,8 +286,8 @@ const emit = defineEmits<{ (e: "update:modelValue", open: boolean): void }>();
 
 const MAX_SOURCES = MAX_AI_SOURCES;
 const MAX_PROMPT = 2000;
-const READS_LINE = "It also reads what each chart returns, to write what the page says.";
-const NO_READS_LINE = "The page's text then describes the charts without stating what they show.";
+const READS_LINE = "It also reads what each chart returns, to write the text.";
+const NO_READS_LINE = "The text then describes the charts, not what they show.";
 const LOCAL_PROVIDER = "local";
 
 type StepKey = "planning" | "building" | "writing" | "placing";
@@ -355,7 +355,7 @@ const targetLabel = (target: { provider: string | null; model: string | null }):
   target.provider ? `${target.provider}${target.model ? ` (${target.model})` : ""}` : "no provider";
 const modelsLine = computed(
   () =>
-    `Page planned and written by ${targetLabel(store.dashboardTarget)}; charts built by ${targetLabel(store.chartTarget)}.`,
+    `Page by ${targetLabel(store.dashboardTarget)}; charts by ${targetLabel(store.chartTarget)}.`,
 );
 const usesLocal = computed(
   () =>
@@ -376,9 +376,7 @@ const steps = computed(() => {
     building: store.checks.length
       ? `Building the charts (${settled} of ${store.checks.length})`
       : "Building the charts",
-    writing: aiSettings.sendsData
-      ? "Reading what the charts show and writing the page"
-      : "Writing the page",
+    writing: aiSettings.sendsData ? "Reading the charts and writing the page" : "Writing the page",
     placing: "Adding the page to the dashboard",
   };
   return ORDER.map((key, i) => ({

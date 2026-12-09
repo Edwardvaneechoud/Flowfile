@@ -59,7 +59,7 @@ const moreRows = computed(() => {
   const table = props.task.table;
   if (!table) return "";
   const hidden = table.rows.length - rows.value.length;
-  if (hidden > 0) return `${hidden} more ${hidden === 1 ? "row" : "rows"} not shown here.`;
+  if (hidden > 0) return `${hidden} more ${hidden === 1 ? "row" : "rows"} not shown.`;
   return table.truncated ? "The result has more rows than were read." : "";
 });
 const metric = computed(() => metricText(props.task.metric));
@@ -225,7 +225,7 @@ const knowledge = useAnswerKnowledge(
                   <i
                     v-if="column.kept_back"
                     class="fa-solid fa-lock answer-card__kept"
-                    title="Kept from AI by its confidentiality"
+                    title="Confidential: kept from AI"
                     aria-label="Kept from AI"
                   ></i>
                 </td>
@@ -239,11 +239,10 @@ const knowledge = useAnswerKnowledge(
           </table>
         </div>
         <p v-else class="answer-card__more">
-          A profile's counts and values are kept for 24 hours. Ask "What's in this table?" again to
-          see them.
+          Counts and values are kept for 24 hours. Ask again to see them.
         </p>
         <div v-if="questions.length > 0" class="answer-card__asks" data-testid="profile-questions">
-          <span class="answer-card__section">Ask next, as the model suggests</span>
+          <span class="answer-card__section">The model suggests asking</span>
           <button
             v-for="(question, i) in questions"
             :key="i"
@@ -282,7 +281,7 @@ const knowledge = useAnswerKnowledge(
         <p v-if="moreRows" class="answer-card__more">{{ moreRows }}</p>
       </div>
       <p v-else-if="rowsExpired" class="answer-card__more">
-        The result rows are kept for 24 hours.
+        Rows are kept for 24 hours.
         <button type="button" class="assistant-link" :disabled="busy" @click="emit('rerun')">
           Run the flow again
         </button>

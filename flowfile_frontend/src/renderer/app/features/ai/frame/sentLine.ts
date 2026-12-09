@@ -67,10 +67,10 @@ export function sentParts(sent: Sent): string[] {
   else if (sent.level === "structure")
     parts.push(
       facts
-        ? "names and types sent, no values outside the approved facts"
+        ? "names and types sent, values only in approved facts"
         : "names and types sent, no values",
     );
-  else if (sent.on_device) parts.push("sent to the on-device model, nothing left this computer");
+  else if (sent.on_device) parts.push("on-device model, nothing left this computer");
   else if (sampled > 0) parts.push(`names, types and ${plural(sampled, "sample row")} sent`);
   else parts.push("names, types and values sent");
   const kept = sent.sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);

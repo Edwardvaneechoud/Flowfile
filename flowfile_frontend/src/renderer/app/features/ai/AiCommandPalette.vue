@@ -28,7 +28,7 @@ const inputEl = ref<HTMLInputElement | null>(null);
 const placeholder = computed(() => {
   if (_disabled.value) return "AI features are disabled.";
   if (!aiSettings.hasConfiguredProvider) return "Configure a provider in Settings → AI.";
-  return "Type an action — e.g. 'filter to last 30 days'";
+  return "Type an action";
 });
 
 const canSubmit = computed(
@@ -195,7 +195,7 @@ const _disabled = computed(() => aiSettings.aiDisabled);
           {{ palette.error }}
         </div>
         <div v-else-if="!aiSettings.hasConfiguredProvider && !_disabled" class="ai-cmdk__hint">
-          No AI provider configured. Open Settings → AI to add a key.
+          No AI provider. Add a key in Settings → AI.
         </div>
         <div v-else class="ai-cmdk__hint">
           Press <kbd>Enter</kbd> to run · <kbd>Esc</kbd> to close

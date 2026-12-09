@@ -4,7 +4,7 @@
       <el-input
         v-model="request"
         class="grow"
-        placeholder="What should be suggested? Leave empty for the whole model."
+        placeholder="What to suggest? Empty: the whole model"
         :disabled="running"
         maxlength="500"
         data-testid="suggest-box-input"
@@ -29,8 +29,7 @@
     <template v-if="notSetUp">
       <AiNotSetUp @installed="onInstalled" />
       <p class="note">
-        A request in words needs AI. Leave the field empty to suggest the whole model from the
-        rules.
+        A request in words needs AI. Leave it empty to suggest the whole model by rules.
       </p>
     </template>
     <p v-else-if="error && !running" class="note warn" role="alert">{{ error }}</p>
