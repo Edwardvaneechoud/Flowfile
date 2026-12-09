@@ -24,6 +24,7 @@ def test_every_loader_reads_the_bundled_dir():
         "assistant_ask",
         "assistant_find_tables",
         "chat_no_flow",
+        "chat_page",
     ):
         assert semantic_draft.system_prompt(name).strip()
 

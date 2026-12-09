@@ -15,7 +15,11 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 ``chat`` record per request. A flow's context follows
 :mod:`flowfile_core.ai.data_rule`: data values only when the person's
 ``send_values`` and the server allow them, for the on-device model as for
-any other, never a column the semantic model keeps from AI.
+any other, never a column the semantic model keeps from AI. What is on the
+person's page (``page``: a table, a schema, a registered flow, a schedule, a
+model or a dashboard) is read as the caller by
+:func:`flowfile_core.ai.context.page.describe` and sent as one more message,
+with ``prompts/chat_page.md`` joined onto the system message.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -48,6 +52,7 @@ from flowfile_core.ai.context import (
     render_prompt_context,
 )
 from flowfile_core.ai.context.builder import _load_prompt
+from flowfile_core.ai.context.page import PageBlock, PageContext, describe
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
@@ -109,6 +114,7 @@ class ChatStreamRequest(BaseModel):
     mentions: list[str] | None = None
     chat_mode: Literal["chat", "auto_agent"] | None = None
     send_values: bool | None = None
+    page: PageContext | None = None
 
 
 def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
@@ -164,6 +170,22 @@ def _call_surface(requested: str | None) -> str:
     return requested if requested in SURFACE_TO_LEVEL else KIND
 
 
+def _page_messages(page: PageBlock) -> list[Message]:
+    """The page's items as one message of context, none when the page sent nothing to describe."""
+    return [Message(role="user", content=page.text)] if page.text else []
+
+
+def _add_page_sent(sent: Sent, page: PageBlock) -> None:
+    """``sent`` with the page's items named, at ``values`` when a row count went, else at least ``structure``."""
+    if not page.sources:
+        return
+    sent.sources = [*sent.sources, *page.sources]
+    if page.values:
+        sent.level = "values"
+    elif sent.level == "nothing":
+        sent.level = "structure"
+
+
 def _build_chat_messages(
     body: ChatStreamRequest, current_user, db: Session, provider_name: str
 ) -> tuple[list[Message], Sent]:
@@ -176,11 +198,16 @@ def _build_chat_messages(
     without one it is the identity-only layered prompt with
     ``prompts/chat_no_flow.md`` joined on, so callers without a flow keep
     working and are told the chat reads no data. Raises the 422 for a flow that is not open in
-    ``current_user``'s session.
+    ``current_user``'s session. In both branches the items on the page (``body.page``) the caller may
+    read go as their own message after the context, with ``prompts/chat_page.md`` joined onto the
+    system message in place of ``chat_no_flow.md``.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
     sent = Sent()
+    values = may_send_values(body.send_values, provider_name)
+    page = describe(db, current_user, body.page, values=values) if body.page and body.page.refs else PageBlock()
+    page_rule = _load_prompt("chat_page") if page.described else ""
 
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
@@ -206,7 +233,6 @@ def _build_chat_messages(
             body.selected_node_ids,
             mention_text,
         )
-        values = may_send_values(body.send_values, provider_name)
         kept = kept_columns(db, flow)
         ctx = render_prompt_context(
             flow,
@@ -224,20 +250,23 @@ def _build_chat_messages(
             kept_columns=kept,
         )
         messages = [
-            Message(role="system", content=ctx.system),
+            Message(role="system", content="\n\n".join(part for part in (ctx.system, page_rule) if part)),
             Message(role="user", content=ctx.user),
+            *_page_messages(page),
             *_to_provider_messages(body.messages),
         ]
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
         sent = flow_sent(ctx, name=name, kind="flow", values=values, kept=kept)
     else:
         # no flow and no table: say so, never "run the upstream node first"
-        parts = (assemble_system_prompt(prompt_surface, local=is_local), _load_prompt("chat_no_flow"))
+        parts = (assemble_system_prompt(prompt_surface, local=is_local), page_rule or _load_prompt("chat_no_flow"))
         system_prompt = "\n\n".join(part for part in parts if part)
         messages = [
             Message(role="system", content=system_prompt),
+            *_page_messages(page),
             *_to_provider_messages(body.messages),
         ]
+    _add_page_sent(sent, page)
 
     footer_override = _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
@@ -253,6 +282,7 @@ def _chat_request(body: ChatStreamRequest) -> dict:
         "flow_id": body.flow_id,
         "selected_node_ids": body.selected_node_ids,
         "mentions": body.mentions,
+        "page": body.page.model_dump() if body.page else None,
     }
 
 

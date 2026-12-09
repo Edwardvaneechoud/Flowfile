@@ -1,0 +1,128 @@
+"""The tables on the person's page reach the chat as the catalog shows them: the columns it may see, never a column
+or a table kept from AI, a row count only when values may go, an item that is gone counted, and the reply's ``sent``
+naming what went. A catalog's description or a model's or flow's name that names a kept-back column does not go."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from flowfile_core import main
+from flowfile_core.ai import chat_routes
+from flowfile_core.ai.data_rule import KEPT_PLACEHOLDER
+from flowfile_core.ai.providers.base import StreamChunk
+from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.models import User as PydanticUser
+from flowfile_core.database.connection import get_db_context
+from flowfile_core.database.models import CatalogNamespace, CatalogTableReadLink, FlowRegistration, GlobalArtifact
+from tests.semantic.world import build_world, drop_world, say
+
+
+class _Recording:
+    name = "openai"
+    model = "gpt-test"
+    supports_tools = True
+    supports_streaming = True
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def stream(self, messages: Any, **_kw: Any):
+        self.seen = [m.content or "" for m in messages]
+
+        async def chunks():
+            yield StreamChunk(content_delta="ok")
+            yield StreamChunk(finish_reason="stop")
+
+        return chunks()
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    main.app.dependency_overrides[get_current_active_user] = lambda: PydanticUser(id=1, username="local_user")
+    try:
+        yield TestClient(main.app)
+    finally:
+        main.app.dependency_overrides.pop(get_current_active_user, None)
+
+
+def test_the_chat_reads_the_tables_on_the_page_without_what_is_kept_from_ai(client, monkeypatch):
+    monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    world = build_world(owner_id=1)
+    with get_db_context() as db:
+        db.get(CatalogNamespace, world.catalog_id).description = "Payments keyed by card_number"
+        flow = FlowRegistration(name="Clean card_number", flow_path="/tmp/page_clean.yaml", owner_id=1)
+        db.add(flow)
+        db.flush()
+        db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=flow.id))
+        model = GlobalArtifact(
+            name="Scores by card_number",
+            namespace_id=world.sales_id,
+            status="active",
+            owner_id=1,
+            source_registration_id=flow.id,
+            serialization_format="joblib",
+        )
+        db.add(model)
+        db.commit()
+        flow_id, model_id = flow.id, model.id
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        say(world.dataset("customers"), "confidentiality", "confidential")
+        refs = [
+            {"kind": "table", "id": world.orders_id},
+            {"kind": "table", "id": world.customers_id},
+            {"kind": "table", "id": 987654},
+            {"kind": "namespace", "id": world.catalog_id},
+            {"kind": "artifact", "id": model_id},
+        ]
+
+        def chat(send_values: bool) -> tuple[str, dict[str, Any]]:
+            body = {
+                "provider": "openai",
+                "send_values": send_values,
+                "messages": [{"role": "user", "content": "What is this?"}],
+                "page": {"name": "catalog", "refs": refs},
+            }
+            response = client.post("/ai/chat/stream", json=body)
+            assert response.status_code == 200, response.text
+            done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+            return next(m for m in provider.seen if m.startswith("## On the page")), done["sent"]
+
+        page, sent = chat(False)
+
+        assert f"Table {world.key('orders')}" in page and "region (String)" in page and "amount (Float64)" in page
+        assert "card_number" not in "\n".join(provider.seen) and "1 column kept back from AI." in page
+        assert f"Table {world.key('customers')}: kept back from AI." in page
+        assert "email" not in page and "segment" not in page
+        assert "1 more item on the page left out" in page
+        assert "Rows:" not in page
+        assert f"Catalog {world.catalog}" in page and "Payments keyed" not in page
+        assert f'Model "Scores by {KEPT_PLACEHOLDER}"' in page
+        assert f'Made by the flow: "Clean {KEPT_PLACEHOLDER}"' in page
+        assert "What is on the person's page" in provider.seen[0]
+        assert "given no flow and no table" not in provider.seen[0]
+        assert [(s["name"], s["kind"]) for s in sent["sources"]] == [
+            (world.key("orders"), "table"),
+            (world.key("customers"), "table"),
+            (world.catalog, "namespace"),
+            (f"Scores by {KEPT_PLACEHOLDER}", "artifact"),
+        ]
+        assert sent["level"] == "structure"
+
+        page, sent = chat(True)
+
+        assert "Rows: 6" in page and sent["level"] == "values"
+    finally:
+        with get_db_context() as db:
+            db.query(GlobalArtifact).filter(GlobalArtifact.id == model_id).delete()
+            db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == flow_id).delete()
+            db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
+            db.commit()
+        drop_world(world)
