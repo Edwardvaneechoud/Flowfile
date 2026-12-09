@@ -10,6 +10,7 @@ import polars as pl
 import pytest
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import byok, call
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.assistant import ask, contract, fix_run, paste_flow, profile, tasks
 from flowfile_core.database.connection import get_db_context
@@ -125,6 +126,24 @@ def test_a_kind_an_outcome_or_a_reason_the_contract_does_not_list_is_refused_bef
     assert tasks.read(1, task_uuid)["outcome"] == "answer"
     kept = set(ask.REASONS) | set(profile.REASONS) | set(fix_run.REASONS) | set(paste_flow.REASONS)
     assert kept <= contract.REASONS
+
+
+def test_with_no_provider_set_up_an_ask_answers_the_one_not_set_up_body(admin_client, monkeypatch, tmp_path):
+    for name in ("openai", *call.PROVIDERS):
+        for variable in byok._PROVIDER_ENV_VARS.get(name, ()):
+            monkeypatch.delenv(variable, raising=False)
+    path = tmp_path / "sales.csv"
+    pl.DataFrame({"city": ["Qorvath"], "amount": [4.5]}).write_csv(path)
+
+    for provider in ("openai", None):
+        answered = admin_client.post(
+            "/ai/assistant/ask", json={"question": "Total?", "files": [str(path)], "provider": provider}
+        )
+
+        assert answered.status_code == 409, answered.text
+        detail = answered.json()["detail"]
+        assert (detail["code"], detail["message"]) == ("AI_NOT_SET_UP", call.NOT_SET_UP)
+        assert isinstance(detail["local_available"], bool)
 
 
 def test_a_task_left_running_by_a_stopped_process_reads_as_failed_and_one_past_its_expiry_as_gone(admin_client):

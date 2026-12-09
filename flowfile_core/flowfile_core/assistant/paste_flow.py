@@ -19,6 +19,9 @@ The reply lists in plain words each part the model left out (its ``# not transla
 code and each step dropped. A row count written as ``ff.len()`` inside ``.agg(...)``, which the frame would stage as
 the first value of a column named after the count, is taken out of the script first and listed the same way. The
 task's outcome is ``proposed`` with the diff's id, or ``abstain`` with the reason.
+
+What is sent is the pasted text, the person's own words, and nothing of the flow or its data: the record's ``Sent``
+has the level ``nothing`` and a word per model call.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from flowfile_core.ai import safety, semantic_draft
+from flowfile_core.ai import record, safety, semantic_draft
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, tasks
@@ -112,6 +115,7 @@ class Staged:
     detail: str | None = None
     code: str | None = None
     not_translated: list[str] = field(default_factory=list)
+    sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
 
 
@@ -134,12 +138,13 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
     staged = staged or Staged()
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=text)]
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
+        staged.sent.calls.append("paste" if attempt == 0 else "repair")
         try:
             content = await model.call(
                 provider, messages, surface=SURFACE, max_tokens=MAX_TOKENS, user_id=user_id, usage=staged.usage
             )
         except model.ModelUnavailable as exc:
-            staged.reason, staged.detail = "model_unavailable", exc.detail
+            staged.reason, staged.detail = "model_unavailable", str(exc)
             return staged
         code = code_build.extract_code(content)
         if code is None:
@@ -285,7 +290,7 @@ def _listed(code: str, built: dict[str, Any]) -> list[str]:
 
 
 def _keep(task_id: int, staged: Staged, flow_id: int) -> None:
-    state: dict[str, Any] = {"flow_id": flow_id, "code": staged.code, "usage": staged.usage}
+    state: dict[str, Any] = {"flow_id": flow_id, "code": staged.code}
     if staged.built is not None:
         count = int(staged.built.get("op_count") or 0)
         state.update(
@@ -295,8 +300,8 @@ def _keep(task_id: int, staged: Staged, flow_id: int) -> None:
             next_step=NEXT_STEP,
             not_translated=staged.not_translated,
         )
-        tasks.finish(task_id, outcome="proposed", state=state, result=None)
+        tasks.finish(task_id, outcome="proposed", state=state, result=None, sent=staged.sent, usage=staged.usage)
         return
     state.update(tasks.reason_fields(REASONS, staged.reason or "not_built"))
     result = {"detail": staged.detail} if staged.detail else None
-    tasks.finish(task_id, outcome="abstain", state=state, result=result)
+    tasks.finish(task_id, outcome="abstain", state=state, result=result, sent=staged.sent, usage=staged.usage)

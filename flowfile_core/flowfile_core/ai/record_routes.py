@@ -33,13 +33,49 @@ class VerdictIn(BaseModel):
         return value
 
 
-@router.get("/records")
+class VerdictOut(BaseModel):
+    """A person's verdict on a record, with its note and when it was given."""
+
+    verdict: str
+    note: str | None = None
+    at: str | None = None
+
+
+class RecordLine(BaseModel):
+    """One record in a list."""
+
+    id: str
+    kind: str
+    status: str
+    outcome: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    verdict: VerdictOut | None = None
+    created_at: str | None = None
+
+
+class RecordOut(RecordLine):
+    """A record as its owner reads it. ``sent`` is :class:`record.Sent`'s shape and ``usage`` :class:`record.Usage`'s;
+    a row written before they were one shape keeps its own."""
+
+    request: dict[str, Any] = Field(default_factory=dict)
+    sent: dict[str, Any] | None = None
+    usage: dict[str, int] | None = None
+    flow_id: int | None = None
+    diff_id: str | None = None
+    change: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    finished_at: str | None = None
+
+
+@router.get("/records", response_model=list[RecordLine])
 async def list_records(current_user=Depends(get_current_active_user)) -> list[dict[str, Any]]:
     """The caller's own records, newest first."""
     return await asyncio.to_thread(record.list_own, current_user.id)
 
 
-@router.get("/records/{record_id}")
+@router.get("/records/{record_id}", response_model=RecordOut)
 async def read_record(record_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """The caller's own record; another person's answers 404."""
     found = await asyncio.to_thread(record.read, current_user.id, record_id)
@@ -48,7 +84,7 @@ async def read_record(record_id: str, current_user=Depends(get_current_active_us
     return found
 
 
-@router.post("/records/{record_id}/verdict")
+@router.post("/records/{record_id}/verdict", response_model=RecordOut)
 async def give_verdict(
     record_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)
 ) -> dict[str, Any]:

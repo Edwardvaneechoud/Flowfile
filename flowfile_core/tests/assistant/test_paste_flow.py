@@ -9,11 +9,11 @@ import asyncio
 import pytest
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import call
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai.providers.base import ChatResponse, Usage
 from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.assistant import model as assistant_model
-from flowfile_core.assistant import routes as assistant_routes
 from tests.flowfile.conftest import add_test_manual_input
 
 PASTE = """SELECT o.order_id, c.name, o.amount
@@ -59,7 +59,7 @@ def _held_flows() -> set[int]:
 
 def test_a_pasted_two_table_sql_join_is_staged_as_a_join_node(client, monkeypatch):
     model = _Scripted(REPLY)
-    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: model)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})
 
@@ -70,6 +70,7 @@ def test_a_pasted_two_table_sql_join_is_staged_as_a_join_node(client, monkeypatc
         assert flow_file_handler.get_flow(flow_id, 1) is not None and body["new_flow"] is True
         task, diff = body["task"], body["diff"]
         assert (task["kind"], task["outcome"], task["status"]) == ("paste_flow", "proposed", "done")
+        assert task["sent"] == {"level": "nothing", "sources": [], "facts": {}, "calls": ["paste"]}
         assert (diff["flow_id"], diff["user_id"], diff["surface"]) == (flow_id, 1, "paste_flow")
         by_type = {}
         for addition in diff["additions"]:
@@ -103,7 +104,7 @@ totals = joined.group_by(["segment"]).agg(ff.col("amount").sum().alias("revenue"
 
 def test_a_row_count_written_as_ff_len_is_listed_instead_of_staged_as_a_missing_column(client, monkeypatch):
     model = _Scripted(COUNT_REPLY)
-    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: model)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": COUNT_PASTE, "provider": "openai"})
 
@@ -121,7 +122,7 @@ def test_a_row_count_written_as_ff_len_is_listed_instead_of_staged_as_a_missing_
 
 def test_a_paste_onto_an_open_flow_numbers_its_nodes_above_the_canvas_and_leaves_it_as_it_was(client, monkeypatch):
     model = _Scripted(REPLY)
-    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: model)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
     flow_id = flow_file_handler.add_flow(user_id=1, persist=False)
     flow = flow_file_handler.get_flow(flow_id, 1)
     try:
@@ -152,9 +153,9 @@ def test_a_pastes_model_calls_wait_for_the_providers_budget_and_are_counted(clie
         clock[0] += seconds
 
     scheduler = RateLimitScheduler(time_source=lambda: clock[0], sleep=sleep)
-    monkeypatch.setattr(assistant_model, "default_scheduler", lambda: scheduler)
+    monkeypatch.setattr(call, "default_scheduler", lambda: scheduler)
     model = _Scripted("That query cannot be written as a flow.")
-    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: model)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
     before = _held_flows()
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})
@@ -178,7 +179,7 @@ class _Slow(_Scripted):
 
 def test_a_paste_that_outlasts_the_clock_abstains_as_a_timeout_and_leaves_no_draft(client, monkeypatch):
     monkeypatch.setattr(assistant_model, "WALL_SECONDS", 0.2)
-    monkeypatch.setattr(assistant_routes, "get_configured_provider", lambda *_a, **_k: _Slow(REPLY))
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: _Slow(REPLY))
     before = _held_flows()
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})

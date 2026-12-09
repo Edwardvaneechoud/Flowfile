@@ -2,9 +2,9 @@
 the sentence comes from the result; no cell reaches a prompt with the data switch off; a restricted column never
 does; an answer frame typed in by the model is refused; a run the clock stops is a timeout; Run again rewrites the
 sentence from today's rows with no model call; approved metrics, other names and roles reach the prompt, a kept-back
-column in none of them, and the facts sent and the metrics used are recorded; an answer column typed in goes back."""
+column in none of them, and what was sent and the metrics used are read back; an answer column typed in goes back,
+also when a variable holds it."""
 
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -388,17 +388,23 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         assert "- join: orders.customer_id = customers.customer_id" in prompt
         assert "card_number" not in recorder.sent and "cards_seen" not in recorder.sent
         assert task["sentence"] == "revenue is 37.00."
-        assert task["sent"]["facts"] == {
-            "descriptions": 2,
-            "roles": 1,
-            "joins": [["orders", "customers"]],
-            "metrics": ["revenue"],
-            "instructions": 1,
-            "other_names": 4,
+        assert task["sent"] == {
+            "level": "values",
+            "sources": [
+                {"name": world.key(table), "kind": "table", "columns": n, "rows_sampled": rows, "columns_kept_back": kept}
+                for table, n, rows, kept in (("orders", 4, 6, 1), ("customers", 3, 3, 0))
+            ],
+            "facts": {
+                "descriptions": 2,
+                "roles": 1,
+                "joins": [["orders", "customers"]],
+                "metrics": ["revenue"],
+                "instructions": 1,
+                "other_names": 4,
+            },
+            "calls": ["ask"],
         }
-        with get_db_context() as db:
-            state = json.loads(db.query(AssistantTask).filter_by(task_uuid=task["id"]).one().state_json)
-        assert state["uses"] == ["revenue"]
+        assert task["uses"] == ["revenue"]
     finally:
         drop_world(world)
 
@@ -419,3 +425,13 @@ def test_an_answer_column_made_from_no_column_goes_back_to_the_model(client, mon
     named = 'keep = ["total"]\nanswer = totals.select(keep)'
     held = 'rev = ff.col("amount").sum().alias("total")\nanswer = sales.group_by([]).agg(rev)'
     assert ask._checked(totals + named) is None and ask._checked(held) is None
+
+
+def test_a_value_typed_in_behind_a_variable_is_followed_and_refused():
+    totals = 'totals = sales.group_by([]).agg(ff.col("amount").sum().alias("total"))\n'
+    wrapped = 'v = ff.lit(7432.0)\ncols = [v.alias("total")]\nanswer = totals.select(cols)'
+    twice = 'v = ff.col("amount").sum()\nv = ff.lit(7432.0)\nanswer = totals.with_columns(total=v).select(["total"])'
+
+    refused = ask._TYPED_IN.format(name="total")
+    assert ask._checked(totals + wrapped) == (refused, 3)
+    assert ask._checked(totals + twice) == (refused, 4)

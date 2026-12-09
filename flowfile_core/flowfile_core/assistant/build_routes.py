@@ -4,6 +4,7 @@ answering 404 where sharing is on, for a signed-in person. No trailing slashes, 
 ``POST /fix_run`` explains why a flow's last run failed and answers the body that starts the staged agent on the
 failing node (``POST /ai/agent/start``), whose run ends in the diff preview. ``POST /paste_flow`` turns a pasted query
 or script into a change staged on the open flow or on a new draft, for the diff preview. Nothing is applied here.
+The provider is ``call.resolve``'s, with its 404 and 409 ``AI_NOT_SET_UP``.
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.assistant import fix_run, paste_flow, tasks
-from flowfile_core.assistant.routes import _configured_provider, _desktop_only, _known_provider, _new_draft
+from flowfile_core.assistant.routes import TaskOut, _desktop_only, _new_draft
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 
@@ -25,30 +27,40 @@ router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_o
 
 
 class FixRunIn(BaseModel):
-    """A flow whose last run failed; ``node_id`` picks one failed node, else the first that failed."""
+    """A flow whose last run failed; ``node_id`` picks one failed node, else the first that failed. ``send_values`` is
+    the person's data switch: without it the error's text, which can quote values, is not sent."""
 
     flow_id: int
     node_id: int | None = None
-    provider: str = Field(min_length=1)
+    send_values: bool | None = None
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
 
 
+class FixRunOut(BaseModel):
+    """The explained task, and the staged agent's start body (``None`` when the model could not explain it)."""
+
+    task: TaskOut
+    agent: dict[str, Any] | None = None
+
+
 def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]:
-    """The flow, its failure and the provider checked, and the task written, on one session closed before the call."""
-    _known_provider(body.provider)
+    """The flow, its failure and the provider checked, and the task written, on sessions closed before the call."""
     flow = flow_file_handler.get_flow(body.flow_id, user.id)
     if flow is None:
         raise HTTPException(status_code=404, detail="Flow not found")
     node_id = fix_run.failed_node(flow, body.node_id)
     if node_id is None:
         raise HTTPException(status_code=409, detail="The last run of this flow has no failed node to explain.")
-    failure = fix_run.prepare(flow, node_id, body.provider)
     with get_db_context() as db:
-        provider = _configured_provider(db, user.id, body.provider, body.model, surface=fix_run.SURFACE)
+        provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=fix_run.SURFACE)
+    failure = fix_run.prepare(flow, node_id, provider.name, send_values=bool(body.send_values))
+    with get_db_context() as db:
         request = {
             "question": f"Why did {failure.label} fail, and what fixes it?",
             "flow_id": body.flow_id,
             "node_id": node_id,
+            "send_values": body.send_values,
             "provider": body.provider,
             "model": body.model,
         }
@@ -56,12 +68,12 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
         return task.id, task.task_uuid, provider, failure
 
 
-@router.post("/fix_run")
+@router.post("/fix_run", response_model=FixRunOut)
 async def fix_run_route(body: FixRunIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Explain the failed run and answer ``{task, agent}``: ``agent`` is the staged agent's start body, ``None`` when
     the model could not explain it.
 
-    404 unknown provider or flow · 409 no failed node in the last run, or provider not configured · 503 AI off ·
+    404 unknown provider or flow · 409 no failed node in the last run, or ``AI_NOT_SET_UP`` · 503 AI off ·
     404 where sharing is on.
     """
     task_id, task_uuid, provider, failure = await asyncio.to_thread(_prepare, current_user, body)
@@ -79,21 +91,31 @@ class PasteIn(BaseModel):
 
     text: str = Field(min_length=1, max_length=paste_flow.MAX_CHARS)
     flow_id: int | None = None
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+
+
+class PasteOut(BaseModel):
+    """The paste's task and the change staged from it, for the diff preview."""
+
+    task: TaskOut
+    flow_id: int | None = None
+    new_flow: bool
+    diff: dict[str, Any] | None = None
+    not_translated: list[str] = Field(default_factory=list)
+    code: str | None = None
 
 
 def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
     """The provider and the flow checked and the task written on one session closed before the call; a new draft
     when the body names no flow."""
-    _known_provider(body.provider)
     flow = None
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, user.id)
         if flow is None:
             raise HTTPException(status_code=404, detail="Flow not found")
     with get_db_context() as db:
-        provider = _configured_provider(db, user.id, body.provider, body.model, surface=paste_flow.SURFACE)
+        provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=paste_flow.SURFACE)
         request = {
             "question": paste_flow.question(body.text),
             "paste": body.text,
@@ -106,7 +128,7 @@ def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
     return task_id, task_uuid, provider, flow if flow is not None else _new_draft(user.id)
 
 
-@router.post("/paste_flow")
+@router.post("/paste_flow", response_model=PasteOut)
 async def paste_flow_route(body: PasteIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Turn the paste into a staged change and answer ``{task, flow_id, new_flow, diff, not_translated, code}``.
 
@@ -114,7 +136,7 @@ async def paste_flow_route(body: PasteIn, current_user=Depends(get_current_activ
     ``flow_id`` is the flow it is staged on, a new unregistered draft when the body named none, which is closed again
     when nothing was staged; ``not_translated`` lists in plain words what did not become a node of its own.
 
-    404 unknown provider or flow · 409 provider not configured · 422 an empty or too long paste · 503 AI off ·
+    404 unknown provider or flow · 409 ``AI_NOT_SET_UP`` · 422 an empty or too long paste · 503 AI off ·
     404 where sharing is on.
     """
     task_id, task_uuid, provider, flow = await asyncio.to_thread(_prepare_paste, current_user, body)

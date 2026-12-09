@@ -7,6 +7,10 @@ id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /ta
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 ``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
+
+The provider is ``call.resolve``'s, as on every AI route: the one named, else the first the person has set up, else
+the on-device model; 404 for an unknown name and 409 ``AI_NOT_SET_UP`` when nothing can answer. Every answer has a
+response model; a task (:class:`TaskOut`) also carries the other keys its feature keeps.
 """
 
 from __future__ import annotations
@@ -16,13 +20,13 @@ import os
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
-from flowfile_core.ai.providers import UnknownProviderError, is_resolvable_provider, resolvable_provider_names
+from flowfile_core.ai.record_routes import VerdictOut
 from flowfile_core.assistant import ask, contract, profile, tasks
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
@@ -44,6 +48,67 @@ def _desktop_only() -> None:
 router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_only)])
 
 
+class StartedOut(BaseModel):
+    """A task written and running after the response."""
+
+    id: str
+    status: str
+
+
+class TaskLine(BaseModel):
+    """One task in the caller's list."""
+
+    id: str
+    kind: str
+    status: str
+    outcome: str | None = None
+    question: str | None = None
+    sentence: str | None = None
+    message: str | None = None
+    verdict: VerdictOut | None = None
+    created_at: str | None = None
+
+
+class TaskOut(TaskLine):
+    """A task as the dock reads it: these keys, and any other its feature keeps in its state. ``sent`` is
+    ``record.Sent``'s shape and ``usage`` ``record.Usage``'s; a task written before they were one shape keeps its
+    own."""
+
+    model_config = ConfigDict(extra="allow", protected_namespaces=())
+
+    shape: str | None = None
+    facts: list[dict[str, Any]] = Field(default_factory=list)
+    label: str | None = None
+    assumptions: list[dict[str, Any]] = Field(default_factory=list)
+    table: dict[str, Any] | None = None
+    code: str | None = None
+    tables: list[dict[str, Any]] = Field(default_factory=list)
+    sent: dict[str, Any] | None = None
+    uses: list[str] = Field(default_factory=list)
+    reason: str | None = None
+    next_step: str | None = None
+    model_said: dict[str, Any] | None = None
+    detail: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    usage: dict[str, int] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    follows: str | None = None
+    changed: str | None = None
+    profile: dict[str, Any] | None = None
+    summary: dict[str, Any] | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    flags: list[dict[str, Any]] = Field(default_factory=list)
+    not_translated: list[str] = Field(default_factory=list)
+
+
+class OpenedOut(BaseModel):
+    """The draft an answer's flow opened as."""
+
+    flow_id: int
+
+
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows; the
     server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier answer this question
@@ -53,7 +118,7 @@ class AskIn(BaseModel):
     files: list[str] = Field(default_factory=list)
     table_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list)
     send_values: bool = True
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     follows: str | None = Field(default=None, min_length=1, max_length=64)
 
@@ -78,22 +143,6 @@ def _checked_file(path: str, user_id: int) -> str:
     return checked
 
 
-def _known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        detail = f"Unknown provider {name!r}; supported: {resolvable_provider_names()}"
-        raise HTTPException(status_code=404, detail=detail)
-
-
-def _configured_provider(db: Any, user_id: int, name: str, model: str | None, *, surface: str) -> Any:
-    """The named provider as configured for the caller on ``surface``; 409 not configured, 404 unknown."""
-    try:
-        return get_configured_provider(db, user_id, name, surface=surface, model=model)
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
 def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
     table = _readable_table(db, user, table_id)
     columns = [(c.name, c.dtype) for c in table.schema_columns]
@@ -102,12 +151,11 @@ def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
 
 def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     """The sources and the provider checked, and the task written, on one session closed before the model call."""
-    _known_provider(body.provider)
     follows = _followed(user.id, body.follows) if body.follows is not None else None
     with get_db_context() as db:
         tables = [_table_source(db, user, table_id) for table_id in body.table_ids]
         files = [_checked_file(path, user.id) for path in body.files]
-        provider = _configured_provider(db, user.id, body.provider, body.model, surface=ask.SURFACE)
+        provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=ask.SURFACE)
         task = tasks.create_for(db, owner_id=user.id, kind="ask", request=body.model_dump(), provider=provider)
         request = ask.AskRequest(
             question=body.question, files=files, tables=tables, send_values=body.send_values, follows=follows
@@ -115,14 +163,14 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
         return task.id, task.task_uuid, provider, request
 
 
-@router.post("/ask")
+@router.post("/ask", response_model=StartedOut)
 async def ask_route(
     body: AskIn, background_tasks: BackgroundTasks, current_user=Depends(get_current_active_user)
 ) -> dict[str, Any]:
     """Start an ask; answers ``{id, status}`` and runs the ask after the response.
 
     422 no source, more than six, or a file that is not CSV, Excel or Parquet · 404 unknown provider or table ·
-    403 a table or file the caller may not read · 409 provider not configured · 503 AI off · 404 where sharing is on.
+    403 a table or file the caller may not read · 409 ``AI_NOT_SET_UP`` · 503 AI off · 404 where sharing is on.
     With ``follows``: 404 no such answer of the caller's · 422 not an answer · 409 not finished.
     """
     count = len(body.files) + len(body.table_ids)
@@ -141,19 +189,18 @@ class ProfileIn(BaseModel):
     file: str | None = Field(default=None, min_length=1)
     table_id: int | None = Field(default=None, ge=1)
     send_values: bool = True
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
 
 
 def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile.ProfileRequest]:
     """The source and the provider checked, and the task written, as :func:`_prepare` does for an ask."""
-    _known_provider(body.provider)
     with get_db_context() as db:
         if body.table_id is not None:
             request = profile.ProfileRequest(table=_table_source(db, user, body.table_id), send_values=body.send_values)
         else:
             request = profile.ProfileRequest(file=_checked_file(body.file, user.id), send_values=body.send_values)
-        provider = _configured_provider(db, user.id, body.provider, body.model, surface=profile.SURFACE)
+        provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=profile.SURFACE)
         question = f"What's in {profile.source_name(request)}?"
         task = tasks.create_for(
             db, owner_id=user.id, kind="profile", request={**body.model_dump(), "question": question}, provider=provider
@@ -161,7 +208,7 @@ def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile
         return task.id, task.task_uuid, provider, request
 
 
-@router.post("/profile")
+@router.post("/profile", response_model=StartedOut)
 async def profile_route(
     body: ProfileIn, background_tasks: BackgroundTasks, current_user=Depends(get_current_active_user)
 ) -> dict[str, Any]:
@@ -177,13 +224,13 @@ async def profile_route(
     return {"id": task_uuid, "status": "queued"}
 
 
-@router.get("/tasks")
+@router.get("/tasks", response_model=list[TaskLine])
 async def list_tasks(current_user=Depends(get_current_active_user)) -> list[dict[str, Any]]:
     """The caller's own tasks, newest first."""
     return await asyncio.to_thread(tasks.list_own, current_user.id)
 
 
-@router.get("/tasks/{task_id}")
+@router.get("/tasks/{task_id}", response_model=TaskOut)
 async def read_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """The caller's own task; another person's answers 404 like a missing one."""
     found = await asyncio.to_thread(tasks.read, current_user.id, task_id)
@@ -224,7 +271,7 @@ def _open_draft(user: Any, task_uuid: str) -> int:
     return flow_id
 
 
-@router.post("/tasks/{task_id}/open")
+@router.post("/tasks/{task_id}/open", response_model=OpenedOut)
 async def open_task_flow(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, int]:
     """Open the flow behind the caller's answer as a draft and answer its flow id; 404 when there is none."""
     return {"flow_id": await asyncio.to_thread(_open_draft, current_user, task_id)}
@@ -243,7 +290,7 @@ def _rerun(user: Any, task_uuid: str) -> None:
     ask.rerun(kept.task_id, user.id, kept.code)
 
 
-@router.post("/tasks/{task_id}/rerun")
+@router.post("/tasks/{task_id}/rerun", response_model=TaskOut)
 async def rerun_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Run the flow behind the caller's answer again and write the sentence from today's rows, with no model call.
 
@@ -267,7 +314,7 @@ class VerdictIn(BaseModel):
         return value
 
 
-@router.post("/tasks/{task_id}/verdict")
+@router.post("/tasks/{task_id}/verdict", response_model=TaskOut)
 async def give_verdict(task_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Keep the caller's verdict on their answer; 404 no such task · 409 not finished."""
     kept = await asyncio.to_thread(tasks.set_verdict, current_user.id, task_id, body.verdict, body.note)

@@ -6,8 +6,9 @@ checks that time itself, since the sweep may not have run yet; a profile's value
 kept in the record's verdict columns, and keeps the task and its flow a year. Every reader treats a task past its
 ``expires_at`` as gone, and :func:`read` and :func:`list_own` answer a task still queued or running past the longest
 clock as failed (``interrupted``): the process running it stopped. A kind, an outcome, a reason or an error code the
-contract does not list is refused with ``ValueError`` before anything is written. The assistant's state keeps its own
-shapes of what was sent and the usage, so it finishes through :func:`record.finish_state`.
+contract does not list is refused with ``ValueError`` before anything is written. What was sent and the usage are the
+record's one shape (:class:`record.Sent`, :class:`record.Usage`), written by :func:`record.finish`. :func:`read`
+answers the record's part and passes the feature's own state keys through as they were kept.
 """
 
 from __future__ import annotations
@@ -70,16 +71,28 @@ def finish(
     outcome: str,
     state: dict[str, Any],
     result: dict[str, Any] | None,
+    sent: record.Sent | None = None,
+    usage: dict[str, int] | None = None,
     code: str | None = None,
     payload: dict[str, Any] | None = None,
     tables: Sequence[dict[str, Any]] = (),
 ) -> None:
-    """The task done with its outcome; the result rows kept for 24 hours; the flow behind it kept on the task's clock
-    when a payload was built; a staged change's ``diff_id`` kept on the record, so its accept or reject is noted."""
+    """The task done with its outcome and what was sent (nothing when ``sent`` is not given); the result rows kept for
+    24 hours; the flow behind it kept on the task's clock when a payload was built; a staged change's ``diff_id`` kept
+    on the record, so its accept or reject is noted."""
     _checked(outcome, contract.OUTCOMES, "outcome")
     _checked(state.get("reason"), contract.REASONS, "reason")
     flow = (code, payload, tables) if payload is not None and code is not None else None
-    record.finish_state(task_id, outcome=outcome, state=state, result=result, diff_id=state.get("diff_id"), flow=flow)
+    record.finish(
+        task_id,
+        outcome=outcome,
+        state=state,
+        sent=sent or record.Sent(),
+        usage=record.Usage(usage),
+        result=result,
+        diff_id=state.get("diff_id"),
+        flow=flow,
+    )
 
 
 def fail(task_id: int, error_code: str, message: str) -> None:
@@ -217,8 +230,13 @@ def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
         return out
 
 
+LISTS = ("facts", "assumptions", "tables", "uses", "questions", "flags", "not_translated")
+"""The state keys a task reads as a list, empty when its feature kept none."""
+
+
 def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
-    """The owner's task as the routes answer it, or ``None`` (another person's task reads as missing)."""
+    """The owner's task as the routes answer it, or ``None`` (another person's task reads as missing): every key its
+    feature kept in its state, then the record's own part, which wins."""
     with get_db_context() as db:
         task = _own(db, owner_id, task_uuid)
         if task is None:
@@ -231,37 +249,21 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
         table = {k: result[k] for k in ("columns", "types", "rows", "truncated")} if "columns" in result else None
         status, error_code, error_message = _status(task)
         return {
+            **state,
+            **{key: state.get(key) or [] for key in LISTS},
             "id": task.task_uuid,
             "kind": task.kind,
             "status": status,
             "outcome": task.outcome,
             "question": request.get("question"),
-            "sentence": state.get("sentence"),
-            "shape": state.get("shape"),
-            "facts": state.get("facts") or [],
-            "label": state.get("label"),
-            "assumptions": state.get("assumptions") or [],
             "table": table,
             "code": flow.code if flow is not None else None,
-            "tables": state.get("tables") or [],
-            "sent": state.get("sent"),
-            "reason": state.get("reason"),
-            "message": state.get("message"),
-            "next_step": state.get("next_step"),
-            "model_said": state.get("model_said"),
             "detail": result.get("detail"),
+            "profile": result.get("profile"),
             "provider": task.provider,
             "model": task.model,
-            "usage": state.get("usage"),
             "error_code": error_code,
             "error_message": error_message,
             "verdict": record.verdict_of(task),
-            "follows": state.get("follows"),
-            "changed": state.get("changed"),
             "created_at": task.created_at.isoformat() if task.created_at else None,
-            "profile": result.get("profile"),
-            "summary": state.get("summary"),
-            "questions": state.get("questions") or [],
-            "flags": state.get("flags") or [],
-            "not_translated": state.get("not_translated") or [],
         }

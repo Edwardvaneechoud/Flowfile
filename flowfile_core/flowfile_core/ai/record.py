@@ -8,7 +8,8 @@ A row expires ``ASSISTANT_CONTENT_DAYS`` after it was written and its result row
 keeps it :data:`KEPT_DAYS` after the verdict, with the flow behind it, and writes its case: the tables read, each with
 its Delta version where it has one, and the columns the code names. Every reader treats a row past ``expires_at`` as
 gone; :func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
-:func:`close_interrupted` closes the rows a stopped process left queued or running.
+:func:`close_interrupted` closes the rows a stopped process left queued or running, once they are older than every
+clock (:data:`STALE_AFTER`), so a second core on the same database leaves the first one's requests alone.
 
 ``ai`` never imports ``assistant``; the assistant's ``tasks`` module writes through this one.
 """
@@ -25,6 +26,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from flowfile_core.database.connection import get_db_context
@@ -51,6 +53,8 @@ KEPT_DAYS = 365
 SWEEP_EVERY_SECONDS = 3600
 LISTED = 50
 INTERRUPTED = "Flowfile stopped before this finished. Ask again."
+STALE_AFTER = timedelta(minutes=10)
+"""Longer than any AI request runs, so a row queued or running this long was left by a process that stopped."""
 
 
 @dataclass
@@ -149,10 +153,12 @@ def finish(
     usage: Usage,
     result: dict[str, Any] | None = None,
     diff_id: str | None = None,
+    flow: tuple[str, dict[str, Any], Sequence[dict[str, Any]]] | None = None,
 ) -> None:
-    """The record done with its outcome; ``sent`` and ``usage`` are kept in its state, the result rows for 24 hours."""
+    """The record done with its outcome; ``sent`` and ``usage`` are kept in its state, the result rows for 24 hours,
+    and ``flow`` (code, built payload, sources), the flow behind an answer, on the record's clock."""
     full = {**state, "sent": sent.as_dict(), "usage": Usage(usage).as_dict()}
-    finish_state(record_id, outcome=outcome, state=full, result=result, diff_id=diff_id)
+    finish_state(record_id, outcome=outcome, state=full, result=result, diff_id=diff_id, flow=flow)
 
 
 def finish_state(
@@ -164,9 +170,8 @@ def finish_state(
     diff_id: str | None = None,
     flow: tuple[str, dict[str, Any], Sequence[dict[str, Any]]] | None = None,
 ) -> None:
-    """The record done, its ``state`` written as given: for the assistant's places, whose state carries their own shapes
-    of what was sent and the usage. ``flow`` (code, built payload, sources) is the flow behind an answer, kept on the
-    record's clock and in the same write."""
+    """The record done, its ``state`` written as given (:func:`finish` adds what was sent and the usage). ``flow``
+    (code, built payload, sources) is the flow behind an answer, kept on the record's clock and in the same write."""
     _checked(outcome, OUTCOMES, "outcome")
     with get_db_context() as db:
         row = db.get(AssistantTask, record_id)
@@ -429,12 +434,17 @@ def sweep(now: datetime | None = None) -> int:
 
 
 def close_interrupted() -> int:
-    """At startup: a row still queued or running was left by a process that stopped, so it is closed as failed with
-    the error code ``interrupted``. Answers how many."""
+    """At startup: a row queued or running for longer than :data:`STALE_AFTER` was left by a process that stopped, so
+    it is closed as failed with the error code ``interrupted``; a younger one may be another core's and is left. Answers
+    how many."""
+    cutoff = _now() - STALE_AFTER
+    queued = (AssistantTask.status == "queued") & (AssistantTask.created_at < cutoff)
+    since = func.coalesce(AssistantTask.started_at, AssistantTask.created_at)
+    running = (AssistantTask.status == "running") & (since < cutoff)
     with get_db_context() as db:
         closed = (
             db.query(AssistantTask)
-            .filter(AssistantTask.status.in_(("queued", "running")))
+            .filter(or_(queued, running))
             .update(
                 {
                     AssistantTask.status: "failed",

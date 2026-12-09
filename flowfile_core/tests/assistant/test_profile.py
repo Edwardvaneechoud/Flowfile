@@ -61,6 +61,12 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monke
     assert [(f["kind"], f["column"]) for f in task["flags"]] == [("mostly_empty", "notes")]
     assert [q["text"] for q in task["questions"]] == QUESTIONS
     assert task["sentence"] == "customers.csv has 5 rows and 3 columns. 1 thing looks off."
+    assert task["sent"] == {
+        "level": "structure",
+        "sources": [{"name": "customers.csv", "kind": "file", "columns": 3, "rows_sampled": 0, "columns_kept_back": 0}],
+        "facts": {},
+        "calls": ["profile"],
+    }
     sent = "\n".join(prompts)
     assert "`notes` is mostly empty." in sent and "spend (Float64)" in sent
     assert not [canary for canary in CANARIES if canary in sent]

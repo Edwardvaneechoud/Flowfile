@@ -34,7 +34,7 @@ from typing import Any
 
 import polars as pl
 
-from flowfile_core.ai import semantic_draft
+from flowfile_core.ai import record, semantic_draft
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message
@@ -111,9 +111,7 @@ class Profiled:
     summary: str | None = None
     questions: list[str] = field(default_factory=list)
     tables: list[dict[str, Any]] = field(default_factory=list)
-    sent: dict[str, Any] = field(
-        default_factory=lambda: {"calls": [], "values": False, "columns": [], "columns_kept_back": 0, "flags": 0}
-    )
+    sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
 
     def abstain(self, reason: str, detail: str | None = None) -> Profiled:
@@ -176,17 +174,18 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     if not shown:
         p.reason = "kept_from_ai"
         return p
-    p.sent.update(
-        values=share,
-        columns=[c["name"] for c in shown[: ask.MAX_LISTED_COLUMNS]],
-        columns_kept_back=len(kept),
-        flags=sum(1 for f in p.flags if f.column not in kept),
-    )
+    source = {
+        "name": p.name,
+        "kind": "table" if request.table is not None else "file",
+        "columns": len(shown[: ask.MAX_LISTED_COLUMNS]),
+        "rows_sampled": 0,
+        "columns_kept_back": len(kept),
+    }
+    p.sent = record.Sent(level="values" if share else "structure", sources=[source], calls=["profile"])
     messages = [
         Message(role="system", content=system_prompt()),
         Message(role="user", content=_user_message(p, shown, kept, share)),
     ]
-    p.sent["calls"].append({"kind": "profile"})
     try:
         content = await model.call(
             provider,
@@ -198,7 +197,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
             response_format={"type": "json_object"},
         )
     except model.ModelUnavailable as exc:
-        p.reason, p.detail = "model_unavailable", exc.detail
+        p.reason, p.detail = "model_unavailable", str(exc)
         return p
     p.summary, p.questions = _words(content)
     if p.summary is None and not p.questions:
@@ -421,8 +420,6 @@ def _keep(task_id: int, p: Profiled) -> None:
         "flags": [{"kind": f.kind, "column": f.column, "text": f.text} for f in p.flags],
         **tasks.reason_fields(REASONS, p.reason),
         "tables": p.tables,
-        "sent": p.sent,
-        "usage": p.usage,
     }
     result: dict[str, Any] | None = None
     if profiled:
@@ -430,4 +427,12 @@ def _keep(task_id: int, p: Profiled) -> None:
         result = {"profile": {"rows": p.rows, "columns": columns}}
     if p.detail:
         result = {**(result or {}), "detail": p.detail}
-    tasks.finish(task_id, outcome=p.outcome or "abstain", state=state, result=result, tables=p.tables)
+    tasks.finish(
+        task_id,
+        outcome=p.outcome or "abstain",
+        state=state,
+        result=result,
+        sent=p.sent,
+        usage=p.usage,
+        tables=p.tables,
+    )

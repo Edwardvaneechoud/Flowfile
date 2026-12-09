@@ -1,6 +1,6 @@
 """The record every AI place writes: a verdict keeps it a year with what it read, only its owner reads or judges it,
 an accepted or rejected change is noted on it, expired rows are swept at most once an hour as rows are written, and a
-row a stopped process left running is closed at startup."""
+row left running for longer than every clock is closed at startup, while a younger one, maybe another core's, is not."""
 
 import json
 import time
@@ -144,16 +144,26 @@ def test_writing_a_record_sweeps_expired_rows_at_most_once_an_hour(monkeypatch):
     assert not present(second)
 
 
-def test_at_startup_a_record_left_queued_or_running_is_closed_as_interrupted():
+def test_at_startup_only_a_record_queued_or_running_for_longer_than_every_clock_is_closed():
+    old_queued_id, _ = _record(1, done=False)
+    old_running_id, _ = _record(1, done=False)
     queued_id, _ = _record(1, done=False)
     running_id, _ = _record(1, done=False)
-    record.start(running_id)
     done_id, _ = _record(1)
+    long_ago = _now() - record.STALE_AFTER - timedelta(minutes=1)
+    with get_db_context() as db:
+        db.get(AssistantTask, old_queued_id).created_at = long_ago
+        old_running = db.get(AssistantTask, old_running_id)
+        old_running.status, old_running.started_at = "running", long_ago
+        running = db.get(AssistantTask, running_id)
+        running.status, running.created_at, running.started_at = "running", long_ago, _now()
+        db.commit()
 
     record.close_interrupted()
 
     with get_db_context() as db:
-        for row_id in (queued_id, running_id):
+        for row_id in (old_queued_id, old_running_id):
             row = db.get(AssistantTask, row_id)
             assert (row.status, row.error_code, row.error_message) == ("failed", "interrupted", record.INTERRUPTED)
-        assert db.get(AssistantTask, done_id).status == "done"
+        statuses = {row_id: db.get(AssistantTask, row_id).status for row_id in (queued_id, running_id, done_id)}
+        assert statuses == {queued_id: "queued", running_id: "running", done_id: "done"}
