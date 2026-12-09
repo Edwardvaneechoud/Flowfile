@@ -27,6 +27,7 @@ def test_a_chat_answer_on_a_shared_server_writes_no_record(client_for, users, ai
     answer = alice.post("/ai/chat/stream", json={"messages": [{"role": "user", "content": "Which city sold most?"}]})
 
     assert answer.status_code == 200, answer.text
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in answer.text
+    assert 'event: done\ndata: {"finish_reason": "stop"' in answer.text
+    assert "record_id" not in answer.text
     with get_db_context() as db:
         assert db.query(AssistantTask).filter_by(owner_id=users["alice"].id).count() == 0

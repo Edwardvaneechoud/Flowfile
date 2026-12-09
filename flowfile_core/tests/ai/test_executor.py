@@ -199,45 +199,45 @@ def test_unknown_columns_refusal(call_kwargs: dict[str, Any]) -> None:
 # 3. Dynamic node dry-run cache
 
 
-def test_dynamic_node_dry_run_cache(call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]]) -> None:
+def test_dynamic_node_dry_run_cache(stub_kernel: list[dict[str, Any]]) -> None:
     flow = _flow_with_orders()
     cache = DryRunCache()
-    code = "main.select(['order_id', 'amount'])"
-    polars_settings = input_schema.NodePolarsCode(
+    upstream = {1: list(flow.get_node(1).get_predicted_schema())}
+
+    def run(node_id: int) -> list[Any]:
+        return dry_run_module.dry_run_code(
+            flow=flow,
+            node_id=node_id,
+            upstream_node_ids=[1],
+            code="output_df = input_df_1",
+            output_names=["main"],
+            cache=cache,
+            upstream_schemas=upstream,
+        )
+
+    assert run(10) and len(stub_kernel) == 1
+    assert run(11) and len(stub_kernel) == 1, "second identical call should hit cache"
+
+
+def test_polars_code_is_not_dry_run_on_a_kernel(call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]]) -> None:
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
         flow_id=1,
         node_id=10,
         depending_on_ids=[1],
-        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code="output_df = input_df"),
     )
-    args = polars_settings.model_dump(mode="json")
-
-    first = execute_tool_call(
+    result = execute_tool_call(
         flow_id=flow.flow_id,
         tool_name="flowfile.graph.add_polars_code",
-        tool_args=args,
+        tool_args=settings.model_dump(mode="json"),
         insertion_context=InsertionContext(upstream_node_ids=[1]),
         flow=flow,
-        dry_run_cache=cache,
-        mode="stage",  # avoid mutating the real graph for this assertion focus
-        **call_kwargs,
-    )
-    assert first.status == "staged"
-    assert first.predicted_output_schema is not None
-    assert len(stub_kernel) == 1
-
-    polars_settings_2 = polars_settings.model_copy(update={"node_id": 11})
-    second = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name="flowfile.graph.add_polars_code",
-        tool_args=polars_settings_2.model_dump(mode="json"),
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        flow=flow,
-        dry_run_cache=cache,
         mode="stage",
         **call_kwargs,
     )
-    assert second.status == "staged"
-    assert len(stub_kernel) == 1, "second identical call should hit cache"
+    assert result.status == "staged" and stub_kernel == []
+    assert result.warnings == ["Its columns are known once it runs."]
 
 
 # 4. Source target via mirror-graph (no upstream needed)
@@ -2605,3 +2605,20 @@ def test_add_formula_accepts_a_multi_entry_functions_list(call_kwargs: dict[str,
     entries = flow.get_node(51).setting_input.entries
     assert [e.field.name for e in entries] == ["net_amount", "rounded"]
     assert flow.get_node(51).setting_input.function is None, "two entries must not mirror onto `function`"
+
+
+def test_an_update_naming_a_node_that_is_not_on_the_canvas_says_to_change_the_step_that_adds_it(
+    call_kwargs: dict[str, Any],
+) -> None:
+    flow = _flow_with_orders()
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"node_id": 77, "settings": {"description": "x"}},
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "rejected"
+    assert "change its settings in the step that adds it" in (result.refusal_detail or "")

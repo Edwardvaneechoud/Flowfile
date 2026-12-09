@@ -3,7 +3,8 @@
 :func:`record_request` writes the request's record before the model is asked. :func:`answer_stream` asks the model
 through :func:`flowfile_core.ai.call.stream_model` (the request budget, a time limit, the surface and the user), streams
 the answer as SSE, finishes the record with the answer's text, what was sent and the usage, and ends with a ``done``
-event that carries the record's id as ``record_id``. The record is written through
+event that carries the record's id as ``record_id`` and what was sent as ``sent``, the latter also when no record is
+kept. The record is written through
 :mod:`flowfile_core.ai.place_record`: one that cannot be written is logged and the answer still goes out, and where
 sharing is on none is written and ``done`` carries no ``record_id``.
 """
@@ -73,7 +74,8 @@ async def answer_stream(
     opened: Opened | None,
     sent: record.Sent,
 ) -> AsyncIterator[str]:
-    """The model's answer as SSE lines; the last is ``done`` with the ``finish_reason`` and the ``record_id``."""
+    """The model's answer as SSE lines; the last is ``done`` with the ``finish_reason``, ``sent`` and the
+    ``record_id``."""
     text: list[str] = []
     usage = record.Usage(calls=1)
     reasons: list[str] = []
@@ -111,7 +113,7 @@ async def answer_stream(
         return
     reason = reasons[-1] if reasons else "stop"
     await asyncio.to_thread(_finish, opened, text="".join(text), reason=reason, sent=sent, usage=usage)
-    done: dict[str, Any] = {"finish_reason": reason}
+    done: dict[str, Any] = {"finish_reason": reason, "sent": sent.as_dict()}
     if opened is not None:
         done["record_id"] = opened.uuid
     yield SSEEvent(event="done", data=json.dumps(done)).format()

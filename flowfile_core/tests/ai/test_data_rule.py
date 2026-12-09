@@ -29,6 +29,8 @@ from flowfile_core.ai.context.builder import render_prompt_context
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import StreamChunk, Usage
 from flowfile_core.ai.tools import InsertionContext, execute_tool_call
+from flowfile_core.ai.tools.executor import refusals
+from flowfile_core.ai.tools.executor.handlers import update as update_handler
 from flowfile_core.assistant import fix_run
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
@@ -46,6 +48,7 @@ _FIX_FLOW_ID = 9934
 _DERIVED_FLOW_ID = 9935
 _EXPLORED_FLOW_ID = 9936
 _MARK_FLOW_ID = 9937
+_HIDDEN_FLOW_ID = 9938
 _ERROR = (
     "InvalidOperationError: conversion from `str` to `i64` failed in column 'amount' for 1 out of 2 values: "
     '["ERRCANARY-x1"]'
@@ -589,6 +592,13 @@ def test_with_values_off_comments_and_quoted_text_in_code_stay_out() -> None:
     assert '"name"' in stripped[2]["sql_query_input"]["sql_code"]
 
 
+def test_with_values_off_a_double_slash_comment_and_dollar_quoted_text_stay_out() -> None:
+    formula = data_rule.mask_literals("[a] > 5 // CMTCANARY-1 Jane\n and [b] == 'http://x' // CMTCANARY-2")
+    assert "CANARY" not in formula and "[a] > <value>" in formula and "<value>" in formula and "http" not in formula
+    database = data_rule.mask_code("select $$DOLLARCANARY Jane$$, $q$DOLLARCANARY2$q$ from t where id = 3", "database")
+    assert "CANARY" not in database and database.count("<value>") == 3
+
+
 def test_a_kept_column_with_an_everyday_name_leaves_the_settings_keys_alone() -> None:
     settings = {"columns": [{"name": "name", "data_type": "String"}, {"name": "region", "data_type": "String"}]}
     assert data_rule.without_names(settings, {"name"}) == {
@@ -654,7 +664,69 @@ def test_an_update_that_copies_a_mark_keeps_the_live_value() -> None:
 
     rows["raw_data_format"]["columns"].append({"name": "<kept back>", "data_type": "String"})
     refused = update(1, rows, "apply")
-    assert refused.status == "rejected" and "<kept back>" in refused.refusal_detail
+    assert refused.status == "rejected" and "settings.raw_data_format.columns[1].name" in refused.refusal_detail_short
+
+
+def test_a_mark_is_never_written_by_an_add_inside_changed_text_or_at_another_place() -> None:
+    flow = FlowGraph(flow_settings=_settings(_HIDDEN_FLOW_ID), name="hidden")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=_HIDDEN_FLOW_ID,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[
+                    input_schema.MinimalFieldInfo(name="region", data_type="String"),
+                    input_schema.MinimalFieldInfo(name="amount", data_type="Int64"),
+                ],
+                data=[["West", "East"], [3, 9]],
+            ),
+        )
+    )
+    flow.add_filter(
+        input_schema.NodeFilter(
+            flow_id=_HIDDEN_FLOW_ID,
+            node_id=2,
+            depending_on_id=1,
+            filter_input=transform_schema.FilterInput(mode="advanced", advanced_filter="[region] == 'West'"),
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    for node in flow.nodes:
+        node.get_predicted_schema()
+
+    def call(tool_name: str, args: dict[str, Any]) -> Any:
+        return execute_tool_call(
+            flow_id=_HIDDEN_FLOW_ID,
+            tool_name=tool_name,
+            tool_args=args,
+            insertion_context=InsertionContext(upstream_node_ids=[1]),
+            session_id="hidden",
+            user_id=1,
+            mode="apply",
+            flow=flow,
+        )
+
+    shown = data_rule.settings_without_values(flow.get_node(2).setting_input)
+    assert shown["filter_input"]["advanced_filter"] == "[region] == <value>"
+    copied = {k: v for k, v in shown.items() if k not in ("node_id", "depending_on_id")}
+    added = call("flowfile.graph.add_filter", copied)
+    assert added.status == "rejected" and added.refusal_detail == refusals.HIDDEN_VALUE_FOR_PERSON
+    assert "settings.filter_input." in added.refusal_detail_short
+    assert [node.node_id for node in flow.nodes] == [1, 2]
+
+    shown["filter_input"]["advanced_filter"] = "[region] == <value> and [amount] > 5"
+    edited = call("flowfile.graph.update_node_settings", {"node_id": 2, "settings": shown})
+    assert edited.status == "rejected" and edited.refusal_detail == refusals.HIDDEN_VALUE_FOR_PERSON
+    assert "inside text you changed" in edited.refusal_detail_short
+    assert flow.get_node(2).setting_input.filter_input.advanced_filter == "[region] == 'West'"
+
+    live = ["email", "region", "amount"]
+    with pytest.raises(update_handler.MarkMoved):
+        update_handler.put_back_marks(["amount", "region", "<kept back>"], live, ["<kept back>", "region", "amount"])
+    kept, _ = update_handler.put_back_marks(
+        ["<kept back>", "amount", "region"], live, ["<kept back>", "region", "amount"]
+    )
+    assert kept == ["email", "amount", "region"]
 
 
 @pytest.mark.parametrize(

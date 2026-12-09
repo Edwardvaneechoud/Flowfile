@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from flowfile_core.ai import node_policy, safety
+from flowfile_core.ai import data_rule, node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
@@ -40,6 +40,8 @@ from .._internal import (
 )
 from ..manual_input import _normalize_manual_input_args
 from ..refusals import (
+    COLUMNS_KNOWN_ONCE_RUN,
+    HIDDEN_VALUE_FOR_PERSON,
     _detect_sink_upstreams,
     _format_settings_validation_refusal,
     _format_sink_upstream_refusal,
@@ -132,6 +134,18 @@ def _validate_polars_code_body_or_reject(
             refusal_reason="polars_code_validation",
             refusal_detail=f"polars_code rejected: {err_text}",
         )
+    return None
+
+
+def _first_mark(value: Any, where: str = "settings") -> tuple[str, str] | None:
+    """Where ``value`` first holds a mark of the data rule, and the text there; ``None`` when it holds none."""
+    if data_rule.holds_mark(value):
+        return where, value
+    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for key, item in items:
+        found = _first_mark(item, f"{where}[{key}]" if isinstance(key, int) else f"{where}.{key}")
+        if found is not None:
+            return found
     return None
 
 
@@ -261,6 +275,24 @@ def _handle_add_node(
                 refusal_reason="self_loop_prevented",
                 refusal_detail=f"LLM-provided node_id {llm_provided_node_id} is invalid: {violation}",
             )
+
+    # A mark stands for a value the model was not shown; a new node has no value of its own to keep in its place.
+    marked = _first_mark(tool_args)
+    if marked is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="settings_validation",
+            refusal_detail=HIDDEN_VALUE_FOR_PERSON,
+            refusal_detail_short=(
+                f"{marked[0]} holds a mark, which stands for a value that is hidden from you. A hidden value cannot "
+                "be written or moved, so a new node cannot be given one: leave this step out, or tell the person it "
+                "needs their data's values."
+            ),
+        )
 
     # --- Refusal stage 1: Pydantic shape ---
     # manual_input has a columnar ``raw_data_format`` schema but LLMs
@@ -477,6 +509,8 @@ def _handle_add_node(
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
         elif not upstream_schemas and insertion_context.upstream_node_ids:
             warnings.append("upstream schema unresolved — kernel dry-run skipped; output schema deferred until run")
+        elif node_type == "polars_code":
+            warnings.append(COLUMNS_KNOWN_ONCE_RUN)
         elif not insertion_context.upstream_node_ids:
             warnings.append(f"dynamic node {node_type} has no upstream; output schema cannot be predicted")
         else:

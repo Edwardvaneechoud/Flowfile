@@ -144,6 +144,25 @@ def test_chat_stream_emits_provider_chunks(
     assert body.index('"hello "') < body.index('"world"') < body.index("done")
 
 
+def test_chat_stream_done_says_what_was_sent_also_without_a_record(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The browser sends an earlier reply only when its ``sent`` says no values went, so ``done`` carries it."""
+    import json
+
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    response = authed_client.post(
+        "/ai/chat/stream",
+        json={"provider": "anthropic", "send_values": False, "messages": [{"role": "user", "content": "ping"}]},
+    )
+    assert response.status_code == 200
+    done_line = response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0]
+    done = json.loads(done_line)
+    assert "record_id" not in done
+    assert done["sent"]["level"] == "nothing"
+    assert done["sent"]["calls"] == ["chat"]
+
+
 # ---------- 2. unknown provider ----------
 
 

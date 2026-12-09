@@ -304,3 +304,10 @@ def _format_settings_validation_refusal(
         parts.append("Pass the structured object directly, not as a JSON-encoded string.")
 
     return " ".join(parts)
+
+
+HIDDEN_VALUE_FOR_PERSON: Final[str] = (
+    "This change needs your data's values. Turn on Send data values in Settings, AI, or make the change by hand."
+)
+
+COLUMNS_KNOWN_ONCE_RUN: Final[str] = "Its columns are known once it runs."

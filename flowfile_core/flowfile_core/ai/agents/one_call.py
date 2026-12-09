@@ -145,7 +145,12 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     for node in nodes:
         settings = node.setting_input
         if node_policy.refused_by_code_build(node.node_type, settings) or getattr(settings, "is_user_defined", False):
-            raise FallBack(f"This flow has a step a one-step change does not touch: {_shown_name(node.node_type)}.")
+            name = _shown_name(node.node_type)
+            article = "an" if name[:1].lower() in "aeiou" else "a"
+            raise FallBack(
+                f"This flow has {article} {name} step, which a one-step change cannot edit, "
+                "so the change was made step by step."
+            )
     try:
         rendering = render(flow)
         snapshot = seed_snapshot(flow)

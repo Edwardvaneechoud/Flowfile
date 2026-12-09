@@ -699,6 +699,8 @@ async def agent_followup(
     provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
     restarted = session.path == "one_call"
+    if restarted and body.action == "rejected_diff" and not (body.message or "").strip():
+        return _end_at_rejection(session)
     added = None
     try:
         if restarted:
@@ -746,6 +748,43 @@ async def agent_followup(
         replay_after_event_id=last_event_id,
     )
     return make_streaming_response(sse)
+
+
+def _end_at_rejection(session: sessions.AgentSession):
+    """A rejection with no reason ends the run: asked again with nothing new, the model would stage the same change."""
+    session.diff_id = None
+    session.rationale = None
+    session.status = "completed"
+    session.touch()
+    try:
+        sessions.register_session(session)
+    except Exception:
+        logger.exception("agent_followup: session checkpoint failed for session=%s", session.session_id)
+
+    async def events() -> AsyncIterator[PlannerEvent]:
+        yield PlannerEvent(
+            event="complete",
+            payload={
+                "session_id": session.session_id,
+                "diff_id": None,
+                "op_count": 0,
+                "rationale": "The change was rejected with no reason given, so nothing more was proposed.",
+                "diff_payload": None,
+                "stopped_early": False,
+                "applied": [],
+                "path": "one_call",
+                "ended_at_rejection": True,
+            },
+        )
+
+    return make_streaming_response(
+        planner_events_sse(
+            events(),
+            session_id=session.session_id,
+            step_count_getter=lambda: session.step_count,
+            flow_id=session.flow_id,
+        )
+    )
 
 
 def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRequest) -> None:

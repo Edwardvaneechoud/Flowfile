@@ -34,3 +34,10 @@ def test_a_top_three_pick_reads_as_the_top_three_not_the_whole_ranking():
 
     assert reading(query) == "Read as: revenue, grouped by orders.region, the top 3 by revenue."
     assert reading(MetricQuery(metric="revenue", limit=100)) == "Read as: revenue."
+
+
+def test_the_ask_prompt_shows_a_partial_metric_as_no_match():
+    from flowfile_core.ai.semantic_draft import system_prompt
+
+    text = system_prompt("semantic_ask")
+    assert "active_member_count" in text and "how many members do we have" in text

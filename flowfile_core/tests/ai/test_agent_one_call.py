@@ -220,7 +220,10 @@ def test_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, op
 
     assert provider.calls and not _uses_one_call(provider)
     assert any(name == "info" and "Read from Catalog" in payload["message"] for name, payload in events)
-    assert "Read from Catalog" in _closing(events)["fallback_reason"]
+    assert _closing(events)["fallback_reason"] == (
+        "This flow has a Read from Catalog step, which a one-step change cannot edit, "
+        "so the change was made step by step."
+    )
 
 
 def test_a_small_model_takes_the_stages(client, opened, monkeypatch):
@@ -254,6 +257,18 @@ def test_the_started_and_complete_events_carry_the_path_and_the_record(client, o
     kept = record.read(_USER.id, complete["record_id"])
     assert kept["kind"] == "agent" and kept["sent"]["calls"] == [one_call.SURFACE]
     assert kept["request"]["prompt"] == "keep the paid orders"
+
+
+def test_a_rejection_with_no_reason_ends_a_one_call_run_without_asking_the_model(client, opened, monkeypatch):
+    opened(_plain_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: b.replace('ff.col("amount") > 1', 'ff.col("amount") > 5')))
+    first = _closing(_start(client, monkeypatch, provider, send_values=True))
+    asked = len(provider.calls)
+
+    ended = _closing(_follow_up(client, first["session_id"], action="rejected_diff", rejected_diff_id=first["diff_id"]))
+
+    assert len(provider.calls) == asked
+    assert ended["diff_id"] is None and ended["diff_payload"] is None and "no reason" in ended["rationale"]
 
 
 def test_with_values_off_a_strong_model_sends_no_script_and_takes_the_stages(client, opened, monkeypatch):

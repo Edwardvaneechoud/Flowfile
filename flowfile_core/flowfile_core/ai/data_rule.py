@@ -10,7 +10,8 @@ node or a reader's query with its comments, the node's description, and every li
 :func:`kept_columns` names the columns a flow's Catalog Reader nodes read that are kept from AI, with every name the
 flow derives from one of them (:func:`with_derived`), and :func:`without_names` takes those names out of settings and
 text. :func:`error_for_model` is a run's error as a model may read it: the whole text only when values may go and
-nothing is kept back, as it can quote cells. :func:`is_mark` tells the marks these leave in a value's place.
+nothing is kept back, as it can quote cells. :func:`is_mark` tells the marks these leave in a value's place, and
+:func:`holds_mark` a text with one inside.
 """
 
 from __future__ import annotations
@@ -89,12 +90,14 @@ _VALUE_FIELDS: tuple[tuple[type[BaseModel], str], ...] = (
     (RestApiSettings, "json_body"),
 )
 _LITERAL = re.compile(
-    r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+    r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|(?P<comment>//[^\n]*)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
 _SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 _SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
-_DATABASE_LITERAL = re.compile(rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}""")
+_DATABASE_LITERAL = re.compile(
+    rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?\$(?P=tag)\$|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
+)
 _PYTHON_LITERAL = re.compile(
     r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
     r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
@@ -119,8 +122,13 @@ def may_send_values(request_allows: bool | None) -> bool:
 
 def is_mark(value: Any) -> bool:
     """Whether ``value`` is one of the marks this module leaves where data was left out (``<value>``, ``<kept back>``,
-    ``<left out>``, ``<2 rows left out>``), or a text holding one."""
-    return isinstance(value, str) and _MARK.search(value) is not None
+    ``<left out>``, ``<2 rows left out>``), the whole value."""
+    return isinstance(value, str) and _MARK.fullmatch(value) is not None
+
+
+def holds_mark(text: Any) -> bool:
+    """Whether ``text`` holds one of the marks, as the whole text or inside it (``[region] = <value>``)."""
+    return isinstance(text, str) and _MARK.search(text) is not None
 
 
 def withheld_for(db: Any, table_ids: list[int]):
@@ -132,8 +140,8 @@ def withheld_for(db: Any, table_ids: list[int]):
 
 def mask_literals(expression: str) -> str:
     """``expression`` with each quoted text and each number replaced by the placeholder; ``[column]`` references and
-    ``${parameter}`` references stay as written."""
-    return _LITERAL.sub(lambda m: m.group("keep") or VALUE_PLACEHOLDER, expression)
+    ``${parameter}`` references stay as written; a ``//`` comment is dropped to the line's end."""
+    return _LITERAL.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), expression)
 
 
 def mask_code(code: str, dialect: str) -> str:
@@ -422,6 +430,7 @@ __all__ = [
     "error_for_model",
     "exception_kind",
     "flow_kept_columns",
+    "holds_mark",
     "is_mark",
     "kept_columns",
     "mask_code",

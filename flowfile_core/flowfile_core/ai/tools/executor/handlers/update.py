@@ -2,6 +2,7 @@
 
 Mirrors :func:`_handle_add_node`'s shape: puts the live value back for
 each mark of the data rule the new settings hold (:func:`put_back_marks`),
+refusing a mark that is not where the model was shown it,
 validates new settings via the
 Pydantic class for the live node's type, runs the network-egress check
 for code-bearing settings, resolves upstream schemas via the existing
@@ -43,8 +44,8 @@ from .._internal import (
     _resolve_output_names,
 )
 from ..coercions import _coerce_to_int_or_none
-from ..refusals import _format_settings_validation_refusal
-from .add import _validate_polars_code_body_or_reject, _validate_python_script_body_or_reject
+from ..refusals import COLUMNS_KNOWN_ONCE_RUN, HIDDEN_VALUE_FOR_PERSON, _format_settings_validation_refusal
+from .add import _first_mark, _validate_polars_code_body_or_reject, _validate_python_script_body_or_reject
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,10 @@ def _handle_update_node_settings(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason=None,
-            refusal_detail=f"node {node_id} not found in flow {flow.flow_id}",
+            refusal_detail=(
+                f"node {node_id} not found in flow {flow.flow_id}. If node {node_id} is staged, not yet on the "
+                "canvas: change its settings in the step that adds it."
+            ),
         )
 
     # The call names the node; ids inside the settings never pick another one.
@@ -162,9 +166,23 @@ def _handle_update_node_settings(
             logger.warning("could not serialise existing settings for node %s", node_id)
 
     # A mark stands for data the model was not shown: the setting stays as it is, and the mark is never written.
+    shown = None
+    if _first_mark(settings_payload) is not None:
+        shown = data_rule.without_names(
+            data_rule.settings_without_values(current_settings), data_rule.flow_kept_columns(flow)
+        )
     try:
-        settings_payload, marked = put_back_marks(settings_payload, old_settings_dict)
-    except MarkWithoutValue as exc:
+        settings_payload, marked = put_back_marks(settings_payload, old_settings_dict, shown)
+    except (MarkMoved, MarkWithoutValue) as exc:
+        for_model = (
+            exc.for_model()
+            if isinstance(exc, MarkMoved)
+            else (
+                f"settings.{exc.where} holds {exc.mark!r}, which stands for data you were not shown and means the "
+                f"setting as it is, but node {node_id} has no setting there to keep. Write a value of your own there, "
+                "or keep the field where it was shown."
+            )
+        )
         return _reject_and_audit(
             tool_name=tool_name,
             tool_args=redacted_args,
@@ -172,11 +190,8 @@ def _handle_update_node_settings(
             user_id=user_id,
             flow_id=flow.flow_id,
             refusal_reason="settings_validation",
-            refusal_detail=(
-                f"settings.{exc.where} holds {exc.mark!r}, which stands for data you were not shown and means the "
-                f"setting as it is, but node {node_id} has no setting there to keep. Write a value of your own there, "
-                "or keep the field where it was shown."
-            ),
+            refusal_detail=HIDDEN_VALUE_FOR_PERSON,
+            refusal_detail_short=for_model,
         )
 
     # --- Refusal stage 1: Pydantic shape ---
@@ -323,6 +338,8 @@ def _handle_update_node_settings(
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
         elif not upstream_schemas and main_input_ids:
             warnings.append("upstream schema unresolved — kernel dry-run skipped; output schema deferred until run")
+        elif node_type == "polars_code":
+            warnings.append(COLUMNS_KNOWN_ONCE_RUN)
         elif not main_input_ids:
             warnings.append(f"dynamic node {node_type} has no upstream; output schema cannot be predicted")
         else:
@@ -438,40 +455,75 @@ _ABSENT = object()
 Place = tuple[str | int, ...]
 
 
+def _where(place: Place) -> str:
+    return "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in place).lstrip(".")
+
+
 class MarkWithoutValue(ValueError):
     """A mark sits where the live settings hold nothing to keep."""
 
     def __init__(self, place: Place, mark: str) -> None:
         self.place = place
         self.mark = mark
-        self.where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in place).lstrip(".")
+        self.where = _where(place)
         super().__init__(f"{self.where} holds {mark!r} and the live settings have no value there")
 
 
-def put_back_marks(new: Any, live: Any) -> tuple[Any, list[tuple[Place, str]]]:
-    """``new`` with every value that holds a mark of the data rule (:func:`flowfile_core.ai.data_rule.is_mark`)
+class MarkMoved(ValueError):
+    """A value holding a mark differs from what the model was shown at its place: a mark moved, or text around one
+    changed."""
+
+    def __init__(self, place: Place, value: str) -> None:
+        self.place = place
+        self.value = value
+        self.where = _where(place)
+        super().__init__(f"{self.where} holds a mark where the model was not shown it")
+
+    def for_model(self) -> str:
+        if data_rule.is_mark(self.value):
+            what = f"settings.{self.where} holds {self.value!r} where you were not shown it"
+        else:
+            what = f"settings.{self.where} holds a mark inside text you changed"
+        return (
+            f"{what}. A mark stands for a value that is hidden from you, and a hidden value cannot be written or "
+            "moved: keep each mark, and the text around it, exactly where it was shown, or tell the person this "
+            "change needs their data's values."
+        )
+
+
+def put_back_marks(new: Any, live: Any, shown: Any = None) -> tuple[Any, list[tuple[Place, str]]]:
+    """``new`` with every value that holds a mark of the data rule (:func:`flowfile_core.ai.data_rule.holds_mark`)
     replaced by ``live``'s value at the same place, since a mark means the setting as it is; and the places and marks
     found. A list item is the same place only when both lists have the same length. Raises
-    :class:`MarkWithoutValue` when ``live`` has no value at a mark's place."""
+    :class:`MarkWithoutValue` when ``live`` has no value at a mark's place. Given ``shown``, the settings as the model
+    was shown them, raises :class:`MarkMoved` for a value holding a mark that is not the one shown at its place (a
+    list item moved, text around a mark edited)."""
     found: list[tuple[Place, str]] = []
 
-    def walk(value: Any, current: Any, place: Place) -> Any:
-        if data_rule.is_mark(value):
+    def at(node: Any, step: str | int) -> Any:
+        if isinstance(node, dict):
+            return node.get(step, _ABSENT)
+        return node[step] if isinstance(node, list) and isinstance(step, int) and step < len(node) else _ABSENT
+
+    def walk(value: Any, current: Any, seen: Any, place: Place) -> Any:
+        if data_rule.holds_mark(value):
+            if shown is not None and value != seen:
+                raise MarkMoved(place, value)
             if current is _ABSENT:
                 raise MarkWithoutValue(place, value)
             found.append((place, value))
             return copy.deepcopy(current)
         if isinstance(value, dict):
             return {
-                k: walk(v, current.get(k, _ABSENT) if isinstance(current, dict) else _ABSENT, (*place, k))
+                k: walk(v, current.get(k, _ABSENT) if isinstance(current, dict) else _ABSENT, at(seen, k), (*place, k))
                 for k, v in value.items()
             }
         if isinstance(value, list):
             same = isinstance(current, list) and len(current) == len(value)
-            return [walk(v, current[i] if same else _ABSENT, (*place, i)) for i, v in enumerate(value)]
+            return [walk(v, current[i] if same else _ABSENT, at(seen, i), (*place, i)) for i, v in enumerate(value)]
         return value
 
-    return walk(new, live, ()), found
+    return walk(new, live, shown, ()), found
 
 
 def _set_at(tree: Any, place: Place, value: Any) -> None:
