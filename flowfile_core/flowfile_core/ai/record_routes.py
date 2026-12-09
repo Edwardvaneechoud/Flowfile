@@ -1,6 +1,7 @@
-"""``/ai/records``: the caller's own AI records and their verdicts, behind ``FEATURE_FLAG_AI`` (503 when off).
+"""``/ai/records``: the caller's verdict on one of their own AI records, and forgetting one, behind ``FEATURE_FLAG_AI``
+(503 when off).
 
-A signed-in person reads and judges only their own rows, in every mode; another person's row answers 404 like a
+A signed-in person judges or deletes only their own rows, in every mode; another person's row answers 404 like a
 missing one. No trailing slashes, and never a 401 of their own.
 """
 
@@ -9,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field, field_validator
 
 from flowfile_core.ai import record
@@ -20,16 +21,16 @@ router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
 
 class VerdictIn(BaseModel):
-    """Right or not right, with an optional note."""
+    """Right or not right, with an optional note; ``null`` takes the verdict back."""
 
-    verdict: str
+    verdict: str | None
     note: str | None = Field(default=None, max_length=1000)
 
     @field_validator("verdict")
     @classmethod
-    def _known(cls, value: str) -> str:
-        if value not in record.VERDICTS:
-            raise ValueError(f"verdict is one of {list(record.VERDICTS)}")
+    def _known(cls, value: str | None) -> str | None:
+        if value is not None and value not in record.VERDICTS:
+            raise ValueError(f"verdict is one of {list(record.VERDICTS)}, or null")
         return value
 
 
@@ -42,7 +43,7 @@ class VerdictOut(BaseModel):
 
 
 class RecordLine(BaseModel):
-    """One record in a list."""
+    """One record, the part every place has."""
 
     id: str
     kind: str
@@ -69,29 +70,25 @@ class RecordOut(RecordLine):
     finished_at: str | None = None
 
 
-@router.get("/records", response_model=list[RecordLine])
-async def list_records(current_user=Depends(get_current_active_user)) -> list[dict[str, Any]]:
-    """The caller's own records, newest first."""
-    return await asyncio.to_thread(record.list_own, current_user.id)
-
-
-@router.get("/records/{record_id}", response_model=RecordOut)
-async def read_record(record_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
-    """The caller's own record; another person's answers 404."""
-    found = await asyncio.to_thread(record.read, current_user.id, record_id)
-    if found is None:
-        raise HTTPException(status_code=404, detail="Record not found")
-    return found
-
-
-@router.post("/records/{record_id}/verdict", response_model=RecordOut)
+@router.post("/records/{record_id}/verdict", response_model=RecordOut | None)
 async def give_verdict(
     record_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)
-) -> dict[str, Any]:
-    """Keep the caller's verdict on their record; 404 no such record of theirs · 409 not finished."""
+) -> dict[str, Any] | None:
+    """Keep the caller's verdict on their record, or take it back; 404 no such record of theirs · 409 not finished.
+
+    Answers the record, or ``null`` when taking the verdict back left it past the expiry an unjudged row has.
+    """
     kept = await asyncio.to_thread(record.set_verdict, current_user.id, record_id, body.verdict, body.note)
     if kept is None:
         raise HTTPException(status_code=404, detail="Record not found")
     if not kept:
         raise HTTPException(status_code=409, detail="This is not finished yet.")
     return await asyncio.to_thread(record.read, current_user.id, record_id)
+
+
+@router.delete("/records/{record_id}", status_code=204)
+async def forget_record(record_id: str, current_user=Depends(get_current_active_user)) -> Response:
+    """Delete the caller's record and the flow kept with it; 404 no such record of theirs."""
+    if not await asyncio.to_thread(record.forget, current_user.id, record_id):
+        raise HTTPException(status_code=404, detail="Record not found")
+    return Response(status_code=204)

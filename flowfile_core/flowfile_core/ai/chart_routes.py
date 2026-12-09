@@ -10,21 +10,21 @@ timeout or an answer that still fails after the retry comes back ``degraded`` wi
 ``reason`` (``chart_request.REASONS``). Never 401.
 
 Each request writes one AI record (``ai/record.py``, kind ``chart``) once the provider is resolved, and answers its
-id as ``record_id``. The record helpers here are the catalog AI places' own: a record that cannot be written is
-logged and the answer still goes out.
+id as ``record_id``. The record helpers here, which the dashboard and semantic AI places use too, write through
+:mod:`flowfile_core.ai.place_record`: a record that cannot be written is logged and the answer still goes out, and
+where sharing is on none is written and no ``record_id`` is sent.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from flowfile_core.ai import record
+from flowfile_core.ai import place_record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_profile import TableProfile, private_warning, profile_table, render_profile
 from flowfile_core.ai.chart_request import (
@@ -41,12 +41,10 @@ from flowfile_core.ai.record import Sent, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter()
 
 AnswerT = TypeVar("AnswerT", bound=BaseModel)
-Held = tuple[int, str] | None
+Held = place_record.Opened | None
 _DECLINED = ("no_chart", "no_plan")
 _FILTERS_HELD = (
     "The current chart's filters were not sent to the model, as data values are not shared; they are kept on the "
@@ -56,47 +54,23 @@ _FILTERS_NOT_KEPT = "The current chart's filters do not fit the new chart, so th
 
 
 def begin_record(user_id: int, kind: str, request: dict[str, Any], provider: Any, model: str | None = None) -> Held:
-    """The request's AI record, written before the model is asked: its row id and the id the browser gets.
-
-    ``None`` when it could not be written; that is logged and the request goes on without one.
-    """
-    try:
-        with get_db_context() as db:
-            row = record.create(
-                db,
-                owner_id=user_id,
-                kind=kind,
-                request=request,
-                provider=getattr(provider, "name", None),
-                model=model or getattr(provider, "model", None),
-            )
-            return row.id, row.task_uuid
-    except Exception:  # noqa: BLE001
-        logger.warning("The AI record of a %s request could not be written", kind, exc_info=True)
-        return None
+    """The request's AI record, written before the model is asked. ``None`` where sharing is on, or when it could not
+    be written; that is logged and the request goes on without one."""
+    with get_db_context() as db:
+        return place_record.write_record(
+            db, owner_id=user_id, kind=kind, request=request, provider=provider, model=model
+        )
 
 
 def finish_record(held: Held, *, outcome: str, state: dict[str, Any], sent: Sent, usage: Usage) -> str | None:
     """The record finished; answers the id the browser gets, ``None`` without a record or when it could not be
     finished (logged)."""
-    if held is None:
-        return None
-    try:
-        record.finish(held[0], outcome=outcome, state=state, sent=sent, usage=usage)
-    except Exception:  # noqa: BLE001
-        logger.warning("The AI record %s could not be finished", held[0], exc_info=True)
-        return None
-    return held[1]
+    return place_record.close_record(held, outcome=outcome, state=state, sent=sent, usage=usage)
 
 
 def fail_record(held: Held, exc: BaseException) -> None:
     """The record closed as failed when the request raised; a failure to write that is logged."""
-    if held is None:
-        return
-    try:
-        record.fail(held[0], type(exc).__name__, str(exc)[:500])
-    except Exception:  # noqa: BLE001
-        logger.warning("The AI record %s could not be closed", held[0], exc_info=True)
+    place_record.fail_record(held, type(exc).__name__, str(exc)[:500])
 
 
 def call_words(first: str, calls: int) -> list[str]:

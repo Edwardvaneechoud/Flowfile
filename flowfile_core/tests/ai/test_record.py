@@ -1,28 +1,28 @@
-"""The record every AI place writes: a verdict keeps it a year with what it read, only its owner reads or judges it,
-an accepted or rejected change is noted on it, expired rows are swept at most once an hour as rows are written, and a
-row left running for longer than every clock is closed at startup, while a younger one, maybe another core's, is not."""
+"""The record every AI place writes: a verdict on an answer keeps it a year, a verdict elsewhere keeps nothing longer,
+a verdict can be taken back and a record forgotten, only its owner judges or forgets it, an accepted or rejected
+change is noted on it, expired rows are swept at most once an hour as rows are written, and a row left running for
+longer than every clock is closed at startup, while a younger one, maybe another core's, is not."""
 
 import json
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
-import polars as pl
 import pytest
 
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import record
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.database.models import AssistantScratchFlow, AssistantTask, CatalogTable, User
+from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask, User
 
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def _record(owner_id: int, *, done: bool = True, **finished) -> tuple[int, str]:
+def _record(owner_id: int, *, kind: str = "ask", done: bool = True, **finished) -> tuple[int, str]:
     with get_db_context() as db:
-        row = record.create(db, owner_id=owner_id, kind="ask", request={"question": "?"}, provider=None, model=None)
+        row = record.create(db, owner_id=owner_id, kind=kind, request={"question": "?"}, provider=None, model=None)
         row_id, row_uuid = row.id, row.task_uuid
     if done:
         record.finish_state(row_id, outcome="answer", state=finished.pop("state", {}), **finished)
@@ -44,65 +44,54 @@ def other_user():
         db.commit()
 
 
-def test_a_verdict_keeps_the_record_and_its_flow_a_year_and_writes_what_it_read(admin_client, tmp_path):
-    path = tmp_path / "orders"
-    pl.DataFrame({"region": ["north"], "amount": [2.0], "unused": [1]}).write_delta(path)
-    pl.DataFrame({"region": ["south"], "amount": [3.0], "unused": [2]}).write_delta(path, mode="append")
-    columns = [{"name": n, "dtype": t} for n, t in (("region", "String"), ("amount", "Float64"), ("unused", "Int64"))]
+def test_a_verdict_keeps_an_answer_and_its_flow_a_year_and_leaves_a_chat_replys_expiry(admin_client):
+    flow = ("answer = orders.count()", {"nodes": []}, [{"path": "/data/orders.csv"}])
+    judged_id, judged = _record(1, flow=flow, state={"judged_before_rerun": True})
+    chat_id, chat = _record(1, kind="chat")
     with get_db_context() as db:
-        table = CatalogTable(name=f"orders_{uuid.uuid4().hex[:8]}", owner_id=1, file_path=str(path))
-        table.schema_json = json.dumps(columns)
-        db.add(table)
-        db.commit()
-        table_id = table.id
-    code = 'answer = orders.group_by("region").agg(ff.col("amount").sum().alias("total"))'
-    sources = [{"table_id": table_id, "name": "orders"}, {"path": "/data/sales.csv"}]
-    judged_id, judged = _record(1, flow=(code, {"nodes": []}, sources))
-    unjudged_id, _ = _record(1)
-    try:
-        given = admin_client.post(f"/ai/records/{judged}/verdict", json={"verdict": "right", "note": "checked"})
+        chat_expiry = db.get(AssistantTask, chat_id).expires_at
 
-        assert given.status_code == 200, given.text
-        assert given.json()["verdict"]["verdict"] == "right"
-        with get_db_context() as db:
-            row, other = db.get(AssistantTask, judged_id), db.get(AssistantTask, unjudged_id)
-            assert (row.verdict, row.verdict_note) == ("right", "checked")
-            assert row.expires_at - row.verdict_at == timedelta(days=record.KEPT_DAYS)
-            assert other.verdict is None and other.expires_at < _now() + timedelta(days=31)
-            [flow] = db.query(AssistantScratchFlow).filter_by(task_id=judged_id).all()
-            assert (flow.kept_by, flow.expires_at) == ("verdict", row.expires_at)
-            assert json.loads(row.case_json)["tables"] == [
-                {
-                    "table_id": table_id,
-                    "name": "orders",
-                    "path": None,
-                    "delta_version": 1,
-                    "columns": ["region", "amount"],
-                },
-                {
-                    "table_id": None,
-                    "name": None,
-                    "path": "/data/sales.csv",
-                    "delta_version": None,
-                    "columns": ["amount"],
-                },
-            ]
-    finally:
-        with get_db_context() as db:
-            db.query(CatalogTable).filter_by(id=table_id).delete()
-            db.commit()
+    given = admin_client.post(f"/ai/records/{judged}/verdict", json={"verdict": "right", "note": "checked"})
+    chat_given = admin_client.post(f"/ai/records/{chat}/verdict", json={"verdict": "right"})
+
+    assert given.status_code == 200, given.text
+    assert chat_given.json()["verdict"]["verdict"] == "right"
+    with get_db_context() as db:
+        row, chat_row = db.get(AssistantTask, judged_id), db.get(AssistantTask, chat_id)
+        assert (row.verdict, row.verdict_note) == ("right", "checked")
+        assert row.expires_at - row.verdict_at == timedelta(days=record.KEPT_DAYS)
+        assert "judged_before_rerun" not in json.loads(row.state_json)
+        [kept] = db.query(AssistantScratchFlow).filter_by(task_id=judged_id).all()
+        assert (kept.kept_by, kept.expires_at) == ("verdict", row.expires_at)
+        assert row.case_json is None
+        assert (chat_row.verdict, chat_row.expires_at) == ("right", chat_expiry)
 
 
-def test_another_persons_record_answers_404_on_every_route_and_is_not_listed(admin_client, other_user):
-    _, mine = _record(1)
+def test_a_verdict_taken_back_keeps_the_answer_no_longer_and_a_forgotten_record_leaves_nothing(admin_client):
+    row_id, mine = _record(1, flow=("answer = orders.count()", {"nodes": []}, []))
+    assert admin_client.post(f"/ai/records/{mine}/verdict", json={"verdict": "right"}).status_code == 200
+
+    taken_back = admin_client.post(f"/ai/records/{mine}/verdict", json={"verdict": None})
+
+    assert taken_back.status_code == 200 and taken_back.json()["verdict"] is None
+    with get_db_context() as db:
+        row = db.get(AssistantTask, row_id)
+        assert row.expires_at == row.created_at + timedelta(days=ASSISTANT_CONTENT_DAYS)
+        [flow] = db.query(AssistantScratchFlow).filter_by(task_id=row_id).all()
+        assert (flow.kept_by, flow.expires_at) == (None, row.expires_at)
+
+    assert admin_client.delete(f"/ai/records/{mine}").status_code == 204
+    with get_db_context() as db:
+        assert db.get(AssistantTask, row_id) is None
+        assert db.query(AssistantScratchFlow).filter_by(task_id=row_id).count() == 0
+
+
+def test_another_persons_record_answers_404_on_every_route(admin_client, other_user):
     _, theirs = _record(other_user)
 
-    listed = [row["id"] for row in admin_client.get("/ai/records").json()]
-
-    assert mine in listed and theirs not in listed
-    assert admin_client.get(f"/ai/records/{mine}").json()["id"] == mine
-    assert admin_client.get(f"/ai/records/{theirs}").status_code == 404
     assert admin_client.post(f"/ai/records/{theirs}/verdict", json={"verdict": "right"}).status_code == 404
+    assert admin_client.delete(f"/ai/records/{theirs}").status_code == 404
+    assert admin_client.delete(f"/ai/records/{uuid.uuid4()}").status_code == 404
     assert record.read(other_user, theirs)["verdict"] is None
 
 

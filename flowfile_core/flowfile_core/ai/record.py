@@ -5,9 +5,11 @@ A row says who asked, where (``kind``), which provider and model answered, what 
 the sets below do not list before anything is written; both are plain strings, never a database enum.
 
 A row expires ``ASSISTANT_CONTENT_DAYS`` after it was written and its result rows after :data:`RESULT_HOURS`. A verdict
-keeps it :data:`KEPT_DAYS` after the verdict, with the flow behind it, and writes its case: the tables read, each with
-its Delta version where it has one, and the columns the code names. Every reader treats a row past ``expires_at`` as
-gone; :func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
+is kept on any row; on a row of one of :data:`VERDICT_KEEPS`, the assistant's own kinds, whose verdicts are read back,
+it also keeps the row :data:`KEPT_DAYS` after the verdict, with the flow behind it. A verdict taken back puts the
+expiry back to what an unjudged row has. Its owner may delete a row with its flow (:func:`forget`). Where sharing is on
+no AI place writes a record: :func:`create` answers ``None``. Every reader treats a row past ``expires_at`` as gone;
+:func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
 :func:`close_interrupted` closes the rows a stopped process left queued or running, once they are older than every
 clock (:data:`STALE_AFTER`), so a second core on the same database leaves the first one's requests alone.
 
@@ -16,7 +18,6 @@ clock (:data:`STALE_AFTER`), so a second core on the same database leaves the fi
 
 from __future__ import annotations
 
-import ast
 import json
 import logging
 import threading
@@ -29,8 +30,9 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.database.models import AssistantScratchFlow, AssistantTask, CatalogTable
+from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,8 @@ OUTCOMES: frozenset[str] = frozenset({"answered", "abstain", "explanation", "pro
 """How a request ended. ``answer`` and ``refused`` are the assistant's words from before this set."""
 
 VERDICTS = ("right", "not_right")
+VERDICT_KEEPS: frozenset[str] = frozenset({"ask", "profile", "fix_run", "paste_flow"})
+"""The assistant's own kinds (its contract's task kinds): a verdict on one keeps the row and its flow a year."""
 CHANGE_ACTIONS = ("accepted", "rejected")
 RESULT_HOURS = 24
 KEPT_DAYS = 365
@@ -111,9 +115,12 @@ def create(
     provider: str | None,
     model: str | None,
     flow_id: int | None = None,
-) -> AssistantTask:
-    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed."""
+) -> AssistantTask | None:
+    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed.
+    ``None``, with nothing written, where sharing is on."""
     _checked(kind, KINDS, "kind")
+    if sharing_enabled():
+        return None
     row = AssistantTask(
         kind=kind,
         status="queued",
@@ -234,9 +241,11 @@ def verdict_of(row: AssistantTask) -> dict[str, Any] | None:
     return {"verdict": row.verdict, "note": row.verdict_note, "at": at}
 
 
-def set_verdict(owner_id: int, record_uuid: str, verdict: str, note: str | None) -> bool | None:
-    """Keep the owner's verdict on a finished row: the row and the flow behind it are kept 365 days from now and its
-    case is written. ``None`` when there is no such row, ``False`` when it is not finished yet."""
+def set_verdict(owner_id: int, record_uuid: str, verdict: str | None, note: str | None) -> bool | None:
+    """Keep the owner's verdict on a finished row, or take it back with ``None``. On a row of :data:`VERDICT_KEEPS`
+    the row and the flow behind it are then kept 365 days from now; on any other row the expiry is left alone. Taken
+    back, the row and its flow expire when an unjudged row would. Either way the row no longer holds a verdict given
+    before a rerun (``judged_before_rerun``). ``None`` when there is no such row, ``False`` when it is not finished."""
     _checked(verdict, VERDICTS, "verdict")
     with get_db_context() as db:
         row = own_row(db, owner_id, record_uuid)
@@ -245,13 +254,38 @@ def set_verdict(owner_id: int, record_uuid: str, verdict: str, note: str | None)
         if row.status != "done":
             return False
         now = _now()
-        row.verdict, row.verdict_note, row.verdict_at = verdict, note or None, now
-        row.expires_at = now + timedelta(days=KEPT_DAYS)
+        if verdict is None:
+            row.verdict, row.verdict_note, row.verdict_at = None, None, None
+        else:
+            row.verdict, row.verdict_note, row.verdict_at = verdict, note or None, now
+        state = json.loads(row.state_json or "{}")
+        if state.pop("judged_before_rerun", None) is not None:
+            row.state_json = json.dumps(state)
         flows = db.query(AssistantScratchFlow).filter(AssistantScratchFlow.task_id == row.id).all()
-        for flow in flows:
-            flow.kept_by, flow.expires_at = "verdict", row.expires_at
-        newest = max(flows, key=lambda flow: flow.id, default=None)
-        row.case_json = json.dumps(_case(db, row, newest))
+        if verdict is None:
+            row.expires_at = row.created_at + timedelta(days=ASSISTANT_CONTENT_DAYS)
+            for flow in flows:
+                flow.kept_by, flow.expires_at = None, row.expires_at
+        elif row.kind in VERDICT_KEEPS:
+            row.expires_at = now + timedelta(days=KEPT_DAYS)
+            for flow in flows:
+                flow.kept_by, flow.expires_at = "verdict", row.expires_at
+        db.commit()
+        return True
+
+
+def forget(owner_id: int, record_uuid: str) -> bool:
+    """Delete the owner's row and the flows kept with it; ``False`` when they have no such row."""
+    with get_db_context() as db:
+        row = (
+            db.query(AssistantTask)
+            .filter(AssistantTask.task_uuid == record_uuid, AssistantTask.owner_id == owner_id)
+            .one_or_none()
+        )
+        if row is None:
+            return False
+        db.query(AssistantScratchFlow).filter(AssistantScratchFlow.task_id == row.id).delete(synchronize_session=False)
+        db.delete(row)
         db.commit()
         return True
 
@@ -276,31 +310,6 @@ def note_change(diff_id: str, action: str) -> None:
             db.commit()
     except Exception:  # noqa: BLE001
         logger.exception("Could not note the %s change on its AI record", action)
-
-
-def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
-    """The owner's rows, newest first, one line each."""
-    with get_db_context() as db:
-        rows = (
-            db.query(AssistantTask)
-            .filter(AssistantTask.owner_id == owner_id, AssistantTask.expires_at > _now())
-            .order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc())
-            .limit(limit)
-            .all()
-        )
-        return [
-            {
-                "id": row.task_uuid,
-                "kind": row.kind,
-                "status": row.status,
-                "outcome": row.outcome,
-                "provider": row.provider,
-                "model": row.model,
-                "verdict": verdict_of(row),
-                "created_at": row.created_at.isoformat() if row.created_at else None,
-            }
-            for row in rows
-        ]
 
 
 def read(owner_id: int, record_uuid: str) -> dict[str, Any] | None:
@@ -329,66 +338,6 @@ def read(owner_id: int, record_uuid: str) -> dict[str, Any] | None:
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         }
-
-
-def _called(call: ast.Call) -> str | None:
-    if isinstance(call.func, ast.Attribute):
-        return call.func.attr
-    return call.func.id if isinstance(call.func, ast.Name) else None
-
-
-def _named(code: str | None) -> tuple[set[str], set[str]]:
-    """Every string constant of ``code``, and the names its ``col(...)`` calls give."""
-    try:
-        tree = ast.parse(code or "")
-    except SyntaxError:
-        return set(), set()
-    strings: set[str] = set()
-    columns: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            strings.add(node.value)
-        elif isinstance(node, ast.Call) and _called(node) == "col":
-            columns.update(a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str))
-    return strings, columns
-
-
-def _delta_version(table: CatalogTable) -> int | None:
-    """The live version of a local Delta table, else ``None``."""
-    from flowfile_core.catalog.delta_utils import get_live_delta_version
-
-    path = table.file_path
-    if not path or "://" in path or table.table_type == "virtual" or (table.storage_format or "delta") != "delta":
-        return None
-    try:
-        return get_live_delta_version(path)
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _case(db: Session, row: AssistantTask, flow: AssistantScratchFlow | None) -> dict[str, Any]:
-    """What a judged answer read: each source with its Delta version where it has one, and the columns the code names
-    (of a catalog table the stored columns the code's strings name; of a file the names its ``col(...)`` calls give)."""
-    state = json.loads(row.state_json or "{}")
-    code = flow.code if flow is not None else state.get("code")
-    sources = json.loads(flow.tables_json or "[]") if flow is not None else state.get("tables") or []
-    strings, columns = _named(code)
-    tables = []
-    for source in sources:
-        entry = {
-            "table_id": source.get("table_id"),
-            "name": source.get("name"),
-            "path": source.get("path"),
-            "delta_version": None,
-            "columns": sorted(columns),
-        }
-        table = db.get(CatalogTable, source["table_id"]) if source.get("table_id") else None
-        if table is not None:
-            stored = [column["name"] for column in json.loads(table.schema_json or "[]")]
-            entry["columns"] = [name for name in stored if name in strings]
-            entry["delta_version"] = _delta_version(table)
-        tables.append(entry)
-    return {"tables": tables}
 
 
 def _sweep_due() -> bool:

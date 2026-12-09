@@ -218,8 +218,8 @@ def test_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, op
     events = _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
 
     assert provider.calls and not _uses_one_call(provider)
-    assert any(name == "info" and "catalog reader" in payload["message"] for name, payload in events)
-    assert "catalog reader" in _closing(events)["fallback_reason"]
+    assert any(name == "info" and "Read from Catalog" in payload["message"] for name, payload in events)
+    assert "Read from Catalog" in _closing(events)["fallback_reason"]
 
 
 def test_a_small_model_takes_the_stages(client, opened, monkeypatch):

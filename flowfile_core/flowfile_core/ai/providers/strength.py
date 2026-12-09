@@ -2,10 +2,10 @@
 
 ``strong`` is a family that writes a whole flow script back in one answer; everything else is ``small``, a model
 nobody listed included, and so is any model of the providers that run on the person's own machine. Only
-``gpt-6-luna`` was measured on that path (one call, 1 to 2 seconds, three of five canvas tasks right); the others
-are listed by tier: the providers' own picks for the agent surface that hands a model everything in one call
-(Opus, Gemini 2.5 Pro) and Anthropic's default model one tier above Haiku (Sonnet). A wrong listing costs at most
-two calls, since a script that does not build falls back to the stages.
+``gpt-6-luna`` was measured on that path; the others are listed by tier: the providers' own picks for the agent
+surface that hands a model everything in one call (Opus, Gemini 2.5 Pro) and Anthropic's default model one tier above
+Haiku (Sonnet). A wrong listing costs at most two calls, since a script that does not build falls back to the stages.
+A test states the strength of every provider's default agent model, so changing a default means looking here.
 """
 
 from __future__ import annotations

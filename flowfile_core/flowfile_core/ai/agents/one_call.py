@@ -121,6 +121,14 @@ def _columns(schemas: dict, node_id: int) -> str:
     return ", ".join(names[:cap]) + (", …" if len(names) > cap else "")
 
 
+def _shown_name(node_type: str) -> str:
+    """A node type's name as the app shows it, else its type in words."""
+    from flowfile_core.configs.node_store import node_dict
+
+    template = node_dict.get(node_type)
+    return template.name if template is not None else str(node_type).replace("_", " ")
+
+
 def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     """What the model is shown and what its reply is matched against; raises :class:`FallBack` for a canvas this
     path may not take. Renders and reads schemas, so call it in a thread."""
@@ -135,8 +143,7 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     for node in nodes:
         settings = node.setting_input
         if node_policy.refused_by_code_build(node.node_type, settings) or getattr(settings, "is_user_defined", False):
-            words = str(node.node_type).replace("_", " ")
-            raise FallBack(f"This flow has a {words} step, which a one-step change does not touch.")
+            raise FallBack(f"This flow has a step a one-step change does not touch: {_shown_name(node.node_type)}.")
     try:
         rendering = render(flow)
         snapshot = seed_snapshot(flow)

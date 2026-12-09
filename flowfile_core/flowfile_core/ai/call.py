@@ -39,7 +39,7 @@ from flowfile_core.database.models import User
 
 logger = logging.getLogger(__name__)
 
-NOT_SET_UP = "AI is not set up yet. Add a provider key or the on-device model in Settings, AI."
+NOT_SET_UP = "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI."
 TIME_LIMIT_SECONDS = 120.0
 LOCAL_TIME_LIMIT_SECONDS = 300.0
 USAGE_KEYS = ("calls", "prompt_tokens", "completion_tokens", "total_tokens")

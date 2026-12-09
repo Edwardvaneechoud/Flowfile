@@ -1,9 +1,12 @@
-"""A place's record (:mod:`flowfile_core.ai.record`), written so that it never makes the place fail.
+"""A place's record (:mod:`flowfile_core.ai.record`), written so that it never makes the place fail; every AI place
+writes through these.
 
-:func:`open_record` writes the row before the model is asked and :func:`close_record` or :func:`fail_record` ends it,
-for a request that takes its time (the agent, Simple build). :func:`write_after` is for the quick helpers: the answer
-carries the record's id at once and the row is written once the answer has gone. Every write is logged when it fails
-and never raised. The id the browser gets (``record_id``) is the row's uuid.
+:func:`write_record` writes the row on the caller's session before the model is asked (the streamed assist places,
+charts, dashboards and the semantic AI), :func:`open_record` writes and starts it on a session of its own (the agent,
+Simple build), and :func:`close_record` or :func:`fail_record` ends it. :func:`write_after` is for the quick helpers:
+the answer carries the record's id at once and the row is written once the answer has gone. Every write is logged
+when it fails and never raised. Where sharing is on no record is written, so a place gets ``None`` and sends no id.
+The id the browser gets (``record_id``) is the row's uuid.
 """
 
 from __future__ import annotations
@@ -14,9 +17,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import BackgroundTasks
+from sqlalchemy.orm import Session
 
 from flowfile_core.ai import record
 from flowfile_core.ai.providers.base import Provider
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
 
 logger = logging.getLogger(__name__)
@@ -34,18 +39,43 @@ def _names(provider: Provider) -> tuple[str | None, str | None]:
     return getattr(provider, "name", None), getattr(provider, "model", None)
 
 
+def write_record(
+    db: Session,
+    *,
+    owner_id: int,
+    kind: str,
+    request: dict[str, Any],
+    provider: Provider | Any,
+    model: str | None = None,
+    flow_id: int | None = None,
+) -> Opened | None:
+    """A queued record of ``kind``, written on ``db``; ``model`` when the provider's own does not name it. ``None``
+    where sharing is on, or when it could not be written (logged, and ``db`` rolled back)."""
+    name, own_model = _names(provider)
+    try:
+        row = record.create(
+            db, owner_id=owner_id, kind=kind, request=request, provider=name, model=model or own_model, flow_id=flow_id
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not write the %s record", kind)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            logger.debug("rollback after a failed record write raised", exc_info=True)
+        return None
+    return Opened(row.id, row.task_uuid) if row is not None else None
+
+
 def open_record(
     *, owner_id: int, kind: str, request: dict[str, Any], provider: Provider, flow_id: int | None = None
 ) -> Opened | None:
-    """A running record of ``kind``, or ``None`` when it could not be written."""
-    name, model = _names(provider)
+    """A running record of ``kind``, on a session of its own; ``None`` where sharing is on or when it could not be
+    written."""
     try:
         with get_db_context() as db:
-            row = record.create(
-                db, owner_id=owner_id, kind=kind, request=request, provider=name, model=model, flow_id=flow_id
-            )
-            opened = Opened(row.id, row.task_uuid)
-        record.start(opened.id)
+            opened = write_record(db, owner_id=owner_id, kind=kind, request=request, provider=provider, flow_id=flow_id)
+        if opened is not None:
+            record.start(opened.id)
         return opened
     except Exception:  # noqa: BLE001
         logger.exception("Could not write the %s record", kind)
@@ -60,15 +90,26 @@ def close_record(
     usage: dict[str, int],
     state: dict[str, Any] | None = None,
     diff_id: str | None = None,
-) -> None:
+    result: dict[str, Any] | None = None,
+) -> str | None:
+    """The record finished; answers the id the browser gets, ``None`` without a record or when it could not be
+    finished (logged)."""
     if opened is None:
-        return
+        return None
     try:
         record.finish(
-            opened.id, outcome=outcome, state=state or {}, sent=sent, usage=record.Usage(usage), diff_id=diff_id
+            opened.id,
+            outcome=outcome,
+            state=state or {},
+            sent=sent,
+            usage=record.Usage(usage),
+            result=result,
+            diff_id=diff_id,
         )
     except Exception:  # noqa: BLE001
         logger.exception("Could not finish the AI record %s", opened.id)
+        return None
+    return opened.uuid
 
 
 def fail_record(opened: Opened | None, error_code: str, message: str) -> None:
@@ -100,6 +141,8 @@ def _write(
             row = record.create(
                 db, owner_id=owner_id, kind=kind, request=request, provider=names[0], model=names[1], flow_id=flow_id
             )
+            if row is None:
+                return
             row.task_uuid = record_uuid
             db.commit()
             row_id = row.id
@@ -128,9 +171,11 @@ def write_after(
     state: dict[str, Any] | None = None,
     diff_id: str | None = None,
     flow_id: int | None = None,
-) -> str:
+) -> str | None:
     """The id of a record written once the answer has gone: finished with ``outcome``, or failed with ``failed``
-    (error code, message)."""
+    (error code, message). ``None``, and nothing written, where sharing is on."""
+    if sharing_enabled():
+        return None
     record_uuid = str(uuid.uuid4())
     background.add_task(
         _write,
@@ -161,4 +206,13 @@ def source(name: str, kind: str, columns: int = 0) -> dict[str, Any]:
     return {"name": name, "kind": kind, "columns": columns, "rows_sampled": 0, "columns_kept_back": 0}
 
 
-__all__ = ["Opened", "close_record", "degraded", "fail_record", "open_record", "source", "write_after"]
+__all__ = [
+    "Opened",
+    "close_record",
+    "degraded",
+    "fail_record",
+    "open_record",
+    "source",
+    "write_after",
+    "write_record",
+]
