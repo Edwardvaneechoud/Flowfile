@@ -155,7 +155,7 @@ vi.mock("../services/aiDiffClient", () => ({
 }));
 
 import { useAiSettingsStore } from "./ai-settings-store";
-import { useAiStore } from "./ai-store";
+import { useAiStore, type ChatMessage } from "./ai-store";
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -493,6 +493,53 @@ describe("useAiStore - a node action asks its own model", () => {
     const reply = store.messages[store.messages.length - 1];
     expect(reply.recordId).toBe("rec-7");
     expect(reply.answeredBy).toEqual({ provider: "openai", model: "gpt-6-luna" });
+  });
+});
+
+describe("useAiStore - an on-device answer stays on the machine", () => {
+  // Explain ran on the on-device model, which is shown values whatever the switch says.
+  const trail = (): ChatMessage[] => [
+    { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
+    {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "It holds ROWCANARY-71 and 42.",
+      answeredBy: { provider: "local", model: "qwen-4b" },
+    },
+    {
+      id: 3,
+      createdAt: 3,
+      role: "assistant",
+      content: "Add a sort next.",
+      answeredBy: { provider: "anthropic", model: "claude-sonnet-4-6" },
+    },
+  ];
+  const sentTexts = (call: number): string[] =>
+    mockSymbols.streamChat.mock.calls[call][0].messages.map((m: { content: string }) => m.content);
+
+  it("leaves its replies out of a cloud request with the switch off, and keeps them with it on", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setMode("chat");
+    const settings = useAiSettingsStore();
+
+    settings.setShareData(false);
+    store.messages = trail();
+    await store.sendMessage("what next?");
+    expect(sentTexts(0)).toEqual(["Explain node 2.", "Add a sort next.", "what next?"]);
+
+    settings.setShareData(true);
+    store.messages = trail();
+    await store.sendMessage("what next?");
+    expect(sentTexts(1)).toEqual([
+      "Explain node 2.",
+      "It holds ROWCANARY-71 and 42.",
+      "Add a sort next.",
+      "what next?",
+    ]);
   });
 });
 

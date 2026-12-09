@@ -165,6 +165,10 @@ export interface AssistantTask {
   uses?: string[] | null;
   // An answer that came from one approved metric, with no model-written code.
   metric?: AnswerMetric | null;
+  // A checked answer run again, with no model call.
+  reused?: boolean;
+  // How many of the person's checked answers went to the model as examples.
+  examples_used?: number;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.
   profile?: TableProfile | null;
   summary?: ModelText | null;

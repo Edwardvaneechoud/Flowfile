@@ -76,6 +76,13 @@ export function usesText(uses: AssistantTask["uses"]): string {
   return `Used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
 }
 
+/** The checked answers the model was shown as examples, in one sentence. */
+export const examplesText = (n: number | undefined): string =>
+  n ? `Used ${n} of your checked answers as examples` : "";
+
+/** Said in place of the model for a checked answer run again with no model call. */
+export const REUSED_TEXT = "A checked answer, run again";
+
 /** An answer that came from one approved metric: "From the approved metric revenue". */
 export const metricText = (metric: AssistantTask["metric"]): string =>
   metric?.name ? `From the approved metric ${metric.name}` : "";

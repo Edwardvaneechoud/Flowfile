@@ -16,6 +16,8 @@ const props = withDefaults(
     state: AiResultState;
     recordId?: string | null;
     model?: { provider: string | null; model: string | null } | null;
+    /** Said in place of the model line, when no model answered. */
+    answered?: string | null;
     sent?: Sent | null;
     /** A failed request (axios or stream) or a sentence already made. */
     error?: object | string | null;
@@ -32,6 +34,7 @@ const props = withDefaults(
   {
     recordId: null,
     model: null,
+    answered: null,
     sent: null,
     error: null,
     verdict: null,
@@ -57,7 +60,7 @@ const errorText = computed(() =>
   typeof props.error === "string" && props.error ? props.error : aiErrorText(props.error),
 );
 
-const modelText = computed(() => modelLine(props.model));
+const modelText = computed(() => props.answered || modelLine(props.model));
 const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
 const hasFooter = computed(
   () =>

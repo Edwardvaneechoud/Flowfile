@@ -21,9 +21,13 @@ describe("sentLine", () => {
       facts: { metrics: ["revenue"], descriptions: 2 },
       calls: ["ask"],
     };
+    // Approved facts go with the switch off too, so the line does not claim that no value went.
     expect(sentLine(structure)).toBe(
-      "Names and types sent, no values · 1 column kept back · " +
+      "Names and types sent, no values outside the approved facts · 1 column kept back · " +
         "approved facts sent: the metric revenue, 2 descriptions",
+    );
+    expect(sentLine({ ...structure, facts: {} })).toBe(
+      "Names and types sent, no values · 1 column kept back",
     );
 
     const values: Sent = {

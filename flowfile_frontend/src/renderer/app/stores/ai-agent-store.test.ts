@@ -59,8 +59,8 @@ const mockSymbols = vi.hoisted(() => {
     persistAgentState: vi.fn(),
     clearPersistedAgentState: vi.fn(),
     emptyHydrated,
-    // The one "AI is off" flag, which the store sets on a 503.
-    aiSettings: { aiDisabled: false },
+    // The one "AI is off" flag, which the store sets on a 503, and the person's data switch.
+    aiSettings: { aiDisabled: false, sendsData: true },
   };
 });
 
@@ -138,6 +138,7 @@ beforeEach(() => {
   mockSymbols.persistAgentState.mockReset();
   mockSymbols.clearPersistedAgentState.mockReset();
   mockSymbols.aiSettings.aiDisabled = false;
+  mockSymbols.aiSettings.sendsData = true;
   // Reset the flow-store mock so a prior test's selection doesn't
   // leak into the next case.
   flowStoreState.vueFlowInstance = null;
@@ -321,6 +322,8 @@ describe("useAiAgentStore - resume", () => {
       "s-9",
       expect.any(Object),
       expect.any(Object),
+      undefined,
+      true,
     );
     expect(store.status).toBe("completed");
   });
@@ -792,11 +795,12 @@ describe("useAiAgentStore - followup re-entry", () => {
       action: "rejected_diff",
       message: "use the read node directly",
       rejected_diff_id: "diff-old",
+      send_values: true,
     });
     expect(store.status).toBe("completed");
   });
 
-  it("resumeAfterMessage calls streamAgentFollowup with user_message payload", async () => {
+  it("resumeAfterMessage sends the user_message and the data switch as it is now", async () => {
     mockSymbols.streamAgentFollowup.mockImplementation(async (_sid, _body, handlers) => {
       handlers.onComplete?.({
         session_id: "sess-m",
@@ -808,6 +812,8 @@ describe("useAiAgentStore - followup re-entry", () => {
     });
 
     const store = useAiAgentStore();
+    // The run started with the switch on; the person turned it off before this turn.
+    mockSymbols.aiSettings.sendsData = false;
     await store.resumeAfterMessage("sess-m", "filter on region");
 
     const [sid, body] = mockSymbols.streamAgentFollowup.mock.calls[0];
@@ -815,6 +821,7 @@ describe("useAiAgentStore - followup re-entry", () => {
     expect(body).toEqual({
       action: "user_message",
       message: "filter on region",
+      send_values: false,
     });
     expect(store.status).toBe("completed");
   });

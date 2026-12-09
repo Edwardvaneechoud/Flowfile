@@ -699,6 +699,8 @@ export interface AgentFollowupRequest {
   /** Diff id the user just rejected; if omitted, the backend falls back to
    * ``session.diff_id``. Only relevant for ``action="rejected_diff"``. */
   rejected_diff_id?: string | null;
+  /** The person's data switch now, which the session takes for this turn. */
+  send_values?: boolean;
 }
 
 /** Emitted (instead of ``complete``) when a planner round ends with a
@@ -756,6 +758,7 @@ export const resumeAgentSessionStream = async (
   handlers: AgentSessionHandlers,
   signal?: AbortSignal,
   lastEventId?: string,
+  sendValues?: boolean,
 ): Promise<void> => {
   // Resume after drift via SSE. Body ``{action: "continue"}`` is the
   // SSE-stream form; ``"discard"`` is JSON-only and lives in
@@ -783,7 +786,7 @@ export const resumeAgentSessionStream = async (
   const response = await fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ action: "continue" }),
+    body: JSON.stringify({ action: "continue", send_values: sendValues }),
     signal,
     credentials: "include",
   });

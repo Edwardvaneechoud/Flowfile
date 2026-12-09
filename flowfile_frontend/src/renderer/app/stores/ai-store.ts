@@ -21,7 +21,11 @@ import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
-import { generateFlow, isGenerateFlowFailure } from "../views/AiSettingsView/localModelApi";
+import {
+  LOCAL_PROVIDER_ID,
+  generateFlow,
+  isGenerateFlowFailure,
+} from "../views/AiSettingsView/localModelApi";
 import { acceptDiff } from "../services/aiDiffClient";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -529,6 +533,20 @@ export const useAiStore = defineStore("ai", () => {
     }
   };
 
+  /** The earlier turns a request to ``target`` may carry: settled, non-empty ones. The on-device
+   * model is shown data values whatever the switch says, so with the switch off a request to any
+   * other model leaves out the replies it wrote. */
+  const _trailFor = (target: string | null, sendValues: boolean): ChatMessage[] =>
+    messages.value.filter(
+      (m) =>
+        !m.pending &&
+        m.content.trim().length > 0 &&
+        (sendValues ||
+          target === LOCAL_PROVIDER_ID ||
+          m.role !== "assistant" ||
+          m.answeredBy?.provider !== LOCAL_PROVIDER_ID),
+    );
+
   // Open a chat stream for the *current* tail of `messages` (no extra
   // user message push). Used by both ``sendMessage`` (after pushing
   // the user message itself) and ``undoPromotion`` (where the user
@@ -563,9 +581,10 @@ export const useAiStore = defineStore("ai", () => {
     //     backend's `min_length=1` validator and 422s the whole request).
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
-    const wireMessages: ChatMessageBody[] = messages.value
-      .filter((m) => !m.pending && m.content.trim().length > 0)
-      .map((m) => ({ role: m.role, content: m.content }));
+    const wireMessages: ChatMessageBody[] = _trailFor(provider, send_values).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
 
     // Pass the page's flow so the backend can build a rich
     // PromptContext (subgraph + schemas). Null outside the Designer or
@@ -745,7 +764,8 @@ export const useAiStore = defineStore("ai", () => {
   const _PROMOTED_AGENT_TURN_CAP = 2_000;
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
   const _buildPromotedAgentPrompt = (text: string): string => {
-    const visible = messages.value.filter((m) => !m.pending && m.content.trim().length > 0);
+    const { provider, send_values } = agentPick();
+    const visible = _trailFor(provider, send_values);
     const trailing = visible[visible.length - 1];
     const transcriptSource =
       trailing !== undefined && trailing.role === "user" && trailing.content === text
@@ -819,9 +839,10 @@ export const useAiStore = defineStore("ai", () => {
     // ``ChatRole`` is already ``"user" | "assistant"`` (no "system" — those
     // come from the server, never the chat trail), so the cast to
     // ``RouteHistoryEntry`` is shape-compatible without a runtime guard.
+    // The routing question runs on its own task's model (Settings, AI), else the main pick.
+    const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
-      ? messages.value
-          .filter((m) => !m.pending && m.content.trim().length > 0)
+      ? _trailFor(routePick.provider ?? chatPick.provider, routePick.send_values)
           .slice(-4)
           .map((m) => ({ role: m.role, content: m.content }))
       : [];
@@ -851,8 +872,6 @@ export const useAiStore = defineStore("ai", () => {
       // hiccup collapses to verdict "chat" server-side) so a transient
       // backend failure can't block the chat dispatch — the catch below
       // handles outright network errors the same way.
-      // The routing question runs on its own task's model (Settings, AI), else the main pick.
-      const routePick = settings.requestFor("intent_classifier");
       try {
         const result = await routeMessage({
           message: text,

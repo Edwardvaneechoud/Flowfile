@@ -16,11 +16,13 @@ import {
   chartOf,
   checksLine,
   emptyText,
+  examplesText,
   failedText,
   labelOf,
   metricText,
   noAnswerText,
   rangeText,
+  REUSED_TEXT,
   SHOWN_ROWS,
   topText,
   usesText,
@@ -58,6 +60,7 @@ const rowsExpired = computed(
   () => props.task.outcome === "answer" && hasFlow.value && props.task.table === null,
 );
 const uses = computed(() => (metric.value ? "" : usesText(props.task.uses)));
+const examples = computed(() => examplesText(props.task.examples_used));
 const assumptions = computed(() => (metric.value ? [] : props.task.assumptions));
 const failed = computed(() => props.task.status === "failed");
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
@@ -82,6 +85,7 @@ const knowledge = useAnswerKnowledge(
       :error="failed ? failedText(task) : null"
       :record-id="task.status === 'done' ? task.id : null"
       :model="model"
+      :answered="task.reused ? REUSED_TEXT : null"
       :verdict="task.verdict?.verdict ?? null"
       :note="task.verdict?.note ?? null"
       testid="answer"
@@ -128,6 +132,9 @@ const knowledge = useAnswerKnowledge(
           </p>
         </div>
         <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
+        <p v-if="examples" class="answer-card__uses" data-testid="answer-examples">
+          {{ examples }}
+        </p>
         <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
           {{ task.changed }}
         </p>

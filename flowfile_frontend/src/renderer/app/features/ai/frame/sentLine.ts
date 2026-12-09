@@ -55,14 +55,20 @@ function factsText(facts: SentFacts): string | null {
 /** The parts of the line, each in lower case: what went, columns kept back, the facts used. */
 export function sentParts(sent: Sent): string[] {
   const parts: string[] = [];
+  const facts = factsText(sent.facts ?? {});
   const sampled = sent.sources.reduce((n, s) => n + (s.rows_sampled || 0), 0);
   if (sent.level === "nothing") parts.push("nothing about your data was sent");
-  else if (sent.level === "structure") parts.push("names and types sent, no values");
+  // Approved facts go whatever the switch says, and a fact can hold a value.
+  else if (sent.level === "structure")
+    parts.push(
+      facts
+        ? "names and types sent, no values outside the approved facts"
+        : "names and types sent, no values",
+    );
   else if (sampled > 0) parts.push(`names, types and ${plural(sampled, "sample row")} sent`);
   else parts.push("names, types and values sent");
   const kept = sent.sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);
   if (kept > 0) parts.push(`${plural(kept, "column")} kept back`);
-  const facts = factsText(sent.facts ?? {});
   if (facts) parts.push(facts);
   return parts;
 }

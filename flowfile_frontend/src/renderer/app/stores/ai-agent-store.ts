@@ -450,7 +450,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
     const handlers = _buildHandlers();
     try {
-      await resumeAgentSessionStream(sessionId, handlers, controller.signal);
+      await resumeAgentSessionStream(
+        sessionId,
+        handlers,
+        controller.signal,
+        undefined,
+        aiSettings.sendsData,
+      );
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
@@ -492,7 +498,12 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
     const handlers = _buildHandlers();
     try {
-      await streamAgentFollowup(sessionId, body, handlers, controller.signal);
+      await streamAgentFollowup(
+        sessionId,
+        { ...body, send_values: aiSettings.sendsData },
+        handlers,
+        controller.signal,
+      );
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
@@ -659,7 +670,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
     const handlers = _buildHandlers();
     try {
-      await resumeAgentSessionStream(sid, handlers, controller.signal, lastEventId);
+      await resumeAgentSessionStream(
+        sid,
+        handlers,
+        controller.signal,
+        lastEventId,
+        aiSettings.sendsData,
+      );
     } catch (err) {
       if (isAbortError(err)) return;
       if (err instanceof AiDisabledError) {
