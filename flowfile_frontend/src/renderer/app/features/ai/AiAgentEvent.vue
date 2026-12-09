@@ -244,7 +244,13 @@ const summary = computed<string>(() => {
       if (ops === 0 && applied > 0) {
         return `Agent finished — ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
       }
-      return ops === 0 ? "Agent finished — nothing to stage." : `Agent finished — ${staged}.`;
+      if (ops === 0) {
+        const said = _str(p, "rationale");
+        return said
+          ? `Nothing to stage. The model says: ${said}`
+          : "Agent finished — nothing to stage.";
+      }
+      return `Agent finished — ${staged}.`;
     }
     case "info": {
       const msg = _str(p, "message");

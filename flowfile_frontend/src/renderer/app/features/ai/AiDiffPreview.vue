@@ -19,12 +19,12 @@ import { useNodeStore } from "../../stores/node-store";
 import type {
   DiffStoreError,
   GraphDiffPayload,
-  ModificationItem,
   StagedAddition,
   StagedConnection,
   StagedSchemaColumn,
 } from "./aiDiffTypes";
-import { buildAdditionNodeTypes, opCount, richConnectionLabel } from "./aiDiffTypes";
+import { buildAdditionNodeTypes, opCount } from "./aiDiffTypes";
+import { connectionText, stepText, type StepName } from "./diffWords";
 import { renderSafeMarkdown } from "../../lib/markdown";
 import StagedCodeBlock from "./StagedCodeBlock.vue";
 import { codeChangeOf, codeOfNode } from "./stagedCode";
@@ -168,8 +168,8 @@ const formatNodeRef = (nodeId: number): string => {
   return nodeType ? `${nodeType} #${nodeId}` : `#${nodeId}`;
 };
 
-// A node to delete, as the canvas shows it: its type's name and the description above it.
-const deletedNode = (nodeId: number): { type: string; name: string | null } | null => {
+// A step on the canvas, as the canvas shows it: its type's name and the description above it.
+const canvasStep = (nodeId: number): StepName | null => {
   const template = flowStore.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate;
   const type = typeof template?.name === "string" && template.name ? template.name : null;
   if (!type) return null;
@@ -183,7 +183,7 @@ const additionCodes = computed(() =>
 const codeChanges = computed(() => props.diff.modifications.map(codeChangeOf));
 
 const renderConnection = (c: StagedConnection): string =>
-  richConnectionLabel(c, nodeTypeById.value);
+  connectionText(c, (id) => stepText(canvasStep(id), formatNodeRef(id)));
 
 const additionUpstreamLabel = (add: StagedAddition): string => {
   const ids = add.insertion_context.upstream_node_ids;
@@ -199,27 +199,6 @@ const formatSettings = (settings: Record<string, unknown>): string => {
   } catch {
     return String(settings);
   }
-};
-
-// Collect the keys whose values differ between old and new settings.
-// Used to surface a quick "what changed" line in the modification
-// card header before the user expands the full JSON-diff. Only
-// top-level keys are walked — nested deltas show up in the expanded
-// JSON view.
-const changedSettingsKeys = (mod: ModificationItem): string[] => {
-  const oldKeys = Object.keys(mod.old_settings ?? {});
-  const newKeys = Object.keys(mod.new_settings ?? {});
-  const allKeys = new Set([...oldKeys, ...newKeys]);
-  // Skip identity / wiring fields the user doesn't think of as "settings".
-  const noise = new Set(["flow_id", "node_id", "depending_on_id", "pos_x", "pos_y"]);
-  const changed: string[] = [];
-  for (const key of allKeys) {
-    if (noise.has(key)) continue;
-    const before = JSON.stringify(mod.old_settings?.[key]);
-    const after = JSON.stringify(mod.new_settings?.[key]);
-    if (before !== after) changed.push(key);
-  }
-  return changed;
 };
 
 const renderedRationale = computed(() => renderSafeMarkdown(props.diff.rationale ?? ""));
@@ -359,16 +338,17 @@ const confirmReject = (): void => {
         >
           <header class="ai-diff-preview__card-header">
             <span class="ai-diff-preview__chip">{{ mod.node_type }}</span>
-            <span class="ai-diff-preview__upstream">node #{{ mod.node_id }}</span>
-            <span v-if="changedSettingsKeys(mod).length > 0" class="ai-diff-preview__changed-keys">
-              changed:
-              <code
-                v-for="key in changedSettingsKeys(mod)"
-                :key="key"
-                class="ai-diff-preview__changed-key"
-                >{{ key }}</code
-              >
+            <span
+              v-if="canvasStep(mod.node_id)"
+              class="ai-diff-preview__card-header"
+              data-testid="ai-diff-changed-node"
+            >
+              <span class="ai-diff-preview__deleted-type">{{ canvasStep(mod.node_id)!.type }}</span>
+              <span v-if="canvasStep(mod.node_id)!.name" class="ai-diff-preview__deleted-name">{{
+                canvasStep(mod.node_id)!.name
+              }}</span>
             </span>
+            <span v-else class="ai-diff-preview__upstream">{{ formatNodeRef(mod.node_id) }}</span>
           </header>
           <p
             v-if="mod.predicted_output_schema && mod.predicted_output_schema.length > 0"
@@ -447,18 +427,16 @@ const confirmReject = (): void => {
         >
           <span class="ai-diff-preview__chip ai-diff-preview__chip--danger">delete node</span>
           <span
-            v-if="deletedNode(d.delete_node_id)"
+            v-if="canvasStep(d.delete_node_id)"
             class="ai-diff-preview__card-header"
             data-testid="ai-diff-deleted-node"
           >
             <span class="ai-diff-preview__deleted-type">{{
-              deletedNode(d.delete_node_id)!.type
+              canvasStep(d.delete_node_id)!.type
             }}</span>
-            <span
-              v-if="deletedNode(d.delete_node_id)!.name"
-              class="ai-diff-preview__deleted-name"
-              >{{ deletedNode(d.delete_node_id)!.name }}</span
-            >
+            <span v-if="canvasStep(d.delete_node_id)!.name" class="ai-diff-preview__deleted-name">{{
+              canvasStep(d.delete_node_id)!.name
+            }}</span>
           </span>
           <span v-else class="ai-diff-preview__upstream">{{
             formatNodeRef(d.delete_node_id)
@@ -499,7 +477,8 @@ const confirmReject = (): void => {
       </template>
       <div v-else class="ai-diff-preview__reject-confirm">
         <label class="ai-diff-preview__reject-label" for="ai-diff-preview-reject-note">
-          Tell the agent why you're rejecting (optional) — empty is fine.
+          Why are you rejecting this? Without a reason the agent stops here; with one it tries
+          again.
         </label>
         <textarea
           id="ai-diff-preview-reject-note"

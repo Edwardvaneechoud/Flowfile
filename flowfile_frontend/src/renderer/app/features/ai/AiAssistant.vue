@@ -15,6 +15,7 @@ import AiDiffPanel from "./AiDiffPanel.vue";
 import AiMessage from "./AiMessage.vue";
 import AiMentionAutocomplete from "./AiMentionAutocomplete.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import { runProgress } from "./agentProgress";
 import { isAgentEventHidden } from "./argSummary";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
@@ -967,26 +968,6 @@ const showStandaloneThinking = computed<boolean>(() => {
           </button>
         </div>
       </div>
-      <!-- Always-on surface chip. Renders for every active agent run
-           regardless of surface so the operator can verify at a
-           glance which agent (agent_complex / agent_staged /
-           agent_live) is actually executing. -->
-      <div
-        v-if="agentStore.status === 'running' && agentStore.currentSurface"
-        class="ai-assistant__surface-chip"
-        :class="{
-          'ai-assistant__surface-chip--legacy':
-            agentStore.currentSurface === 'agent' || agentStore.currentSurface === 'agent_complex',
-          'ai-assistant__surface-chip--live': agentStore.currentSurface === 'agent_live',
-        }"
-        role="status"
-        aria-label="Active agent surface"
-      >
-        <span class="ai-assistant__surface-chip-label">surface</span>
-        <span class="ai-assistant__surface-chip-name">
-          {{ agentStore.currentSurface }}
-        </span>
-      </div>
       <!-- Agent_staged stage badge. Renders for both staged and live
            surfaces (they share the same 4-stage state machine through
            fill_settings); ``agent_complex`` shows nothing — the
@@ -994,6 +975,7 @@ const showStandaloneThinking = computed<boolean>(() => {
       <div
         v-if="
           agentStore.status === 'running' &&
+          runProgress(agentStore.events).path !== 'one_call' &&
           (agentStore.currentSurface === 'agent_staged' ||
             agentStore.currentSurface === 'agent_live')
         "
@@ -1408,6 +1390,7 @@ const showStandaloneThinking = computed<boolean>(() => {
 }
 
 .ai-assistant__notice {
+  flex: 1;
   padding: 16px;
   border-radius: 8px;
   background-color: var(--color-background-secondary, #f6f8fa);
@@ -1810,54 +1793,6 @@ const showStandaloneThinking = computed<boolean>(() => {
 }
 
 /* Drift banner + event list classes follow below. */
-
-/* Surface chip. Always renders during an active agent run so
-   operators can verify which agent variant is in use. Default accent
-   posture matches the stage badge; ``agent_complex`` gets a muted
-   warning tint so a stray full-catalog dispatch stands out visually. */
-.ai-assistant__surface-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  margin: 0 0 4px 0;
-  align-self: flex-start;
-  background-color: var(--color-accent-soft, rgba(111, 66, 193, 0.06));
-  border: 1px solid var(--color-accent, #6f42c1);
-  border-radius: 10px;
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--color-accent, #6f42c1);
-  width: fit-content;
-}
-
-.ai-assistant__surface-chip--legacy {
-  background-color: var(--color-warning-light);
-  border-color: var(--color-warning, #cc7700);
-  color: var(--color-warning, #cc7700);
-}
-
-/* Live surface chip: distinct accent so the user immediately sees
-   the agent is mutating the canvas live (not bundling for review).
-   Mid-saturation amethyst — not a warning colour, but visually
-   different from the default staged chip. */
-.ai-assistant__surface-chip--live {
-  background-color: var(--color-accent-soft, rgba(124, 58, 237, 0.1));
-  border-color: var(--color-accent, #7c3aed);
-  color: var(--color-accent, #7c3aed);
-}
-
-.ai-assistant__surface-chip-label {
-  font-size: 9px;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
-  opacity: 0.75;
-}
-
-.ai-assistant__surface-chip-name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  font-weight: 600;
-}
 
 /* Staged-agent stage badge. Compact pill that lives between the
    awaiting banner and the drift banner; only renders when the active

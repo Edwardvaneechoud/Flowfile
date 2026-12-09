@@ -108,7 +108,7 @@ const onText = (event: Event): void => {
         <button type="button" class="btn btn-sm btn-ghost" @click="k.form.close()">Cancel</button>
       </span>
       <p class="answer-knowledge__note" data-testid="answer-knowledge-sent">
-        A saved fact is sent to the model with every later question about that table.
+        A saved fact is sent to the model with every later question that uses it.
       </p>
     </form>
     <p

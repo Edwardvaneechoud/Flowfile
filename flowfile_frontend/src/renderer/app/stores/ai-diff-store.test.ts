@@ -384,7 +384,7 @@ describe("ai-diff-store — chat-trail decision messages", () => {
     expect(mockAiStoreMessages.messages).toHaveLength(1);
     const msg = mockAiStoreMessages.messages[0];
     expect(msg.role).toBe("user");
-    expect(msg.content).toBe("[Accepted] applied 1 node(s), 1 connection(s).");
+    expect(msg.content).toBe("[Accepted] 1 step added, 1 step removed, 1 connection added.");
   });
 
   it("does NOT push an [Accepted] message when accept fails", async () => {
@@ -462,7 +462,7 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     );
   });
 
-  it("hands off with null note when reject() is called without a note", async () => {
+  it("ends the run at the rejection when no reason was typed", async () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
     mockAgent.state.currentSessionId = "sess-42";
@@ -471,8 +471,11 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     const store = useAiDiffStore();
     await store.stage(sampleStageRequest());
     await store.reject();
+    await store.stage(sampleStageRequest());
+    await store.reject("   ");
 
-    expect(mockAgent.resumeAfterReject).toHaveBeenCalledWith("sess-42", null, "diff-w49");
+    expect(mockReject).toHaveBeenCalledTimes(2);
+    expect(mockAgent.resumeAfterReject).not.toHaveBeenCalled();
   });
 
   it("falls back to legacy clear-only when no agent session is active", async () => {

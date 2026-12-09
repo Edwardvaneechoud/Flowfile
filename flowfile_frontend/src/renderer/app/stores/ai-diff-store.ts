@@ -35,6 +35,7 @@ import {
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
+import { appliedText } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
 import { useFlowStore } from "./flow-store";
@@ -295,16 +296,17 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     error.value = null;
     try {
       const response = await acceptDiff(diff.diff_id, { flow_id: diff.flow_id }, controller.signal);
-      lastApplyResult.value = response;
+      // The route does not list changed steps; an accept applies the whole diff or nothing.
+      const applied: AcceptDiffResponse = {
+        ...response,
+        modified_node_ids:
+          response.modified_node_ids ?? diff.modifications.map((mod) => mod.node_id),
+      };
+      lastApplyResult.value = applied;
       acceptedDiffIds.value = [...acceptedDiffIds.value, diff.diff_id];
       currentDiff.value = null;
-      // Mirror the accept decision in the chat trail so the user can see the
-      // history of what they decided alongside the agent's outputs. Counts
-      // come straight from the apply response so the trail records actual
-      // mutation scope, not just *"accepted"*.
-      const nodeCount = response.applied_node_ids.length;
-      const connCount = response.applied_connection_count;
-      _pushDecisionMessage(`[Accepted] applied ${nodeCount} node(s), ${connCount} connection(s).`);
+      // Mirror the accept decision in the chat trail, with what the apply changed.
+      _pushDecisionMessage(`[Accepted] ${appliedText(applied)}.`);
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload();
@@ -345,10 +347,10 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     // agent session, this method:
     //
     // 1. Calls the backend reject route to mark the diff rejected.
-    // 2. Hands off to ``aiAgentStore.resumeAfterReject(sid, note)`` so
-    //    the agent re-enters the same session with a synthetic
-    //    rejection turn, rather than the user having to start a new
-    //    session and lose the conversation context.
+    // 2. When a reason was typed, hands off to
+    //    ``aiAgentStore.resumeAfterReject(sid, note)`` so the agent
+    //    re-enters the same session with a synthetic rejection turn.
+    //    Without a reason the run ends at the rejection.
     //
     // Falls back to the "just clear locally" path when no agent
     // session is active or the session is not in a followup-resumable
@@ -393,12 +395,13 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
         const sid = agentStore.currentSessionId;
         const isResumable =
           agentStore.status === "completed" || agentStore.status === "awaiting_user_input";
-        if (sid !== null && isResumable) {
+        // Without a reason the run ends at the rejection; only a reason sends it back to work.
+        if (sid !== null && isResumable && trimmedNote.length > 0) {
           // Fire-and-forget — the SSE stream re-renders into agentStore.events.
           // ``await`` would serialise the next user click behind the resume
           // stream, but ``reject()`` is called from the AiDiffPanel's
           // synchronous click handler and we don't need the caller to block.
-          void agentStore.resumeAfterReject(sid, note ?? null, rejectedDiffId);
+          void agentStore.resumeAfterReject(sid, trimmedNote, rejectedDiffId);
         }
       }
     } catch (err) {

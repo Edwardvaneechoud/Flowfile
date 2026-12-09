@@ -3285,6 +3285,31 @@ onUnmounted(() => {
   display: inline;
 }
 
+/* Beside the open dock the bar is too narrow for every label: fold them as compact mode does. */
+@container catalog-tabs (max-width: 1100px) {
+  .catalog-tab {
+    gap: 0;
+    padding-left: var(--spacing-3);
+    padding-right: var(--spacing-3);
+  }
+  .tab-label {
+    display: inline-block;
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .catalog-tab.active .tab-label,
+  .tab-group:hover .tab-label {
+    max-width: 140px;
+    opacity: 1;
+    margin-left: var(--spacing-2);
+  }
+  .catalog-tab .tab-badge {
+    margin-left: var(--spacing-1-5);
+  }
+}
+
 .info-btn {
   color: var(--color-text-muted);
 }

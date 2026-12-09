@@ -279,7 +279,7 @@ const statusLabel = (status: AiProviderStatus): string => {
     case "configured":
       return "configured";
     case "env_fallback":
-      return "env fallback";
+      return "key from the environment";
     case "unconfigured":
       return "unconfigured";
   }

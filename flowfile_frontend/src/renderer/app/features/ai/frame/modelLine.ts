@@ -12,7 +12,9 @@ export interface AnsweredBy {
 /** "Answered by gpt-6-luna (openai)", or "" when neither is known. */
 export function modelLine(answeredBy: AnsweredBy | null | undefined, verb = "Answered"): string {
   const provider = answeredBy?.provider ?? null;
-  const name = answeredBy?.model ?? null;
+  const raw = answeredBy?.model ?? null;
+  const name =
+    raw && provider && raw.startsWith(`${provider}/`) ? raw.slice(provider.length + 1) : raw;
   const label = provider === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : provider;
   if (name && label) return `${verb} by ${name} (${label})`;
   if (name || label) return `${verb} by ${name ?? label}`;

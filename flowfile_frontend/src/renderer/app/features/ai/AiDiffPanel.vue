@@ -18,6 +18,7 @@
 
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiDiffPreview from "./AiDiffPreview.vue";
+import { appliedText } from "./diffWords";
 
 const aiDiffStore = useAiDiffStore();
 
@@ -55,8 +56,7 @@ const handleDismissStaleNotice = (): void => {
     <div v-if="aiDiffStore.lastApplyResult" class="ai-diff-panel__toast" role="status">
       <span class="ai-diff-panel__toast-icon">✓</span>
       <span class="ai-diff-panel__toast-text">
-        Applied: {{ aiDiffStore.lastApplyResult.applied_node_ids.length }} node(s),
-        {{ aiDiffStore.lastApplyResult.applied_connection_count }} connection(s).
+        Applied: {{ appliedText(aiDiffStore.lastApplyResult) }}.
       </span>
       <button
         type="button"

@@ -71,6 +71,7 @@ onMounted(load);
 <style scoped>
 .local-setup-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacing-3);
@@ -106,6 +107,7 @@ onMounted(load);
 
 .local-setup-card__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-3);
 }
@@ -120,6 +122,7 @@ onMounted(load);
   background-color: var(--color-accent);
   color: #fff;
   font-weight: var(--font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
 }
 
