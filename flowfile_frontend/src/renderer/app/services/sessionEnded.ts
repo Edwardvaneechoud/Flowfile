@@ -9,11 +9,16 @@ import { scopedKey } from "../../config/basePath";
 // Kept in sessionStorage so the sign-in page, after the reload, can say why the tab is there.
 const SESSION_ENDED = scopedKey("auth_session_ended");
 
-/** The sign-in route for a tab at `hash`, bringing the person back to where they were. */
+/**
+ * The sign-in route for a tab at `hash`, bringing the person back to where they were. A tab already on the sign-in
+ * page keeps its own address, so a hub's link (`/login?hub_signin=1&redirect=...`) whose old session ends on arrival
+ * still signs in through the hub and opens the page it asked for.
+ */
 export function signInRoute(hash: string): string {
   const route = hash.replace(/^#/, "");
-  const path = route.split("?")[0];
-  if (!route.startsWith("/") || route === "/" || path === "/login") return "/login";
+  const [path, query = ""] = route.split("?");
+  if (path === "/login") return query ? route : "/login";
+  if (!route.startsWith("/") || route === "/") return "/login";
   return `/login?redirect=${encodeURIComponent(route)}`;
 }
 
