@@ -573,6 +573,25 @@ def test_chat_stream_without_flow_id_uses_w26_identity_path(
     assert user_msg.content == "what is flowfile?"
 
 
+def test_a_chat_without_a_flow_is_told_it_reads_no_data_and_a_flow_chat_is_not(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(**extra: Any) -> str:
+        body = {"provider": "anthropic", "messages": [{"role": "user", "content": "How much did we sell?"}], **extra}
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["messages"][0]["content"]
+
+    without_flow = _system()
+    with_flow = _system(flow_id=_W28_FLOW_ID)
+
+    assert "This chat was given no flow and no table" in without_flow
+    assert "Never tell the person to run an upstream node" in without_flow
+    assert "given no flow and no table" not in with_flow
+
+
 def test_chat_stream_flow_id_not_found_returns_422(
     authed_client: TestClient, patch_get_configured_provider: FakeProvider
 ) -> None:

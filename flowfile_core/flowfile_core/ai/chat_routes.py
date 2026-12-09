@@ -47,6 +47,7 @@ from flowfile_core.ai.context import (
     parse_mentions,
     render_prompt_context,
 )
+from flowfile_core.ai.context.builder import _load_prompt
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
@@ -172,8 +173,9 @@ def _build_chat_messages(
 
     With a ``flow_id`` the system prompt is context-rich (subgraph
     snapshot + per-node schemas, samples off), under the data rule;
-    without one it is the identity-only layered prompt, so callers without
-    a flow keep working. Raises the 422 for a flow that is not open in
+    without one it is the identity-only layered prompt with
+    ``prompts/chat_no_flow.md`` joined on, so callers without a flow keep
+    working and are told the chat reads no data. Raises the 422 for a flow that is not open in
     ``current_user``'s session.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
@@ -229,7 +231,9 @@ def _build_chat_messages(
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
         sent = flow_sent(ctx, name=name, kind="flow", values=values, kept=kept)
     else:
-        system_prompt = assemble_system_prompt(prompt_surface, local=is_local)
+        # no flow and no table: say so, never "run the upstream node first"
+        parts = (assemble_system_prompt(prompt_surface, local=is_local), _load_prompt("chat_no_flow"))
+        system_prompt = "\n\n".join(part for part in parts if part)
         messages = [
             Message(role="system", content=system_prompt),
             *_to_provider_messages(body.messages),

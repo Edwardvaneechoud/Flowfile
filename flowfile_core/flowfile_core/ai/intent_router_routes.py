@@ -7,8 +7,12 @@ this through the parent ``ai_router``.
 The frontend's chat ``sendMessage`` calls ``POST /ai/route`` *before*
 dispatching to ``/ai/chat/stream`` whenever the manual Agent toggle
 is off and auto-promote is on. The verdict in the response
-(``"chat"`` or ``"agent"``) tells the frontend which backend surface
-to dispatch to.
+(``"chat"``, ``"agent"`` or ``"ask"``) tells the frontend which backend surface
+to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
+``"agent"`` is never answered when the request says no flow is open, and
+``"ask"`` (a question the data answers, ``follow`` when it changes the data
+answer just given) is answered as ``"chat"`` where sharing is on. The model is
+told whether a flow is open and how many tables are in context, nothing else.
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
 rows + env-var fallback + surface-keyed model defaults are honoured the
@@ -29,8 +33,7 @@ Failure modes:
 
 * ``404`` — unknown provider name.
 * ``409`` — ``AI_NOT_SET_UP``: the provider named cannot answer.
-* ``422`` — Pydantic validation (empty ``message``, missing
-  ``provider``, etc.).
+* ``422`` — Pydantic validation (empty ``message``, etc.).
 * ``503`` — ``FEATURE_FLAG_AI`` off (inherited from the parent
   router-level dependency).
 
@@ -56,6 +59,8 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.intent_router import (
     DEFAULT_HISTORY_TURNS,
+    DEFAULT_TIMEOUT_SECONDS,
+    ON_DEVICE_TIMEOUT_SECONDS,
     SURFACE,
     IntentClassification,
     RouteVerdict,
@@ -66,7 +71,9 @@ from flowfile_core.ai.intent_router import (
 )
 from flowfile_core.ai.place_record import write_after
 from flowfile_core.ai.providers import Message
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
@@ -102,10 +109,12 @@ class RouteRequest(BaseModel):
     """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent."""
 
     message: str = Field(min_length=1, max_length=10_000)
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     history: list[ChatHistoryEntry] | None = None
     send_values: bool | None = None
+    has_flow: bool | None = None  # None: not said, as before
+    sources_in_context: int = Field(default=0, ge=0)
 
 
 class RouteResponse(BaseModel):
@@ -117,6 +126,7 @@ class RouteResponse(BaseModel):
     telemetry and the optional banner copy; ``reason`` is the
     one-sentence rationale shown in the *"Switched to Agent mode —
     \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
+    ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given.
     """
 
     verdict: RouteVerdict
@@ -125,6 +135,7 @@ class RouteResponse(BaseModel):
     reason: str
     latency_ms: int
     record_id: str | None = None
+    follow: bool = False
 
 
 def _emit_audit(
@@ -203,9 +214,14 @@ async def route_message(
         provider=provider,
         user_id=current_user.id,
         usage=usage,
+        has_flow=body.has_flow,
+        sources_in_context=body.sources_in_context,
+        timeout=ON_DEVICE_TIMEOUT_SECONDS if is_on_device(provider) else DEFAULT_TIMEOUT_SECONDS,
     )
     latency_ms = max(0, now_ms() - started_at)
-    verdict = verdict_for(classification)
+    # the ask routes answer 404 where sharing is on
+    verdict = verdict_for(classification, has_flow=body.has_flow, may_ask=not sharing_enabled())
+    follow = verdict == "ask" and classification.follow
 
     _emit_audit(
         user_id=current_user.id,
@@ -213,7 +229,7 @@ async def route_message(
         verdict=verdict,
         message=body.message,
         latency_ms=latency_ms,
-        provider_name=body.provider,
+        provider_name=body.provider or provider.name,
         model_name=getattr(provider, "model", None) or body.model,
     )
     history = turns[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
@@ -230,6 +246,9 @@ async def route_message(
             "kind": classification.kind,
             "confidence": classification.confidence,
             "verdict": verdict,
+            "follow": follow,
+            "has_flow": body.has_flow,
+            "sources_in_context": body.sources_in_context,
             "earlier_turns": len(history),
             "earlier_replies": replies,
         },
@@ -242,6 +261,7 @@ async def route_message(
         reason=classification.reason,
         latency_ms=latency_ms,
         record_id=record_id,
+        follow=follow,
     )
 
 

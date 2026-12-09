@@ -155,6 +155,32 @@ def test_route_returns_chat_verdict_for_question(
     assert payload["kind"] == "chat"
 
 
+def test_a_data_question_is_chat_on_a_server_and_a_build_is_chat_without_a_flow(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _post(kind: str, **extra: Any) -> dict[str, Any]:
+        patch_classify["result"] = IntentClassification(kind=kind, confidence=0.9, reason="-", follow=True)
+        response = authed_client.post("/ai/route", json={"message": "and by region?", "provider": "anthropic", **extra})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    asked = _post("data", has_flow=False, sources_in_context=1)
+    built_with_flow = _post("build", has_flow=True)
+    built_without_flow = _post("build", has_flow=False)
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    asked_on_server = _post("data", has_flow=False, sources_in_context=1)
+
+    assert (asked["verdict"], asked["follow"]) == ("ask", True)
+    assert patch_classify["calls"][0]["kwargs"]["has_flow"] is False
+    assert patch_classify["calls"][0]["kwargs"]["sources_in_context"] == 1
+    assert (built_with_flow["verdict"], built_with_flow["follow"]) == ("agent", False)
+    assert built_without_flow["verdict"] == "chat"
+    assert (asked_on_server["verdict"], asked_on_server["follow"]) == ("chat", False)
+
+
 def test_route_low_confidence_build_falls_back_to_chat(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
@@ -402,12 +428,24 @@ def test_route_validates_message_present(authed_client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_route_validates_provider_present(authed_client: TestClient) -> None:
+def test_route_without_provider_resolves_as_the_chat_does(
+    authed_client: TestClient,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    def _resolve(*_args: Any, provider: Any, **_kwargs: Any) -> _FakeProvider:
+        asked.append(provider)
+        return _FakeProvider()
+
+    monkeypatch.setattr(routes_module, "resolve", _resolve)
     response = authed_client.post(
         "/ai/route",
         json={"message": "add a sort node"},
     )
-    assert response.status_code == 422
+    assert response.status_code == 200, response.text
+    assert asked == [None]
 
 
 # Audit-event emission

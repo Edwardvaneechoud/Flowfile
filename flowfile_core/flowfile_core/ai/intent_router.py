@@ -108,6 +108,9 @@ SURFACE: str = "intent_classifier"
 DEFAULT_TIMEOUT_SECONDS: float = 5.0
 
 
+ON_DEVICE_TIMEOUT_SECONDS: float = 30.0
+
+
 DEFAULT_MAX_TOKENS: int = 96
 
 
@@ -120,9 +123,9 @@ DEFAULT_HISTORY_TURNS: int = 4
 DEFAULT_HISTORY_CHARS_PER_TURN: int = 1_000
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous")
-ClassifiedKind = Literal["build", "chat", "ambiguous"]
-RouteVerdict = Literal["chat", "agent"]
+_KIND_VALUES = ("build", "chat", "ambiguous", "data")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data"]
+RouteVerdict = Literal["chat", "agent", "ask"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -134,11 +137,13 @@ class IntentClassification:
     one-sentence rationale that ends up in the frontend promotion banner
     ("Switched to Agent mode — *<reason>*. Click here to keep this as
     chat instead.") so users can see *why* their message was routed.
+    ``follow`` is true only for a ``data`` message that changes the data answer just given.
     """
 
     kind: ClassifiedKind
     confidence: float
     reason: str
+    follow: bool = False
 
 
 _LLM_SYSTEM_PROMPT = (
@@ -168,7 +173,12 @@ _LLM_SYSTEM_PROMPT = (
     "help, or any other read-only answer. Questions starting with 'how', "
     "'what', 'why', 'is', 'does' are typically chat.\n"
     "- 'ambiguous' — the message could go either way and there isn't enough "
-    "context to choose.\n\n"
+    "context to choose.\n"
+    "- 'data' — the user wants a number, a list or rows worked out from a "
+    "catalog table or a file: 'how much did we sell last year?', 'which "
+    "customers ordered the most?', 'how many orders per region?'. The DATA "
+    "RULE at the end decides this kind, and it wins over the 'chat' line "
+    "above.\n\n"
     "Conversation context is decisive ONLY for the bare-confirmation case "
     "(pattern 2 above). A short message like 'yes please', 'go ahead', "
     "'apply', or 'can you implement?' (no target of its own) is build "
@@ -219,8 +229,74 @@ _LLM_SYSTEM_PROMPT = (
     '"confidence": <float in [0, 1]>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
     "No prose outside the JSON. Be conservative — when truly unsure, prefer "
-    "'chat' or 'ambiguous'."
+    "'chat' or 'ambiguous'.\n\n"
+    "DATA RULE. This rule wins over the line above that says questions "
+    "starting with 'how', 'what', 'why', 'is', 'does' are typically chat, and "
+    "over 'any other read-only answer'. Return 'data' when the answer the user "
+    "wants is a number, a list or rows worked out from a catalog table or a "
+    "file: a total, a count, an average, a top 10, the rows that match. A "
+    "question that starts with 'how much', 'how many', 'what', 'which' or "
+    "'who' is still data when that is the answer it wants. It is data with or "
+    "without a table in the context: when none is there, one can be found.\n"
+    "These stay 'chat', also when a table is in the context:\n"
+    "  - a question about the open flow: its nodes, their settings, their "
+    "columns or their output ('what does the filter node do?', 'why is node "
+    "3 empty?').\n"
+    "  - a 'how do I' question about Flowfile ('how do I add a filter?', 'how "
+    "do I join two tables?').\n"
+    "  - a question about what a column or a table means, with no number, "
+    "list or rows wanted.\n\n"
+    "Add \"follow\" to every reply. It is true only with 'data', when the "
+    "message only makes sense as a change to the data answer just given, such "
+    "as 'and by region?', 'only for 2024' or 'now per month'. A question that "
+    "stands on its own is \"follow\": false, also right after a data "
+    "answer.\n\n"
+    "A context line may come at the very end of these instructions. It says "
+    "whether a flow is open and how many tables are in the chat's context. It "
+    "never names a table or a column.\n\n"
+    "Data examples:\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"asks for a number worked out from a table\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"which customers ordered the most in March?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
+    "   \"reason\": \"asks for rows worked out from the data; a table can be found\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"what columns does the group_by node output?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"asks about a node of the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"how do I add a filter in Flowfile?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"a how-do-I question about Flowfile, not about the data\"}\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\" "
+    "(an earlier answer may be left out)\n"
+    "user: \"and by region?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true,\n"
+    "   \"reason\": \"changes the data answer just given: the same total split by region\"}\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\"\n"
+    "user: \"how many customers do we have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
+    "   \"reason\": \"a new question for the data, not a change to the last answer\"}\n\n"
+    "The full reply shape is: "
+    '{"kind": "build" | "chat" | "ambiguous" | "data", '
+    '"confidence": <float in [0, 1]>, '
+    '"follow": <true | false>, '
+    '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
+    "No prose outside the JSON."
 )
+
+
+def _context_line(has_flow: bool | None, sources_in_context: int) -> str:
+    """What the router is told about the page: whether a flow is open and how many tables are in context, no names."""
+    if has_flow is None and not sources_in_context:
+        return ""
+    flow = "" if has_flow is None else ("a flow is open; " if has_flow else "no flow is open; ")
+    return f"Context: {flow}tables in the chat's context: {sources_in_context}."
 
 
 def _clip_message(msg: Message, max_chars: int) -> Message:
@@ -298,7 +374,8 @@ def _read_payload(payload: dict[str, Any]) -> IntentClassification | None:
     # Keep reasons short — they end up in a UI banner.
     if len(reason) > 200:
         reason = reason[:197].rstrip() + "..."
-    return IntentClassification(kind=kind, confidence=confidence, reason=reason)
+    follow = kind == "data" and payload.get("follow") is True
+    return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow)
 
 
 async def classify_intent(
@@ -312,8 +389,12 @@ async def classify_intent(
     history_turns: int = DEFAULT_HISTORY_TURNS,
     history_chars_per_turn: int = DEFAULT_HISTORY_CHARS_PER_TURN,
     usage: dict[str, int] | None = None,
+    has_flow: bool | None = None,
+    sources_in_context: int = 0,
 ) -> IntentClassification:
-    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous``; a model call is counted in ``usage``.
+    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data``; a model call is counted in ``usage``.
+
+    ``has_flow`` and ``sources_in_context`` go to the model as one context line, and nothing else about the page.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -350,8 +431,9 @@ async def classify_intent(
         turns=history_turns,
         chars_per_turn=history_chars_per_turn,
     )
+    context = _context_line(has_flow, sources_in_context)
     llm_messages: list[Message] = [
-        Message(role="system", content=_LLM_SYSTEM_PROMPT),
+        Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
         *bounded_history,
         Message(role="user", content=message),
     ]
@@ -393,15 +475,21 @@ async def classify_intent(
     return parsed
 
 
-def verdict_for(classification: IntentClassification) -> RouteVerdict:
+def verdict_for(
+    classification: IntentClassification, *, has_flow: bool | None = None, may_ask: bool = True
+) -> RouteVerdict:
     """Map a classification to the route verdict the frontend dispatches on.
 
     Only ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
-    promotes to agent. Everything else (``chat``, ``ambiguous``, or
-    low-confidence ``build``) stays as chat — the safe default.
+    promotes to agent, and never when ``has_flow`` is false. ``kind="data"`` at
+    the same threshold is ``ask`` while ``may_ask``. Everything else (``chat``,
+    ``ambiguous``, or low confidence) stays as chat — the safe default.
     """
-    if classification.kind == "build" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD:
+    sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+    if classification.kind == "build" and sure and has_flow is not False:
         return "agent"
+    if classification.kind == "data" and sure and may_ask:
+        return "ask"
     return "chat"
 
 
@@ -435,6 +523,7 @@ __all__ = [
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_TIMEOUT_SECONDS",
     "IntentClassification",
+    "ON_DEVICE_TIMEOUT_SECONDS",
     "PROMOTION_CONFIDENCE_THRESHOLD",
     "RouteVerdict",
     "SURFACE",

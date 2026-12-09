@@ -380,6 +380,26 @@ def test_verdict_for_promotes_only_high_confidence_build() -> None:
     assert verdict_for(ambiguous) == "chat"
 
 
+@pytest.mark.asyncio
+async def test_a_data_reply_is_an_ask_and_follow_is_read_only_with_it() -> None:
+    reply = json.dumps({"kind": "data", "confidence": 0.85, "follow": True, "reason": "splits the last answer"})
+    provider = _FakeProvider(content=reply)
+    classification = await classify_intent(
+        "and by region?", provider=provider, has_flow=False, sources_in_context=1
+    )
+    chat = await classify_intent(
+        "what is a join?",
+        provider=_FakeProvider(content=json.dumps({"kind": "chat", "confidence": 0.9, "follow": True, "reason": "-"})),
+    )
+
+    assert (classification.kind, classification.follow, verdict_for(classification)) == ("data", True, "ask")
+    assert verdict_for(classification, may_ask=False) == "chat"
+    assert provider.last_call_kwargs["messages"][0].content.endswith(
+        "Context: no flow is open; tables in the chat's context: 1."
+    )
+    assert (chat.kind, chat.follow) == ("chat", False)
+
+
 # Lazy-litellm contract
 
 
