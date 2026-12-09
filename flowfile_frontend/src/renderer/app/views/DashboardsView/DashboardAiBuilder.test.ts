@@ -30,8 +30,11 @@ vi.mock("../../api/ai.api", () => ({
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: {} }));
 vi.mock("../../composables/useGraphicWalkerCompute", () => ({ useGraphicWalkerCompute: vi.fn() }));
 vi.mock("./aiDashboardCharts", () => ({ createChartConverter: () => mocks.convert }));
-vi.mock("../../stores/ai-store", () => ({
-  useAiStore: () => ({
+vi.mock("../../stores/ai-settings-store", () => ({
+  useAiSettingsStore: () => ({
+    get aiUsable() {
+      return !mocks.ai.aiDisabled && mocks.ai.hasConfiguredProvider;
+    },
     get aiDisabled() {
       return mocks.ai.aiDisabled;
     },

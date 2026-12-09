@@ -42,7 +42,7 @@ import {
   requestFailureMessage,
   type ChartPromptMessage,
 } from "../views/CatalogView/chartPrompt";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { onSessionEnd } from "./sessionScoped";
 
 export const DASHBOARD_SURFACE = "dashboard";
@@ -107,7 +107,7 @@ function evidenceDetail(story: DashboardStoryResponse): string {
 }
 
 export const useAiDashboardStore = defineStore("aiDashboard", () => {
-  const aiStore = useAiStore();
+  const aiSettings = useAiSettingsStore();
   const stage = ref<BuildStage>("idle");
   const checks = ref<CheckProgress[]>([]);
   /** The last build's steps, kept after it ends so the dialog can show them. */
@@ -165,8 +165,8 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
 
   /** The provider and model of a task: its pick when that provider is configured, else the first configured one. */
   const targetOf = (surface: string): { provider: string | null; model: string | null } => {
-    const picked = aiStore.resolveSurface(surface);
-    const configured = aiStore.configuredProviders;
+    const picked = aiSettings.resolveSurface(surface);
+    const configured = aiSettings.configuredProviders;
     if (picked.provider && configured.some((p) => p.provider === picked.provider)) {
       return { provider: picked.provider, model: picked.model };
     }
@@ -177,7 +177,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
   const chartTarget = computed(() => targetOf(CHART_SURFACE));
 
   /** True when a build may start: AI is on and some provider is set up. */
-  const available = computed(() => !aiStore.aiDisabled && aiStore.hasConfiguredProvider);
+  const available = computed(() => aiSettings.aiUsable);
   const busy = computed(() => stage.value !== "idle");
 
   /** Stop the build in flight; it resolves "cancelled". */
@@ -203,7 +203,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
         {
           tableId: check.table_id,
           prompt: check.brief,
-          sendValues: aiStore.sendsData,
+          sendValues: aiSettings.sendsData,
           ...chartTarget.value,
         },
         signal,
@@ -322,7 +322,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     const controller = new AbortController();
     inflight = controller;
     const { signal } = controller;
-    const sendValues = aiStore.sendsData;
+    const sendValues = aiSettings.sendsData;
     checks.value = [];
     log.value = [];
     logOwner = signal;

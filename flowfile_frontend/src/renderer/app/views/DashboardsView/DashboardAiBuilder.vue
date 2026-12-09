@@ -96,8 +96,8 @@
           @keydown="onKeydown"
         ></textarea>
         <p class="dash-ai__hint" data-testid="dashboard-ai-data-line">
-          {{ aiStore.sendsData ? SENDS_LINE : NAMES_ONLY_LINE }}
-          {{ aiStore.sendsData ? READS_LINE : NO_READS_LINE }}
+          {{ aiSettings.sendsData ? SENDS_LINE : NAMES_ONLY_LINE }}
+          {{ aiSettings.sendsData ? READS_LINE : NO_READS_LINE }}
         </p>
         <p class="dash-ai__hint" data-testid="dashboard-ai-models">
           {{ modelsLine }} Change them under Settings → AI.
@@ -227,7 +227,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { useAiDashboardStore, type CheckStatus } from "../../stores/ai-dashboard-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
 import {
@@ -279,7 +279,7 @@ type StepKey = "planning" | "building" | "writing" | "placing";
 type StepState = "done" | "active" | "todo";
 
 const store = useAiDashboardStore();
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const catalogStore = useCatalogStore();
 
 const tableIds = ref<number[]>([]);
@@ -360,7 +360,7 @@ const steps = computed(() => {
     building: store.checks.length
       ? `Building the charts (${settled} of ${store.checks.length})`
       : "Building the charts",
-    writing: aiStore.sendsData
+    writing: aiSettings.sendsData
       ? "Reading what the charts show and writing the page"
       : "Writing the page",
     placing: "Adding the page to the dashboard",
@@ -475,7 +475,7 @@ watch(
     result.value = null;
     message.value = null;
     store.clearLog();
-    aiStore.loadProviders().catch(() => undefined);
+    aiSettings.loadProviders().catch(() => undefined);
     if (!catalogStore.allTables.length) void catalogStore.loadAllTables();
   },
   { immediate: true },

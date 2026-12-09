@@ -22,7 +22,7 @@ import { computed, ref } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
 import { isAgentEventHidden } from "./argSummary";
-import { renderSafeMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "../../lib/markdown";
 
 const props = defineProps<{ event: AgentEvent }>();
 

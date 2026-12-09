@@ -15,9 +15,12 @@ const mocks = vi.hoisted(() => {
     dashboard: { provider: "anthropic", model: "planner" },
     chart: { provider: "openai", model: "charter" },
   };
-  const aiStore = {
+  const aiSettings = {
     aiDisabled: false,
     hasConfiguredProvider: true,
+    get aiUsable(): boolean {
+      return !this.aiDisabled && this.hasConfiguredProvider;
+    },
     sendsData: true,
     configuredProviders: [{ provider: "openai" }, { provider: "anthropic" }] as {
       provider: string;
@@ -26,7 +29,7 @@ const mocks = vi.hoisted(() => {
   };
   return {
     AiDisabledError,
-    aiStore,
+    aiSettings,
     planDashboard: vi.fn(),
     generateChart: vi.fn(),
     writeDashboardStory: vi.fn(),
@@ -40,7 +43,7 @@ vi.mock("../api/ai.api", () => ({
   writeDashboardStory: mocks.writeDashboardStory,
 }));
 
-vi.mock("./ai-store", () => ({ useAiStore: () => mocks.aiStore }));
+vi.mock("./ai-settings-store", () => ({ useAiSettingsStore: () => mocks.aiSettings }));
 vi.mock("../api/catalog.api", () => ({ CatalogApi: {} }));
 vi.mock("../composables/useGraphicWalkerCompute", () => ({ useGraphicWalkerCompute: vi.fn() }));
 
@@ -120,10 +123,10 @@ const args = () => ({ tableIds: [1, 2], prompt: "How are sales?", convert });
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
-  mocks.aiStore.sendsData = true;
-  mocks.aiStore.aiDisabled = false;
-  mocks.aiStore.hasConfiguredProvider = true;
-  mocks.aiStore.configuredProviders = [{ provider: "openai" }, { provider: "anthropic" }];
+  mocks.aiSettings.sendsData = true;
+  mocks.aiSettings.aiDisabled = false;
+  mocks.aiSettings.hasConfiguredProvider = true;
+  mocks.aiSettings.configuredProviders = [{ provider: "openai" }, { provider: "anthropic" }];
   mocks.planDashboard.mockResolvedValue(planResponse());
   mocks.generateChart.mockResolvedValue(chartResponse());
   mocks.writeDashboardStory.mockResolvedValue(storyResponse());
@@ -200,7 +203,7 @@ describe("a build", () => {
   });
 
   it("sends no chart queries when data values are not shared", async () => {
-    mocks.aiStore.sendsData = false;
+    mocks.aiSettings.sendsData = false;
     await useAiDashboardStore().build(args());
     expect(mocks.planDashboard.mock.calls[0][0].sendValues).toBe(false);
     expect(mocks.generateChart.mock.calls[0][0].sendValues).toBe(false);
@@ -210,7 +213,7 @@ describe("a build", () => {
   });
 
   it("falls back to the first configured provider without a model when a pick is not configured", async () => {
-    mocks.aiStore.configuredProviders = [{ provider: "openai" }];
+    mocks.aiSettings.configuredProviders = [{ provider: "openai" }];
     const store = useAiDashboardStore();
     expect(store.dashboardTarget).toEqual({ provider: "openai", model: null });
     expect(store.chartTarget).toEqual({ provider: "openai", model: "charter" });
@@ -471,7 +474,7 @@ describe("the build log", () => {
   });
 
   it("says when the story was written with data values withheld", async () => {
-    mocks.aiStore.sendsData = false;
+    mocks.aiSettings.sendsData = false;
     mocks.writeDashboardStory.mockResolvedValue(
       storyResponse({
         grounded: false,
@@ -597,11 +600,11 @@ describe("a build that does not finish", () => {
 
   it("is available only with AI on and a provider set up", () => {
     expect(useAiDashboardStore().available).toBe(true);
-    mocks.aiStore.hasConfiguredProvider = false;
+    mocks.aiSettings.hasConfiguredProvider = false;
     setActivePinia(createPinia());
     expect(useAiDashboardStore().available).toBe(false);
-    mocks.aiStore.hasConfiguredProvider = true;
-    mocks.aiStore.aiDisabled = true;
+    mocks.aiSettings.hasConfiguredProvider = true;
+    mocks.aiSettings.aiDisabled = true;
     setActivePinia(createPinia());
     expect(useAiDashboardStore().available).toBe(false);
   });

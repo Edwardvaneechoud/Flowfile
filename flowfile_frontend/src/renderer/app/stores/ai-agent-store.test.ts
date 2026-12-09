@@ -103,11 +103,7 @@ vi.mock("./ai-agent-store-persistence", () => ({
   clearPersistedAgentState: mockSymbols.clearPersistedAgentState,
 }));
 
-// `start()` reads canvas selection via
-// `useFlowStore().vueFlowInstance`. Tests drive that read by mutating
-// ``flowStoreState.vueFlowInstance``; the default of ``null`` mirrors
-// the unmounted-canvas case (start() should resolve
-// ``selected_node_ids`` to ``null`` when no instance is available).
+// A canvas with a selection, which `start()` must not read.
 type FakeSelectedNodeRef = { id: string; data?: { id?: number | string } };
 type FakeVueFlowInstance = {
   getSelectedNodes: { value: FakeSelectedNodeRef[] };
@@ -255,8 +251,7 @@ describe("useAiAgentStore - start", () => {
     expect(store.error).toBe(null);
   });
 
-  // Selection auto-attach on start.
-  it("auto-attaches canvas selection to selected_node_ids when omitted", async () => {
+  it("sends only the nodes its caller names, never the canvas selection", async () => {
     flowStoreState.vueFlowInstance = {
       getSelectedNodes: {
         value: [
@@ -280,7 +275,7 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start(startBody());
 
-    expect(capturedBody?.selected_node_ids).toEqual([2, 3]);
+    expect(capturedBody?.selected_node_ids).toBeUndefined();
   });
 
   it("preserves an explicit selected_node_ids on the body (caller override)", async () => {
@@ -302,28 +297,8 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start({ ...startBody(), selected_node_ids: [42] });
 
-    // Caller's explicit value wins over the canvas read.
+    // The caller's value is sent as given.
     expect(capturedBody?.selected_node_ids).toEqual([42]);
-  });
-
-  it("sends null selected_node_ids when no canvas instance is mounted", async () => {
-    flowStoreState.vueFlowInstance = null;
-    let capturedBody: { selected_node_ids?: number[] | null } | undefined;
-    mockSymbols.streamAgentSession.mockImplementation(async (body, handlers) => {
-      capturedBody = body;
-      handlers.onComplete?.({
-        session_id: "s-1",
-        diff_id: null,
-        op_count: 0,
-        rationale: null,
-        diff_payload: null,
-      });
-    });
-
-    const store = useAiAgentStore();
-    await store.start(startBody());
-
-    expect(capturedBody?.selected_node_ids).toBeNull();
   });
 });
 

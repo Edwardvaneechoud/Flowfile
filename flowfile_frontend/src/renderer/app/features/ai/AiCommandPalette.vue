@@ -15,42 +15,42 @@
 
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useAiCommandPaletteStore } from "../../stores/ai-command-palette-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 
 const palette = useAiCommandPaletteStore();
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 
 const inputEl = ref<HTMLInputElement | null>(null);
 
 const placeholder = computed(() => {
   if (_disabled.value) return "AI features are disabled.";
-  if (!aiStore.hasConfiguredProvider) return "Configure a provider in Settings → AI.";
+  if (!aiSettings.hasConfiguredProvider) return "Configure a provider in Settings → AI.";
   return "Type an action — e.g. 'filter to last 30 days'";
 });
 
 const canSubmit = computed(
   () =>
     !palette.loading &&
-    aiStore.hasConfiguredProvider &&
-    aiStore.selectedProvider !== null &&
+    aiSettings.hasConfiguredProvider &&
+    aiSettings.selectedProvider !== null &&
     palette.prompt.trim().length > 0,
 );
 
 // Model picker. Same list the Settings → AI page and the chat drawer offer
-// (``aiStore.modelsForProvider``); only rendered when there is a real choice.
-// It writes the same device-wide ``aiStore.selectedModel`` the palette
+// (``aiSettings.modelsForProvider``); only rendered when there is a real choice.
+// It writes the same device-wide ``aiSettings.selectedModel`` the palette
 // forwards on each request, so a pick here applies everywhere.
 const availableModels = computed<string[]>(() =>
-  aiStore.modelsForProvider(aiStore.selectedProvider),
+  aiSettings.modelsForProvider(aiSettings.selectedProvider),
 );
 
 const showModelPicker = computed(() => availableModels.value.length > 1);
 
 const handleModelChange = (event: Event): void => {
   const target = event.target as HTMLSelectElement;
-  aiStore.setSelectedModel(target.value || null);
+  aiSettings.setSelectedModel(target.value || null);
 };
 
 const focusInput = (): void => {
@@ -70,9 +70,9 @@ onMounted(async () => {
   // Pre-load the provider list once so the first cmd+k press
   // doesn't race the BYOK fetch. The chat drawer already does this
   // on its own mount, but the palette may be the first AI surface
-  // a user opens. A 503 lands in ``aiStore.aiDisabled``.
-  if (aiStore.providers.length === 0) {
-    await aiStore.loadProviders();
+  // a user opens. A 503 lands in ``aiSettings.aiDisabled``.
+  if (aiSettings.providers.length === 0) {
+    await aiSettings.loadProviders();
   }
 });
 
@@ -90,7 +90,7 @@ const handleKeyDown = (event: KeyboardEvent): void => {
 
 const doSubmit = async (): Promise<void> => {
   if (!canSubmit.value) return;
-  if (!aiStore.selectedProvider) return;
+  if (!aiSettings.selectedProvider) return;
   // Pull selection from the live VueFlow instance the same way the
   // chat drawer does (palette mounted from Canvas.vue).
   const instance = flowStore.vueFlowInstance;
@@ -112,8 +112,8 @@ const doSubmit = async (): Promise<void> => {
   await palette.submit({
     flowId: flowStore.flowId,
     prompt: palette.prompt,
-    provider: aiStore.selectedProvider,
-    model: aiStore.selectedModel,
+    provider: aiSettings.selectedProvider,
+    model: aiSettings.selectedModel,
     selectedNodeIds,
     insertionContext: upstreamNodeIds.length > 0 ? { upstreamNodeIds, posX: 0.0, posY: 0.0 } : null,
   });
@@ -128,7 +128,7 @@ const handleClose = (): void => {
   if (!palette.loading) palette.close();
 };
 
-const _disabled = computed(() => aiStore.aiDisabled);
+const _disabled = computed(() => aiSettings.aiDisabled);
 </script>
 
 <template>
@@ -147,9 +147,9 @@ const _disabled = computed(() => aiStore.aiDisabled);
             <select
               id="ai-cmdk-model"
               class="ai-cmdk__model-select"
-              :value="aiStore.selectedModel ?? ''"
+              :value="aiSettings.selectedModel ?? ''"
               :disabled="palette.loading"
-              :title="aiStore.selectedModel ?? 'Pick a model'"
+              :title="aiSettings.selectedModel ?? 'Pick a model'"
               @change="handleModelChange"
             >
               <option v-for="model in availableModels" :key="model" :value="model">
@@ -205,7 +205,7 @@ const _disabled = computed(() => aiStore.aiDisabled);
         <div v-else-if="palette.error" class="ai-cmdk__error">
           {{ palette.error }}
         </div>
-        <div v-else-if="!aiStore.hasConfiguredProvider && !_disabled" class="ai-cmdk__hint">
+        <div v-else-if="!aiSettings.hasConfiguredProvider && !_disabled" class="ai-cmdk__hint">
           No AI provider configured. Open Settings → AI to add a key.
         </div>
         <div v-else class="ai-cmdk__hint">

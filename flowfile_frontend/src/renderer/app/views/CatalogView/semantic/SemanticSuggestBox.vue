@@ -60,7 +60,7 @@ withDefaults(defineProps<{ pending?: boolean }>(), { pending: false });
 const emit = defineEmits<{ (e: "review"): void; (e: "suggest-model"): void }>();
 
 const router = useRouter();
-const { aiStore, running, busy, outcome, notSetUp, error, ask, clear } = useSemanticSuggest();
+const { aiSettings, running, busy, outcome, notSetUp, error, ask, clear } = useSemanticSuggest();
 const request = ref("");
 
 /** Empty: the whole model, which the panel runs; words: a specific request to the AI. */
@@ -77,7 +77,7 @@ async function submit() {
 
 function onInstalled() {
   notSetUp.value = false;
-  void aiStore.loadProviders();
+  void aiSettings.loadProviders();
 }
 </script>
 

@@ -17,6 +17,7 @@
 import { computed } from "vue";
 
 import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import type { InlineActionType } from "../../api/ai.api";
 
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>();
 
 const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 
 interface ActionItem {
@@ -97,7 +99,7 @@ const visibleActions = computed<ActionItem[]>(() =>
 );
 
 const isBusy = computed(() => aiStore.isStreaming);
-const hasProvider = computed(() => aiStore.hasConfiguredProvider);
+const hasProvider = computed(() => aiSettings.hasConfiguredProvider);
 
 const disabledReason = computed<string | null>(() => {
   if (!hasProvider.value) return "Configure a provider in Settings → AI to enable AI actions.";

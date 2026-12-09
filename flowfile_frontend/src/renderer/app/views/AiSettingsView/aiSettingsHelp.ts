@@ -8,7 +8,7 @@ export const aiSettingsHelp: PageHelpContent = {
       title: "Two tabs, one assistant",
       icon: "fa-solid fa-info-circle",
       description:
-        "Everything the AI features need lives here. What you set applies to every AI surface: the chat drawer, ⌘K, next-node suggestions, schedule text, code generation, the chart builder's prompt bar and Build with AI for dashboards.",
+        "Everything the AI features need lives here. What you set applies to every AI surface: the assistant, next-node suggestions, schedule text, code generation, the chart builder's prompt bar and Build with AI for dashboards.",
       features: [
         {
           icon: "fa-solid fa-plug",
@@ -28,13 +28,13 @@ export const aiSettingsHelp: PageHelpContent = {
       title: "Where the model picker in the chat fits in",
       icon: "fa-solid fa-comments",
       description:
-        "The chat drawer's model switcher changes the same default you set on the Assistant tab — it is a shortcut, not a separate setting.",
+        "The assistant's model switcher changes the same default you set on the Assistant tab — it is a shortcut, not a separate setting.",
       features: [
         {
           icon: "fa-solid fa-layer-group",
           title: "A model per task",
           description:
-            "Chat, agent runs, ⌘K and code generation always use the main model. Charts, Dashboards, Schedules and Settings suggestions can each have their own model, and use the main model until you pick one.",
+            "Chat, agent runs and code generation always use the main model. Charts, Dashboards, Schedules and Settings suggestions can each have their own model, and use the main model until you pick one.",
         },
         {
           icon: "fa-solid fa-diagram-project",

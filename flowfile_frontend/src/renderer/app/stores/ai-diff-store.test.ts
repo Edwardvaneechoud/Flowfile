@@ -582,6 +582,38 @@ describe("ai-diff-store — drift detail parsing", () => {
   });
 });
 
+describe("ai-diff-store — accept refusals read as a sentence", () => {
+  it("shows core's sentence for an edited node and names a refused node type", async () => {
+    mockStage.mockResolvedValue(stageOk("diff-1"));
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+
+    mockAccept.mockRejectedValueOnce(
+      new AiDiffHttpError(409, {
+        error: "node_changed",
+        node_ids: [2],
+        diff_id: "diff-1",
+        message: "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+      }),
+    );
+    await store.accept();
+    expect(store.error!.message).toBe(
+      "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+    );
+
+    mockAccept.mockRejectedValueOnce(
+      new AiDiffHttpError(422, {
+        error: "node_policy",
+        refused: [{ node_id: 4, node_type: "write_to_catalog", operation: "add" }],
+        diff_id: "diff-1",
+      }),
+    );
+    await store.accept();
+    expect(store.error!.message).toBe("The assistant may not add write_to_catalog (node 4).");
+    expect(store.currentDiff!.diff_id).toBe("diff-1");
+  });
+});
+
 // Diff inconsistency: the agent's own staged diff is broken (e.g. a
 // `connect` op references a `to_node_id` that's neither live nor in
 // the diff's additions). Mirrors the 409-drift code path: same

@@ -1,20 +1,6 @@
-// AI Store — chat-drawer state for the read-only chat surface.
-//
-// Only owns *what's currently being talked about* — the open/close flag
-// for the assistant dock is mirrored from `editor-store.ts` so the top bar
-// and the Designer's button share it without coupling to this module. The
-// chat payload + streaming state live here.
-//
-// Persistence is browser-local in two buckets. Each flow's chat trail
-// lives under `flowfile.ai.chat.v1.{flow_id}` in `localStorage` so
-// switching flows shows the right conversation, and chat survives
-// Electron app restart; the `flowStore.flowId` watcher below performs an
-// atomic save-then-load swap on flow switch so round-tripping A → B → A
-// preserves A's history. The AI *preferences* (provider/model, simple
-// tier, agent behaviour) live in `ai-settings-store.ts`, device-wide, and
-// never change on flow switch — they are what Settings → AI edits.
+// The assistant's chat, kept per flow; the AI settings live in `ai-settings-store.ts`.
 
-import { defineStore, storeToRefs } from "pinia";
+import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 
 import {
@@ -338,13 +324,6 @@ export const useAiStore = defineStore("ai", () => {
   );
 
   // ----- derived -----
-  const isAiOpen = computed<boolean>({
-    get: () => editorStore.isAiOpen,
-    set: (value: boolean) => {
-      editorStore.isAiOpen = value;
-    },
-  });
-
   const isStreaming = computed(() => streamingState.value === "streaming");
 
   // The dock's chips (features/assistant/pageContext.ts); a send reads its flow and nodes here.
@@ -366,14 +345,6 @@ export const useAiStore = defineStore("ai", () => {
 
   const openAiDrawer = (): void => {
     editorStore.isAiOpen = true;
-  };
-
-  const closeAiDrawer = (): void => {
-    editorStore.isAiOpen = false;
-  };
-
-  const toggleAiDrawer = (): void => {
-    editorStore.isAiOpen = !editorStore.isAiOpen;
   };
 
   const clearMessages = (): void => {
@@ -567,7 +538,7 @@ export const useAiStore = defineStore("ai", () => {
         break;
       }
     }
-    const parsedMentions = parseMentions(lastUserText);
+    const parsedMentions = activeFlowId === null ? [] : parseMentions(lastUserText);
     const selectedNodeIds = activeFlowId === null ? [] : contextNodeIds.value;
 
     activeAbort = new AbortController();
@@ -702,6 +673,7 @@ export const useAiStore = defineStore("ai", () => {
       model: settings.selectedModel ?? null,
       skip_plan: skipPlan,
       verify_plan_completion: settings.verifyPlanCompletion,
+      selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
     });
   };
 
@@ -1251,37 +1223,8 @@ export const useAiStore = defineStore("ai", () => {
     }
   };
 
-  // The settings store's fields, passed through for the screens that read them here.
-  const {
-    providers,
-    providersLoading,
-    providersError,
-    aiDisabled,
-    selectedProvider,
-    selectedModel,
-    localModelStatus,
-    configuredProviders,
-    hasConfiguredProvider,
-    isLocalSelected,
-    canSetupLocal,
-    selectedAgentSurface,
-    liveResetNotice,
-    verifyPlanCompletion,
-    simpleBuildOutput,
-    surfaceModels,
-    shareData,
-    sendDataAllowed,
-    sendsData,
-  } = storeToRefs(settings);
-
   return {
     // state
-    providers,
-    providersLoading,
-    providersError,
-    aiDisabled,
-    selectedProvider,
-    selectedModel,
     messages,
     streamingState,
     streamError,
@@ -1289,45 +1232,16 @@ export const useAiStore = defineStore("ai", () => {
     agentModeAccepted,
     promotionBanner,
     pageContext,
-    localModelStatus,
     // computed
-    isAiOpen,
     isStreaming,
     contextFlowId,
     contextNodeIds,
-    configuredProviders,
-    hasConfiguredProvider,
-    modelForSurface: settings.modelForSurface,
-    modelsForProvider: settings.modelsForProvider,
-    resolveSurface: settings.resolveSurface,
-    isLocalSelected,
-    canSetupLocal,
     // actions
     generateFlowFromComposer,
     addBuiltFlow,
     openAiDrawer,
-    closeAiDrawer,
-    toggleAiDrawer,
     clearMessages,
     setPageContext,
-    loadProviders: settings.loadProviders,
-    applyLocalModelStatus: settings.applyLocalModelStatus,
-    setSelectedProvider: settings.setSelectedProvider,
-    setSelectedModel: settings.setSelectedModel,
-    selectedAgentSurface,
-    setSelectedAgentSurface: settings.setSelectedAgentSurface,
-    liveResetNotice,
-    dismissLiveResetNotice: settings.dismissLiveResetNotice,
-    verifyPlanCompletion,
-    setVerifyPlanCompletion: settings.setVerifyPlanCompletion,
-    simpleBuildOutput,
-    setSimpleBuildOutput: settings.setSimpleBuildOutput,
-    surfaceModels,
-    setSurfaceModel: settings.setSurfaceModel,
-    shareData,
-    setShareData: settings.setShareData,
-    sendDataAllowed,
-    sendsData,
     // Exposed so ai-agent-store's status watcher can flip it to
     // "agent" when a run terminates.
     lastInteractionKind,

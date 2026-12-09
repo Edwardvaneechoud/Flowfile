@@ -125,12 +125,12 @@
           <span>{{ execMeta.time }}</span>
         </span>
         <!-- Markdown preview (double-click to edit). Content is rendered by
-             renderSafeMarkdown (notebook-store) before reaching v-html. -->
+             renderPersonMarkdown (notebook-store) before reaching v-html. -->
         <!-- eslint-disable vue/no-v-html -->
         <div
           v-if="cell.cellType === 'markdown' && !cell.editing"
           class="nb-md-rendered"
-          @click="emit('activate')"
+          @click="onRenderedClick"
           @dblclick="emit('update:editing', true)"
           v-html="cell.renderedHtml || '<em>Empty markdown cell — double-click to edit</em>'"
         ></div>
@@ -206,6 +206,7 @@ import CellOutput from "../nodes/node-types/elements/pythonScript/CellOutput.vue
 import { buildNotebookEditorExtensions } from "../nodes/node-types/elements/pythonScript/notebookEditor";
 import { formatExecutionTime } from "../nodes/node-types/elements/pythonScript/notebookDisplay";
 import type { CellType, NotebookCellModel } from "./types";
+import { openTileLink } from "../../views/DashboardsView/tileLinks";
 
 const props = defineProps<{
   cell: NotebookCellModel;
@@ -263,6 +264,12 @@ const allowedTypes = computed<CellType[]>(() => props.allowedTypes ?? ["python",
 // Keyed by the live prop: Vue reuses cell instances across owners when two notebooks share ids.
 const pres = computed(() => cellPresentation(props.ownerId, props.cell.id));
 const codeLineCount = computed(() => props.cell.code.split("\n").length);
+
+// A link in the rendered markdown opens outside the app, never in it.
+function onRenderedClick(event: MouseEvent) {
+  openTileLink(event);
+  emit("activate");
+}
 
 // Jupyter command mode: Enter on a rendered markdown cell's root opens it for editing.
 function onRootEnter() {

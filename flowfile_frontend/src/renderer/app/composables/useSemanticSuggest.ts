@@ -162,7 +162,7 @@ function describeScopedOutcome(
 /** One suggest surface's state: the header box's request in words, or a tab's scoped "Suggest …" press. */
 export function useSemanticSuggest() {
   const store = useSemanticModelStore();
-  const { aiStore, usable, pick } = useSemanticAi();
+  const { aiSettings, usable, pick } = useSemanticAi();
   const { busy, track } = useSemanticActivity();
   const running = ref(false);
   const outcome = ref<SuggestOutcome | null>(null);
@@ -235,5 +235,5 @@ export function useSemanticSuggest() {
     error.value = "";
   }
 
-  return { aiStore, usable, running, busy, outcome, notSetUp, error, ask, suggestMore, clear };
+  return { aiSettings, usable, running, busy, outcome, notSetUp, error, ask, suggestMore, clear };
 }

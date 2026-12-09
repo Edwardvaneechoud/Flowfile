@@ -160,7 +160,7 @@
         </div>
 
         <div
-          v-if="cron.frequency === 'custom' && aiStore.hasConfiguredProvider"
+          v-if="cron.frequency === 'custom' && aiSettings.hasConfiguredProvider"
           class="cron-ai-row"
         >
           <el-input
@@ -385,7 +385,7 @@ import {
   localTimezone,
   parseCron,
 } from "./cron-builder";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useNotificationsStore } from "../../stores/notifications-store";
 import { channelTypeLabel } from "./catalog-formatters";
 import { AiDisabledError, generateCronExpression } from "../../api/ai.api";
@@ -442,7 +442,7 @@ const notifyOnFailure = ref(false);
 const notifyChannelId = ref<number | null>(null);
 
 // AI "describe in words" → cron, shown only in Custom mode when a provider is configured.
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const aiDescription = ref("");
 const aiGenerating = ref(false);
 const aiError = ref<string | null>(null);
@@ -575,7 +575,7 @@ watch(
     customCronChecking.value = false;
     aiDescription.value = "";
     aiError.value = null;
-    if (!aiStore.providers.length) void aiStore.loadProviders();
+    void aiSettings.ensureLoaded();
 
     if (isEdit.value && props.editSchedule) {
       // Edit: seed the builder from the existing schedule; preserve its stored timezone.
@@ -630,7 +630,7 @@ async function generateCron() {
   try {
     // Cron-from-text is a simple surface — resolveSurface routes it to the
     // simple tier when the user has split models on, else the main selection.
-    const { provider, model } = aiStore.resolveSurface("cron");
+    const { provider, model } = aiSettings.resolveSurface("cron");
     const request = {
       description,
       provider: provider ?? undefined,

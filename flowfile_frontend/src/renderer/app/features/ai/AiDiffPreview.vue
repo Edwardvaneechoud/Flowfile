@@ -24,7 +24,7 @@ import type {
   StagedSchemaColumn,
 } from "./aiDiffTypes";
 import { buildAdditionNodeTypes, opCount, richConnectionLabel } from "./aiDiffTypes";
-import { renderSafeMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "../../lib/markdown";
 
 const flowStore = useFlowStore();
 

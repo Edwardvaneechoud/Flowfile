@@ -54,9 +54,12 @@ import TelemetryConsentModal from "../components/settings/TelemetryConsentModal.
 import UpdateAvailableModal from "../components/settings/UpdateAvailableModal.vue";
 import GlobalSearchPalette from "../features/search/GlobalSearchPalette.vue";
 import AssistantDock from "../features/assistant/AssistantDock.vue";
-import { anotherDialogIsOpen, isGlobalSearchShortcut } from "../features/search/globalSearchHotkey";
+import {
+  anotherDialogIsOpen,
+  isAssistantShortcut,
+  isGlobalSearchShortcut,
+} from "../features/search/globalSearchHotkey";
 import { installPopoutListeners } from "../composables/usePopout";
-import { isEditableKeydownTarget } from "../composables/useFlowHotkeys";
 import { useEditorStore } from "../stores/editor-store";
 import { useAuthStore } from "../stores/auth-store";
 import { useFlowSyncStore } from "../stores/flow-sync-store";
@@ -84,10 +87,8 @@ const onGlobalSearchKey = (event: KeyboardEvent) => {
   globalSearch.toggle();
 };
 
-// Cmd/Ctrl+K opens and closes the assistant dock on every page, except while typing.
 const onAssistantKey = (event: KeyboardEvent) => {
-  if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
-  if (event.key.toLowerCase() !== "k" || isEditableKeydownTarget(event.target)) return;
+  if (!isAssistantShortcut(event)) return;
   event.preventDefault();
   editorStore.toggleAiDrawer();
 };

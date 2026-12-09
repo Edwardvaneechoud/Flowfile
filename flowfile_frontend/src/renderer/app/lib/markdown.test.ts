@@ -3,8 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 
-import "../../__fixtures__/domPurifyNodeName";
-import { renderSafeMarkdown } from "./markdown";
+import "../__fixtures__/domPurifyNodeName";
+import { renderPersonMarkdown, renderSafeMarkdown } from "./markdown";
 
 describe("renderSafeMarkdown — formatting (AC #6, #8)", () => {
   it("renders bold, inline code, and a link as its text and URL", () => {
@@ -115,5 +115,19 @@ describe("renderSafeMarkdown — hostile markdown", () => {
     ).toBeNull();
     expect(host.textContent).toContain("open (https://evil.example/d)");
     expect(host.textContent).toContain("see https://evil.example/f");
+  });
+});
+
+describe("renderPersonMarkdown", () => {
+  it("keeps a person's images and links, breaks single lines and strips script", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderPersonMarkdown(
+      "![chart](https://example.com/c.png)\nsee [docs](https://example.com/d)\n\n<script>alert(1)</script>",
+    );
+
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("https://example.com/c.png");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("https://example.com/d");
+    expect(host.querySelector("br")).not.toBeNull();
+    expect(host.querySelector("script")).toBeNull();
   });
 });

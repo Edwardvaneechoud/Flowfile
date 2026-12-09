@@ -1,18 +1,27 @@
 import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
-import { expect, test } from "@playwright/test";
-import { API_URL, authHeaders, getAuthToken, nodeIdsByType } from "./helpers/api";
-import { login } from "./helpers/canvas";
+import { expect, test, type Page } from "@playwright/test";
+import { API_URL, authHeaders, closeFlow, getAuthToken, nodeIdsByType } from "./helpers/api";
+import { dismissTutorial, login } from "./helpers/canvas";
 
 // "Ask your data" in the assistant dock, against the real answer engine and worker. The model is a
 // scripted OpenAI-compatible server on loopback, saved as the openai provider through the API: it
-// answers every call with code that totals the amounts per city. No real model is called.
+// answers every call with code that totals the amounts per city. No real model is called. A core
+// that already holds an openai provider is left alone: the spec skips rather than replace its key.
 
 const SALES =
   "city,amount\nQorvath,4817.25\nLindmere,1296.5\nQorvath,1000\nTessaly,312.75\nLindmere,7.5\n";
 const SENTENCE = "Highest total first: Qorvath: 5,817.25, Lindmere: 1,304.00 and Tessaly: 312.75.";
 
 type ChatBody = { messages: { role?: string; content?: unknown }[] };
+
+/** The answer of the next "open the flow behind this answer" request. */
+const taskOpened = (page: Page) =>
+  page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
+  );
 
 /** Answers each chat completion with code over the file variable the question's data names. */
 function scriptedModel(prompts: string[]): Server {
@@ -53,14 +62,32 @@ function scriptedModel(prompts: string[]): Server {
 
 test.describe("Ask your data in the dock", () => {
   const prompts: string[] = [];
-  let model: Server;
+  const openedFlows: number[] = [];
+  let model: Server | null = null;
+  let savedProvider = false;
   let token: string;
 
   test.beforeAll(async ({ request }) => {
-    model = scriptedModel(prompts);
-    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
-    const port = (model.address() as AddressInfo).port;
     token = await getAuthToken(request);
+    const providers = await request.get(`${API_URL}/ai/providers`, { headers: authHeaders(token) });
+    expect(providers.ok(), await providers.text()).toBe(true);
+    type Provider = { provider: string; credential: unknown };
+    const openai = ((await providers.json()) as Provider[]).find((p) => p.provider === "openai");
+    test.skip(
+      openai?.credential != null,
+      "this core already has an OpenAI provider saved; the spec would replace it, so it runs only on a core without one",
+    );
+    const worker = await request.get(`${API_URL}/system/worker_pool`, {
+      headers: authHeaders(token),
+    });
+    test.skip(
+      !worker.ok(),
+      `no worker answers (${worker.status()}): the ask runs on flowfile_worker`,
+    );
+
+    model = scriptedModel(prompts);
+    await new Promise<void>((resolve) => model!.listen(0, "127.0.0.1", resolve));
+    const port = (model.address() as AddressInfo).port;
     const saved = await request.post(`${API_URL}/ai/providers/openai`, {
       headers: authHeaders(token),
       data: {
@@ -70,11 +97,15 @@ test.describe("Ask your data in the dock", () => {
       },
     });
     expect(saved.ok(), await saved.text()).toBe(true);
+    savedProvider = true;
   });
 
   test.afterAll(async ({ request }) => {
-    await request.delete(`${API_URL}/ai/providers/openai`, { headers: authHeaders(token) });
-    await new Promise<void>((resolve) => model.close(() => resolve()));
+    for (const flowId of openedFlows) await closeFlow(request, token, flowId);
+    if (savedProvider) {
+      await request.delete(`${API_URL}/ai/providers/openai`, { headers: authHeaders(token) });
+    }
+    if (model) await new Promise<void>((resolve) => model!.close(() => resolve()));
   });
 
   test("a dropped file, a question, the sentence and the flow behind it", async ({
@@ -82,10 +113,7 @@ test.describe("Ask your data in the dock", () => {
     request,
   }) => {
     test.setTimeout(180_000);
-    await page.addInitScript(() => {
-      localStorage.setItem("flowfile-tutorial-dismissed", "true");
-      localStorage.setItem("flowfile-tutorial-banner-dismissed", "true");
-    });
+    await dismissTutorial(page);
     await login(page, token, "#/main/home");
 
     // 1. Open the dock.
@@ -115,7 +143,7 @@ test.describe("Ask your data in the dock", () => {
 
     await expect(page.getByTestId("answer-sentence")).toHaveText(SENTENCE, { timeout: 120_000 });
     await expect(page.getByTestId("answer-label")).toHaveText("New answer");
-    await expect(page.getByTestId("answer-checks")).toContainText("figures read from the result");
+    await expect(page.getByTestId("answer-checks")).toContainText("1 model call");
     await expect(page.getByTestId("answer-table")).toContainText("Qorvath");
     expect(prompts.length).toBeGreaterThan(0);
     expect(prompts[0]).toContain("Which city sold the most?");
@@ -132,13 +160,10 @@ test.describe("Ask your data in the dock", () => {
     expect(newest.sentence).toBe(SENTENCE);
 
     // Open the flow: a draft in the Designer holding the answer's nodes.
-    const opened = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
-    );
+    const opened = taskOpened(page);
     await page.getByTestId("answer-open-flow").click();
     const flowId = (await (await opened).json()).flow_id as number;
+    openedFlows.push(flowId);
     await expect(page).toHaveURL(/#\/main\/designer/);
     await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
     const types = await nodeIdsByType(request, token, flowId);
@@ -150,13 +175,10 @@ test.describe("Ask your data in the dock", () => {
     const tabs = page.locator(".flow-tab");
     await expect(page.locator(".flow-tab.active")).toHaveCount(1);
     const before = await tabs.count();
-    const reopened = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
-    );
+    const reopened = taskOpened(page);
     await page.getByTestId("answer-open-flow").click();
     const secondId = (await (await reopened).json()).flow_id as number;
+    openedFlows.push(secondId);
     expect(secondId).not.toBe(flowId);
     await expect(tabs).toHaveCount(before + 1, { timeout: 15_000 });
     const sessions = await request.get(`${API_URL}/active_flowfile_sessions/`, {

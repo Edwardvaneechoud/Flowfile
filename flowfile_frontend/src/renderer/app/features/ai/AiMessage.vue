@@ -14,7 +14,7 @@ import { computed } from "vue";
 import type { ChatMessage } from "../../stores/ai-store";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
-import { renderSafeMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "../../lib/markdown";
 
 const props = defineProps<{ message: ChatMessage }>();
 const emit = defineEmits<{ (e: "add-build", messageId: number): void }>();

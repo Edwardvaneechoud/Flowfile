@@ -1,17 +1,11 @@
 <script setup lang="ts">
-// AI Assistant chat drawer. Read-only — no tool calls, no graph
-// mutation. Hosted by AssistantDock (features/assistant), mounted once
-// in AppLayout, which fills the `context` slot with the page's chips.
-//
-// Scope of this component: provider/model picker, message list,
-// composer, abort. Anything more (context pinning, @-mentions, diff
-// preview) lives in the store and other modules; this view stays
-// composer-only.
+// The assistant's chat: picker, messages, composer; hosted by AssistantDock, which fills `context`.
 
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
@@ -25,6 +19,7 @@ import { isAgentEventHidden } from "./argSummary";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
 
 const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 const agentStore = useAiAgentStore();
 const router = useRouter();
@@ -48,7 +43,7 @@ const composerTextarea = ref<HTMLTextAreaElement | null>(null);
 const messageContainerRef = ref<HTMLElement | null>(null);
 // Single disabled flag, set by the store when GET /ai/providers answers the
 // router's 503 "AI features are disabled" contract.
-const isDisabledByFlag = computed(() => aiStore.aiDisabled);
+const isDisabledByFlag = computed(() => aiSettings.aiDisabled);
 
 // `@`-mention autocomplete. Source the candidate node list from the
 // live VueFlow graph (populated once the Designer has shown a flow). When
@@ -56,7 +51,7 @@ const isDisabledByFlag = computed(() => aiStore.aiDisabled);
 // (`@flow`, `@selection`).
 const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
   const instance = flowStore.vueFlowInstance;
-  if (!instance) return [];
+  if (!instance || aiStore.contextFlowId === null) return [];
   const liveNodes = instance.getNodes?.value ?? [];
   type LiveNode = { id: string; data?: { id?: number | string; label?: string | null } };
   return (liveNodes as LiveNode[]).map((node) => ({
@@ -66,7 +61,7 @@ const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
 });
 
 const placeholder = computed(() =>
-  aiStore.hasConfiguredProvider
+  aiSettings.hasConfiguredProvider
     ? "Ask anything about Flowfile or your data..."
     : "Configure a provider in Settings → AI to start chatting.",
 );
@@ -77,7 +72,7 @@ const providerLabel = (id: string): string =>
 
 // Model picker source: the same list Settings → AI and ⌘K offer.
 const availableModels = computed<string[]>(() =>
-  aiStore.modelsForProvider(aiStore.selectedProvider),
+  aiSettings.modelsForProvider(aiSettings.selectedProvider),
 );
 
 const showModelPicker = computed(() => availableModels.value.length >= 1);
@@ -127,9 +122,9 @@ const canSend = computed(
   () =>
     !aiStore.isStreaming &&
     !isAgentRunning.value &&
-    aiStore.hasConfiguredProvider &&
+    aiSettings.hasConfiguredProvider &&
     composerText.value.trim().length > 0 &&
-    aiStore.selectedProvider !== null,
+    aiSettings.selectedProvider !== null,
 );
 
 const scrollToBottom = (): void => {
@@ -176,7 +171,7 @@ watch(
 );
 
 onMounted(async () => {
-  await aiStore.loadProviders();
+  await aiSettings.loadProviders();
   // Outside-click + Esc dismiss for the settings popover. The handlers
   // early-out when ``settingsOpen`` is false so they're cheap when idle.
   document.addEventListener("click", handleDocumentClick);
@@ -190,12 +185,12 @@ onBeforeUnmount(() => {
 
 const handleProviderChange = (event: Event): void => {
   const target = event.target as HTMLSelectElement;
-  aiStore.setSelectedProvider(target.value);
+  aiSettings.setSelectedProvider(target.value);
 };
 
 const handleModelChange = (event: Event): void => {
   const target = event.target as HTMLSelectElement;
-  aiStore.setSelectedModel(target.value || null);
+  aiSettings.setSelectedModel(target.value || null);
 };
 
 // --- Local model (offline) UI ---
@@ -203,7 +198,7 @@ const handleModelChange = (event: Event): void => {
 // selected provider we replace the Chat/Auto-agent/Agent dropdown with a
 // simpler Chat / Generate toggle. "Generate" runs one-shot flow generation
 // (→ diff-review panel); "Chat" is plain offline Q&A.
-const isLocalSelected = computed(() => aiStore.isLocalSelected);
+const isLocalSelected = computed(() => aiSettings.isLocalSelected);
 
 // Apply a Simple-build result onto the canvas (inline "Add to canvas" button).
 const handleAddBuild = (messageId: number): void => {
@@ -287,13 +282,14 @@ const handleSend = async (): Promise<void> => {
       // Default is ``agent_staged`` (multi-stage planner with batched diff).
       // ``agent_live`` (REPL-style; applies each step live) and
       // ``agent_complex`` (single-shot full catalog) are opt-ins.
-      surface: aiStore.selectedAgentSurface,
-      provider: aiStore.selectedProvider ?? "anthropic",
-      model: aiStore.selectedModel ?? null,
+      surface: aiSettings.selectedAgentSurface,
+      provider: aiSettings.selectedProvider ?? "anthropic",
+      model: aiSettings.selectedModel ?? null,
       // Opt-in verify-completion gate. Default off; toggled on the same
       // settings page so a multi-step plan that ends prematurely gets one
       // auto-correction round.
-      verify_plan_completion: aiStore.verifyPlanCompletion,
+      verify_plan_completion: aiSettings.verifyPlanCompletion,
+      selected_node_ids: aiStore.contextNodeIds.length ? aiStore.contextNodeIds : null,
     });
     return;
   }
@@ -820,20 +816,20 @@ const showStandaloneThinking = computed<boolean>(() => {
           role="dialog"
           aria-label="Model and AI settings"
         >
-          <div v-if="aiStore.providers.length > 0" class="ai-assistant__settings-section">
+          <div v-if="aiSettings.providers.length > 0" class="ai-assistant__settings-section">
             <label class="ai-assistant__settings-label" for="ai-settings-provider">
               Provider
             </label>
             <select
               id="ai-settings-provider"
               class="ai-assistant__select"
-              :value="aiStore.selectedProvider ?? ''"
+              :value="aiSettings.selectedProvider ?? ''"
               :disabled="aiStore.isStreaming || isAgentRunning"
               @change="handleProviderChange"
             >
               <option value="" disabled>Pick a provider</option>
               <option
-                v-for="provider in aiStore.providers"
+                v-for="provider in aiSettings.providers"
                 :key="provider.provider"
                 :value="provider.provider"
                 :disabled="provider.status === 'unconfigured'"
@@ -851,9 +847,9 @@ const showStandaloneThinking = computed<boolean>(() => {
             <select
               id="ai-settings-model"
               class="ai-assistant__select"
-              :value="aiStore.selectedModel ?? ''"
+              :value="aiSettings.selectedModel ?? ''"
               :disabled="aiStore.isStreaming || isAgentRunning"
-              :title="aiStore.selectedModel ?? 'Pick a model'"
+              :title="aiSettings.selectedModel ?? 'Pick a model'"
               @change="handleModelChange"
             >
               <option v-for="model in availableModels" :key="model" :value="model">
@@ -910,9 +906,11 @@ const showStandaloneThinking = computed<boolean>(() => {
       </p>
     </div>
 
-    <div v-else-if="aiStore.providersLoading" class="ai-assistant__notice">Loading providers…</div>
+    <div v-else-if="aiSettings.providersLoading" class="ai-assistant__notice">
+      Loading providers…
+    </div>
 
-    <div v-else-if="!aiStore.hasConfiguredProvider" class="ai-assistant__notice">
+    <div v-else-if="!aiSettings.hasConfiguredProvider" class="ai-assistant__notice">
       <p>No providers configured yet.</p>
       <p class="ai-assistant__notice-hint">
         Open
@@ -928,7 +926,7 @@ const showStandaloneThinking = computed<boolean>(() => {
       <!-- No-account route for a brand-new user: the platform supports a local
            model and none is installed yet. The multi-GB download itself lives
            on the settings page, with its progress bar. -->
-      <p v-if="aiStore.canSetupLocal" class="ai-assistant__notice-hint">
+      <p v-if="aiSettings.canSetupLocal" class="ai-assistant__notice-hint">
         No API key? Run a small model on this machine instead —
         <button
           type="button"
@@ -944,7 +942,7 @@ const showStandaloneThinking = computed<boolean>(() => {
     <div v-else class="ai-assistant__chat">
       <AiDiffPanel />
       <div
-        v-if="aiStore.liveResetNotice"
+        v-if="aiSettings.liveResetNotice"
         class="ai-assistant__layout-prompt"
         role="status"
         data-testid="ai-live-reset-notice"
@@ -954,7 +952,10 @@ const showStandaloneThinking = computed<boolean>(() => {
           AI → Assistant.
         </span>
         <div class="ai-assistant__layout-prompt-actions">
-          <button class="ai-assistant__layout-prompt-btn" @click="aiStore.dismissLiveResetNotice">
+          <button
+            class="ai-assistant__layout-prompt-btn"
+            @click="aiSettings.dismissLiveResetNotice"
+          >
             Dismiss
           </button>
         </div>
@@ -1154,7 +1155,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           class="ai-assistant__textarea"
           rows="3"
           :placeholder="placeholder"
-          :disabled="!aiStore.hasConfiguredProvider"
+          :disabled="!aiSettings.hasConfiguredProvider"
           @keydown="handleComposerKeydown"
           @input="handleComposerInput"
           @click="handleComposerInput"

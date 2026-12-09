@@ -223,7 +223,7 @@ const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
 
 const router = useRouter();
-const { aiStore, usable, canOfferLocal, pick } = useSemanticAi();
+const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 
 const {
   activity,
@@ -397,7 +397,7 @@ async function exportYaml() {
 }
 
 onMounted(() => {
-  void aiStore.loadProviders();
+  void aiSettings.loadProviders();
 });
 
 onUnmounted(detach);

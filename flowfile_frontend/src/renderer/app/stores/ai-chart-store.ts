@@ -9,7 +9,7 @@ import {
 } from "../api/ai.api";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
 import { requestFailureMessage, type ChartPromptMessage } from "../views/CatalogView/chartPrompt";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 
 export const CHART_SURFACE = "chart";
 
@@ -52,7 +52,7 @@ const isAbortError = (err: unknown): boolean => {
  * through `resolveSurface("chart")`.
  */
 export const useAiChartStore = defineStore("aiChart", () => {
-  const aiStore = useAiStore();
+  const aiSettings = useAiSettingsStore();
   const flights = new Map<ChartPromptOwner, Flight>();
   const busy = reactive(new Set<ChartPromptOwner>());
 
@@ -68,8 +68,8 @@ export const useAiChartStore = defineStore("aiChart", () => {
    * a model only belongs to the provider it was picked for).
    */
   const target = computed<{ provider: string | null; model: string | null }>(() => {
-    const picked = aiStore.resolveSurface(CHART_SURFACE);
-    const configured = aiStore.configuredProviders;
+    const picked = aiSettings.resolveSurface(CHART_SURFACE);
+    const configured = aiSettings.configuredProviders;
     if (picked.provider && configured.some((p) => p.provider === picked.provider)) {
       return { provider: picked.provider, model: picked.model };
     }
@@ -77,7 +77,7 @@ export const useAiChartStore = defineStore("aiChart", () => {
   });
 
   /** True when the bar may show: AI is on and some provider is set up. */
-  const available = computed(() => !aiStore.aiDisabled && aiStore.hasConfiguredProvider);
+  const available = computed(() => aiSettings.aiUsable);
 
   const abort = (owner: ChartPromptOwner, reason: AbortReason): void => {
     const flight = flights.get(owner);
@@ -104,7 +104,7 @@ export const useAiChartStore = defineStore("aiChart", () => {
       tableId: args.tableId,
       prompt: args.prompt,
       currentChart: args.currentChart ?? null,
-      sendValues: aiStore.sendsData,
+      sendValues: aiSettings.sendsData,
       provider,
       model,
     };

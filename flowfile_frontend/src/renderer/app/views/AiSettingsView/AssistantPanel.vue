@@ -4,8 +4,8 @@
       <h2 class="page-title">Assistant</h2>
       <p class="page-description">
         Which models Flowfile's AI features run on, and how the agent applies changes to your flow.
-        These settings apply everywhere: the chat drawer, ⌘K, next-node suggestions, schedule text
-        and code generation.
+        These settings apply everywhere: the assistant, next-node suggestions, schedule text and
+        code generation.
       </p>
     </div>
 
@@ -26,7 +26,7 @@
         <h3 class="card-title">Models</h3>
       </button>
       <div v-show="isOpen('card-models')" class="card-content">
-        <div v-if="!aiStore.hasConfiguredProvider" class="info-box">
+        <div v-if="!aiSettings.hasConfiguredProvider" class="info-box">
           <i class="fa-solid fa-circle-info"></i>
           <div class="info-body">
             <p><strong>No provider configured yet</strong></p>
@@ -46,7 +46,7 @@
           <span class="option-group__label">Main model</span>
           <p class="hint-text models-intro">
             Used by the assistant on the canvas and by every task below that has no model of its
-            own. The chat drawer's model switcher changes this same selection.
+            own. The assistant's model switcher changes this same selection.
           </p>
 
           <div class="model-row">
@@ -56,7 +56,7 @@
                 id="ai-main-provider"
                 size="default"
                 popper-class="model-select-dropdown"
-                :model-value="aiStore.selectedProvider ?? ''"
+                :model-value="aiSettings.selectedProvider ?? ''"
                 @change="onMainProviderChange"
               >
                 <el-option
@@ -69,8 +69,8 @@
               </el-select>
               <p v-if="mainProviderUnconfigured" class="model-field__sub model-field__sub--warn">
                 <i class="fa-solid fa-triangle-exclamation"></i>
-                {{ providerLabel(aiStore.selectedProvider ?? "") }} has no API key, so AI calls will
-                fail.
+                {{ providerLabel(aiSettings.selectedProvider ?? "") }} has no API key, so AI calls
+                will fail.
                 <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
                   Add one under Providers
                 </button>
@@ -96,7 +96,7 @@
                 id="ai-main-model"
                 size="default"
                 popper-class="model-select-dropdown"
-                :model-value="aiStore.selectedModel ?? ''"
+                :model-value="aiSettings.selectedModel ?? ''"
                 @change="onMainModelChange"
               >
                 <el-option value="" label="Provider default" />
@@ -223,20 +223,20 @@
           masked for emails and card numbers. Today this applies to charts and dashboards.
         </p>
         <div class="option-list">
-          <label class="option" :class="{ 'option--disabled': !aiStore.sendDataAllowed }">
+          <label class="option" :class="{ 'option--disabled': !aiSettings.sendDataAllowed }">
             <input
               type="checkbox"
               name="ai-share-data"
               data-testid="ai-share-data"
-              :checked="aiStore.sendsData"
-              :disabled="!aiStore.sendDataAllowed"
-              @change="aiStore.setShareData(($event.target as HTMLInputElement).checked)"
+              :checked="aiSettings.sendsData"
+              :disabled="!aiSettings.sendDataAllowed"
+              @change="aiSettings.setShareData(($event.target as HTMLInputElement).checked)"
             />
             <span class="option__body">
               <span class="option__name">Send data values</span>
               <span class="option__desc">
                 {{
-                  aiStore.sendDataAllowed
+                  aiSettings.sendDataAllowed
                     ? "Your choice, on this device."
                     : "Turned off on this server (FLOWFILE_AI_SEND_DATA)."
                 }}
@@ -247,7 +247,7 @@
       </div>
     </div>
 
-    <!-- How the chat drawer builds flows: Simple build's output and the agent's behaviour. -->
+    <!-- How the assistant builds flows: Simple build's output and the agent's behaviour. -->
     <div class="card mb-3" data-testid="ai-flow-building">
       <button
         type="button"
@@ -265,9 +265,9 @@
       <div v-show="isOpen('card-flows')" class="card-content">
         <h4 class="block-title">Simple build</h4>
         <p class="hint-text models-intro">
-          What the model writes when the chat drawer's Simple build generates a flow from one
-          message. Flowfile turns either form into nodes for you to add to the canvas; nothing the
-          model writes is executed.
+          What the model writes when the assistant's Simple build generates a flow from one message.
+          Flowfile turns either form into nodes for you to add to the canvas; nothing the model
+          writes is executed.
         </p>
         <div class="option-list">
           <label v-for="output in SIMPLE_BUILD_OUTPUTS" :key="output.value" class="option">
@@ -275,8 +275,8 @@
               type="radio"
               name="ai-simple-build-output"
               :value="output.value"
-              :checked="aiStore.simpleBuildOutput === output.value"
-              @change="aiStore.setSimpleBuildOutput(output.value)"
+              :checked="aiSettings.simpleBuildOutput === output.value"
+              @change="aiSettings.setSimpleBuildOutput(output.value)"
             />
             <span class="option__body">
               <span class="option__name">{{ output.name }}</span>
@@ -290,7 +290,7 @@
         <h4 class="block-title block-title--spaced">Agent</h4>
         <p class="hint-text models-intro">
           How the agent plans and executes changes when a message runs as an agent (Auto-agent or
-          Agent mode in the chat drawer).
+          Agent mode in the assistant).
         </p>
         <!-- The agent can't run on the local model at all (no tool calling), so
              its controls are greyed out rather than pretending to apply. -->
@@ -313,9 +313,9 @@
               type="radio"
               name="ai-agent-surface"
               :value="variant.value"
-              :checked="aiStore.selectedAgentSurface === variant.value"
+              :checked="aiSettings.selectedAgentSurface === variant.value"
               :disabled="isLocalComplex"
-              @change="aiStore.setSelectedAgentSurface(variant.value)"
+              @change="aiSettings.setSelectedAgentSurface(variant.value)"
             />
             <span class="option__body">
               <span class="option__name">{{ variant.name }}</span>
@@ -332,7 +332,7 @@
             <input
               type="checkbox"
               name="ai-agent-verify-plan"
-              :checked="aiStore.verifyPlanCompletion"
+              :checked="aiSettings.verifyPlanCompletion"
               :disabled="isLocalComplex"
               @change="onVerifyChange"
             />
@@ -354,7 +354,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ElOption, ElSelect } from "element-plus";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import type {
   PersistedAgentSurface,
   PersistedSimpleBuildOutput,
@@ -367,7 +367,7 @@ const emit = defineEmits<{
   (e: "navigate", tab: string): void;
 }>();
 
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 
 const SIMPLE_BUILD_OUTPUTS: ReadonlyArray<{
   value: PersistedSimpleBuildOutput;
@@ -424,23 +424,23 @@ const {
 } = useTaskModels();
 
 const mainModels = computed(() =>
-  withSelected(aiStore.modelsForProvider(aiStore.selectedProvider), aiStore.selectedModel),
+  withSelected(aiSettings.modelsForProvider(aiSettings.selectedProvider), aiSettings.selectedModel),
 );
 
 // When a tier's provider is On-device AI, its model isn't a separate pick — it's
 // whatever the single local server has loaded (chosen on the On-device tab).
-const isLocalComplex = computed(() => aiStore.selectedProvider === LOCAL_PROVIDER_ID);
+const isLocalComplex = computed(() => aiSettings.selectedProvider === LOCAL_PROVIDER_ID);
 const localActiveModelName = computed(
-  () => aiStore.localModelStatus?.modelName ?? "the on-device model",
+  () => aiSettings.localModelStatus?.modelName ?? "the on-device model",
 );
-const mainProviderUnconfigured = computed(() => isUnconfigured(aiStore.selectedProvider));
+const mainProviderUnconfigured = computed(() => isUnconfigured(aiSettings.selectedProvider));
 
 const onMainProviderChange = (value: string): void => {
-  if (value) aiStore.setSelectedProvider(value);
+  if (value) aiSettings.setSelectedProvider(value);
 };
 
 const onMainModelChange = (value: string): void => {
-  aiStore.setSelectedModel(value || null);
+  aiSettings.setSelectedModel(value || null);
 };
 
 interface TaskModel {
@@ -516,13 +516,13 @@ const groupSummary = (group: TaskGroup): string => {
 
 /** What a task on "Same as main" runs on, shown in its Model column. */
 const mainModelText = computed(() => {
-  const provider = providerLabel(aiStore.selectedProvider ?? "");
-  const model = isLocalComplex.value ? localActiveModelName.value : aiStore.selectedModel;
+  const provider = providerLabel(aiSettings.selectedProvider ?? "");
+  const model = isLocalComplex.value ? localActiveModelName.value : aiSettings.selectedModel;
   return model ? `${provider} · ${model}` : provider;
 });
 
 const onVerifyChange = (event: Event): void => {
-  aiStore.setVerifyPlanCompletion((event.target as HTMLInputElement).checked);
+  aiSettings.setVerifyPlanCompletion((event.target as HTMLInputElement).checked);
 };
 </script>
 

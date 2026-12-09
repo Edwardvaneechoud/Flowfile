@@ -32,7 +32,7 @@
 
     <div class="chart-prompt__meta">
       <span data-testid="chart-prompt-sends">{{
-        aiStore.sendsData ? SENDS_LINE : NAMES_ONLY_LINE
+        aiSettings.sendsData ? SENDS_LINE : NAMES_ONLY_LINE
       }}</span>
       <span class="chart-prompt__keys">⌘/Ctrl+Enter</span>
     </div>
@@ -120,7 +120,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vu
 import { Loading } from "@element-plus/icons-vue";
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
 import type { ChartGenerationResponse } from "../../api/ai.api";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiChartStore } from "../../stores/ai-chart-store";
 import {
   AI_OFF_MESSAGE,
@@ -154,7 +154,7 @@ const emit = defineEmits<{
   (e: "applied", value: { title: string | null; chart: IChart }): void;
 }>();
 
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const store = useAiChartStore();
 const owner = Symbol("chart-prompt-bar");
 const busy = computed(() => store.isLoading(owner));
@@ -330,7 +330,7 @@ watch(
 );
 
 onMounted(() => {
-  if (!aiStore.providersLoading) void aiStore.loadProviders();
+  if (!aiSettings.providersLoading) void aiSettings.loadProviders();
 });
 
 onBeforeUnmount(() => {

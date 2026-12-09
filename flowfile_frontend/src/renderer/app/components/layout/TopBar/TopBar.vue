@@ -216,7 +216,10 @@ import { useTheme } from "../../../composables/useTheme";
 import { useAppUpdate } from "../../../composables/useAppUpdate";
 import { useTutorialStore } from "../../../stores/tutorial-store";
 import { useGlobalSearchStore } from "../../../stores/global-search-store";
-import { globalSearchShortcutLabel } from "../../../features/search/globalSearchHotkey";
+import {
+  assistantShortcutLabel,
+  globalSearchShortcutLabel,
+} from "../../../features/search/globalSearchHotkey";
 import { IS_MAC } from "../../../utils/shortcuts";
 import { gettingStartedTutorial } from "../../tutorial/tutorials";
 import { designerHelp } from "../../../views/DesignerView/designerHelp";
@@ -235,7 +238,7 @@ const tutorialStore = useTutorialStore();
 const globalSearch = useGlobalSearchStore();
 const searchShortcut = globalSearchShortcutLabel(IS_MAC);
 const editorStore = useEditorStore();
-const assistantShortcut = IS_MAC ? "⌘K" : "Ctrl+K";
+const assistantShortcut = assistantShortcutLabel(IS_MAC);
 const { isDark, toggleTheme } = useTheme();
 
 const foldLabel = computed(() => {
@@ -479,9 +482,10 @@ const handleLogout = async () => {
   outline: none;
 }
 
-.app-topbar__button.is-on {
-  background: var(--color-background-soft);
-  color: var(--color-accent);
+.app-topbar__button.is-on,
+.app-topbar__button.is-on:hover {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-dark);
 }
 
 .app-topbar__assistant-icon {

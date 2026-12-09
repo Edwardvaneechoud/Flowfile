@@ -54,6 +54,29 @@ interface DiffInconsistentPayload {
   diff_id?: string;
 }
 
+interface DiffRefusalPayload {
+  error?: string;
+  message?: string;
+  refused?: Array<{ node_id?: number; node_type?: string; operation?: string }>;
+}
+
+/** Core's accept refusals that carry no fields the preview lists, as one sentence. */
+const refusalSentence = (detail: DiffRefusalPayload): string | null => {
+  if (detail.error === "node_changed") {
+    return (
+      detail.message ??
+      "A node was edited after this change was staged. Rebuild on the current flow."
+    );
+  }
+  if (detail.error === "node_policy") {
+    const parts = (detail.refused ?? []).map(
+      (r) => `${r.operation ?? "change"} ${r.node_type ?? "node"} (node ${r.node_id ?? "?"})`,
+    );
+    return `The assistant may not ${parts.length ? parts.join(", ") : "make this change"}.`;
+  }
+  return null;
+};
+
 const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError => {
   // 404 from accept/reject means the staged diff is gone from the backend
   // (typically: ``flowfile_core`` was restarted and the on-disk sidecar
@@ -100,12 +123,18 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
       }
     }
   }
+  const refusal =
+    detail !== null && typeof detail === "object"
+      ? refusalSentence(detail as DiffRefusalPayload)
+      : null;
   const message =
     typeof detail === "string"
       ? detail
-      : detail !== null && typeof detail === "object"
-        ? JSON.stringify(detail)
-        : `HTTP ${status}`;
+      : refusal !== null
+        ? refusal
+        : detail !== null && typeof detail === "object"
+          ? JSON.stringify(detail)
+          : `HTTP ${status}`;
   return { kind: "http", status, message };
 };
 

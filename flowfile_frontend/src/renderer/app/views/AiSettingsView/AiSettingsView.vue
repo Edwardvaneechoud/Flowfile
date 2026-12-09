@@ -8,7 +8,7 @@
              place of every tab so the admin button is reachable from any deep
              link. The in-app toggle lives in process memory, hence the .env
              hint below it. -->
-        <template v-if="aiStore.aiDisabled">
+        <template v-if="aiSettings.aiDisabled">
           <div class="mb-3">
             <h2 class="page-title">AI</h2>
             <p class="page-description">Providers, models and assistant behaviour.</p>
@@ -63,7 +63,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElButton, ElMessage } from "element-plus";
 import SettingsTabBar from "../../components/settings/SettingsTabBar.vue";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
 import AssistantPanel from "./AssistantPanel.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
@@ -73,7 +73,7 @@ import type { AiSettingsTabKey } from "./aiSettingsTabs";
 
 const route = useRoute();
 const router = useRouter();
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const authStore = useAuthStore();
 
 const isAdmin = computed(() => authStore.isAdmin);
@@ -103,7 +103,7 @@ onMounted(() => {
   router.replace({ query: { ...route.query, tab: activeTab.value } });
   // One load feeds every tab (providers + the synthetic local entry) and
   // flips ``aiDisabled`` when the router answers 503.
-  void aiStore.loadProviders();
+  void aiSettings.loadProviders();
 });
 
 function handleTabClick(tab: string) {
@@ -132,7 +132,7 @@ const handleEnableFlag = async () => {
     const state = await setAiFeatureFlag(true);
     if (state.enabled) {
       ElMessage.success("AI features enabled for this process");
-      await aiStore.loadProviders();
+      await aiSettings.loadProviders();
     } else {
       ElMessage.error("Failed to enable AI features");
     }

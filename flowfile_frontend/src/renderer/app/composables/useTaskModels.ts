@@ -1,5 +1,5 @@
 import { computed } from "vue";
-import { useAiStore } from "../stores/ai-store";
+import { useAiSettingsStore } from "../stores/ai-settings-store";
 import type { SemanticModelPick } from "../types/semantic.types";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../views/AiSettingsView/localModelApi";
 
@@ -22,14 +22,14 @@ export const withSelected = (list: string[], selected: string | null): string[] 
 
 /** The per-task model picks shared by Settings → AI → Assistant and the in-place pickers. */
 export function useTaskModels() {
-  const aiStore = useAiStore();
+  const aiSettings = useAiSettingsStore();
 
   const providerLabel = (name: string): string =>
     name === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : name;
 
   // Every provider is listed; unconfigured ones are greyed out, since they would fail at call time.
   const providerOptions = computed(() =>
-    aiStore.providers.map((p) => ({
+    aiSettings.providers.map((p) => ({
       value: p.provider,
       label:
         p.status === "unconfigured"
@@ -43,28 +43,30 @@ export function useTaskModels() {
 
   const isUnconfigured = (name: string | null): boolean =>
     name !== null &&
-    aiStore.providers.some((p) => p.provider === name && p.status === "unconfigured");
+    aiSettings.providers.some((p) => p.provider === name && p.status === "unconfigured");
 
-  const ownPick = (surface: string) => aiStore.surfaceModels[surface] ?? null;
+  const ownPick = (surface: string) => aiSettings.surfaceModels[surface] ?? null;
 
   const taskModels = (surface: string): string[] => {
     const pick = ownPick(surface);
-    return withSelected(aiStore.modelsForProvider(pick?.provider ?? null), pick?.model ?? null);
+    return withSelected(aiSettings.modelsForProvider(pick?.provider ?? null), pick?.model ?? null);
   };
 
   function setTaskProvider(surface: string, value: string): void {
-    aiStore.setSurfaceModel(surface, value ? { provider: value, model: null } : null);
+    aiSettings.setSurfaceModel(surface, value ? { provider: value, model: null } : null);
   }
 
   function setTaskModel(surface: string, value: string): void {
-    const pick = aiStore.surfaceModels[surface];
-    if (pick) aiStore.setSurfaceModel(surface, { provider: pick.provider, model: value || null });
+    const pick = aiSettings.surfaceModels[surface];
+    if (pick)
+      aiSettings.setSurfaceModel(surface, { provider: pick.provider, model: value || null });
   }
 
   function modelName(provider: string, model: string | null, surface: string): string | null {
-    if (provider === LOCAL_PROVIDER_ID) return aiStore.localModelStatus?.selectedModelId ?? model;
+    if (provider === LOCAL_PROVIDER_ID)
+      return aiSettings.localModelStatus?.selectedModelId ?? model;
     if (model) return model;
-    const meta = aiStore.providers.find((p) => p.provider === provider);
+    const meta = aiSettings.providers.find((p) => p.provider === provider);
     // The backend keeps one model preset per provider for both semantic tasks.
     const preset = meta?.surfaces?.[LOCAL_FIRST.has(surface) ? "semantic" : surface];
     return preset ?? meta?.credential?.defaultModel ?? meta?.defaultModel ?? null;
@@ -80,16 +82,16 @@ export function useTaskModels() {
         send: { provider: own.provider, ...(own.model ? { model: own.model } : {}) },
       };
     }
-    if (LOCAL_FIRST.has(surface) && aiStore.localModelStatus?.installed) {
+    if (LOCAL_FIRST.has(surface) && aiSettings.localModelStatus?.installed) {
       return {
         provider: LOCAL_PROVIDER_ID,
         model: modelName(LOCAL_PROVIDER_ID, null, surface),
         send: {},
       };
     }
-    const main = aiStore.selectedProvider;
+    const main = aiSettings.selectedProvider;
     if (!main) return { provider: null, model: null, send: {} };
-    const model = aiStore.selectedModel;
+    const model = aiSettings.selectedModel;
     return {
       provider: main,
       model: model ? modelName(main, model, surface) : null,
@@ -114,7 +116,7 @@ export function useTaskModels() {
   }
 
   return {
-    aiStore,
+    aiSettings,
     providerLabel,
     providerOptions,
     isUnconfigured,

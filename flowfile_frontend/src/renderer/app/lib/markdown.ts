@@ -73,13 +73,25 @@ const _safeDOMSanitize = (raw: string): string => {
 };
 
 /**
- * The one renderer for text a model or another person wrote (chat, agent events, notebook
- * markdown cells, AI-written dashboard text, node intros, community READMEs, the diff rationale),
- * as sanitised HTML for `v-html`. GFM with single newlines as line breaks. No images, no raw
- * HTML, no form and no style; a link is its text with an http(s) URL beside it, never an anchor.
+ * The renderer for text a model wrote (chat, agent events, AI-written dashboard text, the diff
+ * rationale) and for text from outside this install (node intros, community READMEs), as
+ * sanitised HTML for `v-html`. GFM with single newlines as line breaks. No images, no raw HTML, no
+ * form and no style; a link is its text with an http(s) URL beside it, never an anchor. Markdown a
+ * person wrote here renders through `renderPersonMarkdown`, or `renderTileMarkdown` on a dashboard.
  */
 export const renderSafeMarkdown = (text: string | null | undefined): string => {
   if (!text) return "";
   const raw = safeMarked.parse(text, { async: false }) as string;
   return _safeDOMSanitize(raw);
+};
+
+const personMarked = new Marked({ gfm: true, breaks: true });
+
+/**
+ * Markdown a person wrote in a notebook's markdown cell, as sanitised HTML for `v-html`: images and
+ * links kept, under DOMPurify's default rules. The host opens a link through `openTileLink`.
+ */
+export const renderPersonMarkdown = (text: string | null | undefined): string => {
+  if (!text) return "";
+  return DOMPurify.sanitize(personMarked.parse(text, { async: false }) as string);
 };

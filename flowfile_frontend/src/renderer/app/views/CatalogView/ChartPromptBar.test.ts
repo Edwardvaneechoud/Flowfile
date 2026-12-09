@@ -28,8 +28,11 @@ vi.mock("../../api/ai.api", () => ({
   generateChart: mocks.generateChart,
 }));
 
-vi.mock("../../stores/ai-store", () => ({
-  useAiStore: () => ({
+vi.mock("../../stores/ai-settings-store", () => ({
+  useAiSettingsStore: () => ({
+    get aiUsable() {
+      return !mocks.ai.aiDisabled && mocks.ai.hasConfiguredProvider;
+    },
     get aiDisabled() {
       return mocks.ai.aiDisabled;
     },

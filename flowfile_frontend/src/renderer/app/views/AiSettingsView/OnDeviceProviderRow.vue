@@ -124,8 +124,8 @@
             <span>
               <strong>Rougher edges:</strong> simpler answers than a cloud model, the occasional
               wrong column name, and slower replies on CPU. Flowfile sends it a trimmed view of your
-              flow (at most 12 columns per node) to fit its memory, and ⌘K / next-node suggestions
-              miss more often. For bigger flows, add a cloud provider or Ollama.
+              flow (at most 12 columns per node) to fit its memory, and next-node suggestions miss
+              more often. For bigger flows, add a cloud provider or Ollama.
             </span>
           </li>
         </ul>
@@ -232,7 +232,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useLocalModelInstall } from "../../composables/useLocalModelInstall";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { AiDisabledError } from "./api";
 import {
   LOCAL_PROVIDER_LABEL,
@@ -249,8 +249,8 @@ import type { LocalModelEntry } from "./localModelApi";
 // tab's pickers and this row never disagree). This is a read-only mirror;
 // every mutation below routes its fresh status back through
 // ``applyLocalModelStatus``.
-const aiStore = useAiStore();
-const status = computed(() => aiStore.localModelStatus);
+const aiSettings = useAiSettingsStore();
+const status = computed(() => aiSettings.localModelStatus);
 const localLoading = ref(true);
 const opBusy = ref(false);
 const localError = ref<string | null>(null);
@@ -333,7 +333,7 @@ const handleSetCtxSize = async () => {
   if (!Number.isFinite(want) || want === st.ctxSize) return;
   opBusy.value = true;
   try {
-    aiStore.applyLocalModelStatus(await setLocalCtxSize(want));
+    aiSettings.applyLocalModelStatus(await setLocalCtxSize(want));
     ElMessage.success("Context window updated");
   } catch (error) {
     ElMessage.error((error as Error).message || "Failed to update context window");
@@ -347,16 +347,16 @@ const loadLocalModel = async () => {
   localError.value = null;
   try {
     const st = await fetchLocalModelStatus();
-    aiStore.applyLocalModelStatus(st);
+    aiSettings.applyLocalModelStatus(st);
     attachToRunningInstall(st);
   } catch (error) {
     if (error instanceof AiDisabledError) {
-      await aiStore.loadProviders();
+      await aiSettings.loadProviders();
     } else {
       // Most commonly: the running backend predates the local-model routes
       // (needs a restart) or is unreachable. Surface it with a Retry rather
       // than rendering an empty row.
-      aiStore.applyLocalModelStatus(null);
+      aiSettings.applyLocalModelStatus(null);
       localError.value =
         (error as { response?: { status?: number } })?.response?.status === 404
           ? "On-device AI endpoints not found. Restart flowfile_core to pick up this feature, then Retry."
@@ -374,7 +374,7 @@ const handleLocalInstall = (modelId: string) => installModel(modelId);
 const handleLocalSelect = async (modelId: string) => {
   opBusy.value = true;
   try {
-    aiStore.applyLocalModelStatus(await selectLocalModel(modelId));
+    aiSettings.applyLocalModelStatus(await selectLocalModel(modelId));
     ElMessage.success("Model selected");
   } catch (error) {
     ElMessage.error((error as Error).message || "Failed to select model");
@@ -386,7 +386,7 @@ const handleLocalSelect = async (modelId: string) => {
 const handleLocalStart = async () => {
   opBusy.value = true;
   try {
-    aiStore.applyLocalModelStatus(await startLocalModel());
+    aiSettings.applyLocalModelStatus(await startLocalModel());
     ElMessage.success("On-device AI started");
   } catch (error) {
     ElMessage.error((error as Error).message || "Failed to start on-device AI");
@@ -398,7 +398,7 @@ const handleLocalStart = async () => {
 const handleLocalStop = async () => {
   opBusy.value = true;
   try {
-    aiStore.applyLocalModelStatus(await stopLocalModel());
+    aiSettings.applyLocalModelStatus(await stopLocalModel());
     ElMessage.success("On-device AI stopped");
   } catch {
     ElMessage.error("Failed to stop on-device AI");
@@ -410,7 +410,7 @@ const handleLocalStop = async () => {
 const handleLocalDelete = async (modelId: string) => {
   opBusy.value = true;
   try {
-    aiStore.applyLocalModelStatus(await deleteLocalModel(modelId));
+    aiSettings.applyLocalModelStatus(await deleteLocalModel(modelId));
     ElMessage.success("Model removed");
   } catch {
     ElMessage.error("Failed to remove model");

@@ -24,8 +24,6 @@ const DESKTOP_CSP: string = JSON.parse(
 ).app.security.csp;
 // The only dev-server addition to the desktop policy (Vite's HMR websocket).
 const DEV_ONLY_SOURCES = "ws://localhost:* ws://127.0.0.1:* ";
-// Graphic Walker's toolbar logo is a remote image the policy keeps out; it falls back to a bundled copy.
-const GRAPHIC_WALKER_LOGO = "https://imagedelivery.net/";
 
 async function getAuthToken(request: APIRequestContext): Promise<string> {
   const tokenResponse = await request.post(`${API_URL}/auth/token`);
@@ -83,24 +81,53 @@ test.describe("Desktop CSP parity", () => {
     expect(header.replace(DEV_ONLY_SOURCES, "")).toBe(DESKTOP_CSP);
   });
 
-  test("an https image from a host other than the map tiles is blocked", async ({ page }) => {
+  test("an https image a person put in dashboard text is not blocked", async ({ page }) => {
     const violations = await collectCspViolations(page);
     await page.goto(`${BASE_URL}/`);
     await page.waitForLoadState("load");
 
-    await page.evaluate(() => {
-      const img = document.createElement("img");
-      img.src = "https://example.com/flowfile-csp-probe.png";
-      document.body.appendChild(img);
-    });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const img = document.createElement("img");
+          img.onload = img.onerror = () => setTimeout(resolve, 500);
+          img.src = "https://example.com/flowfile-csp-probe.png";
+          document.body.appendChild(img);
+        }),
+    );
 
-    await expect
-      .poll(async () =>
-        (await violations()).some(
-          (v) => v.includes("img-src") && v.includes("flowfile-csp-probe.png"),
-        ),
-      )
-      .toBe(true);
+    expect((await violations()).filter((v) => v.includes("flowfile-csp-probe.png"))).toEqual([]);
+  });
+
+  test("a Plotly figure in a sandboxed output frame may load plotly.js from its CDN", async ({
+    page,
+  }) => {
+    await page.goto(`${BASE_URL}/`);
+    await page.waitForLoadState("load");
+
+    // The kernel renders a Plotly figure with include_plotlyjs="cdn"; a srcdoc frame takes the page's policy.
+    const blocked = await page.evaluate(
+      () =>
+        new Promise<string[]>((resolve) => {
+          const seen: string[] = [];
+          window.addEventListener("message", (event) => {
+            if (event.data?.csp) seen.push(event.data.csp);
+            if (event.data?.done) setTimeout(() => resolve(seen), 500);
+          });
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          frame.srcdoc =
+            "<script>document.addEventListener('securitypolicyviolation', (e) => " +
+            "parent.postMessage({ csp: e.violatedDirective + ' ' + e.blockedURI }, '*'));</" +
+            "script><script src='https://cdn.plot.ly/plotly-2.35.2.min.js' " +
+            "onload='parent.postMessage({ done: 1 }, \"*\")' " +
+            "onerror='parent.postMessage({ done: 1 }, \"*\")'></" +
+            "script>";
+          document.body.appendChild(frame);
+        }),
+    );
+
+    expect(blocked).toEqual([]);
   });
 
   test("designer and catalog load without CSP violations", async ({ page, request }) => {
@@ -140,17 +167,14 @@ test.describe("Desktop CSP parity", () => {
       // graphic-walker renders inside a shadow root; its stylesheet <link> is the
       // element the desktop CSP used to block. Wait for it to settle either way.
       const linkHandle = await page.waitForFunction(
-        (ignored) => {
-          const blocked = ((window as any).__cspViolations as string[]).some(
-            (v) => !v.includes(ignored),
-          );
+        () => {
           for (const host of document.querySelectorAll("*")) {
             const link = host.shadowRoot?.querySelector<HTMLLinkElement>("link[rel=stylesheet]");
-            if (link && (link.sheet || blocked)) return link;
+            if (link && (link.sheet || (window as any).__cspViolations.length)) return link;
           }
           return null;
         },
-        GRAPHIC_WALKER_LOGO,
+        null,
         { timeout: 30000 },
       );
       const link = await linkHandle.evaluate((el) => ({
@@ -158,7 +182,7 @@ test.describe("Desktop CSP parity", () => {
         loaded: !!(el as HTMLLinkElement).sheet,
       }));
 
-      expect((await violations()).filter((v) => !v.includes(GRAPHIC_WALKER_LOGO))).toEqual([]);
+      expect(await violations()).toEqual([]);
       expect(new URL(link.href).origin).toBe(new URL(BASE_URL).origin);
       expect(link.loaded).toBe(true);
     } finally {

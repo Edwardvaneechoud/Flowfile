@@ -154,6 +154,7 @@ vi.mock("../services/aiDiffClient", () => ({
   acceptDiff: vi.fn(),
 }));
 
+import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore } from "./ai-store";
 
 beforeEach(() => {
@@ -186,8 +187,9 @@ const FLOW_CONTEXT = [{ kind: "flow" as const, key: "flow:1", label: "This flow"
 
 const _withProvider = (): ReturnType<typeof useAiStore> => {
   const store = useAiStore();
-  store.selectedProvider = "anthropic";
-  store.selectedModel = "claude-sonnet-4-6";
+  const settings = useAiSettingsStore();
+  settings.selectedProvider = "anthropic";
+  settings.selectedModel = "claude-sonnet-4-6";
   store.setPageContext(FLOW_CONTEXT);
   return store;
 };
@@ -400,6 +402,20 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
   });
 
+  it("sends no @-mentions when no flow is in context", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.setMode("chat");
+    await store.sendMessage("@node:3 sort this");
+
+    const body = mockSymbols.streamChat.mock.calls[0][0];
+    expect(body.flow_id).toBeNull();
+    expect(body.mentions).toBeNull();
+  });
+
   it("falls back to chat when /ai/route throws", async () => {
     mockSymbols.routeMessage.mockRejectedValue(
       new mockSymbols.AiStreamHttpError(503, "AI features are disabled."),
@@ -551,7 +567,7 @@ describe("useAiStore - acceptPromotion (round 7)", () => {
     mockSymbols.agentStoreStart.mockResolvedValue(undefined);
 
     const store = _withProvider();
-    store.setSelectedAgentSurface("agent_live");
+    useAiSettingsStore().setSelectedAgentSurface("agent_live");
     // Simulate post-accept state: banner cleared, flag flipped.
     store.agentModeAccepted = true;
     expect(store.messages).toHaveLength(0);
@@ -628,209 +644,12 @@ describe("useAiStore - mode default + autoPromote migration shim", () => {
   });
 });
 
-describe("useAiStore - split model tiers (resolveSurface)", () => {
-  const _seed = (): ReturnType<typeof useAiStore> => {
-    const store = useAiStore();
-    store.providers = [
-      {
-        provider: "openrouter",
-        supportsTools: true,
-        supportsStreaming: true,
-        defaultModel: "qwen/qwen3-coder",
-        surfaces: { cron: "anthropic/claude-haiku-4.5" },
-        status: "configured",
-        credential: null,
-      },
-      {
-        provider: "local",
-        supportsTools: false,
-        supportsStreaming: true,
-        defaultModel: "qwen2.5-coder-3b",
-        surfaces: {},
-        status: "configured",
-        credential: null,
-      },
-    ];
-    store.setSelectedProvider("openrouter");
-    return store;
-  };
-
-  it("routes every surface to the main selection when no task has its own model", () => {
-    const store = _seed();
-    store.setSelectedModel("anthropic/claude-opus-4.5");
-    expect(store.resolveSurface("ghost_node")).toEqual({
-      provider: "openrouter",
-      model: "anthropic/claude-opus-4.5",
-    });
-    expect(store.resolveSurface("cron")).toEqual({
-      provider: "openrouter",
-      model: "anthropic/claude-opus-4.5",
-    });
-  });
-
-  it("a model picked for one task wins for that task only", () => {
-    const store = _seed();
-    store.setSurfaceModel("chart", { provider: "local", model: null });
-    expect(store.resolveSurface("chart")).toEqual({ provider: "local", model: null });
-    expect(store.resolveSurface("ghost_node").provider).toBe("openrouter");
-    store.setSurfaceModel("chart", null);
-    expect(store.resolveSurface("chart").provider).toBe("openrouter");
-  });
-
-  it("modelForSurface falls back to the surface preset, then provider default", () => {
-    const store = _seed();
-    store.setSelectedModel(null);
-    expect(store.modelForSurface("cron")).toBe("anthropic/claude-haiku-4.5");
-    expect(store.modelForSurface("mystery")).toBe("qwen/qwen3-coder");
-  });
-
-  it("modelForSurface returns null when no provider is selected", () => {
-    const store = useAiStore();
-    store.selectedProvider = null;
-    expect(store.modelForSurface("ghost_node")).toBeNull();
-  });
-
-  it("changing the main provider leaves a task's own pick intact", () => {
-    const store = _seed();
-    store.setSurfaceModel("cron", { provider: "local", model: null });
-    store.setSelectedProvider("openrouter");
-    expect(store.resolveSurface("cron").provider).toBe("local");
-  });
-
-  it("modelsForProvider unions the curated list with the default, deduped", () => {
-    const store = useAiStore();
-    store.providers = [
-      {
-        provider: "openrouter",
-        supportsTools: true,
-        supportsStreaming: true,
-        defaultModel: "qwen/qwen3-coder",
-        surfaces: {},
-        status: "configured",
-        credential: {
-          provider: "openrouter",
-          hasKey: true,
-          apiBase: null,
-          defaultModel: "anthropic/claude-sonnet-4.6",
-          models: ["moonshotai/kimi-k2:free", "anthropic/claude-sonnet-4.6"],
-          lastTestedAt: null,
-          lastTestStatus: null,
-          lastTestError: null,
-          createdAt: null,
-          updatedAt: null,
-        },
-      },
-    ];
-    expect(store.modelsForProvider("openrouter")).toEqual([
-      "moonshotai/kimi-k2:free",
-      "anthropic/claude-sonnet-4.6",
-    ]);
-    expect(store.modelsForProvider("missing")).toEqual([]);
-    expect(store.modelsForProvider(null)).toEqual([]);
-  });
-});
-
-describe("useAiStore - device-wide settings hydration", () => {
-  // Provider/model, the simple tier and the agent toggles are preferences,
-  // not conversation state: they hydrate from the settings bucket, fall
-  // back to the legacy per-flow fields exactly once (migration), and are
-  // written to the settings bucket — never the flow blob.
-  it("prefers the settings bucket over legacy per-flow fields", () => {
-    mockSymbols.loadPersistedAiState.mockImplementation(() => ({
-      messages: [],
-      selectedProvider: "anthropic",
-      selectedModel: "legacy-model",
-      autoPromote: null,
-      selectedAgentSurface: "agent_complex",
-      verifyPlanCompletion: false,
-    }));
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      selectedProvider: "openai",
-      selectedModel: "gpt-5",
-      splitModels: true,
-      simpleProvider: "groq",
-      simpleModel: null,
-      selectedAgentSurface: "agent_staged",
-      verifyPlanCompletion: true,
-    }));
-    const store = useAiStore();
-    expect(store.selectedProvider).toBe("openai");
-    expect(store.selectedModel).toBe("gpt-5");
-    // The old simple tier is carried over as the two tasks' own picks.
-    expect(store.resolveSurface("cron")).toEqual({ provider: "groq", model: null });
-    expect(store.resolveSurface("settings_autocomplete").provider).toBe("groq");
-    expect(store.selectedAgentSurface).toBe("agent_staged");
-    expect(store.verifyPlanCompletion).toBe(true);
-    // Saved once so the carry-over happens exactly once.
-    expect(mockSymbols.persistAiSettings).toHaveBeenCalledTimes(1);
-  });
-
-  it("migrates legacy per-flow settings into the bucket once when it is missing", () => {
-    mockSymbols.loadPersistedAiState.mockImplementation(() => ({
-      messages: [],
-      selectedProvider: "groq",
-      selectedModel: "llama",
-      autoPromote: null,
-      selectedAgentSurface: "agent_complex",
-      verifyPlanCompletion: true,
-    }));
-    const store = useAiStore();
-    expect(store.selectedProvider).toBe("groq");
-    expect(store.selectedModel).toBe("llama");
-    expect(store.selectedAgentSurface).toBe("agent_complex");
-    expect(store.verifyPlanCompletion).toBe(true);
-    expect(mockSymbols.persistAiSettings).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(
-      expect.objectContaining({
-        selectedProvider: "groq",
-        selectedModel: "llama",
-        selectedAgentSurface: "agent_complex",
-        verifyPlanCompletion: true,
-      }),
-    );
-  });
-
-  it("uses the defaults without a migration write on a fresh install", () => {
-    const store = useAiStore();
-    expect(store.selectedProvider).toBeNull();
-    expect(store.selectedAgentSurface).toBe("agent_staged");
-    expect(store.verifyPlanCompletion).toBe(false);
-    expect(mockSymbols.persistAiSettings).not.toHaveBeenCalled();
-  });
-
-  it("drops a Live pick saved before staging became the default, once, with a notice", () => {
-    const saved = { selectedProvider: null, selectedModel: null, verifyPlanCompletion: null };
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      ...saved,
-      selectedAgentSurface: "agent_live",
-      simpleBuildOutput: null,
-    }));
-    const store = useAiStore();
-    expect(store.selectedAgentSurface).toBe("agent_staged");
-    expect(store.liveResetNotice).toBe(true);
-    expect(mockSymbols.persistAiSettings).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ selectedAgentSurface: "agent_staged", liveChosen: false }),
-    );
-
-    setActivePinia(createPinia());
-    mockSymbols.persistAiSettings.mockClear();
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      ...saved,
-      selectedAgentSurface: "agent_live",
-      liveChosen: true,
-      simpleBuildOutput: null,
-    }));
-    const chosen = useAiStore();
-    expect(chosen.selectedAgentSurface).toBe("agent_live");
-    expect(chosen.liveResetNotice).toBe(false);
-    expect(mockSymbols.persistAiSettings).not.toHaveBeenCalled();
-  });
-
+describe("useAiStore - the conversation keeps no settings", () => {
   it("writes agent settings to the settings bucket, not the flow blob", async () => {
-    const store = useAiStore();
-    store.setSelectedAgentSurface("agent_staged");
-    store.setVerifyPlanCompletion(true);
+    useAiStore();
+    const settings = useAiSettingsStore();
+    settings.setSelectedAgentSurface("agent_staged");
+    settings.setVerifyPlanCompletion(true);
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(
       expect.objectContaining({ selectedAgentSurface: "agent_staged", verifyPlanCompletion: true }),
@@ -843,101 +662,11 @@ describe("useAiStore - device-wide settings hydration", () => {
   });
 });
 
-describe("useAiStore - aiDisabled", () => {
-  it("flags aiDisabled when the providers endpoint answers the disabled contract", async () => {
-    mockSymbols.fetchAiProviders.mockRejectedValue(new mockSymbols.AiDisabledError());
-    const store = useAiStore();
-    await store.loadProviders();
-    expect(store.aiDisabled).toBe(true);
-    expect(store.providers).toEqual([]);
-
-    // An admin flips the flag back on → the next successful load clears it.
-    mockSymbols.fetchAiProviders.mockResolvedValue([]);
-    await store.loadProviders();
-    expect(store.aiDisabled).toBe(false);
-  });
-
-  it("leaves aiDisabled false on an ordinary network failure", async () => {
-    mockSymbols.fetchAiProviders.mockRejectedValue(new Error("boom"));
-    const store = useAiStore();
-    await store.loadProviders();
-    expect(store.aiDisabled).toBe(false);
-    expect(store.providersError).toBe("boom");
-  });
-});
-
-describe("useAiStore - loadProviders resets a saved model the provider no longer offers", () => {
-  const _openrouter = (models: string[] | null): AiProvider => ({
-    provider: "openrouter",
-    supportsTools: true,
-    supportsStreaming: true,
-    defaultModel: "qwen/qwen3.6-35b-a3b",
-    surfaces: {},
-    status: "configured" as const,
-    credential:
-      models === null
-        ? null
-        : {
-            provider: "openrouter",
-            hasKey: true,
-            apiBase: null,
-            defaultModel: null,
-            models,
-            lastTestedAt: null,
-            lastTestStatus: null,
-            lastTestError: null,
-            createdAt: null,
-            updatedAt: null,
-          },
-  });
-
-  it("replaces a stale class default saved by an older build with the current default", async () => {
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      selectedProvider: "openrouter",
-      selectedModel: "meta-llama/llama-3.3-70b-instruct",
-      splitModels: true,
-      simpleProvider: "openrouter",
-      simpleModel: "qwen/qwen3-coder-30b-a3b-instruct",
-    }));
-    mockSymbols.fetchAiProviders.mockResolvedValue([_openrouter(null)]);
-    const store = useAiStore();
-    expect(store.selectedModel).toBe("meta-llama/llama-3.3-70b-instruct");
-    await store.loadProviders();
-    expect(store.selectedProvider).toBe("openrouter");
-    expect(store.selectedModel).toBe("qwen/qwen3.6-35b-a3b");
-    expect(store.resolveSurface("cron").model).toBe("qwen/qwen3.6-35b-a3b");
-  });
-
-  it("keeps a model the user picked from their curated list", async () => {
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      selectedProvider: "openrouter",
-      selectedModel: "custom/model-x:free",
-      splitModels: false,
-      simpleProvider: null,
-      simpleModel: null,
-    }));
-    mockSymbols.fetchAiProviders.mockResolvedValue([_openrouter(["custom/model-x:free"])]);
-    const store = useAiStore();
-    await store.loadProviders();
-    expect(store.selectedModel).toBe("custom/model-x:free");
-  });
-
-  it("leaves the pick alone when the provider list cannot be loaded", async () => {
-    mockSymbols.loadPersistedAiSettings.mockImplementation(() => ({
-      selectedProvider: "openrouter",
-      selectedModel: "meta-llama/llama-3.3-70b-instruct",
-    }));
-    mockSymbols.fetchAiProviders.mockRejectedValue(new Error("boom"));
-    const store = useAiStore();
-    await store.loadProviders();
-    expect(store.selectedModel).toBe("meta-llama/llama-3.3-70b-instruct");
-  });
-});
-
 describe("useAiStore - Simple build answers instead of failing on a question", () => {
   const _seed = (): ReturnType<typeof useAiStore> => {
     const store = useAiStore();
-    store.providers = [
+    const settings = useAiSettingsStore();
+    settings.providers = [
       {
         provider: "local",
         supportsTools: false,
@@ -948,7 +677,7 @@ describe("useAiStore - Simple build answers instead of failing on a question", (
         credential: null,
       },
     ];
-    store.setSelectedProvider("local");
+    settings.setSelectedProvider("local");
     store.setPageContext(FLOW_CONTEXT);
     return store;
   };
@@ -999,7 +728,8 @@ describe("useAiStore - Simple build in code mode", () => {
   const SCRIPT = 'import flowfile as ff\norders = ff.read_csv("orders.csv")';
   const _seed = (): ReturnType<typeof useAiStore> => {
     const store = useAiStore();
-    store.providers = [
+    const settings = useAiSettingsStore();
+    settings.providers = [
       {
         provider: "local",
         supportsTools: false,
@@ -1010,7 +740,7 @@ describe("useAiStore - Simple build in code mode", () => {
         credential: null,
       },
     ];
-    store.setSelectedProvider("local");
+    settings.setSelectedProvider("local");
     store.setPageContext(FLOW_CONTEXT);
     return store;
   };
@@ -1027,7 +757,7 @@ describe("useAiStore - Simple build in code mode", () => {
       code: SCRIPT,
     });
     const store = _seed();
-    expect(store.simpleBuildOutput).toBe("code");
+    expect(useAiSettingsStore().simpleBuildOutput).toBe("code");
     await store.generateFlowFromComposer("read orders.csv");
     expect(mockSymbols.generateFlow).toHaveBeenCalledWith(
       1,
@@ -1054,7 +784,7 @@ describe("useAiStore - Simple build in code mode", () => {
       code: null,
     });
     const store = _seed();
-    store.setSimpleBuildOutput("json");
+    useAiSettingsStore().setSimpleBuildOutput("json");
     await store.generateFlowFromComposer("read orders.csv");
     expect(mockSymbols.generateFlow).toHaveBeenLastCalledWith(
       1,

@@ -66,7 +66,7 @@ const props = defineProps<{ surface: string; label: string }>();
 
 const router = useRouter();
 const {
-  aiStore,
+  aiSettings,
   providerOptions,
   isUnconfigured,
   ownPick,
@@ -78,9 +78,7 @@ const {
 const open = ref(false);
 
 const pick = computed(() => ownPick(props.surface));
-const line = computed(() =>
-  !aiStore.aiDisabled && aiStore.hasConfiguredProvider ? describe(props.surface) : null,
-);
+const line = computed(() => (aiSettings.aiUsable ? describe(props.surface) : null));
 
 function openSettings() {
   open.value = false;
@@ -88,7 +86,7 @@ function openSettings() {
 }
 
 onMounted(() => {
-  if (!aiStore.providers.length && !aiStore.providersLoading) void aiStore.loadProviders();
+  void aiSettings.ensureLoaded();
 });
 </script>
 

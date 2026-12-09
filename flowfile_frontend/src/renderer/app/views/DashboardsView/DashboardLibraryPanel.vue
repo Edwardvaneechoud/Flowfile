@@ -82,7 +82,7 @@ import { Plus, Search } from "@element-plus/icons-vue";
 import { useDashboardsStore } from "../../stores/dashboards-store";
 import { useCatalogStore } from "../../stores/catalog-store";
 import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import DashboardCard from "./DashboardCard.vue";
 import type { PreviewChart } from "./layoutPreview";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
@@ -124,7 +124,7 @@ const filtered = computed(() => {
 });
 
 onMounted(() => {
-  useAiStore()
+  useAiSettingsStore()
     .loadProviders()
     .catch(() => undefined);
   store.loadLibrary().catch(() => {

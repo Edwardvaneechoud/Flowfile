@@ -1,3 +1,5 @@
+import { isEditableKeydownTarget } from "../../composables/useFlowHotkeys";
+
 /** A key event that belongs to an input method composing text (IME), never a shortcut. */
 export function isComposingKey(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === 229;
@@ -14,6 +16,18 @@ export function isGlobalSearchShortcut(event: KeyboardEvent, isMac: boolean): bo
 
 export function globalSearchShortcutLabel(isMac: boolean): string {
   return isMac ? "⇧⌘F" : "Ctrl+Shift+F";
+}
+
+/** Cmd/Ctrl+K opens and closes the assistant dock on every page, except while typing. */
+export function isAssistantShortcut(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || isComposingKey(event) || !(event.ctrlKey || event.metaKey)) {
+    return false;
+  }
+  return event.key.toLowerCase() === "k" && !isEditableKeydownTarget(event.target);
+}
+
+export function assistantShortcutLabel(isMac: boolean): string {
+  return isMac ? "⌘K" : "Ctrl+K";
 }
 
 // Element Plus overlays, the app's own `.modal-overlay` modals, and anything marked modal.
