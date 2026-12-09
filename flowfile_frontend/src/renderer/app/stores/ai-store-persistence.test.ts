@@ -91,6 +91,21 @@ describe("loadPersistedAiState", () => {
     expect(state.agentModeAccepted).toBe(true);
   });
 
+  it("keeps the text a turn sends when the chat shows more, so a reload does not send the rest", () => {
+    const storage = makeStorage();
+    const turn: ChatMessage = {
+      id: 1,
+      createdAt: 1,
+      role: "user",
+      content: 'Help me fix this error in node "filter":\n\nfailed on ERRCANARY-x1',
+      wireContent: 'Help me fix this error in node "filter".',
+    };
+    persistAiState({ messages: [turn], agentModeAccepted: null }, storage);
+
+    const [restored] = loadPersistedAiState(storage).messages;
+    expect(restored.wireContent).toBe('Help me fix this error in node "filter".');
+  });
+
   it("still reads the legacy settings fields older builds wrote into the flow blob", () => {
     const storage = makeStorage();
     storage.setItem(

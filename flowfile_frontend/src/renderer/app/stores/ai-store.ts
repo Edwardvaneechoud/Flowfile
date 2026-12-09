@@ -44,6 +44,9 @@ export interface ChatMessage {
   id: number;
   role: ChatRole;
   content: string;
+  /** What a later request sends for this turn when the app wrote more on screen than a model may get,
+   * such as a failed run's whole error. Absent → ``content``. */
+  wireContent?: string;
   /** ``Date.now()`` at push time. The chat timeline (AiAssistant.vue
    * ``timelineItems``) sorts by this — ``id`` is a monotonic counter, not
    * a wall-clock timestamp, so it can't be used to interleave messages
@@ -428,6 +431,8 @@ export const useAiStore = defineStore("ai", () => {
   // streaming/abort lifecycle.
   interface StreamedSurfaceOptions {
     userVisibleText: string;
+    /** What later requests send for the turn in place of ``userVisibleText``. */
+    wireText?: string;
     /** The task whose model the request takes (Settings, AI). */
     surface: string;
     streamFn: (
@@ -464,6 +469,7 @@ export const useAiStore = defineStore("ai", () => {
       createdAt: Date.now(),
       role: "user",
       content: opts.userVisibleText,
+      ...(opts.wireText !== undefined ? { wireContent: opts.wireText } : {}),
     };
     const assistantPlaceholder: ChatMessage = {
       id: nextMessageId(),
@@ -533,19 +539,25 @@ export const useAiStore = defineStore("ai", () => {
     }
   };
 
-  /** The earlier turns a request to ``target`` may carry: settled, non-empty ones. The on-device
-   * model is shown data values whatever the switch says, so with the switch off a request to any
-   * other model leaves out the replies it wrote. */
-  const _trailFor = (target: string | null, sendValues: boolean): ChatMessage[] =>
+  /** A reply written with no data values: it names who answered, that was not the on-device model,
+   * and its own record does not say values went. A trail kept from before has no such marks. */
+  const _writtenWithoutValues = (m: ChatMessage): boolean => {
+    const provider = m.answeredBy?.provider;
+    return !!provider && provider !== LOCAL_PROVIDER_ID && m.sent?.level !== "values";
+  };
+
+  /** The earlier turns a request may carry: settled, non-empty ones; with the switch off, of the
+   * replies only those written with no values, whichever model the request goes to. */
+  const _trailFor = (sendValues: boolean): ChatMessage[] =>
     messages.value.filter(
       (m) =>
         !m.pending &&
         m.content.trim().length > 0 &&
-        (sendValues ||
-          target === LOCAL_PROVIDER_ID ||
-          m.role !== "assistant" ||
-          m.answeredBy?.provider !== LOCAL_PROVIDER_ID),
+        (sendValues || m.role !== "assistant" || _writtenWithoutValues(m)),
     );
+
+  /** What a request sends for a turn: the app's short text where it showed more. */
+  const _wireText = (m: ChatMessage): string => m.wireContent ?? m.content;
 
   // Open a chat stream for the *current* tail of `messages` (no extra
   // user message push). Used by both ``sendMessage`` (after pushing
@@ -581,9 +593,9 @@ export const useAiStore = defineStore("ai", () => {
     //     backend's `min_length=1` validator and 422s the whole request).
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
-    const wireMessages: ChatMessageBody[] = _trailFor(provider, send_values).map((m) => ({
+    const wireMessages: ChatMessageBody[] = _trailFor(send_values).map((m) => ({
       role: m.role,
-      content: m.content,
+      content: _wireText(m),
     }));
 
     // Pass the page's flow so the backend can build a rich
@@ -764,8 +776,8 @@ export const useAiStore = defineStore("ai", () => {
   const _PROMOTED_AGENT_TURN_CAP = 2_000;
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
   const _buildPromotedAgentPrompt = (text: string): string => {
-    const { provider, send_values } = agentPick();
-    const visible = _trailFor(provider, send_values);
+    const { send_values } = agentPick();
+    const visible = _trailFor(send_values);
     const trailing = visible[visible.length - 1];
     const transcriptSource =
       trailing !== undefined && trailing.role === "user" && trailing.content === text
@@ -775,10 +787,11 @@ export const useAiStore = defineStore("ai", () => {
     if (recent.length === 0) return text;
     const transcript = recent
       .map((m) => {
+        const content = _wireText(m);
         const trimmed =
-          m.content.length > _PROMOTED_AGENT_TURN_CAP
-            ? m.content.slice(0, _PROMOTED_AGENT_TURN_CAP - 3).trimEnd() + "..."
-            : m.content;
+          content.length > _PROMOTED_AGENT_TURN_CAP
+            ? content.slice(0, _PROMOTED_AGENT_TURN_CAP - 3).trimEnd() + "..."
+            : content;
         const label = m.role === "user" ? "User" : "Assistant";
         return `${label}: ${trimmed}`;
       })
@@ -842,9 +855,9 @@ export const useAiStore = defineStore("ai", () => {
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
     const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
-      ? _trailFor(routePick.provider ?? chatPick.provider, routePick.send_values)
+      ? _trailFor(routePick.send_values)
           .slice(-4)
-          .map((m) => ({ role: m.role, content: m.content }))
+          .map((m) => ({ role: m.role, content: _wireText(m) }))
       : [];
 
     const userMessage: ChatMessage = {
@@ -953,17 +966,19 @@ export const useAiStore = defineStore("ai", () => {
     // "Fix with AI" entry point. Drops a synthetic user/assistant pair
     // into the chat then streams the server-built failure explanation
     // into the assistant placeholder. The wire-level user message is
-    // composed by the backend via ``render_prompt_context``; the
-    // chat-visible synthetic turn is purely cosmetic so the user has a
-    // visual anchor for what they just asked.
+    // composed by the backend via ``render_prompt_context``. The chat
+    // shows the whole error; a later request carries only the short
+    // sentence, since core decides how much of the error a model gets.
     const trimmedError = errorMessage.trim();
     const headline = nodeName ? `node "${nodeName}"` : `node ${nodeId}`;
+    const asked = `Help me fix this error in ${headline}.`;
     const userVisibleText = trimmedError
       ? `Help me fix this error in ${headline}:\n\n${trimmedError}`
-      : `Help me fix this error in ${headline}.`;
+      : asked;
 
     await _runStreamedChatSurface({
       userVisibleText,
+      wireText: asked,
       surface: "assistant_fix",
       streamFn: (handlers, signal, pick) =>
         streamRunFailureExplanation(

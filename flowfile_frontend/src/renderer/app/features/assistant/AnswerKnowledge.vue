@@ -107,6 +107,9 @@ const onText = (event: Event): void => {
         </button>
         <button type="button" class="btn btn-sm btn-ghost" @click="k.form.close()">Cancel</button>
       </span>
+      <p class="answer-knowledge__note" data-testid="answer-knowledge-sent">
+        A saved fact is sent to the model with every later question about that table.
+      </p>
     </form>
     <p
       v-else-if="k.form.state.step === 'saved'"
@@ -166,5 +169,10 @@ const onText = (event: Event): void => {
 .answer-knowledge__buttons {
   display: inline-flex;
   gap: var(--spacing-2);
+}
+
+.answer-knowledge__note {
+  margin: 0;
+  color: var(--color-text-tertiary);
 }
 </style>

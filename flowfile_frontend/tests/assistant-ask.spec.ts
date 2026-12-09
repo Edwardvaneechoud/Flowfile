@@ -159,6 +159,18 @@ test.describe("Ask your data in the dock", () => {
     expect(newest.verdict?.verdict).toBe("right");
     expect(newest.sentence).toBe(SENTENCE);
 
+    // Pressing the lit thumb again takes the verdict back.
+    await expect(page.getByTestId("answer-right")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("answer-right").click();
+    await expect(page.getByTestId("answer-verdict")).toContainText("Was this right?");
+    await expect(page.getByTestId("answer-right")).toHaveAttribute("aria-pressed", "false");
+    const relisted = await request.get(`${API_URL}/ai/assistant/tasks`, {
+      headers: authHeaders(token),
+    });
+    const [unjudged] = await relisted.json();
+    expect(unjudged.id).toBe(newest.id);
+    expect(unjudged.verdict ?? null).toBeNull();
+
     // Open the flow: a draft in the Designer holding the answer's nodes.
     const opened = taskOpened(page);
     await page.getByTestId("answer-open-flow").click();
@@ -189,5 +201,19 @@ test.describe("Ask your data in the dock", () => {
     await expect(page.locator(".flow-tab.active .tab-name")).toHaveText(
       second?.display_name || second?.name || "",
     );
+
+    // Forget this: the card goes, and so does its row in My answers.
+    const answerRow = page
+      .getByTestId("ask-answer-row")
+      .filter({ hasText: "Which city sold the most?" });
+    await page.getByTestId("ask-my-answers").click();
+    await expect(answerRow).toHaveCount(1);
+    await page.getByTestId("ask-my-answers").click();
+    await expect(page.getByTestId("answer-card")).toHaveCount(1);
+    await page.getByTestId("answer-forget").click();
+    await expect(page.getByTestId("answer-card")).toHaveCount(0);
+    await page.getByTestId("ask-my-answers").click();
+    await expect(page.getByTestId("ask-answers")).not.toContainText("Loading…");
+    await expect(answerRow).toHaveCount(0);
   });
 });

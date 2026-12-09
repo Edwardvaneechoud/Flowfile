@@ -496,8 +496,8 @@ describe("useAiStore - a node action asks its own model", () => {
   });
 });
 
-describe("useAiStore - an on-device answer stays on the machine", () => {
-  // Explain ran on the on-device model, which is shown values whatever the switch says.
+describe("useAiStore - an earlier reply goes only if written with no values", () => {
+  // Explain ran on the on-device model before the switch was turned off, and was shown values.
   const trail = (): ChatMessage[] => [
     { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
     {
@@ -540,6 +540,77 @@ describe("useAiStore - an on-device answer stays on the machine", () => {
       "Add a sort next.",
       "what next?",
     ]);
+  });
+
+  it("with the switch off leaves out a reply with no mark and one whose record says values went", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setMode("chat");
+    useAiSettingsStore().setShareData(false);
+    const valuesSent = {
+      level: "values" as const,
+      sources: [],
+      facts: {},
+      calls: [],
+    };
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
+      // Saved before replies named who answered.
+      { id: 2, createdAt: 2, role: "assistant", content: "It holds OLDCANARY-71." },
+      {
+        id: 3,
+        createdAt: 3,
+        role: "assistant",
+        content: "The top city is VALCANARY-9.",
+        answeredBy: { provider: "openai", model: "gpt-6-luna" },
+        sent: valuesSent,
+      },
+      {
+        id: 4,
+        createdAt: 4,
+        role: "assistant",
+        content: "Add a sort next.",
+        answeredBy: { provider: "anthropic", model: "claude-sonnet-4-6" },
+        sent: { ...valuesSent, level: "structure" },
+      },
+    ];
+
+    await store.sendMessage("what next?");
+
+    expect(sentTexts(0)).toEqual(["Explain node 2.", "Add a sort next.", "what next?"]);
+  });
+});
+
+describe("useAiStore - Fix with AI shows the error and sends a sentence", () => {
+  it("keeps the whole error on screen and sends only the short turn with the next request", async () => {
+    mockSymbols.streamRunFailureExplanation.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk("The filter compares text with a number.");
+      handlers.onDone("stop", { recordId: null, sent: null });
+    });
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setMode("chat");
+    useAiSettingsStore().setShareData(false);
+    const error =
+      "conversion from `str` to `i64` failed in column 'amount' for 1 out of 2 values: [\"ERRCANARY-x1\"]";
+
+    await store.explainRunFailure(1, 2, error, "filter");
+    await store.sendMessage("how do I fix it?");
+
+    expect(store.messages[0].content).toContain("ERRCANARY-x1");
+    const sent = mockSymbols.streamChat.mock.calls[0][0].messages.map(
+      (m: { content: string }) => m.content,
+    );
+    expect(sent).toEqual([
+      'Help me fix this error in node "filter".',
+      "The filter compares text with a number.",
+      "how do I fix it?",
+    ]);
+    expect(JSON.stringify(sent)).not.toContain("ERRCANARY");
   });
 });
 

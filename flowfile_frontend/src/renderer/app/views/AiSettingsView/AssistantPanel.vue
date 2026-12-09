@@ -218,9 +218,14 @@
       </button>
       <div v-show="isOpen('card-data')" class="card-content">
         <p class="hint-text models-intro">
-          The AI always gets names: the table, its columns and their types, plus your prompt. With
-          this on it also gets data values: row counts, summary statistics and some of the values,
-          masked for emails and card numbers. Today this applies to charts and dashboards.
+          This applies to every AI place in Flowfile. The AI always gets names: tables, columns and
+          their types, plus your prompt. With this on it also gets data values: row counts, summary
+          statistics and some of the values, masked for emails and card numbers. With it off, no
+          model gets your data's values, the on-device one included.
+        </p>
+        <p class="hint-text models-intro">
+          What people approved in the semantic model, such as descriptions, instructions and metric
+          definitions, is always sent, because the assistant needs it to answer.
         </p>
         <div class="option-list">
           <label class="option" :class="{ 'option--disabled': !aiSettings.sendDataAllowed }">

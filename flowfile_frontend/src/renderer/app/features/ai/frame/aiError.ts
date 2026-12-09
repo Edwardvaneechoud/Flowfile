@@ -2,7 +2,7 @@
 import { AI_DISABLED_DETAIL } from "../../../views/AiSettingsView/aiProviderTypes";
 
 export const NOT_SET_UP_TEXT =
-  "AI is not set up yet. Add a provider key or the on-device model in Settings, AI.";
+  "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI.";
 export const AI_OFF_TEXT =
   "AI is turned off on this server. An administrator can turn it on in Settings, AI.";
 

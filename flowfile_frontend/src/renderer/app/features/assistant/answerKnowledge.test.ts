@@ -45,6 +45,24 @@ describe("createFactForm", () => {
     expect(form.state.saved).toBe("Waiting for review: the sales schema's instructions.");
   });
 
+  it("tells core the words were drafted when the draft is saved unchanged", async () => {
+    const api = {
+      draftFact: vi.fn().mockResolvedValue({ place_index: 0, text: "Status P means paid." }),
+      saveFact: vi.fn().mockResolvedValue({ status: "accepted", label: "orders.status" }),
+    };
+    const form = createFactForm(api, () => PLACES);
+
+    await form.openFromReason("P is paid");
+    await form.save();
+    expect(api.saveFact).toHaveBeenCalledWith({
+      kind: "column",
+      table_id: 4,
+      column: "status",
+      text: "Status P means paid.",
+      drafted: true,
+    });
+  });
+
   it("leaves the place and the words to the person when no draft comes back", async () => {
     const api = {
       draftFact: vi.fn().mockResolvedValue({ place_index: null, text: null }),

@@ -173,6 +173,7 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
     createdAt,
     role: obj.role,
     content: obj.content,
+    ...(typeof obj.wireContent === "string" ? { wireContent: obj.wireContent } : {}),
     pending: false,
     error: typeof obj.error === "string" ? obj.error : null,
     ...answerFields(obj),

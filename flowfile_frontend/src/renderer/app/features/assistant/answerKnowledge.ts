@@ -51,6 +51,8 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
   });
   // Moves on every open and close, so an answer for an earlier form is dropped.
   let opened = 0;
+  // The words the model drafted for this form, to tell core when they are saved unchanged.
+  let drafted: string | null = null;
 
   const validIndex = (index: number | null | undefined): number | null =>
     typeof index === "number" && Number.isInteger(index) && index >= 0 && index < places().length
@@ -60,6 +62,7 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
 
   const begin = (): number => {
     opened += 1;
+    drafted = null;
     state.error = null;
     state.saved = null;
     return opened;
@@ -80,6 +83,7 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
     if (token !== opened) return;
     state.placeIndex = validIndex(draft?.place_index) ?? onlyPlace();
     state.text = draft?.text ?? "";
+    drafted = draft?.text?.trim() || null;
     state.step = "editing";
   };
 
@@ -103,6 +107,7 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
     if (!canSave.value || index === null) return;
     const place = places()[index];
     const token = opened;
+    const text = state.text.trim();
     state.step = "saving";
     state.error = null;
     try {
@@ -110,7 +115,8 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
         kind: place.kind,
         table_id: place.table_id,
         column: place.column,
-        text: state.text.trim(),
+        text,
+        ...(drafted !== null && text === drafted ? { drafted: true } : {}),
       });
       if (token !== opened) return;
       state.saved = savedSentence(saved);

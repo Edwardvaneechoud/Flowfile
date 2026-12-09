@@ -123,6 +123,8 @@ export interface FactBody {
   table_id: number;
   column: string | null;
   text: string;
+  /** The words are the model's draft, saved unchanged. */
+  drafted?: boolean;
 }
 
 /** A fact or a join kept in the semantic model: counted at once, or waiting for review. */
