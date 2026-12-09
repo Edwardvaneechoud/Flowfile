@@ -1,0 +1,278 @@
+"""Find the catalog tables a question is about, for an ask that names no source (``find_tables`` on ``POST /ask``).
+
+:func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
+the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
+them; every entry is a catalog row.
+
+:func:`menu_for` makes the menu, structure only: each table's qualified name, its accepted description and its column
+names with types, never a row count, a value or a statistic. ``read_withheld`` runs once over every candidate before
+any text is built: a table kept from AI as a whole is left off, a kept-back column is left out, and a description
+naming a kept-back column of any candidate is left out. The on-device model gets a smaller menu.
+
+:func:`pick` has the model name up to :data:`MAX_PICKED` tables of the menu, or say why none fits, in one JSON-mode call
+through :func:`model.call`; code checks only that every name is on the menu and that there are at most
+:data:`MAX_PICKED`, with one repair round. The ask runs it under a clock of its own (:func:`seconds`).
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+from flowfile_core.ai import record, semantic_draft
+from flowfile_core.ai.json_payload import parse_json_payload
+from flowfile_core.ai.providers.base import Message
+from flowfile_core.ai.providers.local import is_on_device
+from flowfile_core.assistant import ask, model
+
+logger = logging.getLogger(__name__)
+
+SURFACE = "assistant_find_tables"
+PROMPT = "assistant_find_tables"
+MAX_TABLES = 20
+MAX_COLUMNS = 12
+LOCAL_MAX_TABLES = 8
+LOCAL_MAX_COLUMNS = 8
+MAX_PICKED = 3
+MAX_TOKENS = 400
+REPAIR_ROUNDS = 1
+PICK_SECONDS = 20.0
+LOCAL_PICK_SECONDS = 60.0
+_SEARCHED = ["dataset", "field", "metric"]
+_REWRITE = (
+    f'Reply with one JSON object: {{"tables": [...]}} naming at most {MAX_PICKED} tables exactly as written under '
+    '## Tables, or {"tables": [], "none": "<why>"} when none fits.'
+)
+
+
+@dataclass(frozen=True)
+class Offered:
+    """A table as the menu shows it: its source for the ask, its accepted description when it may go, the columns
+    listed (kept-back ones left out, cut to the menu's limit), how many more are not listed, how many are kept back,
+    and whether its description was left out for naming a kept-back column."""
+
+    table: ask.TableSource
+    description: str | None
+    columns: list[tuple[str, str]]
+    more: int = 0
+    kept: int = 0
+    description_kept: bool = False
+
+
+@dataclass
+class Picked:
+    """The tables the model named, in its order; none, with its reason when it gave one."""
+
+    tables: list[ask.TableSource] = field(default_factory=list)
+    why: str | None = None
+
+
+@functools.cache
+def system_prompt() -> str:
+    return semantic_draft.system_prompt(PROMPT)
+
+
+def seconds(provider: Any) -> float:
+    """How long the pick may take inside the ask's clock: longer for the on-device model."""
+    return LOCAL_PICK_SECONDS if is_on_device(provider) else PICK_SECONDS
+
+
+def candidate_tables(db: Any, user: Any, question: str, *, limit: int) -> list[ask.TableSource]:
+    """The physical tables kept here that ``user`` may read, in one query: those the ledger's search finds for
+    ``question`` first, then by most recent update, cut at ``limit``."""
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.database.models import CatalogNamespace, CatalogTable
+
+    access = AccessResolver(db, user)
+    query = db.query(CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id, CatalogTable.schema_json).filter(
+        CatalogTable.table_type == "physical", tables_kept_here()
+    )
+    if access.restricted:
+        query = query.filter(CatalogTable.id.in_(access.accessible_ids("catalog_table")))
+    rows = query.order_by(CatalogTable.updated_at.desc(), CatalogTable.id.desc()).all()
+    namespaces = {
+        ns_id: (name, parent_id)
+        for ns_id, name, parent_id in db.query(CatalogNamespace.id, CatalogNamespace.name, CatalogNamespace.parent_id)
+    }
+
+    def path(namespace_id: int | None) -> str | None:
+        if namespace_id not in namespaces:
+            return None
+        name, parent_id = namespaces[namespace_id]
+        above = path(parent_id)
+        return f"{above}.{name}" if above else name
+
+    by_key = {}
+    for row in rows:
+        schema = path(row.namespace_id)
+        by_key[f"{schema}.{row.name}" if schema else row.name] = row
+    found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
+    keys = list(dict.fromkeys([*found, *by_key]))[:limit]
+    return [
+        ask.TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
+        for k in keys
+    ]
+
+
+def _searched(db: Any, user: Any, access: Any, question: str, limit: int) -> list[str]:
+    """The dataset keys of glosslayer's search hits for ``question``, best first; none when it cannot run. Only the
+    keys are read: a hit's name or text never goes on the menu."""
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+
+    try:
+        from glosslayer.ids import SubjectId
+
+        hits = SemanticModelService(db, user, access).view.search(question, kinds=_SEARCHED, limit=limit, for_ai=True)
+        return [key for key in (SubjectId.parse(h["subject"]).dataset for h in hits) if key]
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant find: the semantic search did not run", exc_info=True)
+        return []
+
+
+def _columns(schema_json: str | None) -> list[tuple[str, str]]:
+    try:
+        return [(str(c["name"]), str(c["dtype"])) for c in json.loads(schema_json or "[]")]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return []
+
+
+def menu_for(user: Any, question: str, provider: Any) -> list[Offered]:
+    """The menu for ``question``: the candidates as they may go to ``provider``'s model."""
+    from flowfile_core.catalog.semantic.service import maybe_sync
+    from flowfile_core.database.connection import get_db_context
+
+    local = is_on_device(provider)
+    maybe_sync()
+    with get_db_context() as db:
+        tables = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES)
+        return _offered(db, user, tables, LOCAL_MAX_COLUMNS if local else MAX_COLUMNS)
+
+
+def _offered(db: Any, user: Any, tables: list[ask.TableSource], columns: int) -> list[Offered]:
+    from flowfile_core.catalog.semantic.confidentiality import read_withheld
+
+    withheld = read_withheld(db, [t.id for t in tables])
+    shown = [t for t in tables if not withheld.whole_table(t.id)]
+    kept = {t.id: withheld.names(t.id, [n for n, _ in t.columns]) for t in tables}
+    every = list(dict.fromkeys(name for names in kept.values() for name in names))
+    descriptions = _descriptions(db, user, shown)
+    out = []
+    for t in shown:
+        listed = [(n, d) for n, d in t.columns if n not in kept[t.id]]
+        text = descriptions.get(t.id)
+        named = text is not None and ask.without_kept(text, every) != text
+        described = ask.one_line(text, ask.DESCRIPTION_CHARS) if text is not None and not named else None
+        out.append(Offered(t, described, listed[:columns], max(len(listed) - columns, 0), len(kept[t.id]), named))
+    return out
+
+
+def _descriptions(db: Any, user: Any, tables: list[ask.TableSource]) -> dict[int, str]:
+    """Each table's accepted description, by table id; none when the ledger cannot be read."""
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.semantic import host
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+
+    keyed = {t.qualified_name: t.id for t in tables if host.is_keyable(t.qualified_name)}
+    if not keyed:
+        return {}
+    try:
+        from glosslayer.ids import SubjectId
+
+        view = SemanticModelService(db, user, AccessResolver(db, user)).view
+        subjects = {str(SubjectId.for_dataset(key)): table_id for key, table_id in keyed.items()}
+        found = view.current_many(list(subjects), attributes=["description"])
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant find: the tables' descriptions were not read", exc_info=True)
+        return {}
+    texts = {table_id: (found.get(subject) or {}).get("description") for subject, table_id in subjects.items()}
+    return {table_id: text for table_id, text in texts.items() if isinstance(text, str) and text.strip()}
+
+
+def menu_text(offered: list[Offered]) -> str:
+    """The ``## Tables`` section: per table its name, its description and its columns with their types."""
+    lines = ["## Tables"]
+    for o in offered:
+        name = o.table.qualified_name or o.table.name
+        lines.append(f"- {name}: {o.description}" if o.description else f"- {name}")
+        shown = ", ".join(f"{ask.one_line(n, ask.NAME_CHARS)} ({d})" for n, d in o.columns)
+        more = f", … ({o.more} more)" if o.more else ""
+        lines.append(f"  columns: {shown}{more}" if shown else "  columns: none listed")
+    return "\n".join(lines)
+
+
+def sent_of(offered: list[Offered]) -> record.Sent:
+    """What the menu sent: each table's names and types, its description counted as an approved fact, and the
+    descriptions left out for naming a kept-back column."""
+    from flowfile_core.ai.chart_routes import table_source
+
+    facts = {
+        "descriptions": sum(1 for o in offered if o.description),
+        "kept_back": sum(1 for o in offered if o.description_kept),
+    }
+    return record.Sent(
+        level="structure",
+        sources=[table_source(o.table.qualified_name or o.table.name, len(o.columns), o.kept) for o in offered],
+        facts={key: n for key, n in facts.items() if n},
+    )
+
+
+def read_pick(content: str, offered: list[Offered]) -> tuple[Picked | None, str | None]:
+    """The model's pick when it names only tables on the menu, at most :data:`MAX_PICKED`, or none with why; else
+    what to fix. A name is matched as written, else without regard to case when that finds one table."""
+    payload, _problem = parse_json_payload(content, extract_object=True)
+    if not isinstance(payload, dict):
+        return None, "Your reply was not one JSON object."
+    names = payload.get("tables", [])
+    names = [names] if isinstance(names, str) else names
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None, '"tables" is not a list of table names.'
+    names = [name for name in (n.strip().strip("`").strip() for n in names) if name]
+    if not names:
+        why = payload.get("none")
+        said = ask.one_line(why, ask.MODEL_TEXT_CHARS) if isinstance(why, str) and why.strip() else None
+        return Picked(why=said), None
+    if len(names) > MAX_PICKED:
+        return None, f"You named {len(names)} tables; name at most {MAX_PICKED}."
+    menu = {o.table.qualified_name or o.table.name: o.table for o in offered}
+
+    def on_menu(name: str) -> ask.TableSource | None:
+        same = [t for key, t in menu.items() if key.casefold() == name.casefold()]
+        return menu.get(name) or (same[0] if len(same) == 1 else None)
+
+    found = [on_menu(n) for n in names]
+    off = [ask.one_line(n, ask.NAME_CHARS) for n, t in zip(names, found, strict=True) if t is None]
+    if off:
+        return None, f"Not on the list under ## Tables: {', '.join(off)}."
+    return Picked(tables=list({t.id: t for t in found if t is not None}.values())), None
+
+
+async def pick(
+    provider: Any, question: str, offered: list[Offered], *, user_id: int, usage: dict[str, int], calls: list[str]
+) -> Picked:
+    """The model's pick of the menu's tables for ``question``; nothing picked when no reply passes after the repair
+    round. Each call is named ``find`` in ``calls`` and counted in ``usage``."""
+    messages = [
+        Message(role="system", content=system_prompt()),
+        Message(role="user", content=f"{menu_text(offered)}\n## Question\n{question}"),
+    ]
+    for attempt in range(REPAIR_ROUNDS + 1):
+        calls.append("find")
+        content = await model.call(
+            provider,
+            messages,
+            surface=SURFACE,
+            max_tokens=MAX_TOKENS,
+            user_id=user_id,
+            usage=usage,
+            response_format={"type": "json_object"},
+        )
+        picked, problem = read_pick(content, offered)
+        if picked is not None:
+            return picked
+        if attempt < REPAIR_ROUNDS:
+            messages = semantic_draft.repair_turn(messages, content, f"{problem} {_REWRITE}")
+    return Picked()

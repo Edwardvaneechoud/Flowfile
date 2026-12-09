@@ -66,6 +66,12 @@ metric again. A metric name matched by closeness, or one row of nothing under a 
 pick that fills its own ``LIMIT`` is part of its answer. Anything less falls through to step 2 as if nothing had been
 tried but for the call, which ``sent.calls`` names ``metric``.
 
+A question that names no file or table and asks for ``find_tables``, not a follow-up, first has the assistant pick
+its tables from a menu of the catalog's (:mod:`find_tables`: names, types and accepted descriptions, nothing kept from
+AI), in calls ``sent.calls`` names ``find``. The tables picked are the request's tables from then on, as if the person
+had named them, and the task keeps them as ``picked``; none picked ends with ``no_table_found``. ``sent`` lists the
+menu's tables beside the ones the ask read.
+
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
 With values off, the literals in those lines are masked (:func:`without_literals`) and the assumptions left out, since
@@ -176,6 +182,7 @@ REASONS: dict[str, tuple[str, str]] = {
         "The code counts a column that is empty in some rows, so the number is not the row count.",
         "Ask again, naming a column that is never empty.",
     ),
+    "no_table_found": ("No table fits the question.", "Add a table to the question, or name the one to use."),
 }
 """Each reason's message and next step, as the person reads them."""
 
@@ -346,13 +353,14 @@ def earlier(found: tasks.Followed) -> Earlier:
 @dataclass
 class AskRequest:
     """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer.
-    ``send_values`` left out means no values."""
+    ``send_values`` left out means no values. ``find_tables``: with no file or table, the assistant picks the tables."""
 
     question: str
     files: list[str] = field(default_factory=list)
     tables: list[TableSource] = field(default_factory=list)
     send_values: bool | None = None
     follows: Earlier | None = None
+    find_tables: bool = False
 
 
 @dataclass
@@ -410,7 +418,8 @@ class _About:
 
 @dataclass
 class Outcome:
-    """What an ask came to, filled in as it goes, so a run stopped by the clock still keeps what it sent."""
+    """What an ask came to, filled in as it goes, so a run stopped by the clock still keeps what it sent. ``picked``:
+    the tables the assistant chose, when it chose them; ``offered``: what its menu of tables sent."""
 
     outcome: str | None = None
     reason: str | None = None
@@ -434,6 +443,8 @@ class Outcome:
     examples_used: int = 0
     sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
+    picked: list[dict[str, Any]] | None = None
+    offered: record.Sent | None = None
 
     def abstain(self, reason: str, detail: str | None = None) -> Outcome:
         self.outcome, self.reason, self.detail = "abstain", reason, detail
@@ -470,6 +481,11 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
     o = outcome or Outcome()
     o.follows = request.follows.task_id if request.follows is not None else None
+    if request.find_tables and not request.tables and not request.files and request.follows is None:
+        found = await _find_tables(o, provider, request.question, user)
+        if found is None:
+            return o
+        request.tables = found
     sources = sources_of(request)
     o.tables = [s.shown for s in sources]
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
@@ -570,6 +586,48 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     if o.rows is not None and o.rows.height and o.code is not None:
         o.notes += await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
     return o
+
+
+async def _find_tables(o: Outcome, provider: Any, question: str, user: Any) -> list[TableSource] | None:
+    """The tables the assistant picks for a question that names none (:mod:`find_tables`), kept as ``picked``;
+    ``None``, with ``o`` abstained, when no table fits, the pick's own clock stops or the model cannot be reached."""
+    from flowfile_core.assistant import find_tables
+
+    offered = await asyncio.to_thread(find_tables.menu_for, user, question, provider)
+    if not offered:
+        o.abstain("no_table_found")
+        return None
+    o.offered = find_tables.sent_of(offered)
+    try:
+        picked = await asyncio.wait_for(
+            find_tables.pick(provider, question, offered, user_id=user.id, usage=o.usage, calls=o.sent.calls),
+            find_tables.seconds(provider),
+        )
+    except TimeoutError:
+        o.abstain("timeout")
+        return None
+    except model.ModelUnavailable as exc:
+        o.abstain("model_unavailable", str(exc))
+        return None
+    if not picked.tables:
+        o.model_said = picked.why
+        o.abstain("no_table_found")
+        return None
+    o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
+    return picked.tables
+
+
+def _with_offered(sent: record.Sent, offered: record.Sent | None) -> record.Sent:
+    """What was sent, with the tables the menu of tables offered that the ask did not read, and its facts counted."""
+    if offered is None:
+        return sent
+    named = {source["name"] for source in sent.sources}
+    sent.sources += [source for source in offered.sources if source["name"] not in named]
+    for key, n in offered.facts.items():
+        sent.facts[key] = sent.facts.get(key, 0) + n
+    if sent.level == "nothing":
+        sent.level = offered.level
+    return sent
 
 
 def _flowframe_code(code: str) -> bool:
@@ -2997,13 +3055,14 @@ def _keep(task_id: int, o: Outcome) -> None:
         "metric_query": o.metric_query if answered else None,
         "checked_before": o.checked_before,
         "examples_used": o.examples_used,
+        **({"picked": o.picked} if o.picked is not None else {}),
     }
     tasks.finish(
         task_id,
         outcome=o.outcome or "abstain",
         state=state,
         result=_result(o.rows, o.truncated, o.detail),
-        sent=o.sent,
+        sent=_with_offered(o.sent, o.offered),
         usage=o.usage,
         code=o.code,
         payload=o.payload,

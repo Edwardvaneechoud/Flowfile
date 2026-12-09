@@ -3,7 +3,8 @@ sharing is on, for a signed-in person. No trailing slashes, and never a 401 of t
 
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
-``follows`` it changes the caller's earlier answer (:func:`ask.earlier`). ``GET /tasks``
+``follows`` it changes the caller's earlier answer (:func:`ask.earlier`), over that answer's sources when it names
+none; with ``find_tables`` and no source the assistant picks the tables (:mod:`find_tables`). ``GET /tasks``
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 ``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
@@ -112,7 +113,8 @@ class OpenedOut(BaseModel):
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
-    answer this question changes."""
+    answer this question changes; with no file and no table it asks over that answer's own. ``find_tables``: with no
+    file and no table, the assistant picks the tables (:mod:`find_tables`)."""
 
     question: str = Field(min_length=1, max_length=2000)
     files: list[str] = Field(default_factory=list)
@@ -121,9 +123,13 @@ class AskIn(BaseModel):
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     follows: str | None = Field(default=None, min_length=1, max_length=64)
+    find_tables: bool = False
 
 
-def _followed(user_id: int, task_uuid: str) -> ask.Earlier:
+_NO_SOURCE = "Name a file or a catalog table to ask about."
+
+
+def _followed(user_id: int, task_uuid: str) -> tasks.Followed:
     """The caller's finished answer a follow-up changes; 404 another person's or none, 422 not an answer, 409 not
     finished."""
     found = tasks.followed(user_id, task_uuid)
@@ -133,7 +139,7 @@ def _followed(user_id: int, task_uuid: str) -> ask.Earlier:
         raise HTTPException(status_code=422, detail="Only an answer to a question can be followed up.")
     if found.status != "done":
         raise HTTPException(status_code=409, detail="The answer this question follows is not finished yet.")
-    return ask.earlier(found)
+    return found
 
 
 def _checked_file(path: str, user_id: int) -> str:
@@ -150,15 +156,27 @@ def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
 
 
 def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
-    """The sources and the provider checked, and the task written, on one session closed before the model call."""
-    follows = _followed(user.id, body.follows) if body.follows is not None else None
+    """The sources and the provider checked, and the task written, on one session closed before the model call. A
+    follow-up naming no source takes the followed answer's, in their stored order."""
+    found = _followed(user.id, body.follows) if body.follows is not None else None
+    table_ids, paths = body.table_ids, body.files
+    if found is not None and not table_ids and not paths:
+        table_ids = [int(t["table_id"]) for t in found.tables if t.get("table_id") is not None]
+        paths = [t["path"] for t in found.tables if t.get("path")]
+        if not table_ids and not paths:
+            raise HTTPException(status_code=422, detail=_NO_SOURCE)
     with get_db_context() as db:
-        tables = [_table_source(db, user, table_id) for table_id in body.table_ids]
-        files = [_checked_file(path, user.id) for path in body.files]
+        tables = [_table_source(db, user, table_id) for table_id in table_ids]
+        files = [_checked_file(path, user.id) for path in paths]
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=ask.SURFACE)
         task = tasks.create_for(db, owner_id=user.id, kind="ask", request=body.model_dump(), provider=provider)
         request = ask.AskRequest(
-            question=body.question, files=files, tables=tables, send_values=body.send_values, follows=follows
+            question=body.question,
+            files=files,
+            tables=tables,
+            send_values=body.send_values,
+            follows=ask.earlier(found) if found is not None else None,
+            find_tables=body.find_tables,
         )
         return task.id, task.task_uuid, provider, request
 
@@ -169,13 +187,14 @@ async def ask_route(
 ) -> dict[str, Any]:
     """Start an ask; answers ``{id, status}`` and runs the ask after the response.
 
-    422 no source, more than six, or a file that is not CSV, Excel or Parquet · 404 unknown provider or table ·
-    403 a table or file the caller may not read · 409 ``AI_NOT_SET_UP`` · 503 AI off · 404 where sharing is on.
-    With ``follows``: 404 no such answer of the caller's · 422 not an answer · 409 not finished.
+    422 no source without ``find_tables`` or ``follows``, more than six, or a file that is not CSV, Excel or Parquet ·
+    404 unknown provider or table · 403 a table or file the caller may not read · 409 ``AI_NOT_SET_UP`` · 503 AI off ·
+    404 where sharing is on. With ``follows``: 404 no such answer of the caller's · 422 not an answer, or no source
+    named and none kept with it · 409 not finished.
     """
     count = len(body.files) + len(body.table_ids)
-    if count == 0:
-        raise HTTPException(status_code=422, detail="Name a file or a catalog table to ask about.")
+    if count == 0 and body.follows is None and not body.find_tables:
+        raise HTTPException(status_code=422, detail=_NO_SOURCE)
     if count > ask.MAX_SOURCES:
         raise HTTPException(status_code=422, detail=f"Ask about at most {ask.MAX_SOURCES} files and tables at once.")
     task_id, task_uuid, provider, request = await asyncio.to_thread(_prepare, current_user, body)

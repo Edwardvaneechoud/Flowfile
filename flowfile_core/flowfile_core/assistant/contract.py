@@ -25,13 +25,15 @@ REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
         "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match", "count_skips_empty",
+        "no_table_found",
     }
 )  # fmt: skip
 """Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
 no usable summary or questions. ``code_check``: code the check before the run refused, as it could state a wrong
 number without saying so. ``no_rows_match``: the last aggregate, not a count, read no rows, so its 0 or empty value is
 no answer (a count's 0 is). ``count_skips_empty``: a total count of a column that is empty in some of the rows it
-counts, so it is not the number of rows."""
+counts, so it is not the number of rows. ``no_table_found``: a question that named no table, for which the assistant
+found no table that fits."""
 
 NOTE_KINDS: frozenset[str] = frozenset(
     {"rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading", "empty", "assumption", "shown"}
