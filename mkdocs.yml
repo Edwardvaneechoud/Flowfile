@@ -217,6 +217,7 @@ nav:
 
   - AI Assistant:
     - ai/index.md
+    - The Assistant: ai/assistant.md
     - Provider Setup: ai/providers.md
 
   - Deploy & Operate:

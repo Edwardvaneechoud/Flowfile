@@ -1,8 +1,8 @@
 # AI Integration Architecture
 
-This page is the developer's tour of the AI subsystem under `flowfile_core/flowfile_core/ai/` and `flowfile_frontend/src/renderer/app/features/ai/`. Read [AI Assistant](../ai/index.md) and [Provider Setup](../ai/providers.md) first if you need user-facing context.
+This page is the developer's tour of the AI subsystem under `flowfile_core/flowfile_core/ai/`, the assistant built on it under `flowfile_core/flowfile_core/assistant/`, and their frontend under `flowfile_frontend/src/renderer/app/features/ai/` and `features/assistant/`. Read [AI Assistant](../ai/index.md), [The Assistant](../ai/assistant.md) and [Provider Setup](../ai/providers.md) first if you need user-facing context.
 
-The AI integration is organised in five layers: **routes** translate HTTP into Pydantic shapes, **sessions/context** hold per-run state and assemble prompts, the **planner** runs the agent loop, **tools** validate and stage graph edits, and **providers** abstract the LLM. A handful of cross-cutting modules — feature flag, prompt log, scheduler, audit, safety — wrap the whole thing.
+The AI integration is organised in five layers: **routes** translate HTTP into Pydantic shapes, **sessions/context** hold per-run state and assemble prompts, the **planner** runs the agent loop, **tools** validate and stage graph edits, and **providers** abstract the LLM. A handful of cross-cutting modules — feature flag, prompt log, scheduler, audit, safety — wrap the whole thing. Across all of them, every AI place goes through the same shared pieces (see [One way of doing AI](#one-way-of-doing-ai)): one call, one data rule, one record, one node policy, one frame on screen. A new AI feature uses them; it does not add its own copy.
 
 ---
 
@@ -10,9 +10,18 @@ The AI integration is organised in five layers: **routes** translate HTTP into P
 
 ```
 flowfile_core/flowfile_core/ai/
-├── routes.py                     # Aggregates all sub-routers; flag gate
-├── feature_flag.py               # FEATURE_FLAG_AI dependency
+├── routes.py                     # Aggregates all sub-routers; flag gate; GET /ai/data_policy
+├── feature_flag.py               # FEATURE_FLAG_AI dependency, send_data_allowed()
 ├── admin_routes.py               # POST /system/feature_flags/ai
+│
+├── call.py                       # resolve, ask_model, ask_json, stream_model; AiNotSetUp (409)
+├── data_rule.py                  # may_send_values, withheld_for, kept_columns, settings_without_values
+├── record.py                     # The AI record: one row per request (assistant_tasks)
+├── place_record.py               # write_record / open_record / close_record / write_after
+├── record_routes.py              # /ai/records/{id}/verdict, DELETE /ai/records/{id}
+├── node_policy.py                # What the AI may do to a node, per type, operation, surface
+├── json_payload.py               # The one tolerant JSON parser
+├── assist_stream.py              # Shared streaming + record for the assist places
 │
 ├── chat_routes.py                # /ai/chat/stream + /ai/chat/preview
 ├── agent_routes.py               # /ai/agent/* (start/resume/followup/abort/state)
@@ -37,7 +46,8 @@ flowfile_core/flowfile_core/ai/
 ├── suggest_next_node.py          # Ghost-node suggestions
 │
 ├── agents/
-│   ├── planner.py                # run_planner_session — the agent loop
+│   ├── planner/                  # run_planner_session — the agent loop (loop.py and its helpers)
+│   ├── one_call.py               # The one-call path: a strong model rewrites the flow as a script
 │   ├── copilot.py                # Chat surface helpers
 │   ├── assist.py                 # Inline / cmd_k assist helpers
 │   └── live_observation.py       # agent_live runtime feedback
@@ -48,7 +58,7 @@ flowfile_core/flowfile_core/ai/
 │   └── mentions.py               # @flow / @node:id parsing
 │
 ├── tools/
-│   ├── executor.py               # execute_tool_call dispatcher
+│   ├── executor/                 # execute_tool_call dispatcher and its handlers
 │   ├── registry.py               # build_tool_catalog (per-surface narrowing)
 │   ├── graph_ops.py              # add_*, connect, delete_*
 │   ├── schema_ops.py              # update_column_*
@@ -68,11 +78,15 @@ flowfile_core/flowfile_core/ai/
 │   ├── google.py                 # GoogleProvider
 │   ├── groq.py                   # GroqProvider
 │   ├── openrouter.py             # OpenRouterProvider
-│   └── ollama.py                 # OllamaProvider
+│   ├── ollama.py                 # OllamaProvider
+│   ├── local.py                  # LocalProvider (the on-device model)
+│   ├── strength.py               # strength_of(provider, model) -> "strong" | "small"
+│   └── endpoints.py              # Where a provider may send prompts on a shared server
 │
 ├── prompts/                      # Markdown system prompts
-│   ├── base.md, copilot.md, planner.md, assist.md
-│   └── stage_{plan,classify,pick_type,pick_upstream,fill_settings,verify_completion}.md
+│   ├── base.md, copilot.md, planner.md, assist.md, agent_one_call.md, code_build.md
+│   ├── assistant_{ask,profile,paste,fact}.md
+│   └── stage_{plan,classify,pick_type,pick_upstream,fill_settings,fill_settings_live,verify_completion}.md
 │
 ├── diff.py                       # GraphDiff, bundle_staged_results, apply_diff
 ├── diff_store.py                 # Diff persistence
@@ -82,6 +96,20 @@ flowfile_core/flowfile_core/ai/
 ├── scheduler.py                  # Per-provider RPM/RPD scheduler
 ├── prompt_log.py                 # Daily JSONL prompt log
 └── replay_buffer.py              # Per-session replay buffer
+
+flowfile_core/flowfile_core/assistant/   # imports ai/; ai/ never imports assistant/
+├── routes.py                     # /ai/assistant: ask, profile, tasks, open, rerun, verdict (404 where sharing is on)
+├── build_routes.py               # /ai/assistant/fix_run, /ai/assistant/paste_flow
+├── knowledge_routes.py           # /ai/assistant/tasks/{id}/knowledge, fact/draft, fact, remember
+├── ask.py                        # A question over files and catalog tables
+├── sandbox.py                    # Builds model-written FlowFrame code and runs it where nothing is written
+├── render.py                     # The sentence, written by code from the result rows
+├── knowledge.py                  # Facts and joins from a judged answer, into the semantic model
+├── profile.py                    # "What's in this table?"
+├── fix_run.py, paste_flow.py     # Explain and fix; paste SQL or Python
+├── tasks.py                      # The assistant's rows, written through ai/record.py
+├── contract.py                   # Kinds, outcomes, shapes, reasons, note kinds (plain sets)
+└── model.py                      # The assistant's call and clock, over ai/call.py
 ```
 
 Frontend mirror:
@@ -90,21 +118,25 @@ Frontend mirror:
 flowfile_frontend/src/renderer/app/
 ├── api/ai.api.ts                              # Axios client for /ai/*
 ├── stores/
-│   ├── ai-store.ts                            # Chat drawer + mode toggle
+│   ├── ai-settings-store.ts                   # Device-wide AI settings: providers, picks, sendsData, aiDisabled
+│   ├── ai-store.ts                            # The assistant's chat, per flow, and the mode
+│   ├── assistant-{ask,fix,paste}-store.ts     # Ask your data, Explain and fix, Paste
 │   ├── ai-agent-store.ts                      # Agent session state + events
 │   ├── ai-autocomplete-store.ts               # Formula/join suggestions
 │   ├── ai-command-palette-store.ts            # Cmd+K state
 │   ├── ai-diff-store.ts                       # Pending diffs
 │   └── ai-ghost-node-store.ts                 # Ghost-node suggestions
 ├── features/ai/
-│   ├── AiAssistant.vue                        # Drawer (chat + agent panel)
-│   ├── AiAgentRun.vue / AiAgentEvent.vue
+│   ├── AiAssistant.vue                        # The dock's Assistant mode (chat, agent, Simple build)
+│   ├── AiAgentRun.vue / AiAgentEvent.vue / agentProgress.ts
 │   ├── AiCommandPalette.vue
 │   ├── AiInlineActions.vue
-│   ├── AiDiffPanel.vue / AiDiffPreview.vue
+│   ├── AiDiffPanel.vue / AiDiffPreview.vue / StagedCodeBlock.vue / stagedCode.ts
 │   ├── AiGhostNode.vue
 │   ├── AiMentionAutocomplete.vue / mentionVocabulary.ts
-│   └── markdown.ts (+ test)
+│   └── frame/                                 # AiResultFrame, VerdictThumbs, AiNotSetUp, aiError, sentLine, modelLine
+├── features/assistant/                        # AssistantDock (mounted once in AppLayout), AskPanel, AnswerCard,
+│                                              # AnswerKnowledge, FixRunCard, PasteCard, pageContext, contextCheck
 └── views/AiSettingsView/                      # Settings → AI page: ProvidersPanel (BYOK + OnDeviceProviderRow), AssistantPanel
 ```
 
@@ -133,6 +165,71 @@ flowchart TD
 ```
 
 The agent loop calls into both **tools** (to stage graph edits) and **providers** (to ask the LLM what to do next). Sessions and context are read by both routes (for setup) and the planner (during the loop).
+
+---
+
+## One way of doing AI
+
+Every AI place — the `KINDS` in `ai/record.py`, from the assistant's ask to the ghost-node suggestions — is built from the same pieces, and each piece carries one rule. A new place uses them rather than a copy of its own.
+
+### The call: `ai/call.py`
+
+- **`resolve(db, user_id, *, provider, model, surface)`** is the one rule for the provider and model: the named provider (an unknown name is a `404`; Ollama only with a saved row; a named provider with no key is not set up), else the first configured provider in `PROVIDERS` order, else the on-device model when it is installed, else **`AiNotSetUp`**. The model is the one sent, else the surface's preset, else the provider's default, through `byok.get_configured_provider`'s order. Where `sharing_enabled()`, the on-device model is started only for an administrator; anyone else gets it only while it runs (`LocalProvider(may_start=False)`).
+- **`AiNotSetUp`** is an `HTTPException`: `409` with `{"code": "AI_NOT_SET_UP", "message": …, "local_available": bool}`. The frontend's `aiError.ts::aiNotSetUp` reads it and `AiNotSetUp.vue` shows the one notice, with the on-device offer when `local_available`.
+- **`ask_model(provider, messages, *, surface, user_id, usage, …)`** is the one call: under the rate-limit scheduler and a time limit (`TIME_LIMIT_SECONDS`, longer for the on-device model), with `surface` and `user_id` passed to the provider so the scheduler and the prompt log name both, the call counted in `usage` before it goes and its tokens after. Any failure is **`ModelUnavailable`**: one sentence and a `reason` (`timeout`, `provider_error`, and from `ask_json` `empty_response`, `parse_error`, `validation_error`), never provider internals.
+- **`ask_json`** is `ask_model` plus `json_payload.parse_json_payload` and at most one repair round; **`stream_model`** is the call streamed, under one time limit for the whole reply.
+
+Nothing calls a provider any other way, and the only call into litellm stays in `providers/_litellm_base.py`, imported lazily.
+
+### The data rule: `ai/data_rule.py`
+
+The one place that decides whether data values go to a model and which columns are kept back.
+
+- **`may_send_values(request_allows)`** is the server's switch (`FLOWFILE_AI_SEND_DATA`, read through `feature_flag.send_data_allowed()`) and the person's together. `None` — a request that does not say — counts as no. It covers every model, the on-device one included. Every request that can send data takes `send_values: bool | None`; the browser sends `useAiSettingsStore().sendsData`.
+- **`withheld_for(db, table_ids)`** wraps `catalog/semantic/confidentiality.py::read_withheld`: the Confidential and Restricted columns, whole tables, and tables whose level could not be read (fail closed). The places that read catalog tables (the ask, the profile, the fact draft, charts, dashboards, the semantic AI) all read `read_withheld`, through this wrapper or directly, before a column's name, value, description or synonym goes into a prompt.
+- **`kept_columns(db, graph)`** / **`flow_kept_columns(graph)`** are the kept-back columns a flow's Catalog Reader nodes read (by id or named in their SQL), with every name the flow derives from one (**`with_derived`**: a rename, an aggregate's new name, a formula's output, a joined copy). **`without_names`** replaces them with the mark `<kept back>` in settings and text. Flow places (chat, the agent, Simple build, the node actions, docgen, lineage, Explain and fix, node code, the palette) ask it, through `context/builder.py::render_prompt_context(send_values=, kept_columns=)` or directly.
+- **`settings_without_values(settings)`** is a node's settings with the data typed into them left out: a Manual Input's rows, a basic filter's values, the literals of every expression field and of code and queries (`mask_literals`, `mask_code`, comments dropped), the node's description, and every list or mapping the rule has no entry for, since what it does not know may hold data.
+- **`error_for_model(error, values, kept)`** is a run's error whole only when values may go and nothing is kept back; otherwise its Polars exception class alone.
+- The marks (`<value>`, `<kept back>`, `<left out>`, `<N rows left out>`) are told by **`is_mark`**. A settings change from the model that holds one keeps the live value at that place, and is refused when there is none (`tools/executor/handlers/update.py::put_back_marks`), so a mark never lands in a node.
+
+Facts people approved in a semantic model go whatever the switch says; a fact that names a kept-back column does not. What went is recorded as the record's `Sent.level`.
+
+### The record: `ai/record.py`, `ai/place_record.py`, `ai/record_routes.py`
+
+- **One row per AI request**, in the table `assistant_tasks` (migration 049; 050 moved the verdict into columns and dropped what nothing wrote). `kind` (one of `KINDS`) and `outcome` (one of `OUTCOMES`) are plain strings checked in code before anything is written, never a database enum, so a new kind needs no migration.
+- **`Sent`** (`level`: `nothing`, `structure` or `values`; `sources` with columns, sampled rows and kept-back columns; the semantic `facts` used; one word per model `calls`) and **`Usage`** (`calls`, `prompt_tokens`, `completion_tokens`, `total_tokens`) are one shape for every place; the frontend's `sentLine.ts` writes the footer from it.
+- Places write through **`place_record`**: `write_record` on the caller's session before the model call, `open_record` on a session of its own, `close_record` / `fail_record` after, and `write_after` for the quick helpers (the answer carries the id at once, a background task writes the row). **A record never makes a place fail**: every write is wrapped, logged and dropped on error.
+- The browser gets the row's uuid as **`record_id`**: a top-level key of a JSON answer, a key of a stream's `done` event, a key of the agent's `complete` event. `diff_routes` calls `record.note_change(diff_id, "accepted" | "rejected")` on the row that staged the change.
+- **Retention.** A row expires `ASSISTANT_CONTENT_DAYS` (30) after it was written, its result rows after `RESULT_HOURS` (24). A verdict on one of the assistant's kinds (`VERDICT_KEEPS`) keeps the row and its scratch flow `KEPT_DAYS` (365) from the verdict; taken back, the row goes back to the 30 days. `forget` deletes a row with its flow, `delete_for_user` runs inside the user delete, `sweep` runs at startup and at most hourly on `create`, `close_interrupted` closes at startup the rows a stopped process left queued or running. Every reader treats a row past `expires_at` as gone.
+- **Where `sharing_enabled()` no record is written**: `create` answers `None`, `write_after` returns no id, so a server sends no `record_id` and shows no thumbs.
+- **Routes** (`record_routes.py`, mounted in `main.py` under `/ai`): `POST /ai/records/{id}/verdict` (`{verdict: "right" | "not_right" | null, note}`; `null` takes it back) and `DELETE /ai/records/{id}`. JWT, the caller's own rows only (another person's is a `404`), behind `FEATURE_FLAG_AI`, no trailing slash.
+
+The record is not the prompt log: it keeps what was sent as `Sent`, never the prompt text.
+
+### The node policy: `ai/node_policy.py`
+
+The one place that decides what an AI may do to a node: a decision (`propose`, `person`, `apply`, `refuse`) per node class, operation (`add`, `update`, `delete`) and surface (`staged`, `live`, `key`). Every AI path reads it: the executor's handlers, the agent's tool catalogs, Simple build (`refused_by_simple_build`, and in code mode `refused_by_code_build`, which also drops every reader of a stored resource), paste (`refused_by_paste`, which lets a Polars Code or SQL Query node through), Live (`live_choice`), Live observation, the one-call path, the assistant's sandbox, and the re-check when a person accepts a diff. Writers and `promise` are refused everywhere, and so is adding a `python_script`; code nodes, `run_flow`, `train_model` and custom nodes are staged for a person and never applied by Live; a type with no row is refused, and a test checks that every registered node type has one (`missing_rows`).
+
+### The canvas agent's path: `ai/agents/one_call.py` and `ai/providers/strength.py`
+
+`strength_of(provider_name, model)` answers `strong` or `small` from a short list of model families (`STRONG_FAMILIES`); any other model, and any model of a provider on the person's own machine (`local`, `ollama`), is `small`. `agent_routes._takes_one_call` sends a staged run with a strong model and no selected nodes down the one-call path: the model gets the canvas as the notebook renders it and answers with the whole script, which passes Simple build's pre-scan and the notebook's exec-free interpreter; `plan_push` turns the difference into editor operations that become one `GraphDiff`, nothing applied. `prepare` raises `FallBack` (one sentence for the person) for a canvas holding a node code mode may not touch, a cell the pre-scan refuses, a canvas too long to rewrite, data values off or a column kept back; a script that does not build after one repair round falls back too, and the staged agent runs instead. Both paths send `started` with `{"path": "one_call" | "staged"}` before the first model call and the same `path` on `complete`. Like `POST /ai/generate`, this path runs outside the notebook's `require_notebook_sync` gate because the pre-scan keeps every catalog lookup without a grant check out of reach.
+
+### The frame on screen: `features/ai/frame/`
+
+Every AI result in the renderer sits in `AiResultFrame.vue` (props `state`, `recordId`, `model`, `sent`, `error`): the waiting, error or not-set-up line, the result in its slot, and one footer line with the model (`modelLine.ts`), what was sent (`sentLine.ts`) and `VerdictThumbs.vue` (Right / Not right, "why" on Not right, the lit thumb again takes it back). `aiError.ts::aiErrorText` is the one place an AI error becomes a sentence; `AiNotSetUp.vue` is the one notice. A place sends the provider and model from `useAiSettingsStore().resolveSurface(surface)` and `send_values` from `sendsData`. A place that gets no `record_id` (a server, an older core) shows the frame without thumbs.
+
+---
+
+## The assistant
+
+`flowfile_core/flowfile_core/assistant/` is the engine behind the dock's **Ask your data**, **What's in this table?**, **Paste SQL or Python** and **Explain and fix**. It imports `ai/`; `ai/` never imports `assistant/`, so whatever every AI place needs lives in `ai/`.
+
+- **Routes** under `/ai/assistant` (`routes.py`, `build_routes.py`, `knowledge_routes.py`, mounted in `main.py`): behind `FEATURE_FLAG_AI`, no trailing slashes, never a `401` of their own, and **every one answers `404` where `sharing_enabled()`** (`routes._desktop_only`, read per request). The frontend shows the features only in desktop mode.
+- **The ask** (`ask.py`): code writes one source line per file or table; each source is read once in the sandbox for its types and, when `may_send_values` allows, a few masked sample rows; kept-back columns are taken out where a source's column list is made; the accepted semantic facts of the tables' schema models go with the prompt; the model writes the new lines only, pre-scanned so it can start no frame of its own; a check before the run refuses code that can state a wrong number without saying so; one repair round with feedback written by code (never a run error's text); `render.render` writes the sentence from the result rows and `_code_notes` the notes beside it. A question over catalog tables first tries the semantic ask's pick of an approved metric. A follow-up sends the earlier question and lines, never the earlier result.
+- **The sandbox** (`sandbox.py`): Simple build's pre-scan with `ff.read_catalog_table` let through, the notebook's clean run on a fresh graph that executes nothing, a positive list of node types and a cap on nodes, a graph that lives for the call (no tab, no feed event, no run record), Performance mode with `commit_sources=False` inside `registry.acting_for`, one capped read, and a wall clock. Its catalog lookups check no grant, so it refuses to run where sharing is on.
+- **The sentence** (`render.py`): the shape comes from the result alone; every number in the sentence is a cell, a count or a difference, each a fact with its place in the sentence; a cell it cannot state refuses the result.
+- **Knowledge** (`knowledge.py`): what a judged answer offers (joins its code made, places a fact can go), `save_fact` and `remember` writing through `SemanticModelService` as the person (AI only drafts the words, `fact_draft` record), and `examples_for` / `same_question` reading the person's answers judged right. Every `glosslayer` import stays in the service.
+- **Tasks** (`tasks.py`) write through `ai/record.py` and read back only the assistant's kinds (`contract.TASK_KINDS`); the short strings it checks are in `contract.py`.
 
 ---
 
@@ -189,8 +286,19 @@ So every AI endpoint inherits the gate without per-route boilerplate. The Mutabl
 | `/ai/providers/{name}` | DELETE | — | `204` | `byok_routes.py` |
 | `/ai/providers/{name}/test` | POST | — | `ProviderTestResult` | `byok_routes.py` |
 | `/system/feature_flags/ai` | POST/GET | `FeatureFlagState` | `FeatureFlagState` | `admin_routes.py` |
+| `/ai/data_policy` | GET | — | `{send_data_allowed}` | `routes.py` |
+| `/ai/records/{id}/verdict` | POST | `VerdictIn` | `RecordOut` (or `null`) | `record_routes.py` |
+| `/ai/records/{id}` | DELETE | — | `204` | `record_routes.py` |
+| `/ai/assistant/ask`, `/profile` | POST | `AskIn`, `ProfileIn` | `StartedOut` (the task runs after the response) | `assistant/routes.py` |
+| `/ai/assistant/tasks`, `/tasks/{id}` | GET | — | `list[TaskLine]`, `TaskOut` | `assistant/routes.py` |
+| `/ai/assistant/tasks/{id}/open`, `/rerun`, `/verdict` | POST | — / — / `VerdictIn` | `OpenedOut`, `TaskOut` | `assistant/routes.py` |
+| `/ai/assistant/tasks/{id}/knowledge` | GET | — | `KnowledgeOut` | `assistant/knowledge_routes.py` |
+| `/ai/assistant/tasks/{id}/fact/draft`, `/fact`, `/remember` | POST | `DraftIn`, `FactIn`, `RememberIn` | `DraftOut`, `SavedOut` | `assistant/knowledge_routes.py` |
+| `/ai/assistant/fix_run`, `/paste_flow` | POST | `FixRunIn`, `PasteIn` | `FixRunOut`, `PasteOut` | `assistant/build_routes.py` |
 
 Streaming endpoints emit Server-Sent Events with a 15-second keepalive frame so the connection survives long thinking. See `streaming.py`.
+
+The record and assistant routers are mounted in `main.py` beside the aggregate router, each with `require_ai_enabled` of its own. Every `/ai/assistant` route answers `404` where `sharing_enabled()`. Every route that resolves a provider answers `409 AI_NOT_SET_UP` when nothing can answer, and an AI answer that wrote a record carries its `record_id`.
 
 ---
 
@@ -246,7 +354,7 @@ Per-vendor subclasses override class-level fields:
 
 ## BYOK and model resolution
 
-`flowfile_core/flowfile_core/ai/byok.py::get_configured_provider(db, user_id, provider, *, surface=None, model=None)` is the runtime entry point that downstream code calls when it needs a configured `Provider`. The resolution rules:
+Routes do not call this layer themselves: they call `call.resolve` ([The call](#the-call-aicallpy)), which picks the provider and hands a named one to `flowfile_core/flowfile_core/ai/byok.py::get_configured_provider(db, user_id, provider, *, surface=None, model=None)`. The resolution rules inside it:
 
 **Credential lookup.** `get_provider_credential(db, user_id, provider)` returns the (encrypted) credential row. If a row exists, the API key is decrypted via Fernet, `api_base` is read from the row, and `cred.default_model` is consulted.
 
@@ -263,7 +371,7 @@ Steps 3 and 4 make multi-model curation work for OpenRouter and similar provider
 
 **Env-var fallback.** If no credential row exists, `provider_factory(name)` is called with no `api_key` / `api_base`; litellm picks up the standard env var (e.g., `ANTHROPIC_API_KEY`). `detect_env_fallback(provider)` exists separately so `GET /ai/providers` can show users the distinction between "configured via key" and "configured via env" in the UI.
 
-**Failure mode.** `ProviderNotConfiguredError` is raised only when the provider is *completely* unset — no row, no env var, and not Ollama (which has a sensible `default_api_base`).
+**Failure mode.** `ProviderNotConfiguredError` is raised when the provider is *completely* unset — no row, no env var, and not Ollama (which has a sensible `default_api_base`) — and, where sharing is on, for a stored `api_base` whose owner is not an administrator and for a non-administrator who would use a class default address (Ollama's, on the server itself). `call.resolve` turns it into `AiNotSetUp`. `providers/endpoints.py` checks a stored address when it is saved and again before each call on a server; on a desktop neither check runs.
 
 Credentials live in `flowfile_core.ai.credentials`. The DB row is keyed `(user_id, provider)`. The encrypted key is stored in the secrets table; the credential row carries `api_key_secret_id`. Deletion drops both atomically.
 
@@ -311,7 +419,7 @@ Sessions are persisted via `session_store.py`. The default repo is in-memory; a 
 `context/builder.py::render_prompt_context(flow, pinned_node_ids, surface, samples_mode)` produces:
 
 - A **system prompt** assembled from `prompts/base.md` plus the surface-specific overlay (`prompts/copilot.md`, `prompts/planner.md`, `prompts/stage_*.md`).
-- A **user message** containing a deterministic JSON-markdown rendering of the flow: every node's id, type, settings, predicted output schema, plus optional sample rows. The walk is BFS upstream from pinned nodes (or the whole flow when nothing is pinned), bounded by `context/budget.py`'s token budget.
+- A **user message** containing a deterministic JSON-markdown rendering of the flow: every node's id, type, settings, predicted output schema, plus optional sample rows. The walk is BFS upstream from pinned nodes (or the whole flow when nothing is pinned), bounded by `context/budget.py`'s token budget. `send_values=False` sends no sample rows and each node's settings through `data_rule.settings_without_values`; `kept_columns` (by default `data_rule.flow_kept_columns(graph)`) replaces the kept-back names and sends no sample rows either.
 
 `context/mentions.py` parses `@flow` and `@node:42` references in user messages; mentions become pin signals for the BFS.
 
@@ -347,7 +455,7 @@ PlannerEventName = Literal[
 
 ### Three surfaces
 
-The `surface` field on the start request picks the loop shape. Note: the **backend default** on `POST /ai/agent/start` is `"agent_staged"`, but the **frontend default** (a device-wide preference under Settings → AI → Assistant, persisted in localStorage) is `"agent_live"` — that's the one most user sessions land on unless explicitly switched. A request with `surface="agent_complex"` against a `supports_tools=False` model returns `422` at validation.
+The `surface` field on the start request picks the loop shape. The backend default on `POST /ai/agent/start` and the frontend default (a device-wide preference under Settings → AI → Assistant, persisted in localStorage) are both `"agent_staged"`. A staged run with a strong model and no selected nodes first takes the [one-call path](#the-canvas-agents-path-aiagentsone_callpy-and-aiprovidersstrengthpy). A request with `surface="agent_complex"` against a `supports_tools=False` model returns `422` at validation.
 
 **`agent_staged`.** The big idea: smaller models can't reliably function-call against a wide tool catalog. Solution: expose **one tool per LLM round** so each round is a tightly-scoped enum / shape decision. Mode is `"stage"` — proposals accumulate and are bundled into a `GraphDiff` for accept/reject. State machine:
 
@@ -367,7 +475,7 @@ plan ──▶ classify ─[op_kind=add]──▶ pick_type ──▶ pick_upstr
 
 **`agent_complex`.** Single-shot, full tool catalog in one call. Best for big models (Sonnet, Opus, GPT-4.1, Gemini Pro). The state machine field is unused; the planner runs each round as a free-form tool-using turn. Same `mode="stage"` and accept/reject GraphDiff flow as `agent_staged`. Higher rate-limit pressure, fewer round-trips.
 
-**`agent_live`.** Same state machine as `agent_staged`, but `mode="apply"` — each tool call **mutates the live graph immediately**, the affected subgraph is run (Performance) or a sample is evaluated (Development), and the runtime observation is fed back as the next tool reply. On runtime failure the just-added node is auto-deleted and the LLM retries up to `max_retries_per_step`. **There is no bundled `staged_results` GraphDiff and no accept/reject step** — `applied_results` on the session is the record of truth, and the canvas itself is the running record. This is the variant the frontend defaults to.
+**`agent_live`.** Same state machine as `agent_staged`, but `mode="apply"` — each tool call the node policy lets Live apply (`node_policy.live_choice`) **mutates the live graph immediately**, the affected subgraph is run (Performance) or a sample is evaluated (Development), and the runtime observation is fed back as the next tool reply; sample rows go only when `may_send_values` allows. On runtime failure the just-added node is auto-deleted and the LLM retries up to `max_retries_per_step`. A step Live may not apply (a code node, a stored-resource reader, a flow output or API response, a delete, a read of a file neither on the canvas nor in the person's request) is staged, and those steps become the `GraphDiff` the run ends with; `applied_results` on the session records what was applied.
 
 ### Session lifecycle
 
@@ -379,7 +487,7 @@ Followups: after `complete` or `awaiting_user_input`, the user can send another 
 
 ## Tool execution
 
-`flowfile_core/flowfile_core/ai/tools/executor.py::execute_tool_call(tool_name, tool_args, mode, ...)` is the single entry point for every tool the LLM emits. It dispatches by the tool-name domain prefix:
+`flowfile_core/flowfile_core/ai/tools/executor/` (`execute_tool_call(tool_name, tool_args, mode, ...)`) is the single entry point for every tool the LLM emits. It dispatches by the tool-name domain prefix:
 
 | Domain | Operations | Handler |
 |--------|------------|---------|
@@ -415,6 +523,8 @@ class ToolExecutionResult(BaseModel):
 
 The executor rejects rather than passes through certain shapes:
 
+- Anything the [node policy](#the-node-policy-ainode_policypy) refuses for that node type, operation and surface (`node_policy.refusal_detail` is the message).
+- A Live add onto an id already on the canvas. A settings change always lands on the node its call names: the call's flow and node ids are written over any ids inside the settings, and accepting a staged change whose settings name another node is refused.
 - `polars_code` bodies containing `import` statements (security boundary — the kernel runtime is sandboxed but Flowfile-level bans are clearer).
 - Node settings that fail Pydantic validation (with a fully-formed error message including the JSON path and an example payload pulled from `tools/node_docs.py::NODE_AGENT_PAYLOAD_EXAMPLES`).
 - Sink nodes used as upstreams (`_detect_sink_upstreams` / `_format_sink_upstream_refusal`).
@@ -455,7 +565,7 @@ class GraphDiff(BaseModel):
 
 ## Audit, safety, scheduler
 
-**Audit** (`audit.py`). Every tool call records an `AuditEvent` (`session_id`, `user_id`, `tool_name`, `result_status`, `provider`, `model`, redacted args). Used for compliance, replay, and the per-session activity log in the UI.
+**Audit** (`audit.py`). Every tool call records an `AuditEvent` (`session_id`, `user_id`, `tool_name`, `result_status`, `provider`, `model`, redacted args), as do the semantic AI calls and the intent router, in every mode. It is separate from the [AI record](#the-record-airecordpy-aiplace_recordpy-airecord_routespy), which keeps one row per request on a single-user install only.
 
 **Safety** (`safety.py`). `scrub_value_regex(value)` runs a configurable set of regexes for common PII patterns (emails, credit cards, SSNs, etc.) and replaces matches with markers. Also exposes `prepare_samples(...)` which the agent uses when `samples_mode="regex"` to scrub sample rows before they're shown to the LLM.
 
@@ -465,7 +575,7 @@ class GraphDiff(BaseModel):
 
 ## Prompt logging (debug)
 
-`prompt_log.py` is the dev-mode "what did the model actually see?" hatch. Off by default in production.
+`prompt_log.py` is the dev-mode "what did the model actually see?" hatch. Off by default, also in production. When it is off, Flowfile still keeps the [AI record](#the-record-airecordpy-aiplace_recordpy-airecord_routespy) on a single-user install: what was sent as a summary, never the prompt text.
 
 **Enable** (env vars on the core process):
 
@@ -523,7 +633,7 @@ class RouteResponse(BaseModel):
     reason: str
 ```
 
-The chat drawer's *Auto* mode hits `POST /ai/route` first, then dispatches to `/ai/chat/stream` or `/ai/agent/start` based on the result. Failure (timeout, parse error) defaults to `"chat"` — auto-promotion is a convenience, not a correctness requirement.
+The assistant's *Auto-agent* mode hits `POST /ai/route` first, then dispatches to `/ai/chat/stream` or `/ai/agent/start` based on the result. Failure (timeout, parse error) defaults to `"chat"` — auto-promotion is a convenience, not a correctness requirement.
 
 ---
 
@@ -531,24 +641,27 @@ The chat drawer's *Auto* mode hits `POST /ai/route` first, then dispatches to `/
 
 The frontend is Vue 3 + Pinia. The store / component split:
 
-- **`stores/ai-store.ts`** — chat drawer state, mode toggle (Chat / Auto / Agent), in-flight stream handle, message history.
+- **`stores/ai-settings-store.ts`** — the device-wide AI settings (localStorage `flowfile.ai.settings.v1`): providers, the main pick, per-task picks (`surfaceModels`, read through `resolveSurface(surface)` and `requestFor(surface)`), the data switch (`shareData`, the server's `sendDataAllowed` from `GET /ai/data_policy`, and `sendsData`, both together), the agent variant (default `agent_staged`), the on-device model's status, and `aiDisabled`, the one flag every AI place reads after a 503.
+- **`stores/ai-store.ts`** — the assistant's chat, kept per flow (`flowfile.ai.chat.v1.<flow id>`), the mode (Chat / Auto-agent / Agent / Simple build), in-flight stream handle, and the dock's page context.
+- **`stores/assistant-ask-store.ts`**, **`assistant-fix-store.ts`**, **`assistant-paste-store.ts`** — Ask your data, Explain and fix, Paste SQL or Python, over `api/assistant.api.ts`.
 - **`stores/ai-agent-store.ts`** — agent session id, current `stage` / `picked_op_kind` / `picked_node_type`, event timeline, staged diff id. Also handles SSE subscription, including reconnect on cold-start.
 - **`stores/ai-diff-store.ts`** — pending diffs by id, accept/reject actions.
 - **`stores/ai-autocomplete-store.ts`** — formula / join-key suggestion cache with timeouts and degraded-flag handling.
-- **`stores/ai-command-palette-store.ts`** — Cmd+K palette state.
+- **`stores/ai-command-palette-store.ts`** — palette state.
 - **`stores/ai-ghost-node-store.ts`** — edge-stub suggestion cache.
 
-Components in `features/ai/`:
+Components:
 
-- `AiAssistant.vue` — the drawer (chat + agent).
-- `AiAgentRun.vue` / `AiAgentEvent.vue` — agent panel and per-event renderers.
-- `AiDiffPanel.vue` / `AiDiffPreview.vue` — diff review UI.
+- `features/assistant/AssistantDock.vue` — the dock, mounted once in `layouts/AppLayout.vue` (left out in a dashboard's present mode), toggled by the top bar's **Assistant** button and `⌘K` / `Ctrl+K` (`features/search/globalSearchHotkey.ts::isAssistantShortcut`). It turns the page into removable chips (`pageContext.ts`, checked through the routes their pages use by `contextCheck.ts`), switches between **Ask your data** (`AskPanel.vue`, `AnswerCard.vue`, `AnswerKnowledge.vue`) and **Assistant** (`features/ai/AiAssistant.vue`), and shows `FixRunCard.vue` and `PasteCard.vue`. The ask, fix and paste parts show only in desktop mode, since core answers their routes only there.
+- `features/ai/frame/` — the one frame every AI result sits in (see [The frame on screen](#the-frame-on-screen-featuresaiframe)).
+- `AiAgentRun.vue` / `AiAgentEvent.vue` — agent panel and per-event renderers; `agentProgress.ts` words the path ("in one step", "step by step") and a fall-back's reason.
+- `AiDiffPanel.vue` / `AiDiffPreview.vue` — diff review UI; `StagedCodeBlock.vue` / `stagedCode.ts` show a staged code node's code and the lines a change touched.
 - `AiInlineActions.vue` — the inline-actions (sparkle) menu on a node.
-- `AiCommandPalette.vue` — Cmd+K.
+- `AiCommandPalette.vue` — the palette overlay, mounted by `Canvas.vue`.
 - `AiGhostNode.vue` — edge-stub suggestions.
 - `AiMentionAutocomplete.vue` (+ `mentionVocabulary.ts`) — `@flow` / `@node:id` completion.
 
-The BYOK panel lives in `views/AiSettingsView/ProvidersPanel.vue` (the Providers tab of Settings → AI) and talks to the BYOK routes through `views/AiSettingsView/api.ts`; the same directory holds the Assistant tab (default model, simple-task tier, agent variant, verification — device-wide, persisted by `stores/ai-store-persistence.ts` under `flowfile.ai.settings.v1`) and the on-device model as a row inside Providers (`OnDeviceProviderRow.vue` over `localModelApi.ts`).
+The BYOK panel lives in `views/AiSettingsView/ProvidersPanel.vue` (the Providers tab of Settings → AI) and talks to the BYOK routes through `views/AiSettingsView/api.ts`; the same directory holds the Assistant tab (`AssistantPanel.vue`: the main model, **Models per task**, **Data sent to the AI**, Simple build's output, the agent variant and verification, all device-wide in `ai-settings-store.ts`) and the on-device model as a row inside Providers (`OnDeviceProviderRow.vue` over `localModelApi.ts`).
 
 ---
 
@@ -556,16 +669,17 @@ The BYOK panel lives in `views/AiSettingsView/ProvidersPanel.vue` (the Providers
 
 A typical recipe for a new AI feature:
 
-1. Decide whether it's read-only (chat-shape) or mutating (agent-shape).
-2. Pick a surface name (e.g. `my_new_feature`) and add a per-surface entry to each provider's `surface_models` dict in `providers/{anthropic,openai,...}.py`.
+1. Decide whether it's read-only (chat-shape) or mutating (agent-shape), and add its kind to `ai/record.py::KINDS` (a plain string; no migration).
+2. Pick a surface name (e.g. `my_new_feature`) and add a per-surface entry to each provider's `surface_models` dict in `providers/{anthropic,openai,...}.py` where a preset helps; without one the provider's default answers.
 3. Add a system prompt under `flowfile_core/flowfile_core/ai/prompts/`. Reuse `base.md` as a foundation.
-4. Add a route file `flowfile_core/flowfile_core/ai/my_feature_routes.py` with a Pydantic request model and a handler that:
-    - Calls `byok.get_configured_provider(db, current_user.id, payload.provider, surface="my_new_feature", model=payload.model)`.
-    - Calls `context.builder.render_prompt_context(...)` for the user message.
-    - Either `await provider.chat(...)` for non-streaming, or `streaming.sse_stream(provider.stream(...))` for streaming.
-    - For mutating features: build a tool catalog via `tools.registry.build_tool_catalog(surface="my_new_feature")`, dispatch tool calls through `tools.executor.execute_tool_call(..., mode="stage")`, accumulate into `staged_results`, bundle into a `GraphDiff` via `diff.bundle_staged_results(...)`, register with `diff_store`, and return the `diff_id` so the frontend can render an accept/reject UI.
-5. Mount the new sub-router on `routes.py::router.include_router(my_feature_router)` — the `require_ai_enabled` dependency is inherited automatically.
-6. Add the corresponding Pinia store and Vue components on the frontend.
+4. Add a route file `flowfile_core/flowfile_core/ai/my_feature_routes.py` (or under `assistant/` when it is the assistant's) with a Pydantic request model that takes `provider`, `model` and `send_values: bool | None`, and a handler that:
+    - Resolves the provider with `call.resolve(db, current_user.id, provider=payload.provider, model=payload.model, surface="my_new_feature")`, which answers `404` and `409 AI_NOT_SET_UP` for you.
+    - Decides what it may send with `data_rule.may_send_values(payload.send_values)`, `withheld_for` for catalog tables, and `kept_columns` (or `render_prompt_context(send_values=, kept_columns=)`) for a flow.
+    - Writes its record through `place_record` before the model call and closes it with a `Sent` and the `Usage` after, returning the id as `record_id`.
+    - Calls the model through `call.ask_model`, `ask_json` or `stream_model` with its surface and the user.
+    - For mutating features: build a tool catalog via `tools.registry.build_tool_catalog(surface="my_new_feature")`, dispatch tool calls through `tools.executor.execute_tool_call(..., mode="stage")` (which applies `node_policy`), accumulate into `staged_results`, bundle into a `GraphDiff` via `diff.bundle_staged_results(...)`, register with `diff_store`, put the `diff_id` on the record, and return it so the frontend can render an accept/reject UI.
+5. Mount the new sub-router on `routes.py::router.include_router(my_feature_router)` — the `require_ai_enabled` dependency is inherited automatically. An assistant router is mounted in `main.py` and adds `_desktop_only`.
+6. On the frontend, put the result in `AiResultFrame` with the `record_id`, the model that answered and `sent`; send `requestFor(surface)` from `ai-settings-store`; turn errors into text with `aiErrorText`; and add the task to `TASK_GROUPS` in `AssistantPanel.vue` when it should have a model of its own.
 7. Don't forget to update [AI Assistant overview](../ai/index.md) and [Provider Setup](../ai/providers.md) once the user-visible behaviour is finalised.
 
-Existing surfaces are good templates — `chat_routes.py` for streaming chat, `command_palette_routes.py` for stage-and-return-diff, `agent_routes.py` for the full agent loop.
+Existing surfaces are good templates — `chat_routes.py` for streaming chat, `command_palette_routes.py` for stage-and-return-diff, `agent_routes.py` for the full agent loop, `cron_routes.py` for a quick helper that records with `write_after`.

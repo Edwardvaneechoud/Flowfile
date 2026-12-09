@@ -155,6 +155,8 @@ A flow you run in the designer computes on the worker container. A scheduled run
 | `FLOWFILE_POLARS_CODE_KERNEL_MEMORY_GB` | Memory in GB of that kernel, read at the same moment. | `4` |
 | `FLOWFILE_TELEMETRY` | Disables usage telemetry for the whole deployment when set to `0`/`false`/`no`/`off`. Other values have no effect; users still have to opt in. | `0` in the bundled compose |
 | `FLOWFILE_TELEMETRY_ENDPOINT` | Send telemetry to a different collector URL. Unset or empty means the default `https://events.flowfile.app/events`. Blanking it does not disable telemetry. | Empty in the bundled compose ⇒ the built-in collector |
+| `FEATURE_FLAG_AI` | Master switch for every AI feature. Anything but `true`/`1`/`yes`/`on` turns it off, and every `/ai` route answers 503. An administrator can also flip it while core runs (`POST /system/feature_flags/ai`). | On. The bundled compose does not pass it; add it to core's `environment` to change it |
+| `FLOWFILE_AI_SEND_DATA` | `0`/`false`/`no`/`off` stops every AI feature sending data values (sample rows, statistics, values typed into node settings, a run's error text) to any model, the on-device one included, for every user. Names and types still go, and so do the facts people approved in a semantic model. | `true` in the bundled compose |
 
 ### Git project tracking
 
@@ -163,6 +165,10 @@ When `FLOWFILE_ENABLE_PROJECTS` is on, Flowfile can mirror your flows, connectio
 ### Anonymous usage telemetry
 
 Flowfile's opt-in usage telemetry is hard-off in the bundled compose: it ships `FLOWFILE_TELEMETRY=0`, which disables everything before any consent prompt, file read, or send. To allow it, set `FLOWFILE_TELEMETRY=1` in your `.env` and have an administrator turn it on in the UI — no endpoint configuration is needed, because events go to the Flowfile project's collector at `events.flowfile.app` by default. To keep them in-house instead, set `FLOWFILE_TELEMETRY_ENDPOINT` to your own collector URL; note that the bundled compose passes that variable through as an empty value, which falls back to the built-in default, so leaving it blank is not a way to switch telemetry off. Consent here is not a per-user choice: it is one deployment-wide setting an administrator grants on behalf of every user of that server, so other users never see the consent dialog and view the state read-only under **Settings → Preferences → Privacy**. [Privacy & Telemetry](../telemetry.md) documents every event and field that can be sent.
+
+### AI on a server
+
+In Docker every AI feature but the assistant's own runs as on the desktop, with the providers each user sets up. The differences: Ask your data, What's in this table?, Paste SQL or Python and Explain and fix are not available, no record of AI requests is written (so results carry no Right / Not right), and only an administrator sets a provider's address or installs, starts and stops the on-device model. [What is sent, and what is kept](../../ai/index.md#on-a-server-with-several-users) has the details.
 
 ## .env Example
 

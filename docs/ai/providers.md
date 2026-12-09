@@ -13,7 +13,7 @@ Default models below reflect the provider classes as of 2026-10.
 
 | Provider | Default model | Tools | Streaming | Key env var | Notes |
 |----------|---------------|:-----:|:---------:|-------------|-------|
-| **Anthropic** | `claude-sonnet-5-5` | ✓ | ✓ | `ANTHROPIC_API_KEY` | Sonnet 5.5 for `explain` / `docgen` / `lineage`; Haiku 4.5 for the fast surfaces (Cmd+K, ghost-node, autocomplete, `agent_staged`); Opus 4.7 for `agent_complex`. |
+| **Anthropic** | `claude-sonnet-5-5` | ✓ | ✓ | `ANTHROPIC_API_KEY` | Sonnet 5.5 for `explain` / `docgen` / `lineage`; Haiku 4.5 for the fast surfaces (quick command, ghost-node, autocomplete, `agent_staged`); Opus 4.7 for `agent_complex`. |
 | **OpenAI** | `gpt-6-luna` | ✓ | ✓ | `OPENAI_API_KEY` | Used for all surfaces with reasoning effort `none` for Chat Completions tool use. Strict structured outputs supported via litellm. |
 | **Google (Gemini)** | `gemini-2.5-flash` | ✓ | ✓ | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Free tier ~250–1000 req/day, no card required. Pro for `agent_complex`. |
 | **Groq** | `qwen/qwen3-32b` | ✓ | ✓ | `GROQ_API_KEY` | Fast inference; free tier is ~30 RPM. |
@@ -42,6 +42,8 @@ In the app:
 
 To remove a key, click **Delete**. The credential row and the underlying encrypted secret are removed atomically.
 
+On a server with several users (`FLOWFILE_MODE=docker` or `server`), only an administrator can set a provider's *API base*, and the address may not point at a link-local or cloud metadata address; it is checked when it is saved and again before each call. A provider's built-in address (Ollama's `http://localhost:11434`, which is the server itself) is used only for an administrator there.
+
 Under the hood, these actions hit the BYOK routes:
 
 | Action | HTTP |
@@ -59,15 +61,30 @@ If no credential row exists for a user, Flowfile falls back to the standard prov
 
 ---
 
-## Choosing models per surface
+## The Assistant tab
 
-Each AI feature is a *surface* (`explain`, `agent_staged`, `agent_live`, `agent_complex`, `cmd_k`, `ghost_node`, `settings_autocomplete`, `lineage`, `docgen`, `intent_classifier`, `cron`; the chat drawer has no surface of its own and falls back to `explain`). Each provider class ships per-surface defaults — Haiku for fast paths, Sonnet for thinking paths, etc. — so you usually don't need to override anything.
+**Settings → AI → Assistant** holds the AI preferences. They apply to every AI feature and are kept in the browser or desktop app (device-wide, not per flow), so they follow you across flows on the same device.
 
-When you do want to override:
+| Card | What it sets |
+|---|---|
+| **Models** | The **Main model** (provider and model) every AI feature uses, and **Models per task**: a provider and model of its own for one task, grouped as **Assistant** (Chat, Auto: chat or agent, Questions about data, Agent, Simple build, Paste, Failed runs), **Flows** (Node settings, Schedules, Node actions, Documentation, Lineage, Next node, Quick command, Code from words), **Semantic models** (Questions, Suggestions) and **Dashboards** (Charts, Dashboard pages). A task on **Same as main** follows the main model. The assistant's gear button switches the main model too. |
+| **Data sent to the AI** | **Send data values**, which applies to every AI place; see [What is sent](index.md#send-data-values). Greyed out when the server turns it off (`FLOWFILE_AI_SEND_DATA`). |
+| **Building flows** | What Simple build writes (**FlowFrame code** or **Node settings**), the **Agent variant** (**Staged**, the default; **Live (REPL)**; **Single-shot full**) and **Verify plan completion**; see [Agent](index.md#agent-multi-step-builder). |
+
+## Which provider and model answer
+
+Every AI request is answered by the same rule:
+
+1. **The provider.** The one the request names: the task's own pick under **Models per task**, else the main model's provider. With none named, the first configured provider in the order Anthropic, OpenAI, Google, Groq, OpenRouter, Ollama (configured means a saved key, or the provider's environment variable on the server; Ollama counts only with a saved row), else the [on-device model](#on-device-model-no-key-required) when it is installed. With nothing left, the request answers [AI is not set up](index.md#ai-is-not-set-up). A named provider that is not configured answers the same way; an unknown name is a `404`.
+2. **The model.** The one the request sends, else the provider's model for that feature (its *surface*), else the provider's default, through the order below.
+
+The semantic model's AI is the one exception: with no provider named it goes straight to the on-device model, never to another configured provider.
+
+Each provider class ships per-surface defaults — Haiku for fast paths, Sonnet for thinking paths, etc. — so you usually don't need to override anything. Within one provider, the model is resolved by:
 
 1. **Per-credential default**. In the BYOK panel, set *Default model* on the provider row. This wins over the class-level default on every surface except the Agent, which prefers the provider class' own tool-capable model where one is defined (see below).
 2. **Curated model list**. Some providers (notably OpenRouter) let you pin a *list* of models you've opted into. Flowfile will use the surface's preferred model **if it's in your curated list**; otherwise it falls back to the first model in the list. Useful when you want to limit yourself to free-tier models without losing the per-surface defaults.
-3. **Per-request override**. The API accepts an explicit `model=...` per call. This always wins.
+3. **Per-request override**. A model picked under **Models per task**, or an explicit `model=...` on an API call. This always wins.
 
 The full resolution order, in priority:
 
@@ -99,7 +116,9 @@ Set it up under **Settings → AI → Providers**, on the **On-device AI** row a
 3. **Manage** expands the row: a plain-language note on what a model this size can and can't do, the full catalog (install another size, switch the active one with **Use**, or delete one), and the context-window setting.
 
 !!! info "What a model this size can and can't do"
-    The on-device models are small (2B to 9B parameters). They are good at chatting about your flow, explaining nodes, writing descriptions, and building a simple flow from one sentence (*Simple build*), and nothing leaves your machine. They **cannot run the Agent**: *Auto-agent* and *Agent* build step by step through tool calls, which these models don't support, so the chat drawer offers only *Chat* and *Simple build* while On-device AI is selected. Expect simpler answers than a cloud model, the occasional wrong column name, and slower replies on CPU; Flowfile sends the local model a trimmed view of the flow (at most 12 columns per node) to fit its context, and ⌘K / next-node suggestions miss more often. The same note appears in the app under **Manage** on the row.
+    The on-device models are small (2B to 9B parameters). They are good at chatting about your flow, explaining nodes, writing descriptions, and building a simple flow from one sentence (*Simple build*), and nothing leaves your machine. They **cannot run the Agent**: *Auto-agent* and *Agent* build step by step through tool calls, which these models don't support, so the assistant offers only *Chat* and *Simple build* while On-device AI is selected. Expect simpler answers than a cloud model, the occasional wrong column name, and slower replies on CPU; Flowfile sends the local model a trimmed view of the flow (at most 12 columns per node) to fit its context, and next-node suggestions miss more often. The same note appears in the app under **Manage** on the row.
+
+The on-device model follows **Send data values** like any other: with the switch off it gets names and types and no data values. On a server with several users only an administrator can install, start, stop, switch or delete it or change its context window; anyone else uses it only while it runs, and gets "The on-device model is not running" otherwise.
 
 ![On-device AI row on the Providers tab, expanded with Manage — what to expect from the model, the catalog, and the context window](../assets/images/ai/on_device_ai_setup.png)
 
@@ -119,7 +138,7 @@ The on-device model gets its own system prompt: a short assist prompt without th
 
 Prebuilt runtimes exist for macOS, Linux, and Windows on x64 and arm64; elsewhere the card shows "Not available on this platform".
 
-The on-device model streams but does not do tool calls, so it backs the read-only and text surfaces — Chat, Fix With AI, Generate Documentation, Lineage Q&A, the inline ✨ actions — plus one-shot flow generation. The Agent rejects it with a `422`. For heavier work use a provider such as Ollama or OpenRouter.
+The on-device model streams but does not do tool calls, so it backs the read-only and text surfaces — Chat, Fix with AI, Generate Documentation, Lineage Q&A, the inline ✨ actions — plus one-shot flow generation. The Agent rejects it with a `422`. For heavier work use a provider such as Ollama or OpenRouter.
 
 !!! note "Running Flowfile in Docker"
     The bundled `llama-server` needs `libgomp1` in the image. If it exits on startup, see [Troubleshooting](#troubleshooting).
@@ -154,6 +173,9 @@ Tool-call quality varies by model. Qwen3.5+ and Llama 3.1+ instruct models do to
 **`503 Service Unavailable` from any `/ai/*` endpoint.**
 The feature flag is off. AI is on by default — this only happens if someone has explicitly set `FEATURE_FLAG_AI=false` in the env, or toggled it off at runtime via `POST /system/feature_flags/ai`. Re-enable by unsetting the env var (or setting it to `true`) and restarting, or toggle it back on via the admin endpoint.
 
+**`409` with code `AI_NOT_SET_UP` ("AI is not set up yet").**
+Nothing can answer the request: it names no provider and none is configured, or it names one with no key, and the on-device model is not installed. Add a key under **Providers**, save an Ollama row, or set up **On-device AI**. On a server, a person who is not an administrator gets this too while the on-device model is stopped. See [AI is not set up](index.md#ai-is-not-set-up).
+
 **`422 Unprocessable Entity` when starting an Agent session.**
 The picked provider can't do tool calls — the [on-device model](#on-device-model-no-key-required) never can. Check the *Tools* column in the [provider table](#supported-providers) and switch to a tool-capable provider, or pass an explicit tool-capable `model=` on the request.
 
@@ -171,4 +193,5 @@ Key is wrong, expired, or missing required scopes. The error message from the up
 ## See also
 
 - [AI Assistant overview](index.md) — what each feature does.
+- [The Assistant](assistant.md) — the dock, its answers and what a verdict keeps.
 - [AI Integration Architecture](../for-developers/ai-architecture.md) — internals, including BYOK resolution and the provider class layout.
