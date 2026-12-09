@@ -5,7 +5,6 @@ import os
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from flowfile_core.assistant import retention as assistant_retention
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import (
     create_access_token,
@@ -282,6 +281,8 @@ def update_user(
 @router.delete("/users/{user_id}")
 def delete_user(user_id: int, current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)):
     """Delete a user (admin only)"""
+    from flowfile_core.ai import record as ai_record
+
     user = db.query(db_models.User).filter(db_models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -376,7 +377,7 @@ def delete_user(user_id: int, current_user: User = Depends(get_current_admin_use
         synchronize_session=False
     )
     db.query(db_models.FlowSchedule).filter_by(owner_id=user_id).delete(synchronize_session=False)
-    assistant_retention.delete_for_user(db, user_id)
+    ai_record.delete_for_user(db, user_id)
 
     db.delete(user)
     try:

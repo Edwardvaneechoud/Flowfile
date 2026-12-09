@@ -6,8 +6,7 @@ import uuid
 import pytest
 
 from flowfile_core.ai import diff as diff_module
-from flowfile_core.ai import sessions
-from flowfile_core.assistant import retention
+from flowfile_core.ai import record, sessions
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import User
@@ -43,6 +42,6 @@ def new_user():
     yield make
     with get_db_context() as db:
         for user_id in made:
-            retention.delete_for_user(db, user_id)
+            record.delete_for_user(db, user_id)
             db.query(User).filter_by(id=user_id).delete()
         db.commit()

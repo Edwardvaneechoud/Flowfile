@@ -19,6 +19,9 @@ Three endpoints:
   ``audit_id`` of the caller's to ``"rejected"``, pop from the store,
   no graph mutation.
 
+Accepting or rejecting is also noted on the AI record that holds the
+diff, when one does (:func:`flowfile_core.ai.record.note_change`).
+
 A diff is accepted or rejected only by its owner; anyone else, and every
 caller of a diff with no owner, gets the same 404 as an unknown id.
 
@@ -47,7 +50,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import audit, diff, sessions
+from flowfile_core.ai import audit, diff, record, sessions
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
 from flowfile_core.auth.jwt import get_current_active_user
@@ -382,6 +385,7 @@ async def accept_diff(
         ) from exc
 
     updated = _flip_audit_actions(result.audit_ids, "accepted", current_user.id)
+    await asyncio.to_thread(record.note_change, diff_id, "accepted")
     diff.pop_diff(diff_id)
     return AcceptDiffResponse(
         diff_id=diff_id,
@@ -422,6 +426,7 @@ async def reject_diff(
         raise HTTPException(status_code=404, detail=f"Unknown diff_id {diff_id!r}")
     audit_ids = diff.collect_audit_ids(graph_diff)
     updated = _flip_audit_actions(audit_ids, "rejected", current_user.id)
+    await asyncio.to_thread(record.note_change, diff_id, "rejected")
     return RejectDiffResponse(diff_id=diff_id, audit_ids_updated=updated)
 
 

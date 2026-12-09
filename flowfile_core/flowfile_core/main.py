@@ -32,10 +32,11 @@ from starlette.concurrency import run_in_threadpool
 
 from flowfile_core import change_feed
 from flowfile_core import telemetry as core_telemetry
+from flowfile_core.ai import record as ai_record
 from flowfile_core.ai import router as ai_router
 from flowfile_core.ai.admin_routes import router as ai_admin_router
+from flowfile_core.ai.record_routes import router as ai_record_router
 from flowfile_core.artifacts import router as artifacts_router
-from flowfile_core.assistant import retention as assistant_retention
 from flowfile_core.assistant.build_routes import router as assistant_build_router
 from flowfile_core.assistant.routes import router as assistant_router
 from flowfile_core.auth.jwt import shared_token_valid
@@ -149,11 +150,14 @@ async def shutdown_handler(app: FastAPI):
         logging.getLogger(__name__).exception("Startup log retention sweep failed")
 
     try:
-        removed = assistant_retention.sweep()
+        closed = ai_record.close_interrupted()
+        if closed:
+            print(f"Closed {closed} AI record(s) a stopped process left running")
+        removed = ai_record.sweep()
         if removed:
-            print(f"Removed or cleared {removed} expired assistant record(s)")
+            print(f"Removed or cleared {removed} expired AI record(s)")
     except Exception:
-        logging.getLogger(__name__).exception("Startup assistant record sweep failed")
+        logging.getLogger(__name__).exception("Startup AI record sweep failed")
 
     publish("app_started")
     stop_extension = server_extension.call("serving", "core", serving_port, app)
@@ -309,6 +313,7 @@ app.include_router(notebook_router, prefix="/notebook", tags=["notebook"])
 install_notebook_runner()
 app.include_router(telemetry_router)
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
+app.include_router(ai_record_router, prefix="/ai", tags=["ai"])
 app.include_router(assistant_router, prefix="/ai/assistant", tags=["ai"])
 app.include_router(assistant_build_router, prefix="/ai/assistant", tags=["ai"])
 # On /system, not /ai or /lsp, so an admin can flip a feature gate without passing it first.
