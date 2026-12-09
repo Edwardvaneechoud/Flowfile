@@ -196,6 +196,7 @@ async def suggest_join_keys(
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     usage: dict[str, int] | None = None,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> JoinKeySuggestionsResponse:
     """Propose ``(left_col, right_col)`` pairs for a join settings panel.
 
@@ -203,6 +204,7 @@ async def suggest_join_keys(
     are dropped — both schemas are knowable when joins are configured. Returns
     a ``degraded`` response when either upstream schema is unavailable or a
     node is missing from the flow. ``usage`` counts the model call and its tokens.
+    ``kept_columns`` (kept back from AI) are left out of both schemas.
     """
     started = time.monotonic()
     left_node = graph.get_node(left_node_id)
@@ -240,6 +242,8 @@ async def suggest_join_keys(
             degraded=True,
             reason="Upstream schema unknown — run the upstream nodes first.",
         )
+    left_columns = [name for name in left_columns if name not in kept_columns]
+    right_columns = [name for name in right_columns if name not in kept_columns]
 
     messages = _build_join_keys_messages(
         left_columns=left_columns,

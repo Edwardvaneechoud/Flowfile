@@ -175,8 +175,10 @@ class AgentSession(BaseModel):
     # The path that served the last run; None (an older session, another surface) follows up on the staged agent.
     path: Literal["one_call", "staged"] | None = None
     samples_mode: SamplesMode = "off"
-    # Whether the flow's context may carry data values; the start route sets it (``data_rule.may_send_values``).
-    send_values: bool = True
+    # Whether the flow's context may carry data values; every start, follow-up and resume sets it.
+    send_values: bool = False
+    # The columns kept back from AI (``data_rule.kept_columns``); every start, follow-up and resume sets them.
+    kept_columns: list[str] = Field(default_factory=list)
     provider_name: str
     model_name: str | None = None
     snapshot: GraphSnapshot

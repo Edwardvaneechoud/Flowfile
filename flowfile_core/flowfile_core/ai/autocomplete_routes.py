@@ -22,6 +22,8 @@ and maps errors onto HTTP status codes.
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -36,6 +38,7 @@ from flowfile_core.ai.autocomplete import (
     suggest_join_keys,
 )
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.data_rule import kept_columns
 from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
@@ -99,6 +102,7 @@ async def autocomplete_join_keys(
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     usage = record.Usage()
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await suggest_join_keys(
         flow,
         body.left_node_id,
@@ -109,6 +113,7 @@ async def autocomplete_join_keys(
         user_id=current_user.id,
         timeout=body.timeout,
         usage=usage,
+        kept_columns=kept,
     )
     response.record_id = write_after(
         background,

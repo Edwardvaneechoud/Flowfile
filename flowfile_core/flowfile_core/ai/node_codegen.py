@@ -172,10 +172,12 @@ async def generate_node_code(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     usage: dict[str, int] | None = None,
     send_values: bool = True,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> NodeCodeGenerationResponse:
     """Turn a plain-English request into a code snippet for a code-bearing node.
     Never raises; soft failures return ``degraded=True`` with a stable ``reason``. ``usage`` counts the model call;
-    ``send_values`` false leaves the data typed into node settings out of the context."""
+    ``send_values`` false leaves the data typed into node settings out of the context, and ``kept_columns`` (kept
+    back from AI) are left out of it whatever the switch says."""
     started = time.monotonic()
     text = (prompt or "").strip()
     if not text:
@@ -183,7 +185,12 @@ async def generate_node_code(
         return NodeCodeGenerationResponse(degraded=True, reason="empty_prompt")
 
     ctx = render_prompt_context(
-        flow, [node_id], surface="explain", samples_mode=samples_mode, send_values=send_values
+        flow,
+        [node_id],
+        surface="explain",
+        samples_mode=samples_mode,
+        send_values=send_values,
+        kept_columns=kept_columns,
     )
 
     try:

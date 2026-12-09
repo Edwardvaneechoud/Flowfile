@@ -26,6 +26,7 @@ up accept/reject without an extra round-trip.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -40,7 +41,7 @@ from flowfile_core.ai.command_palette import (
     CommandPaletteResponse,
     run_command_palette,
 )
-from flowfile_core.ai.data_rule import may_send_values
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
@@ -90,6 +91,7 @@ async def submit_command_palette(
 
     usage = record.Usage()
     send_values = may_send_values(body.send_values)
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await run_command_palette(
         flow,
         prompt=body.prompt,
@@ -102,6 +104,7 @@ async def submit_command_palette(
         timeout=body.timeout,
         usage=usage,
         send_values=send_values,
+        kept_columns=kept,
     )
     shown = bool(flow.nodes)
     response.record_id = write_after(

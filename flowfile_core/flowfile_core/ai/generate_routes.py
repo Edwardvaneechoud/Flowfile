@@ -35,8 +35,10 @@ from sqlalchemy.orm import Session
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import record
 from flowfile_core.ai.call import ModelUnavailable, resolve
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.local_model import code_build, manager, oneshot
 from flowfile_core.ai.place_record import close_record, fail_record, open_record, source
+from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -61,9 +63,10 @@ class GenerateFlowRequest(BaseModel):
     send_values: bool | None = None
 
 
-def _sent(flow, mode: str, usage: record.Usage) -> record.Sent:
-    """What a build sent: in code mode the canvas as code, settings as they are; the JSON modes only the request."""
-    shown = mode == "code" and bool(flow.nodes)
+def _sent(flow, mode: str, values: bool, usage: record.Usage) -> record.Sent:
+    """What a build sent: in code mode, when values may go, the canvas as code, settings as they are; else only the
+    request."""
+    shown = mode == "code" and values and bool(flow.nodes)
     return record.Sent(
         level="values" if shown else "nothing",
         sources=[source(flow.flow_settings.name or f"Flow {flow.flow_id}", "flow")] if shown else [],
@@ -100,6 +103,8 @@ async def generate_flow_route(
         raise HTTPException(status_code=422, detail=f"Flow {body.flow_id} not found")
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
+    values = provider.name == LOCAL_PROVIDER_ID or may_send_values(body.send_values)
+    kept = await asyncio.to_thread(kept_columns, db, flow) if body.mode == "code" else frozenset()
 
     request = {"user_request": body.user_request, "mode": body.mode, "send_values": body.send_values}
     opened = await asyncio.to_thread(
@@ -121,6 +126,8 @@ async def generate_flow_route(
             max_tokens=body.max_tokens,
             mode=body.mode,
             usage=usage,
+            values=values,
+            kept=kept,
         )
     except code_build.CodeBuildError as exc:
         await asyncio.to_thread(fail_record, opened, "code", exc.message)
@@ -147,7 +154,7 @@ async def generate_flow_route(
         close_record,
         opened,
         outcome="proposed" if diff_id else "answered",
-        sent=_sent(flow, body.mode, usage),
+        sent=_sent(flow, body.mode, values, usage),
         usage=usage,
         state={"mode": body.mode, "op_count": result.get("op_count", 0)},
         diff_id=diff_id,

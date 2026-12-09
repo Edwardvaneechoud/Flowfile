@@ -409,13 +409,15 @@ async def suggest_next_node(
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     usage: dict[str, int] | None = None,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> NextNodeSuggestionsResponse:
     """Top-N schema-grounded next-node suggestions for an outgoing edge.
 
     See module docstring for invariants. Never raises — every failure mode
     becomes a ``degraded=True`` response with a stable ``reason`` string so
     the frontend can hide the popover gracefully. ``usage`` counts the model
-    call and its tokens.
+    call and its tokens. ``kept_columns`` (kept back from AI) are neither
+    shown to the model nor taken from it.
     """
     started = time.monotonic()
 
@@ -453,7 +455,7 @@ async def suggest_next_node(
             reason="upstream_schema_unknown",
         )
 
-    upstream_columns = [col.column_name for col in upstream_columns_full]
+    upstream_columns = [col.column_name for col in upstream_columns_full if col.column_name not in kept_columns]
 
     # Cap on input + treat values <=0 as the default.
     effective_max = max(1, min(max_suggestions, MAX_SUGGESTIONS * 2))

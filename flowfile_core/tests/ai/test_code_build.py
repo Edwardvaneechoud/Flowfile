@@ -28,7 +28,7 @@ from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.notebook import allowlist
 from flowfile_core.notebook.runner import install_notebook_runner
-from flowfile_core.schemas import schemas
+from flowfile_core.schemas import input_schema, schemas
 from tests.notebook.test_contract import recording_builtins
 
 IMPORT = "import flowfile as ff"
@@ -94,7 +94,7 @@ def _generate(provider: StubProvider, flow: FlowGraph | None = None, request: st
     flow = flow or _empty_flow()
     return asyncio.run(
         code_build.generate_code_flow(
-            provider=provider, flow=flow, flow_id=flow.flow_id, user_id=1, user_request=request
+            provider=provider, flow=flow, flow_id=flow.flow_id, user_id=1, user_request=request, values=True
         )
     )
 
@@ -429,6 +429,28 @@ def test_route_refuses_a_flow_open_only_in_another_session(registered_flow, clie
     assert response.status_code == 422 and "not found" in response.json()["detail"]
 
 
+def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow, client_for, monkeypatch):
+    registered_flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=registered_flow.flow_id,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")],
+                data=[["ROWCANARY-71"]],
+            ),
+        )
+    )
+    client = client_for(PydanticUser(id=1, username="u"))
+    for send_values, server_switch in ((False, "1"), (True, "0")):
+        monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", server_switch)
+        provider = StubProvider(fenced(LINEAR))
+        monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, _stub=provider, **k: _stub)
+        response = _post(client, registered_flow.flow_id, mode="code", send_values=send_values)
+        assert response.status_code == 200, response.text
+        assert "ROWCANARY-71" not in "".join(m.content for call in provider.calls for m in call)
+        assert code_build.CANVAS_VALUES_OFF in response.json()["warnings"]
+
+
 def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch):
     """The notebook's plan/push are admin-only outside electron; Simple build is not, because the pre-scan keeps
     every grant-less catalog lookup out of reach."""
@@ -542,7 +564,7 @@ def test_generate_code_flow_without_context_still_builds_from_scratch(monkeypatc
 def test_generate_code_flow_retries_without_context_when_a_canvas_cell_fails(monkeypatch):
     flow = _flow_with_table()
     broken = code_build.CanvasContext(cells=[("imports", IMPORT), ("cell-1", "source_1 = no_such_name")], block="x")
-    monkeypatch.setattr(code_build, "canvas_context", lambda flow: broken)
+    monkeypatch.setattr(code_build, "canvas_context", lambda flow, kept: broken)
     provider = StubProvider(fenced('only_hans = source_1.filter(ff.col("name") == "hans")'), fenced(LINEAR))
     result = _generate(provider, flow, "keep only hans")
     assert provider.calls[0][1].content.startswith("## Current flow")

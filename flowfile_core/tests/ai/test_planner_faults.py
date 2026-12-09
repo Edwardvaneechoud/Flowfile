@@ -15,7 +15,9 @@ import pytest
 
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import sessions
+from flowfile_core.ai.agents.live_observation import ObservationResult, format_observation_block
 from flowfile_core.ai.agents.planner import PlannerEvent, run_planner_session
+from flowfile_core.ai.agents.planner.loop import _observation_for_model
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.ai.streaming import format_sse_planner_event
 from flowfile_core.ai.tools.meta_ops import (
@@ -180,6 +182,23 @@ def test_live_sample_rows_with_a_date_reach_the_event_stream() -> None:
     assert applied and applied[0].payload["sample_rows"][0]["order_date"] == "2024-01-02"
     for event in events:
         format_sse_planner_event(event.event, event.payload, session_id="s", step_count=1)
+
+
+def test_live_sends_no_rows_and_no_error_text_to_the_model_with_values_off() -> None:
+    flow = _make_flow()
+    sess = _session(flow, "agent_live")
+    sess.send_values = False
+
+    events = _run(sess, flow, [*_add_cycle("filter", 1, _EU_FILTER), _Step(content="Done.")])
+
+    assert _named(events, "tool_call_applied")[0].payload["sample_rows"]  # the person still sees the rows
+    replies = "\n".join(m.content or "" for m in sess.messages if m.role == "tool")
+    assert "Step on node" in replies and "Sample (" not in replies and "amount=" not in replies
+    failed = ObservationResult(
+        success=False, node_id=2, node_type="filter", error_kind="ComputeError", error_message='values: ["ERR-x1"]'
+    )
+    block = format_observation_block(_observation_for_model(failed, False))
+    assert "ComputeError:" in block and "ERR-x1" not in block
 
 
 def test_complex_join_takes_the_left_input_the_model_names() -> None:

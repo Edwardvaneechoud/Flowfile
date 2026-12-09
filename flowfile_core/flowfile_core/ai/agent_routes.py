@@ -60,9 +60,9 @@ from flowfile_core.ai.agents.planner import (
     inject_followup_message,
     run_planner_session,
 )
+from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
-from flowfile_core.ai.data_rule import may_send_values
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.place_record import Opened, close_record, fail_record, open_record, source
 from flowfile_core.ai.providers.base import Provider
 from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
@@ -106,6 +106,7 @@ class AgentStartRequest(BaseModel):
 
 class AgentResumeRequest(BaseModel):
     action: Literal["continue", "discard"]
+    send_values: bool | None = None
 
 
 class AgentFollowupRequest(BaseModel):
@@ -129,6 +130,7 @@ class AgentFollowupRequest(BaseModel):
     action: FollowupAction
     message: str | None = Field(default=None, max_length=5_000)
     rejected_diff_id: str | None = None
+    send_values: bool | None = None
 
 
 class AgentAbortResponse(BaseModel):
@@ -253,11 +255,11 @@ async def _agent_events(
 
 
 def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage, run: _Run) -> record.Sent:
-    """What a run sent: the flow's nodes and their settings (with their data when values may go), and Live's rows
-    after each step it applied."""
+    """What a run sent: the flow's nodes and their settings, and Live's rows and errors after each step it applied,
+    all with their data only when values may go."""
     applied = bool(session.applied_results)
-    values = (had_nodes and session.send_values) or (applied and send_data_allowed())
     shown = had_nodes or applied
+    values = shown and session.send_values
     one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
     return record.Sent(
         level="values" if values else "structure" if shown else "nothing",
@@ -370,6 +372,16 @@ def _resolve_flow(flow_id: int, user_id: int):
     return flow
 
 
+async def _take_data_rule(db: Session, session: sessions.AgentSession, flow, send_values: bool | None) -> None:
+    """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
+    message it already holds, before a follow-up or a resume runs."""
+    session.send_values = may_send_values(send_values)
+    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    if len(session.messages) >= 2 and session.messages[1].role == "user":
+        rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
+        session.messages[1] = rebuilt[1]
+
+
 def _to_state_response(session: sessions.AgentSession) -> AgentStateResponse:
     return AgentStateResponse(
         session_id=session.session_id,
@@ -438,7 +450,8 @@ async def agent_start(
     * ``404`` — unknown provider; missing flow.
     * ``409`` — provider not configured.
     * ``422`` — ``surface="agent_complex"`` on a ``supports_tools=False``
-      provider; session_id collision.
+      provider; session_id collision with one of the caller's own sessions
+      (another person's answers 404, as every session route does).
     """
 
     # The local model can't drive the tool-calling planner (no function
@@ -467,7 +480,9 @@ async def agent_start(
             ),
         )
 
-    if body.session_id is not None and sessions.get_session(body.session_id) is not None:
+    if body.session_id is not None and (taken := sessions.get_session(body.session_id)) is not None:
+        if taken.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail=f"Unknown session_id {body.session_id!r}")
         raise HTTPException(
             status_code=422,
             detail=f"session_id {body.session_id!r} already in use",
@@ -481,6 +496,7 @@ async def agent_start(
         "surface": body.surface,
         "samples_mode": body.samples_mode,
         "send_values": may_send_values(body.send_values),
+        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
         "provider_name": provider.name,
         "model_name": body.model,
         "snapshot": snapshot,
@@ -556,6 +572,9 @@ async def agent_resume(
     Resumable statuses: ``paused_drift`` and ``paused_user_action``
     (cold-start). Other statuses → 409.
 
+    ``send_values`` is the person's switch as it is now; a resumed run takes it, and the columns kept back from AI,
+    instead of what the start had (a body without it sends no values).
+
     Errors:
 
     * ``404`` — unknown session (or owned by a different user).
@@ -581,7 +600,8 @@ async def agent_resume(
 
     last_event_id = request.headers.get("last-event-id")
 
-    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt)
+    await _take_data_rule(db, session, flow, body.send_values)
+    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, body.send_values)
     usage = record.Usage()
     events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
     sse = planner_events_sse(
@@ -626,7 +646,8 @@ async def agent_followup(
     follows up on the staged agent.
 
     Reuses the same SSE event types as ``/start`` / ``/resume`` so frontend
-    consumers need no new handlers.
+    consumers need no new handlers. ``send_values`` is taken as ``/resume``
+    takes it.
 
     Errors:
 
@@ -666,6 +687,7 @@ async def agent_followup(
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await _take_data_rule(db, session, flow, body.send_values)
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is
@@ -677,7 +699,7 @@ async def agent_followup(
 
     last_event_id = request.headers.get("last-event-id")
 
-    opened = await _open_run(current_user.id, session, provider, body.action, body.message)
+    opened = await _open_run(current_user.id, session, provider, body.action, body.message, body.send_values)
     usage = record.Usage()
     run = _Run()
     events = _agent_events(

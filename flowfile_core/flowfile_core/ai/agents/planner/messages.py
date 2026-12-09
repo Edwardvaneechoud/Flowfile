@@ -41,6 +41,7 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         surface=session.surface,
         samples_mode=session.samples_mode,
         send_values=session.send_values,
+        kept_columns=frozenset(session.kept_columns),
         mentions="@flow",
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
@@ -81,6 +82,7 @@ def _build_fill_settings_user_message(session: sessions.AgentSession, flow: Flow
         return None
 
     lines: list[str] = ["## Your task", "", session.user_prompt.strip(), ""]
+    kept = set(session.kept_columns)
 
     # Helper to render one upstream's column block from staged_results
     # when the node isn't in flow.nodes yet (chained add within one
@@ -110,12 +112,13 @@ def _build_fill_settings_user_message(session: sessions.AgentSession, flow: Flow
                 for col in predicted:
                     name = getattr(col, "column_name", "?")
                     dtype = getattr(col, "data_type", "Unknown")
-                    cols_text.append(f"- {name}: {dtype}")
+                    if name not in kept:
+                        cols_text.append(f"- {name}: {dtype}")
         else:
             staged_preds = _staged_schema_for(uid)
             if staged_preds is not None:
                 for col in staged_preds:
-                    if isinstance(col, dict):
+                    if isinstance(col, dict) and col.get("name") not in kept:
                         cols_text.append(f"- {col.get('name', '?')}: {col.get('data_type', 'Unknown')}")
 
         label_kind = (
@@ -173,7 +176,7 @@ def _build_pick_upstream_staged_addendum(
         cols_text: list[str] = []
         if isinstance(preds, list):
             for col in preds:
-                if isinstance(col, dict):
+                if isinstance(col, dict) and col.get("name") not in session.kept_columns:
                     cols_text.append(f"  - {col.get('name', '?')}: {col.get('data_type', 'Unknown')}")
         header = f"- node {nid} ({node_type})"
         if cols_text:

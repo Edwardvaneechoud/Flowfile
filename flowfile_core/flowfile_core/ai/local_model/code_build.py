@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from flowfile_core.ai import node_policy
+from flowfile_core.ai import data_rule, node_policy
 from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.auth import sharing
@@ -350,10 +350,12 @@ def stored_resource_nodes(flow: Any) -> list[str]:
     return found
 
 
-def canvas_context(flow: Any) -> CanvasContext:
+def canvas_context(flow: Any, kept: frozenset[str] = frozenset()) -> CanvasContext:
     """Render the live flow for the model; an empty context when there is nothing on the canvas, the exporter
     cannot express it (logged), or sharing is enabled and a live node reaches a stored resource (its cell would
-    make the grant-less lookup the pre-scan keeps out of the model's code), so a build then starts from scratch."""
+    make the grant-less lookup the pre-scan keeps out of the model's code), so a build then starts from scratch.
+
+    ``kept`` (columns kept back from AI) are left out of the column hints."""
     if not getattr(flow, "nodes", None):
         return CanvasContext()
     if sharing.sharing_enabled() and (stored := stored_resource_nodes(flow)):
@@ -378,6 +380,7 @@ def canvas_context(flow: Any) -> CanvasContext:
         if cell.node_ids:
             provenance[cell.cell_id] = [(flow.get_node(nid).node_type, nid) for nid in cell.node_ids]
             columns = [c["name"] for c in (snapshot["schemas"].get(cell.node_ids[-1]) or {}).get("output-0") or []]
+            columns = [name for name in columns if name not in kept]
             if columns:
                 shown = ", ".join(columns[:_COLUMN_HINT_CAP]) + (", …" if len(columns) > _COLUMN_HINT_CAP else "")
                 text = f"{text}  # columns: {shown}"
@@ -690,6 +693,11 @@ def build_script(
 NO_BLOCK = "the reply held no ```python block with the script"
 """The refusal a reply without a script gets, for the repair round."""
 
+CANVAS_VALUES_OFF = "Sending data values is off, so the flow on the canvas was not sent; the steps start from scratch."
+CANVAS_KEPT_BACK = (
+    "The flow on the canvas names a column kept back from AI, so it was not sent; the steps start from scratch."
+)
+
 
 def repair_message(refusal: CodeBuildRefusal) -> str:
     """The repair round's user turn for a refused script."""
@@ -709,6 +717,8 @@ async def generate_code_flow(
     user_request: str,
     max_tokens: int | None = None,
     usage: dict[str, int] | None = None,
+    values: bool = False,
+    kept: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Ask the model for a FlowFrame script and turn it into a registered GraphDiff.
 
@@ -720,11 +730,22 @@ async def generate_code_flow(
     writes only the new steps; those are staged wired to the live nodes they continue from. A canvas cell the
     clean run cannot rebuild drops the context and the build starts over from scratch (logged). ``usage`` counts the
     model calls (:func:`~flowfile_core.ai.call.ask_model`) and their tokens.
+
+    The canvas carries the data typed into it, so it goes only when ``values`` (the provider is the on-device one,
+    or data values may go). ``kept`` names the columns kept back from AI: they leave the column hints, and a canvas
+    whose code still names one is left out, since the block cannot be masked (:func:`strip_echoed` compares the
+    model's lines with it). A canvas left out is said in ``warnings``.
     """
-    context = await asyncio.to_thread(canvas_context, flow)
+    left_out = None
+    if not values and getattr(flow, "nodes", None):
+        context, left_out = CanvasContext(), CANVAS_VALUES_OFF
+    else:
+        context = await asyncio.to_thread(canvas_context, flow, kept)
+        if kept and data_rule.without_names(context.block, kept) != context.block:
+            context, left_out = CanvasContext(), CANVAS_KEPT_BACK
     while True:
         try:
-            return await _generate_with(
+            result = await _generate_with(
                 provider,
                 context,
                 flow=flow,
@@ -734,10 +755,14 @@ async def generate_code_flow(
                 max_tokens=max_tokens,
                 usage=usage,
             )
+            break
         except CanvasCellFailure as failure:
             logger.warning("code build: flow %s canvas failed in the clean run (%s); retrying without context",
                            flow_id, failure.message)  # fmt: skip
             context = CanvasContext()
+    if left_out is not None:
+        result["warnings"] = [*result.get("warnings", []), left_out]
+    return result
 
 
 async def _generate_with(

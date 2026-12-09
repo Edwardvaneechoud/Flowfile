@@ -284,13 +284,16 @@ def test_a_follow_up_of_a_one_call_run_stays_on_the_one_call_path(client, opened
         action="rejected_diff",
         message="keep amounts above 3",
         rejected_diff_id=first["diff_id"],
+        send_values=True,
     )
     asked = provider.calls[-1][0][-1].content
     assert "change the flow" in asked
     assert "The person rejected the last proposed change. Their reason: keep amounts above 3." in asked
     assert _closing(rejected)["path"] == "one_call" and _closing(rejected)["diff_id"]
 
-    typed = _follow_up(client, first["session_id"], action="user_message", message="sort the other way")
+    typed = _follow_up(
+        client, first["session_id"], action="user_message", message="sort the other way", send_values=True
+    )
     asked = provider.calls[-1][0][-1].content
     assert asked.endswith("## Request\nsort the other way")
     assert _closing(typed)["path"] == "one_call"

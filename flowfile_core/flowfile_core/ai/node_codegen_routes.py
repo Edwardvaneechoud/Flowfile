@@ -11,6 +11,8 @@ Provider resolution is :func:`flowfile_core.ai.call.resolve` with the
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -18,7 +20,7 @@ from sqlalchemy.orm import Session
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
-from flowfile_core.ai.data_rule import may_send_values
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.node_codegen import (
     CODE_BEARING_NODE_TYPES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -85,6 +87,7 @@ async def generate_node_code_route(
 
     usage = record.Usage()
     send_values = may_send_values(body.send_values)
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await generate_node_code(
         flow=flow,
         node_id=body.node_id,
@@ -95,6 +98,7 @@ async def generate_node_code_route(
         timeout=body.timeout,
         usage=usage,
         send_values=send_values,
+        kept_columns=kept,
     )
     response.record_id = write_after(
         background,

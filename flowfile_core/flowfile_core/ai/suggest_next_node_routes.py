@@ -17,6 +17,8 @@ this module is the thin route surface that resolves the flow + provider
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -24,6 +26,7 @@ from sqlalchemy.orm import Session
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.data_rule import kept_columns
 from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.ai.suggest_next_node import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -88,6 +91,7 @@ async def suggest_next_node_route(
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     usage = record.Usage()
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await suggest_next_node(
         flow,
         body.upstream_node_id,
@@ -97,6 +101,7 @@ async def suggest_next_node_route(
         user_id=current_user.id,
         timeout=body.timeout,
         usage=usage,
+        kept_columns=kept,
     )
     response.record_id = write_after(
         background,

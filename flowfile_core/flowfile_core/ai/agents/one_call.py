@@ -56,6 +56,7 @@ REFUSED_FF: dict[str, str] = {**code_build.REFUSED_FF_NAMES, "FlowGroup": _GROUP
 REFUSED_METHODS: dict[str, str] = {**code_build.REFUSED_METHODS, "add_to_group": _GROUP_REASON}
 
 VALUES_OFF = "Sending data values is off, and a one-step change sends the flow's settings as they are."
+KEPT_BACK = "This flow reads a column kept back from AI, and a one-step change sends the flow as it is."
 NOT_RENDERED = "This flow could not be written as a script."
 CANNOT_REWRITE = "This flow has a step a one-step change cannot rewrite."
 TOO_LONG = "This flow is too long to rewrite in one answer."
@@ -129,6 +130,8 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     nodes = list(getattr(flow, "nodes", None) or [])
     if nodes and not session.send_values:
         raise FallBack(VALUES_OFF)
+    if nodes and session.kept_columns:
+        raise FallBack(KEPT_BACK)
     for node in nodes:
         settings = node.setting_input
         if node_policy.refused_by_code_build(node.node_type, settings) or getattr(settings, "is_user_defined", False):

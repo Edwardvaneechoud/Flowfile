@@ -38,6 +38,7 @@ from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes as agent_routes_module
 from flowfile_core.ai import call as call_module
 from flowfile_core.ai import sessions
+from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
@@ -403,6 +404,83 @@ def test_start_422_session_id_collision(
         },
     )
     assert response.status_code == 422
+
+
+def test_start_with_another_persons_session_id_answers_404(
+    authed_client: TestClient,
+    registered_flow: FlowGraph,
+    patch_provider: _FakeProvider,
+) -> None:
+    snap = sessions.capture_graph_snapshot(registered_flow)
+    sessions.register_session(
+        sessions.AgentSession(
+            session_id="someone-elses-id",
+            flow_id=1,
+            user_id=2,
+            user_prompt="prior",
+            provider_name="anthropic",
+            snapshot=snap,
+        )
+    )
+    response = authed_client.post(
+        "/ai/agent/start",
+        json={"flow_id": 1, "prompt": "filter", "provider": "anthropic", "session_id": "someone-elses-id"},
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Unknown session_id 'someone-elses-id'"
+
+
+class _RecordingProvider(_FakeProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[str] = []
+
+    async def chat(self, messages: Any, *_a: Any, **_kw: Any) -> ChatResponse:
+        self.seen.extend(str(m.content or "") for m in messages)
+        return await super().chat()
+
+
+def test_a_followup_without_the_switch_sends_no_rows_the_start_was_allowed_to_send(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flow = FlowGraph(flow_settings=_flow_settings(), name="followup_switch")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=1,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")], data=[["ROWCANARY-71"]]
+            ),
+        )
+    )
+    flow_file_handler._flows[1] = flow
+    flow_file_handler._register_user_session(1, 1)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    sess = sessions.AgentSession(
+        session_id="followup-switch",
+        flow_id=1,
+        user_id=1,
+        user_prompt="sort it",
+        surface="agent_complex",
+        provider_name="anthropic",
+        send_values=True,
+        snapshot=sessions.capture_graph_snapshot(flow),
+        status="completed",
+    )
+    sess.messages = _build_initial_messages(flow, sess)
+    assert "ROWCANARY-71" in sess.messages[1].content
+    sessions.register_session(sess)
+    try:
+        response = authed_client.post(
+            "/ai/agent/followup-switch/followup", json={"action": "user_message", "message": "also sort it"}
+        )
+    finally:
+        flow_file_handler._flows.pop(1, None)
+    assert response.status_code == 200, response.text
+    assert provider.seen and not any("ROWCANARY-71" in text for text in provider.seen)
+    assert sessions.get_session("followup-switch").send_values is False
 
 
 # Resume

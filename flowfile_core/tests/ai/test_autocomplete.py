@@ -82,6 +82,7 @@ def _make_node(
     computed = compute_schema if compute_schema is not None else predicted_schema
     node = SimpleNamespace(
         node_id=node_id,
+        node_type="manual_input",
         node_schema=schema,
         all_inputs=all_inputs or [],
         get_predicted_schema=lambda force=False: computed,
@@ -94,6 +95,7 @@ class _FakeGraph:
 
     def __init__(self, nodes: dict[int | str, Any]) -> None:
         self._nodes = nodes
+        self.nodes = list(nodes.values())
 
     def get_node(self, node_id: int | str | None = None):
         return self._nodes.get(node_id)

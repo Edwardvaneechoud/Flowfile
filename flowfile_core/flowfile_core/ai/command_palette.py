@@ -213,6 +213,7 @@ def _build_messages_for_palette(
     selected_node_ids: list[int] | None,
     insertion_context: CommandPaletteInsertionContext | None,
     send_values: bool = True,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> list[Message]:
     """Compose ``[system, user]`` for the cmd_k request.
 
@@ -235,6 +236,7 @@ def _build_messages_for_palette(
         samples_mode="off",  # default; never sends row data over the wire.
         mentions=mention_text,
         send_values=send_values,
+        kept_columns=kept_columns,
     )
 
     system_content = "\n".join([ctx.system, "", _SYSTEM_PROMPT_SUFFIX])
@@ -408,6 +410,7 @@ async def run_command_palette(
     timeout: float | None = None,
     usage: dict[str, int] | None = None,
     send_values: bool = True,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> CommandPaletteResponse:
     """Run one Cmd+K command-palette request end to end.
 
@@ -421,7 +424,8 @@ async def run_command_palette(
     3. :func:`~flowfile_core.ai.call.ask_model` with the tools, under the
        rate-limit scheduler and a hard time limit (fail-fast); ``usage``
        counts the call and its tokens. ``send_values`` false leaves the
-       data typed into node settings out of the context.
+       data typed into node settings out of the context; ``kept_columns``
+       (kept back from AI) are left out of it whatever the switch says.
     4. :func:`execute_tool_call(mode="stage", ...)` per LLM tool call —
        the executor handles refusal pipeline, schema prediction, and
        audit emission. We don't double-audit here.
@@ -457,6 +461,7 @@ async def run_command_palette(
         selected_node_ids=selected_node_ids,
         insertion_context=insertion_context,
         send_values=send_values,
+        kept_columns=kept_columns,
     )
 
     response, error = await _call_provider_for_tools(

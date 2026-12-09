@@ -14,13 +14,14 @@ structured exception escaping the boundary.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any, Literal
 
 from flowfile_core.ai import audit as audit_module
+from flowfile_core.ai import data_rule, node_policy, safety, sessions
 from flowfile_core.ai import diff as diff_module
-from flowfile_core.ai import node_policy, safety, sessions
 from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.tools.classification import classify_node_type
@@ -388,6 +389,15 @@ def _retract_live_step(flow: FlowGraph, live_step: Any, node_id: int) -> None:
 
 
 _LAST_STEP_REFUSED = "the last step was refused and not put right"
+_ERROR_LEFT_OUT = "the error text is left out while sending data values is off"
+
+
+def _observation_for_model(obs: Any, send_values: bool) -> Any:
+    """What the model reads of a Live observation: with values off no rows and the error as its class only, else
+    the rows masked by the PII scrubber. The event stream keeps the observation as it is."""
+    if not send_values:
+        return dataclasses.replace(obs, sample_rows=[], error_message=_ERROR_LEFT_OUT)
+    return dataclasses.replace(obs, sample_rows=safety.scrub_value_regex(obs.sample_rows))
 
 
 def _applied_summary(session: sessions.AgentSession) -> list[dict[str, Any]]:
@@ -1214,7 +1224,7 @@ async def _run_planner_loop(
                 role="tool",
                 tool_call_id=tc.id,
                 name=tc.name,
-                content=_summarise_result_for_llm(result),
+                content=data_rule.without_names(_summarise_result_for_llm(result), session.kept_columns),
             )
             session.messages.append(tool_msg)
 
@@ -1303,7 +1313,9 @@ async def _run_planner_loop(
                 # ``asyncio.to_thread`` so the SSE generator's event loop
                 # stays free.
                 obs = await observe_after_apply(flow, live_node_id)
-                obs_block = format_observation_block(obs)
+                obs_block = data_rule.without_names(
+                    format_observation_block(_observation_for_model(obs, session.send_values)), session.kept_columns
+                )
 
                 # Append the observation block to the existing tool
                 # reply so the LLM sees it on its next round.

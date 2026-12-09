@@ -99,6 +99,7 @@ class _FakeGraph:
 
     def __init__(self, nodes: dict[int | str, Any]) -> None:
         self._nodes = nodes
+        self.nodes = list(nodes.values())
 
     def get_node(self, node_id: int | str | None = None):
         return self._nodes.get(node_id)

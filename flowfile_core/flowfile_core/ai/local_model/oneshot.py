@@ -566,6 +566,8 @@ async def generate_flow(
     max_tokens: int | None = None,
     mode: str = "one_shot",
     usage: dict[str, int] | None = None,
+    values: bool = False,
+    kept: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Generate a flow from ``user_request`` and register it as a GraphDiff.
 
@@ -590,6 +592,7 @@ async def generate_flow(
     reply instead of a parse error.
 
     The model is asked through :func:`~flowfile_core.ai.call.ask_model`; ``usage`` counts its calls and tokens.
+    ``values`` and ``kept`` decide what code mode shows of the canvas (:func:`code_build.generate_code_flow`).
     """
     if mode == "code":
         from flowfile_core.ai.local_model import code_build
@@ -602,6 +605,8 @@ async def generate_flow(
             user_request=user_request,
             max_tokens=max_tokens,
             usage=usage,
+            values=values,
+            kept=kept,
         )
     messages = [
         Message(role="system", content=SYSTEM_PROMPT),
