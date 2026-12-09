@@ -73,7 +73,7 @@ const onText = (event: Event): void => {
       <label class="answer-knowledge__field">
         <span>Where it belongs</span>
         <select
-          class="answer-knowledge__input"
+          class="assistant-field answer-knowledge__input"
           :value="k.form.state.placeIndex ?? ''"
           data-testid="answer-knowledge-place"
           @change="onPlace"
@@ -87,7 +87,7 @@ const onText = (event: Event): void => {
       <label class="answer-knowledge__field">
         <span>The fact, in your words</span>
         <textarea
-          class="answer-knowledge__input"
+          class="assistant-field answer-knowledge__input"
           :value="k.form.state.text"
           rows="2"
           maxlength="1000"
@@ -99,7 +99,7 @@ const onText = (event: Event): void => {
       <span class="answer-knowledge__buttons">
         <button
           type="submit"
-          class="btn btn-sm btn-secondary"
+          class="btn btn-sm btn-secondary assistant-btn"
           :disabled="!k.form.canSave"
           data-testid="answer-knowledge-save"
         >
@@ -128,7 +128,8 @@ const onText = (event: Event): void => {
   display: flex;
   flex-direction: column;
   gap: var(--spacing-1);
-  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .answer-knowledge__line {
@@ -152,17 +153,15 @@ const onText = (event: Event): void => {
 .answer-knowledge__field {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--spacing-1);
   color: var(--color-text-secondary);
 }
 
+.answer-knowledge__field > span {
+  font-size: var(--font-size-xs);
+}
+
 .answer-knowledge__input {
-  padding: var(--spacing-1) var(--spacing-2);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-primary);
-  color: var(--color-text-primary);
-  font: inherit;
   resize: vertical;
 }
 
@@ -174,5 +173,6 @@ const onText = (event: Event): void => {
 .answer-knowledge__note {
   margin: 0;
   color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 </style>

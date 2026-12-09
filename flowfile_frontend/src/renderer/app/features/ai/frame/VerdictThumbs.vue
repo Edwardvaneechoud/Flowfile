@@ -20,8 +20,8 @@ const emit = defineEmits<{
 }>();
 
 const THUMBS: { value: AiVerdict; label: string; icon: string; suffix: string }[] = [
-  { value: "right", label: "Right", icon: "thumb_up", suffix: "right" },
-  { value: "not_right", label: "Not right", icon: "thumb_down", suffix: "not-right" },
+  { value: "right", label: "Right", icon: "fa-thumbs-up", suffix: "right" },
+  { value: "not_right", label: "Not right", icon: "fa-thumbs-down", suffix: "not-right" },
 ];
 
 const current = ref<AiVerdict | null>(props.verdict);
@@ -125,7 +125,10 @@ const saveWhy = async (): Promise<void> => {
         :data-testid="`${testid}-${thumb.suffix}`"
         @click="press(thumb.value)"
       >
-        <span class="material-icons" aria-hidden="true">{{ thumb.icon }}</span>
+        <i
+          :class="[pressed === thumb.value ? 'fa-solid' : 'fa-regular', thumb.icon]"
+          aria-hidden="true"
+        ></i>
       </button>
     </span>
     <p v-if="hint && current === null" class="verdict-thumbs__hint" :data-testid="`${testid}-hint`">
@@ -168,7 +171,7 @@ const saveWhy = async (): Promise<void> => {
 
 .verdict-thumbs__label {
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
 }
 
 .verdict-thumbs__note {
@@ -180,8 +183,8 @@ const saveWhy = async (): Promise<void> => {
   gap: var(--spacing-1);
 }
 
-.verdict-thumbs__thumb .material-icons {
-  font-size: 16px;
+.verdict-thumbs__thumb {
+  font-size: var(--font-size-sm);
 }
 
 .verdict-thumbs__thumb.is-on {
@@ -204,14 +207,19 @@ const saveWhy = async (): Promise<void> => {
 }
 
 .verdict-thumbs__why-input {
-  padding: var(--spacing-1) var(--spacing-2);
+  padding: var(--spacing-1-5) var(--spacing-2);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-md);
   background: var(--color-background-primary);
   color: var(--color-text-primary);
   font: inherit;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   resize: vertical;
+}
+
+.verdict-thumbs__why-input:focus {
+  border-color: var(--color-accent);
+  outline: none;
 }
 
 .verdict-thumbs__why-buttons {
@@ -223,6 +231,6 @@ const saveWhy = async (): Promise<void> => {
   flex-basis: 100%;
   margin: 0;
   color: var(--color-danger);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
 }
 </style>

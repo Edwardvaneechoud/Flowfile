@@ -2,7 +2,14 @@
 
 import { describe, expect, it } from "vitest";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
-import { chartOf, checkedBeforeText, checksLine, claimsText, notesOf } from "./answerCard";
+import {
+  chartOf,
+  checkedBeforeText,
+  checksLine,
+  claimsText,
+  notesOf,
+  numericColumns,
+} from "./answerCard";
 
 const answer = (over: Partial<AssistantTask>): AssistantTask =>
   ({
@@ -148,5 +155,13 @@ describe("chartOf", () => {
       [["a", 1, 2]],
     );
     expect(chartOf(answer({ shape: "grouping", table: twoNumbers }))).toBeNull();
+  });
+});
+
+describe("numericColumns", () => {
+  it("marks the columns that hold numbers, by type or else by their values", () => {
+    expect(numericColumns(table(BY_CITY, TEXT_INT, [["a", 1]]))).toEqual([false, true]);
+    expect(numericColumns({ ...table(BY_CITY, [], [["a", 1]]), types: [] })).toEqual([false, true]);
+    expect(numericColumns(null)).toEqual([]);
   });
 });

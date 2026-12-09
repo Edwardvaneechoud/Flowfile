@@ -6,7 +6,7 @@ const emit = defineEmits<{ (e: "remove"): void }>();
 
 <template>
   <span class="context-chip">
-    <span v-if="icon" class="material-icons context-chip__icon" aria-hidden="true">{{ icon }}</span>
+    <i v-if="icon" :class="['fa-solid', icon, 'context-chip__icon']" aria-hidden="true"></i>
     <span class="context-chip__label" :title="title">{{ label }}</span>
     <button
       type="button"
@@ -14,7 +14,7 @@ const emit = defineEmits<{ (e: "remove"): void }>();
       :aria-label="`Remove ${label}`"
       @click="emit('remove')"
     >
-      <span class="material-icons" aria-hidden="true">close</span>
+      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
     </button>
   </span>
 </template>
@@ -23,9 +23,10 @@ const emit = defineEmits<{ (e: "remove"): void }>();
 .context-chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--spacing-1);
   max-width: 100%;
-  padding: 1px 2px 1px var(--spacing-1-5);
+  height: 20px;
+  padding: 0 var(--spacing-1-5);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-md);
   background: var(--color-background-secondary);
@@ -33,8 +34,8 @@ const emit = defineEmits<{ (e: "remove"): void }>();
   font-size: var(--font-size-xs);
 }
 
-.context-chip .material-icons {
-  font-size: 14px;
+.context-chip i {
+  font-size: inherit;
   color: var(--color-text-tertiary);
 }
 
@@ -50,11 +51,13 @@ const emit = defineEmits<{ (e: "remove"): void }>();
   padding: 0;
   border: none;
   background: transparent;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
 
-.context-chip__remove:hover .material-icons,
-.context-chip__remove:focus-visible .material-icons {
+.context-chip__remove:hover i,
+.context-chip__remove:focus-visible i {
   color: var(--color-text-primary);
 }
 

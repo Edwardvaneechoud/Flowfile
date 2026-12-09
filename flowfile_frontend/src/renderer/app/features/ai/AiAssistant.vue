@@ -803,7 +803,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           title="Model and AI settings"
           @click.stop="toggleSettings"
         >
-          <span class="material-icons" aria-hidden="true">settings</span>
+          <i class="fa-solid fa-gear" aria-hidden="true"></i>
         </button>
         <div
           v-if="settingsOpen"
@@ -868,7 +868,7 @@ const showStandaloneThinking = computed<boolean>(() => {
               @click="openAiSettings('assistant')"
             >
               All AI settings
-              <span class="material-icons" aria-hidden="true">arrow_forward</span>
+              <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
             </button>
           </div>
         </div>
@@ -882,7 +882,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         title="Clear conversation"
         @click="handleClear"
       >
-        <span class="material-icons" aria-hidden="true">delete_outline</span>
+        <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
       </button>
     </header>
 
@@ -1236,8 +1236,8 @@ const showStandaloneThinking = computed<boolean>(() => {
   cursor: not-allowed;
 }
 
-.ai-assistant__clear .material-icons {
-  font-size: 16px;
+.ai-assistant__clear i {
+  font-size: var(--font-size-sm);
   line-height: 1;
 }
 
@@ -1268,16 +1268,16 @@ const showStandaloneThinking = computed<boolean>(() => {
 
 .ai-assistant__empty-heading {
   margin: 4px 0 0;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
   color: var(--color-text-primary, #1a1a2e);
   line-height: 1.3;
 }
 
 .ai-assistant__empty-subtitle {
   margin: 0 0 8px;
-  font-size: 12px;
-  color: var(--color-text-tertiary, #718096);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary, #4a5568);
   line-height: 1.5;
   max-width: 320px;
 }
@@ -1296,7 +1296,7 @@ const showStandaloneThinking = computed<boolean>(() => {
   border-radius: 8px;
   border: 1px solid var(--color-border-primary, #e2e8f0);
   background-color: var(--color-background-primary, #ffffff);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--color-text-secondary, #4a5568);
   text-align: left;
   cursor: pointer;
@@ -1309,7 +1309,7 @@ const showStandaloneThinking = computed<boolean>(() => {
 }
 
 .ai-assistant__suggestion-chip:hover {
-  border-color: var(--color-accent-purple, #667eea);
+  border-color: var(--color-accent);
   background-color: var(--color-background-hover, #f0f7ff);
   color: var(--color-text-primary, #1a1a2e);
 }
@@ -1423,11 +1423,11 @@ const showStandaloneThinking = computed<boolean>(() => {
   resize: vertical;
   min-height: 60px;
   width: 100%;
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: var(--spacing-1-5) var(--spacing-2);
+  border-radius: var(--border-radius-md);
   border: 1px solid var(--color-border-primary, #e1e4e8);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   background-color: var(--color-background-primary, #ffffff);
   color: var(--color-text-primary, #24292e);
   box-sizing: border-box;
@@ -1436,11 +1436,11 @@ const showStandaloneThinking = computed<boolean>(() => {
     box-shadow var(--transition-fast, 120ms ease);
 }
 
-/* Single soft purple ring on focus — the only colour cue, no animation. */
+/* One accent border on focus, as in the dock's other fields. */
 .ai-assistant__textarea:focus {
   outline: none;
-  border-color: var(--color-accent-purple, #667eea);
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.12);
+  border-color: var(--color-accent);
+  box-shadow: none;
 }
 
 .ai-assistant__textarea:disabled {
@@ -1457,13 +1457,14 @@ const showStandaloneThinking = computed<boolean>(() => {
 
 .ai-assistant__mode-select {
   flex-shrink: 0;
-  padding: 4px 6px;
-  border-radius: 6px;
+  height: 28px;
+  padding: 0 var(--spacing-1-5);
+  border-radius: var(--border-radius-md);
   border: 1px solid var(--color-border-primary, #e1e4e8);
   background-color: var(--color-background-primary, #ffffff);
   color: var(--color-text-primary, #24292e);
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
   min-width: 100px;
 }
@@ -1486,20 +1487,20 @@ const showStandaloneThinking = computed<boolean>(() => {
   border: 1px solid var(--color-border-primary, #e2e8f0);
   background-color: var(--color-background-secondary, #f8f9fa);
   color: var(--color-text-secondary, #4a5568);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
   cursor: help;
 }
 
 .ai-assistant__local-chip i {
-  font-size: 10px;
+  font-size: inherit;
   color: var(--color-accent, #6b4eff);
 }
 
 .ai-assistant__kbd-hint {
   flex: 1 1 auto;
   text-align: right;
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   color: var(--color-text-tertiary, #a0aec0);
   user-select: none;
   white-space: nowrap;
@@ -1508,10 +1509,11 @@ const showStandaloneThinking = computed<boolean>(() => {
 }
 
 .ai-assistant__btn {
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
+  height: 28px;
+  padding: 0 var(--spacing-3);
+  border-radius: var(--border-radius-lg);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
   border: 1px solid transparent;
   transition:
@@ -1521,17 +1523,14 @@ const showStandaloneThinking = computed<boolean>(() => {
 }
 
 .ai-assistant__btn--primary {
-  background: linear-gradient(
-    135deg,
-    var(--color-gradient-purple-start, #667eea) 0%,
-    var(--color-gradient-purple-end, #764ba2) 100%
-  );
+  background: var(--color-accent);
+  border-color: var(--color-accent);
   color: var(--color-text-inverse, #ffffff);
 }
 
 .ai-assistant__btn--primary:hover:enabled {
-  filter: brightness(0.95);
-  box-shadow: 0 1px 3px rgba(102, 126, 234, 0.3);
+  background: var(--color-accent-hover);
+  border-color: var(--color-accent-hover);
 }
 
 .ai-assistant__btn--primary:disabled {
@@ -1710,8 +1709,8 @@ const showStandaloneThinking = computed<boolean>(() => {
   background-color: var(--color-background-primary, #ffffff);
 }
 
-.ai-assistant__settings-btn .material-icons {
-  font-size: 16px;
+.ai-assistant__settings-btn i {
+  font-size: var(--font-size-sm);
   line-height: 1;
 }
 
@@ -1787,8 +1786,8 @@ const showStandaloneThinking = computed<boolean>(() => {
   color: var(--color-accent-purple-hover, #4f5fcc);
 }
 
-.ai-assistant__settings-link .material-icons {
-  font-size: 14px;
+.ai-assistant__settings-link i {
+  font-size: inherit;
   line-height: 1;
 }
 

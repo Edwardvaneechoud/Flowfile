@@ -72,7 +72,7 @@ const onKeydown = (event: KeyboardEvent): void => {
         ref="searchInput"
         v-model="query"
         type="search"
-        class="ask-table-picker__search"
+        class="assistant-field ask-table-picker__search"
         placeholder="Find a table"
         aria-label="Find a table"
         data-testid="ask-table-search"
@@ -104,7 +104,7 @@ const onKeydown = (event: KeyboardEvent): void => {
           data-testid="ask-table-option"
           @click="pick(table, name)"
         >
-          <span class="material-icons" aria-hidden="true">table_chart</span>
+          <i class="fa-solid fa-table" aria-hidden="true"></i>
           <span class="ask-table-picker__name">{{ name }}</span>
           <span v-if="takenIds.includes(table.id)" class="ask-table-picker__added">Added</span>
         </button>
@@ -137,13 +137,6 @@ const onKeydown = (event: KeyboardEvent): void => {
 .ask-table-picker__search {
   flex: 1;
   min-width: 0;
-  padding: var(--spacing-1) var(--spacing-2);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-primary);
-  color: var(--color-text-primary);
-  font: inherit;
-  font-size: var(--font-size-xs);
 }
 
 .ask-table-picker__list {
@@ -157,15 +150,15 @@ const onKeydown = (event: KeyboardEvent): void => {
 .ask-table-picker__row {
   display: flex;
   align-items: center;
-  gap: var(--spacing-1);
+  gap: var(--spacing-1-5);
   width: 100%;
-  padding: 2px var(--spacing-1);
+  padding: var(--spacing-1) var(--spacing-1-5);
   border: none;
-  border-radius: var(--border-radius-sm, 4px);
+  border-radius: var(--border-radius-sm);
   background: transparent;
   color: var(--color-text-primary);
   font: inherit;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -181,8 +174,7 @@ const onKeydown = (event: KeyboardEvent): void => {
   cursor: default;
 }
 
-.ask-table-picker__row .material-icons {
-  font-size: 14px;
+.ask-table-picker__row i {
   color: var(--color-text-tertiary);
 }
 
@@ -195,5 +187,6 @@ const onKeydown = (event: KeyboardEvent): void => {
 
 .ask-table-picker__added {
   color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 </style>

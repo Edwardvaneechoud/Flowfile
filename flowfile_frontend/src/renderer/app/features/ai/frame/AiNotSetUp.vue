@@ -97,7 +97,13 @@ const onInstalled = (): void => {
   background: none;
   color: var(--color-accent);
   font: inherit;
-  text-decoration: underline;
+  font-size: var(--font-size-xs);
   cursor: pointer;
+}
+
+.ai-not-set-up__link:hover,
+.ai-not-set-up__link:focus-visible {
+  text-decoration: underline;
+  outline: none;
 }
 </style>

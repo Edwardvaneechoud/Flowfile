@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// Wraps any AI result: the waiting, error or not-set-up line, the result itself, and one footer line
-// saying which model answered, what was sent, and Right / Not right.
+// Any AI result: its waiting, error or not-set-up line, the result, what was sent and by whom, the thumbs.
 import { computed } from "vue";
 import type { AiVerdict } from "../../../api/ai.api";
 import AiNotSetUp from "./AiNotSetUp.vue";
@@ -67,11 +66,7 @@ const errorText = computed(() =>
 
 const modelText = computed(() => modelLine(props.model));
 const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
-const hasFooter = computed(
-  () =>
-    shown.value === "done" &&
-    Boolean(modelText.value || sentText.value || props.recordId || props.change),
-);
+const hasThumbs = computed(() => Boolean(props.recordId || props.change));
 </script>
 
 <template>
@@ -96,11 +91,20 @@ const hasFooter = computed(
       {{ errorText }}
     </p>
     <slot />
-    <footer v-if="hasFooter" class="ai-frame__footer" data-testid="ai-frame-footer">
-      <span v-if="modelText" class="ai-frame__model" data-testid="ai-frame-model">{{
-        modelText
-      }}</span>
-      <span v-if="sentText" class="ai-frame__sent" data-testid="ai-frame-sent">{{ sentText }}</span>
+    <footer
+      v-if="shown === 'done' && ($slots.meta || modelText || sentText || hasThumbs)"
+      class="ai-frame__footer"
+      data-testid="ai-frame-footer"
+    >
+      <div v-if="$slots.meta || modelText || sentText" class="ai-frame__meta">
+        <slot name="meta" />
+        <span v-if="sentText" class="ai-frame__sent" data-testid="ai-frame-sent">{{
+          sentText
+        }}</span>
+        <span v-if="modelText" class="ai-frame__model" data-testid="ai-frame-model">{{
+          modelText
+        }}</span>
+      </div>
       <span
         v-if="change === 'accepted'"
         class="ai-frame__thumbs ai-frame__change"
@@ -119,6 +123,7 @@ const hasFooter = computed(
         @judged="(v, n) => emit('judged', v, n)"
       />
     </footer>
+    <slot name="after" />
   </div>
 </template>
 
@@ -126,7 +131,7 @@ const hasFooter = computed(
 .ai-frame {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-2);
+  gap: var(--spacing-3);
 }
 
 .ai-frame__waiting,
@@ -145,14 +150,20 @@ const hasFooter = computed(
 
 .ai-frame__footer {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-1) var(--spacing-3);
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-xs);
+  flex-direction: column;
+  gap: var(--spacing-3);
 }
 
-.ai-frame__thumbs {
-  margin-left: auto;
+.ai-frame__change {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.ai-frame__meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 </style>

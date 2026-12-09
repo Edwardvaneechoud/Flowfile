@@ -3,9 +3,9 @@
 .assistant-card {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-1);
+  gap: var(--spacing-2);
   margin: var(--spacing-2) var(--spacing-3);
-  padding: var(--spacing-2) var(--spacing-3);
+  padding: var(--spacing-3);
   border: 1px solid var(--color-border-light);
   border-radius: var(--border-radius-md);
   background: var(--color-background-secondary);
@@ -17,45 +17,91 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--spacing-1);
+  gap: var(--spacing-2);
+}
+
+.assistant-card__title {
+  font-weight: var(--font-weight-medium);
+}
+
+.assistant-card.is-slim {
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  border: none;
+  border-bottom: 1px solid var(--color-border-light);
+  border-radius: 0;
+  background: transparent;
 }
 
 .assistant-action {
   align-self: flex-start;
 }
 
-.btn .material-icons {
-  font-size: 16px;
+.assistant-btn {
+  box-shadow: none;
 }
 
-.assistant-action .material-icons {
-  color: var(--color-accent);
+.assistant-btn i {
+  font-size: inherit;
+  color: inherit;
 }
 
 .assistant-status {
   margin: 0;
   color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.assistant-hint {
+  margin: 0;
+  color: var(--color-text-tertiary);
   font-size: var(--font-size-xs);
 }
 
 .assistant-error {
   margin: 0;
   color: var(--color-danger);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
 }
 
+/* A link takes the size of the line it sits in; standalone link rows are small. */
 .assistant-link {
   padding: 0;
   border: none;
   background: transparent;
   color: var(--color-accent);
   font: inherit;
-  font-size: var(--font-size-xs);
   text-align: left;
   cursor: pointer;
+}
+
+.assistant-link:hover:not(:disabled),
+.assistant-link:focus-visible {
+  text-decoration: underline;
+  outline: none;
 }
 
 .assistant-link:disabled {
   color: var(--color-text-tertiary);
   cursor: default;
+}
+
+.assistant-field {
+  padding: var(--spacing-1-5) var(--spacing-2);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+}
+
+.assistant-field::placeholder {
+  color: var(--color-text-muted);
+}
+
+.assistant-field:focus {
+  border-color: var(--color-accent);
+  outline: none;
 }

@@ -56,6 +56,13 @@ const tables = computed(() => askTablesWith(props.tables, askStore.pickedTables)
 const sourceCount = computed(() => tables.value.length + askStore.files.length);
 const picking = ref(false);
 
+// The short name on the chip, the full path on hover; the full path where two chips share a name.
+const shortName = (label: string): string => label.split(".").pop() || label;
+const chipName = (table: AskTable): string =>
+  tables.value.filter((t) => shortName(t.label) === shortName(table.label)).length > 1
+    ? table.label
+    : shortName(table.label);
+
 const removeTable = (table: AskTable): void => {
   if (props.tables.some((t) => t.key === table.key)) emit("remove-table", table.key);
   else askStore.removeTable(table.key);
@@ -232,8 +239,9 @@ const summaryOf = (row: TaskSummary): string =>
       <ContextChip
         v-for="table in tables"
         :key="table.key"
-        :label="table.label"
-        icon="table_chart"
+        :label="chipName(table)"
+        :title="table.label"
+        icon="fa-table"
         data-testid="ask-source"
         @remove="removeTable(table)"
       />
@@ -242,24 +250,35 @@ const summaryOf = (row: TaskSummary): string =>
         :key="file.path"
         :label="file.name"
         :title="file.path"
-        icon="description"
+        icon="fa-file-lines"
         data-testid="ask-source"
         @remove="askStore.removeFile(file.path)"
       />
-      <span v-if="askStore.uploading > 0" class="assistant-status">Uploading…</span>
-      <button type="button" class="assistant-link" data-testid="ask-pick-file" @click="pickFile">
-        {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
-      </button>
-      <span class="ask-panel__sep" aria-hidden="true">·</span>
-      <button
-        type="button"
-        class="assistant-link"
-        :aria-expanded="picking"
-        data-testid="ask-pick-table"
-        @click="picking = !picking"
-      >
-        Add a table
-      </button>
+      <span v-if="askStore.uploading > 0" class="assistant-hint">Uploading…</span>
+      <div class="ask-panel__links">
+        <button type="button" class="assistant-link" data-testid="ask-pick-file" @click="pickFile">
+          {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
+        </button>
+        <button
+          type="button"
+          class="assistant-link"
+          :aria-expanded="picking"
+          data-testid="ask-pick-table"
+          @click="picking = !picking"
+        >
+          Add a table
+        </button>
+        <button
+          v-if="oneSource"
+          type="button"
+          class="assistant-link"
+          :disabled="!canProfile"
+          data-testid="ask-profile"
+          @click="profileSource"
+        >
+          What's in this {{ oneSource.noun }}?
+        </button>
+      </div>
       <input
         ref="fileInput"
         type="file"
@@ -269,17 +288,6 @@ const summaryOf = (row: TaskSummary): string =>
         data-testid="ask-file-input"
         @change="onPicked"
       />
-      <span v-if="oneSource" class="ask-panel__sep" aria-hidden="true">·</span>
-      <button
-        v-if="oneSource"
-        type="button"
-        class="assistant-link"
-        :disabled="!canProfile"
-        data-testid="ask-profile"
-        @click="profileSource"
-      >
-        What's in this {{ oneSource.noun }}?
-      </button>
       <AskTablePicker
         v-if="picking"
         :taken-ids="tables.map((t) => t.id)"
@@ -288,10 +296,10 @@ const summaryOf = (row: TaskSummary): string =>
         @pick="askStore.addTable"
         @close="picking = false"
       />
-      <p v-if="sourceCount === 0 && !picking" class="assistant-status ask-panel__block">
+      <p v-if="sourceCount === 0 && !picking" class="assistant-hint ask-panel__block">
         Drop a CSV, Excel or Parquet file on the assistant, or add a catalog table.
       </p>
-      <p v-if="dropped.length > 0" class="assistant-status ask-panel__block">
+      <p v-if="dropped.length > 0" class="assistant-hint ask-panel__block">
         {{ droppedText(dropped) }}
       </p>
     </div>
@@ -312,12 +320,15 @@ const summaryOf = (row: TaskSummary): string =>
           >
             <span class="ask-panel__answer-question">{{ row.question }}</span>
             <span class="ask-panel__answer-summary">{{ summaryOf(row) }}</span>
-            <span
+            <i
               v-if="row.verdict"
-              class="material-icons ask-panel__answer-verdict"
+              :class="[
+                'fa-solid',
+                row.verdict.verdict === 'right' ? 'fa-thumbs-up' : 'fa-thumbs-down',
+                'ask-panel__answer-verdict',
+              ]"
               :aria-label="row.verdict.verdict === 'right' ? 'Marked right' : 'Marked not right'"
-              >{{ row.verdict.verdict === "right" ? "thumb_up" : "thumb_down" }}</span
-            >
+            ></i>
           </button>
           <button
             type="button"
@@ -363,7 +374,7 @@ const summaryOf = (row: TaskSummary): string =>
     </div>
 
     <div class="ask-panel__composer">
-      <p v-if="followed" class="assistant-status" data-testid="ask-follows">
+      <p v-if="followed" class="assistant-hint" data-testid="ask-follows">
         Your next question changes the answer above.
         <button
           type="button"
@@ -376,7 +387,7 @@ const summaryOf = (row: TaskSummary): string =>
       </p>
       <textarea
         v-model="question"
-        class="ask-panel__question"
+        class="assistant-field ask-panel__question"
         rows="2"
         maxlength="2000"
         :placeholder="
@@ -431,15 +442,18 @@ const summaryOf = (row: TaskSummary): string =>
 
 .ask-panel__sources-title {
   color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
 }
 
 .ask-panel__file-input {
   display: none;
 }
 
-.ask-panel__sep {
-  padding: 0 var(--spacing-1);
-  color: var(--color-text-tertiary);
+.ask-panel__links {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-3);
 }
 
 .ask-panel__block {
@@ -470,6 +484,7 @@ const summaryOf = (row: TaskSummary): string =>
 
 .ask-panel__forget {
   flex-shrink: 0;
+  font-size: var(--font-size-xs);
   white-space: nowrap;
 }
 
@@ -512,7 +527,7 @@ const summaryOf = (row: TaskSummary): string =>
   grid-column: 2;
   grid-row: 1 / span 2;
   align-self: center;
-  font-size: 16px;
+  font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
 }
 
@@ -525,13 +540,6 @@ const summaryOf = (row: TaskSummary): string =>
 }
 
 .ask-panel__question {
-  padding: var(--spacing-2);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-primary);
-  color: var(--color-text-primary);
-  font: inherit;
-  font-size: var(--font-size-sm);
   resize: vertical;
 }
 
@@ -539,5 +547,6 @@ const summaryOf = (row: TaskSummary): string =>
   display: flex;
   align-items: center;
   justify-content: space-between;
+  font-size: var(--font-size-xs);
 }
 </style>

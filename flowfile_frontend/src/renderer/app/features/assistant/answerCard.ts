@@ -170,6 +170,17 @@ export const rangeText = (column: ProfileColumn): string =>
 export const topText = (column: ProfileColumn): string =>
   (column.top ?? []).map((t) => `${cellText(t.value)} (${cellText(t.count)})`).join(", ");
 
+/** Which columns of the rows table hold numbers, so the table can line them up on the right. */
+export const numericColumns = (table: AssistantTask["table"] | undefined): boolean[] =>
+  table
+    ? table.columns.map((_, c) =>
+        table.types?.[c]
+          ? isNumericDtype(table.types[c])
+          : table.rows.some((row) => row[c] != null) &&
+            table.rows.every((row) => row[c] == null || typeof row[c] === "number"),
+      )
+    : [];
+
 /** A cell as the table shows it. */
 export const cellText = (value: unknown): string =>
   typeof value === "number"

@@ -26,6 +26,7 @@ import {
   metricText,
   noAnswerText,
   notesOf,
+  numericColumns,
   rangeText,
   SHOWN_ROWS,
   topText,
@@ -53,6 +54,7 @@ const label = computed(() => labelOf(props.task.label));
 const chart = computed(() => (props.task.kind === "ask" ? chartOf(props.task) : null));
 const checks = computed(() => (props.task.status === "done" ? checksLine(props.task) : ""));
 const rows = computed(() => props.task.table?.rows.slice(0, SHOWN_ROWS) ?? []);
+const numeric = computed(() => numericColumns(props.task.table));
 const moreRows = computed(() => {
   const table = props.task.table;
   if (!table) return "";
@@ -107,70 +109,71 @@ const knowledge = useAnswerKnowledge(
     >
       <p v-if="failed" class="answer-card__next" data-testid="answer-next">Ask again.</p>
       <template v-else-if="task.sentence">
-        <span
-          v-if="label"
-          class="answer-card__label"
-          :title="label.title"
-          data-testid="answer-label"
-          >{{ label.text }}</span
-        >
-        <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
-        <p v-if="metric" class="answer-card__uses" data-testid="answer-metric">{{ metric }}</p>
-        <ul v-if="notes.length > 0" class="answer-card__notes" data-testid="answer-notes">
-          <li
-            v-for="(note, i) in notes"
-            :key="i"
-            :class="{ 'is-warning': note.warning }"
-            data-testid="answer-note"
-            :data-warning="note.warning ? 'true' : null"
+        <div class="answer-card__group">
+          <span
+            v-if="label"
+            class="answer-card__label"
+            :title="label.title"
+            data-testid="answer-label"
+            >{{ label.text }}</span
           >
-            <span
-              v-if="note.warning"
-              class="material-icons answer-card__note-icon"
-              role="img"
-              aria-label="Warning"
-              >warning_amber</span
+          <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
+          <p v-if="metric" class="answer-card__uses" data-testid="answer-metric">{{ metric }}</p>
+          <ul v-if="notes.length > 0" class="answer-card__notes" data-testid="answer-notes">
+            <li
+              v-for="(note, i) in notes"
+              :key="i"
+              :class="{ 'is-warning': note.warning }"
+              data-testid="answer-note"
+              :data-warning="note.warning ? 'true' : null"
             >
-            <span>{{ note.text }}</span>
-          </li>
-        </ul>
-        <div
-          v-if="assumptions.length > 0 || claims"
-          class="answer-card__model answer-card__assumes"
-          data-testid="answer-assumptions"
-        >
-          <span class="answer-card__model-tag">The model wrote</span>
-          <p v-if="claims" data-testid="answer-claims">{{ claims }}</p>
-          <p v-for="(assumption, i) in assumptions" :key="i" data-testid="answer-assumption">
-            <strong>Assumes:</strong> {{ assumption.text }}
-            <span v-if="task.status === 'done'" class="answer-card__assume-actions">
-              <button
-                v-if="knowledge.canSave"
-                type="button"
-                class="assistant-link"
-                data-testid="answer-assumption-right"
-                @click="knowledge.confirmAssumption(assumption.text)"
-              >
-                That's right
-              </button>
-              <button
-                type="button"
-                class="assistant-link"
-                data-testid="answer-assumption-no"
-                @click="knowledge.denyAssumption(assumption.text)"
-              >
-                No
-              </button>
-            </span>
+              <i
+                v-if="note.warning"
+                class="fa-solid fa-triangle-exclamation answer-card__note-icon"
+                role="img"
+                aria-label="Warning"
+              ></i>
+              <span>{{ note.text }}</span>
+            </li>
+          </ul>
+          <div
+            v-if="assumptions.length > 0 || claims"
+            class="answer-card__model answer-card__assumes"
+            data-testid="answer-assumptions"
+          >
+            <span class="answer-card__model-tag">The model wrote</span>
+            <p v-if="claims" data-testid="answer-claims">{{ claims }}</p>
+            <p v-for="(assumption, i) in assumptions" :key="i" data-testid="answer-assumption">
+              <strong>Assumes:</strong> {{ assumption.text }}
+              <span v-if="task.status === 'done'" class="answer-card__assume-actions">
+                <button
+                  v-if="knowledge.canSave"
+                  type="button"
+                  class="assistant-link"
+                  data-testid="answer-assumption-right"
+                  @click="knowledge.confirmAssumption(assumption.text)"
+                >
+                  That's right
+                </button>
+                <button
+                  type="button"
+                  class="assistant-link"
+                  data-testid="answer-assumption-no"
+                  @click="knowledge.denyAssumption(assumption.text)"
+                >
+                  No
+                </button>
+              </span>
+            </p>
+          </div>
+          <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
+          <p v-if="examples" class="answer-card__uses" data-testid="answer-examples">
+            {{ examples }}
+          </p>
+          <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
+            {{ task.changed }}
           </p>
         </div>
-        <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
-        <p v-if="examples" class="answer-card__uses" data-testid="answer-examples">
-          {{ examples }}
-        </p>
-        <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
-          {{ task.changed }}
-        </p>
         <AnswerChart v-if="chart" :chart="chart" />
       </template>
       <template v-else>
@@ -186,19 +189,6 @@ const knowledge = useAnswerKnowledge(
         </p>
         <pre v-if="task.detail" class="answer-card__detail">{{ task.detail }}</pre>
       </template>
-
-      <p v-if="checkedBefore" class="answer-card__checked" data-testid="answer-checked-before">
-        {{ checkedBefore }}
-        <button
-          type="button"
-          class="assistant-link"
-          :disabled="busy"
-          data-testid="answer-checked-rerun"
-          @click="emit('rerun-checked', task.checked_before!.task_id)"
-        >
-          Run that one again
-        </button>
-      </p>
 
       <template v-if="isProfile && task.sentence">
         <p v-if="task.summary" class="answer-card__model" data-testid="profile-summary">
@@ -232,13 +222,12 @@ const knowledge = useAnswerKnowledge(
               >
                 <td>
                   {{ column.name }}
-                  <span
+                  <i
                     v-if="column.kept_back"
-                    class="material-icons answer-card__kept"
+                    class="fa-solid fa-lock answer-card__kept"
                     title="Kept from AI by its confidentiality"
                     aria-label="Kept from AI"
-                    >lock</span
-                  >
+                  ></i>
                 </td>
                 <td>{{ column.type }}</td>
                 <td>{{ emptyText(column, task.profile.rows) }}</td>
@@ -269,18 +258,24 @@ const knowledge = useAnswerKnowledge(
         </div>
       </template>
 
-      <p v-if="checks" class="answer-card__checks" data-testid="answer-checks">{{ checks }}</p>
-
       <div v-if="rows.length > 0" class="answer-card__table-wrap">
         <table class="answer-card__table" data-testid="answer-table">
           <thead>
             <tr>
-              <th v-for="column in task.table?.columns ?? []" :key="column">{{ column }}</th>
+              <th
+                v-for="(column, c) in task.table?.columns ?? []"
+                :key="column"
+                :class="{ 'is-number': numeric[c] }"
+              >
+                {{ column }}
+              </th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, r) in rows" :key="r">
-              <td v-for="(cell, c) in row" :key="c">{{ cellText(cell) }}</td>
+              <td v-for="(cell, c) in row" :key="c" :class="{ 'is-number': numeric[c] }">
+                {{ cellText(cell) }}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -293,16 +288,29 @@ const knowledge = useAnswerKnowledge(
         </button>
       </p>
 
+      <p v-if="checkedBefore" class="answer-card__checked" data-testid="answer-checked-before">
+        {{ checkedBefore }}
+        <button
+          type="button"
+          class="assistant-link"
+          :disabled="busy"
+          data-testid="answer-checked-rerun"
+          @click="emit('rerun-checked', task.checked_before!.task_id)"
+        >
+          Run that one again
+        </button>
+      </p>
+
       <div v-if="task.status === 'done' || failed" class="answer-card__actions">
         <button
           v-if="task.status === 'done' && hasFlow"
           type="button"
-          class="btn btn-sm btn-secondary"
+          class="btn btn-sm btn-secondary assistant-btn"
           data-testid="answer-open-flow"
           :disabled="busy"
           @click="emit('open')"
         >
-          <span class="material-icons" aria-hidden="true">account_tree</span>
+          <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
           Open the flow
         </button>
         <button
@@ -316,7 +324,12 @@ const knowledge = useAnswerKnowledge(
         </button>
       </div>
 
-      <AnswerKnowledge :k="knowledge" />
+      <template v-if="checks" #meta>
+        <p class="answer-card__checks" data-testid="answer-checks">{{ checks }}</p>
+      </template>
+      <template #after>
+        <AnswerKnowledge :k="knowledge" />
+      </template>
     </AiResultFrame>
   </article>
 </template>
@@ -327,50 +340,53 @@ const knowledge = useAnswerKnowledge(
 .answer-card {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-2);
+  gap: var(--spacing-1);
   padding: var(--spacing-3);
   border: 1px solid var(--color-border-light);
   border-radius: var(--border-radius-md);
   background: var(--color-background-secondary);
   color: var(--color-text-primary);
   font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
 }
 
-.answer-card__question {
+.answer-card__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.answer-card__question,
+.answer-card__changed,
+.answer-card__uses,
+.answer-card__next,
+.answer-card__notes {
   margin: 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 
 .answer-card__label {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
-  padding: 0 var(--spacing-2);
+  height: 20px;
+  padding: 0 var(--spacing-1-5);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
 }
 
 .answer-card__sentence {
   margin: 0;
-  font-size: var(--font-size-base);
-  line-height: 1.45;
-}
-
-.answer-card__changed {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
 }
 
 .answer-card__message {
   margin: 0;
-  font-weight: var(--font-weight-semibold);
-}
-
-.answer-card__next {
-  margin: 0;
-  color: var(--color-text-secondary);
+  font-weight: var(--font-weight-medium);
 }
 
 .answer-card__model {
@@ -387,7 +403,6 @@ const knowledge = useAnswerKnowledge(
   color: var(--color-text-tertiary);
 }
 
-/* The model's assumptions decide what the sentence means, so they read at full strength. */
 .answer-card__assumes {
   border-left-color: var(--color-warning);
   color: var(--color-text-primary);
@@ -397,40 +412,33 @@ const knowledge = useAnswerKnowledge(
   margin: 0;
 }
 
+.answer-card__assumes strong {
+  font-weight: var(--font-weight-medium);
+}
+
 .answer-card__assume-actions {
   display: inline-flex;
   gap: var(--spacing-2);
   margin-left: var(--spacing-2);
 }
 
-.answer-card__uses {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-/* Code's own notes on what the code chose: plain lines, a warning where the number covers less. */
 .answer-card__notes {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 0;
+  gap: var(--spacing-1);
   padding: 0;
   list-style: none;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 
 .answer-card__notes li.is-warning {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-1);
-  color: var(--color-text-primary);
 }
 
 .answer-card__note-icon {
-  font-size: 14px;
-  line-height: inherit;
+  flex-shrink: 0;
+  margin-top: 0.3em;
   color: var(--color-warning);
 }
 
@@ -441,14 +449,12 @@ const knowledge = useAnswerKnowledge(
   overflow: auto;
   border-radius: var(--border-radius-md);
   background: var(--color-background-soft);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   white-space: pre-wrap;
 }
 
 .answer-card__checks {
   margin: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-xs);
 }
 
 .answer-card__table-wrap {
@@ -458,12 +464,12 @@ const knowledge = useAnswerKnowledge(
 .answer-card__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .answer-card__table th,
 .answer-card__table td {
-  padding: 2px var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-2);
   border-bottom: 1px solid var(--color-border-light);
   text-align: left;
   white-space: nowrap;
@@ -471,10 +477,23 @@ const knowledge = useAnswerKnowledge(
 
 .answer-card__table th {
   color: var(--color-text-secondary);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
 }
 
-/* A profile's range and commonest values wrap inside the dock instead of running past its edge. */
+.answer-card__table .is-number {
+  text-align: right;
+}
+
+.answer-card__table th:first-child,
+.answer-card__table td:first-child {
+  padding-left: 0;
+}
+
+.answer-card__table th:last-child,
+.answer-card__table td:last-child {
+  padding-right: 0;
+}
+
 .answer-card__table td.answer-card__wrap {
   white-space: normal;
   overflow-wrap: break-word;
@@ -488,10 +507,9 @@ const knowledge = useAnswerKnowledge(
 
 .answer-card__section {
   display: block;
-  margin-bottom: 2px;
+  margin-bottom: var(--spacing-1);
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
 }
 
 .answer-card__flags ul {
@@ -504,8 +522,6 @@ const knowledge = useAnswerKnowledge(
 }
 
 .answer-card__kept {
-  font-size: 12px;
-  vertical-align: middle;
   color: var(--color-text-tertiary);
 }
 
@@ -542,6 +558,7 @@ const knowledge = useAnswerKnowledge(
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
+  font-size: var(--font-size-xs);
 }
 
 .answer-card__forget {
@@ -551,6 +568,5 @@ const knowledge = useAnswerKnowledge(
 .answer-card__checked {
   margin: 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
 }
 </style>

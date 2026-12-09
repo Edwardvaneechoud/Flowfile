@@ -63,20 +63,25 @@ const judged = (value: Verdict | null, note: string | null): void => {
 </script>
 
 <template>
-  <section v-if="!settings.aiDisabled" class="assistant-card" data-testid="paste-card">
+  <section
+    v-if="!settings.aiDisabled"
+    class="assistant-card"
+    :class="{ 'is-slim': !expanded }"
+    data-testid="paste-card"
+  >
     <button
       v-if="!expanded"
       type="button"
-      class="btn btn-sm btn-secondary assistant-action"
+      class="btn btn-sm btn-secondary assistant-btn assistant-action"
       data-testid="paste-open"
       @click="expanded = true"
     >
-      <span class="material-icons" aria-hidden="true">content_paste</span>
+      <i class="fa-solid fa-paste" aria-hidden="true"></i>
       Paste SQL or Python
     </button>
     <template v-else>
       <div class="assistant-card__head">
-        <span class="paste-card__title">Paste SQL or Python</span>
+        <span class="assistant-card__title">Paste SQL or Python</span>
         <button
           type="button"
           class="btn btn-ghost btn-icon btn-sm"
@@ -84,13 +89,13 @@ const judged = (value: Verdict | null, note: string | null): void => {
           data-testid="paste-fold"
           @click="expanded = false"
         >
-          <span class="material-icons" aria-hidden="true">expand_less</span>
+          <i class="fa-solid fa-chevron-up" aria-hidden="true"></i>
         </button>
       </div>
       <template v-if="composing">
         <textarea
           v-model="pasteStore.text"
-          class="paste-card__text"
+          class="assistant-field paste-card__text"
           rows="6"
           spellcheck="false"
           placeholder="A SQL query, or a Polars or pandas script"
@@ -116,12 +121,12 @@ const judged = (value: Verdict | null, note: string | null): void => {
         <p v-else class="assistant-status">It opens as a new flow in the Designer.</p>
         <button
           type="button"
-          class="btn btn-sm btn-secondary assistant-action"
+          class="btn btn-sm btn-secondary assistant-btn assistant-action"
           data-testid="paste-start"
           :disabled="!canStart"
           @click="start"
         >
-          <span class="material-icons" aria-hidden="true">account_tree</span>
+          <i class="fa-solid fa-diagram-project" aria-hidden="true"></i>
           Make a flow
         </button>
       </template>
@@ -172,27 +177,16 @@ const judged = (value: Verdict | null, note: string | null): void => {
 <style scoped src="./assistant.css"></style>
 
 <style scoped>
-.paste-card__title {
-  font-weight: var(--font-weight-semibold);
-}
-
 .paste-card__text {
   width: 100%;
   min-height: 96px;
-  padding: var(--spacing-1) var(--spacing-2);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-primary);
-  color: var(--color-text-primary);
   font-family: var(--font-family-mono, monospace);
-  font-size: var(--font-size-xs);
   resize: vertical;
 }
 
 .paste-card__target {
   display: flex;
   gap: var(--spacing-3);
-  font-size: var(--font-size-xs);
 }
 
 .paste-card__target label {
@@ -202,8 +196,7 @@ const judged = (value: Verdict | null, note: string | null): void => {
 }
 
 .paste-card__list ul {
-  margin: 2px 0 0;
+  margin: var(--spacing-1) 0 0;
   padding-left: var(--spacing-4);
-  font-size: var(--font-size-xs);
 }
 </style>

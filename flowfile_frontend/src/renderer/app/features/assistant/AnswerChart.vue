@@ -10,6 +10,8 @@ const WIDTH = 320;
 const HEIGHT = 96;
 
 const bars = computed(() => (props.chart.kind === "bar" ? props.chart.bars : []));
+// One value column for every bar, so the tracks end at the same place.
+const valueChars = computed(() => Math.max(1, ...bars.value.map((bar) => bar.text.length)));
 const points = computed(() => (props.chart.kind === "line" ? props.chart.points : []));
 const line = computed(() => sparklineGeometry(points.value, WIDTH, HEIGHT, 6));
 const description = computed(() =>
@@ -26,7 +28,11 @@ const description = computed(() =>
     :data-kind="chart.kind"
     :aria-label="description"
   >
-    <ul v-if="chart.kind === 'bar'" class="answer-chart__bars">
+    <ul
+      v-if="chart.kind === 'bar'"
+      class="answer-chart__bars"
+      :style="{ '--answer-chart-value': `${valueChars}ch` }"
+    >
       <li v-for="(bar, i) in bars" :key="i" class="answer-chart__row">
         <span class="answer-chart__label" :title="bar.label">{{ bar.label }}</span>
         <span class="answer-chart__track" aria-hidden="true">
@@ -75,18 +81,18 @@ const description = computed(() =>
 .answer-chart__bars {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--spacing-1);
   max-height: 240px;
   margin: 0;
   padding: 0;
   overflow-y: auto;
   list-style: none;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
 }
 
 .answer-chart__row {
   display: grid;
-  grid-template-columns: minmax(0, 40%) 1fr auto;
+  grid-template-columns: minmax(0, 40%) 1fr var(--answer-chart-value);
   align-items: center;
   gap: var(--spacing-2);
 }
@@ -118,6 +124,7 @@ const description = computed(() =>
 .answer-chart__value {
   color: var(--color-text-primary);
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }
 

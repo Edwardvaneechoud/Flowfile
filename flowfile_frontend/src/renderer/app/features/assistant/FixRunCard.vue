@@ -94,7 +94,7 @@ const judged = (value: Verdict | null, note: string | null): void => {
   <section v-if="shown" class="assistant-card" data-testid="fix-run-card">
     <div class="assistant-card__head">
       <p v-if="failure" class="fix-run__line">
-        <span class="material-icons fix-run__icon" aria-hidden="true">error_outline</span>
+        <i class="fa-solid fa-circle-exclamation fix-run__icon" aria-hidden="true"></i>
         The last run failed at {{ failure.label }}.
       </p>
       <button
@@ -106,20 +106,21 @@ const judged = (value: Verdict | null, note: string | null): void => {
         data-testid="fix-run-fold"
         @click="folded = !folded"
       >
-        <span class="material-icons" aria-hidden="true">{{
-          folded ? "expand_more" : "expand_less"
-        }}</span>
+        <i
+          :class="['fa-solid', folded ? 'fa-chevron-down' : 'fa-chevron-up']"
+          aria-hidden="true"
+        ></i>
       </button>
     </div>
     <template v-if="!fix || fix.phase === 'failed'">
       <button
         type="button"
-        class="btn btn-sm btn-secondary assistant-action"
+        class="btn btn-sm btn-secondary assistant-btn assistant-action"
         data-testid="fix-run-start"
         :disabled="!canStart"
         @click="start"
       >
-        <span class="material-icons" aria-hidden="true">auto_fix_high</span>
+        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
         Explain and fix
       </button>
       <AiResultFrame v-if="fix?.error" state="error" :error="fix.error" />
@@ -160,7 +161,6 @@ const judged = (value: Verdict | null, note: string | null): void => {
 }
 
 .fix-run__icon {
-  font-size: 16px;
   color: var(--color-danger);
 }
 </style>

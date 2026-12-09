@@ -193,7 +193,7 @@ const close = (): void => {
         data-testid="assistant-dock-close"
         @click="close"
       >
-        <span class="material-icons" aria-hidden="true">close</span>
+        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
       </button>
     </header>
     <div
@@ -289,7 +289,7 @@ const close = (): void => {
 }
 
 .assistant-dock__icon {
-  font-size: 18px;
+  font-size: var(--font-size-xl);
   color: var(--color-accent);
 }
 
@@ -297,12 +297,12 @@ const close = (): void => {
   flex: 1;
   margin: 0;
   font-size: var(--font-size-base);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
   color: var(--color-text-primary);
 }
 
-.assistant-dock__close .material-icons {
-  font-size: 18px;
+.assistant-dock__close {
+  font-size: var(--font-size-base);
 }
 
 .assistant-dock.is-dropping {
@@ -318,12 +318,12 @@ const close = (): void => {
 }
 
 .assistant-dock__mode {
-  padding: 2px var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-2);
   border: 1px solid transparent;
   border-radius: var(--border-radius-md);
   background: transparent;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   cursor: pointer;
 }
 
@@ -360,7 +360,7 @@ const close = (): void => {
   flex-basis: 100%;
   margin: 0;
   font-size: var(--font-size-xs);
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
 }
 
 @media (max-width: 640px) {
