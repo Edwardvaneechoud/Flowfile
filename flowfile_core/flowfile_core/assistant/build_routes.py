@@ -54,7 +54,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
         raise HTTPException(status_code=409, detail="The last run of this flow has no failed node to explain.")
     with get_db_context() as db:
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=fix_run.SURFACE)
-    failure = fix_run.prepare(flow, node_id, provider.name, send_values=bool(body.send_values))
+    failure = fix_run.prepare(flow, node_id, provider.name, send_values=body.send_values)
     with get_db_context() as db:
         request = {
             "question": f"Why did {failure.label} fail, and what fixes it?",

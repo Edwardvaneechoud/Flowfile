@@ -170,7 +170,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     p.columns = _columns(planned.schema, row, kept)
     p.flags = flags(p.columns, p.rows, keys)
     p.outcome = "answer"
-    share = may_send_values(request.send_values)
+    share = may_send_values(request.send_values, provider)
     shown = [c for c in p.columns if not c["kept_back"]]
     if not shown:
         p.reason = "kept_from_ai"

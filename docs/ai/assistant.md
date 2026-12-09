@@ -29,7 +29,7 @@ Type a question about the sources listed under **Asking about**: the catalog tab
 
 The model writes FlowFrame code over those sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next.
 
-The question goes to the model of **Questions about data** in [Settings → AI → Assistant](providers.md#the-assistant-tab).
+The question goes to the model of **Questions about data** in [Settings → AI → Assistant](providers.md#the-assistant-tab). Sample rows, and the masked literals of an earlier answer's lines in a follow-up, go to that model when **Send data values** is on, and always to the on-device model, which keeps them on this computer; a follow-up to another model with the switch off sends the earlier lines with their literals masked.
 
 ### An answer
 
@@ -85,7 +85,7 @@ Only the pasted text is sent: nothing of the flow or its data.
 
 ## Explain and fix
 
-On a flow whose last run failed, the dock shows "The last run failed at …" and **Explain and fix**. The explanation comes first, from the **Failed runs** model; then the agent stages a fix on that node in the **Assistant** mode, where you accept or reject it like any staged change. The run's error text goes to the model only when data values may be sent and no column is kept back, since it can quote values; otherwise only the kind of error goes.
+On a flow whose last run failed, the dock shows "The last run failed at …" and **Explain and fix**. The explanation comes first, from the **Failed runs** model; then the agent stages a fix on that node in the **Assistant** mode, where you accept or reject it like any staged change. The run's error text goes to a model only when data values may be sent to it and no column is kept back, since it can quote values; otherwise only the kind of error goes. Values may go to the on-device model whatever **Send data values** says and to any other model when it is on, so when the on-device model explains the failure, the agent that stages the fix, which runs on another model, gets the error text only with the switch on.
 
 ## My answers
 

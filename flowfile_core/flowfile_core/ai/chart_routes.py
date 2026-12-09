@@ -218,7 +218,7 @@ async def generate_chart_route(
     held = await asyncio.to_thread(begin_record, current_user.id, "chart", asked, provider)
     usage = Usage()
     try:
-        share_values = may_send_values(body.send_values)
+        share_values = may_send_values(body.send_values, provider)
         profile = await profile_table(table, current_user, share_values=share_values)
         warnings = profile_warnings(profile)
         kept_filters: list[Any] = []

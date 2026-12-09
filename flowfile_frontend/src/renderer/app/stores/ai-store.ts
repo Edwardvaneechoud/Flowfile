@@ -21,7 +21,11 @@ import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
-import { generateFlow, isGenerateFlowFailure } from "../views/AiSettingsView/localModelApi";
+import {
+  generateFlow,
+  isGenerateFlowFailure,
+  LOCAL_PROVIDER_ID,
+} from "../views/AiSettingsView/localModelApi";
 import { acceptDiff } from "../services/aiDiffClient";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -543,15 +547,18 @@ export const useAiStore = defineStore("ai", () => {
    * before replies carried a record has none, so it stays out. */
   const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
 
-  /** The earlier turns a request may carry: settled, non-empty ones; with the switch off, of the
-   * replies only those written with no values, whichever model the request goes to. */
-  const _trailFor = (sendValues: boolean): ChatMessage[] =>
-    messages.value.filter(
+  /** The earlier turns a request may carry: settled, non-empty ones; of the replies, one written with
+   * values only when the switch is on or the request goes to the on-device model, which keeps them on
+   * this computer; any other reply only if written with no values. */
+  const _trailFor = (sendValues: boolean, provider: string | null): ChatMessage[] => {
+    const mayCarryValues = sendValues || provider === LOCAL_PROVIDER_ID;
+    return messages.value.filter(
       (m) =>
         !m.pending &&
         m.content.trim().length > 0 &&
-        (sendValues || m.role !== "assistant" || _writtenWithoutValues(m)),
+        (mayCarryValues || m.role !== "assistant" || _writtenWithoutValues(m)),
     );
+  };
 
   /** What a request sends for a turn: the app's short text where it showed more. */
   const _wireText = (m: ChatMessage): string => m.wireContent ?? m.content;
@@ -590,7 +597,7 @@ export const useAiStore = defineStore("ai", () => {
     //     backend's `min_length=1` validator and 422s the whole request).
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
-    const wireMessages: ChatMessageBody[] = _trailFor(send_values).map((m) => ({
+    const wireMessages: ChatMessageBody[] = _trailFor(send_values, provider).map((m) => ({
       role: m.role,
       content: _wireText(m),
     }));
@@ -773,8 +780,8 @@ export const useAiStore = defineStore("ai", () => {
   const _PROMOTED_AGENT_TURN_CAP = 2_000;
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
   const _buildPromotedAgentPrompt = (text: string): string => {
-    const { send_values } = agentPick();
-    const visible = _trailFor(send_values);
+    const { provider, send_values } = agentPick();
+    const visible = _trailFor(send_values, provider);
     const trailing = visible[visible.length - 1];
     const transcriptSource =
       trailing !== undefined && trailing.role === "user" && trailing.content === text
@@ -852,7 +859,7 @@ export const useAiStore = defineStore("ai", () => {
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
     const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
-      ? _trailFor(routePick.send_values)
+      ? _trailFor(routePick.send_values, routePick.provider)
           .slice(-4)
           .map((m) => ({ role: m.role, content: _wireText(m) }))
       : [];

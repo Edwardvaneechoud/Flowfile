@@ -1,8 +1,10 @@
 """What an AI request may send to a model, decided in one place.
 
-:func:`may_send_values` is the server's switch (``FLOWFILE_AI_SEND_DATA``) and the person's own together; a request
-that does not say counts as "no values". :func:`withheld_for` is what the semantic model keeps from AI among some
-catalog tables (Confidential and Restricted columns, whole tables, and tables whose level could not be read).
+:func:`may_send_values` is the server's switch (``FLOWFILE_AI_SEND_DATA``), the person's own and the model that
+answers together: the on-device model may always see values unless the server's switch is off, any other model only
+when the person said yes, and a request that does not say counts as "no values". :func:`withheld_for` is what the
+semantic model keeps from AI among some catalog tables (Confidential and Restricted columns, whole tables, and tables
+whose level could not be read).
 
 For a flow's context: :func:`settings_without_values` is a node's settings with the data typed into them left out (a
 Manual Input node's rows, a basic filter's values, the literals of every formula field and of the code in a code
@@ -28,6 +30,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.flowfile.param_types import FlowParameter
 from flowfile_core.schemas.input_schema import (
     DatabaseSettings,
@@ -114,10 +117,16 @@ _CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
 )
 
 
-def may_send_values(request_allows: bool | None) -> bool:
-    """Whether data values may go to a model, the on-device one included: the person said yes and the server allows
-    it."""
-    return request_allows is True and send_data_allowed()
+def may_send_values(request_allows: bool | None, provider: Any = None) -> bool:
+    """Whether data values may go to the model that answers, ``provider`` (its name or the provider itself).
+
+    The server's own switch decides first: with it off no model gets values. Then the on-device model always may,
+    as what it is sent stays on this computer, whatever the person's switch says; any other model only when the
+    person said yes (``request_allows``), a request that does not say counting as no. Columns kept back from AI stay
+    out for every model (:func:`kept_columns`)."""
+    if not send_data_allowed():
+        return False
+    return is_on_device(provider) or request_allows is True
 
 
 def is_mark(value: Any) -> bool:

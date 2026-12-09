@@ -131,7 +131,7 @@ async def plan_dashboard_route(
     held = await asyncio.to_thread(begin_record, current_user.id, "dashboard_plan", asked, provider)
     usage = Usage()
     try:
-        share_values = may_send_values(body.send_values)
+        share_values = may_send_values(body.send_values, provider)
         profiles, warnings = await _profiles(tables, current_user, share_values)
         result = await plan_dashboard(
             prompt=body.prompt,
@@ -206,7 +206,7 @@ async def dashboard_story_route(
         by_id = {t.id: t for t in tables}
         keys = dict(zip(by_id, source_keys([t.name for t in tables]), strict=True))
         withheld = await asyncio.to_thread(_withheld, list(by_id))
-        measuring = may_send_values(body.send_values) and bool(body.charts)
+        measuring = may_send_values(body.send_values, provider) and bool(body.charts)
         private = keep_private(tables=by_id, withheld=withheld, kpis=body.kpis, charts=body.charts, measuring=measuring)
         if measuring:
             evidence = await gather_evidence(tables=by_id, user=current_user, kpis=private.kpis, charts=private.charts)

@@ -46,4 +46,20 @@ describe("sentLine", () => {
     };
     expect(sentLine(values)).toBe("Names, types and 8 sample rows sent");
   });
+
+  it("says values went to the on-device model and nothing left the computer", () => {
+    const onDevice: Sent = {
+      level: "values",
+      sources: [source(5, 1)],
+      facts: {},
+      calls: ["chat"],
+      on_device: true,
+    };
+    expect(sentLine(onDevice)).toBe(
+      "Sent to the on-device model, nothing left this computer · 1 column kept back",
+    );
+    expect(sentLine({ ...onDevice, on_device: false })).toBe(
+      "Names, types and 5 sample rows sent · 1 column kept back",
+    );
+  });
 });

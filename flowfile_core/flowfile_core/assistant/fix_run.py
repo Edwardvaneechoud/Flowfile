@@ -7,8 +7,9 @@ the staged agent on that node, so the fix ends in the diff preview for the perso
 a ``fix_run`` task: the node in its state, the model's words as ``model_said``, the error as its result detail (kept 24
 hours), and the person's verdict on it like on an answer.
 
-What is sent follows the data rule the ask follows. The flow's structure always goes; without the person's switch and
-``send_data_allowed()`` the nodes' settings go without the data typed into them (``render_prompt_context(
+What is sent follows the data rule the ask follows. The flow's structure always goes; where
+:func:`flowfile_core.ai.data_rule.may_send_values` says no (the person's switch off for a cloud model, or the server's
+switch off for any) the nodes' settings go without the data typed into them (``render_prompt_context(
 send_values=...)``). A column ``read_withheld`` keeps from AI in a table a Catalog Reader of the flow reads, by id or
 in its SQL, is taken out of the prompt by name, every column of a table kept whole, with every name the flow derives
 from one (:func:`flowfile_core.ai.data_rule.kept_columns`). The readers are found in the flow, not in the prompt's
@@ -26,7 +27,6 @@ from typing import Any
 
 from flowfile_core.ai import data_rule, record
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
 from flowfile_core.assistant import ask, model, tasks
@@ -48,7 +48,9 @@ REASONS: dict[str, tuple[str, str]] = {
 @dataclass(frozen=True)
 class Failure:
     """A node that failed in a flow's last run, with the messages that ask the model to explain it: ``error`` as the
-    run gave it, for the person, and ``error_sent`` as the model and the staged agent get it."""
+    run gave it, for the person, ``error_sent`` as the model that explains it gets it, and ``error_agent`` as the staged
+    agent gets it: that agent runs on a cloud model, so it gets values only where a cloud model may have them, and the
+    explanation, written with values for the on-device model, goes along only then (``explain_to_agent``)."""
 
     flow_id: int
     node_id: int
@@ -57,6 +59,8 @@ class Failure:
     error_sent: str
     messages: list[Message]
     sent: record.Sent
+    error_agent: str = ""
+    explain_to_agent: bool = True
 
 
 def failed_node(flow: Any, node_id: int | None) -> int | None:
@@ -70,11 +74,11 @@ def failed_node(flow: Any, node_id: int | None) -> int | None:
     return None
 
 
-def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -> Failure:
+def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | None) -> Failure:
     """The failure, and the messages the run-failure route sends for it, under the data rule."""
     node = flow.get_node(node_id)
     error = _resolve_error_message(flow, node_id, None)
-    share = send_values and send_data_allowed()
+    share = data_rule.may_send_values(send_values, provider_name)
     local = provider_name == LOCAL_PROVIDER_ID
     kept = sorted(data_rule.flow_kept_columns(flow))
     ctx = render_prompt_context(
@@ -103,17 +107,21 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -
         "columns_kept_back": len(kept),
     }
     sent = record.Sent(level="values" if share else "structure", sources=[source], calls=["explain"])
-    return Failure(flow.flow_id, node_id, label, error, error_sent, messages, sent)
+    cloud_share = data_rule.may_send_values(send_values)
+    error_agent = data_rule.without_names(data_rule.error_for_model(error, cloud_share, kept), kept)
+    return Failure(
+        flow.flow_id, node_id, label, error, error_sent, messages, sent, error_agent, cloud_share or not share
+    )
 
 
 def agent_prompt(failure: Failure, explanation: str) -> str:
-    """What the staged agent starts from: the failing node, its error as the model got it and the explanation, each
-    cut to fit."""
+    """What the staged agent starts from: the failing node, its error as that agent may get it and the explanation,
+    each cut to fit."""
     parts = [
         f"Fix node `{failure.label}` (id {failure.node_id}). It failed in the last run with this error:",
-        f"```\n{failure.error_sent[:ERROR_CHARS]}\n```",
+        f"```\n{failure.error_agent[:ERROR_CHARS]}\n```",
     ]
-    if explanation:
+    if explanation and failure.explain_to_agent:
         parts.append(f"What went wrong, as explained to the user:\n\n{explanation[:EXPLANATION_CHARS]}")
     parts.append("Change only what the error needs, so the flow runs.")
     return "\n\n".join(parts)

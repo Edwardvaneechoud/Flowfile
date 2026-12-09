@@ -222,7 +222,7 @@ async def inline_action(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     local = provider.name == LOCAL_PROVIDER_ID
-    values = may_send_values(body.send_values)
+    values = may_send_values(body.send_values, provider)
     kept = kept_columns(db, flow)
     ctx = render_prompt_context(
         flow,

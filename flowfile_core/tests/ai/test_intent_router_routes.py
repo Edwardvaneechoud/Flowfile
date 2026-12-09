@@ -32,9 +32,11 @@ from flowfile_core.ai import audit, call, intent_router, record
 from flowfile_core.ai import intent_router_routes as routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.intent_router import IntentClassification
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
+from tests.ai.fake_providers import ScriptedProvider
 
 
 # Fixtures
@@ -551,3 +553,33 @@ def test_lazy_litellm_contract_for_intent_router_routes() -> None:
     importlib.reload(intent_router)
     importlib.reload(routes_module)
     assert "litellm" not in sys.modules
+
+
+def test_an_earlier_reply_goes_to_the_on_device_model_with_the_switch_off_and_the_record_says_it_stayed(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[list[str]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        sent.append([m.role for m in history or []])
+        return IntentClassification(kind="chat", confidence=0.9, reason="a question")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    history = [
+        {"role": "user", "content": "how do I count customers?"},
+        {"role": "assistant", "content": "Add a group_by on city."},
+    ]
+    kept = []
+    for name in (LOCAL_PROVIDER_ID, "anthropic"):
+        model = ScriptedProvider()
+        model.name = name
+        monkeypatch.setattr(routes_module, "resolve", lambda *_a, _model=model, **_k: _model)
+        body = {"message": "and then?", "provider": name, "history": history, "send_values": False}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        kept.append(record.read(1, response.json()["record_id"])["sent"])
+
+    assert sent == [["user", "assistant"], ["user"]]
+    assert [(k["level"], k["on_device"]) for k in kept] == [("values", True), ("nothing", False)]

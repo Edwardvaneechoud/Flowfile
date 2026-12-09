@@ -545,6 +545,33 @@ describe("useAiStore - an earlier reply goes only if written with no values", ()
     ]);
   });
 
+  it("with the switch off an on-device chat keeps its own earlier replies and a later cloud request leaves out the one written with values", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setMode("chat");
+    const settings = useAiSettingsStore();
+    settings.setShareData(false);
+
+    settings.selectedProvider = "local";
+    settings.selectedModel = "qwen-4b";
+    store.messages = trail();
+    await store.sendMessage("what next?");
+    expect(sentTexts(0)).toEqual([
+      "Explain node 2.",
+      "It holds ROWCANARY-71 and 42.",
+      "Add a sort next.",
+      "what next?",
+    ]);
+
+    settings.selectedProvider = "anthropic";
+    settings.selectedModel = "claude-sonnet-4-6";
+    store.messages = trail();
+    await store.sendMessage("what next?");
+    expect(sentTexts(1)).toEqual(["Explain node 2.", "Add a sort next.", "what next?"]);
+  });
+
   it("with the switch off leaves out a reply with no record of what was sent and one whose record says values went", async () => {
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");

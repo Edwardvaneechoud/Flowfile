@@ -384,16 +384,23 @@ def _resolve_flow(flow_id: int, user_id: int):
 
 
 async def _take_data_rule(
-    db: Session, session: sessions.AgentSession, flow, send_values: bool | None, added: Message | None = None
+    db: Session,
+    session: sessions.AgentSession,
+    flow,
+    send_values: bool | None,
+    provider: Provider,
+    added: Message | None = None,
 ) -> None:
     """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
     message it already holds, before a follow-up or a resume runs.
 
-    When values went before and may not now, the session starts over: its request becomes the person's own message
-    without the chat turns it was asked after, its history the flow message rebuilt under the rule plus ``added``,
-    the follow-up just put in, so no earlier tool reply, sample row or chat turn goes again. The plan stays."""
+    ``session.send_values`` is the answer of :func:`may_send_values` for the model that answers. When values went
+    before and may not now, whatever the reason (the switch, the server, the model), the session starts over: its
+    request becomes the person's own message without the chat turns it was asked after, its history the flow message
+    rebuilt under the rule plus ``added``, the follow-up just put in, so no earlier tool reply, sample row or chat
+    turn goes again. The plan stays."""
     allowed_before = session.send_values
-    session.send_values = may_send_values(send_values)
+    session.send_values = may_send_values(send_values, provider)
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
     if allowed_before and not session.send_values:
         session.user_prompt = _latest_message(session.user_prompt)
@@ -519,7 +526,7 @@ async def agent_start(
         "user_prompt": body.prompt,
         "surface": body.surface,
         "samples_mode": body.samples_mode,
-        "send_values": may_send_values(body.send_values),
+        "send_values": may_send_values(body.send_values, provider),
         "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
         "provider_name": provider.name,
         "model_name": body.model,
@@ -624,7 +631,7 @@ async def agent_resume(
 
     last_event_id = request.headers.get("last-event-id")
 
-    await _take_data_rule(db, session, flow, body.send_values)
+    await _take_data_rule(db, session, flow, body.send_values, provider)
     opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, body.send_values)
     usage = record.Usage()
     events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
@@ -714,7 +721,7 @@ async def agent_followup(
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _take_data_rule(db, session, flow, body.send_values, added)
+    await _take_data_rule(db, session, flow, body.send_values, provider, added)
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is

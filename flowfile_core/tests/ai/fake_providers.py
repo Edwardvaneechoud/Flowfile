@@ -8,14 +8,14 @@ part of what a test checks.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from flowfile_core.ai.providers import _litellm_base
-from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.providers.base import ChatResponse, StreamChunk, ToolCall, Usage
 
 Reply = str | tuple[str | None, list[ToolCall]] | None
 
@@ -45,6 +45,25 @@ class ScriptedProvider:
         return ChatResponse(
             model=self.model, content=content, tool_calls=tool_calls, finish_reason=finish, usage=Usage()
         )
+
+
+    def stream(self, messages, **kwargs):  # type: ignore[no-untyped-def]
+        """A streamed call: it keeps the messages like :meth:`chat` and streams the next reply as one chunk."""
+        self.calls.append(list(messages))
+        self.surfaces.append(kwargs.get("surface"))
+        reply = self.replies.pop(0) if self.replies else self.then
+        text = reply if isinstance(reply, str) else (reply[0] if reply else None)
+
+        async def _chunks() -> AsyncIterator[StreamChunk]:
+            yield StreamChunk(content_delta=text or "ok")
+            yield StreamChunk(finish_reason="stop")
+
+        return _chunks()
+
+    @property
+    def prompt(self) -> str:
+        """Every message of the last call."""
+        return "\n".join(m.content or "" for m in self.calls[-1]) if self.calls else ""
 
 
 class RecordingProvider:

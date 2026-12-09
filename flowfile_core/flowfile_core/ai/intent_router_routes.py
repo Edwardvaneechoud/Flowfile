@@ -189,7 +189,7 @@ async def route_message(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
     # an earlier reply can quote the values its chat was given
-    values = may_send_values(body.send_values)
+    values = may_send_values(body.send_values, provider)
     turns = [h for h in body.history or [] if values or h.role == "user"]
     history_messages: list[Message] | None = None
     if turns:

@@ -55,13 +55,14 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monke
         "sources": [{"name": "customers.csv", "kind": "file", "columns": 3, "rows_sampled": 0, "columns_kept_back": 0}],
         "facts": {},
         "calls": ["profile"],
+        "on_device": False,
     }
     sent = recorder.sent
     assert "`notes` is mostly empty." in sent and "spend (Float64)" in sent
     assert not [canary for canary in CANARIES if canary in sent]
 
 
-def test_with_values_off_the_on_device_model_is_sent_no_cell_either(admin_client, monkeypatch, tmp_path):
+def test_with_values_off_the_on_device_model_is_sent_the_cells_and_the_record_says_they_stayed(admin_client, monkeypatch, tmp_path):
     path = tmp_path / "customers.csv"
     CUSTOMERS.write_csv(path)
     prompts: list[str] = []
@@ -77,9 +78,10 @@ def test_with_values_off_the_on_device_model_is_sent_no_cell_either(admin_client
 
     task = _profile(admin_client, file=str(path), send_values=False, provider="local")
 
-    assert (task["provider"], task["outcome"], task["sent"]["level"]) == ("local", "answer", "structure")
+    assert (task["provider"], task["outcome"], task["sent"]["level"]) == ("local", "answer", "values")
+    assert task["sent"]["on_device"] is True
     sent = "\n".join(prompts)
-    assert "spend (Float64)" in sent and not [canary for canary in CANARIES if canary in sent]
+    assert "spend (Float64)" in sent and [canary for canary in CANARIES if canary in sent]
 
 
 def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_means_no_call(

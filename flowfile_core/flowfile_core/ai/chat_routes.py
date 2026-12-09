@@ -204,7 +204,7 @@ def _build_chat_messages(
             body.selected_node_ids,
             mention_text,
         )
-        values = may_send_values(body.send_values)
+        values = may_send_values(body.send_values, provider_name)
         kept = kept_columns(db, flow)
         ctx = render_prompt_context(
             flow,

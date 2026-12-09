@@ -156,7 +156,7 @@ A flow you run in the designer computes on the worker container. A scheduled run
 | `FLOWFILE_TELEMETRY` | Disables usage telemetry for the whole deployment when set to `0`/`false`/`no`/`off`. Other values have no effect; users still have to opt in. | `0` in the bundled compose |
 | `FLOWFILE_TELEMETRY_ENDPOINT` | Send telemetry to a different collector URL. Unset or empty means the default `https://events.flowfile.app/events`. Blanking it does not disable telemetry. | Empty in the bundled compose ⇒ the built-in collector |
 | `FEATURE_FLAG_AI` | Master switch for every AI feature. Anything but `true`/`1`/`yes`/`on` turns it off, and every `/ai` route answers 503. An administrator can also flip it while core runs (`POST /system/feature_flags/ai`). | On. The bundled compose does not pass it; add it to core's `environment` to change it |
-| `FLOWFILE_AI_SEND_DATA` | `0`/`false`/`no`/`off` stops every AI feature sending data values (sample rows, statistics, values typed into node settings, a run's error text) to any model, the on-device one included, for every user. Names and types still go, and so do the facts people approved in a semantic model. | `true` in the bundled compose |
+| `FLOWFILE_AI_SEND_DATA` | `0`/`false`/`no`/`off` stops every AI feature sending data values (sample rows, statistics, values typed into node settings, a run's error text) to any model, the on-device one included, for every user. With it on, a person's own **Send data values** switch decides for every model but the on-device one, which always gets values. Names and types still go, and so do the facts people approved in a semantic model. | `true` in the bundled compose |
 
 ### Git project tracking
 

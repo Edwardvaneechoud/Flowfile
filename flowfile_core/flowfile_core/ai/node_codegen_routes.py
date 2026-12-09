@@ -86,7 +86,7 @@ async def generate_node_code_route(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface="explain")
 
     usage = record.Usage()
-    send_values = may_send_values(body.send_values)
+    send_values = may_send_values(body.send_values, provider)
     kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await generate_node_code(
         flow=flow,

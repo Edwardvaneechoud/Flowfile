@@ -39,6 +39,7 @@ from flowfile_core.database.models import AssistantTask
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
 from flowfile_core.schemas.analysis_schemas import graphic_walker_schemas
+from tests.ai.fake_providers import ScriptedProvider as FakeProvider
 from tests.semantic.world import build_world, drop_world, say
 
 _FLOW_ID = 9931
@@ -192,6 +193,41 @@ def test_a_restricted_column_of_a_catalog_reader_is_not_named(
         drop_world(world)
     assert "region" in provider.prompt
     assert "card_number" not in provider.prompt
+
+
+def test_a_restricted_column_stays_out_for_the_on_device_model_with_the_switch_off(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = build_world(owner_id=1)
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        flow = FlowGraph(flow_settings=_settings(_READER_FLOW_ID), name="reader")
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(
+                flow_id=_READER_FLOW_ID,
+                node_id=1,
+                sql_query="SELECT order_id, region, card_number FROM orders",
+            )
+        )
+        flow.add_filter(
+            input_schema.NodeFilter(
+                flow_id=_READER_FLOW_ID,
+                node_id=2,
+                depending_on_id=1,
+                filter_input=transform_schema.FilterInput(mode="advanced", advanced_filter="[card_number] != ''"),
+            )
+        )
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        _open(flow)
+        body = {"messages": [{"role": "user", "content": "what is this?"}]}
+        on_device = _post_as(
+            client, monkeypatch, chat_routes, "/ai/chat/stream", body, LOCAL_PROVIDER_ID, False, _READER_FLOW_ID
+        )
+    finally:
+        flow_file_handler._flows.pop(_READER_FLOW_ID, None)
+        drop_world(world)
+    assert "region" in on_device.prompt
+    assert "card_number" not in on_device.prompt
 
 
 class _Rows:
@@ -729,17 +765,38 @@ def test_a_mark_is_never_written_by_an_add_inside_changed_text_or_at_another_pla
     assert kept == ["email", "amount", "region"]
 
 
-@pytest.mark.parametrize(
-    ("module", "path", "body"),
-    [
-        (chat_routes, "/ai/chat/stream", {"messages": [{"role": "user", "content": "what is this?"}]}),
-        (inline_action_routes, "/ai/inline_action", {"node_id": 2, "action": "explain"}),
-        (docgen_routes, "/ai/generate_documentation", {}),
-        (lineage_routes, "/ai/lineage_question", {"question": "why?"}),
-        (run_failure_routes, "/ai/explain_run_failure", {"node_id": 2, "error_message": _ERROR}),
-    ],
-)
-def test_with_values_off_the_on_device_model_gets_what_a_cloud_model_gets(
+_ROUTES = [
+    (chat_routes, "/ai/chat/stream", {"messages": [{"role": "user", "content": "what is this?"}]}),
+    (inline_action_routes, "/ai/inline_action", {"node_id": 2, "action": "explain"}),
+    (docgen_routes, "/ai/generate_documentation", {}),
+    (lineage_routes, "/ai/lineage_question", {"question": "why?"}),
+    (run_failure_routes, "/ai/explain_run_failure", {"node_id": 2, "error_message": _ERROR}),
+]
+
+
+def _post_as(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    path: str,
+    body: dict[str, Any],
+    name: str,
+    send_values: bool | None,
+    flow_id: int = _FLOW_ID,
+) -> FakeProvider:
+    scripted = FakeProvider()
+    scripted.name = name
+    monkeypatch.setattr(module, "resolve", lambda *_a, **_k: scripted)
+    payload = {"provider": name, "flow_id": flow_id, **body}
+    if send_values is not None:
+        payload["send_values"] = send_values
+    response = client.post(path, json=payload)
+    assert response.status_code == 200, response.text
+    return scripted
+
+
+@pytest.mark.parametrize(("module", "path", "body"), _ROUTES)
+def test_with_values_off_the_on_device_model_gets_values_and_a_cloud_model_does_not(
     client: TestClient,
     typed_in_flow: FlowGraph,
     monkeypatch: pytest.MonkeyPatch,
@@ -747,11 +804,64 @@ def test_with_values_off_the_on_device_model_gets_what_a_cloud_model_gets(
     path: str,
     body: dict[str, Any],
 ) -> None:
-    on_device = ScriptedProvider()
-    on_device.name = LOCAL_PROVIDER_ID
-    monkeypatch.setattr(module, "resolve", lambda *_a, **_k: on_device)
-    response = client.post(path, json={"provider": LOCAL_PROVIDER_ID, "flow_id": _FLOW_ID, "send_values": False, **body})
-    assert response.status_code == 200, response.text
+    on_device = _post_as(client, monkeypatch, module, path, body, LOCAL_PROVIDER_ID, False)
     assert "region" in on_device.prompt
-    for canary in ("ROWCANARY-71", "LITCANARY-42", "ERRCANARY-x1"):
-        assert canary not in on_device.prompt, canary
+    assert any(c in on_device.prompt for c in ("ROWCANARY-71", "LITCANARY-42", "ERRCANARY-x1"))
+    for send in (False, None):
+        cloud = _post_as(client, monkeypatch, module, path, body, "scripted", send)
+        assert "region" in cloud.prompt
+        for canary in ("ROWCANARY-71", "LITCANARY-42", "ERRCANARY-x1"):
+            assert canary not in cloud.prompt, canary
+
+
+def test_a_chat_on_the_on_device_model_gets_a_value_with_the_switch_off_and_a_cloud_model_does_not(
+    client: TestClient, typed_in_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = {"messages": [{"role": "user", "content": "what is this?"}]}
+    on_device = _post_as(client, monkeypatch, chat_routes, "/ai/chat/stream", body, LOCAL_PROVIDER_ID, False)
+    assert "LITCANARY-42" in on_device.prompt
+    cloud = _post_as(client, monkeypatch, chat_routes, "/ai/chat/stream", body, "scripted", False)
+    assert "LITCANARY-42" not in cloud.prompt
+
+
+def test_the_servers_switch_off_stops_values_for_the_on_device_model_too(
+    client: TestClient, typed_in_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(data_rule, "send_data_allowed", lambda: False)
+    body = {"messages": [{"role": "user", "content": "what is this?"}]}
+    on_device = _post_as(client, monkeypatch, chat_routes, "/ai/chat/stream", body, LOCAL_PROVIDER_ID, True)
+    assert "ROWCANARY-71" not in on_device.prompt and "LITCANARY-42" not in on_device.prompt
+
+
+def test_may_send_values_by_provider_and_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    on_device = FakeProvider()
+    on_device.name = LOCAL_PROVIDER_ID
+    for local in (LOCAL_PROVIDER_ID, on_device):
+        assert data_rule.may_send_values(False, local)
+        assert data_rule.may_send_values(None, local)
+    for cloud in ("openai", FakeProvider(), None):
+        assert not data_rule.may_send_values(False, cloud)
+        assert not data_rule.may_send_values(None, cloud)
+        assert data_rule.may_send_values(True, cloud)
+    monkeypatch.setattr(data_rule, "send_data_allowed", lambda: False)
+    assert not data_rule.may_send_values(True, LOCAL_PROVIDER_ID)
+    assert not data_rule.may_send_values(False, LOCAL_PROVIDER_ID)
+    assert not data_rule.may_send_values(True, "openai")
+
+
+def test_the_record_says_values_stayed_on_the_computer_only_for_the_on_device_model(
+    client: TestClient, typed_in_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = {}
+    for name in (LOCAL_PROVIDER_ID, "scripted"):
+        scripted = FakeProvider()
+        scripted.name = name
+        monkeypatch.setattr(chat_routes, "resolve", lambda *_a, _m=scripted, **_k: _m)
+        body = {"provider": name, "flow_id": _FLOW_ID, "send_values": False, "messages": [{"role": "user", "content": "?"}]}
+        response = client.post("/ai/chat/stream", json=body)
+        done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+        kept[name] = (done["sent"], record.read(1, done["record_id"])["sent"])
+    for shown in kept[LOCAL_PROVIDER_ID]:
+        assert (shown["level"], shown["on_device"]) == ("values", True)
+    for shown in kept["scripted"]:
+        assert (shown["level"], shown["on_device"]) == ("structure", False)

@@ -52,6 +52,7 @@ def test_a_whole_pick_of_an_approved_metric_is_the_answer(client, monkeypatch, w
         ],
         "facts": {"metrics": ["revenue"], "descriptions": 0, "other_names": 0, "instructions": 0},
         "calls": ["metric"],
+        "on_device": False,
     }
     assert len(recorder.calls) == 1 and "revenue" in recorder.first_prompt()
     assert "West" not in recorder.sent and "CARDVAL" not in recorder.sent

@@ -220,8 +220,9 @@
         <p class="hint-text models-intro">
           This applies to every AI place in Flowfile. The AI always gets names: tables, columns and
           their types, plus your prompt. With this on it also gets data values: row counts, summary
-          statistics and some of the values, masked for emails and card numbers. With it off, no
-          model gets your data's values, the on-device one included.
+          statistics and some of the values, masked for emails and card numbers. With it off, only
+          the on-device model gets your data's values, because it runs on this computer and nothing
+          leaves it; no other model does.
         </p>
         <p class="hint-text models-intro">
           What people approved in the semantic model, such as descriptions, instructions and metric
@@ -242,7 +243,7 @@
               <span class="option__desc">
                 {{
                   aiSettings.sendDataAllowed
-                    ? "Your choice, on this device."
+                    ? "Saved on this computer."
                     : "Turned off on this server (FLOWFILE_AI_SEND_DATA)."
                 }}
               </span>

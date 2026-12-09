@@ -49,7 +49,7 @@ def test_a_pasted_two_table_sql_join_is_staged_as_a_join_node(client, monkeypatc
         assert flow_file_handler.get_flow(flow_id, 1) is not None and body["new_flow"] is True
         task, diff = body["task"], body["diff"]
         assert (task["kind"], task["outcome"], task["status"]) == ("paste_flow", "proposed", "done")
-        assert task["sent"] == {"level": "nothing", "sources": [], "facts": {}, "calls": ["paste"]}
+        assert task["sent"] == {"level": "nothing", "sources": [], "facts": {}, "calls": ["paste"], "on_device": False}
         assert (diff["flow_id"], diff["user_id"], diff["surface"]) == (flow_id, 1, "paste_flow")
         by_type = {}
         for addition in diff["additions"]:

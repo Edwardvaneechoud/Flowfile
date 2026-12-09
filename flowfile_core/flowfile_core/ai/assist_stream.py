@@ -112,6 +112,7 @@ async def answer_stream(
         await asyncio.to_thread(fail_record, opened, getattr(problems[0], "reason", "provider_error"), str(problems[0]))
         return
     reason = reasons[-1] if reasons else "stop"
+    sent.for_provider(provider)
     await asyncio.to_thread(_finish, opened, text="".join(text), reason=reason, sent=sent, usage=usage)
     done: dict[str, Any] = {"finish_reason": reason, "sent": sent.as_dict()}
     if opened is not None:

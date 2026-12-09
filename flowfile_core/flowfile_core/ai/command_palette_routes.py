@@ -90,7 +90,7 @@ async def submit_command_palette(
     session_id = body.session_id or f"cmdk-{uuid.uuid4().hex[:12]}"
 
     usage = record.Usage()
-    send_values = may_send_values(body.send_values)
+    send_values = may_send_values(body.send_values, provider)
     kept = await asyncio.to_thread(kept_columns, db, flow)
     response = await run_command_palette(
         flow,

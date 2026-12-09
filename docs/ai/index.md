@@ -176,7 +176,7 @@ The **Send data values** switch (Settings → AI → Assistant, **Data sent to t
 | Names | Tables, columns and their types, the flow's nodes, how they connect and their settings, and your prompt | The same, with node settings stripped of the data typed into them |
 | Data values | Depending on the place: sample rows (masked for emails and card numbers, each cell cut short), row counts and summary statistics, the values typed into node settings (a Manual Input's rows, filter values, the literals in formulas, code and queries), and a run's error text | None. A run's error goes as its kind only, since its text can quote cells |
 
-With the switch off no model gets data values, the on-device model included. A request that does not say which way the switch is set counts as off.
+With the switch off only the on-device model gets data values, because it runs on this computer and nothing leaves it; no other model does. A request to any other model that does not say which way the switch is set counts as off. `FLOWFILE_AI_SEND_DATA=0` stops values for every model, the on-device one too. When values went to the on-device model, the result's footer says "sent to the on-device model, nothing left this computer". An earlier reply written with values is sent again only to a model that may get values, so a chat with the on-device model keeps its own earlier replies with the switch off, and a later request to another model leaves them out.
 
 Facts people approved in a semantic model (descriptions, instructions, other names, metric definitions) are sent whatever the switch says, because the assistant needs them to answer, and the footer says when they went. A fact that names a kept-back column is not sent.
 

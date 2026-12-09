@@ -25,10 +25,10 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from flowfile_core.assistant import ask, sandbox
+from flowfile_core.assistant import ask, routes, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
-from tests.ai.fake_providers import LitellmRecorder, fake_litellm
+from tests.ai.fake_providers import LitellmRecorder, ScriptedProvider, fake_litellm
 from tests.conftest import _client_as
 from tests.semantic.world import build_world, drop_world, say
 
@@ -405,6 +405,7 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
                 "kept_back": 3,
             },
             "calls": ["metric", "ask"],
+            "on_device": False,
         }
         assert task["uses"] == ["revenue"]
     finally:
@@ -456,6 +457,29 @@ def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals
     prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
     assert "Total per month for our biggest region?" in prompt and "ff.col('region') == <value>" in prompt
     assert "Qorvath" not in prompt
+
+
+def test_with_values_off_a_follow_up_keeps_the_earlier_literals_for_the_on_device_model_only(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "orders.csv"
+    regions = {"region": ["Qorvath", "Lindmere", "Qorvath"], "month": ["2026-01", "2026-01", "2026-02"]}
+    pl.DataFrame({**regions, "amount": [1.5, 2.0, 4.0]}).write_csv(path)
+    one_region = (
+        'kept = orders.filter(ff.col("region") == "Qorvath")\n'
+        'answer = kept.group_by(["month"]).agg(ff.col("amount").sum().alias("total")).sort(["total"], descending=[True])'
+    )
+    every_region = 'answer = orders.group_by(["month"]).agg(ff.col("amount").sum().alias("total"))'
+    prompts = {}
+    for name in ("local", "openai"):
+        model = ScriptedProvider([_py(one_region), _py(every_region)])
+        model.name = name
+        monkeypatch.setattr(routes, "resolve", lambda *_a, _model=model, **_k: _model)
+        first = _ask(client, question="Total per month for our biggest region?", files=[str(path)], send_values=True)
+        _ask(client, question="now for every region", files=[str(path)], follows=first["id"], send_values=False)
+        prompts[name] = next(m.content for m in model.calls[1] if m.role == "user")
+    assert "ff.col('region') == 'Qorvath'" in prompts["local"].replace('"', "'")
+    assert "ff.col('region') == <value>" in prompts["openai"] and "Qorvath" not in prompts["openai"]
 
 
 def test_a_follow_up_sends_no_earlier_assumption_with_values_off_nor_earlier_lines_naming_a_column_kept_back_since(

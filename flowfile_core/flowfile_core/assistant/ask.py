@@ -4,10 +4,10 @@
 
 1. The sources are written by code, never by the model: one variable and one ``ff.read_*`` line per file or table.
    A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
-2. Each source is read once in the sandbox, for its column types and, when the person's switch (left out meaning no)
-   and ``send_data_allowed()`` both allow it, up to :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to
-   :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``), one its clock
-   stops abstains with ``timeout``.
+2. Each source is read once in the sandbox, for its column types and, when ``may_send_values`` allows it (the person's
+   switch, left out meaning no, and ``send_data_allowed()``; the on-device model needs no yes from the person), up to
+   :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters). A source the sandbox
+   cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -488,7 +488,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
-    share = may_send_values(request.send_values)
+    share = may_send_values(request.send_values, provider)
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:

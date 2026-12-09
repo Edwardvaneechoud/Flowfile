@@ -31,6 +31,8 @@ export interface Sent {
   sources: SentSourceSummary[];
   facts: SentFacts;
   calls: string[];
+  /** The values went to the on-device model and stayed on this computer; absent in older records. */
+  on_device?: boolean;
 }
 
 const named = (word: string, names: (string | string[])[] | undefined): string | null => {
@@ -68,6 +70,7 @@ export function sentParts(sent: Sent): string[] {
         ? "names and types sent, no values outside the approved facts"
         : "names and types sent, no values",
     );
+  else if (sent.on_device) parts.push("sent to the on-device model, nothing left this computer");
   else if (sampled > 0) parts.push(`names, types and ${plural(sampled, "sample row")} sent`);
   else parts.push("names, types and values sent");
   const kept = sent.sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);

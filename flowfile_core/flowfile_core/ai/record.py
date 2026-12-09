@@ -30,6 +30,7 @@ from typing import Any
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask
@@ -68,12 +69,20 @@ class Sent:
     ``level``: ``nothing`` (only the person's own words), ``structure`` (names, types, flow shape, settings without
     data values) or ``values`` (sample rows, statistics, or settings that carry data). ``sources``: one entry per
     table, file, flow or node. ``facts``: the semantic facts used, empty when none. ``calls``: one word per model call.
+    ``on_device``: values went to the on-device model, so they never left this computer.
     """
 
     level: str = "nothing"
     sources: list[dict[str, Any]] = field(default_factory=list)
     facts: dict[str, Any] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+    on_device: bool = False
+
+    def for_provider(self, provider: Any) -> Sent:
+        """This record, with ``on_device`` set when values went to ``provider`` (a name or a provider) and it is the
+        on-device model."""
+        self.on_device = self.level == "values" and is_on_device(provider)
+        return self
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -184,6 +193,10 @@ def finish_state(
         row = db.get(AssistantTask, record_id)
         if row is None:
             return
+        sent = state.get("sent")
+        if isinstance(sent, dict):
+            on_device = sent.get("level") == "values" and is_on_device(row.provider)
+            state = {**state, "sent": {**sent, "on_device": on_device}}
         now = _now()
         row.status, row.outcome, row.finished_at = "done", outcome, now
         row.state_json = json.dumps(state)

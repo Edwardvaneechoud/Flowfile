@@ -139,7 +139,7 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
         sugg, problem, table_ids, withheld = await _with_service(user, prepare)
-        share_values = may_send_values(body.send_values) and sugg.stats_available
+        share_values = may_send_values(body.send_values, provider) and sugg.stats_available
         asked = {"namespace_id": body.namespace_id, "table_ids": body.table_ids}
         held = await asyncio.to_thread(begin_record, user.id, "semantic_draft", asked, provider, _model_label(provider))
         usage = Usage()

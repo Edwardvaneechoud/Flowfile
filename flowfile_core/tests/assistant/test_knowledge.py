@@ -147,6 +147,7 @@ def test_the_fact_draft_writes_a_record_of_what_it_sent(admin_client, world, mon
         ],
         "facts": {},
         "calls": ["fact_draft"],
+        "on_device": False,
     }
 
 

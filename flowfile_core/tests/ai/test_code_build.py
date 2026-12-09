@@ -494,7 +494,7 @@ def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow,
         )
     )
     client = client_for(PydanticUser(id=1, username="u"))
-    for send_values, server_switch, name in ((False, "1", "stub"), (True, "0", "stub"), (False, "1", "local")):
+    for send_values, server_switch, name in ((False, "1", "stub"), (True, "0", "stub"), (True, "0", "local")):
         monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", server_switch)
         provider = StubProvider(fenced(LINEAR))
         provider.name = name
@@ -503,6 +503,30 @@ def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow,
         assert response.status_code == 200, response.text
         assert "ROWCANARY-71" not in "".join(m.content for call in provider.calls for m in call)
         assert code_build.CANVAS_VALUES_OFF in response.json()["warnings"]
+
+
+def test_route_code_mode_sends_the_canvas_to_the_on_device_model_with_the_switch_off(
+    registered_flow, client_for, monkeypatch
+):
+    registered_flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=registered_flow.flow_id,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")],
+                data=[["ROWCANARY-71"]],
+            ),
+        )
+    )
+    client = client_for(PydanticUser(id=1, username="u"))
+    monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "1")
+    provider = StubProvider(fenced(LINEAR))
+    provider.name = "local"
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, _stub=provider, **k: _stub)
+    response = _post(client, registered_flow.flow_id, mode="code", send_values=False)
+    assert response.status_code == 200, response.text
+    assert "ROWCANARY-71" in "".join(m.content for call in provider.calls for m in call)
+    assert code_build.CANVAS_VALUES_OFF not in response.json()["warnings"]
 
 
 def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch):

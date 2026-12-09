@@ -28,6 +28,7 @@ Cases:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -40,12 +41,15 @@ from flowfile_core.ai import call as call_module
 from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.byok import ProviderNotConfiguredError
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import ChatResponse, Message, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
+from flowfile_core.database.connection import get_db_context
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas
+from tests.ai.fake_providers import ScriptedProvider
 
 # Test helpers
 
@@ -949,3 +953,43 @@ def test_w49_followup_accepts_awaiting_user_input(
         json={"action": "user_message", "message": "filter on region"},
     )
     assert response.status_code == 200
+
+
+def _session_that_held_values(flow: FlowGraph, provider_name: str) -> sessions.AgentSession:
+    sess = sessions.AgentSession(
+        session_id="model-change",
+        flow_id=1,
+        user_id=1,
+        user_prompt="sort it",
+        surface="agent_complex",
+        provider_name=provider_name,
+        send_values=True,
+        snapshot=sessions.capture_graph_snapshot(flow),
+        status="completed",
+    )
+    sess.messages = _build_initial_messages(flow, sess)
+    return sess
+
+
+@pytest.mark.parametrize(("next_model", "starts_over"), [("anthropic", True), (LOCAL_PROVIDER_ID, False)])
+def test_a_session_that_held_values_starts_over_when_the_model_changes_from_on_device_to_cloud(
+    next_model: str, starts_over: bool
+) -> None:
+    flow = FlowGraph(flow_settings=_flow_settings(), name="model_change")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=1,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")], data=[["ROWCANARY-71"]]
+            ),
+        )
+    )
+    sess = _session_that_held_values(flow, LOCAL_PROVIDER_ID)
+    assert "ROWCANARY-71" in sess.messages[1].content
+    model = ScriptedProvider()
+    model.name = next_model
+    with get_db_context() as db:
+        asyncio.run(agent_routes_module._take_data_rule(db, sess, flow, False, model))
+    assert sess.send_values is (not starts_over)
+    assert ("ROWCANARY-71" not in sess.messages[1].content) is starts_over

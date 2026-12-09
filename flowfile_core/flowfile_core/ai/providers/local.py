@@ -32,6 +32,13 @@ LOCAL_PROVIDER_ID = "local"
 # llama-server ignores the key; litellm's openai route requires a non-empty one.
 _LOCAL_API_KEY = "sk-local"
 
+
+def is_on_device(provider: Any) -> bool:
+    """Whether ``provider`` (a name or a provider) is the on-device model, whose input never leaves this computer."""
+    name = provider if isinstance(provider, str) else getattr(provider, "name", None)
+    return name == LOCAL_PROVIDER_ID
+
+
 LOCAL_NOT_RUNNING = "The on-device model is not running. On a shared server only an administrator can start it."
 
 

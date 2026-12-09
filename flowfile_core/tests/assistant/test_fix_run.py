@@ -66,6 +66,7 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
         "sources": [{"name": "fix_run_test", "kind": "flow", "columns": 2, "rows_sampled": 0, "columns_kept_back": 0}],
         "facts": {},
         "calls": ["explain"],
+        "on_device": False,
     }
 
     fixed = failed_flow.get_node(2).setting_input.model_dump(mode="json")
