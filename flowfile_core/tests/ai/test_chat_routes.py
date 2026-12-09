@@ -352,6 +352,7 @@ def test_chat_stream_falls_back_when_surface_unknown(
     messages = _provider_messages(patch_get_configured_provider)
     assert messages[0].role == "system"
     assert "# Assist mode" in messages[0].content
+    assert patch_get_configured_provider.last_call_kwargs["surface"] == "chat"
 
 
 def test_chat_stream_uses_copilot_prompt_for_surface_cmd_k(

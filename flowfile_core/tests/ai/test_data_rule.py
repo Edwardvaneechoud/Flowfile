@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import call, chat_routes, record
+from flowfile_core.ai import call, chat_routes, data_rule, lineage_routes, record, run_failure_routes
 from flowfile_core.ai.context.builder import render_prompt_context
 from flowfile_core.ai.providers.base import StreamChunk, Usage
+from flowfile_core.assistant import fix_run
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.database.connection import get_db_context
@@ -28,6 +29,12 @@ from tests.semantic.world import build_world, drop_world, say
 _FLOW_ID = 9931
 _READER_FLOW_ID = 9932
 _SAMPLE_FLOW_ID = 9933
+_FIX_FLOW_ID = 9934
+_DERIVED_FLOW_ID = 9935
+_ERROR = (
+    "InvalidOperationError: conversion from `str` to `i64` failed in column 'amount' for 1 out of 2 values: "
+    '["ERRCANARY-x1"]'
+)
 
 
 class ScriptedProvider:
@@ -220,7 +227,8 @@ def test_a_kept_column_sends_no_sample_rows_under_another_name() -> None:
 
     assert "SAMPLECANARY-9" in _prompt(frozenset())
     kept_back = _prompt(frozenset({"card_number"}))
-    assert "copied" in kept_back
+    assert "region" in kept_back
+    assert "copied" not in kept_back
     assert "SAMPLECANARY-9" not in kept_back
 
 
@@ -256,3 +264,212 @@ def test_a_place_with_nothing_set_up_answers_409(monkeypatch: pytest.MonkeyPatch
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
     assert response.json()["detail"]["local_available"] is False
+
+
+def test_a_run_error_goes_whole_only_with_values_on_and_nothing_kept_back(typed_in_flow: FlowGraph) -> None:
+    def explained(values: bool, kept: frozenset[str]) -> str:
+        _label, messages = run_failure_routes.failure_messages(
+            typed_in_flow, 2, "anthropic", _ERROR, "off", send_values=values, kept=kept
+        )
+        return "\n".join(m.content or "" for m in messages)
+
+    run = lineage_routes._RunSummary(
+        run_id=7,
+        started_at=None,
+        ended_at=None,
+        duration_seconds=None,
+        success=False,
+        nodes_completed=1,
+        number_of_nodes=2,
+        run_type="manual",
+    )
+    failed = lineage_routes._NodeAggregate(
+        node_id=2, node_name="filter", node_type="filter", failure_count=1, most_recent_error=(7, _ERROR)
+    )
+    window = lineage_routes._LineageWindow(flow_name="typed_in", registration_id=None, runs=[run], per_node={2: failed})
+
+    def history(values: bool, kept: frozenset[str]) -> str:
+        return lineage_routes._format_run_history_block(window, focus_node_id=None, values=values, kept=kept)
+
+    for render in (explained, history):
+        assert "ERRCANARY-x1" in render(True, frozenset())
+        assert "ERRCANARY-x1" not in render(False, frozenset())
+        assert "InvalidOperationError" in render(False, frozenset())
+        assert "ERRCANARY-x1" not in render(True, frozenset({"amount"}))
+
+
+def test_explain_and_fix_keeps_a_restricted_column_a_sql_reader_reads_out_of_the_prompt() -> None:
+    world = build_world(owner_id=1)
+    flow = FlowGraph(flow_settings=_settings(_FIX_FLOW_ID), name="fix_reader")
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(
+                flow_id=_FIX_FLOW_ID, node_id=1, sql_query="SELECT order_id, region, card_number FROM orders"
+            )
+        )
+        flow.add_filter(
+            input_schema.NodeFilter(
+                flow_id=_FIX_FLOW_ID,
+                node_id=2,
+                depending_on_id=1,
+                filter_input=transform_schema.FilterInput(mode="advanced", advanced_filter="[card_number] != ''"),
+            )
+        )
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        failure = fix_run.prepare(flow, 2, "anthropic", send_values=True)
+        unasked = render_prompt_context(flow, [2], surface="explain")
+        with get_db_context() as db:
+            asked = render_prompt_context(flow, [2], surface="explain", kept_columns=data_rule.kept_columns(db, flow))
+    finally:
+        drop_world(world)
+    sent = "\n".join(m.content or "" for m in failure.messages)
+    assert "region" in sent
+    assert "card_number" not in sent
+    assert unasked.user == asked.user
+    assert "card_number" not in unasked.user
+
+
+def test_a_name_derived_from_a_kept_column_and_a_value_typed_against_it_stay_out() -> None:
+    flow = FlowGraph(flow_settings=_settings(_DERIVED_FLOW_ID), name="derived_names")
+    flow_id = _DERIVED_FLOW_ID
+
+    def manual(node_id: int, columns: dict[str, str], data: list[list[Any]]) -> None:
+        fields = [input_schema.MinimalFieldInfo(name=n, data_type=t) for n, t in columns.items()]
+        flow.add_manual_input(
+            input_schema.NodeManualInput(
+                flow_id=flow_id, node_id=node_id, raw_data_format=input_schema.RawData(columns=fields, data=data)
+            )
+        )
+
+    manual(1, {"name": "String", "email": "String", "salary": "Int64"}, [["Ann"], ["ann@example.org"], [100]])
+    manual(2, {"email": "String", "phone": "String"}, [["c@example.org"], ["Ann"]])
+    flow.add_join(
+        input_schema.NodeJoin(
+            flow_id=flow_id,
+            node_id=3,
+            depending_on_ids=[1, 2],
+            join_input=transform_schema.JoinInput(
+                join_mapping=[transform_schema.JoinMap("name", "phone")],
+                left_select=[
+                    transform_schema.SelectInput("name"),
+                    transform_schema.SelectInput("email"),
+                    transform_schema.SelectInput("salary"),
+                ],
+                right_select=[transform_schema.SelectInput("email"), transform_schema.SelectInput("phone")],
+            ),
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 3))
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(2, 3, input_type="right"))
+    flow.add_group_by(
+        input_schema.NodeGroupBy(
+            flow_id=flow_id,
+            node_id=4,
+            depending_on_id=3,
+            groupby_input=transform_schema.GroupByInput(
+                agg_cols=[transform_schema.AggColl("name", "groupby"), transform_schema.AggColl("salary", "sum")]
+            ),
+        )
+    )
+    flow.add_select(
+        input_schema.NodeSelect(
+            flow_id=flow_id,
+            node_id=5,
+            depending_on_id=3,
+            select_input=[transform_schema.SelectInput("email", "contact"), transform_schema.SelectInput("name")],
+        )
+    )
+    flow.add_filter(
+        input_schema.NodeFilter(
+            flow_id=flow_id,
+            node_id=6,
+            depending_on_id=3,
+            filter_input=transform_schema.FilterInput(
+                mode="basic", basic_filter=transform_schema.BasicFilter(field="email", value="jane.doe@example.com")
+            ),
+        )
+    )
+    flow.add_formula(
+        input_schema.NodeFormula(
+            flow_id=flow_id,
+            node_id=7,
+            depending_on_id=3,
+            function=transform_schema.FunctionInput(
+                field=transform_schema.FieldInput(name="high_paid"), function="[salary] > 90000"
+            ),
+        )
+    )
+    for node_id in (4, 5, 6, 7):
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(3, node_id))
+    for node in flow.nodes:
+        node.get_predicted_schema()
+
+    prompt = render_prompt_context(
+        flow,
+        [],
+        surface="explain",
+        mentions="@flow",
+        send_values=True,
+        kept_columns=frozenset({"salary", "email"}),
+    ).user
+
+    assert "phone" in prompt and "name" in prompt
+    for leaked in ("salary", "email", "contact", "high_paid", "jane.doe@example.com", "90000"):
+        assert leaked not in prompt, leaked
+
+
+def test_with_values_off_a_description_and_the_literals_in_code_stay_out() -> None:
+    description = "DESCCANARY Jane Doe"
+    settings = [
+        input_schema.NodePolarsCode(
+            flow_id=1,
+            node_id=1,
+            description=description,
+            polars_code_input=transform_schema.PolarsCodeInput(
+                polars_code='input_df.filter(pl.col("name") == "PYCANARY-1").with_columns(pl.lit(4242).alias("n"))'
+            ),
+        ),
+        input_schema.NodeSqlQuery(
+            flow_id=1,
+            node_id=2,
+            description=description,
+            sql_query_input=transform_schema.SqlQueryInput(
+                sql_code="select * from input_1 where \"name\" = 'SQLCANARY-2' and amount > 4343.5"
+            ),
+        ),
+        input_schema.NodePythonScript(
+            flow_id=1,
+            node_id=3,
+            description=description,
+            python_script_input=input_schema.PythonScriptInput(
+                code='customer = "PYCANARY-3"',
+                cells=[input_schema.NotebookCell(id="c1", code="limit = 4444")],
+            ),
+        ),
+        input_schema.NodeCatalogReader(
+            flow_id=1,
+            node_id=4,
+            description=description,
+            sql_query="SELECT order_id FROM orders WHERE region = 'READERCANARY-4'",
+        ),
+        input_schema.NodeDatabaseReader(
+            flow_id=1,
+            node_id=5,
+            description=description,
+            database_settings=input_schema.DatabaseSettings(
+                connection_mode="reference",
+                database_connection_name="warehouse",
+                query_mode="query",
+                query="SELECT * FROM t WHERE a = 'DBCANARY-5'",
+            ),
+        ),
+    ]
+    stripped = [data_rule.settings_without_values(s) for s in settings]
+    shown = json.dumps(stripped)
+
+    for leaked in ("DESCCANARY", "CANARY-1", "4242", "CANARY-2", "4343", "CANARY-3", "4444", "CANARY-4", "CANARY-5"):
+        assert leaked not in shown, leaked
+    assert 'pl.col("name")' in stripped[0]["polars_code_input"]["polars_code"]
+    assert '"name"' in stripped[1]["sql_query_input"]["sql_code"]
+    assert "orders" in stripped[3]["sql_query"]

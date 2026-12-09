@@ -158,6 +158,11 @@ def _resolve_prompt_surface(requested: str | None) -> str:
     return _DEFAULT_SURFACE
 
 
+def _call_surface(requested: str | None) -> str:
+    """The surface the call is made and counted under: a known one as asked, else ``chat``."""
+    return requested if requested in SURFACE_TO_LEVEL else KIND
+
+
 def _build_chat_messages(
     body: ChatStreamRequest, current_user, db: Session, provider_name: str
 ) -> tuple[list[Message], Sent]:
@@ -271,7 +276,7 @@ async def chat_stream(
     ``event: error`` payloads and the response closes; the last event of
     an answer is ``done`` with the record's ``record_id``.
     """
-    surface = body.surface or KIND
+    surface = _call_surface(body.surface)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
     messages, sent = _build_chat_messages(body, current_user, db, provider.name)
     opened = record_request(
@@ -340,7 +345,8 @@ async def chat_preview(
     The response is plain JSON (not SSE) so any HTTP client can read it.
     """
 
-    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=body.surface or KIND)
+    surface = _call_surface(body.surface)
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
     prompt_surface = _resolve_prompt_surface(body.surface)
     messages, _sent = _build_chat_messages(body, current_user, db, provider.name)
 

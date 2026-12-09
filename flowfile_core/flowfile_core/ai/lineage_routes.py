@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import logging
 import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -49,7 +50,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.data_rule import kept_columns, may_send_values, without_names
+from flowfile_core.ai.data_rule import error_for_model, kept_columns, may_send_values, without_names
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
@@ -425,6 +426,8 @@ def _format_run_history_block(
     window: _LineageWindow,
     *,
     focus_node_id: int | None,
+    values: bool = True,
+    kept: Iterable[str] = (),
 ) -> str:
     """Render the deterministic ``## Run history`` block.
 
@@ -432,6 +435,9 @@ def _format_run_history_block(
     filtered to that node only — keeps the prompt block focused when
     the user is asking about a specific node's lineage. When ``None``,
     every node in the aggregate is rendered (whole-flow lineage).
+
+    Each most recent error goes as :func:`flowfile_core.ai.data_rule.error_for_model`
+    gives it under ``values`` and ``kept``; the defaults render the whole text.
     """
 
     reg_label = (
@@ -489,7 +495,7 @@ def _format_run_history_block(
         if agg.failure_count > 0 and agg.most_recent_error is not None:
             err_run_id, err_text = agg.most_recent_error
             run_label = f"#{err_run_id}" if err_run_id else "live"
-            lines.append(f"- Most recent error (run {run_label}): `{err_text}`")
+            lines.append(f"- Most recent error (run {run_label}): `{error_for_model(err_text, values, kept)}`")
         elif agg.failure_count > 0:
             lines.append(f"- {agg.failure_count} failed run(s) in this window.")
         if agg.skip_count > 0:
@@ -611,7 +617,7 @@ async def lineage_question(
 
     catalog_service = _build_catalog_service(db, current_user)
     window = _collect_run_history(flow, body.flow_id, catalog_service, limit=body.history_limit)
-    history_block = _format_run_history_block(window, focus_node_id=body.focus_node_id)
+    history_block = _format_run_history_block(window, focus_node_id=body.focus_node_id, values=values, kept=kept)
     user_text = _compose_lineage_user_message(
         rendered_user=ctx.user,
         history_block=without_names(history_block, kept),

@@ -7,13 +7,15 @@ the staged agent on that node, so the fix ends in the diff preview for the perso
 a ``fix_run`` task: the node in its state, the model's words as ``model_said``, the error as its result detail (kept 24
 hours), and the person's verdict on it like on an answer.
 
-What is sent follows the data rule the ask follows. The flow's structure always goes; the error's text, which can
-quote values, goes only when the person's switch and ``send_data_allowed()`` both allow it, else only its Polars
-exception class does, to the model and to the staged agent alike; without it the nodes' settings go without the data
-typed into them too (``render_prompt_context(send_values=...)``). A column ``read_withheld`` keeps from AI in a table
-a Catalog Reader of the flow reads is taken out of the prompt by name, every column of a table kept whole. The readers
-are found in the flow, not in the prompt's subgraph, which the budget trims. The record's ``Sent`` says so:
-``values`` with the error's text, ``structure`` without it, the flow as its one source.
+What is sent follows the data rule the ask follows. The flow's structure always goes; without the person's switch and
+``send_data_allowed()`` the nodes' settings go without the data typed into them (``render_prompt_context(
+send_values=...)``). A column ``read_withheld`` keeps from AI in a table a Catalog Reader of the flow reads, by id or
+in its SQL, is taken out of the prompt by name, every column of a table kept whole, with every name the flow derives
+from one (:func:`flowfile_core.ai.data_rule.kept_columns`). The readers are found in the flow, not in the prompt's
+subgraph, which the budget trims. The error's text, which can quote values, goes only when values may go and no
+column is kept back, else only its Polars exception class does, to the model and to the staged agent alike
+(:func:`flowfile_core.ai.data_rule.error_for_model`). The record's ``Sent`` says ``values`` when values may go,
+``structure`` otherwise, the flow as its one source.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from flowfile_core.ai import record
+from flowfile_core.ai import data_rule, record
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
@@ -35,7 +37,6 @@ MAX_TOKENS = 1000
 ERROR_CHARS = 1500
 EXPLANATION_CHARS = 2500
 NEXT_STEP = "Review the fix the assistant stages, then accept or reject it."
-LEFT_OUT = "the error's text is left out, as it can quote values"
 
 REASONS: dict[str, tuple[str, str]] = {
     "model_unavailable": ask.REASONS["model_unavailable"],
@@ -69,54 +70,13 @@ def failed_node(flow: Any, node_id: int | None) -> int | None:
     return None
 
 
-def kept_back(flow: Any) -> list[str]:
-    """The columns ``read_withheld`` keeps from AI in the tables the flow's Catalog Readers read: those kept by name,
-    and every column of a table kept whole, as stored and as the reader last gave them."""
-    readers: dict[int, set[str]] = {}
-    for node in flow.nodes:
-        table_id = getattr(node.setting_input, "catalog_table_id", None) if node.node_type == "catalog_reader" else None
-        if table_id:
-            schema = node.node_schema.result_schema or node.node_schema.predicted_schema or []
-            readers.setdefault(int(table_id), set()).update(c.column_name for c in schema)
-    if not readers:
-        return []
-    withheld = ask.withheld_columns(sorted(readers))
-    kept = {name for table_id in readers for name in withheld.columns.get(table_id, ())}
-    whole = [table_id for table_id in readers if withheld.whole_table(table_id)]
-    stored = _stored_columns(whole)
-    for table_id in whole:
-        kept |= readers[table_id] | stored.get(table_id, set())
-    return sorted(kept)
-
-
-def _stored_columns(table_ids: list[int]) -> dict[int, set[str]]:
-    """Each table's column names as its catalog row stores them."""
-    from flowfile_core.catalog.services.tables import TableService
-    from flowfile_core.database.connection import get_db_context
-    from flowfile_core.database.models import CatalogTable
-
-    if not table_ids:
-        return {}
-    with get_db_context() as db:
-        rows = db.query(CatalogTable).filter(CatalogTable.id.in_(table_ids)).all()
-        return {row.id: {c.name for c in TableService._parse_schema_columns(row)} for row in rows}
-
-
-def error_for_model(error: str, share: bool) -> str:
-    """The error as the model may read it: whole when values may be sent, else only its Polars exception class."""
-    if share:
-        return error
-    kind = ask.exception_kind(error)
-    return f"The run failed with {kind}; {LEFT_OUT}." if kind else f"The run failed; {LEFT_OUT}."
-
-
 def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -> Failure:
     """The failure, and the messages the run-failure route sends for it, under the data rule."""
     node = flow.get_node(node_id)
     error = _resolve_error_message(flow, node_id, None)
     share = send_values and send_data_allowed()
     local = provider_name == LOCAL_PROVIDER_ID
-    kept = kept_back(flow)
+    kept = sorted(data_rule.flow_kept_columns(flow))
     ctx = render_prompt_context(
         flow,
         [node_id],
@@ -129,9 +89,9 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -
         kept_columns=set(kept),
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
-    error_sent = ask.without_kept(error_for_model(error, share), kept)
+    error_sent = data_rule.without_names(data_rule.error_for_model(error, share, kept), kept)
     user = _compose_failure_user_message(
-        rendered_user=ask.without_kept(ctx.user, kept), node_label=label, node_id=node_id, error_text=error_sent
+        rendered_user=data_rule.without_names(ctx.user, kept), node_label=label, node_id=node_id, error_text=error_sent
     )
     messages = [Message(role="system", content=ctx.system), Message(role="user", content=user)]
     columns = {c.name for n in ctx.snapshot.nodes for c in n.schema_columns or []} - set(kept)

@@ -25,7 +25,9 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 ``explain`` record per request. What the context carries follows
 :mod:`flowfile_core.ai.data_rule`: data values only when the person's
 ``send_values`` and the server allow them (the on-device model keeps
-today's context), never a column the semantic model keeps from AI.
+today's context), never a column the semantic model keeps from AI; the
+error's text only then and while no column is kept back, else its
+exception class.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.data_rule import kept_columns, may_send_values, without_names
+from flowfile_core.ai.data_rule import error_for_model, kept_columns, may_send_values, without_names
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
@@ -138,7 +140,8 @@ def failure_messages(
     """The failed node's label and the ``[system, user]`` messages that ask the model to explain ``error_text``.
 
     The on-device provider gets its own prompt and a context shrunk to its window. ``send_values`` and ``kept`` are
-    the data rule's; the defaults send what this route always sent.
+    the data rule's: ``error_text``, which can quote cells, goes whole only when values may go and nothing is kept
+    back (:func:`flowfile_core.ai.data_rule.error_for_model`); the defaults send what this route always sent.
     """
     label, messages, _ctx = _failure_context(
         flow, node_id, provider_name, error_text, samples_mode, send_values=send_values, kept=kept
@@ -177,7 +180,7 @@ def _failure_context(
         rendered_user=ctx.user,
         node_label=label,
         node_id=node_id,
-        error_text=without_names(error_text, kept),
+        error_text=without_names(error_for_model(error_text, send_values, kept), kept),
     )
     return label, [Message(role="system", content=ctx.system), Message(role="user", content=user)], ctx
 

@@ -505,6 +505,7 @@ def test_lineage_question_includes_run_history_block_format(
             "flow_id": _FLOW_ID,
             "provider": "anthropic",
             "question": "Why?",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -563,6 +564,7 @@ def test_lineage_question_falls_back_to_in_memory_run_info(
             "flow_id": _FLOW_ID,
             "provider": "anthropic",
             "question": "Why did filter_eu fail?",
+            "send_values": True,
         },
     )
     assert response.status_code == 200

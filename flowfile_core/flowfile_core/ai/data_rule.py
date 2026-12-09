@@ -5,13 +5,16 @@ that does not say counts as "no values". :func:`withheld_for` is what the semant
 catalog tables (Confidential and Restricted columns, whole tables, and tables whose level could not be read).
 
 For a flow's context: :func:`settings_without_values` is a node's settings with the data typed into them left out (a
-Manual Input node's rows, a basic filter's values, the literals of every formula field); :func:`kept_columns` names
-the columns a flow's Catalog Reader nodes read that are kept from AI, and :func:`without_names` takes those names out
-of settings and text.
+Manual Input node's rows, a basic filter's values, the literals of every formula field and of the code in a code
+node or a reader's query, the node's description); :func:`kept_columns` names the columns a flow's Catalog Reader
+nodes read that are kept from AI, with every name the flow derives from one of them (:func:`with_derived`), and
+:func:`without_names` takes those names out of settings and text. :func:`error_for_model` is a run's error as a model
+may read it: the whole text only when values may go and nothing is kept back, as it can quote cells.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
@@ -21,16 +24,42 @@ from typing import Any
 from pydantic import BaseModel
 
 from flowfile_core.ai.feature_flag import send_data_allowed
-from flowfile_core.schemas.input_schema import RawData
-from flowfile_core.schemas.transform_schema import BasicFilter
+from flowfile_core.schemas.input_schema import (
+    DatabaseSettings,
+    NodeCatalogReader,
+    NotebookCell,
+    PythonScriptInput,
+    RawData,
+)
+from flowfile_core.schemas.transform_schema import (
+    AggColl,
+    BasicFilter,
+    FunctionInput,
+    PolarsCodeInput,
+    SelectInput,
+    SqlQueryInput,
+)
 
 logger = logging.getLogger(__name__)
 
 VALUE_PLACEHOLDER = "<value>"
 KEPT_PLACEHOLDER = "<kept back>"
+LEFT_OUT = "the error's text is left out, as it can quote values"
 _FILTER_VALUES = frozenset({"value", "value2", "filter_value"})
 _LITERAL = re.compile(
     r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+)
+_SQL_LITERAL = re.compile(r"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|'(?:[^']|'')*'|(?<![\w.])\d+(?:\.\d+)?(?![\w.])""")
+_PYTHON_LITERAL = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])""")
+_LINE_BREAK = re.compile(rb"\r\n|\r|\n")
+_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
+_CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
+    (PolarsCodeInput, "polars_code", "python"),
+    (PythonScriptInput, "code", "python"),
+    (NotebookCell, "code", "python"),
+    (SqlQueryInput, "sql_code", "sql"),
+    (NodeCatalogReader, "sql_query", "sql"),
+    (DatabaseSettings, "query", "sql"),
 )
 
 
@@ -52,9 +81,64 @@ def mask_literals(expression: str) -> str:
     return _LITERAL.sub(lambda m: m.group("keep") or VALUE_PLACEHOLDER, expression)
 
 
+def mask_code(code: str, dialect: str) -> str:
+    """``code`` with each string and number literal replaced by the placeholder. SQL: single-quoted strings and
+    numbers, identifiers in double quotes or backticks kept. Python: the literals of its syntax tree, the column names
+    inside ``col(...)`` kept; code that does not parse has every quoted text and number masked."""
+    if dialect == "sql":
+        return _SQL_LITERAL.sub(lambda m: m.group("keep") or VALUE_PLACEHOLDER, code)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return _PYTHON_LITERAL.sub(VALUE_PLACEHOLDER, code)
+    kept = {id(n) for call in ast.walk(tree) if _is_col_call(call) for arg in call.args for n in ast.walk(arg)}
+    joined = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)]
+    kept |= {id(part) for js in joined for part in ast.walk(js) if part is not js}
+    spans = [
+        n
+        for n in ast.walk(tree)
+        if id(n) not in kept and (isinstance(n, ast.JoinedStr) or isinstance(n, ast.Constant) and _is_literal(n.value))
+    ]
+    data = code.encode()
+    starts = [0] + [m.end() for m in _LINE_BREAK.finditer(data)]
+    placeholder = VALUE_PLACEHOLDER.encode()
+    edges = ((starts[n.lineno - 1] + n.col_offset, starts[n.end_lineno - 1] + n.end_col_offset) for n in spans)
+    for start, end in sorted(edges, reverse=True):
+        data = data[:start] + placeholder + data[end:]
+    return data.decode()
+
+
+def _is_col_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return isinstance(func, ast.Name) and func.id == "col" or isinstance(func, ast.Attribute) and func.attr == "col"
+
+
+def _is_literal(value: Any) -> bool:
+    return isinstance(value, str | bytes | int | float | complex) and not isinstance(value, bool)
+
+
+def exception_kind(error: str) -> str | None:
+    """The Polars exception class an error's text starts with, or ``None``."""
+    import polars.exceptions
+
+    match = _EXCEPTION.match(error)
+    return match.group(1) if match and isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+
+
+def error_for_model(error: str, values: bool, kept: Iterable[str] = ()) -> str:
+    """A run's error as a model may read it: whole only when ``values`` may go and nothing is ``kept`` back, since
+    the text can quote cells; else only its Polars exception class."""
+    if values and not set(kept):
+        return error
+    kind = exception_kind(error)
+    return f"The run failed with {kind}; {LEFT_OUT}." if kind else f"The run failed; {LEFT_OUT}."
+
+
 def settings_without_values(settings: Any) -> dict[str, Any]:
-    """A node's settings as a prompt shows them, without the data typed into them. Settings that are not a model, or
-    do not dump, show nothing."""
+    """A node's settings as a prompt shows them, without the data typed into them and without the node's description.
+    Settings that are not a model, or do not dump, show nothing."""
     if not isinstance(settings, BaseModel):
         return {}
     try:
@@ -62,12 +146,18 @@ def settings_without_values(settings: Any) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         logger.warning("settings of %s could not be read without values", type(settings).__name__, exc_info=True)
         return {}
-    return _strip(settings, dumped)
+    stripped = _strip(settings, dumped)
+    stripped.pop("description", None)
+    return stripped
 
 
 def _is_expression(model: BaseModel, name: str) -> bool:
     extra = type(model).model_fields[name].json_schema_extra
     return isinstance(extra, dict) and extra.get("expression") is True
+
+
+def _code_dialect(model: BaseModel, name: str) -> str | None:
+    return next((dialect for cls, field, dialect in _CODE_FIELDS if field == name and isinstance(model, cls)), None)
 
 
 def _strip(model: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
@@ -82,6 +172,8 @@ def _strip(model: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
             dumped[name] = VALUE_PLACEHOLDER if dumped[name] else dumped[name]
         elif isinstance(dumped[name], str) and _is_expression(model, name):
             dumped[name] = mask_literals(dumped[name])
+        elif isinstance(dumped[name], str) and (dialect := _code_dialect(model, name)):
+            dumped[name] = mask_code(dumped[name], dialect)
         elif isinstance(value, BaseModel) and isinstance(dumped[name], dict):
             _strip(value, dumped[name])
         elif isinstance(value, list | tuple) and isinstance(dumped[name], list):
@@ -131,8 +223,8 @@ def _reader_tables(db: Any, settings: Any) -> list[int]:
 
 
 def kept_columns(db: Any, graph: Any) -> frozenset[str]:
-    """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI; a whole table kept back
-    names all of its columns."""
+    """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
+    derives from one of them; a whole table kept back names all of its columns."""
     readers = {
         node: _reader_tables(db, node.setting_input) for node in graph.nodes if node.node_type == "catalog_reader"
     }
@@ -149,7 +241,66 @@ def kept_columns(db: Any, graph: Any) -> frozenset[str]:
                 names.update(_reader_columns(db, node, table_id))
             else:
                 names.update(withheld.columns.get(table_id, ()))
-    return frozenset(names)
+    return with_derived(graph, names)
+
+
+def flow_kept_columns(graph: Any) -> frozenset[str]:
+    """:func:`kept_columns` on a database session of its own; a flow without a Catalog Reader asks no database."""
+    if not any(node.node_type == "catalog_reader" for node in getattr(graph, "nodes", ())):
+        return frozenset()
+    from flowfile_core.database.connection import get_db_context
+
+    with get_db_context() as db:
+        return kept_columns(db, graph)
+
+
+def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
+    """``names`` and every output name ``graph``'s nodes derive from one of them, until nothing new turns up: a rename's
+    or an aggregate's new name, a formula's output that reads one, and a column a node adds whose name holds one as an
+    ``_``-separated part (a join's ``right_email``, a group by's ``salary_sum``)."""
+    kept = {n for n in names if n}
+    if not kept:
+        return frozenset()
+    nodes = list(getattr(graph, "nodes", ()))
+    for _ in range(len(nodes) + 1):
+        words = "|".join(re.escape(n) for n in sorted(kept, key=len, reverse=True))
+        part = re.compile(rf"(?<![^\W_])(?:{words})(?![^\W_])")
+        found = set().union(*(_derived(node, kept, part) for node in nodes)) - kept
+        if not found:
+            break
+        kept |= found
+    return frozenset(kept)
+
+
+def _derived(node: Any, kept: set[str], part: re.Pattern[str]) -> set[str]:
+    names = _derived_in(getattr(node, "setting_input", None), kept)
+    inputs = getattr(node, "all_inputs", None) or []
+    if inputs:
+        before = {name for source in inputs for name in _schema_names(source)}
+        names |= {name for name in _schema_names(node) if name not in before and part.search(name)}
+    return names
+
+
+def _schema_names(node: Any) -> set[str]:
+    schema = getattr(node, "node_schema", None)
+    columns = [*(getattr(schema, "result_schema", None) or []), *(getattr(schema, "predicted_schema", None) or [])]
+    return {column.column_name for column in columns}
+
+
+def _derived_in(value: Any, kept: set[str]) -> set[str]:
+    if isinstance(value, SelectInput | AggColl):
+        return {value.new_name} if value.old_name in kept and value.new_name else set()
+    if isinstance(value, FunctionInput):
+        return {value.field.name} if any(f"[{name}]" in (value.function or "") for name in kept) else set()
+    if isinstance(value, RawData):
+        return set()
+    if isinstance(value, BaseModel):
+        return set().union(*(_derived_in(getattr(value, name, None), kept) for name in type(value).model_fields))
+    if isinstance(value, list | tuple):
+        return set().union(*(_derived_in(item, kept) for item in value))
+    if isinstance(value, dict):
+        return set().union(*(_derived_in(item, kept) for item in value.values()))
+    return set()
 
 
 def _names_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
@@ -178,11 +329,17 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
 
 __all__ = [
     "KEPT_PLACEHOLDER",
+    "LEFT_OUT",
     "VALUE_PLACEHOLDER",
+    "error_for_model",
+    "exception_kind",
+    "flow_kept_columns",
     "kept_columns",
+    "mask_code",
     "mask_literals",
     "may_send_values",
     "settings_without_values",
+    "with_derived",
     "withheld_for",
     "without_names",
 ]

@@ -209,6 +209,7 @@ def test_explain_run_failure_emits_provider_chunks(
             "flow_id": _FLOW_ID,
             "node_id": 2,
             "provider": "anthropic",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -252,6 +253,7 @@ def test_explain_run_failure_client_error_message_wins(
             "node_id": 2,
             "provider": "anthropic",
             "error_message": "freshly captured client-side error",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -275,6 +277,7 @@ def test_explain_run_failure_reads_latest_run_info(
             "flow_id": _FLOW_ID,
             "node_id": 2,
             "provider": "anthropic",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
