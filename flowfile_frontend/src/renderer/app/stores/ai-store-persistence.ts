@@ -166,7 +166,7 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
   // ordering signal. New messages always carry ``createdAt`` (Date.now).
   const createdAt = typeof obj.createdAt === "number" ? obj.createdAt : obj.id;
   if (obj.askTaskId === null || (typeof obj.askTaskId === "string" && obj.askTaskId)) {
-    return askCard(obj.id, createdAt, obj.askTaskId, obj.error);
+    return askCard(obj.id, createdAt, obj.askTaskId, obj.error, obj.askShowsQuestion === true);
   }
   // A pending message means the stream was open at persist time. On
   // hydration the stream is gone, so resurrect it as a non-pending message
@@ -189,6 +189,7 @@ const askCard = (
   createdAt: number,
   askTaskId: string | null,
   error: unknown,
+  showsQuestion?: boolean,
 ): ChatMessage => ({
   id,
   createdAt,
@@ -197,6 +198,7 @@ const askCard = (
   pending: false,
   error: typeof error === "string" ? error : null,
   askTaskId,
+  ...(showsQuestion ? { askShowsQuestion: true } : {}),
 });
 
 /** Which model answered, what was sent and the AI record of a reply, kept when they are well formed. */
@@ -303,7 +305,9 @@ export const persistAiState = (
     messages: state.messages
       .slice(-MAX_PERSISTED_MESSAGES)
       .map((m) =>
-        m.askTaskId === undefined ? m : askCard(m.id, m.createdAt, m.askTaskId, m.error),
+        m.askTaskId === undefined
+          ? m
+          : askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
       ),
     agentModeAccepted: state.agentModeAccepted ?? null,
   };

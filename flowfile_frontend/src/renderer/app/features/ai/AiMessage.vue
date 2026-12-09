@@ -29,7 +29,7 @@ const askStore = useAssistantAskStore();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
-// A data answer's card, by task id; nothing listens for `opened`, so the dock's tab stays.
+// A data answer's card, by task id; it goes along when its flow opens, and the dock's tab stays.
 const isAsk = computed(() => props.message.askTaskId !== undefined);
 const askLine = computed(() => (isAsk.value ? aiStore.askLineFor(props.message) : ""));
 const askTask = computed(() => {
@@ -151,9 +151,11 @@ const timeTooltip = computed<string>(() => {
       <AnswerCardHost
         v-if="askTask"
         :task="askTask"
-        hide-question
+        :hide-question="!message.askShowsQuestion"
         @changed="askStore.putTask"
         @forgot="aiStore.forgetAsk"
+        @ask="aiStore.askFromCard"
+        @opening="aiStore.carryToFlow"
       />
       <AiResultFrame
         v-else

@@ -7,8 +7,13 @@ import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
+import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import type { ProfileBody } from "../../api/assistant.api";
+import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
+import AskAnswersList from "../assistant/AskAnswersList.vue";
+import AskSources from "../assistant/AskSources.vue";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -25,7 +30,24 @@ const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 const agentStore = useAiAgentStore();
+const askStore = useAssistantAskStore();
 const router = useRouter();
+
+// The sources, the profile and My answers show on a desktop, where core answers their routes.
+const assistantRoutes = computed(() => authService.isInDesktopMode());
+
+// My answers: the list of earlier answers in place of the trail; one chosen goes into the trail.
+const listing = ref(false);
+const showAnswer = (id: string): void => {
+  listing.value = false;
+  aiStore.showAnswer(id);
+};
+
+// "What's in this table?": its card goes into the trail, which shows again.
+const profile = (source: Pick<ProfileBody, "file" | "table_id">): void => {
+  listing.value = false;
+  void aiStore.profileFromChat(source);
+};
 
 // Model popover anchored to the gear button in the header: a quick
 // switcher for the device-wide provider / model (the same value
@@ -146,6 +168,17 @@ watch(
   () => scrollToBottom(),
 );
 
+// A card grows when its answer lands, which changes no message's content.
+watch(
+  () =>
+    aiStore.messages
+      .map((m) =>
+        m.askTaskId ? `${m.askTaskId}:${askStore.tasks[m.askTaskId]?.status ?? ""}` : "",
+      )
+      .join("\n"),
+  () => scrollToBottom(),
+);
+
 // Agent-side scroll triggers. Agent events stream into agentStore.events
 // (separate from aiStore.messages), so the watchers above never fire
 // during an agent run. Track count + status here, plus a deep watch for
@@ -210,6 +243,7 @@ const handleSend = async (): Promise<void> => {
   if (!canSend.value) return;
   const text = composerText.value;
   composerText.value = "";
+  listing.value = false;
   exitRecallMode();
 
   // Simple build is a universal mode (local or cloud): generate a whole flow
@@ -863,6 +897,19 @@ const showStandaloneThinking = computed<boolean>(() => {
         </div>
       </div>
       <button
+        v-if="assistantRoutes && aiSettings.hasConfiguredProvider && !isDisabledByFlag"
+        type="button"
+        class="ai-assistant__clear"
+        :class="{ 'is-on': listing }"
+        :aria-pressed="listing"
+        aria-label="My answers"
+        title="My answers"
+        data-testid="chat-my-answers"
+        @click="listing = !listing"
+      >
+        <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+      </button>
+      <button
         v-if="aiStore.messages.length > 0 || trailEvents.length > 0"
         type="button"
         class="ai-assistant__clear"
@@ -1014,7 +1061,26 @@ const showStandaloneThinking = computed<boolean>(() => {
           </button>
         </div>
       </div>
-      <div ref="messageContainerRef" class="ai-assistant__messages">
+      <div v-if="listing" class="ai-assistant__answers">
+        <div class="ai-assistant__answers-head">
+          <span>My answers</span>
+          <button
+            type="button"
+            class="ai-assistant__answers-back"
+            data-testid="chat-answers-back"
+            @click="listing = false"
+          >
+            Back to the chat
+          </button>
+        </div>
+        <AskAnswersList
+          testid="chat"
+          @show="showAnswer"
+          @forgot="aiStore.forgetAsk"
+          @close="listing = false"
+        />
+      </div>
+      <div v-show="!listing" ref="messageContainerRef" class="ai-assistant__messages">
         <div
           v-if="aiStore.messages.length === 0 && timelineItems.length === 0"
           class="ai-assistant__empty"
@@ -1079,6 +1145,13 @@ const showStandaloneThinking = computed<boolean>(() => {
 
     <footer v-if="!isDisabledByFlag" class="ai-assistant__composer">
       <slot name="context" />
+      <AskSources
+        v-if="assistantRoutes"
+        :tables="aiStore.contextTables"
+        in-chat
+        :busy="aiStore.isStreaming || isAgentRunning"
+        @profile="profile"
+      />
       <div class="ai-assistant__textarea-wrapper">
         <textarea
           ref="composerTextarea"
@@ -1250,6 +1323,44 @@ const showStandaloneThinking = computed<boolean>(() => {
   text-align: center;
   padding: 32px 8px 16px;
   gap: 10px;
+}
+
+.ai-assistant__clear.is-on {
+  border-color: var(--color-border-primary, #e2e8f0);
+  color: var(--color-text-primary, #1a1a2e);
+}
+
+.ai-assistant__answers {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 4px 2px;
+  overflow-y: auto;
+}
+
+.ai-assistant__answers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.ai-assistant__answers-back {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ai-assistant__answers-back:hover,
+.ai-assistant__answers-back:focus-visible {
+  text-decoration: underline;
+  outline: none;
 }
 
 .ai-assistant__empty-heading {

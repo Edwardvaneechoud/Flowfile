@@ -52,6 +52,7 @@ const mockSymbols = vi.hoisted(() => {
     desktop: { on: false },
     assistantAsk: vi.fn(),
     assistantTask: vi.fn(),
+    assistantProfile: vi.fn(),
   };
 });
 
@@ -158,11 +159,16 @@ vi.mock("../services/aiDiffClient", () => ({
 }));
 
 vi.mock("../api/assistant.api", () => ({
-  AssistantApi: { ask: mockSymbols.assistantAsk, task: mockSymbols.assistantTask },
+  AssistantApi: {
+    ask: mockSymbols.assistantAsk,
+    task: mockSymbols.assistantTask,
+    profile: mockSymbols.assistantProfile,
+  },
 }));
 
 import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore, type ChatMessage } from "./ai-store";
+import { useAssistantAskStore } from "./assistant-ask-store";
 import type { AssistantTask } from "../api/assistant.api";
 
 beforeEach(() => {
@@ -180,6 +186,7 @@ beforeEach(() => {
   mockSymbols.desktop.on = false;
   mockSymbols.assistantAsk.mockReset();
   mockSymbols.assistantTask.mockReset();
+  mockSymbols.assistantProfile.mockReset();
   mockSymbols.agentStoreStart.mockReset();
   mockSymbols.agentStoreAbort.mockReset();
   mockSymbols.fetchAiProviders.mockReset();
@@ -601,6 +608,57 @@ describe("useAiStore - a data question asks the data", () => {
     await store.sendMessage("How much did we sell?");
     expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(4);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks over the files and picked tables too, and profiles the one source without the router", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantProfile.mockResolvedValue({ id: "p1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([TABLE_CHIP]);
+    const asks = useAssistantAskStore();
+    asks.addTable({ key: "picked:table:9", id: 9, label: "shop.sales.PICKEDCANARY" });
+    asks.files = [{ name: "FILECANARY.csv", path: "/data/FILECANARY.csv" }];
+
+    // The router hears how many sources there are, and none of their names or paths.
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How much was sent back?");
+    const routed = mockSymbols.routeMessage.mock.calls[0][0];
+    expect(routed.sources_in_context).toBe(3);
+    expect(JSON.stringify(routed)).not.toMatch(/FILECANARY|PICKEDCANARY|orders/);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      files: ["/data/FILECANARY.csv"],
+      table_ids: [7, 9],
+      find_tables: false,
+    });
+
+    // The answer read only the page's table, so a follow over more sources is a new question.
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("and by region?");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      follows: null,
+      files: ["/data/FILECANARY.csv"],
+      table_ids: [7, 9],
+      find_tables: false,
+    });
+
+    // "What's in this file?": a card of its own that shows its question; no router, no chat turn.
+    const before = store.messages.length;
+    await store.profileFromChat({ file: "/data/FILECANARY.csv", table_id: null });
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(2);
+    expect(mockSymbols.assistantProfile.mock.calls[0][0]).toMatchObject({
+      file: "/data/FILECANARY.csv",
+      table_id: null,
+      provider: "anthropic",
+    });
+    expect(store.messages).toHaveLength(before + 1);
+    expect(store.messages[before]).toMatchObject({
+      role: "assistant",
+      content: "",
+      askTaskId: "p1",
+      askShowsQuestion: true,
+    });
   });
 });
 

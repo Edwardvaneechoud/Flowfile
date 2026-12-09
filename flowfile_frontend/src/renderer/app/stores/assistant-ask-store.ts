@@ -202,11 +202,14 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
 
   const uploading = ref(0);
 
-  /** Upload a file dropped or picked on the dock and offer it as a source of the question. */
-  const upload = async (file: File): Promise<void> => {
+  /**
+   * Upload a file dropped or picked on the dock and offer it as a source of the question. Answers
+   * the line it left in `error` when the file could not be added, else null.
+   */
+  const upload = async (file: File): Promise<string | null> => {
     if (!ASK_SUFFIXES.some((suffix) => file.name.toLowerCase().endsWith(suffix))) {
       error.value = `${file.name} is not a CSV, Excel or Parquet file.`;
-      return;
+      return error.value;
     }
     uploading.value++;
     try {
@@ -214,8 +217,10 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       if (!files.value.some((f) => f.path === saved.filepath)) {
         files.value = [...files.value, { name: saved.filename, path: saved.filepath }];
       }
+      return null;
     } catch (err) {
       error.value = failureLine(err, `${file.name} could not be uploaded.`);
+      return error.value;
     } finally {
       uploading.value--;
     }

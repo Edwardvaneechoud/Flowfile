@@ -17,7 +17,12 @@ import {
   type InlineActionType,
   type RouteHistoryEntry,
 } from "../api/ai.api";
-import { AssistantApi, type AskBody, type AssistantTask } from "../api/assistant.api";
+import {
+  AssistantApi,
+  type AskBody,
+  type AssistantTask,
+  type ProfileBody,
+} from "../api/assistant.api";
 import type { StreamDone } from "../services/aiStreamClient";
 import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
@@ -38,7 +43,12 @@ import {
   loadPersistedAiState,
   persistAiState,
 } from "./ai-store-persistence";
-import { useAssistantAskStore } from "./assistant-ask-store";
+import {
+  followsAnswer,
+  useAssistantAskStore,
+  type AskSources,
+  type AskTable,
+} from "./assistant-ask-store";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
 import { useNodeStore } from "./node-store";
@@ -85,6 +95,9 @@ export interface ChatMessage {
   /** A question the data answered: the ask's task, read by id and never kept on the message; null
    * until the ask has started. Such a message holds no content. */
   askTaskId?: string | null;
+  /** A card with no question of the chat above it (a profile, My answers, a card carried along): it
+   * shows its task's own question. */
+  askShowsQuestion?: boolean;
 }
 
 // What a card in the trail says in place of an answer it cannot show.
@@ -219,14 +232,17 @@ export const useAiStore = defineStore("ai", () => {
     for (const item of pageContext.value) if (item.kind === "nodes") return item.nodeIds;
     return [];
   });
-  // The catalog tables in the chips: what an ask from the chat reads; the router hears only how many.
-  const contextTableIds = computed<number[]>(() =>
+  // The catalog tables in the chips, as an ask names them.
+  const contextTables = computed<AskTable[]>(() =>
     pageContext.value.flatMap((item) =>
       item.kind === "ref" && item.refKind === "table" && /^\d+$/.test(item.id)
-        ? [Number(item.id)]
+        ? [{ key: item.key, id: Number(item.id), label: item.label }]
         : [],
     ),
   );
+  const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
+  // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
+  const chatSources = computed<AskSources>(() => asks.sourcesWith(contextTables.value));
 
   // The line a card shows in place of a task that cannot be shown, by task id; never stored.
   const askLines = ref<Record<string, string>>({});
@@ -929,31 +945,14 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /**
-   * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
-   * follows the card before it when the router says the message changes that answer, else reads the
-   * tables in context, else lets the assistant find one. False when the chat should answer instead:
-   * no model for the ask, or core does not answer asks here (404).
+   * Puts a card in the trail and follows the task `start` begins until it ends. With `fallBack`, a
+   * 404 (core answers no asks here) takes the card out again and answers false, so the chat answers.
    */
-  const _askFromChat = async (
-    text: string,
-    follow: boolean,
-    previous: ChatMessage | undefined,
+  const _cardFrom = async (
+    start: () => Promise<{ id: string }>,
+    failure: string,
+    opts: { fallBack?: boolean; showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
-    const { provider, model, send_values } = settings.requestFor("assistant_ask");
-    if (provider === null) return false;
-    const earlier = previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
-    const followed = follow && isAnswer(earlier) ? earlier : null;
-    const tableIds = contextTableIds.value;
-    const body: AskBody = {
-      question: text,
-      ...(followed ? sourcesOf(followed) : { files: [], table_ids: tableIds }),
-      send_values,
-      provider,
-      model,
-      follows: followed?.id ?? null,
-      find_tables: followed === null && tableIds.length === 0,
-    };
-
     messages.value.push({
       id: nextMessageId(),
       createdAt: Date.now(),
@@ -961,6 +960,7 @@ export const useAiStore = defineStore("ai", () => {
       content: "",
       pending: true,
       askTaskId: null,
+      ...(opts.showsQuestion ? { askShowsQuestion: true } : {}),
     });
     const card = messages.value[messages.value.length - 1];
     streamingState.value = "streaming";
@@ -970,16 +970,16 @@ export const useAiStore = defineStore("ai", () => {
 
     let started: { id: string };
     try {
-      started = await AssistantApi.ask(body);
+      started = await start();
     } catch (err) {
       if (mine.stopped) return true;
       activeAsk = null;
-      if (isNotFound(err)) {
+      if (opts.fallBack && isNotFound(err)) {
         messages.value = messages.value.filter((m) => m.id !== card.id);
         streamingState.value = "idle";
         return false;
       }
-      const message = aiErrorText(err, "The question could not be sent.");
+      const message = aiErrorText(err, failure);
       card.pending = false;
       card.error = message;
       streamingState.value = "error";
@@ -999,6 +999,101 @@ export const useAiStore = defineStore("ai", () => {
     if (failed) setAskLine(started.id, failed);
     streamingState.value = "idle";
     return true;
+  };
+
+  /**
+   * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
+   * follows the card before it when the router says the message changes that answer and the sources
+   * shown are that answer's own or none are, else reads the files and tables in the sources, else
+   * lets the assistant find a table. False when the chat should answer instead: no model for the
+   * ask, or core does not answer asks here (404).
+   */
+  const _askFromChat = async (
+    text: string,
+    follow: boolean,
+    previous: ChatMessage | undefined,
+  ): Promise<boolean> => {
+    const { provider, model, send_values } = settings.requestFor("assistant_ask");
+    if (provider === null) return false;
+    const earlier = previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
+    const sources = chatSources.value;
+    // A source added since the answer makes it a new question, as in the Ask tab.
+    const followed =
+      follow && isAnswer(earlier) && followsAnswer(earlier, sources) ? earlier : null;
+    const body: AskBody = {
+      question: text,
+      ...(followed ? sourcesOf(followed) : sources),
+      send_values,
+      provider,
+      model,
+      follows: followed?.id ?? null,
+      find_tables:
+        followed === null && sources.files.length === 0 && sources.table_ids.length === 0,
+    };
+    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
+      fallBack: true,
+    });
+  };
+
+  /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
+  const profileFromChat = async (source: Pick<ProfileBody, "file" | "table_id">): Promise<void> => {
+    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
+    const { provider, model, send_values } = settings.requestFor("assistant_ask");
+    if (provider === null) return;
+    await _cardFrom(
+      () => AssistantApi.profile({ ...source, send_values, provider, model }),
+      "The profile could not be started.",
+      { showsQuestion: true },
+    );
+  };
+
+  /** A question a profile suggests, asked over that profile's own source, without the router. */
+  const askFromCard = async (body: AskBody): Promise<void> => {
+    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
+    await _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
+      showsQuestion: true,
+    });
+  };
+
+  const _shownCard = (taskId: string): ChatMessage => ({
+    id: nextMessageId(),
+    createdAt: Date.now(),
+    role: "assistant",
+    content: "",
+    askTaskId: taskId,
+    askShowsQuestion: true,
+  });
+
+  /** An earlier answer chosen in My answers, put in the trail as its card and read by id. */
+  const showAnswer = (taskId: string): void => {
+    if (!authService.isInDesktopMode()) return;
+    messages.value.push(_shownCard(taskId));
+    void readAskAgain(taskId);
+  };
+
+  /**
+   * A chat card whose flow opens goes along: the opened flow's trail gets the card, by task id, so
+   * the answer stays in view in the Designer. A trail not shown yet is written where it is kept.
+   */
+  const carryToFlow = (taskId: string, flowId: number): void => {
+    if (trailFlowId.value === flowId) {
+      if (!messages.value.some((m) => m.askTaskId === taskId)) {
+        messages.value.push(_shownCard(taskId));
+      }
+      return;
+    }
+    const kept = loadPersistedAiState(undefined, flowId);
+    if (kept.messages.some((m) => m.askTaskId === taskId)) return;
+    const persistedMax = highestPersistedMessageId(kept.messages);
+    if (persistedMax > _messageCounter) _messageCounter = persistedMax;
+    persistAiState(
+      {
+        messages: [...kept.messages, _shownCard(taskId)],
+        agentModeAccepted: kept.agentModeAccepted ?? null,
+      },
+      undefined,
+      flowId,
+    );
   };
 
   const sendMessage = async (rawText: string): Promise<void> => {
@@ -1074,7 +1169,7 @@ export const useAiStore = defineStore("ai", () => {
           send_values: routePick.send_values,
           history: classifierHistory.length > 0 ? classifierHistory : undefined,
           has_flow: hasFlow,
-          sources_in_context: contextTableIds.value.length,
+          sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
         });
         if (
           result.verdict === "agent" &&
@@ -1524,11 +1619,16 @@ export const useAiStore = defineStore("ai", () => {
     isStreaming,
     contextFlowId,
     contextNodeIds,
+    contextTables,
     contextTableIds,
     trailFlowId,
     // actions
     askLineFor,
     forgetAsk,
+    profileFromChat,
+    askFromCard,
+    showAnswer,
+    carryToFlow,
     generateFlowFromComposer,
     addBuiltFlow,
     openAiDrawer,
