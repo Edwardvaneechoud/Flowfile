@@ -902,8 +902,11 @@ async def test_max_steps_caps_loop() -> None:
     events = await _drain(
         run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
     )
-    assert sess.status == "failed"
-    assert any(e.event == "error" and "max_steps" in str(e.payload).lower() for e in events)
+    # The filters staged before the cap stay reviewable, and the run says it stopped early.
+    assert sess.status == "completed"
+    complete = events[-1]
+    assert complete.event == "complete" and complete.payload["stopped_early"] is True
+    assert "max_steps" in complete.payload["rationale"]
 
 
 @pytest.mark.asyncio

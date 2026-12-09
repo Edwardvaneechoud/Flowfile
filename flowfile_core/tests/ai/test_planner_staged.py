@@ -3077,10 +3077,10 @@ def test_agent_live_refuses_writer_changes_and_stages_a_database_reader(tmp_path
                     ToolCall(
                         id="mode", name="flowfile.graph.update_node_settings", arguments={"node_id": 2, "settings": appending}
                     ),
-                    ToolCall(id="drop", name="flowfile.graph.delete_node", arguments={"node_id": 2}),
-                    ToolCall(id="db", name="flowfile.graph.add_database_reader", arguments=reader),
                 ]
             ),
+            _Step(tool_calls=[ToolCall(id="drop", name="flowfile.graph.delete_node", arguments={"node_id": 2})]),
+            _Step(tool_calls=[ToolCall(id="db", name="flowfile.graph.add_database_reader", arguments=reader)]),
             _Step(content="Done.", finish_reason="stop"),
         ]
     )

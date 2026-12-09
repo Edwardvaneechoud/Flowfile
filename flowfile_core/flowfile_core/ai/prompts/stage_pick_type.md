@@ -32,9 +32,9 @@ Discipline:
   user described. The example is the canonical shape — if it looks
   like what the user wants, that's the right type.
 * For tasks that need custom logic (regex, complex window functions,
-  ML-shaped transforms), prefer `polars_code` / `python_script` /
-  `sql_query` over fighting a built-in node into a shape that doesn't
-  fit. The catalog flags these cases in each type's description.
+  ML-shaped transforms), prefer `polars_code` / `sql_query` over
+  fighting a built-in node into a shape that doesn't fit. The catalog
+  flags these cases in each type's description.
 * `polars_code`, `sql_query`, `run_flow` and `train_model` are in the
   enum, and the user reviews each one in the staged change before it is
   applied. `python_script` is not in the enum; for custom Python logic

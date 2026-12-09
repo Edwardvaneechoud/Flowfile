@@ -3,7 +3,8 @@
 Mirrors :func:`_handle_add_node`'s shape: validates new settings via the
 Pydantic class for the live node's type, runs the network-egress check
 for code-bearing settings, resolves upstream schemas via the existing
-wiring (modifications never rewire), validates column references,
+wiring (or the new primary input a changed ``depending_on_id`` names,
+which re-connects the node), validates column references,
 predicts the new output schema, then either stages the modification
 for a :class:`GraphDiff` or re-fires the production ``add_<node_type>``
 path so the live node inherits the new settings.
@@ -25,6 +26,8 @@ from flowfile_core.ai.tools.predictor import (
     predict_schema_via_mirror,
     schema_to_dict_list,
 )
+from flowfile_core.flowfile.flow_graph import add_connection, delete_connection, validate_connection
+from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
 
 from .._internal import (
@@ -103,6 +106,10 @@ def _handle_update_node_settings(
             refusal_reason=None,
             refusal_detail=f"node {node_id} not found in flow {flow.flow_id}",
         )
+
+    # Models put the ids on the envelope only; the settings take them from there.
+    if "flow_id" not in settings_payload or "node_id" not in settings_payload:
+        settings_payload = {"flow_id": flow.flow_id, "node_id": node_id, **settings_payload}
 
     node_type = getattr(target_node, "node_type", None)
     if not isinstance(node_type, str) or not node_type:
@@ -209,10 +216,9 @@ def _handle_update_node_settings(
             return script_rejection
 
     # --- Resolve upstream schemas from the live node's existing wiring ---
-    # Modifications never rewire the topology — the LLM must use connect /
-    # delete_connection for that — so we read upstream ids off the live
-    # node rather than from the new settings (which might carry a stale
-    # ``depending_on_id`` we don't want to honour for schema resolution).
+    # Upstream ids come off the live node; only a ``depending_on_id`` the
+    # model changed (see ``_new_primary_input``) re-connects the node, so a
+    # stale value copied from the old settings is never honoured.
     main_input_ids: list[int] = []
     main_inputs = getattr(target_node.node_inputs, "main_inputs", None) or []
     for upstream in main_inputs:
@@ -220,6 +226,33 @@ def _handle_update_node_settings(
             main_input_ids.append(int(upstream.node_id))
         except (TypeError, ValueError, AttributeError):
             continue
+    reconnect_from = _new_primary_input(
+        current_settings, getattr(new_settings, "depending_on_id", None), main_input_ids, node_id
+    )
+    if reconnect_from is not None:
+        # Live never removes a connection at once: the change goes into the diff the user reviews.
+        mode = "stage"
+        from_node = flow.get_node(reconnect_from)
+        refusal = None
+        if from_node is None and reconnect_from not in (extra_upstream_schemas or {}):
+            refusal = (
+                f"depending_on_id {reconnect_from} names no node on the canvas and no node staged in this session; "
+                f"to re-connect node {node_id}, set it to the id of the node whose columns it should read."
+            )
+        elif from_node is not None:
+            problem = validate_connection(from_node, target_node, None, None, staged=True)
+            refusal = problem.detail if problem is not None else None
+        if refusal is not None:
+            return _reject_and_audit(
+                tool_name=tool_name,
+                tool_args=redacted_args,
+                session_id=session_id,
+                user_id=user_id,
+                flow_id=flow.flow_id,
+                refusal_reason="reconnect_invalid",
+                refusal_detail=refusal,
+            )
+        main_input_ids = [reconnect_from]
     right_input_obj = getattr(target_node.node_inputs, "right_input", None)
     right_input_id: int | None = None
     if right_input_obj is not None:
@@ -245,6 +278,12 @@ def _handle_update_node_settings(
                     available.append(col.column_name)
         missing = safety.validate_column_references(refs, available)
         if missing:
+            detail = f"missing columns: {', '.join(missing)}"
+            if "depending_on_id" in settings_cls.model_fields and reconnect_from is None:
+                detail += (
+                    f". They are not in the input of node {node_id}. If another node has them, put that node's id "
+                    f"in ``depending_on_id`` in these settings: the change then re-connects node {node_id} to it."
+                )
             return _reject_and_audit(
                 tool_name=tool_name,
                 tool_args=redacted_args,
@@ -252,7 +291,7 @@ def _handle_update_node_settings(
                 user_id=user_id,
                 flow_id=flow.flow_id,
                 refusal_reason="unknown_columns",
-                refusal_detail=f"missing columns: {', '.join(missing)}",
+                refusal_detail=detail,
                 extra={"missing_columns": missing, "available_columns": available},
             )
 
@@ -371,6 +410,30 @@ def _handle_update_node_settings(
     )
 
 
+def _new_primary_input(current_settings: Any, new_input: Any, main_input_ids: list[int], node_id: int) -> int | None:
+    """The node a change re-connects a single-input node to, else ``None``.
+
+    Only a ``depending_on_id`` the model changed, away from both the old settings' value and the live input, counts:
+    settings copied back unchanged never move a node.
+    """
+    if not isinstance(new_input, int) or isinstance(new_input, bool) or new_input < 0 or new_input == node_id:
+        return None
+    if len(main_input_ids) > 1 or new_input in main_input_ids:
+        return None
+    if new_input == getattr(current_settings, "depending_on_id", None):
+        return None
+    return new_input
+
+
+def _primary_connection(from_id: int, to_id: int, output_handle: str = "output-0") -> input_schema.NodeConnection:
+    return input_schema.NodeConnection.model_validate(
+        {
+            "input_connection": {"node_id": to_id, "connection_class": "input-0"},
+            "output_connection": {"node_id": from_id, "connection_class": output_handle},
+        }
+    )
+
+
 def _apply_update_node_settings(flow, node_type: str, settings: BaseModel) -> None:
     """Real-graph mutation: re-fire ``add_<node_type>`` so the existing node
     inherits the new settings.
@@ -379,10 +442,23 @@ def _apply_update_node_settings(flow, node_type: str, settings: BaseModel) -> No
     ``POST /editor/update_settings/`` (``routes.py:887``) — ``add_node_step``
     detects the existing node id and routes through ``existing_node.update_node``
     rather than constructing a fresh :class:`FlowNode`. Wiring is preserved
-    (``existing_node.all_inputs`` is kept verbatim — the modification never
-    rewires upstream / right-input).
+    (``existing_node.all_inputs`` is kept verbatim), except that a changed
+    ``depending_on_id`` (see :func:`_new_primary_input`) re-connects the
+    node's primary input to the node it names.
     """
     add_method = getattr(flow, f"add_{node_type}", None)
     if add_method is None:
         raise ValueError(f"flow has no add_{node_type} method")
+    node = flow.get_node(settings.node_id)
+    main_input_ids = [int(n.node_id) for n in (node.node_inputs.main_inputs or [])] if node is not None else []
+    old_settings = getattr(node, "setting_input", None)
+    new_input = _new_primary_input(
+        old_settings, getattr(settings, "depending_on_id", None), main_input_ids, settings.node_id
+    )
     add_method(settings)
+    if new_input is None:
+        return
+    if main_input_ids:
+        old_handle = node.input_edge_handle(main_input_ids[0], "input-0") or "output-0"
+        delete_connection(flow, _primary_connection(main_input_ids[0], settings.node_id, old_handle))
+    add_connection(flow, _primary_connection(new_input, settings.node_id), validate_ports=True)

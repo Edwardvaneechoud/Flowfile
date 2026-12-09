@@ -32,6 +32,7 @@ free + the undo path explicitly visible at the planner layer.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -291,12 +292,17 @@ def _extract_sample_rows(node: Any) -> list[dict[str, Any]]:
     try:
         grid = getattr(node.results, "example_data_generator", None)
         if grid is not None:
-            return grid().slice(0, _MAX_SAMPLE_ROWS).to_pylist()
+            return _json_safe(grid().slice(0, _MAX_SAMPLE_ROWS).to_pylist())
         sample = registry.backend(ref.backend_id).sample(ref, _MAX_SAMPLE_ROWS)
-        return pl.read_ipc_stream(io.BytesIO(sample)).to_dicts()[:_MAX_SAMPLE_ROWS]
+        return _json_safe(pl.read_ipc_stream(io.BytesIO(sample)).to_dicts()[:_MAX_SAMPLE_ROWS])
     except Exception:
         logger.exception("observe_after_apply: sample-row read failed")
         return []
+
+
+def _json_safe(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with every value JSON can't hold (dates, times, decimals, bytes) written as text."""
+    return json.loads(json.dumps(rows, default=str))
 
 
 def _dev_mode_sample_rows(node: Any) -> list[dict[str, Any]]:

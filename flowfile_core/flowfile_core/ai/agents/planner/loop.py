@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from flowfile_core.ai import audit as audit_module
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import node_policy, safety, sessions
-from flowfile_core.ai.providers.base import Message, Provider
+from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache
@@ -310,6 +310,72 @@ def _retract_live_step(flow: FlowGraph, live_step: Any, node_id: int) -> None:
             flow.delete_node(node_id)
 
 
+_LAST_STEP_REFUSED = "the last step was refused and not put right"
+
+
+def _applied_summary(session: sessions.AgentSession) -> list[dict[str, Any]]:
+    """What a Live run already put on the canvas, for the closing event."""
+    return [
+        {"node_id": rec.node_id, "node_type": rec.node_type, "tool_name": rec.tool_name}
+        for rec in session.applied_results
+    ]
+
+
+def _finish(session: sessions.AgentSession, *, stopped_early: str | None = None) -> PlannerEvent:
+    """The closing event: the staged steps bundled into one diff for review.
+
+    ``stopped_early`` is why the run ended before its work was done; the
+    diff is still offered and the event and its rationale say so.
+    """
+    try:
+        graph_diff = diff_module.bundle_staged_results(session.staged_results)
+    except ValueError as exc:
+        session.status = "failed"
+        session.touch()
+        return PlannerEvent(event="error", payload={"message": f"bundle failed: {exc}"})
+
+    rationale = session.last_assistant_text or ""
+    if stopped_early:
+        rationale = f"Stopped early: {stopped_early}. The steps staged before that are below for review. {rationale}"
+        rationale = rationale.strip()
+    rationale = rationale[:RATIONALE_MAX_LEN] or None
+    graph_diff = graph_diff.model_copy(
+        update={
+            "session_id": session.session_id,
+            "flow_id": session.flow_id,
+            "rationale": rationale,
+            "user_id": session.user_id,
+            "surface": session.surface,
+        }
+    )
+    diff_id = diff_module.register_diff(graph_diff)
+    session.diff_id = diff_id
+    session.rationale = rationale
+    session.status = "completed"
+    session.touch()
+    return PlannerEvent(
+        event="complete",
+        payload={
+            "session_id": session.session_id,
+            "diff_id": diff_id,
+            "op_count": _op_count(graph_diff),
+            "rationale": rationale,
+            "diff_payload": graph_diff.model_dump(mode="json"),
+            "stopped_early": stopped_early is not None,
+            "applied": _applied_summary(session),
+        },
+    )
+
+
+def _stop(session: sessions.AgentSession, message: str, **extra: Any) -> PlannerEvent:
+    """End a run that cannot go on: staged work stays reviewable, else the run fails with ``message``."""
+    if session.staged_results:
+        return _finish(session, stopped_early=message)
+    session.status = "failed"
+    session.touch()
+    return PlannerEvent(event="error", payload={"message": message, **extra})
+
+
 async def run_planner_session(
     *,
     session: sessions.AgentSession,
@@ -508,12 +574,7 @@ async def _run_planner_loop(
 
     while True:
         if session.step_count >= session.max_steps:
-            session.status = "failed"
-            session.touch()
-            yield PlannerEvent(
-                event="error",
-                payload={"message": "max_steps reached", "max_steps": session.max_steps},
-            )
+            yield _stop(session, "max_steps reached", max_steps=session.max_steps)
             return
 
         if session.status == "aborted":
@@ -595,9 +656,7 @@ async def _run_planner_loop(
                 )
         except Exception as exc:  # noqa: BLE001 — collapse to a stable reason
             logger.warning("planner provider call failed: %s", exc)
-            session.status = "failed"
-            session.touch()
-            yield PlannerEvent(event="error", payload={"message": f"provider error: {exc}"})
+            yield _stop(session, f"provider error: {exc}")
             return
 
         assistant_text = response.content or ""
@@ -611,6 +670,10 @@ async def _run_planner_loop(
         session.messages.append(assistant_msg)
 
         tool_calls = list(response.tool_calls or [])
+        # The staged surfaces take one step per reply; the rest of a parallel reply leaves the history too.
+        if len(tool_calls) > 1 and session.surface in _STAGED_STATE_MACHINE_SURFACES:
+            tool_calls = tool_calls[:1]
+            session.messages[-1] = Message(role="assistant", content=assistant_text or None, tool_calls=tool_calls)
 
         # Last-resort text-JSON recovery for small models that emit the
         # function call as content prose instead of via the
@@ -643,6 +706,21 @@ async def _run_planner_loop(
                     session.stage,
                 )
 
+        # A plan written as text instead of through ``emit_plan`` is read as the plan.
+        if (
+            not tool_calls
+            and session.surface in _STAGED_STATE_MACHINE_SURFACES
+            and session.stage == "plan"
+            and plan_ledger.parse_plan_steps(assistant_text)
+        ):
+            text_plan = ToolCall(
+                id=f"text-plan-{session.step_count}",
+                name=_EMIT_PLAN_NAME,
+                arguments={"plan": assistant_text, "rationale": ""},
+            )
+            tool_calls = [text_plan]
+            session.messages[-1] = Message(role="assistant", content=assistant_text, tool_calls=[text_plan])
+
         # Surface prose-only turns as a ``thinking`` event. Suppressed
         # mid-recovery (after a rejection) to hide the model's apologetic
         # self-correction from the user-facing chat trail.
@@ -650,6 +728,14 @@ async def _run_planner_loop(
             yield PlannerEvent(event="thinking", payload={"text": assistant_text})
 
         if not tool_calls:
+            # A question to the user after a refusal is not a failed attempt: the run waits for the answer.
+            if (
+                session.surface in _STAGED_STATE_MACHINE_SURFACES
+                and step_had_rejection
+                and assistant_text.strip().endswith("?")
+            ):
+                sessions.reset_stage_state(session)
+                break
             # Mandatory stages can't legitimately emit zero tool calls;
             # neither can a classify round mid-rejection-recovery. Both
             # route through the retry budget. Other classify rounds keep
@@ -659,8 +745,6 @@ async def _run_planner_loop(
             ):
                 retries_for_step += 1
                 if retries_for_step >= max_retries_per_step:
-                    session.status = "failed"
-                    session.touch()
                     if step_had_rejection:
                         err_message = (
                             f"agent_staged stage={session.stage}: prose-only "
@@ -674,10 +758,7 @@ async def _run_planner_loop(
                             f"{max_retries_per_step} consecutive rounds; check "
                             "the prompt log for the model's response shape"
                         )
-                    yield PlannerEvent(
-                        event="error",
-                        payload={"message": err_message},
-                    )
+                    yield _stop(session, err_message)
                     return
                 if step_had_rejection:
                     reminder = (
@@ -1149,20 +1230,16 @@ async def _run_planner_loop(
 
                     retries_for_step += 1
                     if retries_for_step >= max_retries_per_step:
-                        session.status = "failed"
-                        session.touch()
-                        yield PlannerEvent(
-                            event="error",
-                            payload={
-                                "message": (
-                                    f"agent_live: {max_retries_per_step} consecutive "
-                                    "runtime failures on the same step "
-                                    f"(node_type={tc.name.removeprefix(_ADD_PREFIX)}); "
-                                    "giving up and leaving the canvas at the last "
-                                    "successful state."
-                                ),
-                                "session_id": session.session_id,
-                            },
+                        yield _stop(
+                            session,
+                            (
+                                f"agent_live: {max_retries_per_step} consecutive "
+                                "runtime failures on the same step "
+                                f"(node_type={tc.name.removeprefix(_ADD_PREFIX)}); "
+                                "giving up and leaving the canvas at the last "
+                                "successful state."
+                            ),
+                            session_id=session.session_id,
                         )
                         return
                     yield PlannerEvent(
@@ -1203,6 +1280,7 @@ async def _run_planner_loop(
                     tool_name=tc.name,
                     tool_args=tc.arguments,
                     node_id=live_node_id,
+                    applied=True,
                 )
                 plan_nudges = 0
 
@@ -1241,6 +1319,7 @@ async def _run_planner_loop(
                         "op_kind_meta": "live_apply",
                     },
                 )
+                any_succeeded_this_round = True
                 continue
 
             # Stage transitions on meta tool success. Each meta tool
@@ -1577,6 +1656,30 @@ async def _run_planner_loop(
                         staged_id_for_marker = staged_id
                     _update_last_added_source(session, tc.name, staged_id_for_marker)
                 event_name: PlannerEventName = "tool_call_warned" if result.status == "warned" else "tool_call_staged"
+                event_node_id = _payload_node_id(result.staged_node_payload)
+                # Live applied this step to the canvas: say so, with the node it changed.
+                applied_live = (
+                    session.surface == "agent_live" and result.staged_node_payload is None and op_kind == "graph"
+                )
+                if applied_live:
+                    event_name = "tool_call_applied"
+                    call_args = tc.arguments or {}
+                    raw_nid = result.node_id if result.node_id is not None else call_args.get("node_id")
+                    if raw_nid is None:
+                        raw_nid = call_args.get("to_node_id")
+                    event_node_id = raw_nid if isinstance(raw_nid, int) else None
+                    changed = flow.get_node(event_node_id) if event_node_id is not None else None
+                    if changed is not None:
+                        session.applied_results.append(
+                            diff_module.AppliedNodeRecord(
+                                tool_name=tc.name,
+                                audit_id=result.audit_id,
+                                node_id=event_node_id,
+                                node_type=changed.node_type,
+                                rationale=rationale or "",
+                                output_schema=list(result.predicted_output_schema or []),
+                            )
+                        )
                 # Re-persist the session after each staging so a process
                 # crash mid-loop can resume against the up-to-date
                 # ``staged_results`` / ``staged_node_ids``. Best-effort:
@@ -1592,19 +1695,20 @@ async def _run_planner_loop(
                         "planner: session checkpoint after tool_call_staged failed (session=%s)",
                         session.session_id,
                     )
-                yield PlannerEvent(
-                    event=event_name,
-                    payload={
-                        "id": tc.id,
-                        "name": tc.name,
-                        "node_id": _payload_node_id(result.staged_node_payload),
-                        "predicted_output_schema": result.predicted_output_schema,
-                        "warnings": list(result.warnings),
-                        "op_kind": op_kind,
-                        "rationale": rationale,
-                        "arg_summary": arg_summary,
-                    },
-                )
+                event_payload: dict[str, Any] = {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "node_id": event_node_id,
+                    "predicted_output_schema": result.predicted_output_schema,
+                    "warnings": list(result.warnings),
+                    "op_kind": op_kind,
+                    "rationale": rationale,
+                    "arg_summary": arg_summary,
+                }
+                if applied_live:
+                    event_payload["output_schema"] = list(result.predicted_output_schema or [])
+                    event_payload["sample_rows"] = []
+                yield PlannerEvent(event=event_name, payload=event_payload)
                 # On agent_staged, reset the state machine after each
                 # successful add_* (stage 3) or single-stage non-add op
                 # so the next round starts a fresh classify→pick→fill
@@ -1623,11 +1727,15 @@ async def _run_planner_loop(
                         if tc.name.startswith(_ADD_PREFIX)
                         else (tc.arguments or {}).get("node_id")
                     )
+                    recorded_nid = recorded_nid if isinstance(recorded_nid, int) else None
+                    recorded_node = flow.get_node(recorded_nid) if recorded_nid is not None else None
                     plan_ledger.record_completed_op(
                         session,
                         tool_name=tc.name,
                         tool_args=tc.arguments,
-                        node_id=recorded_nid if isinstance(recorded_nid, int) else None,
+                        node_id=recorded_nid,
+                        node_type=getattr(recorded_node, "node_type", None),
+                        applied=applied_live,
                     )
                     plan_nudges = 0
                     _log_stage_transition(
@@ -1659,16 +1767,9 @@ async def _run_planner_loop(
         else:
             retries_for_step += 1
             if retries_for_step >= max_retries_per_step:
-                session.status = "failed"
-                session.touch()
-                yield PlannerEvent(
-                    event="error",
-                    payload={
-                        "message": (
-                            f"all {max_retries_per_step} consecutive attempts at step "
-                            f"{session.step_count} were rejected"
-                        ),
-                    },
+                yield _stop(
+                    session,
+                    f"all {max_retries_per_step} consecutive attempts at step {session.step_count} were rejected",
                 )
                 return
             yield PlannerEvent(
@@ -1709,40 +1810,11 @@ async def _run_planner_loop(
                 "op_count": 0,
                 "rationale": session.last_assistant_text,
                 "diff_payload": None,
+                "stopped_early": step_had_rejection,
+                "applied": _applied_summary(session),
             },
         )
         return
 
-    try:
-        graph_diff = diff_module.bundle_staged_results(session.staged_results)
-    except ValueError as exc:
-        session.status = "failed"
-        session.touch()
-        yield PlannerEvent(event="error", payload={"message": f"bundle failed: {exc}"})
-        return
-
-    rationale = (session.last_assistant_text or "")[:RATIONALE_MAX_LEN] or None
-    graph_diff = graph_diff.model_copy(
-        update={
-            "session_id": session.session_id,
-            "flow_id": session.flow_id,
-            "rationale": rationale,
-            "user_id": session.user_id,
-            "surface": session.surface,
-        }
-    )
-    diff_id = diff_module.register_diff(graph_diff)
-    session.diff_id = diff_id
-    session.rationale = rationale
-    session.status = "completed"
-    session.touch()
-    yield PlannerEvent(
-        event="complete",
-        payload={
-            "session_id": session.session_id,
-            "diff_id": diff_id,
-            "op_count": _op_count(graph_diff),
-            "rationale": rationale,
-            "diff_payload": graph_diff.model_dump(mode="json"),
-        },
-    )
+    # A run whose last step was refused and never put right stopped early, whatever the model wrote.
+    yield _finish(session, stopped_early=_LAST_STEP_REFUSED if step_had_rejection else None)

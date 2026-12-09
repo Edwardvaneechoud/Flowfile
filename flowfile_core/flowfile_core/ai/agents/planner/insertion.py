@@ -116,8 +116,8 @@ def _resolve_insertion_context(
 
     Tier order (7 tiers):
 
-    1. LLM-provided ``args["upstream_node_ids"]`` (explicit override always
-       wins).
+    1. LLM-provided ``args["upstream_node_ids"]``, else a join's
+       ``args["left_input_node_id"]`` (explicit override always wins).
     2. Settings-field dependency hint in ``args`` — see
        :data:`_SETTINGS_DEPENDENCY_FIELDS`. The catalog generator exposes
        legacy connection-state fields (``depending_on_id``) AND the planner
@@ -170,6 +170,11 @@ def _resolve_insertion_context(
             for uid in raw_upstream:
                 if isinstance(uid, int):
                     upstream_ids.append(uid)
+    # A join names its left input the way the upstream picker and the join refusal teach.
+    if not upstream_ids:
+        raw_left = args.get("left_input_node_id")
+        if isinstance(raw_left, int) and not isinstance(raw_left, bool):
+            upstream_ids = [raw_left]
 
     if is_source_only:
         if upstream_ids:

@@ -43,6 +43,9 @@ _NEXT_H2 = re.compile(r"(?m)^\s*##\s+")
 _REWIRE_STEP = re.compile(r"^\(?\s*re-?wire", re.IGNORECASE)
 # Leading node-type token before an em-dash / hyphen separator.
 _ADD_STEP = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*[—\-]")
+_UPDATE_TOOL = "flowfile.graph.update_node_settings"
+# The ``<type>#<id>`` a settings-change summary ends with.
+_CHANGED_NODE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)#(\d+)$")
 
 
 def parse_plan_steps(plan_markdown: str | None) -> list[str]:
@@ -116,6 +119,16 @@ def _categorize_op(op: CompletedOpEntry) -> str:
     return "other"
 
 
+def _changed_node(op: CompletedOpEntry) -> tuple[str | None, int | None]:
+    """``(node_type, node_id)`` of the node a settings change touched; ``(None, None)`` for any other op."""
+    if op.tool_name != _UPDATE_TOOL:
+        return None, None
+    m = _CHANGED_NODE.search(op.summary)
+    if m is not None:
+        return m.group(1).lower(), int(m.group(2))
+    return None, op.node_id
+
+
 def annotate_done(plan_steps: list[str], completed_ops: list[CompletedOpEntry]) -> list[bool]:
     """Greedy multiset match of completed ops onto plan steps.
 
@@ -140,9 +153,25 @@ def annotate_done(plan_steps: list[str], completed_ops: list[CompletedOpEntry]) 
     for op in completed_ops:
         pools[_categorize_op(op)] += 1
 
+    # Pass 0: a settings change ticks the step that names its node
+    # (``filter#2``), else the first step of its node type.
+    for op in completed_ops:
+        node_type, node_id = _changed_node(op)
+        if node_id is None:
+            continue
+        open_steps = [i for i, step in enumerate(plan_steps) if not done[i] and step_kind(step)[0] != "rewire"]
+        index = next((i for i in open_steps if re.search(rf"#{node_id}\b", plan_steps[i])), None)
+        if index is None and node_type is not None:
+            index = next((i for i in open_steps if step_kind(plan_steps[i]) == ("add", node_type)), None)
+        if index is not None:
+            done[index] = True
+            pools["other"] -= 1
+
     # Pass 1: typed steps consume their own category, in order. Rewire
     # steps take one connect AND one delete_connection when available.
     for i, step in enumerate(plan_steps):
+        if done[i]:
+            continue
         kind, _ = step_kind(step)
         if kind == "add" and pools["add"] > 0:
             pools["add"] -= 1
@@ -177,16 +206,22 @@ def record_completed_op(
     tool_name: str,
     tool_args: dict | None,
     node_id: int | None,
+    node_type: str | None = None,
+    applied: bool = False,
 ) -> None:
     """Append a :class:`CompletedOpEntry` with a terse summary.
 
     Called by the loop after each staged / applied single op. The summary is
-    render-only ("add_filter — staged as node 5", "connect 5→2").
+    render-only ("add_filter — staged as node 5", "connect 5→2"), except that
+    a settings change ends with ``<node_type>#<id>`` when the type is known,
+    which ``annotate_done`` reads.
     """
     op_short = tool_name.removeprefix(_GRAPH_PREFIX)
     args = tool_args or {}
     if tool_name.startswith(_ADD_PREFIX) and node_id is not None:
-        summary = f"{op_short} — staged as node {node_id}"
+        summary = f"{op_short} — {'applied' if applied else 'staged'} as node {node_id}"
+    elif tool_name == _UPDATE_TOOL and node_id is not None and node_type:
+        summary = f"{op_short} on {node_type}#{node_id}"
     elif tool_name in _REWIRE_TOOLS:
         frm = args.get("from_node_id") or args.get("upstream_node_id")
         to = args.get("to_node_id") or args.get("downstream_node_id")

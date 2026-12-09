@@ -288,9 +288,11 @@ def _format_settings_validation_refusal(
             '"<type>"}, "function": "<your-expression>"}.'
         )
 
+    # Pydantic hands a missing field the whole parent object as its input; "got dict" would name the wrong problem.
+    got = "it is missing" if first.get("type") == "missing" else f"got {received_type}"
     parts = [
         f"Field `{loc_str}` expects {expected_summary} matching the schema in tool "
-        f"`flowfile.graph.add_{node_type}` (see catalog); got {received_type}.",
+        f"`flowfile.graph.add_{node_type}` (see catalog); {got}.",
     ]
     if example is not None:
         try:
