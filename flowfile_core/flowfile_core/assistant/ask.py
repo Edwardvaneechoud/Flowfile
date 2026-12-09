@@ -224,6 +224,15 @@ _COUNT_SKIPS = (
     "as an id; to count the rows that have a value, filter with `.is_not_null()` first."
 )
 _MEASURES = ("sum", "mean", "count")
+_OUTER_JOINS = frozenset({"left", "right", "full", "outer"})
+_TEXT_MATCHES = {"starts_with": "starting with", "ends_with": "ending with", "contains": "containing"}
+"""``.str`` methods that match written text, with how the sentence for no match says it."""
+_LOSES_ORDER = ("join", "group_by", "agg", "unique", "pivot", "unpivot")
+_PERIOD_WORDS = re.compile(
+    r"\b(?:ytd|mtd|qtd|year[- ]to[- ]date|today|yesterday"
+    r"|(?:this|last|next|past)(?: \d+)? (?:days?|weeks?|months?|quarters?|years?))\b"
+)
+"""A period the question names relative to the day it is asked, which the code must say it read."""
 _PIECES = 12
 _PIVOT_AGGREGATES = {"sum": "sum", "mean": "mean", "count": "count", "len": "count", "min": "", "max": "", "median": ""}
 """A pivot's aggregate functions that make it an aggregate, with the measure each is for the fan-out line."""
@@ -259,7 +268,7 @@ _TEXT_METHODS = frozenset(
 _DIGITS = re.compile(r"(?=.*\d)[\d\-/.: ]+")
 _EVALUATES = frozenset({"filter", "with_columns", "select", "agg"})
 """Frame calls whose expressions are evaluated on the frame they are called on."""
-_RECOUNTED = frozenset({"rows", "ties", "fan_out", "sheet", "empty"})
+_RECOUNTED = frozenset({"rows", "shown", "ties", "fan_out", "sheet", "empty"})
 """The note kinds Run again counts and writes again."""
 _ROW = "__flowfile_row"
 _METRIC_AGGREGATE = re.compile(r"\s*(SUM|COUNT|AVG)\s*\(\s*([A-Za-z_]\w*|\*)\s*\)\s*", re.IGNORECASE)
@@ -637,9 +646,11 @@ def _passes_checks(lines: str, text: frozenset[str]) -> bool:
 async def _from_metric(
     o: Outcome, provider: Any, request: AskRequest, sources: list[_Source], withheld: Any, user: Any
 ) -> bool:
-    """Answer from the semantic ask's pick of an approved metric of the tables asked about, when it comes back whole:
-    it ran, nothing was dropped, no error, and the renderer stated it. One call without a repair round, in the task's
-    usage and named ``metric`` in ``sent.calls``; anything less, or any error, leaves the rest of ``o`` as it was."""
+    """Answer from the semantic ask's pick of an approved metric of the tables asked about, when the question names
+    that metric (:func:`_names_metric`) and the pick comes back whole: it ran, nothing was dropped, no error, and the
+    renderer stated it. No pick is asked for when the question names no metric on the menu. One call without a repair
+    round, in the task's usage and named ``metric`` in ``sent.calls``; anything less, or any error, leaves the rest of
+    ``o`` as it was."""
     from flowfile_core.ai.chart_routes import table_source
 
     tables = [s.table for s in sources if s.table is not None]
@@ -649,6 +660,9 @@ async def _from_metric(
     if found is None:
         return False
     namespace_id, menu, items, kept_back = found
+    named = {item.metric.name for item in items if _names_metric(request.question, item)}
+    if not named:
+        return False
     told = menu.instructions
     instructions = told if told and without_kept(told, kept) == told else None
     kept_back += 1 if told and instructions is None else 0
@@ -658,7 +672,7 @@ async def _from_metric(
             provider, user, namespace_id, items, request.question, instructions=instructions, usage=o.usage,
             repair=False,
         )  # fmt: skip
-        if not picked.whole or _matched_by_closeness(picked.answer):
+        if not picked.whole or _matched_by_closeness(picked.answer) or picked.answer.query.metric not in named:
             return False
         result, query = picked.result, picked.answer.query
         payload, sql = await asyncio.to_thread(
@@ -798,6 +812,22 @@ def _matched_by_closeness(answer: Any) -> bool:
     return answer.query is not None and any(note.endswith(f" read as {answer.query.metric!r}") for note in answer.notes)
 
 
+def _names_metric(question: str, item: Any) -> bool:
+    """Whether the question names a menu item's metric: its name or one of its approved other names appears in it as
+    words, in any case, an underscore read as a space and a plural s left out."""
+    asked = _words(question)
+    for name in [item.metric.name, *item.synonyms]:
+        wanted = _words(name) if isinstance(name, str) else []
+        if wanted and any(asked[k : k + len(wanted)] == wanted for k in range(len(asked) - len(wanted) + 1)):
+            return True
+    return False
+
+
+def _words(text: str) -> list[str]:
+    """``text``'s words in lower case, each without a last ``s``."""
+    return [w[:-1] if len(w) > 1 and w.endswith("s") else w for w in re.findall(r"[^\W_]+", text.casefold())]
+
+
 def _metric_cut(result: Any, query: Any, intent: Any) -> bool:
     """Whether a metric's rows are part of its answer: the result says so, or a grouped query that is not a top N
     filled its own ``LIMIT``."""
@@ -874,7 +904,8 @@ def _judge(
     row has named when that is why, unless every aggregate reading the earliest empty piece makes counts, whose 0 is
     the answer, with that step named in an ``empty`` note. A ``count()`` of the last aggregate over a column that is
     empty in some of the rows it reads skips empty values; when the ``question`` names that column it is what was
-    asked, so it runs with a ``rows`` note saying what it counted."""
+    asked, and when a left, right or full join leaves it empty where nothing matched it counts the matches
+    (:meth:`_Lineage.left_empty`), so either runs with a ``rows`` note saying what it counted."""
     if result.stopped:
         return "timeout", result.refusal, None, []
     if result.refusal:
@@ -892,7 +923,8 @@ def _judge(
         skipped = lineage.empty_counted(user_id)
         if skipped is not None:
             column, empty, rows = skipped
-            if question and _names_column(question, column) and rows is not None and empty < rows:
+            asked = (question and _names_column(question, column)) or lineage.left_empty(column, user_id)
+            if asked and rows is not None and empty < rows:
                 said = f"Counts only the rows where `{column}` has a value: it is empty in {empty:,} of {rows:,} rows."
                 notes.append(_note("rows", said))
             else:
@@ -1016,14 +1048,15 @@ def _checked(part: str, text: frozenset[str] = frozenset(), lengths: Any = None)
     for node in ast.walk(tree):
         if _method_call(node, "group_by") and id(node) not in aggregated:
             return _GROUP_THEN_AGG, node.lineno
+    assigned = _single_assignments(tree.body)
     for node in ast.walk(tree):
-        if _method_call(node, "unique") and _over_some_columns(node):
+        if _method_call(node, "unique") and _over_some_columns(node) and not _whole_rows(node, assigned):
             keep = next((k.value for k in node.keywords if k.arg == "keep"), None)
             if not (isinstance(keep, ast.Constant) and keep.value in ("first", "last")):
                 return _UNIQUE_ANY, node.lineno
     for index, statement in enumerate(tree.body):
         for node in ast.walk(statement):
-            kept = _kept_by_order(node)
+            kept = _kept_by_order(node, assigned)
             if kept is not None and not _sorted(kept[1], tree.body, index):
                 return _UNSORTED.format(call=kept[0]), node.lineno
     cut: set[str] = set()
@@ -1036,7 +1069,7 @@ def _checked(part: str, text: frozenset[str] = frozenset(), lengths: Any = None)
             cut |= {t.id for t in statement.targets if isinstance(t, ast.Name)}
     lineage = _Lineage.of(part)
     for index, head, receiver in lineage.tops if lineage is not None else []:
-        if not _sorted(receiver, lineage.body, index):
+        if not _sorted(receiver, lineage.body, index) and not _straight_on_source(receiver, lineage.body, index):
             return _UNSORTED_HEAD, head.lineno
     typed = _typed_in(tree.body)
     if typed is not None:
@@ -1181,10 +1214,23 @@ def _aggregate_input(node: ast.Call) -> ast.expr:
     return node.func.value.func.value if node.func.attr == "agg" else node.func.value
 
 
-def _kept_by_order(node: ast.AST) -> tuple[str, ast.expr] | None:
+def _whole_rows(call: ast.Call, assigned: dict[str, ast.expr]) -> bool:
+    """Whether a ``unique``'s subset names every column of the frame it is called on, read from a ``select`` straight
+    before it (followed through the variable that holds it), so the rows of a group are the same row."""
+    subset = next((k.value for k in call.keywords if k.arg == "subset"), call.args[0] if call.args else None)
+    named = _column_names(_followed(subset, assigned)) if subset is not None else None
+    receiver = _followed(call.func.value, assigned) if isinstance(call.func.value, ast.Name) else call.func.value
+    if not named or not _method_call(receiver, "select"):
+        return False
+    selected = [name for name, _expr in _items(receiver, assigned)]
+    return bool(selected) and None not in selected and set(selected) <= set(named)
+
+
+def _kept_by_order(node: ast.AST, assigned: dict[str, ast.expr] | None = None) -> tuple[str, ast.expr] | None:
     """A call that keeps a row by its place in the frame, with the frame it reads: ``unique(..., keep="first")`` or
-    ``"last"``, or ``.first()`` / ``.last()`` inside a grouping's ``.agg(...)``."""
-    if _method_call(node, "unique") and _over_some_columns(node):
+    ``"last"`` (not one over every column, :func:`_whole_rows`), or ``.first()`` / ``.last()`` inside a grouping's
+    ``.agg(...)``."""
+    if _method_call(node, "unique") and _over_some_columns(node) and not _whole_rows(node, assigned or {}):
         keep = next((k.value for k in node.keywords if k.arg == "keep"), None)
         if isinstance(keep, ast.Constant) and keep.value in ("first", "last"):
             return "unique", node.func.value
@@ -1209,7 +1255,7 @@ def _sort_call(frame: ast.expr, body: list[ast.stmt], before: int) -> ast.Call |
         for call in reversed(calls):
             if call.func.attr == "sort":
                 return call
-            if call.func.attr in ("join", "group_by", "agg", "unique", "pivot", "unpivot"):
+            if call.func.attr in _LOSES_ORDER:
                 return None
         base = calls[0].func.value if calls else frame
         at = _bound_at(body, before, base.id) if isinstance(base, ast.Name) else None
@@ -1217,6 +1263,23 @@ def _sort_call(frame: ast.expr, body: list[ast.stmt], before: int) -> ast.Call |
             return None
         frame, before = body[at].value, at
     return None
+
+
+def _straight_on_source(frame: ast.expr, body: list[ast.stmt], before: int) -> bool:
+    """Whether ``frame`` is a source read as it is, with no sort, join, grouping, ``unique`` or filter between it and
+    the frame it is, so its first rows are the first rows of the file."""
+    for _ in range(len(body) + 1):
+        calls = _calls(frame)
+        if any(c.func.attr in ("sort", "filter", *_LOSES_ORDER) for c in calls):
+            return False
+        base = calls[0].func.value if calls else frame
+        if not isinstance(base, ast.Name):
+            return False
+        at = _bound_at(body, before, base.id)
+        if at is None:
+            return True
+        frame, before = body[at].value, at
+    return False
 
 
 def _typed_in(body: list[ast.stmt]) -> tuple[str, int] | None:
@@ -1453,14 +1516,18 @@ def _nothing_counted(rows: pl.DataFrame, keys: frozenset[str] = frozenset()) -> 
     return bool(numbers) and all(value is None or value == 0 for c in numbers for value in rows[c].to_list())
 
 
-def _count_rows(cut: str, user_id: int, wall: float = COUNT_SECONDS) -> int | None:
+def _count_rows(cut: str, user_id: int, wall: float = COUNT_SECONDS, names: list[str] | None = None) -> int | None:
     """How many rows the frame a cut script's last line binds holds, counted in the sandbox on a clock of ``wall``
-    seconds; ``None`` when the count does not run or its clock runs out."""
+    seconds; ``None`` when the count does not run or its clock runs out. ``names`` gets the frame's columns."""
     if wall <= 0:
         return None
-    result = sandbox.run(
-        cut, user_id, rows=1, plan=lambda frame, _schema: frame.select(pl.len().alias("rows")), wall=wall
-    )
+
+    def plan(frame: pl.LazyFrame, schema: pl.Schema) -> pl.LazyFrame:
+        if names is not None:
+            names.extend(schema.names())
+        return frame.select(pl.len().alias("rows"))
+
+    result = sandbox.run(cut, user_id, rows=1, plan=plan, wall=wall)
     if result.rows is None or result.rows.shape != (1, 1):
         return None
     return int(result.rows.item())
@@ -1487,9 +1554,11 @@ class _Lineage:
     rows at (:class:`_Piece`: an aggregate's input, a ``filter``'s output, the rows where an ``ff.when`` condition holds
     and the rows where a comparison of a column with a written value holds), with the aggregates that read it; each row
     cut that feeds an aggregate, and whether it sits on the side of a left or right join that only looks rows up; each
-    ``head`` with no aggregate after it; and each join with the measures an aggregate after it takes. Counts in the
-    sandbox are kept per cut script, so a piece is counted once, each on its own short clock (:data:`COUNT_SECONDS`)
-    and, once ``deadline`` is set, none after it."""
+    ``head`` with no aggregate after it; each join with the measures an aggregate after it takes, each with the columns
+    it reads (``None`` when they cannot be told), a ``unique`` after the join taking them off; and each left, right or
+    full join with the nearest aggregate after it. Counts in the sandbox are kept per cut script, with the columns of
+    the frame counted, so a piece is counted once, each on its own short clock (:data:`COUNT_SECONDS`) and, once
+    ``deadline`` is set, none after it."""
 
     body: list[ast.stmt]
     fed_name: str
@@ -1498,8 +1567,10 @@ class _Lineage:
     pieces: dict[str, _Piece] = field(default_factory=dict)
     cuts: list[tuple[int, ast.Call, ast.expr, bool]] = field(default_factory=list)
     tops: list[tuple[int, ast.Call, ast.expr]] = field(default_factory=list)
-    joins: dict[int, tuple[int, ast.Call, frozenset[str]]] = field(default_factory=dict)
+    joins: dict[int, tuple[int, ast.Call, frozenset[tuple[str, frozenset[str] | None]]]] = field(default_factory=dict)
+    outer: list[tuple[int, ast.Call, ast.Call]] = field(default_factory=list)
     counted: dict[str, int | None] = field(default_factory=dict)
+    names: dict[str, frozenset[str] | None] = field(default_factory=dict)
     deadline: float | None = None
 
     @classmethod
@@ -1544,8 +1615,16 @@ class _Lineage:
                     how = _join_how(node, self.assigned)
                     kept = self.joins.get(id(node), (i, node, frozenset()))[2]
                     self.joins[id(node)] = (i, node, kept | (measures if reader is not None else frozenset()))
+                    if (
+                        how in _OUTER_JOINS
+                        and reader is not None
+                        and not any(j is node and r is reader for _i, j, r in self.outer)
+                    ):
+                        self.outer.append((i, node, reader))
                     todo.append((i, other, reader, measures, looked_up or how == "left"))
                     looked_up = looked_up or how == "right"
+                elif attr == "unique":
+                    measures = frozenset()
                 elif attr in _EVALUATES:
                     self._conditions(i, node, receiver, reader)
                     if attr == "filter":
@@ -1558,13 +1637,46 @@ class _Lineage:
                     seen.add(key)
                     todo.appendleft((j, self.body[j].value, reader, measures, looked_up))
 
-    def _measures(self, node: ast.Call) -> frozenset[str]:
-        """The measures an aggregate takes that a join before it can change: its sums, means and counts."""
+    def _measures(self, node: ast.Call) -> frozenset[tuple[str, frozenset[str] | None]]:
+        """The measures an aggregate takes that a join before it can change: its sums, means and counts, each with the
+        columns it reads (``None`` when they cannot be told)."""
         if node.func.attr == "pivot":
             measure = _PIVOT_AGGREGATES.get(_aggregate_function(node) or "")
-            return frozenset({measure}) if measure else frozenset()
+            values = next((k.value for k in node.keywords if k.arg == "values"), None)
+            named = _column_names(_followed(values, self.assigned)) if values is not None else None
+            return frozenset({(measure, frozenset(named) if named else None)}) if measure else frozenset()
         args = [_followed(a, self.assigned) for a in [*node.args, *(k.value for k in node.keywords)]]
-        return frozenset(n.func.attr for a in args for n in ast.walk(a) if _method_call(n, *_MEASURES))
+        out = set()
+        for n in (n for a in args for n in ast.walk(a) if _method_call(n, *_MEASURES)):
+            read = frozenset(c for m in ast.walk(n.func.value) if (c := _plain_column(m)) is not None)
+            out.add((n.func.attr, read or None))
+        return frozenset(out)
+
+    def read_columns(self, measures: frozenset[tuple[str, frozenset[str] | None]]) -> frozenset[str] | None:
+        """The columns ``measures`` read, with every column the script makes them from, followed through each
+        ``with_columns``, ``select``, ``agg`` and ``rename``; ``None`` when a measure's columns cannot be told."""
+        if any(read is None for _kind, read in measures):
+            return None
+        made: dict[str, set[str]] = {}
+        for node in (n for statement in self.body for n in ast.walk(statement)):
+            if _method_call(node, "with_columns", "select", "agg"):
+                for name, expr in _items(node, self.assigned):
+                    if name and expr is not None:
+                        made.setdefault(name, set()).update(
+                            c for m in ast.walk(expr) if (c := _plain_column(m)) is not None
+                        )
+            elif _method_call(node, "rename") and node.args and isinstance(node.args[0], ast.Dict):
+                for old, new in zip(node.args[0].keys, node.args[0].values, strict=False):
+                    if isinstance(old, ast.Constant) and isinstance(new, ast.Constant):
+                        made.setdefault(str(new.value), set()).add(str(old.value))
+        found = {c for _kind, read in measures for c in read or ()}
+        todo = list(found)
+        while todo:
+            for c in made.get(todo.pop(), ()):
+                if c not in found:
+                    found.add(c)
+                    todo.append(c)
+        return frozenset(found)
 
     def _add(
         self, cut: str | None, at: tuple[int, int], said: str, comparisons: list[tuple[str, str]], reader: Any
@@ -1590,8 +1702,9 @@ class _Lineage:
         self._add(self.cut(i, frame), at, f"after `{one_line(line, NOTE_CHARS)}`", [], reader)
 
     def _filtered(self, i: int, call: ast.Call, frame: ast.expr, reader: Any) -> None:
-        """The piece a ``filter`` leaves, with the comparisons of a column with a written value it makes."""
-        predicates = [_followed(a, self.assigned) for a in [*call.args, *(k.value for k in call.keywords)]]
+        """The piece a ``filter`` leaves, with the comparisons of a column with a written value it makes; a keyword,
+        ``filter(status="R")``, is the comparison ``ff.col("status") == "R"``."""
+        predicates = [_followed(a, self.assigned) for a in [*call.args, *_keyword_predicates(call)]]
         comparisons = [c for p in predicates for c in self._comparisons(i, frame, p)]
         statement = self.body[i]
         whole = isinstance(statement, ast.Assign) and statement.value is call
@@ -1613,19 +1726,34 @@ class _Lineage:
                 elif _written_comparison(node) is not None:
                     found = self._comparisons(i, frame, node)
                     said = f"where `{one_line(ast.unparse(node), NOTE_CHARS)}` holds"
-                    if found:
-                        self._add(found[0][0], at, said, found, reader)
+                    self._add(self.cut(i, _filtered_by(frame, node)), at, said, found, reader)
 
     def _comparisons(self, i: int, frame: ast.expr, expr: ast.expr) -> list[tuple[str, str]]:
-        """Each comparison of a column with a written value in ``expr``: the cut script of the rows of ``frame`` it
-        holds for, and the sentence for when none does."""
+        """Each comparison of a column with written text in ``expr``: the cut script of the rows it holds for in
+        ``frame`` with the filters before it taken off (:meth:`_unfiltered`), so none means no row of the data has the
+        text, and the sentence for when none does. A comparison with a number is left to the count rule."""
+        j, base = self._unfiltered(i, frame)
         out = []
         for node in ast.walk(expr):
             written = _written_comparison(node)
-            cut = self.cut(i, _filtered_by(frame, node)) if written is not None else None
+            if written is None or not all(isinstance(v, str) for v in written[1]):
+                continue
+            cut = self.cut(j, _filtered_by(base, node))
             if cut is not None:
-                out.append((cut, _no_row(frame, *written)))
+                out.append((cut, _no_row(base, *written)))
         return out
+
+    def _unfiltered(self, i: int, frame: ast.expr) -> tuple[int, ast.expr]:
+        """``frame`` with the filters before it taken off, followed back through its ``.filter(...)`` calls and the
+        names bound to a filtered frame to the frame its columns come from, with the statement it stands in."""
+        for _ in range(len(self.body) + 1):
+            while _method_call(frame, "filter"):
+                frame = frame.func.value
+            j = _bound_at(self.body, i, frame.id) if isinstance(frame, ast.Name) else None
+            if j is None or not _method_call(self.body[j].value, "filter"):
+                break
+            i, frame = j, self.body[j].value
+        return i, frame
 
     def cut(self, i: int, frame: ast.expr) -> str | None:
         """The script before statement ``i``, ending in a line that binds ``frame``: the line that binds a name, or a
@@ -1642,8 +1770,34 @@ class _Lineage:
         if cut is None:
             return None
         if cut not in self.counted:
-            self.counted[cut] = _count_rows(cut, user_id, self._wall())
+            names: list[str] = []
+            self.counted[cut] = _count_rows(cut, user_id, self._wall(), names)
+            self.names[cut] = frozenset(names) if names else None
         return self.counted[cut]
+
+    def columns(self, cut: str | None, user_id: int) -> frozenset[str] | None:
+        """The columns of the frame a cut script binds, read with its count; ``None`` when the count did not run."""
+        self.count(cut, user_id)
+        return self.names.get(cut) if cut is not None else None
+
+    def left_empty(self, column: str, user_id: int) -> bool:
+        """Whether ``column``, counted by the last aggregate on the way, comes from a side a left, right or full join
+        before that aggregate leaves empty where nothing matches: the right side of a left join that the left side
+        does not also hold, the left side of a right join that the right side does not, either side of a full join."""
+        if not self.aggregates:
+            return False
+        last = self.aggregates[0][1]
+        for i, join, reader in self.outer:
+            if reader is not last:
+                continue
+            left = self.columns(self.cut(i, join.func.value), user_id) or frozenset()
+            right = self.columns(self.cut(i, _join_other(join)), user_id) or frozenset()
+            how = _join_how(join, self.assigned)
+            if (how == "left" and column in right - left) or (how == "right" and column in left - right):
+                return True
+            if how in ("full", "outer") and column in left | right:
+                return True
+        return False
 
     def keys(self) -> frozenset[str]:
         """The columns the last aggregate on the way groups by: labels, not numbers it computed."""
@@ -1721,8 +1875,10 @@ class _Lineage:
         rows = self.count(self.cut(i, receiver), user_id) if n is not None and n > 0 else None
         if n is None or rows is None or rows <= n:
             return []
-        notes = [_note("rows", f"Shows {n:,} of {rows:,} rows.")]
         sort = _sort_call(receiver, self.body, i)
+        if sort is None and _straight_on_source(receiver, self.body, i):
+            return [_note("shown", f"These are the first {n:,} of {rows:,} rows, in the order the file holds them.")]
+        notes = [_note("shown", f"Shows {n:,} of {rows:,} rows.")]
         columns = _sort_columns(sort) if sort is not None else None
         tied = self._tied(i, receiver, columns, n, user_id) if columns else None
         if tied:
@@ -1746,7 +1902,7 @@ class _Lineage:
         result = sandbox.run(cut, user_id, rows=1, plan=plan, wall=wall)
         return int(result.rows.item()) if result.rows is not None and result.rows.shape == (1, 1) else None
 
-    def repeated(self, i: int, join: ast.Call, how: str | None, user_id: int) -> list[tuple[str, int, int]]:
+    def repeated(self, i: int, join: ast.Call, how: str | None, user_id: int) -> list[tuple[str, int, int, ast.expr]]:
         """Each side of ``join`` a row of which the join's result holds more than once, with the rows that show it and
         the side's own rows: a side the join keeps every row of (both of an inner or a cross join, a left join's left
         side, a right join's right side) when the join returns more rows than the side holds; any other side when the
@@ -1763,7 +1919,7 @@ class _Lineage:
         out = []
         for frame, rows, proof in ((join.func.value, left, proofs[0]), (other, right, proofs[1])):
             if frame is not None and rows is not None and proof is not None and proof > rows:
-                out.append((_frame_name(frame), proof, rows))
+                out.append((_frame_name(frame), proof, rows, frame))
         return out
 
 
@@ -1832,9 +1988,14 @@ def _written_notes(script: str, user_id: int, sources: list[_Source], about: _Ab
         said = _joined(join, i, lineage.body, columns, about.approved) if about is not None and how != "cross" else None
         if said is not None:
             notes.append(_note("join", said))
-        if how in ("semi", "anti") or not any(m in measures for m in _MEASURES):
+        if how in ("semi", "anti") or not measures:
             continue
-        for side, rows, alone in lineage.repeated(i, join, how, user_id):
+        read = lineage.read_columns(measures)
+        for side, rows, alone, frame in lineage.repeated(i, join, how, user_id):
+            if read is not None:
+                held = lineage.columns(lineage.cut(i, frame), user_id)
+                if held is not None and not read & held:
+                    continue
             said = f"After this join a row of {side} appears more than once: {rows:,} rows for {alone:,}."
             notes.append(_note("fan_out", said))
     return notes
@@ -1982,29 +2143,47 @@ def _sort_columns(sort: ast.Call) -> list[str] | None:
     return _column_names(by) if by is not None else None
 
 
-def _written_comparison(node: ast.AST) -> tuple[ast.expr, list[Any]] | None:
-    """A comparison of a column with values written into the code: ``col == value`` either way round, or
-    ``col.is_in([...])``; the column's side and the values."""
+def _written_comparison(node: ast.AST) -> tuple[ast.expr, list[Any], str] | None:
+    """A comparison of a column with values written into the code: ``col == value`` either way round,
+    ``col.is_in([...])``, or ``col.str.starts_with("x")``, ``.ends_with("x")`` or ``.contains("x")`` with written text;
+    the column's side, the values and how the text matches (empty for an equal value)."""
     if isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq):
         for side, other in ((node.left, node.comparators[0]), (node.comparators[0], node.left)):
             value = _written_value(other)
             if value is not _NOT_WRITTEN and any(_plain_column(n) for n in ast.walk(side)):
-                return side, [value]
+                return side, [value], ""
     if _method_call(node, "is_in") and len(node.args) == 1 and isinstance(node.args[0], ast.List | ast.Tuple):
         values = [_written_value(e) for e in node.args[0].elts]
         side = node.func.value
         if values and _NOT_WRITTEN not in values and any(_plain_column(n) for n in ast.walk(side)):
-            return side, values
+            return side, values, ""
+    if _method_call(node, *_TEXT_MATCHES) and node.args and isinstance(node.func.value, ast.Attribute):
+        text, side = _written_value(node.args[0]), node.func.value.value
+        if node.func.value.attr == "str" and isinstance(text, str) and any(_plain_column(n) for n in ast.walk(side)):
+            return side, [text], _TEXT_MATCHES[node.func.attr]
     return None
 
 
-def _no_row(frame: ast.expr, side: ast.expr, values: list[Any]) -> str:
+def _keyword_predicates(call: ast.Call) -> list[ast.expr]:
+    """A call's keyword arguments, each ``name=value`` as the comparison ``ff.col("name") == value``."""
+    out: list[ast.expr] = []
+    for k in call.keywords:
+        if k.arg is None:
+            out.append(k.value)
+        else:
+            column = ast.Call(ast.Attribute(ast.Name("ff", ast.Load()), "col", ast.Load()), [ast.Constant(k.arg)], [])
+            out.append(ast.copy_location(ast.Compare(column, [ast.Eq()], [k.value]), k.value))
+    return out
+
+
+def _no_row(frame: ast.expr, side: ast.expr, values: list[Any], matched: str = "") -> str:
     """The sentence for a comparison of a column with a written value that no row of ``frame`` meets."""
     shown = " or ".join(repr(v) if isinstance(v, str) else str(v) for v in values)
     column = _plain_column(side)
     if column is not None:
-        return f"No row of {_frame_text(frame)} has {column} {shown}."
-    return f"No row of {_frame_text(frame)} has `{one_line(ast.unparse(side), NOTE_CHARS)}` equal to {shown}."
+        return f"No row of {_frame_text(frame)} has {column} {f'{matched} ' if matched else ''}{shown}."
+    how = matched or "equal to"
+    return f"No row of {_frame_text(frame)} has `{one_line(ast.unparse(side), NOTE_CHARS)}` {how} {shown}."
 
 
 def _filtered_by(frame: ast.expr, condition: ast.expr) -> ast.Call:
@@ -2363,11 +2542,11 @@ def _filter_values(text: str) -> list[tuple[bool, str]]:
 
 
 def _period_unsaid(question: str | None, part: str) -> bool:
-    """Whether the question names a period relative to today (``knowledge._TODAY_WORDS``) and the lines show no
+    """Whether the question names a period relative to today (:data:`_PERIOD_WORDS`) and the lines show no
     ``# Assumes:`` line."""
     if not question or _assumptions(part):
         return False
-    return bool(knowledge._TODAY_WORDS.search(knowledge._same_words(question)))
+    return bool(_PERIOD_WORDS.search(knowledge._same_words(question)))
 
 
 def _answer_line(part: str) -> int:
@@ -2377,12 +2556,13 @@ def _answer_line(part: str) -> int:
 
 
 def _period_line(part: str, dated: frozenset[str]) -> str:
-    """The ``period`` line, written from the code: the filters on a date column it keeps rows by, with today's date,
-    or that it does not limit the rows by a date column."""
+    """The ``period`` line, written from the code: the filters on a date column it keeps rows by, with the date it was
+    asked on; when it has no filter and no ``ff.when`` it does not limit the rows, and else it lists the filters it
+    has."""
     today = date.today().isoformat()
     tree = ast.parse(part)
     assigned = _single_assignments(tree.body)
-    kept = []
+    kept, others = [], []
     for node in ast.walk(tree):
         if not _method_call(node, "filter") or _frame_name(node.func.value) == "ff":
             continue
@@ -2390,11 +2570,27 @@ def _period_line(part: str, dated: frozenset[str]) -> str:
             followed = _followed(arg, assigned)
             names = {name for n in ast.walk(followed) if (name := _plain_column(n)) is not None}
             uses_dates = any(isinstance(n, ast.Attribute) and n.attr == "dt" for n in ast.walk(followed))
-            if names & dated or uses_dates:
-                kept.append(f"`{one_line(ast.unparse(followed), NOTE_CHARS)}`")
-    if not kept:
-        return f"The code does not limit the rows by a date column (today is {today})."
-    return f"The code keeps the rows where {' and '.join(dict.fromkeys(kept))} (today is {today})."
+            text = f"`{one_line(ast.unparse(followed), NOTE_CHARS)}`"
+            (kept if names & dated or uses_dates else others).append(text)
+        others += [f"`{one_line(ast.unparse(k.value), NOTE_CHARS)}`" for k in node.keywords]
+    whens = any(_is_when(n) for n in ast.walk(tree))
+    if kept:
+        return f"The code keeps the rows where {' and '.join(dict.fromkeys(kept))} (asked on {today})."
+    if others or whens:
+        listed = " and ".join(dict.fromkeys(others)) or "an `ff.when` condition"
+        return f"The code does not limit the rows by a date column; it keeps {listed} (asked on {today})."
+    return f"The code does not limit the rows (asked on {today})."
+
+
+def _is_when(node: ast.AST) -> bool:
+    """Whether ``node`` is a call of ``ff.when``."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "when"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "ff"
+    )
 
 
 def _names_column(question: str, column: str) -> bool:
@@ -2495,14 +2691,40 @@ def changes(before: str, after: str) -> str:
     return f"Changed from the previous answer: {', '.join(said) if said else 'the code'}."
 
 
+_CHECKED_WHY: tuple[tuple[tuple[str, ...], str], ...] = (
+    ((_ONE_NAME, _GROUP_THEN_AGG, _ANSWER_LAST), "The first try was sent back for how its steps were written."),
+    ((_UNSORTED, _UNSORTED_HEAD), "The first try took rows from a frame it had not sorted."),
+    ((_UNIQUE_ANY,), "The first try kept any one row of each group, which can change from run to run."),
+    ((_CUT_UNSAID,), "The first try grouped only some of the rows without saying which."),
+    (
+        (_CUT_NUMBER_UNSAID,),
+        "The first try grouped only some of the rows, and its `# Assumes:` line did not say which with the numbers "
+        "its code uses.",
+    ),
+    ((_TYPED_IN,), "The first try wrote a value of the answer into the code instead of reading it from the data."),
+    ((_TEXT_ORDER,), "The first try compared text letter by letter, not as a number or a date."),
+    ((_ASSUMPTION_UNSHOWN, _PERIOD_UNSAID), "The first try was sent back for its `# Assumes:` line."),
+)
+"""What a first try the check before the run sent back did, by the messages of that check."""
+
+
+def _fills(template: str, detail: str | None) -> bool:
+    """Whether ``detail`` is ``template`` with its ``{fields}`` filled in."""
+    if detail is None:
+        return False
+    pattern = ".+?".join(re.escape(part) for part in re.split(r"\{\w+\}", template))
+    return re.fullmatch(pattern, detail, re.DOTALL) is not None
+
+
 def _retried(first: tuple[str, str, str | None], after: str) -> str:
     """The ``retry`` line of an answer found on a second try: why the first try's lines gave no answer and what the
     second try changed."""
     before, failure, detail = first
+    checked = next((said for templates, said in _CHECKED_WHY if any(_fills(t, detail) for t in templates)), None)
     if failure == "empty_result":
         why = "The first try matched no rows."
-    elif failure == "code_check" and detail in (_ASSUMPTION_UNSHOWN, _PERIOD_UNSAID):
-        why = "The first try was sent back for its `# Assumes:` line."
+    elif failure == "code_check" and checked is not None:
+        why = checked
     else:
         message = REASONS.get(failure, REASONS["run_failed"])[0]
         why = f"The first try gave no answer: {message[0].lower()}{message[1:]}"

@@ -17,6 +17,7 @@ with empty values grouped or renamed, a join that repeats either side, a metric'
 line's sides, Run again counting again, a head the answer is read from, a period relative to today, text of one
 length, a pivot, the rows line, an example's source order and the notes' clock."""
 
+import ast
 import functools
 from datetime import UTC, date, datetime, timedelta
 
@@ -875,8 +876,10 @@ def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_
 
     task = _ask(client, question="What did paid orders bring in?", files=[paths["orders"]])
 
-    why = ask.REASONS["code_check"][0]
-    said = f"The first try gave no answer: {why[0].lower()}{why[1:]} Changed since: filter removed, duplicate removal removed."
+    said = (
+        "The first try kept any one row of each group, which can change from run to run. "
+        "Changed since: filter removed, duplicate removal removed."
+    )
     assert (task["sentence"], task["notes"]) == ("total is 100.00.", [{"kind": "retry", "text": said}])
 
 
@@ -964,11 +967,11 @@ def test_a_head_the_answer_is_read_from_needs_a_sort_and_a_sorted_one_says_how_m
     tied = tmp_path / "tied.csv"
     pl.DataFrame({"category": [f"cat_{i}" for i in range(12)], "n": [5] * 12}).write_csv(tied)
 
-    assert ask._checked('answer = orders.select(["order_id", "amount"]).head(1)') == (ask._UNSORTED_HEAD, 1)
+    assert ask._checked('answer = orders.filter(ff.col("amount") > 1).head(1)') == (ask._UNSORTED_HEAD, 1)
     assert ask._checked('answer = orders.select(["city"]).unique().head(3)') == (ask._UNSORTED_HEAD, 1)
     script = _script({"tied": str(tied)}, 'answer = tied.sort(["n"], descending=[True]).head(3)')
     assert ask._code_notes(script, 1, [], None) == [
-        {"kind": "rows", "text": "Shows 3 of 12 rows."},
+        {"kind": "shown", "text": "Shows 3 of 12 rows."},
         {"kind": "ties", "text": "9 more rows tie with the last one shown."},
     ]
 
@@ -983,7 +986,7 @@ def test_a_question_about_a_period_relative_to_today_goes_back_once_then_the_cod
     task = _ask(client, question="What is our revenue this year?", files=[paths["orders"]])
 
     assert len(recorder.calls) == 2 and ask._PERIOD_UNSAID in _repair_prompt(recorder)
-    period = f"The code does not limit the rows by a date column (today is {date.today().isoformat()})."
+    period = f"The code does not limit the rows (asked on {date.today().isoformat()})."
     assert task["sentence"] == "revenue is 100.00." and {"kind": "period", "text": period} in task["notes"]
 
 
@@ -1074,3 +1077,109 @@ def test_the_notes_stop_counting_when_their_clock_runs_out_and_the_answer_keeps_
     notes = ask._code_notes(_script(paths, part), 1, _sources(paths), about)
 
     assert notes == [{"kind": "join", "text": "Joined orders to items on order_id = order_id (not an approved join)."}]
+
+
+def test_a_count_of_the_other_tables_id_after_a_left_join_runs_with_the_rows_line_and_counts_no_match_as_0(tmp_path):
+    paths = _shop(tmp_path, "orders", "customers")
+    part = (
+        'paid = orders.filter(ff.col("status") == "P")\n'
+        'j = customers.join(paid, on="customer_id", how="left")\n'
+        'answer = j.group_by(["customer_id"]).agg(ff.col("order_id").count().alias("paid_orders"))'
+    )
+
+    reason, _detail, rendered, notes = _judged(_script(paths, part), "How many paid orders per customer?")
+
+    assert reason is None and rendered is not None
+    assert [n["kind"] for n in notes] == ["rows"] and "`order_id` has a value" in notes[0]["text"]
+
+
+def test_a_count_that_is_truly_0_through_filters_written_one_per_line_says_0_and_a_text_no_row_has_still_stops(tmp_path):
+    paths = _shop(tmp_path, "orders")
+    count = 'answer = {last}.group_by([]).agg(ff.col("order_id").count().alias("n"))'
+    chained = (
+        'a = orders.filter(ff.col("city") == "Qorvath")\n'
+        'b = a.filter(ff.col("status") == "R")\n'
+        'c = b.filter(ff.col("amount") > 1000)\n' + count.format(last="c")
+    )
+    typed = 'a = orders.filter(ff.col("status") == "refunded")\nb = a.filter(ff.col("amount") > 1)\n' + count.format(last="b")
+
+    reason, _detail, rendered, _notes = _judged(_script(paths, chained))
+    assert (reason, rendered.sentence) == (None, "n is 0.")
+    assert _judged(_script(paths, typed))[:2] == ("no_rows_match", "No row of orders has status 'refunded'.")
+
+
+def test_a_text_match_and_a_filter_written_with_a_keyword_are_comparisons_with_a_value_no_row_has(tmp_path):
+    paths = _shop(tmp_path, "orders")
+    total = '\nanswer = f.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    starts = ('f = orders.filter(ff.col("city").str.starts_with("Zz"))' + total, "city starting with 'Zz'")
+    keyword = ('f = orders.filter(status="refunded")' + total, "status 'refunded'")
+    for part, said in (starts, keyword):
+        reason, detail, rendered, _notes = _judged(_script(paths, part))
+
+        assert (reason, detail, rendered) == ("no_rows_match", f"No row of orders has {said}.", None), part
+    for method in ("contains", "ends_with"):
+        written = ask._written_comparison(ast.parse(f'ff.col("city").str.{method}("Zz")').body[0].value)
+        assert written is not None and written[1] == ["Zz"] and written[2]
+
+
+def test_a_unique_over_every_column_of_its_select_is_not_kept_by_order_and_one_over_some_still_is():
+    whole = 'answer = orders.select(["city", "status"]).unique(["city", "status"])'
+    some = 'answer = orders.select(["city", "status"]).unique(["city"])'
+    named = 'cols = orders.select(["city", "status"])\nanswer = cols.unique(subset=["status", "city"])'
+
+    assert ask._checked(whole) is None and ask._checked(named) is None
+    assert ask._checked(some) == (ask._UNIQUE_ANY, 1)
+
+
+def test_the_retry_line_says_what_the_check_that_sent_the_first_try_back_found():
+    first = ("answer = orders.head(3)", "code_check", ask._UNSORTED_HEAD)
+
+    said = ask._retried(first, "answer = orders.sort(['amount']).head(3)")
+
+    assert said.startswith("The first try took rows from a frame it had not sorted.")
+    shape = ask._retried(("x", "code_check", ask._GROUP_THEN_AGG), "y")
+    assert shape.startswith("The first try was sent back for how its steps were written.")
+
+
+def test_the_fan_out_line_is_written_only_for_a_side_an_aggregate_reads_and_a_unique_after_the_join_resets_it(tmp_path):
+    paths = _shop(tmp_path, "orders", "customers", "items")
+    total = '\nanswer = j.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    lookup = 'j = orders.join(customers, on="customer_id", how="left")'
+    reset = 'j = orders.join(items, on="order_id", how="inner").unique(["order_id", "amount"])'
+    reads = 'j = orders.join(items, on="order_id", how="inner")'
+
+    def fan_out(part: str) -> list[str]:
+        return [n["text"] for n in ask._code_notes(_script(paths, part + total), 1, [], None) if n["kind"] == "fan_out"]
+
+    assert fan_out(lookup) == [] and fan_out(reset) == []
+    assert fan_out(reads) == ["After this join a row of orders appears more than once: 12 rows for 6."]
+
+
+def test_the_period_line_says_when_it_was_asked_and_lists_the_filters_the_code_has(tmp_path):
+    today = date.today().isoformat()
+    plain = 'answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+    filtered = 'p = orders.filter(ff.col("status") == "P")\nanswer = p.group_by([]).agg(ff.col("amount").sum().alias("t"))'
+    flagged = 'f = orders.with_columns(ff.when(ff.col("status") == "P").then(1).otherwise(0).alias("paid"))\nanswer = f'
+
+    assert ask._period_line(plain, frozenset()) == f"The code does not limit the rows (asked on {today})."
+    said = ask._period_line(filtered, frozenset())
+    assert "status" in said and "does not limit the rows by a date column" in said and f"asked on {today}" in said
+    assert "ff.when" in ask._period_line(flagged, frozenset()) and "today is" not in said
+
+
+def test_a_period_is_said_only_for_the_words_of_its_own_pattern_not_the_examples_wider_list():
+    part = 'answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+
+    assert ask._period_unsaid("What did we sell in the last 3 months?", part)
+    assert ask._period_unsaid("Revenue year to date?", part)
+    assert not ask._period_unsaid("What are the latest orders?", part)
+    assert not ask._period_unsaid("How much did we sell recently?", part)
+
+
+def test_a_head_straight_on_a_source_runs_with_a_line_saying_these_are_the_first_rows_in_the_files_order(tmp_path):
+    paths = _shop(tmp_path, "orders")
+
+    assert ask._checked("answer = orders.head(5)") is None
+    notes = ask._code_notes(_script(paths, "answer = orders.head(5)"), 1, [], None)
+
+    assert notes == [{"kind": "shown", "text": "These are the first 5 of 6 rows, in the order the file holds them."}]

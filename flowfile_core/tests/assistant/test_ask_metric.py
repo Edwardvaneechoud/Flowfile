@@ -136,7 +136,7 @@ def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_counts_0_nam
     )
     recorder = fake_litellm(monkeypatch, [picked, code])
 
-    task = _ask(client, question="How many orders above 1000?", table_ids=[world.orders_id])
+    task = _ask(client, question="What is the order count above 1000?", table_ids=[world.orders_id])
 
     assert len(recorder.calls) == 2 and task["metric"] is None and task["sent"]["calls"] == ["metric", "ask"]
     assert (task["outcome"], task["reason"], task["sentence"]) == ("answer", None, "orders is 0.")
@@ -171,3 +171,28 @@ def test_a_metric_the_code_does_not_follow_is_the_models_claim_not_a_use(client,
 
     assert (claimed["sentence"], claimed["uses"], claimed["claims"]) == ("revenue is 6.", [], ["revenue"])
     assert (followed["sentence"], followed["uses"], followed["claims"]) == ("revenue is 40.00.", ["revenue"], [])
+
+
+def test_a_metric_answers_only_a_question_that_names_it_and_a_pick_of_another_metric_is_not_taken(
+    client, monkeypatch, world
+):
+    count = {"kind": "metric", "table_id": world.orders_id, "name": "active_customers", "expression": "COUNT(order_id)"}
+    _proposed(client, world.sales_id, count)
+    code = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))')
+    recorder = fake_litellm(monkeypatch, [code])
+
+    unnamed = _ask(client, question="How many enterprise customers do we have?", table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 1 and unnamed["sent"]["calls"] == ["ask"] and unnamed["metric"] is None
+
+    wrong = '{"metric": "active_customers", "dimensions": [], "filters": []}'
+    recorder = fake_litellm(monkeypatch, [wrong, code])
+
+    other = _ask(client, question="What was our total revenue in 2025?", table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 2 and other["metric"] is None and other["sent"]["calls"] == ["metric", "ask"]
+
+    recorder = fake_litellm(monkeypatch, [REVENUE])
+    named = _ask(client, question="What was our total revenue in 2025?", table_ids=[world.orders_id])
+
+    assert named["metric"]["name"] == "revenue" and named["sent"]["calls"] == ["metric"]
