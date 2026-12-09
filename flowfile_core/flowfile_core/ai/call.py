@@ -27,7 +27,9 @@ from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers import (
     LOCAL_PROVIDER_ID,
     PROVIDERS,
+    LiteLLMProvider,
     LocalProvider,
+    _litellm_base,
     is_resolvable_provider,
     resolvable_provider_names,
 )
@@ -168,6 +170,20 @@ def _time_limit(provider: Any) -> float:
     return LOCAL_TIME_LIMIT_SECONDS if getattr(provider, "name", None) == LOCAL_PROVIDER_ID else TIME_LIMIT_SECONDS
 
 
+async def _load_library(provider: Provider) -> None:
+    """Import litellm off the event loop before a time limit starts, so the limit bounds the model's answer.
+
+    The first import after a start takes seconds, which a short limit such as the intent router's must not count.
+    A load that fails is logged and left to the provider's own call, which fails inside the limit.
+    """
+    if not isinstance(provider, LiteLLMProvider):
+        return
+    try:
+        await asyncio.to_thread(_litellm_base._lazy_litellm)
+    except Exception:  # noqa: BLE001
+        logger.warning("the provider library did not load before the call", exc_info=True)
+
+
 def _count(usage: dict[str, int], **added: int) -> None:
     for key in USAGE_KEYS:
         usage[key] = usage.get(key, 0) + added.get(key, 0)
@@ -189,12 +205,14 @@ async def ask_model(
     """The model's reply to ``messages``.
 
     The call is counted in ``usage`` before it goes, so a failed one counts; its tokens once it answers. ``timeout``
-    covers the wait for the scheduler and the call. ``session_id`` goes on to the prompt log when given.
+    covers the wait for the scheduler and the call, and starts once the provider's library is loaded.
+    ``session_id`` goes on to the prompt log when given.
     """
     if usage is not None:
         _count(usage, calls=1)
     limit = timeout if timeout is not None else _time_limit(provider)
     session = {"session_id": session_id} if session_id is not None else {}
+    await _load_library(provider)
 
     async def call() -> ChatResponse:
         async with default_scheduler().acquire(provider.name, surface=surface):
@@ -234,9 +252,10 @@ async def ask_json(
     """The model's JSON object for ``messages``.
 
     ``repair`` reads the first answer and returns what to send back about it, or ``None`` when it will do; at most
-    one round is sent back. ``timeout`` covers both calls. Raises :class:`ModelUnavailable`, also when the answer
-    taken is not a JSON object.
+    one round is sent back. ``timeout`` covers both calls and starts once the provider's library is loaded. Raises
+    :class:`ModelUnavailable`, also when the answer taken is not a JSON object.
     """
+    await _load_library(provider)
     deadline = None if timeout is None else time.monotonic() + timeout
     turns = list(messages)
     for attempt in (1, 2):

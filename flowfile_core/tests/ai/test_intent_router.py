@@ -295,6 +295,39 @@ async def test_classify_intent_falls_back_on_timeout() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_time_limit_starts_once_the_provider_library_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a fresh core the first load of the provider library outlasts the router's limit; the answer still counts."""
+    import time
+    from types import SimpleNamespace
+
+    from flowfile_core.ai.providers import _litellm_base
+    from flowfile_core.ai.providers.openai import OpenAIProvider
+
+    reply = _payload("data", 0.9, "a number worked out from a table")
+    loads: list[int] = []
+
+    async def acompletion(**_kwargs: Any) -> Any:
+        await asyncio.sleep(0.01)
+        message = SimpleNamespace(content=reply, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+
+    def first_load_is_slow() -> Any:
+        if not loads:
+            time.sleep(0.8)
+        loads.append(1)
+        return SimpleNamespace(acompletion=acompletion)
+
+    monkeypatch.setattr(_litellm_base, "_lazy_litellm", first_load_is_slow)
+    classification = await classify_intent(
+        "how much did we sell last year",
+        provider=OpenAIProvider(model="gpt-test", api_key="sk-test"),
+        timeout=0.3,
+    )
+
+    assert (classification.kind, verdict_for(classification)) == ("data", "ask")
+
+
+@pytest.mark.asyncio
 async def test_classify_intent_falls_back_on_provider_error() -> None:
     provider = _FakeProvider(raise_exc=RuntimeError("boom"))
     classification = await classify_intent(
