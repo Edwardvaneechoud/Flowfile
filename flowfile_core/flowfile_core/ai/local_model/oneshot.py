@@ -44,6 +44,7 @@ import yaml
 
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import node_policy
+from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import InsertionContext, execute_tool_call
@@ -564,6 +565,7 @@ async def generate_flow(
     user_request: str,
     max_tokens: int | None = None,
     mode: str = "one_shot",
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Generate a flow from ``user_request`` and register it as a GraphDiff.
 
@@ -586,6 +588,8 @@ async def generate_flow(
     pipeline — see :func:`extract_answer`) the result carries its reply as
     ``answer`` with ``diff_id=None`` / ``op_count=0``, so the chat shows the
     reply instead of a parse error.
+
+    The model is asked through :func:`~flowfile_core.ai.call.ask_model`; ``usage`` counts its calls and tokens.
     """
     if mode == "code":
         from flowfile_core.ai.local_model import code_build
@@ -597,17 +601,20 @@ async def generate_flow(
             user_id=user_id,
             user_request=user_request,
             max_tokens=max_tokens,
+            usage=usage,
         )
     messages = [
         Message(role="system", content=SYSTEM_PROMPT),
         Message(role="user", content=user_request),
     ]
-    response = await provider.chat(
+    response = await ask_model(
+        provider,
         messages,
-        max_tokens=max_tokens or 1024,
-        response_format={"type": "json_object"},
         surface="local_oneshot",
         user_id=user_id,
+        usage=usage,
+        max_tokens=max_tokens or 1024,
+        response_format={"type": "json_object"},
     )
     content = response.content or ""
     answer = extract_answer(content)

@@ -121,3 +121,50 @@ async def test_ask_json_sends_one_repair_round_at_most() -> None:
     second = provider.calls[1]["messages"]
     assert [(m.role, m.content) for m in second[-2:]] == [("assistant", '{"n": 1}'), ("user", "n must be 3.")]
     assert {c["response_format"]["type"] for c in provider.calls} == {"json_object"}
+
+
+def test_a_request_naming_ollama_without_a_saved_row_is_not_set_up(user_id: int) -> None:
+    with get_db_context() as db:
+        with pytest.raises(AiNotSetUp) as refused:
+            resolve(db, user_id, provider="ollama", model=None, surface="cron")
+    assert refused.value.detail["code"] == "AI_NOT_SET_UP"
+
+
+@pytest.mark.asyncio
+async def test_on_a_shared_server_only_an_administrator_starts_the_on_device_model(
+    user_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flowfile_core.ai.local_model import manager
+
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    monkeypatch.setattr(call, "_local_status", lambda: (True, True))
+    running = {"url": None}
+    monkeypatch.setattr(manager, "is_running", lambda: running["url"] is not None)
+    monkeypatch.setattr(manager, "running_url", lambda: running["url"])
+
+    def boot() -> str:
+        raise AssertionError("the on-device model was started")
+
+    monkeypatch.setattr(manager, "ensure_running", boot)
+    with get_db_context() as db:
+        plain, admin = User(username="plain_on_device", is_admin=False), User(username="admin_on_device", is_admin=True)
+        db.add_all([plain, admin])
+        db.commit()
+        plain_id, admin_id = plain.id, admin.id
+    try:
+        with get_db_context() as db:
+            for named in (None, "local"):
+                with pytest.raises(AiNotSetUp) as refused:
+                    resolve(db, plain_id, provider=named, model=None, surface="cron")
+                assert refused.value.local_available is False
+            assert resolve(db, admin_id, provider=None, model=None, surface="cron").may_start is True
+
+            running["url"] = "http://127.0.0.1:1/v1"
+            provider = resolve(db, plain_id, provider="local", model=None, surface="cron")
+        running["url"] = None
+        with pytest.raises(manager.LocalModelError):
+            await provider._ensure_ready()
+    finally:
+        with get_db_context() as db:
+            db.query(User).filter(User.id.in_((plain_id, admin_id))).delete(synchronize_session=False)
+            db.commit()

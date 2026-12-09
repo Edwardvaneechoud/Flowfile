@@ -38,7 +38,7 @@ def test_a_staged_reader_naming_another_person_runs_as_the_caller(users, client_
     reader = ToolCall(
         id="t1", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": table, "user_id": alice}
     )
-    monkeypatch.setattr(command_palette_routes, "get_configured_provider", lambda *_a, **_kw: _Scripted(reader))
+    monkeypatch.setattr(command_palette_routes, "resolve", lambda *_a, **_kw: _Scripted(reader))
 
     bob = client_for("bob")
     registered = bob.post(
@@ -90,7 +90,7 @@ def test_a_simple_build_reader_naming_another_person_runs_as_the_caller(
         "nodes": [{"id": "a", "type": "catalog_reader", "settings": {"catalog_table_id": table, "user_id": alice}}],
         "edges": [],
     }
-    monkeypatch.setattr(generate_routes, "get_configured_provider", lambda *_a, **_kw: _Replies(json.dumps(spec)))
+    monkeypatch.setattr(generate_routes, "resolve", lambda *_a, **_kw: _Replies(json.dumps(spec)))
 
     bob = client_for("bob")
     registered = bob.post(

@@ -92,6 +92,7 @@ class NodeCodeGenerationResponse(BaseModel):
     explanation: str | None = None
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class _CodeLLMOutput(BaseModel):
@@ -169,16 +170,21 @@ async def generate_node_code(
     user_id: int | None = None,
     samples_mode: str = "off",
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
+    send_values: bool = True,
 ) -> NodeCodeGenerationResponse:
     """Turn a plain-English request into a code snippet for a code-bearing node.
-    Never raises; soft failures return ``degraded=True`` with a stable ``reason``."""
+    Never raises; soft failures return ``degraded=True`` with a stable ``reason``. ``usage`` counts the model call;
+    ``send_values`` false leaves the data typed into node settings out of the context."""
     started = time.monotonic()
     text = (prompt or "").strip()
     if not text:
         _record(provider, started, "empty_prompt")
         return NodeCodeGenerationResponse(degraded=True, reason="empty_prompt")
 
-    ctx = render_prompt_context(flow, [node_id], surface="explain", samples_mode=samples_mode)
+    ctx = render_prompt_context(
+        flow, [node_id], surface="explain", samples_mode=samples_mode, send_values=send_values
+    )
 
     try:
         payload = await ask_json(
@@ -186,6 +192,7 @@ async def generate_node_code(
             _build_messages(rendered_context=ctx.user, node_type=node_type, prompt=text),
             surface=SURFACE,
             user_id=user_id,
+            usage=usage,
             max_tokens=_MAX_TOKENS,
             timeout=timeout,
         )

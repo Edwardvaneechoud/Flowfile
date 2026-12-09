@@ -21,8 +21,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from flowfile_core.ai import audit as audit_module
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import node_policy, safety, sessions
+from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import (
@@ -381,9 +381,9 @@ async def run_planner_session(
     session: sessions.AgentSession,
     flow: FlowGraph,
     provider: Provider,
-    scheduler: RateLimitScheduler | None = None,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     max_retries_per_step: int = DEFAULT_MAX_RETRIES_PER_STEP,
+    usage: dict[str, int] | None = None,
 ) -> AsyncIterator[PlannerEvent]:
     """Drive a planner session to completion / pause / failure.
 
@@ -396,15 +396,18 @@ async def run_planner_session(
     staged_results, messages, drift_detail, diff_id, rationale) are
     in-place — callers can inspect the session after the generator
     exhausts. The disk-persistence layer mirrors these fields verbatim.
+
+    Every model call goes through :func:`~flowfile_core.ai.call.ask_model`;
+    ``usage`` sums the run's calls and tokens.
     """
     try:
         async for event in _run_planner_loop(
             session=session,
             flow=flow,
             provider=provider,
-            scheduler=scheduler,
             max_tokens=max_tokens,
             max_retries_per_step=max_retries_per_step,
+            usage=usage,
         ):
             yield event
     except Exception as exc:  # noqa: BLE001 — last-resort safety net
@@ -422,9 +425,9 @@ async def _run_planner_loop(
     session: sessions.AgentSession,
     flow: FlowGraph,
     provider: Provider,
-    scheduler: RateLimitScheduler | None,
     max_tokens: int,
     max_retries_per_step: int,
+    usage: dict[str, int] | None,
 ) -> AsyncIterator[PlannerEvent]:
     # ``aborted`` is honored as an early-exit (the abort route flips
     # status to ``aborted`` between iterations). Same for ``running``
@@ -555,7 +558,6 @@ async def _run_planner_loop(
             payload={"message": "resumed; re-snapshotted graph"},
         )
 
-    sched = scheduler or default_scheduler()
     dry_run_cache = DryRunCache()
     retries_for_step = 0
     # Set when a tool call is rejected this step; routes prose-only
@@ -645,15 +647,16 @@ async def _run_planner_loop(
         # the call came from. Without this, every planner entry lands as
         # ``surface=null`` and you can't grep by stage post-hoc.
         try:
-            async with sched.acquire(provider.name, surface=current_surface):
-                response = await provider.chat(
-                    messages=session.messages,
-                    tools=tool_catalog,
-                    max_tokens=max_tokens,
-                    surface=current_surface,
-                    session_id=session.session_id,
-                    user_id=session.user_id,
-                )
+            response = await ask_model(
+                provider,
+                session.messages,
+                surface=current_surface,
+                user_id=session.user_id,
+                usage=usage,
+                max_tokens=max_tokens,
+                tools=tool_catalog,
+                session_id=session.session_id,
+            )
         except Exception as exc:  # noqa: BLE001 — collapse to a stable reason
             logger.warning("planner provider call failed: %s", exc)
             yield _stop(session, f"provider error: {exc}")

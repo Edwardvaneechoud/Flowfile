@@ -32,6 +32,8 @@ LOCAL_PROVIDER_ID = "local"
 # llama-server ignores the key; litellm's openai route requires a non-empty one.
 _LOCAL_API_KEY = "sk-local"
 
+LOCAL_NOT_RUNNING = "The on-device model is not running. On a shared server only an administrator can start it."
+
 
 class LocalProvider(LiteLLMProvider):
     name: ClassVar[str] = LOCAL_PROVIDER_ID
@@ -46,6 +48,10 @@ class LocalProvider(LiteLLMProvider):
     # Resolved lazily from the running server's port on first chat/stream call.
     default_api_base: ClassVar[str | None] = None
 
+    def __init__(self, model: str | None = None, *, may_start: bool = True, **kwargs: Any) -> None:
+        super().__init__(model, **kwargs)
+        self.may_start = may_start
+
     async def _ensure_ready(self) -> None:
         """Boot the local server (if needed) and point this provider at it.
 
@@ -55,9 +61,20 @@ class LocalProvider(LiteLLMProvider):
         to import and free of the manager's subprocess machinery at load time.
         Raises ``LocalModelNotInstalled`` (a ``LocalModelError``) if the files
         aren't present — that surfaces to the SSE layer as ``event: error``.
+
+        With ``may_start`` false (a person who is not an administrator on a
+        shared server) it uses the server only while one runs, and raises
+        ``LocalModelError`` instead of starting it.
         """
         from flowfile_core.ai.local_model import manager
 
+        if not self.may_start:
+            base_url = manager.running_url()
+            if base_url is None:
+                raise manager.LocalModelError(LOCAL_NOT_RUNNING)
+            self.api_base = base_url
+            self.api_key = _LOCAL_API_KEY
+            return
         base_url = await asyncio.to_thread(manager.ensure_running)
         self.api_base = base_url
         self.api_key = _LOCAL_API_KEY

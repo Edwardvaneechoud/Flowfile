@@ -17,12 +17,14 @@ this module is the thin route surface that resolves the flow + provider
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.ai.suggest_next_node import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_SUGGESTIONS,
@@ -36,16 +38,13 @@ from flowfile_core.database.connection import get_db
 router = APIRouter()
 
 
-_DEFAULT_PROVIDER = "anthropic"
-
-
 class SuggestNextNodeRequest(BaseModel):
     """Body for ``POST /ai/suggest_next_node``."""
 
     flow_id: int = Field(ge=0)
     upstream_node_id: int | str
     """The node whose outgoing edge stub is being hovered."""
-    provider: str = Field(default=_DEFAULT_PROVIDER, min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     intent: str | None = Field(default=None, max_length=500)
     max_suggestions: int = Field(default=MAX_SUGGESTIONS, ge=1, le=10)
@@ -66,6 +65,7 @@ def _resolve_flow(flow_id: int, user_id: int):
 )
 async def suggest_next_node_route(
     body: SuggestNextNodeRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> NextNodeSuggestionsResponse:
@@ -82,11 +82,13 @@ async def suggest_next_node_route(
     Soft-failures (LLM timeout, parse error, hallucinated columns, cold
     upstream, all candidates filtered) become a ``200`` with
     ``degraded=true`` and a stable ``reason`` string — the frontend silently
-    hides the popover when ``degraded`` is set.
+    hides the popover when ``degraded`` is set. Every answer carries
+    ``record_id``, its AI record, written once the answer has gone.
     """
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
-    return await suggest_next_node(
+    usage = record.Usage()
+    response = await suggest_next_node(
         flow,
         body.upstream_node_id,
         provider=provider,
@@ -94,7 +96,25 @@ async def suggest_next_node_route(
         max_suggestions=body.max_suggestions,
         user_id=current_user.id,
         timeout=body.timeout,
+        usage=usage,
     )
+    response.record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="ghost",
+        request={"intent": body.intent, "upstream_node_id": body.upstream_node_id},
+        provider=provider,
+        sent=record.Sent(
+            level="structure",
+            sources=[source(f"node {body.upstream_node_id}", "node")],
+            calls=["ghost"] * usage["calls"],
+        ),
+        usage=usage,
+        failed=degraded(response.reason) if response.degraded else None,
+        state={"suggestions": len(response.suggestions)},
+        flow_id=body.flow_id,
+    )
+    return response
 
 
 __all__ = ["router"]

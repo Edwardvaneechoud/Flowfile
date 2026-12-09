@@ -121,6 +121,7 @@ class NextNodeSuggestionsResponse(BaseModel):
     suggestions: list[NextNodeSuggestion] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class _LLMSuggestion(BaseModel):
@@ -407,12 +408,14 @@ async def suggest_next_node(
     max_suggestions: int = MAX_SUGGESTIONS,
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> NextNodeSuggestionsResponse:
     """Top-N schema-grounded next-node suggestions for an outgoing edge.
 
     See module docstring for invariants. Never raises — every failure mode
     becomes a ``degraded=True`` response with a stable ``reason`` string so
-    the frontend can hide the popover gracefully.
+    the frontend can hide the popover gracefully. ``usage`` counts the model
+    call and its tokens.
     """
     started = time.monotonic()
 
@@ -464,7 +467,7 @@ async def suggest_next_node(
 
     try:
         payload = await ask_json(
-            provider, messages, surface=SURFACE, user_id=user_id, max_tokens=MAX_TOKENS, timeout=timeout
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=MAX_TOKENS, timeout=timeout
         )
     except ModelUnavailable as exc:
         # a JSON answer that is no object counts as unparsed here, as before

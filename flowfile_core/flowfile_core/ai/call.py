@@ -27,11 +27,15 @@ from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers import (
     LOCAL_PROVIDER_ID,
     PROVIDERS,
+    LocalProvider,
     is_resolvable_provider,
     resolvable_provider_names,
 )
 from flowfile_core.ai.providers.base import ChatResponse, Message, Provider, StreamChunk
+from flowfile_core.ai.providers.local import LOCAL_NOT_RUNNING
 from flowfile_core.ai.scheduler import default_scheduler
+from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.database.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +84,41 @@ def _local_status() -> tuple[bool, bool]:
         return False, False
 
 
+def _local_running() -> bool:
+    try:
+        from flowfile_core.ai.local_model import manager
+
+        return manager.is_running()
+    except Exception:  # noqa: BLE001
+        logger.warning("local model run state could not be read", exc_info=True)
+        return False
+
+
+def _may_start_local(db: Session, user_id: int) -> bool:
+    """Anyone may start the on-device model off a shared server; on one only an administrator."""
+    if not sharing_enabled():
+        return True
+    user = db.get(User, user_id)
+    return bool(user is not None and user.is_admin)
+
+
+def _local_offer(may_start: bool) -> bool:
+    """Whether this person can use the on-device model: install or start it, or, when they may not, it runs."""
+    installed, available = _local_status()
+    if may_start:
+        return installed or available
+    return installed and _local_running()
+
+
+def _on_device(model: str | None, may_start: bool) -> Provider:
+    installed, available = _local_status()
+    if not installed:
+        raise AiNotSetUp(available and may_start)
+    if not may_start and not _local_running():
+        raise AiNotSetUp(False, LOCAL_NOT_RUNNING)
+    return LocalProvider(model=model, may_start=may_start)
+
+
 def _configured(db: Session, user_id: int, name: str) -> bool:
     """What the settings page calls configured or env fallback: a saved key (any row for Ollama), or the env var."""
     cred = get_provider_credential(db, user_id, name)
@@ -93,8 +132,11 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
 
     The named provider when one is named (an unknown name is a 404); else the first provider the person has
     configured; else the on-device model when it is installed; else :class:`AiNotSetUp`. Ollama counts as
-    configured only with a saved row. The model is the one sent, else the surface's preset, else the provider's.
+    configured only with a saved row, named or not. The model is the one sent, else the surface's preset, else the
+    provider's. On a shared server a person who is not an administrator gets the on-device model only while it
+    runs, as a provider that never starts it.
     """
+    may_start = _may_start_local(db, user_id)
     if provider is not None:
         if not is_resolvable_provider(provider):
             raise HTTPException(
@@ -102,14 +144,13 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
                 detail=f"Unknown provider {provider!r}; supported: {resolvable_provider_names()}",
             )
         if provider == LOCAL_PROVIDER_ID:
-            installed, available = _local_status()
-            if not installed:
-                raise AiNotSetUp(available)
+            return _on_device(model, may_start)
+        if provider == "ollama" and get_provider_credential(db, user_id, provider) is None:
+            raise AiNotSetUp(_local_offer(may_start))
         try:
             return get_configured_provider(db, user_id, provider, surface=surface, model=model)
         except ProviderNotConfiguredError as exc:
-            installed, available = _local_status()
-            raise AiNotSetUp(installed or available, exc.message or NOT_SET_UP) from None
+            raise AiNotSetUp(_local_offer(may_start), exc.message or NOT_SET_UP) from None
     for name in PROVIDERS:
         if not _configured(db, user_id, name):
             continue
@@ -118,9 +159,9 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
         except ProviderNotConfiguredError:
             continue
     installed, available = _local_status()
-    if installed:
-        return get_configured_provider(db, user_id, LOCAL_PROVIDER_ID, surface=surface, model=model)
-    raise AiNotSetUp(available)
+    if installed and (may_start or _local_running()):
+        return LocalProvider(model=model, may_start=may_start)
+    raise AiNotSetUp(available and may_start)
 
 
 def _time_limit(provider: Any) -> float:
@@ -143,15 +184,17 @@ async def ask_model(
     response_format: dict[str, Any] | None = None,
     tools: list | None = None,
     timeout: float | None = None,
+    session_id: str | None = None,
 ) -> ChatResponse:
     """The model's reply to ``messages``.
 
     The call is counted in ``usage`` before it goes, so a failed one counts; its tokens once it answers. ``timeout``
-    covers the wait for the scheduler and the call.
+    covers the wait for the scheduler and the call. ``session_id`` goes on to the prompt log when given.
     """
     if usage is not None:
         _count(usage, calls=1)
     limit = timeout if timeout is not None else _time_limit(provider)
+    session = {"session_id": session_id} if session_id is not None else {}
 
     async def call() -> ChatResponse:
         async with default_scheduler().acquire(provider.name, surface=surface):
@@ -162,6 +205,7 @@ async def ask_model(
                 response_format=response_format,
                 surface=surface,
                 user_id=user_id,
+                **session,
             )
 
     try:

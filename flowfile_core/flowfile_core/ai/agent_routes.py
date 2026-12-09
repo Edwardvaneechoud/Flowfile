@@ -37,30 +37,33 @@ Error mapping:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import sessions
+from flowfile_core.ai import record, sessions
 from flowfile_core.ai.agents.planner import (
     DEFAULT_MAX_RETRIES_PER_STEP,
     DEFAULT_MAX_TOKENS,
     MAX_STEPS_HARD_CAP,
     FollowupAction,
+    PlannerEvent,
     inject_followup_message,
     run_planner_session,
 )
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
-from flowfile_core.ai.providers.registry import (
-    LOCAL_PROVIDER_ID,
-    PROVIDERS,
-    UnknownProviderError,
-)
+from flowfile_core.ai.call import resolve
+from flowfile_core.ai.data_rule import may_send_values
+from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.place_record import Opened, close_record, fail_record, open_record, source
+from flowfile_core.ai.providers.base import Provider
+from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
 from flowfile_core.ai.replay_buffer import default_replay_buffer
 from flowfile_core.ai.streaming import (
     make_streaming_response,
@@ -86,8 +89,9 @@ class AgentStartRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=5_000)
     surface: Literal["agent_complex", "agent_staged", "agent_live"] = "agent_staged"
     samples_mode: Literal["off", "regex"] = "off"
-    provider: str = Field(default="anthropic", min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+    send_values: bool | None = None
     max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS_HARD_CAP)
     max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=64, le=16_384)
     max_retries_per_step: int = Field(default=DEFAULT_MAX_RETRIES_PER_STEP, ge=1, le=8)
@@ -165,12 +169,126 @@ class AgentStateResponse(BaseModel):
 # Helpers
 
 
-def _ensure_known_provider(name: str) -> None:
-    if name not in PROVIDERS:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}. Configured providers: {sorted(PROVIDERS)}",
+def _surface_model(provider_name: str, surface: str) -> str | None:
+    cls = PROVIDERS.get(provider_name)
+    return cls.surface_models.get(surface) if cls is not None else None
+
+
+def _agent_provider(db: Session, user_id: int, name: str | None, model: str | None, surface: str) -> Provider:
+    """The provider for a run, through :func:`resolve`.
+
+    With no model sent, the provider's preset for the agent surface wins over the saved default model: the agent
+    needs a tool-capable model, and a cheap chat default often cannot call tools.
+    """
+    if model is None and name is not None:
+        model = _surface_model(name, surface)
+    provider = resolve(db, user_id, provider=name, model=model, surface=surface)
+    if model is None and (preset := _surface_model(provider.name, surface)) is not None:
+        provider = resolve(db, user_id, provider=provider.name, model=preset, surface=surface)
+    return provider
+
+
+_RUN_ENDS = frozenset({"complete", "awaiting_user_input", "error", "abort", "paused"})
+
+
+def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage) -> record.Sent:
+    """What a run sent: the flow's nodes and their settings (with their data when values may go), and Live's rows
+    after each step it applied."""
+    applied = bool(session.applied_results)
+    values = (had_nodes and session.send_values) or (applied and send_data_allowed())
+    shown = had_nodes or applied
+    return record.Sent(
+        level="values" if values else "structure" if shown else "nothing",
+        sources=[source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow")] if shown else [],
+        calls=[session.surface] * usage["calls"],
+    )
+
+
+async def _open_run(
+    user_id: int,
+    session: sessions.AgentSession,
+    provider: Provider,
+    action: str,
+    prompt: str | None,
+    send_values: bool | None = None,
+) -> Opened | None:
+    request = {
+        "prompt": prompt,
+        "action": action,
+        "surface": session.surface,
+        "flow_id": session.flow_id,
+        "session_id": session.session_id,
+        "send_values": send_values,
+    }
+    return await asyncio.to_thread(
+        open_record, owner_id=user_id, kind="agent", request=request, provider=provider, flow_id=session.flow_id
+    )
+
+
+async def _recorded_run(
+    events: AsyncIterator[PlannerEvent],
+    *,
+    opened: Opened | None,
+    session: sessions.AgentSession,
+    flow,
+    usage: record.Usage,
+) -> AsyncIterator[PlannerEvent]:
+    """The run's events, its record ended by the event that ends the run.
+
+    The record holds the staged change's ``diff_id`` before the closing event goes out, so accepting or rejecting it
+    is noted on the row; ``record_id`` rides on the closing event.
+    """
+    had_nodes = bool(flow.nodes)
+    ended = False
+    try:
+        async for event in events:
+            if not ended and event.event in _RUN_ENDS:
+                ended = True
+                event = await _end_run(event, opened, session, flow, had_nodes, usage)
+            yield event
+    finally:
+        if not ended:
+            fail_record(opened, "stopped", "The run ended before it finished.")
+
+
+async def _end_run(
+    event: PlannerEvent,
+    opened: Opened | None,
+    session: sessions.AgentSession,
+    flow,
+    had_nodes: bool,
+    usage: record.Usage,
+) -> PlannerEvent:
+    payload: dict[str, Any] = dict(event.payload)
+    if event.event in ("complete", "awaiting_user_input"):
+        diff_id = payload.get("diff_id")
+        state = {
+            "session_id": session.session_id,
+            "surface": session.surface,
+            "op_count": payload.get("op_count", 0),
+            "applied": len(session.applied_results),
+            "stopped_early": bool(payload.get("stopped_early")),
+            "question": event.event == "awaiting_user_input",
+        }
+        await asyncio.to_thread(
+            close_record,
+            opened,
+            outcome="proposed" if diff_id else "answered",
+            sent=_run_sent(flow, session, had_nodes, usage),
+            usage=usage,
+            state=state,
+            diff_id=diff_id,
         )
+        payload["record_id"] = opened.uuid if opened is not None else None
+        return event.model_copy(update={"payload": payload})
+    if event.event == "error":
+        failed = ("agent_error", str(payload.get("message") or "The agent stopped."))
+    elif event.event == "abort":
+        failed = ("aborted", "The run was stopped.")
+    else:
+        failed = ("paused", f"The run paused ({payload.get('reason') or 'paused'}).")
+    await asyncio.to_thread(fail_record, opened, *failed)
+    return event
 
 
 def _resolve_flow(flow_id: int, user_id: int):
@@ -264,42 +382,15 @@ async def agent_start(
                 "cloud provider for the agent."
             ),
         )
-    _ensure_known_provider(body.provider)
     flow = _resolve_flow(body.flow_id, current_user.id)
 
-    # Resolve the model with surface-aware routing **before** byok runs so the
-    # explicit ``model=`` arg wins. Default behaviour (cred.default_model
-    # wins over surface) is right for chat — your chat default is whatever
-    # you configured — but wrong for agent: the agent surface needs a tool-
-    # capable model. Free-tier defaults like ``minimax-m2.5:free`` can't
-    # reliably tool-call AND get rate-limited within seconds. Forcing
-    # ``surface_models[surface]`` here means OpenRouter / Groq users on a
-    # cheap chat default automatically get routed to a sonnet-class model
-    # for agent runs.
-    resolved_model = body.model
-    if resolved_model is None:
-        cls = PROVIDERS.get(body.provider)
-        if cls is not None:
-            resolved_model = cls.surface_models.get(body.surface)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface=body.surface,
-            model=resolved_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    provider = _agent_provider(db, current_user.id, body.provider, body.model, body.surface)
 
     if not getattr(provider, "supports_tools", False):
         raise HTTPException(
             status_code=422,
             detail=(
-                f"Provider {body.provider!r} does not support tool-calling, which the "
+                f"Provider {provider.name!r} does not support tool-calling, which the "
                 "planner requires. Switch to a tool-capable provider/model."
             ),
         )
@@ -317,7 +408,8 @@ async def agent_start(
         "user_prompt": body.prompt,
         "surface": body.surface,
         "samples_mode": body.samples_mode,
-        "provider_name": body.provider,
+        "send_values": may_send_values(body.send_values),
+        "provider_name": provider.name,
         "model_name": body.model,
         "snapshot": snapshot,
         "selected_node_ids": list(body.selected_node_ids or []),
@@ -345,18 +437,21 @@ async def agent_start(
         session.session_id[:8],
         body.flow_id,
         body.surface,
-        body.provider,
-        resolved_model,
+        provider.name,
+        getattr(provider, "model", None),
     )
+    opened = await _open_run(current_user.id, session, provider, "start", body.prompt, body.send_values)
+    usage = record.Usage()
     events = run_planner_session(
         session=session,
         flow=flow,
         provider=provider,
         max_tokens=body.max_tokens,
         max_retries_per_step=body.max_retries_per_step,
+        usage=usage,
     )
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -407,33 +502,16 @@ async def agent_resume(
 
     # continue
     flow = _resolve_flow(session.flow_id, current_user.id)
-    # Mirror /start's surface-aware model resolution: if the session was
-    # opened without an explicit model, force ``surface_models[surface]`` so
-    # the resumed run uses the same tool-capable model the original /start
-    # picked (rather than falling back to cred.default_model on resume).
-    resume_model = session.model_name
-    if resume_model is None:
-        cls = PROVIDERS.get(session.provider_name)
-        if cls is not None:
-            resume_model = cls.surface_models.get(session.surface)
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            session.provider_name,
-            surface=session.surface,
-            model=resume_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    # The provider and model the run started with, so a resumed run uses the same tool-capable model.
+    provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
     last_event_id = request.headers.get("last-event-id")
 
-    events = run_planner_session(session=session, flow=flow, provider=provider)
+    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt)
+    usage = record.Usage()
+    events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -494,27 +572,8 @@ async def agent_followup(
 
     flow = _resolve_flow(session.flow_id, current_user.id)
 
-    # Mirror /resume's surface-aware model resolution: if the session was
-    # opened without an explicit model, force ``surface_models[surface]`` so
-    # the resumed run uses the same tool-capable model the original /start
-    # picked.
-    resume_model = session.model_name
-    if resume_model is None:
-        cls = PROVIDERS.get(session.provider_name)
-        if cls is not None:
-            resume_model = cls.surface_models.get(session.surface)
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            session.provider_name,
-            surface=session.surface,
-            model=resume_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    # The provider and model the session was opened with, as /resume does.
+    provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
     try:
         inject_followup_message(
@@ -536,9 +595,11 @@ async def agent_followup(
 
     last_event_id = request.headers.get("last-event-id")
 
-    events = run_planner_session(session=session, flow=flow, provider=provider)
+    opened = await _open_run(current_user.id, session, provider, body.action, body.message)
+    usage = record.Usage()
+    events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),

@@ -46,7 +46,6 @@ from flowfile_core.ai.agents.planner import (
 )
 from flowfile_core.ai.context.builder import SURFACE_TO_LEVEL
 from flowfile_core.ai.providers.base import ChatResponse, Message, ToolCall, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.ai.tools.executor import ToolExecutionResult
 from flowfile_core.ai.tools.registry import SURFACE_PRESETS
 from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -204,10 +203,6 @@ class _ScriptedProvider:
 
     def stream(self, *_a, **_k):  # pragma: no cover — planner uses chat only
         raise AssertionError("planner must use chat(), not stream()")
-
-
-def _no_wait_scheduler() -> RateLimitScheduler:
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
 
 
 async def _drain(gen) -> list[PlannerEvent]:
@@ -486,7 +481,7 @@ async def test_happy_path_single_tool_call() -> None:
     )
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "tool_call_proposed" in names
@@ -521,7 +516,7 @@ async def test_happy_path_multi_step_chains_upstream() -> None:
     )
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     staged_events = [e for e in events if e.event == "tool_call_staged"]
     assert len(staged_events) == 2
@@ -558,7 +553,7 @@ async def test_w62_chained_agent_stages_have_non_overlapping_coords() -> None:
         ]
     )
 
-    await _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    await _drain(run_planner_session(session=sess, flow=flow, provider=provider))
 
     diff = diff_module.get_diff(sess.diff_id)
     assert diff is not None
@@ -594,7 +589,7 @@ async def test_surface_agent_complex_uses_full_catalog_from_step_one() -> None:
         ]
     )
 
-    await _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    await _drain(run_planner_session(session=sess, flow=flow, provider=provider))
 
     first_tools = {tool.name for tool in provider.calls[0]["tools"]}
     # Full catalog: every add_* node-type tool plus universal ops.
@@ -632,7 +627,7 @@ async def test_retry_then_success_resets_counter() -> None:
     )
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "tool_call_rejected" in names
@@ -662,7 +657,6 @@ async def test_three_consecutive_rejections_fail() -> None:
             session=sess,
             flow=flow,
             provider=provider,
-            scheduler=_no_wait_scheduler(),
             max_retries_per_step=3,
         )
     )
@@ -691,7 +685,7 @@ async def test_drift_mid_stream_pauses_session() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "drift_detected" in names
@@ -718,7 +712,7 @@ async def test_drift_missing_external_deletion() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     assert any(e.event == "drift_detected" for e in events)
     assert sess.status == "paused_drift"
@@ -758,7 +752,7 @@ async def test_three_consecutive_stages_does_not_self_drift() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "drift_detected" not in names
@@ -785,7 +779,7 @@ async def test_planner_records_staged_node_ids_for_add_calls() -> None:
             _Step(tool_calls=[], finish_reason="stop"),
         ]
     )
-    await _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    await _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     assert sess.staged_node_ids == [2]
 
 
@@ -845,7 +839,7 @@ async def test_external_drift_still_detected_after_one_stage() -> None:
 
     provider = _ScriptedWithSideEffect()
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     assert any(e.event == "drift_detected" for e in events)
     assert sess.status == "paused_drift"
@@ -869,7 +863,7 @@ async def test_abort_during_run_emits_abort_event() -> None:
 
     provider = _ScriptedProvider([_Step(tool_calls=[], finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "abort" in names
@@ -900,7 +894,7 @@ async def test_max_steps_caps_loop() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     # The filters staged before the cap stay reviewable, and the run says it stopped early.
     assert sess.status == "completed"
@@ -916,7 +910,7 @@ async def test_empty_response_completes_with_no_diff() -> None:
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="nothing to do", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     complete = [e for e in events if e.event == "complete"][0]
     assert complete.payload["diff_id"] is None
@@ -942,7 +936,7 @@ async def test_provider_error_fails_session() -> None:
             raise AssertionError
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=_Boom(), scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=_Boom())
     )
     assert any(e.event == "error" for e in events)
     assert sess.status == "failed"
@@ -962,7 +956,7 @@ async def test_complete_event_carries_diff_payload() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     complete = [e for e in events if e.event == "complete"][0]
     payload = complete.payload["diff_payload"]
@@ -981,7 +975,7 @@ async def test_cannot_run_failed_session() -> None:
     sess.status = "failed"
     provider = _ScriptedProvider([_Step(tool_calls=[], finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     assert events[0].event == "error"
     assert "failed" in str(events[0].payload).lower()
@@ -998,7 +992,7 @@ async def test_resume_from_paused_drift_resnapshots() -> None:
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="resumed", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "info" in names  # the "resumed; re-snapshotted" event
@@ -1108,7 +1102,7 @@ async def test_w38_tool_call_proposed_carries_op_kind_rationale_arg_summary() ->
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     proposed = [e for e in events if e.event == "tool_call_proposed"]
     assert len(proposed) == 1
@@ -1134,7 +1128,7 @@ async def test_w38_tool_call_staged_carries_rationale_and_op_kind() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     staged = [e for e in events if e.event == "tool_call_staged"]
     assert len(staged) == 1
@@ -1159,7 +1153,7 @@ async def test_w38_rationale_falls_back_to_none_when_no_preamble() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     staged = [e for e in events if e.event == "tool_call_staged"]
     payload = staged[0].payload
@@ -1197,7 +1191,7 @@ async def test_w38_rationale_attached_to_each_call_in_multi_call_round() -> None
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     proposed = [e for e in events if e.event == "tool_call_proposed"]
     assert [p.payload["rationale"] for p in proposed] == [
@@ -1227,7 +1221,7 @@ async def test_w38_rejected_event_carries_op_kind_for_ui_styling() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     rejected = [e for e in events if e.event == "tool_call_rejected"]
     assert rejected, "expected at least one rejection"
@@ -1276,7 +1270,6 @@ async def test_allocate_id_collides_with_resolved_upstream_is_refused() -> None:
             session=sess,
             flow=flow,
             provider=provider,
-            scheduler=_no_wait_scheduler(),
             max_retries_per_step=3,
         )
     )
@@ -1353,7 +1346,7 @@ async def test_resume_drops_stale_staged_results_referencing_dead_upstream() -> 
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
 
     # Stale entry dropped from both lists.
@@ -1409,7 +1402,7 @@ async def test_resume_drops_stale_staged_results_with_now_live_id() -> None:
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="done.", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
 
     assert sess.staged_results == []
@@ -1440,7 +1433,7 @@ async def test_audit_row_for_add_includes_node_id_instrumentation() -> None:
             _Step(tool_calls=[], content="done.", finish_reason="stop"),
         ]
     )
-    await _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    await _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     rows = audit.query_events(session_id=sess.session_id, limit=20)
     add_rows = [r for r in rows if r.tool_name == "flowfile.graph.add_filter" and r.result_status == "success"]
     assert add_rows, "expected a successful add_filter audit row"
@@ -1640,7 +1633,7 @@ async def test_w49_planner_emits_awaiting_user_input_on_question() -> None:
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "awaiting_user_input" in names
@@ -1659,7 +1652,7 @@ async def test_w49_planner_emits_complete_for_no_question_no_ops() -> None:
     sess = _make_session(flow, surface="agent_complex")
     provider = _ScriptedProvider([_Step(tool_calls=[], content="Here's an explanation. Done.", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "complete" in names
@@ -1694,7 +1687,7 @@ async def test_w49_followup_re_entry_from_completed_resnapshots_and_resets() -> 
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="acknowledged.", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     # First event is the followup info preamble.
@@ -1740,7 +1733,7 @@ async def test_w49_followup_re_snapshots_before_drift_check() -> None:
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="ack", finish_reason="stop")])
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
 
@@ -1780,7 +1773,7 @@ async def test_w49_followup_after_question_re_enters_with_user_message() -> None
         ]
     )
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     names = [e.event for e in events]
     assert "tool_call_staged" in names
@@ -1810,7 +1803,7 @@ async def test_w49_followup_synthetic_rejection_appears_in_conversation() -> Non
     )
 
     provider = _ScriptedProvider([_Step(tool_calls=[], content="ok", finish_reason="stop")])
-    await _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+    await _drain(run_planner_session(session=sess, flow=flow, provider=provider))
 
     # The provider received messages including the synthetic rejection user
     # message. Confirm both the rejection sigil and the user note arrived.
@@ -1891,7 +1884,7 @@ async def test_planner_stages_modification_with_existing_node_target() -> None:
     )
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
 
     staged = [e for e in events if e.event == "tool_call_staged"]
@@ -1944,7 +1937,7 @@ async def test_complete_event_counts_a_change_that_only_modifies_a_node() -> Non
     )
 
     events = await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
 
     [complete] = [e for e in events if e.event == "complete"]
@@ -1973,7 +1966,7 @@ async def test_planner_connects_output_enabled_by_staged_modification() -> None:
         _Step(tool_calls=[], content="done", finish_reason="stop"),
     ])
     events = await _drain(run_planner_session(
-        session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler(),
+        session=sess, flow=flow, provider=provider,
     ))
     assert len([event for event in events if event.event == "tool_call_staged"]) == 2
     graph_diff = diff_module.get_diff(sess.diff_id)
@@ -2059,7 +2052,7 @@ async def test_planner_modification_does_not_pollute_staged_node_ids_when_chaine
     )
 
     await _drain(
-        run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())
+        run_planner_session(session=sess, flow=flow, provider=provider)
     )
     assert sess.staged_node_ids == []
     diff = diff_module.get_diff(sess.diff_id)
@@ -2092,7 +2085,7 @@ async def test_planner_staged_delete_reroutes_on_accept() -> None:
     ])
 
     events = await _drain(run_planner_session(
-        session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler(),
+        session=sess, flow=flow, provider=provider,
     ))
     assert len([event for event in events if event.event == "tool_call_staged"]) == 2
     graph_diff = diff_module.get_diff(sess.diff_id)
@@ -2136,7 +2129,7 @@ async def test_planner_staged_join_connects_both_tables_on_accept() -> None:
     ])
 
     events = await _drain(run_planner_session(
-        session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler(),
+        session=sess, flow=flow, provider=provider,
     ))
     assert len([event for event in events if event.event == "tool_call_staged"]) == 1, [
         (event.event, event.payload) for event in events if event.event == "tool_call_rejected"

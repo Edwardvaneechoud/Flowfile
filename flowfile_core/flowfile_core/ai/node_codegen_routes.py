@@ -11,12 +11,14 @@ Provider resolution is :func:`flowfile_core.ai.call.resolve` with the
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.node_codegen import (
     CODE_BEARING_NODE_TYPES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -24,6 +26,7 @@ from flowfile_core.ai.node_codegen import (
     NodeCodeGenerationResponse,
     generate_node_code,
 )
+from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -42,17 +45,20 @@ class GenerateNodeCodeRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LEN)
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+    send_values: bool | None = None
     timeout: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0.0, le=60.0)
 
 
 @router.post("/generate_node_code", response_model=NodeCodeGenerationResponse, tags=["ai"])
 async def generate_node_code_route(
     body: GenerateNodeCodeRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> NodeCodeGenerationResponse:
     """404 unknown provider · 409 ``AI_NOT_SET_UP`` · 422 bad flow/node/non-code-bearing
-    · 503 AI off. Soft failures (timeout, parse error, declined) return 200 + degraded."""
+    · 503 AI off. Soft failures (timeout, parse error, declined) return 200 + degraded. ``record_id`` names the AI
+    record, written once the answer has gone."""
     flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
     if flow is None:
         raise HTTPException(status_code=422, detail=f"Flow {body.flow_id} not found")
@@ -77,7 +83,9 @@ async def generate_node_code_route(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface="explain")
 
-    return await generate_node_code(
+    usage = record.Usage()
+    send_values = may_send_values(body.send_values)
+    response = await generate_node_code(
         flow=flow,
         node_id=body.node_id,
         node_type=node_type,
@@ -85,7 +93,26 @@ async def generate_node_code_route(
         provider=provider,
         user_id=current_user.id,
         timeout=body.timeout,
+        usage=usage,
+        send_values=send_values,
     )
+    response.record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="node_code",
+        request={"prompt": body.prompt, "node_id": body.node_id, "send_values": body.send_values},
+        provider=provider,
+        sent=record.Sent(
+            level="values" if send_values else "structure",
+            sources=[source(f"node {body.node_id}", "node")],
+            calls=["node_code"] * usage["calls"],
+        ),
+        usage=usage,
+        failed=degraded(response.reason) if response.degraded else None,
+        state={"node_type": node_type},
+        flow_id=body.flow_id,
+    )
+    return response
 
 
 __all__ = ["router", "GenerateNodeCodeRequest"]

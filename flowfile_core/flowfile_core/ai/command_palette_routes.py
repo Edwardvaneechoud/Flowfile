@@ -11,8 +11,8 @@ function never raises — soft failures become a 200 response with
 ``degraded=true``. The route still maps the obvious 4xx cases up
 front:
 
-* ``404`` — provider name is not in :data:`PROVIDERS`.
-* ``409`` — :class:`ProviderNotConfiguredError`.
+* ``404`` — unknown provider name.
+* ``409`` — ``AI_NOT_SET_UP`` (:func:`flowfile_core.ai.call.resolve`).
 * ``422`` — flow not found; Pydantic validation; missing-required-fields.
 * ``503`` — ``FEATURE_FLAG_AI`` off (inherited router-level).
 
@@ -28,34 +28,24 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai import record
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.command_palette import (
     SURFACE,
     CommandPaletteRequest,
     CommandPaletteResponse,
     run_command_palette,
 )
-from flowfile_core.ai.providers import (
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
+from flowfile_core.ai.data_rule import may_send_values
+from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
 
 
 def _resolve_flow(flow_id: int, user_id: int):
@@ -72,6 +62,7 @@ def _resolve_flow(flow_id: int, user_id: int):
 )
 async def submit_command_palette(
     body: CommandPaletteRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> CommandPaletteResponse:
@@ -84,34 +75,22 @@ async def submit_command_palette(
     Errors before the LLM call:
 
     * ``404`` — unknown provider.
-    * ``409`` — :class:`ProviderNotConfiguredError`.
+    * ``409`` — ``AI_NOT_SET_UP``.
     * ``422`` — flow not found; Pydantic validation.
     * ``503`` — ``FEATURE_FLAG_AI`` off (inherited).
 
     After the LLM call: soft failures are returned as 200 with
-    ``degraded=true``. See :class:`CommandPaletteResponse`.
+    ``degraded=true``. See :class:`CommandPaletteResponse`. Every answer
+    carries ``record_id``, its AI record, written once the answer has gone.
     """
-    _ensure_known_provider(body.provider)
     flow = _resolve_flow(body.flow_id, current_user.id)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface=SURFACE,
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
     session_id = body.session_id or f"cmdk-{uuid.uuid4().hex[:12]}"
 
-    return await run_command_palette(
+    usage = record.Usage()
+    send_values = may_send_values(body.send_values)
+    response = await run_command_palette(
         flow,
         prompt=body.prompt,
         provider=provider,
@@ -121,7 +100,29 @@ async def submit_command_palette(
         insertion_context=body.insertion_context,
         max_tokens=body.max_tokens,
         timeout=body.timeout,
+        usage=usage,
+        send_values=send_values,
     )
+    shown = bool(flow.nodes)
+    response.record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="palette",
+        request={"prompt": body.prompt, "send_values": body.send_values},
+        provider=provider,
+        sent=record.Sent(
+            level="nothing" if not shown else "values" if send_values else "structure",
+            sources=[source(flow.flow_settings.name or f"Flow {flow.flow_id}", "flow")] if shown else [],
+            calls=["palette"] * usage["calls"],
+        ),
+        usage=usage,
+        outcome="proposed",
+        failed=degraded(response.reason) if response.degraded else None,
+        state={"op_count": response.op_count, "refused": len(response.refused)},
+        diff_id=response.diff_id,
+        flow_id=body.flow_id,
+    )
+    return response
 
 
 __all__ = ["router"]

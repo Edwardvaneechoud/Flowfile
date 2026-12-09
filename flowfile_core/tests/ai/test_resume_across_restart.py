@@ -100,7 +100,7 @@ class _FakeProvider:
         self._steps = list(tool_calls_per_step or [])
         self._steps.append([])  # final stop turn
 
-    async def chat(self, **_kw: Any) -> ChatResponse:
+    async def chat(self, *_a: Any, **_kw: Any) -> ChatResponse:
         if not self._steps:
             return ChatResponse(
                 model=self.model,
@@ -202,7 +202,7 @@ def patch_provider(monkeypatch: pytest.MonkeyPatch) -> _FakeProvider:
             [ToolCall(id="t2", name="flowfile.graph.add_filter", arguments=_filter_args())],
         ]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
     return fake
 
 

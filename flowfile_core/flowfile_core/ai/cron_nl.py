@@ -36,6 +36,7 @@ class CronGenerationResponse(BaseModel):
     explanation: str | None = None
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class _CronLLMOutput(BaseModel):
@@ -112,9 +113,10 @@ async def generate_cron_expression(
     provider: Provider,
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> CronGenerationResponse:
     """Turn a plain-English description into a validated cron string. Never raises;
-    soft failures return ``degraded=True`` with a stable ``reason``."""
+    soft failures return ``degraded=True`` with a stable ``reason``. ``usage`` counts the model call."""
     started = time.monotonic()
     desc = (description or "").strip()
     if not desc:
@@ -123,7 +125,13 @@ async def generate_cron_expression(
 
     try:
         payload = await ask_json(
-            provider, _build_messages(desc), surface=SURFACE, user_id=user_id, max_tokens=256, timeout=timeout
+            provider,
+            _build_messages(desc),
+            surface=SURFACE,
+            user_id=user_id,
+            usage=usage,
+            max_tokens=256,
+            timeout=timeout,
         )
     except ModelUnavailable as exc:
         _record(provider, started, exc.reason)

@@ -86,6 +86,7 @@ class JoinKeySuggestionsResponse(BaseModel):
     key_pairs: list[JoinKeyPair] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 # Internal model: the JSON shape the LLM must emit. Separate from the public
@@ -194,13 +195,14 @@ async def suggest_join_keys(
     max_pairs: int = MAX_JOIN_KEY_PAIRS,
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> JoinKeySuggestionsResponse:
     """Propose ``(left_col, right_col)`` pairs for a join settings panel.
 
     Pairs whose ``left_col`` ∉ left schema or ``right_col`` ∉ right schema
     are dropped — both schemas are knowable when joins are configured. Returns
     a ``degraded`` response when either upstream schema is unavailable or a
-    node is missing from the flow.
+    node is missing from the flow. ``usage`` counts the model call and its tokens.
     """
     started = time.monotonic()
     left_node = graph.get_node(left_node_id)
@@ -247,7 +249,9 @@ async def suggest_join_keys(
     )
 
     try:
-        payload = await ask_json(provider, messages, surface=SURFACE, user_id=user_id, max_tokens=512, timeout=timeout)
+        payload = await ask_json(
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=512, timeout=timeout
+        )
     except ModelUnavailable as exc:
         latency_ms = int((time.monotonic() - started) * 1000)
         record_autocomplete_call(

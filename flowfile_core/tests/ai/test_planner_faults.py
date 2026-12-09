@@ -17,7 +17,6 @@ from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner import PlannerEvent, run_planner_session
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.ai.streaming import format_sse_planner_event
 from flowfile_core.ai.tools.meta_ops import (
     CLASSIFY_INTENT_TOOL_NAME,
@@ -150,10 +149,7 @@ def _add_cycle(node_type: str, upstream: int | None, fill_args: dict[str, Any]) 
 
 def _run(sess: sessions.AgentSession, flow: FlowGraph, steps: list[_Step]) -> list[PlannerEvent]:
     async def _drain() -> list[PlannerEvent]:
-        scheduler = RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
-        return [e async for e in run_planner_session(
-            session=sess, flow=flow, provider=_ScriptedProvider(steps), scheduler=scheduler
-        )]
+        return [e async for e in run_planner_session(session=sess, flow=flow, provider=_ScriptedProvider(steps))]
 
     return asyncio.run(_drain())
 

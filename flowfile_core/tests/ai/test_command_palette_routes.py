@@ -22,7 +22,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import command_palette_routes
+from flowfile_core.ai import call, command_palette_routes
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.diff import clear_for_tests
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
@@ -92,6 +92,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         return ChatResponse(
             model=self.model,
@@ -138,7 +139,7 @@ def test_route_happy_path(authed_client: TestClient, monkeypatch: pytest.MonkeyP
     )
     monkeypatch.setattr(
         command_palette_routes,
-        "get_configured_provider",
+        "resolve",
         lambda *_a, **_kw: provider,
     )
 
@@ -162,7 +163,9 @@ def test_route_happy_path(authed_client: TestClient, monkeypatch: pytest.MonkeyP
 # 2. 404 unknown provider
 
 
-def test_route_404_unknown_provider(authed_client: TestClient) -> None:
+def test_route_404_unknown_provider(authed_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    flow = _flow_with_orders()
+    monkeypatch.setattr(command_palette_routes.flow_file_handler, "get_flow", lambda _id, _user_id=None: flow)
     response = authed_client.post(
         "/ai/command_palette",
         json={
@@ -189,7 +192,7 @@ def test_route_409_unconfigured(authed_client: TestClient, monkeypatch: pytest.M
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(command_palette_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/command_palette",
@@ -231,8 +234,6 @@ def test_route_422_flow_not_found(authed_client: TestClient, monkeypatch: pytest
     [
         # Empty prompt — Pydantic ``min_length=1`` rejects.
         {"flow_id": 1, "prompt": "", "provider": "anthropic"},
-        # Missing required `provider`.
-        {"flow_id": 1, "prompt": "x"},
         # Negative flow_id.
         {"flow_id": -1, "prompt": "x", "provider": "anthropic"},
         # Timeout out of bounds.
@@ -277,7 +278,7 @@ def test_route_degraded_passes_through(authed_client: TestClient, monkeypatch: p
     provider = _FakeProvider(tool_calls=[], content="I cannot do that.")
     monkeypatch.setattr(
         command_palette_routes,
-        "get_configured_provider",
+        "resolve",
         lambda *_a, **_kw: provider,
     )
 

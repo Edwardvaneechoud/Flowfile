@@ -22,11 +22,12 @@ and maps errors onto HTTP status codes.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import record
 from flowfile_core.ai.autocomplete import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_JOIN_KEY_PAIRS,
@@ -35,6 +36,7 @@ from flowfile_core.ai.autocomplete import (
     suggest_join_keys,
 )
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.place_record import degraded, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -76,6 +78,7 @@ def _resolve_flow(flow_id: int, user_id: int):
 )
 async def autocomplete_join_keys(
     body: JoinKeyAutocompleteRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> JoinKeySuggestionsResponse:
@@ -90,11 +93,13 @@ async def autocomplete_join_keys(
 
     Pairs that cite columns missing from either upstream are filtered
     server-side; the response is always grounded against the actual
-    upstream schemas.
+    upstream schemas. Every answer carries ``record_id``, its AI record,
+    written once the answer has gone.
     """
     flow = _resolve_flow(body.flow_id, current_user.id)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
-    return await suggest_join_keys(
+    usage = record.Usage()
+    response = await suggest_join_keys(
         flow,
         body.left_node_id,
         body.right_node_id,
@@ -103,7 +108,25 @@ async def autocomplete_join_keys(
         max_pairs=body.max_pairs,
         user_id=current_user.id,
         timeout=body.timeout,
+        usage=usage,
     )
+    response.record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="join_keys",
+        request={"left_node_id": body.left_node_id, "right_node_id": body.right_node_id, "how": body.how},
+        provider=provider,
+        sent=record.Sent(
+            level="structure",
+            sources=[source(f"node {body.left_node_id}", "node"), source(f"node {body.right_node_id}", "node")],
+            calls=["join_keys"] * usage["calls"],
+        ),
+        usage=usage,
+        failed=degraded(response.reason) if response.degraded else None,
+        state={"pairs": len(response.key_pairs)},
+        flow_id=body.flow_id,
+    )
+    return response
 
 
 __all__ = ["router"]

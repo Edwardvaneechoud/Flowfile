@@ -39,6 +39,7 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         [],
         surface=session.surface,
         samples_mode=session.samples_mode,
+        send_values=session.send_values,
         mentions="@flow",
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,

@@ -321,6 +321,8 @@ def test_generate_flow_simple_with_stub_provider():
         )
 
     class _StubProvider:
+        name = "stub"
+
         async def chat(self, messages, **kwargs):  # type: ignore[no-untyped-def]
             return _Resp()
 
@@ -353,6 +355,8 @@ def _run_generate(content: str) -> dict:
     _Resp.content = content
 
     class _StubProvider:
+        name = "stub"
+
         async def chat(self, messages, **kwargs):  # type: ignore[no-untyped-def]
             return _Resp()
 

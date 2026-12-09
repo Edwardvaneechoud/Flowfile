@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes as agent_routes_module
+from flowfile_core.ai import call as call_module
 from flowfile_core.ai import sessions
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
@@ -91,7 +92,7 @@ class _FakeProvider:
         # Append a final "stop" turn so the loop terminates.
         self._steps.append([])
 
-    async def chat(self, **_kw: Any) -> ChatResponse:
+    async def chat(self, *_a: Any, **_kw: Any) -> ChatResponse:
         if not self._steps:
             return ChatResponse(model=self.model, content="done", tool_calls=[], finish_reason="stop", usage=Usage())
         tool_calls = self._steps.pop(0)
@@ -137,13 +138,13 @@ def _reset() -> Iterator[None]:
 
 @pytest.fixture
 def patch_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[_FakeProvider]:
-    """Patch ``agent_routes.get_configured_provider`` with a fake."""
+    """Patch ``agent_routes.resolve`` with a fake."""
     fake = _FakeProvider()
 
     def _factory(*_a: Any, **_kw: Any) -> _FakeProvider:
         return fake
 
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(agent_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -167,7 +168,7 @@ def test_start_streams_planner_events(
     fake = _FakeProvider(
         tool_calls_per_step=[[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments=_filter_args())]]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -219,7 +220,7 @@ def test_start_409_unconfigured(
     def _raise(*_a: Any, **_kw: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call_module, "get_configured_provider", _raise)
     response = authed_client.post(
         "/ai/agent/start",
         json={
@@ -238,7 +239,7 @@ def test_start_422_provider_no_tools(
 ) -> None:
     fake = _FakeProvider()
     fake.supports_tools = False  # type: ignore[assignment]
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -263,7 +264,7 @@ def test_start_persists_selected_node_ids_on_session(
     fake = _FakeProvider(
         tool_calls_per_step=[[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments=_filter_args())]]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -296,7 +297,7 @@ def test_start_defaults_selected_node_ids_to_empty_when_omitted(
     fake = _FakeProvider(
         tool_calls_per_step=[[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments=_filter_args())]]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -325,7 +326,7 @@ def test_start_omitted_max_steps_uses_session_default(
     fake = _FakeProvider(
         tool_calls_per_step=[[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments=_filter_args())]]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -355,7 +356,7 @@ def test_start_explicit_max_steps_is_respected_and_marked(
     fake = _FakeProvider(
         tool_calls_per_step=[[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments=_filter_args())]]
     )
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     response = authed_client.post(
         "/ai/agent/start",
@@ -440,7 +441,7 @@ def test_resume_continue_streams(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake = _FakeProvider(tool_calls_per_step=[])
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     snap = sessions.capture_graph_snapshot(registered_flow)
     sess = sessions.AgentSession(
@@ -691,7 +692,7 @@ def test_w49_followup_user_message_streams_sse(
 ) -> None:
     """Mode 3 — completed-with-no-ops session + user_message → SSE re-entry."""
     fake = _FakeProvider(tool_calls_per_step=[])  # just emit a stop
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     sess = _completed_session(status="completed")
     sessions.register_session(sess)
@@ -720,7 +721,7 @@ def test_w49_followup_rejected_diff_injects_synthetic_user_turn(
     """Mode 1 — rejected diff with a user note → synthetic ``user`` turn
     in the conversation carrying the note + diff_id reference."""
     fake = _FakeProvider(tool_calls_per_step=[])
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     sess = _completed_session()
     sess.diff_id = "diff-rejected"
@@ -753,7 +754,7 @@ def test_w49_followup_rejected_diff_generic_fallback_when_no_note(
 ) -> None:
     """Acceptance test 2 — empty rejection note → generic fallback text."""
     fake = _FakeProvider(tool_calls_per_step=[])
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     sess = _completed_session()
     sess.diff_id = "diff-rejected"
@@ -817,7 +818,7 @@ def test_w49_followup_accepts_awaiting_user_input(
 ) -> None:
     """Mode 2 — session in ``awaiting_user_input`` accepts followup."""
     fake = _FakeProvider(tool_calls_per_step=[])
-    monkeypatch.setattr(agent_routes_module, "get_configured_provider", lambda *_a, **_kw: fake)
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
 
     sess = _completed_session(status="awaiting_user_input")
     sessions.register_session(sess)

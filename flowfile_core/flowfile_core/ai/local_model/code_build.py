@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from flowfile_core.ai import node_policy
+from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.auth import sharing
 from flowfile_core.notebook import allowlist, reconcile
@@ -707,6 +708,7 @@ async def generate_code_flow(
     user_id: int,
     user_request: str,
     max_tokens: int | None = None,
+    usage: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Ask the model for a FlowFrame script and turn it into a registered GraphDiff.
 
@@ -716,7 +718,8 @@ async def generate_code_flow(
 
     With nodes on the canvas the model sees them as the notebook's rendered code (:func:`canvas_context`) and
     writes only the new steps; those are staged wired to the live nodes they continue from. A canvas cell the
-    clean run cannot rebuild drops the context and the build starts over from scratch (logged).
+    clean run cannot rebuild drops the context and the build starts over from scratch (logged). ``usage`` counts the
+    model calls (:func:`~flowfile_core.ai.call.ask_model`) and their tokens.
     """
     context = await asyncio.to_thread(canvas_context, flow)
     while True:
@@ -729,6 +732,7 @@ async def generate_code_flow(
                 user_id=user_id,
                 user_request=user_request,
                 max_tokens=max_tokens,
+                usage=usage,
             )
         except CanvasCellFailure as failure:
             logger.warning("code build: flow %s canvas failed in the clean run (%s); retrying without context",
@@ -745,6 +749,7 @@ async def _generate_with(
     user_id: int,
     user_request: str,
     max_tokens: int | None,
+    usage: dict[str, int] | None,
 ) -> dict[str, Any]:
     """One generation with ``context``: the model call, the gates and the repair round."""
     from flowfile_core.ai.local_model import oneshot
@@ -754,7 +759,9 @@ async def _generate_with(
         Message(role="user", content=user_message(user_request, context)),
     ]
     for attempt in range(REPAIR_ROUNDS + 1):
-        response = await provider.chat(messages, max_tokens=max_tokens or 1024, surface=SURFACE, user_id=user_id)
+        response = await ask_model(
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=max_tokens or 1024
+        )
         content = response.content or ""
         code = extract_code(content)
         if code is None:

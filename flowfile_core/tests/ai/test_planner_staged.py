@@ -33,7 +33,6 @@ from flowfile_core.ai.agents.planner import (
     run_planner_session,
 )
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.ai.tools.meta_ops import (
     CLASSIFY_INTENT_TOOL_NAME,
     EMIT_PLAN_TOOL_NAME,
@@ -166,10 +165,6 @@ class _ScriptedProvider:
         raise AssertionError("planner must use chat(), not stream()")
 
 
-def _no_wait_scheduler() -> RateLimitScheduler:
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
-
-
 async def _drain(gen) -> list[PlannerEvent]:
     out: list[PlannerEvent] = []
     async for ev in gen:
@@ -213,7 +208,7 @@ def test_stage_classify_exposes_only_classify_intent_tool() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Round 1 (classify) saw exactly one tool: classify_intent.
     round1_tools = provider.calls[0]["tools"]
@@ -245,7 +240,7 @@ def test_stage_classify_op_kind_add_advances_to_pick_type() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     assert sess.picked_op_kind == "add"
@@ -288,7 +283,7 @@ def test_stage_classify_routes_non_add_to_single_stage_op(
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert sess.picked_op_kind == op_kind
     assert sess.stage == "single_stage_op"
@@ -329,7 +324,7 @@ def test_stage_pick_type_advances_to_pick_upstream() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert sess.picked_node_type == "filter"
     assert sess.stage == "pick_upstream"
@@ -368,7 +363,7 @@ def test_stage_pick_upstream_enum_includes_live_and_staged_ids() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     round1_tools = provider.calls[0]["tools"]
     assert len(round1_tools) == 1
@@ -404,7 +399,7 @@ def test_stage_pick_upstream_advances_to_fill_settings() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert sess.picked_upstream_ids == [1]
     assert sess.picked_right_input_id is None
@@ -529,7 +524,7 @@ def test_pick_upstream_coerces_common_llama_misshapes(
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert sess.picked_upstream_ids == expected, (
         f"raw {raw_input!r} should have coerced to {expected}, "
@@ -570,7 +565,7 @@ def test_fill_settings_user_message_drops_full_subgraph() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Inspect the user message the planner sent on the fill_settings
     # round (provider.calls[0]). It MUST contain the goal + the picked
@@ -626,7 +621,7 @@ def test_text_json_tool_call_recovery_at_fill_settings() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # The recovery path successfully staged the sort.
     assert len(sess.staged_results) == 1, (
@@ -664,7 +659,7 @@ def test_text_json_recovery_handles_json_object_shape_at_classify() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # classify_intent dispatched and advanced the stage to pick_type.
     assert sess.picked_op_kind == "add"
@@ -689,7 +684,7 @@ def test_text_json_recovery_handles_arguments_alias() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
     assert sess.picked_op_kind == "add"
 
 
@@ -714,7 +709,7 @@ def test_text_json_recovery_declines_when_name_not_in_expected_set() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Nothing got staged — recovery correctly declined.
     assert sess.staged_results == []
@@ -761,7 +756,7 @@ def test_silent_termination_routes_to_retry_at_fill_settings() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     # The retry path fired between round 1 and round 2.
@@ -797,7 +792,6 @@ def test_silent_termination_max_retries_exhausted_fails() -> None:
                 session=sess,
                 flow=flow,
                 provider=provider,
-                scheduler=_no_wait_scheduler(),
                 max_retries_per_step=3,
             )
         )
@@ -824,7 +818,7 @@ def test_classify_silent_termination_still_terminates() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Loop terminated cleanly; no retry, no failure, no staged ops.
     assert sess.staged_results == []
@@ -857,7 +851,7 @@ def test_text_json_tool_call_recovery_skipped_at_classify() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Nothing got staged — the loop exited as a no-op.
     assert sess.staged_results == [], (
@@ -916,7 +910,7 @@ def test_universal_json_string_unwrap_handles_misencoded_add_args() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert len(sess.staged_results) == 1, (
         f"expected 1 staged result; got {[(r.tool_name, r.staged_node_payload) for r in sess.staged_results]}"
@@ -972,7 +966,7 @@ def test_fill_settings_dispatch_wraps_inner_args_for_group_by() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert len(sess.staged_results) == 1
     payload = sess.staged_results[0].staged_node_payload or {}
@@ -1020,7 +1014,7 @@ def test_fill_settings_formula_bare_string_coerces_to_function_input() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert len(sess.staged_results) == 1, (
         "bare-string formula must auto-coerce to a valid "
@@ -1114,7 +1108,7 @@ def test_stage_fill_settings_injects_session_upstream_into_insertion_context() -
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     # The staged add's upstream resolved from session state, not from LLM args.
@@ -1245,7 +1239,7 @@ def test_multi_node_turn_serializes_through_two_classify_cycles() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Two staged add operations; second's upstream is the first's id.
     assert len(sess.staged_results) == 2
@@ -1312,7 +1306,7 @@ def test_plan_stage_runs_before_classify_and_advances() -> None:
     )
 
     events = asyncio.run(_drain(run_planner_session(
-        session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()
+        session=sess, flow=flow, provider=provider
     )))
 
     # Plan round advertised emit_plan only.
@@ -1459,7 +1453,7 @@ def test_pick_upstream_user_message_includes_staged_session_block() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # Cycle 2's pick_upstream is provider.calls[6] (0-indexed: c1×4 + c2-classify + c2-pick-type).
     cycle2_pick_up_call = provider.calls[6]
@@ -1524,7 +1518,7 @@ def test_pick_upstream_user_message_unchanged_when_no_staged_results() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     cycle1_pick_up_call = provider.calls[2]
     assert cycle1_pick_up_call["tools"][0].name == PICK_UPSTREAM_TOOL_NAME
@@ -1645,7 +1639,7 @@ def test_agent_live_applies_each_step_to_live_graph() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # The filter node is on the LIVE graph — not just staged.
     new_node_ids = [n.node_id for n in flow.nodes]
@@ -1719,7 +1713,7 @@ def test_agent_live_undoes_failed_step_and_retries(monkeypatch: pytest.MonkeyPat
     )
 
     events = asyncio.run(_drain(run_planner_session(
-        session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()
+        session=sess, flow=flow, provider=provider
     )))
 
     # Live graph is back to its pre-run state — the failing node
@@ -1779,7 +1773,7 @@ def test_agent_live_observation_includes_schema_in_tool_reply() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     # The tool reply for the add_filter call must carry the
     # observation block.
@@ -1834,7 +1828,7 @@ def test_agent_live_does_not_use_staged_results() -> None:
         ]
     )
 
-    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler())))
+    asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
 
     assert sess.staged_results == [], (
         f"agent_live must NOT use staged_results; got {len(sess.staged_results)} entries"
@@ -1894,7 +1888,7 @@ def test_verify_completion_stage_loops_back_to_classify() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     advances = [e for e in events if e.event == "stage_advanced"]
@@ -1951,7 +1945,7 @@ def test_verify_completion_stage_terminates_when_complete() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     advances = [e for e in events if e.event == "stage_advanced"]
@@ -1996,7 +1990,7 @@ def test_verify_completion_skipped_when_flag_off() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     advances = [e for e in events if e.event == "stage_advanced"]
@@ -2095,7 +2089,7 @@ def test_connect_from_staged_source_to_live_is_refused_end_to_end() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     rejections = [
@@ -2201,7 +2195,7 @@ def test_connect_from_staged_non_source_to_live_is_allowed_end_to_end() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     # The connect is ALLOWED end-to-end: it was staged, with no rejection of
@@ -2273,7 +2267,7 @@ def test_connect_into_missing_target_pivots_back_to_classify() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     # The connect was rejected as target_not_found.
@@ -2358,7 +2352,7 @@ def test_connect_into_live_source_pivots_back_to_classify() -> None:
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
 
     assert any(
@@ -2422,7 +2416,6 @@ def test_connect_join_pivot_is_capped() -> None:
                 session=sess,
                 flow=flow,
                 provider=provider,
-                scheduler=_no_wait_scheduler(),
                 max_retries_per_step=1,
             )
         )
@@ -2525,7 +2518,7 @@ def _run_emit_plan(
     steps = [_emit_plan_step(plan_md)] + [_stall() for _ in range(4)]
     provider = _ScriptedProvider(steps)
     asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     return sess
 
@@ -2601,7 +2594,7 @@ def test_cycle2_classify_carries_goal_and_progress_block() -> None:
         ]
     )
     asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     # call index: 0 emit, 1 classify, 2 pick_type, 3 pick_up, 4 fill, 5 cycle-2 classify.
     cycle2_classify = provider.calls[5]
@@ -2630,7 +2623,7 @@ def test_prose_stall_mid_plan_nudges_and_continues() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 1
     assert len(sess.staged_results) == 2
@@ -2654,7 +2647,7 @@ def test_nudges_capped_completes_with_partial_diff() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 2
     assert sess.status == "completed"
@@ -2682,7 +2675,7 @@ def test_nudge_rearms_after_each_completed_op() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 3
     assert len(sess.staged_results) == 3
@@ -2707,7 +2700,7 @@ def test_op_kind_other_mid_plan_nudged_before_terminating() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 1
     assert len(sess.staged_results) == 2
@@ -2746,7 +2739,7 @@ def test_verify_reached_after_nudge_budget_exhausted() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     verify_advances = [
         e for e in events
@@ -2772,7 +2765,7 @@ def test_question_only_plan_no_nudge_terminates() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert sess.plan_steps == []
     assert len(_nudge_events(events)) == 0
@@ -2794,7 +2787,7 @@ def test_prework_clarifying_question_awaiting_no_nudge() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 0
     assert sess.status == "awaiting_user_input"
@@ -2819,7 +2812,7 @@ def test_question_after_work_started_nudges_not_awaiting() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 1
     assert not any(e.event == "awaiting_user_input" for e in events)
@@ -2845,7 +2838,7 @@ def test_agent_live_plan_continuation_end_to_end() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 1
     assert sess.status == "completed"
@@ -2872,7 +2865,7 @@ def test_followup_re_entry_clears_plan_ledger() -> None:
 
     provider = _ScriptedProvider([_Step(content="acknowledged.", finish_reason="stop")])
     asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert sess.plan_markdown is None
     assert sess.plan_steps == []
@@ -2926,7 +2919,7 @@ def test_verify_is_complete_disarms_pending_nudges_cold_resume() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 0, "verify is_complete=True must disarm Point A"
     assert sess.status == "completed"
@@ -2999,7 +2992,7 @@ def test_source_add_backstop_wins_over_plan_nudge() -> None:
         ]
     )
     events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
     )
     assert len(_nudge_events(events)) == 0, "the backstop must win — no plan nudge after forced other"
     assert not any(
@@ -3086,7 +3079,7 @@ def test_agent_live_refuses_writer_changes_and_stages_a_database_reader(tmp_path
     )
 
     events = asyncio.run(
-        _drain(run_planner_session(session=_make_live_session(flow), flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=_make_live_session(flow), flow=flow, provider=provider))
     )
 
     rejected = {ev.payload["id"]: ev.payload["reason"] for ev in events if ev.event == "tool_call_rejected"}
@@ -3116,7 +3109,7 @@ def test_agent_live_stages_a_code_node_instead_of_applying_it(monkeypatch: pytes
 
     session = _make_live_session(flow)
     events = asyncio.run(
-        _drain(run_planner_session(session=session, flow=flow, provider=provider, scheduler=_no_wait_scheduler()))
+        _drain(run_planner_session(session=session, flow=flow, provider=provider))
     )
 
     assert [ev.payload for ev in events if ev.event == "tool_call_rejected"] == []

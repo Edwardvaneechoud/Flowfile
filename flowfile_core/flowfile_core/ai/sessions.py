@@ -173,6 +173,8 @@ class AgentSession(BaseModel):
     user_prompt: str
     surface: PlannerSurface = "agent_staged"
     samples_mode: SamplesMode = "off"
+    # Whether the flow's context may carry data values; the start route sets it (``data_rule.may_send_values``).
+    send_values: bool = True
     provider_name: str
     model_name: str | None = None
     snapshot: GraphSnapshot

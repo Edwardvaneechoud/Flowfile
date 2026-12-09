@@ -53,12 +53,16 @@ def fenced(code: str, lang: str = "python") -> str:
 
 
 class _Reply:
+    usage = None
+
     def __init__(self, content: str) -> None:
         self.content = content
 
 
 class StubProvider:
     """Answers each ``chat`` with the next scripted reply and records the messages it saw."""
+
+    name = "stub"
 
     def __init__(self, *replies: str) -> None:
         self.replies = list(replies)
@@ -394,7 +398,7 @@ def _post(client: TestClient, flow_id: int, **body: Any):
 
 
 def test_route_code_mode_returns_the_code(registered_flow, client_for, monkeypatch):
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(LINEAR)))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(LINEAR)))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id, mode="code")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -403,7 +407,7 @@ def test_route_code_mode_returns_the_code(registered_flow, client_for, monkeypat
 
 def test_route_code_mode_failure_carries_line_and_code(registered_flow, client_for, monkeypatch):
     bad = fenced(f'{IMPORT}\nx = ff.read_csv("a.csv").collect()')
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(bad, bad))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(bad, bad))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id, mode="code")
     assert response.status_code == 422
     detail = response.json()["detail"]
@@ -413,14 +417,14 @@ def test_route_code_mode_failure_carries_line_and_code(registered_flow, client_f
 
 def test_route_default_mode_is_still_the_json_path(registered_flow, client_for, monkeypatch):
     spec = '{"nodes": [{"id": "a", "type": "manual_input", "settings": {"raw_data_format": {"columns": [{"name": "x", "data_type": "Int64"}], "data": [[1]]}}}], "edges": []}'
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(spec))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(spec))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id)
     assert response.status_code == 200, response.text
     assert response.json()["rationale"] == "Generated flow (simple mode)"
 
 
 def test_route_refuses_a_flow_open_only_in_another_session(registered_flow, client_for, monkeypatch):
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(LINEAR)))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(LINEAR)))
     response = _post(client_for(PydanticUser(id=3, username="other")), registered_flow.flow_id, mode="code")
     assert response.status_code == 422 and "not found" in response.json()["detail"]
 
@@ -429,7 +433,7 @@ def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, 
     """The notebook's plan/push are admin-only outside electron; Simple build is not, because the pre-scan keeps
     every grant-less catalog lookup out of reach."""
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(JOIN)))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(JOIN)))
     user = PydanticUser(id=2, username="plain", is_admin=False)
     response = _post(client_for(user), registered_flow.flow_id, mode="code")
     assert response.status_code == 200, response.text
