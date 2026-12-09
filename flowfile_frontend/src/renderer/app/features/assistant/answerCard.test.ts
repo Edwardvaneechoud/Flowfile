@@ -83,10 +83,20 @@ describe("notesOf and claimsText", () => {
           { kind: "retry", text: "The first try matched no rows. Changed since: filter removed." },
           { kind: "metric_reading", text: "Read as: revenue, where region = west." },
           { kind: "ties", text: "" },
+          { kind: "empty", text: "No rows are left after the filter, so the count is 0." },
+          { kind: "period", text: "The orders run from 3 January 2025 to 28 June 2025." },
         ],
       }),
     );
-    expect(notes.map((note) => note.warning)).toEqual([true, false, true, true, false]);
+    expect(notes.map((note) => note.warning)).toEqual([
+      true,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+    ]);
     expect(notesOf(answer({}))).toEqual([]);
 
     expect(claimsText(["revenue"])).toBe("Says it used the metric revenue");

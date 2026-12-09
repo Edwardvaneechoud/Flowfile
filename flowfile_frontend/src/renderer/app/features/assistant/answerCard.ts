@@ -84,8 +84,8 @@ export function claimsText(claims: AssistantTask["claims"]): string {
 }
 
 // Notes that change what the number covers: a row limit, a join that multiplies rows, a retry, an
-// assumption the code made.
-const WARNING_NOTES = new Set(["rows", "fan_out", "retry", "assumption"]);
+// assumption the code made, a count of 0 left by an empty step. Any other kind is a plain line.
+const WARNING_NOTES = new Set(["rows", "fan_out", "retry", "assumption", "empty"]);
 
 export interface ShownNote {
   text: string;

@@ -4,6 +4,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";
+import { isSent } from "../features/ai/frame/sentLine";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -69,7 +70,14 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       content: `Explain and fix the failed run of ${nodeLabel}.`,
     });
     const explanation = result.task.model_said?.text;
-    if (explanation) aiStore.appendMessages({ role: "assistant", content: explanation });
+    if (explanation) {
+      aiStore.appendMessages({
+        role: "assistant",
+        content: explanation,
+        answeredBy: { provider: result.task.provider, model: result.task.model },
+        sent: isSent(result.task.sent) ? result.task.sent : null,
+      });
+    }
     run.phase = "fixing";
     const agentStore = useAiAgentStore();
     await agentStore.start({

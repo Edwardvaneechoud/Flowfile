@@ -497,7 +497,8 @@ describe("useAiStore - a node action asks its own model", () => {
 });
 
 describe("useAiStore - an earlier reply goes only if written with no values", () => {
-  // Explain ran on the on-device model before the switch was turned off, and was shown values.
+  const valuesSent = { level: "values" as const, sources: [], facts: {}, calls: [] };
+  // On the on-device model: Explain before the switch went off was shown values, the next reply was not.
   const trail = (): ChatMessage[] => [
     { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
     {
@@ -506,19 +507,21 @@ describe("useAiStore - an earlier reply goes only if written with no values", ()
       role: "assistant",
       content: "It holds ROWCANARY-71 and 42.",
       answeredBy: { provider: "local", model: "qwen-4b" },
+      sent: valuesSent,
     },
     {
       id: 3,
       createdAt: 3,
       role: "assistant",
       content: "Add a sort next.",
-      answeredBy: { provider: "anthropic", model: "claude-sonnet-4-6" },
+      answeredBy: { provider: "local", model: "qwen-4b" },
+      sent: { ...valuesSent, level: "structure" },
     },
   ];
   const sentTexts = (call: number): string[] =>
     mockSymbols.streamChat.mock.calls[call][0].messages.map((m: { content: string }) => m.content);
 
-  it("leaves its replies out of a cloud request with the switch off, and keeps them with it on", async () => {
+  it("with the switch off keeps an on-device reply written with no values and leaves out one written with them", async () => {
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
@@ -542,34 +545,36 @@ describe("useAiStore - an earlier reply goes only if written with no values", ()
     ]);
   });
 
-  it("with the switch off leaves out a reply with no mark and one whose record says values went", async () => {
+  it("with the switch off leaves out a reply with no record of what was sent and one whose record says values went", async () => {
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
     const store = _withProvider();
     store.setMode("chat");
     useAiSettingsStore().setShareData(false);
-    const valuesSent = {
-      level: "values" as const,
-      sources: [],
-      facts: {},
-      calls: [],
-    };
     store.messages = [
       { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
       // Saved before replies named who answered.
       { id: 2, createdAt: 2, role: "assistant", content: "It holds OLDCANARY-71." },
+      // Saved before replies carried what was sent.
       {
         id: 3,
         createdAt: 3,
+        role: "assistant",
+        content: "It holds NAMEDCANARY-5.",
+        answeredBy: { provider: "anthropic", model: "claude-sonnet-4-6" },
+      },
+      {
+        id: 4,
+        createdAt: 4,
         role: "assistant",
         content: "The top city is VALCANARY-9.",
         answeredBy: { provider: "openai", model: "gpt-6-luna" },
         sent: valuesSent,
       },
       {
-        id: 4,
-        createdAt: 4,
+        id: 5,
+        createdAt: 5,
         role: "assistant",
         content: "Add a sort next.",
         answeredBy: { provider: "anthropic", model: "claude-sonnet-4-6" },
@@ -587,7 +592,10 @@ describe("useAiStore - Fix with AI shows the error and sends a sentence", () => 
   it("keeps the whole error on screen and sends only the short turn with the next request", async () => {
     mockSymbols.streamRunFailureExplanation.mockImplementation(async (_body, handlers) => {
       handlers.onChunk("The filter compares text with a number.");
-      handlers.onDone("stop", { recordId: null, sent: null });
+      handlers.onDone("stop", {
+        recordId: null,
+        sent: { level: "structure", sources: [], facts: {}, calls: ["explain"] },
+      });
     });
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");

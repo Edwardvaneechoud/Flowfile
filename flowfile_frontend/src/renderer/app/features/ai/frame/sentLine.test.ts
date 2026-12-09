@@ -29,6 +29,14 @@ describe("sentLine", () => {
     expect(sentLine({ ...structure, facts: {} })).toBe(
       "Names and types sent, no values · 1 column kept back",
     );
+    // Facts left out for naming a kept-back column are counted beside the columns, never as sent.
+    expect(sentLine({ ...structure, facts: { metrics: ["revenue"], kept_back: 2 } })).toBe(
+      "Names and types sent, no values outside the approved facts · 1 column kept back · " +
+        "2 facts kept back · approved facts sent: the metric revenue",
+    );
+    expect(sentLine({ ...structure, facts: { kept_back: 0 } })).toBe(
+      "Names and types sent, no values · 1 column kept back",
+    );
 
     const values: Sent = {
       level: "values",

@@ -21,6 +21,8 @@ export interface SentFacts {
   metrics?: string[];
   instructions?: number;
   other_names?: number;
+  /** Facts left out because they name a column kept back; absent when none were. */
+  kept_back?: number;
 }
 
 /** What was sent, as core's record keeps it (`ai/record.py`'s `Sent`). */
@@ -52,10 +54,11 @@ function factsText(facts: SentFacts): string | null {
   return parts.length > 0 ? `approved facts sent: ${parts.join(", ")}` : null;
 }
 
-/** The parts of the line, each in lower case: what went, columns kept back, the facts used. */
+/** The parts of the line, each in lower case: what went, columns and facts kept back, the facts used. */
 export function sentParts(sent: Sent): string[] {
   const parts: string[] = [];
   const facts = factsText(sent.facts ?? {});
+  const keptFacts = sent.facts?.kept_back ?? 0;
   const sampled = sent.sources.reduce((n, s) => n + (s.rows_sampled || 0), 0);
   if (sent.level === "nothing") parts.push("nothing about your data was sent");
   // Approved facts go whatever the switch says, and a fact can hold a value.
@@ -69,6 +72,7 @@ export function sentParts(sent: Sent): string[] {
   else parts.push("names, types and values sent");
   const kept = sent.sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);
   if (kept > 0) parts.push(`${plural(kept, "column")} kept back`);
+  if (keptFacts > 0) parts.push(`${plural(keptFacts, "fact")} kept back`);
   if (facts) parts.push(facts);
   return parts;
 }

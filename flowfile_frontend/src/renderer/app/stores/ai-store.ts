@@ -21,11 +21,7 @@ import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
-import {
-  LOCAL_PROVIDER_ID,
-  generateFlow,
-  isGenerateFlowFailure,
-} from "../views/AiSettingsView/localModelApi";
+import { generateFlow, isGenerateFlowFailure } from "../views/AiSettingsView/localModelApi";
 import { acceptDiff } from "../services/aiDiffClient";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -180,8 +176,12 @@ export const useAiStore = defineStore("ai", () => {
     message.verdictNote = note;
   };
 
-  /** Add turns to the chat trail from outside the store; ids come from the store's own counter. */
-  const appendMessages = (...turns: Pick<ChatMessage, "role" | "content">[]): void => {
+  /** Add turns to the chat trail from outside the store; ids come from the store's own counter. A
+   * reply may name who answered and what was sent, which decides whether a later request carries it. */
+  const appendMessages = (
+    ...turns: (Pick<ChatMessage, "role" | "content"> &
+      Partial<Pick<ChatMessage, "answeredBy" | "sent">>)[]
+  ): void => {
     for (const turn of turns) {
       messages.value.push({ ...turn, id: nextMessageId(), createdAt: Date.now() });
     }
@@ -539,12 +539,9 @@ export const useAiStore = defineStore("ai", () => {
     }
   };
 
-  /** A reply written with no data values: it names who answered, that was not the on-device model,
-   * and its own record does not say values went. A trail kept from before has no such marks. */
-  const _writtenWithoutValues = (m: ChatMessage): boolean => {
-    const provider = m.answeredBy?.provider;
-    return !!provider && provider !== LOCAL_PROVIDER_ID && m.sent?.level !== "values";
-  };
+  /** A reply whose own record says no data values went, whichever model wrote it. A trail kept from
+   * before replies carried a record has none, so it stays out. */
+  const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
 
   /** The earlier turns a request may carry: settled, non-empty ones; with the switch off, of the
    * replies only those written with no values, whichever model the request goes to. */
