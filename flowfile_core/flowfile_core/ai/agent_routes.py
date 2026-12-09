@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -49,6 +50,7 @@ from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import record, sessions
+from flowfile_core.ai.agents import one_call
 from flowfile_core.ai.agents.planner import (
     DEFAULT_MAX_RETRIES_PER_STEP,
     DEFAULT_MAX_TOKENS,
@@ -64,6 +66,7 @@ from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.place_record import Opened, close_record, fail_record, open_record, source
 from flowfile_core.ai.providers.base import Provider
 from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
+from flowfile_core.ai.providers.strength import strength_of
 from flowfile_core.ai.replay_buffer import default_replay_buffer
 from flowfile_core.ai.streaming import (
     make_streaming_response,
@@ -191,16 +194,75 @@ def _agent_provider(db: Session, user_id: int, name: str | None, model: str | No
 _RUN_ENDS = frozenset({"complete", "awaiting_user_input", "error", "abort", "paused"})
 
 
-def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage) -> record.Sent:
+@dataclass
+class _Run:
+    """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, and
+    that path's model calls before it did."""
+
+    path: str | None = None
+    reason: str | None = None
+    one_call_calls: int = 0
+
+
+def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
+    """A staged run with a strong model and no picked steps tries the one-call path first."""
+    return (
+        session.surface == "agent_staged"
+        and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
+        and not session.selected_node_ids
+    )
+
+
+async def _agent_events(
+    *,
+    session: sessions.AgentSession,
+    flow,
+    provider: Provider,
+    max_tokens: int,
+    max_retries_per_step: int,
+    usage: record.Usage,
+    run: _Run,
+    one_call_allowed: bool = True,
+) -> AsyncIterator[PlannerEvent]:
+    """The run's events: the one-call path when the run and the canvas allow it, else the staged agent; a fall-back
+    says why in an ``info`` event first. The path that serves the run is kept on the session for its follow-up."""
+    if one_call_allowed and _takes_one_call(session, provider):
+        try:
+            prepared = await asyncio.to_thread(one_call.prepare, flow, session)
+            run.path = session.path = "one_call"
+            async for event in one_call.run(
+                session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
+            ):
+                yield event
+            return
+        except one_call.FallBack as fallback:
+            run.reason = fallback.reason
+            run.one_call_calls = usage["calls"]
+            logger.info("agent.one_call session=%s fell back: %s", session.session_id[:8], fallback.reason)
+            yield PlannerEvent(event="info", payload={"message": fallback.reason, "session_id": session.session_id})
+    run.path = session.path = "staged" if session.surface == "agent_staged" else None
+    async for event in run_planner_session(
+        session=session,
+        flow=flow,
+        provider=provider,
+        max_tokens=max_tokens,
+        max_retries_per_step=max_retries_per_step,
+        usage=usage,
+    ):
+        yield event
+
+
+def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage, run: _Run) -> record.Sent:
     """What a run sent: the flow's nodes and their settings (with their data when values may go), and Live's rows
     after each step it applied."""
     applied = bool(session.applied_results)
     values = (had_nodes and session.send_values) or (applied and send_data_allowed())
     shown = had_nodes or applied
+    one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
     return record.Sent(
         level="values" if values else "structure" if shown else "nothing",
         sources=[source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow")] if shown else [],
-        calls=[session.surface] * usage["calls"],
+        calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
     )
 
 
@@ -232,19 +294,21 @@ async def _recorded_run(
     session: sessions.AgentSession,
     flow,
     usage: record.Usage,
+    run: _Run | None = None,
 ) -> AsyncIterator[PlannerEvent]:
     """The run's events, its record ended by the event that ends the run.
 
     The record holds the staged change's ``diff_id`` before the closing event goes out, so accepting or rejecting it
-    is noted on the row; ``record_id`` rides on the closing event.
+    is noted on the row; ``record_id`` rides on the closing event, with the path and, after a fall-back, its reason.
     """
+    run = run or _Run()
     had_nodes = bool(flow.nodes)
     ended = False
     try:
         async for event in events:
             if not ended and event.event in _RUN_ENDS:
                 ended = True
-                event = await _end_run(event, opened, session, flow, had_nodes, usage)
+                event = await _end_run(event, opened, session, flow, had_nodes, usage, run)
             yield event
     finally:
         if not ended:
@@ -258,6 +322,7 @@ async def _end_run(
     flow,
     had_nodes: bool,
     usage: record.Usage,
+    run: _Run,
 ) -> PlannerEvent:
     payload: dict[str, Any] = dict(event.payload)
     if event.event in ("complete", "awaiting_user_input"):
@@ -270,11 +335,18 @@ async def _end_run(
             "stopped_early": bool(payload.get("stopped_early")),
             "question": event.event == "awaiting_user_input",
         }
+        if run.reason is not None:
+            payload["fallback_reason"] = run.reason
+            payload.setdefault("path", "staged")
+        if session.surface == "agent_staged":
+            state["path"] = run.path or "staged"
+            if run.reason is not None:
+                state["fallback_reason"] = run.reason
         await asyncio.to_thread(
             close_record,
             opened,
             outcome="proposed" if diff_id else "answered",
-            sent=_run_sent(flow, session, had_nodes, usage),
+            sent=_run_sent(flow, session, had_nodes, usage, run),
             usage=usage,
             state=state,
             diff_id=diff_id,
@@ -442,16 +514,18 @@ async def agent_start(
     )
     opened = await _open_run(current_user.id, session, provider, "start", body.prompt, body.send_values)
     usage = record.Usage()
-    events = run_planner_session(
+    run = _Run()
+    events = _agent_events(
         session=session,
         flow=flow,
         provider=provider,
         max_tokens=body.max_tokens,
         max_retries_per_step=body.max_retries_per_step,
         usage=usage,
+        run=run,
     )
     sse = planner_events_sse(
-        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage, run=run),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -547,6 +621,10 @@ async def agent_followup(
        entry path drops the previous diff bookkeeping, re-snapshots the
        graph, and re-enters the loop with the appended message.
 
+    A session the one-call path served (``session.path``) holds no planner messages: its follow-up becomes the
+    run's request (:func:`_restart_request`) and goes through the same path choice as a start. Every other session
+    follows up on the staged agent.
+
     Reuses the same SSE event types as ``/start`` / ``/resume`` so frontend
     consumers need no new handlers.
 
@@ -575,13 +653,17 @@ async def agent_followup(
     # The provider and model the session was opened with, as /resume does.
     provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
+    restarted = session.path == "one_call"
     try:
-        inject_followup_message(
-            session,
-            action=body.action,
-            message=body.message,
-            rejected_diff_id=body.rejected_diff_id,
-        )
+        if restarted:
+            _restart_request(session, flow, body)
+        else:
+            inject_followup_message(
+                session,
+                action=body.action,
+                message=body.message,
+                rejected_diff_id=body.rejected_diff_id,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -597,9 +679,19 @@ async def agent_followup(
 
     opened = await _open_run(current_user.id, session, provider, body.action, body.message)
     usage = record.Usage()
-    events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
+    run = _Run()
+    events = _agent_events(
+        session=session,
+        flow=flow,
+        provider=provider,
+        max_tokens=DEFAULT_MAX_TOKENS,
+        max_retries_per_step=DEFAULT_MAX_RETRIES_PER_STEP,
+        usage=usage,
+        run=run,
+        one_call_allowed=restarted,
+    )
     sse = planner_events_sse(
-        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage, run=run),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -607,6 +699,27 @@ async def agent_followup(
         replay_after_event_id=last_event_id,
     )
     return make_streaming_response(sse)
+
+
+def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRequest) -> None:
+    """A follow-up of a run the one-call path served: the person's message, or after a rejected change the first
+    request and their reason, becomes the run's request, on a fresh snapshot with no change staged."""
+    if body.action == "user_message":
+        request = (body.message or "").strip()
+        if not request:
+            raise ValueError("user_message followup requires a non-empty message")
+    else:
+        note = (body.message or "").strip().rstrip(".") or "none given"
+        request = (
+            f"{session.user_prompt}\n\nThe person rejected the last proposed change. Their reason: {note}. "
+            "Propose a different change."
+        )
+    session.user_prompt = request
+    session.snapshot = sessions.capture_graph_snapshot(flow)
+    session.diff_id = None
+    session.rationale = None
+    session.status = "running"
+    session.touch()
 
 
 @router.post("/agent/{session_id}/abort", tags=["ai"])

@@ -172,6 +172,8 @@ class AgentSession(BaseModel):
     user_id: int
     user_prompt: str
     surface: PlannerSurface = "agent_staged"
+    # The path that served the last run; None (an older session, another surface) follows up on the staged agent.
+    path: Literal["one_call", "staged"] | None = None
     samples_mode: SamplesMode = "off"
     # Whether the flow's context may carry data values; the start route sets it (``data_rule.may_send_values``).
     send_values: bool = True

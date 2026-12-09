@@ -34,7 +34,10 @@ def require_notebook_sync(current_user=Depends(get_current_active_user)):
     runner without this gate: its pre-scan (``ai/local_model/code_build.py``) refuses every call that could
     reach a stored resource, and where sharing is enabled a canvas holding such a node is not sent along as
     context, so none of those lookups can happen there. Widening that dialect to catalog readers means adding
-    the grant check or this gate first.
+    the grant check or this gate first. The canvas agent's one-call path (``ai/agents/one_call.py``) is a second
+    caller without this gate, for the same reason: the model's script passes the same pre-scan, and a canvas
+    holding a node the code path may not touch, or a cell the pre-scan refuses, never reaches the runner, in
+    any mode.
     """
     return sharing.require_admin_when_shared(current_user, "Admin privileges required")
 
