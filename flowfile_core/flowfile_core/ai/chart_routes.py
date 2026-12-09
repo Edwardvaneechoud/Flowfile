@@ -3,7 +3,7 @@
 Mounted under ``/ai`` (feature flag from the parent router). The table is read through a
 ``CatalogService`` built with the caller's ``AccessResolver``, so a table the caller may
 not read is refused (403/404, as the catalog refuses it) before any model call. Provider
-resolution is ``node_codegen_routes``'s, with its 404 and 409. Both read the database in one
+resolution is ``call.resolve``'s, with its 404 and 409 ``AI_NOT_SET_UP``. Both read the database in one
 thread, on a session closed before the model call, so the call holds no connection and the
 event loop does no database work. Everything after that is a 200: a provider failure, a
 timeout or an answer that still fails after the retry comes back ``degraded`` with a stable
@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_profile import TableProfile, private_warning, profile_table, render_profile
 from flowfile_core.ai.chart_request import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -29,7 +30,6 @@ from flowfile_core.ai.chart_request import (
     generate_chart,
 )
 from flowfile_core.ai.feature_flag import send_data_allowed
-from flowfile_core.ai.node_codegen_routes import _ensure_known_provider, _resolve_provider
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 
@@ -78,7 +78,7 @@ def _table_and_provider(user: Any, body: GenerateChartRequest):
     """The readable table and the provider, read on one session that is closed before the model call."""
     with get_db_context() as db:
         table = _readable_table(db, user, body.table_id)
-        provider = _resolve_provider(db, user.id, body.provider, model=body.model, surface=SURFACE)
+        provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=SURFACE)
     return table, provider
 
 
@@ -125,7 +125,6 @@ async def generate_chart_route(
 
     Soft failures (timeout, provider error, unusable answer) return 200 + ``degraded``.
     """
-    _ensure_known_provider(body.provider)
     table, provider = await asyncio.to_thread(_table_and_provider, current_user, body)
 
     share_values = body.send_values and send_data_allowed()

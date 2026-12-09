@@ -28,7 +28,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import audit, intent_router
+from flowfile_core.ai import audit, call, intent_router
 from flowfile_core.ai import intent_router_routes as routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.intent_router import IntentClassification
@@ -74,7 +74,7 @@ def patch_get_configured_provider(
     def _factory(*_args: Any, **_kwargs: Any) -> _FakeProvider:
         return fake
 
-    monkeypatch.setattr(routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(call, "get_configured_provider", _factory)
     yield fake
 
 
@@ -350,7 +350,7 @@ def test_route_unconfigured_returns_409(
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
     response = authed_client.post(
         "/ai/route",
         json={
@@ -359,7 +359,7 @@ def test_route_unconfigured_returns_409(
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 def test_route_disabled_returns_503(

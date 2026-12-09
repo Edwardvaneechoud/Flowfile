@@ -56,7 +56,6 @@ from flowfile_core.ai.intent_router import (
     verdict_for,
 )
 from flowfile_core.ai.providers.base import ChatResponse, Message, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 
 # Fakes
@@ -89,6 +88,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.last_call_kwargs = {
             "messages": messages,
@@ -112,16 +112,6 @@ class _FakeProvider:
         raise AssertionError("stream() should not be called by intent_router")
 
 
-def _scheduler() -> RateLimitScheduler:
-    """Fresh scheduler whose clock is monotonic-zero so the RPM window never
-    blocks tests; ``sleep`` is a no-op for the same reason."""
-
-    return RateLimitScheduler(
-        time_source=lambda: 0.0,
-        sleep=lambda *_a, **_k: asyncio.sleep(0),
-    )
-
-
 def _payload(kind: str, confidence: float, reason: str) -> str:
     return json.dumps({"kind": kind, "confidence": confidence, "reason": reason})
 
@@ -135,7 +125,6 @@ async def test_classify_intent_calls_llm_with_user_message() -> None:
     classification = await classify_intent(
         "what does this flow do",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == pytest.approx(0.9)
@@ -162,7 +151,6 @@ async def test_classify_intent_history_is_forwarded_to_llm() -> None:
         "can you implement?",
         history=history,
         provider=provider,
-        scheduler=_scheduler(),
     )
 
     sent = provider.last_call_kwargs["messages"]
@@ -197,7 +185,6 @@ async def test_classify_intent_history_is_bounded() -> None:
         "follow-up",
         history=history,
         provider=provider,
-        scheduler=_scheduler(),
     )
 
     sent = provider.last_call_kwargs["messages"]
@@ -224,7 +211,6 @@ async def test_classify_intent_promotes_build_with_history() -> None:
             Message(role="assistant", content="Add a group_by node grouping on city ..."),
         ],
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -242,7 +228,6 @@ async def test_classify_intent_promotes_polite_imperative_without_history() -> N
     classification = await classify_intent(
         "can you add a sort node on the customer column?",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -256,7 +241,6 @@ async def test_classify_intent_promotes_directive_phrasing_without_history() -> 
     classification = await classify_intent(
         "I want you to remove the filter",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -270,7 +254,6 @@ async def test_classify_intent_promotes_bare_imperative_with_target_without_hist
     classification = await classify_intent(
         "implement a left join between users and orders",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -304,7 +287,6 @@ async def test_classify_intent_falls_back_on_timeout() -> None:
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert classification.kind == "chat"
@@ -318,7 +300,6 @@ async def test_classify_intent_falls_back_on_provider_error() -> None:
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 0.0
@@ -331,7 +312,6 @@ async def test_classify_intent_falls_back_on_malformed_json() -> None:
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 0.0
@@ -345,7 +325,6 @@ async def test_classify_intent_strips_markdown_fences() -> None:
     classification = await classify_intent(
         "what does this flow do",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == pytest.approx(0.7)
@@ -358,7 +337,6 @@ async def test_classify_intent_handles_empty_message() -> None:
     classification = await classify_intent(
         "   \n\t",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 1.0

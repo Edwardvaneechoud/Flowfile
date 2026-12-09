@@ -68,7 +68,7 @@ _PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
 class ProviderNotConfiguredError(RuntimeError):
     """Raised when no credential row exists and no env-var fallback is available.
 
-    Also raised, with its own ``message``, for a stored ``api_base`` this server will not use.
+    Also raised, with its own ``message`` (kept as ``.message``), for a stored ``api_base`` this server will not use.
     """
 
     def __init__(self, provider: str, message: str | None = None) -> None:
@@ -80,6 +80,7 @@ class ProviderNotConfiguredError(RuntimeError):
             )
         )
         self.provider = provider
+        self.message = message
 
 
 def detect_env_fallback(provider: str) -> bool:

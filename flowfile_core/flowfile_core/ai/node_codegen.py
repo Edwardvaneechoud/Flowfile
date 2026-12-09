@@ -14,18 +14,16 @@ at module load.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.json_payload import parse_json_payload as _parse_json_payload
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -139,37 +137,6 @@ def _build_messages(*, rendered_context: str, node_type: str, prompt: str) -> li
     ]
 
 
-async def _call_provider_for_json(
-    *,
-    provider: Provider,
-    messages: list[Message],
-    timeout: float,
-    scheduler: RateLimitScheduler | None,
-) -> tuple[str | None, str | None]:
-    """Call ``provider.chat`` in JSON-mode with a hard timeout; no retries.
-    Returns ``(content, error_reason)``."""
-    sched = scheduler or default_scheduler()
-
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=messages,
-                tools=None,
-                max_tokens=_MAX_TOKENS,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
-    try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        return None, "timeout"
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("node code generation provider call failed: %s", exc, exc_info=False)
-        return None, "provider_error"
-    return content, None
-
-
 def _strip_code_fences(code: str) -> str:
     """Defensively remove a leading ```lang line and trailing ``` if the model
     wrapped the snippet in a markdown fence inside the JSON string."""
@@ -199,8 +166,8 @@ async def generate_node_code(
     node_type: str,
     prompt: str,
     provider: Provider,
+    user_id: int | None = None,
     samples_mode: str = "off",
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> NodeCodeGenerationResponse:
     """Turn a plain-English request into a code snippet for a code-bearing node.
@@ -213,20 +180,18 @@ async def generate_node_code(
 
     ctx = render_prompt_context(flow, [node_id], surface="explain", samples_mode=samples_mode)
 
-    content, err = await _call_provider_for_json(
-        provider=provider,
-        messages=_build_messages(rendered_context=ctx.user, node_type=node_type, prompt=text),
-        timeout=timeout,
-        scheduler=scheduler,
-    )
-    if err is not None:
-        _record(provider, started, err)
-        return NodeCodeGenerationResponse(degraded=True, reason=err)
-
-    payload, parse_err = _parse_json_payload(content)
-    if parse_err is not None:
-        _record(provider, started, parse_err)
-        return NodeCodeGenerationResponse(degraded=True, reason=parse_err)
+    try:
+        payload = await ask_json(
+            provider,
+            _build_messages(rendered_context=ctx.user, node_type=node_type, prompt=text),
+            surface=SURFACE,
+            user_id=user_id,
+            max_tokens=_MAX_TOKENS,
+            timeout=timeout,
+        )
+    except ModelUnavailable as exc:
+        _record(provider, started, exc.reason)
+        return NodeCodeGenerationResponse(degraded=True, reason=exc.reason)
 
     try:
         parsed = _CodeLLMOutput.model_validate(payload)

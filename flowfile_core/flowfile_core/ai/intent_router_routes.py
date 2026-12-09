@@ -10,10 +10,9 @@ is off and auto-promote is on. The verdict in the response
 (``"chat"`` or ``"agent"``) tells the frontend which backend surface
 to dispatch to.
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows +
-env-var fallback + surface-keyed model defaults are honoured the same
-way the chat / agent surfaces do. The classifier runs at the
+Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
+rows + env-var fallback + surface-keyed model defaults are honoured the
+same way the other single-shot surfaces do. The classifier runs at the
 ``intent_classifier`` surface (Haiku-class on every provider that maps
 it) — see :data:`flowfile_core.ai.intent_router.SURFACE`. Dedicated
 surface key (not borrowing ``settings_autocomplete``) so audit log
@@ -22,8 +21,7 @@ filtering and future model tuning treat the two as independent.
 Failure modes:
 
 * ``404`` — unknown provider name.
-* ``409`` — provider not configured (no BYOK row + no env-var
-  fallback + not Ollama).
+* ``409`` — ``AI_NOT_SET_UP``: the provider named cannot answer.
 * ``422`` — Pydantic validation (empty ``message``, missing
   ``provider``, etc.).
 * ``503`` — ``FEATURE_FLAG_AI`` off (inherited from the parent
@@ -42,12 +40,12 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai import audit
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.intent_router import (
     SURFACE,
     IntentClassification,
@@ -57,12 +55,7 @@ from flowfile_core.ai.intent_router import (
     now_ms,
     verdict_for,
 )
-from flowfile_core.ai.providers import (
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
+from flowfile_core.ai.providers import Message
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -120,14 +113,6 @@ class RouteResponse(BaseModel):
     confidence: float
     reason: str
     latency_ms: int
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
 
 
 def _emit_audit(
@@ -188,22 +173,7 @@ async def route_message(
     ``reason`` + an undo affordance).
     """
 
-    _ensure_known_provider(body.provider)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface="intent_classifier",
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
     history_messages: list[Message] | None = None
     if body.history:
@@ -214,6 +184,7 @@ async def route_message(
         body.message,
         history=history_messages,
         provider=provider,
+        user_id=current_user.id,
     )
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification)

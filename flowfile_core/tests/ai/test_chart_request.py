@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import chart_profile, chart_routes, node_codegen_routes
+from flowfile_core.ai import call, chart_profile, chart_routes
 from flowfile_core.ai import chart_request as cr
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.chart_request import (
@@ -33,7 +33,6 @@ from flowfile_core.ai.chart_request import (
     review_chart,
 )
 from flowfile_core.ai.providers.base import ChatResponse
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
@@ -80,10 +79,6 @@ class ScriptedProvider:
         return ChatResponse(model=self.model, content=self.replies.pop(0))
 
 
-def _scheduler() -> RateLimitScheduler:
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
-
-
 def _answer(chart: Any, title: str = "Revenue by region", explanation: str = "Total per region.") -> str:
     return json.dumps({"chart": chart, "title": title, "explanation": explanation})
 
@@ -95,7 +90,6 @@ async def _generate(provider: ScriptedProvider, **kwargs: Any):
         profile_text='Table "sales": 10 columns.',
         provider=provider,
         user_id=7,
-        scheduler=_scheduler(),
         **kwargs,
     )
 
@@ -580,7 +574,9 @@ def authed_client() -> Iterator[TestClient]:
 
 
 def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -> None:
-    monkeypatch.setattr(chart_routes, "_resolve_provider", lambda *_a, **_kw: provider)
+    """The first provider the person configured answers with ``provider``."""
+    monkeypatch.setattr(call, "_configured", lambda *_a: True)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
 
 def test_route_generates_a_chart_from_the_profile(
@@ -710,7 +706,8 @@ def test_route_reads_the_database_off_the_event_loop_on_a_closed_session(
         return await ScriptedProvider.chat(provider, *args, **kwargs)
 
     monkeypatch.setattr(chart_routes, "_readable_table", _table)
-    monkeypatch.setattr(chart_routes, "_resolve_provider", _provider)
+    monkeypatch.setattr(call, "_configured", lambda *_a: True)
+    monkeypatch.setattr(call, "get_configured_provider", _provider)
     monkeypatch.setattr(provider, "chat", _chat)
     resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
     assert resp.status_code == 200, resp.text
@@ -748,7 +745,8 @@ def test_route_409_when_no_provider_is_configured(
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(node_codegen_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "_local_status", lambda: (False, False))
     resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "x"})
     assert resp.status_code == 409
 
@@ -823,7 +821,6 @@ def test_prompt_log_records_the_chart_surface(tmp_path: Path, monkeypatch: pytes
                 profile_text="Table",
                 provider=provider,
                 user_id=42,
-                scheduler=_scheduler(),
             )
         )
     finally:

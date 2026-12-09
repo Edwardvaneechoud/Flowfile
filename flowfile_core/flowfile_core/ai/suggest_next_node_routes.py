@@ -11,8 +11,8 @@ Single endpoint:
   result; SSE handshake overhead isn't worth it for a sub-4s call.
 
 The provider call lives in :mod:`flowfile_core.ai.suggest_next_node`;
-this module is the thin route surface that resolves the flow + BYOK
-provider and maps errors onto HTTP status codes.
+this module is the thin route surface that resolves the flow + provider
+(:func:`flowfile_core.ai.call.resolve`) and maps errors onto HTTP status codes.
 """
 
 from __future__ import annotations
@@ -22,12 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
-from flowfile_core.ai.providers import (
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.suggest_next_node import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_SUGGESTIONS,
@@ -57,40 +52,11 @@ class SuggestNextNodeRequest(BaseModel):
     timeout: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0.0, le=60.0)
 
 
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
-
-
 def _resolve_flow(flow_id: int, user_id: int):
     flow = flow_file_handler.get_flow(flow_id, user_id)
     if flow is None:
         raise HTTPException(status_code=404, detail=f"Flow {flow_id} not found")
     return flow
-
-
-def _resolve_provider(
-    db: Session,
-    user_id: int,
-    name: str,
-    *,
-    model: str | None,
-):
-    try:
-        return get_configured_provider(
-            db,
-            user_id,
-            name,
-            surface=SURFACE,
-            model=model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post(
@@ -108,7 +74,7 @@ async def suggest_next_node_route(
     Errors:
 
     * ``404`` — flow not found or provider name unknown.
-    * ``409`` — provider not configured (no BYOK row, no env-var fallback).
+    * ``409`` — ``AI_NOT_SET_UP``: the provider named cannot answer.
     * ``422`` — Pydantic validation (negative ``flow_id``, oversized
       ``intent``, ``max_suggestions`` out of range, etc.).
     * ``503`` — ``FEATURE_FLAG_AI`` is off (inherited from the parent router).
@@ -118,15 +84,15 @@ async def suggest_next_node_route(
     ``degraded=true`` and a stable ``reason`` string — the frontend silently
     hides the popover when ``degraded`` is set.
     """
-    _ensure_known_provider(body.provider)
     flow = _resolve_flow(body.flow_id, current_user.id)
-    provider = _resolve_provider(db, current_user.id, body.provider, model=body.model)
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     return await suggest_next_node(
         flow,
         body.upstream_node_id,
         provider=provider,
         intent=body.intent,
         max_suggestions=body.max_suggestions,
+        user_id=current_user.id,
         timeout=body.timeout,
     )
 

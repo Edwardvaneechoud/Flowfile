@@ -1,8 +1,9 @@
 """``POST /ai/semantic/draft``, ``/ask`` and ``/suggest``: local-first AI over a catalog semantic model.
 
-Mounted under ``/ai`` (``FEATURE_FLAG_AI`` from the parent router). The provider rule is these routes' own, not
-``node_codegen_routes._resolve_provider``: the provider the request names, then the local model when it is installed,
-else a **409** ``AI_NOT_SET_UP`` body that the UI turns into the one-click local offer. Never 401.
+Mounted under ``/ai`` (``FEATURE_FLAG_AI`` from the parent router). The provider is the one the request names, else
+the local model (both through ``call.resolve``), so with no name these routes never reach another configured provider.
+Nothing to answer with is ``call.AiNotSetUp``: a **409** ``AI_NOT_SET_UP`` body that the UI turns into the one-click
+local offer. Never 401.
 
 Database work runs in threads on sessions closed before any model call. After resolution every outcome is a 200,
 degraded ones with a ``reason``. Every call is written to the AI audit log with the rows sent to the model (always 0:
@@ -22,6 +23,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
+from flowfile_core.ai.call import AiNotSetUp, resolve
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.schemas import semantic_schema as s
@@ -30,47 +32,14 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/semantic")
 
-_NOT_SET_UP = (
-    "No AI is set up for this. Install the local model (it runs on this computer and nothing leaves it), "
-    "or add a provider in Settings → AI."
-)
 _CONFLICTS = {409: {"model": s.AiNotSetUpOut, "description": "AI_NOT_SET_UP, or SUGGEST_RUNNING (SuggestRunningOut)"}}
 
 
-class _NotSetUp(Exception):
-    def __init__(self, local_available: bool, why: str = "") -> None:
-        self.body = s.AiNotSetUpOut(message=why + _NOT_SET_UP, local_available=local_available)
-
-
-def _local_status() -> tuple[bool, bool]:
-    """``(installed, available)`` for the local model, read from disk only (no server is started)."""
-    try:
-        from flowfile_core.ai.local_model import manager
-
-        return manager.is_installed(), manager.is_available()
-    except Exception:  # noqa: BLE001
-        logger.warning("local model status could not be read", exc_info=True)
-        return False, False
-
-
 def resolve_semantic_provider(db: Any, user_id: int, name: str | None, model: str | None) -> Any:
-    """Named provider → the installed local model → ``_NotSetUp``; an unknown name is a 404."""
-    from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
-    from flowfile_core.ai.node_codegen_routes import _ensure_known_provider
+    """Named provider → the installed local model → ``AiNotSetUp``; an unknown name is a 404."""
     from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 
-    _ensure_known_provider(name)
-    installed, available = _local_status()
-    if name is None:
-        if not installed:
-            raise _NotSetUp(available)
-        return get_configured_provider(db, user_id, LOCAL_PROVIDER_ID, model=model)
-    if name == LOCAL_PROVIDER_ID and not installed:
-        raise _NotSetUp(available, "The local model is not installed yet. ")
-    try:
-        return get_configured_provider(db, user_id, name, surface="semantic", model=model)
-    except ProviderNotConfiguredError as exc:
-        raise _NotSetUp(installed or available, f"{exc} ") from None
+    return resolve(db, user_id, provider=name or LOCAL_PROVIDER_ID, model=model, surface="semantic")
 
 
 async def _with_service(user: Any, work: Callable[[Any], Any]) -> Any:
@@ -89,14 +58,18 @@ async def _with_service(user: Any, work: Callable[[Any], Any]) -> Any:
 
 
 async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
-    """The route's answer, or the 409 bodies of no AI set up and of a suggestion already running."""
+    """The route's answer, or the 409 bodies of no AI set up and of a suggestion already running.
+
+    Not set up keeps this router's top-level ``error_code`` body, with the ``detail`` every AI route answers beside it.
+    """
     from flowfile_core.catalog.semantic.activity import ActivityRunning
     from flowfile_core.routes.catalog_semantic import suggest_running
 
     try:
         return await work
-    except _NotSetUp as exc:
-        return JSONResponse(status_code=409, content=exc.body.model_dump())
+    except AiNotSetUp as exc:
+        body = s.AiNotSetUpOut(message=exc.detail["message"], local_available=exc.local_available)
+        return JSONResponse(status_code=409, content={**body.model_dump(), "detail": exc.detail})
     except ActivityRunning as exc:
         return suggest_running(exc)
 

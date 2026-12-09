@@ -35,10 +35,9 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import main
 from flowfile_core.ai import suggest_next_node as snn_mod
-from flowfile_core.ai import suggest_next_node_routes
+from flowfile_core.ai import call, suggest_next_node_routes
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import ChatResponse, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.ai.suggest_next_node import (
     _ALLOWED_NODE_TYPES,
     NextNodeSuggestionsResponse,
@@ -131,6 +130,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.last_call_kwargs = {
             "messages": messages,
@@ -152,11 +152,6 @@ class _FakeProvider:
 
     def stream(self, *_a: Any, **_kw: Any):
         raise AssertionError("stream() should not be called by suggest_next_node")
-
-
-def _scheduler() -> RateLimitScheduler:
-    """Scheduler with monotonic-zero time-source so RPM never blocks tests."""
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
 
 
 def _payload(suggestions: list[dict[str, Any]]) -> str:
@@ -269,7 +264,7 @@ async def test_drops_candidate_with_missing_column_ref() -> None:
         )
     )
 
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert isinstance(response, NextNodeSuggestionsResponse)
     assert response.degraded is False
     assert len(response.suggestions) == 1
@@ -301,7 +296,7 @@ async def test_drops_candidate_with_invalid_pydantic_settings() -> None:
         )
     )
 
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
     assert response.suggestions[0].node_type == "select"
@@ -366,7 +361,7 @@ async def test_accepts_candidate_without_flow_id_node_id() -> None:
             ]
         )
     )
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
     assert response.suggestions[0].node_type == "filter"
@@ -397,7 +392,7 @@ async def test_drops_candidate_outside_ghost_node_preset() -> None:
         )
     )
 
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
     assert response.suggestions[0].node_type == "select"
@@ -427,7 +422,7 @@ async def test_warms_cold_schema_cache_on_demand() -> None:
             ]
         )
     )
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
     assert response.suggestions[0].node_type == "filter"
@@ -444,7 +439,7 @@ async def test_degrades_on_cold_upstream() -> None:
     graph = _FakeGraph({"u1": upstream})
 
     provider = _FakeProvider(content=_payload([]))
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is True
     assert response.suggestions == []
     assert response.reason == "upstream_schema_unknown"
@@ -456,7 +451,7 @@ async def test_degrades_on_cold_upstream() -> None:
 async def test_degrades_when_upstream_missing() -> None:
     graph = _FakeGraph({})
     provider = _FakeProvider(content=_payload([]))
-    response = await suggest_next_node(graph, "missing-id", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "missing-id", provider=provider)
     assert response.degraded is True
     assert response.reason == "missing_upstream"
     assert provider.last_call_kwargs == {}
@@ -471,7 +466,6 @@ async def test_degrades_on_provider_timeout() -> None:
         graph,
         "u1",
         provider=provider,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert response.degraded is True
@@ -484,7 +478,7 @@ async def test_degrades_on_provider_error() -> None:
     upstream = _make_node("u1", predicted_schema=_columns("a"))
     graph = _FakeGraph({"u1": upstream})
     provider = _FakeProvider(raise_exc=RuntimeError("boom"))
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is True
     assert response.reason == "provider_error"
 
@@ -494,7 +488,7 @@ async def test_degrades_on_parse_error() -> None:
     upstream = _make_node("u1", predicted_schema=_columns("a"))
     graph = _FakeGraph({"u1": upstream})
     provider = _FakeProvider(content="absolutely not json")
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is True
     assert response.reason == "parse_error"
 
@@ -522,7 +516,7 @@ async def test_degrades_when_all_candidates_filtered() -> None:
             ]
         )
     )
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is True
     assert response.reason == "no_valid_suggestions"
     assert response.suggestions == []
@@ -537,7 +531,7 @@ async def test_response_format_threaded_through() -> None:
     graph = _FakeGraph({"u1": upstream})
 
     provider = _FakeProvider(content=_payload([]))
-    await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    await suggest_next_node(graph, "u1", provider=provider)
 
     assert provider.last_call_kwargs.get("response_format") == {"type": "json_object"}
     assert provider.last_call_kwargs.get("tools") is None
@@ -550,7 +544,7 @@ async def test_max_tokens_set() -> None:
     upstream = _make_node("u1", predicted_schema=_columns("a"))
     graph = _FakeGraph({"u1": upstream})
     provider = _FakeProvider(content=_payload([]))
-    await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    await suggest_next_node(graph, "u1", provider=provider)
     assert provider.last_call_kwargs.get("max_tokens") and provider.last_call_kwargs["max_tokens"] >= 256
 
 
@@ -565,7 +559,6 @@ async def test_intent_threaded_into_user_message() -> None:
         graph,
         "u1",
         provider=provider,
-        scheduler=_scheduler(),
         intent="filter to last 30 days",
     )
     user_msg = provider.last_call_kwargs["messages"][1].content
@@ -602,7 +595,6 @@ async def test_max_suggestions_caps_returned_list() -> None:
         graph,
         "u1",
         provider=provider,
-        scheduler=_scheduler(),
         max_suggestions=2,
     )
     assert response.degraded is False
@@ -628,7 +620,7 @@ async def test_markdown_fenced_json_unwrapped() -> None:
         + "\n```"
     )
     provider = _FakeProvider(content=fenced)
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
 
@@ -661,7 +653,7 @@ async def test_predicted_schema_attached_for_static_node() -> None:
             ]
         )
     )
-    response = await suggest_next_node(graph, "u1", provider=provider, scheduler=_scheduler())
+    response = await suggest_next_node(graph, "u1", provider=provider)
     assert response.degraded is False
     assert len(response.suggestions) == 1
     # Predicted schema is best-effort; either it succeeded (list with at least
@@ -696,7 +688,8 @@ def test_route_404_on_missing_flow(authed_client: TestClient, monkeypatch: pytes
     assert "99" in response.json()["detail"]
 
 
-def test_route_404_on_unknown_provider(authed_client: TestClient) -> None:
+def test_route_404_on_unknown_provider(authed_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(suggest_next_node_routes.flow_file_handler, "get_flow", lambda _id, _user_id=None: object())
     response = authed_client.post(
         "/ai/suggest_next_node",
         json={"flow_id": 1, "upstream_node_id": "u1", "provider": "imaginary"},
@@ -715,7 +708,7 @@ def test_route_409_on_unconfigured_provider(authed_client: TestClient, monkeypat
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(suggest_next_node_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/suggest_next_node",
@@ -766,11 +759,7 @@ def test_route_happy_path(authed_client: TestClient, monkeypatch: pytest.MonkeyP
             ]
         )
     )
-    monkeypatch.setattr(
-        suggest_next_node_routes,
-        "get_configured_provider",
-        lambda *_a, **_kw: provider,
-    )
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
     response = authed_client.post(
         "/ai/suggest_next_node",

@@ -40,7 +40,6 @@ from flowfile_core.ai.chart_request import (
 )
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -610,7 +609,6 @@ async def plan_dashboard(
     provider: Provider,
     user_id: int | None = None,
     warnings: Sequence[str] = (),
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> DashboardPlanResponse:
     """Turn a question over ``sources`` into the plan of a dashboard page.
@@ -651,7 +649,6 @@ async def plan_dashboard(
             provider=provider,
             messages=messages,
             timeout=remaining,
-            scheduler=scheduler,
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,

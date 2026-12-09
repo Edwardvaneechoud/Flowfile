@@ -40,7 +40,7 @@ def system_prompt(name: str) -> str:
     return (Path(__file__).resolve().parent / "prompts" / f"{name}.md").read_text(encoding="utf-8")
 
 
-call_json = partial(_call, timeout=CALL_TIMEOUT_SECONDS, scheduler=None, surface=SURFACE, max_tokens=MAX_TOKENS)
+call_json = partial(_call, timeout=CALL_TIMEOUT_SECONDS, surface=SURFACE, max_tokens=MAX_TOKENS)
 
 
 def repair_turn(messages: list[Message], answer: str | None, problems: str) -> list[Message]:

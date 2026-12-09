@@ -14,11 +14,10 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import main
 from flowfile_core.ai import cron_nl as cron_mod
-from flowfile_core.ai import cron_routes
+from flowfile_core.ai import call
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.cron_nl import generate_cron_expression
 from flowfile_core.ai.providers.base import ChatResponse, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
@@ -53,6 +52,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.last_call_kwargs = {
             "messages": messages,
@@ -74,13 +74,6 @@ class _FakeProvider:
 
     def stream(self, *_a: Any, **_kw: Any):
         raise AssertionError("stream() should not be called by cron generation")
-
-
-def _scheduler() -> RateLimitScheduler:
-    """A scheduler whose ``time_source`` is monotonic-zero-ish so RPM never
-    blocks tests. Each test gets a fresh instance."""
-
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
 
 
 def _payload(cron_expression: str, explanation: str | None = None) -> str:
@@ -140,7 +133,6 @@ async def test_generate_happy_path() -> None:
     resp = await generate_cron_expression(
         "every weekday at 9am",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert resp.degraded is False
     assert resp.cron_expression == "0 9 * * 1-5"
@@ -151,7 +143,7 @@ async def test_generate_happy_path() -> None:
 @pytest.mark.asyncio
 async def test_generate_strips_surrounding_whitespace() -> None:
     provider = _FakeProvider(content=_payload("  0 9 * * *  "))
-    resp = await generate_cron_expression("daily at 9am", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("daily at 9am", provider=provider)
     assert resp.degraded is False
     assert resp.cron_expression == "0 9 * * *"
 
@@ -161,7 +153,7 @@ async def test_generate_invalid_cron() -> None:
     # 4-field output (missing day-of-week) — a realistic LLM slip the seam
     # validator must catch before it reaches the frontend.
     provider = _FakeProvider(content=_payload("0 9 * *"))
-    resp = await generate_cron_expression("weird schedule", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("weird schedule", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "invalid_cron"
     assert resp.cron_expression is None
@@ -170,7 +162,7 @@ async def test_generate_invalid_cron() -> None:
 @pytest.mark.asyncio
 async def test_generate_no_expression() -> None:
     provider = _FakeProvider(content=_payload("", "Not a schedule description"))
-    resp = await generate_cron_expression("hello there", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("hello there", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "no_expression"
     assert resp.cron_expression is None
@@ -181,7 +173,7 @@ async def test_generate_no_expression() -> None:
 @pytest.mark.asyncio
 async def test_generate_empty_description_short_circuits() -> None:
     provider = _FakeProvider(content=_payload("0 9 * * *"))
-    resp = await generate_cron_expression("   ", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("   ", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "empty_description"
     # The provider is never consulted for a blank description.
@@ -191,7 +183,7 @@ async def test_generate_empty_description_short_circuits() -> None:
 @pytest.mark.asyncio
 async def test_generate_parse_error() -> None:
     provider = _FakeProvider(content="not json at all")
-    resp = await generate_cron_expression("daily", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("daily", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "parse_error"
 
@@ -200,7 +192,7 @@ async def test_generate_parse_error() -> None:
 async def test_generate_validation_error() -> None:
     # Well-formed JSON but missing the required ``cron_expression`` field.
     provider = _FakeProvider(content=json.dumps({"explanation": "no expression field"}))
-    resp = await generate_cron_expression("daily", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("daily", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "validation_error"
 
@@ -208,7 +200,7 @@ async def test_generate_validation_error() -> None:
 @pytest.mark.asyncio
 async def test_generate_provider_error() -> None:
     provider = _FakeProvider(raise_exc=RuntimeError("boom"))
-    resp = await generate_cron_expression("daily", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("daily", provider=provider)
     assert resp.degraded is True
     assert resp.reason == "provider_error"
 
@@ -219,7 +211,6 @@ async def test_generate_timeout() -> None:
     resp = await generate_cron_expression(
         "daily at 9",
         provider=provider,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert resp.degraded is True
@@ -229,7 +220,7 @@ async def test_generate_timeout() -> None:
 @pytest.mark.asyncio
 async def test_response_format_threaded_through() -> None:
     provider = _FakeProvider(content=_payload("0 9 * * *"))
-    await generate_cron_expression("daily at 9am", provider=provider, scheduler=_scheduler())
+    await generate_cron_expression("daily at 9am", provider=provider)
     assert provider.last_call_kwargs.get("response_format") == {"type": "json_object"}
     assert provider.last_call_kwargs.get("tools") is None
 
@@ -238,7 +229,7 @@ async def test_response_format_threaded_through() -> None:
 async def test_markdown_fenced_json_is_unwrapped() -> None:
     fenced = "```json\n" + _payload("*/15 * * * *", "Every 15 minutes") + "\n```"
     provider = _FakeProvider(content=fenced)
-    resp = await generate_cron_expression("every 15 minutes", provider=provider, scheduler=_scheduler())
+    resp = await generate_cron_expression("every 15 minutes", provider=provider)
     assert resp.degraded is False
     assert resp.cron_expression == "*/15 * * * *"
 
@@ -258,7 +249,7 @@ def authed_client() -> Iterator[TestClient]:
 
 def test_route_generate_cron_happy_path(authed_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     provider = _FakeProvider(content=_payload("0 9 * * 1-5", "At 09:00, Monday through Friday"))
-    monkeypatch.setattr(cron_routes, "get_configured_provider", lambda *_a, **_kw: provider)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
     response = authed_client.post(
         "/ai/generate_cron",
@@ -286,12 +277,14 @@ def test_route_generate_cron_409_on_unconfigured_provider(
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(cron_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "_local_status", lambda: (False, True))
     response = authed_client.post(
         "/ai/generate_cron",
         json={"description": "daily at 9am", "provider": "anthropic"},
     )
     assert response.status_code == 409
+    assert response.json()["detail"] == {"code": "AI_NOT_SET_UP", "message": call.NOT_SET_UP, "local_available": True}
 
 
 def test_route_generate_cron_422_on_blank_description(authed_client: TestClient) -> None:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from flowfile_core.ai import call
 from flowfile_core.catalog.semantic import activity, host
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
@@ -134,6 +135,11 @@ def test_no_ai_set_up_is_a_409_with_its_code(world: World, client) -> None:
         response = client.post(path, json=body)
         assert response.status_code == 409, (path, response.text)
         assert response.json()["error_code"] == "AI_NOT_SET_UP"
+        assert response.json()["detail"] == {
+            "code": "AI_NOT_SET_UP",
+            "message": call.NOT_SET_UP,
+            "local_available": response.json()["local_available"],
+        }
 
 
 def test_a_second_suggest_while_one_runs_is_a_409_with_its_code(world: World, client, use_provider) -> None:

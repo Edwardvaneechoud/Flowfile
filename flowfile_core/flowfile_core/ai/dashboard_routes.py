@@ -8,7 +8,7 @@ and writes the page from it.
 Mounted under ``/ai`` (feature flag from the parent router). Every selected table is read
 through a ``CatalogService`` built with the caller's ``AccessResolver`` before any model call,
 so one the caller may not read refuses the request (403/404, as the catalog refuses it).
-Provider resolution is ``node_codegen_routes``'s, with its 404 and 409. Everything after that
+Provider resolution is ``call.resolve``'s, with its 404 and 409 ``AI_NOT_SET_UP``. Everything after that
 is a 200: a failure comes back ``degraded`` with a stable ``reason``. Never 401.
 
 Data values reach the model only when the request's ``send_values`` and the server's
@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_profile import TableProfile, profile_table, render_profile
 from flowfile_core.ai.chart_request import MAX_PROMPT_LEN
 from flowfile_core.ai.chart_routes import _readable_table, answered_by, profile_warnings
@@ -49,12 +50,14 @@ from flowfile_core.ai.dashboard_story import (
     write_story,
 )
 from flowfile_core.ai.feature_flag import send_data_allowed
-from flowfile_core.ai.node_codegen_routes import _ensure_known_provider, _resolve_provider
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.catalog.semantic.confidentiality import read_withheld
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
+
+# The model preset the builder has always used: no provider has a "dashboard" one.
+PRESET_SURFACE = "explain"
 
 
 class PlanDashboardRequest(BaseModel):
@@ -97,9 +100,8 @@ async def plan_dashboard_route(
 
     Soft failures (timeout, provider error, unusable answer) return 200 + ``degraded``.
     """
-    _ensure_known_provider(body.provider)
     tables = await asyncio.to_thread(_readable_tables, db, current_user, body.table_ids)
-    provider = _resolve_provider(db, current_user.id, body.provider, model=body.model)
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=PRESET_SURFACE)
 
     share_values = body.send_values and send_data_allowed()
     profiles, warnings = await _profiles(tables, current_user, share_values)
@@ -155,10 +157,9 @@ async def dashboard_story_route(
 
     Soft failures (timeout, provider error, unusable answer) return 200 + ``degraded``.
     """
-    _ensure_known_provider(body.provider)
     _require_consistent(body)
     tables = await asyncio.to_thread(_readable_tables, db, current_user, body.table_ids)
-    provider = _resolve_provider(db, current_user.id, body.provider, model=body.model)
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=PRESET_SURFACE)
 
     by_id = {t.id: t for t in tables}
     keys = dict(zip(by_id, source_keys([t.name for t in tables]), strict=True))

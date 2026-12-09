@@ -17,7 +17,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import dashboard_routes
 from flowfile_core.ai import dashboard_story as ds
 from flowfile_core.ai.chart_request import ChartRequest
 from flowfile_core.ai.dashboard_plan import PlannedKpi, PlannedRelation
@@ -27,7 +26,7 @@ from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogNamespace, CatalogTable
 from flowfile_core.schemas.catalog_schema import SqlQueryResult
-from tests.ai.test_chart_request import ScriptedProvider, _scheduler
+from tests.ai.test_chart_request import ScriptedProvider, _use_provider
 
 BAR = {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}}
 SCATTER = {"mark": "point", "x": {"field": "discount"}, "y": {"field": "quantity"}, "aggregate": False}
@@ -239,7 +238,6 @@ async def _write(provider: ScriptedProvider, **kwargs: Any):
         evidence=kwargs.pop("evidence", EVIDENCE),
         provider=provider,
         user_id=7,
-        scheduler=_scheduler(),
         **kwargs,
     )
 
@@ -420,10 +418,6 @@ def authed_client() -> Iterator[TestClient]:
         yield TestClient(main.app)
     finally:
         main.app.dependency_overrides.pop(get_current_active_user, None)
-
-
-def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -> None:
-    monkeypatch.setattr(dashboard_routes, "_resolve_provider", lambda *_a, **_kw: provider)
 
 
 def _body(table_id: int, **changes: Any) -> dict[str, Any]:

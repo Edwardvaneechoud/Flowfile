@@ -42,7 +42,6 @@ from flowfile_core.ai.chart_request import (
 from flowfile_core.ai.dashboard_plan import MAX_CHECKS, MAX_KPIS, SURFACE, PlannedKpi, PlannedRelation
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -784,7 +783,6 @@ async def write_story(
     provider: Provider,
     user_id: int | None = None,
     warnings: Sequence[str] = (),
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> DashboardStoryResponse:
     """Write the page from the built charts and their evidence.
@@ -847,7 +845,6 @@ async def write_story(
             provider=provider,
             messages=messages,
             timeout=remaining,
-            scheduler=scheduler,
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,

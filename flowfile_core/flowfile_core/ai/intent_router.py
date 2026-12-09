@@ -33,16 +33,14 @@ Lazy-litellm contract preserved: this module does **not** import
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -279,54 +277,28 @@ def _coerce_confidence(raw: object) -> float | None:
     return None
 
 
-def _parse_llm_payload(content: str | None) -> IntentClassification | None:
-    """Strict JSON parse with a single Markdown-fence retry.
+def _read_payload(payload: dict[str, Any]) -> IntentClassification | None:
+    """The classification in the model's JSON object, or ``None`` when it breaks the contract.
 
-    Returns ``None`` on any deviation from the contract — caller falls
-    back to a chat verdict. Mirrors the parse-tolerance posture in
-    :mod:`flowfile_core.ai.autocomplete` for the same reason: the
-    classifier should fail-quiet, not 5xx.
+    ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx.
     """
-    if content is None or not content.strip():
+    kind = _coerce_kind(payload.get("kind"))
+    if kind is None:
         return None
-
-    candidates = [content]
-    stripped = content.strip()
-    if stripped.startswith("```"):
-        # Drop opening fence line and trailing fence.
-        without_open = stripped.split("\n", 1)[-1]
-        if without_open.rstrip().endswith("```"):
-            without_open = without_open.rstrip()[: -len("```")].rstrip()
-        candidates.append(without_open)
-
-    for candidate in candidates:
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        kind = _coerce_kind(payload.get("kind"))
-        if kind is None:
-            continue
-        confidence = _coerce_confidence(payload.get("confidence"))
-        if confidence is None:
-            # Default to a low-but-non-zero confidence so the verdict layer
-            # still folds this into "chat" — better than treating as a hard
-            # parse error and losing the kind signal in the audit log.
-            confidence = 0.3
-        reason_raw = payload.get("reason")
-        reason = (
-            reason_raw.strip()
-            if isinstance(reason_raw, str) and reason_raw.strip()
-            else "classifier returned no reason"
-        )
-        # Keep reasons short — they end up in a UI banner.
-        if len(reason) > 200:
-            reason = reason[:197].rstrip() + "..."
-        return IntentClassification(kind=kind, confidence=confidence, reason=reason)
-
-    return None
+    confidence = _coerce_confidence(payload.get("confidence"))
+    if confidence is None:
+        # Default to a low-but-non-zero confidence so the verdict layer
+        # still folds this into "chat" — better than treating as a hard
+        # parse error and losing the kind signal in the audit log.
+        confidence = 0.3
+    reason_raw = payload.get("reason")
+    reason = (
+        reason_raw.strip() if isinstance(reason_raw, str) and reason_raw.strip() else "classifier returned no reason"
+    )
+    # Keep reasons short — they end up in a UI banner.
+    if len(reason) > 200:
+        reason = reason[:197].rstrip() + "..."
+    return IntentClassification(kind=kind, confidence=confidence, reason=reason)
 
 
 async def classify_intent(
@@ -334,7 +306,7 @@ async def classify_intent(
     *,
     history: list[Message] | None = None,
     provider: Provider | None = None,
-    scheduler: RateLimitScheduler | None = None,
+    user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     history_turns: int = DEFAULT_HISTORY_TURNS,
@@ -372,7 +344,6 @@ async def classify_intent(
             reason="no provider available for classifier; defaulting to chat",
         )
 
-    sched = scheduler or default_scheduler()
     bounded_history = _bound_history(
         history,
         turns=history_turns,
@@ -384,34 +355,27 @@ async def classify_intent(
         Message(role="user", content=message),
     ]
 
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=llm_messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
     try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        logger.info("intent classifier timed out after %.1fs", timeout)
-        return IntentClassification(
-            kind="chat",
-            confidence=0.0,
-            reason=f"classifier timed out after {timeout:.0f}s",
+        payload = await ask_json(
+            provider, llm_messages, surface=SURFACE, user_id=user_id, max_tokens=max_tokens, timeout=timeout
         )
-    except Exception as exc:  # noqa: BLE001 — collapse all transients to a single chat fallback
-        logger.warning("intent classifier call failed: %s", exc, exc_info=False)
-        return IntentClassification(
-            kind="chat",
-            confidence=0.0,
-            reason="classifier call failed",
-        )
+    except ModelUnavailable as exc:
+        if exc.reason == "timeout":
+            logger.info("intent classifier timed out after %.1fs", timeout)
+            return IntentClassification(
+                kind="chat",
+                confidence=0.0,
+                reason=f"classifier timed out after {timeout:.0f}s",
+            )
+        if exc.reason == "provider_error":
+            return IntentClassification(
+                kind="chat",
+                confidence=0.0,
+                reason="classifier call failed",
+            )
+        payload = None
 
-    parsed = _parse_llm_payload(content)
+    parsed = _read_payload(payload) if payload is not None else None
     if parsed is None:
         logger.info("intent classifier returned malformed JSON; defaulting to chat")
         return IntentClassification(
