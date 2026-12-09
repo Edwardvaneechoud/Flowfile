@@ -145,7 +145,8 @@ class GraphDiff(BaseModel):
     ``staged_node_ids`` when a modification is staged.
 
     ``user_id`` is the person the diff was built for; only they accept or reject it, and a diff without one
-    (stored before diffs had owners) is accepted by nobody. ``surface`` names the door that built it.
+    (stored before diffs had owners) is accepted by nobody. ``surface`` names the door that built it; nothing reads
+    it yet.
     """
 
     diff_id: str = Field(default_factory=lambda: uuid.uuid4().hex)
@@ -160,6 +161,17 @@ class GraphDiff(BaseModel):
     connections_removed: list[StagedConnection] = Field(default_factory=list)
     rationale: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @property
+    def op_count(self) -> int:
+        """Every operation of the diff, across all five buckets."""
+        return (
+            len(self.additions)
+            + len(self.modifications)
+            + len(self.connections_added)
+            + len(self.deletions)
+            + len(self.connections_removed)
+        )
 
 
 class ApplyResult(BaseModel):
@@ -462,6 +474,23 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
     )
 
 
+def staged_add_schema(entry: StagedToolEntry) -> tuple[int, list[Any]] | None:
+    """The node id and predicted columns of one staged add, for a later staged node that reads from it (the
+    executor's ``extra_upstream_schemas``); ``None`` for any other op or an add without predicted columns."""
+    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
+
+    if not entry.tool_name.startswith(_ADD_PREFIX):
+        return None
+    payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else {}
+    settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+    node_id = settings.get("node_id")
+    predicted = payload.get("predicted_output_schema")
+    if not isinstance(node_id, int) or not isinstance(predicted, list):
+        return None
+    columns = [_staged_dict_to_flowfile_column(c) for c in predicted if isinstance(c, dict)]
+    return (node_id, columns) if columns else None
+
+
 def _dedupe_by_node_id_keep_last(items: list, key: Any) -> list:
     """Keep the LAST occurrence per node-id key, preserving original order minus dupes.
 
@@ -745,14 +774,7 @@ def apply_diff(flow, diff: GraphDiff) -> ApplyResult:
 
 def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
     """The batch itself, one transaction; :func:`apply_diff` checks the diff first."""
-    op_count = (
-        len(diff.additions)
-        + len(diff.modifications)
-        + len(diff.connections_added)
-        + len(diff.deletions)
-        + len(diff.connections_removed)
-    )
-    description = f"AI diff: {diff.rationale}" if diff.rationale else f"AI diff ({op_count} ops)"
+    description = f"AI diff: {diff.rationale}" if diff.rationale else f"AI diff ({diff.op_count} ops)"
 
     applied_node_ids: list[int] = []
     modified_node_ids: list[int] = []

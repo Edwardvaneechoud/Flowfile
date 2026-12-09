@@ -256,7 +256,7 @@ def test_build_simple_diff_applies_to_real_flow():
         ],
         "edges": [{"source": "a", "target": "b"}],
     }
-    result = oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec)
+    result = oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec, user_id=1)
     assert result["op_count"] == 2, result["warnings"]
     assert result["rationale"] == "Generated flow (simple mode)"
     graph_diff = diff.get_diff(result["diff_id"])
@@ -288,7 +288,7 @@ def test_build_simple_diff_drops_writers_and_unknowns():
         ],
         "edges": [{"source": "a", "target": "z"}, {"source": "a", "target": "q"}],
     }
-    result = oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec)
+    result = oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec, user_id=1)
     created = [c["type"] for c in result["created"]]
     assert created == ["manual_input"]
     assert any("output" in w for w in result["warnings"])
@@ -299,7 +299,7 @@ def test_build_simple_diff_no_usable_nodes_raises():
     flow = _empty_flow()
     spec = {"nodes": [{"id": "z", "type": "output", "settings": {}}], "edges": []}
     with pytest.raises(oneshot.OneShotError):
-        oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec)
+        oneshot._build_simple_diff(flow=flow, flow_id=1, spec=spec, user_id=1)
 
 
 # generate_flow end-to-end (stub provider — no network, no model)             #

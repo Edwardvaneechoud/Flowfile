@@ -33,10 +33,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import copy
 import functools
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,25 +117,16 @@ REFUSED_METHODS: dict[str, str] = {
 CODE_NODE_METHODS: frozenset[str] = frozenset((*_FRAME_CODE_NODES, *_FRAME_PURE))
 """Frame methods that place a Polars Code or SQL Query node, which Simple build refuses."""
 
-CODE_NODE_TYPES: frozenset[str] = frozenset({"polars_code", "sql_query"})
-"""The code nodes a staging surface may let through :func:`spec_from_flowfile_data`; Simple build lets none."""
-
-STORED_SOURCE_NODE_TYPES: frozenset[str] = frozenset(
-    {
-        "external_source", "database_reader", "cloud_storage_reader", "catalog_reader", "kafka_source",
-        "rest_api_reader", "google_analytics_reader", "list_files",
-    }
-)  # fmt: skip
-"""Readers of a stored connection, a catalog table or a folder listing, which Simple build never places though the
-node policy would stage them: the frame's lookups behind them do not check the caller's grants."""
+CODE_NODE_TYPES: frozenset[str] = node_policy.PASTED_CODE_TYPES
+"""The code nodes paste lets through, as the node policy names them; what a caller passes as ``allowed``."""
 
 
 def refused_node_type(node_type: str, settings: Any = None) -> bool:
-    """Whether Simple build refuses a node a clean run produced: what the node policy keeps out of Simple build
-    (writers, code nodes, ``run_flow``, custom and internal types such as ``polars_lazy_frame``) and the stored-source
-    readers. The pre-scan catches the direct routes; this is the second net, for a frame method that falls back to a
-    Polars Code node."""
-    return node_type in STORED_SOURCE_NODE_TYPES or node_policy.refused_by_simple_build(node_type, settings)
+    """Whether Simple build refuses a node a clean run produced: the node policy's rule for code mode
+    (:func:`~flowfile_core.ai.node_policy.refused_by_code_build`: writers, code nodes, ``run_flow``, custom and
+    internal types such as ``polars_lazy_frame``, and readers of a stored resource). The pre-scan catches the direct
+    routes; this is the second net, for a frame method that falls back to a Polars Code node."""
+    return node_policy.refused_by_code_build(node_type, settings)
 
 
 STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(
@@ -335,7 +328,8 @@ class CanvasContext:
 
     ``cells`` are the notebook's rendered cells and ``provenance`` their canvas nodes, exactly what a push sends,
     so the clean run rebuilds them onto their canvas ids; ``snapshot`` seeds the session; ``block`` is the prompt
-    text: the same code with a ``# columns:`` hint per step, capped at :data:`CONTEXT_CHAR_BUDGET` characters
+    text: the same code, each read on one line without its default arguments (:func:`_prompt_form`), with a
+    ``# columns:`` hint per step, capped at :data:`CONTEXT_CHAR_BUDGET` characters
     (the oldest steps go first when it is over). An empty canvas gives an empty context.
     """
 
@@ -379,7 +373,7 @@ def canvas_context(flow: Any) -> CanvasContext:
     provenance: dict[str, list[tuple[str, int]]] = {}
     hinted: list[str] = []
     for cell in rendering.cells:
-        text = cell.code.rstrip()
+        text = _prompt_form(cell.code).rstrip()
         if cell.node_ids:
             provenance[cell.cell_id] = [(flow.get_node(nid).node_type, nid) for nid in cell.node_ids]
             columns = [c["name"] for c in (snapshot["schemas"].get(cell.node_ids[-1]) or {}).get("output-0") or []]
@@ -407,23 +401,142 @@ def user_message(user_request: str, context: CanvasContext) -> str:
     return f"## Current flow\n```python\n{context.block}\n```\n## Request\n{user_request}"
 
 
-_HINT_RE = re.compile(r"\s*# columns:.*$")
+@functools.cache
+def _reader_defaults(name: str) -> dict[str, Any]:
+    """The keyword defaults of the frame's reader ``ff.<name>``; empty when there is no such reader."""
+    import inspect
+
+    import flowfile_frame
+
+    reader = getattr(flowfile_frame, name, None)
+    try:
+        parameters = inspect.signature(reader).parameters.values() if callable(reader) else ()
+    except (TypeError, ValueError):
+        return {}
+    return {p.name: p.default for p in parameters if p.default is not inspect.Parameter.empty}
+
+
+def _reader_name(node: ast.AST) -> str | None:
+    """The reader's name when ``node`` is an ``ff.read_*`` or ``ff.scan_*`` call."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "ff"
+        and node.func.attr.startswith(("read_", "scan_"))
+    ):
+        return node.func.attr
+    return None
+
+
+def _is_default(reader: str, keyword: ast.keyword) -> bool:
+    defaults = _reader_defaults(reader)
+    if keyword.arg not in defaults:
+        return False
+    try:
+        value = ast.literal_eval(keyword.value)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    default = defaults[keyword.arg]
+    return type(value) is type(default) and value == default
+
+
+def _prompt_form(code: str) -> str:
+    """A canvas cell as the prompt shows it: each read on one line without the keyword arguments that equal the
+    reader's default, which a model would otherwise copy back in full; the cell as it is when it does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    source = code.encode()
+    starts = [0]
+    for line in source.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    edits: list[tuple[int, int, str]] = []
+    for call in ast.walk(tree):
+        reader = _reader_name(call)
+        if reader is None:
+            continue
+        parts = [ast.get_source_segment(code, arg) for arg in call.args]
+        for keyword in call.keywords:
+            if not _is_default(reader, keyword):
+                value = ast.get_source_segment(code, keyword.value)
+                parts.append(f"**{value}" if keyword.arg is None else f"{keyword.arg}={value}")
+        if any(part is None for part in parts):
+            return code
+        start = starts[call.lineno - 1] + call.col_offset
+        end = starts[call.end_lineno - 1] + call.end_col_offset
+        edits.append((start, end, f"ff.{reader}({', '.join(parts)})"))
+    outer = [e for e in edits if not any(o != e and o[0] <= e[0] and e[1] <= o[1] for o in edits)]
+    for start, end, text in sorted(outer, reverse=True):
+        source = source[:start] + text.encode() + source[end:]
+    return source.decode()
+
+
+def _statement_key(statement: ast.stmt) -> str:
+    """A statement as echoes are compared: its ``ast``, without the default keyword arguments of a read."""
+    statement = copy.deepcopy(statement)
+    for node in ast.walk(statement):
+        if (reader := _reader_name(node)) is not None:
+            node.keywords = [keyword for keyword in node.keywords if not _is_default(reader, keyword)]
+    return ast.dump(statement)
+
+
+def _canvas_keys(context: CanvasContext) -> set[str]:
+    texts = [code for _, code in context.cells]
+    try:
+        ast.parse(context.block)
+        texts.append(context.block)
+    except SyntaxError:
+        texts.extend(context.block.splitlines())
+    keys: set[str] = set()
+    for text in texts:
+        try:
+            keys.update(_statement_key(statement) for statement in ast.parse(text).body)
+        except SyntaxError:
+            continue
+    return keys
 
 
 def strip_echoed(code: str, context: CanvasContext) -> str:
-    """The script without the lines it copied from the ``## Current flow`` block.
+    """The script without the statements it copied from the canvas.
 
-    A small model tends to restate the context before adding to it; run as written, every restated step would
-    become a second copy of a node already on the canvas. A line is echoed when, trailing ``# columns:`` hint and
-    surrounding whitespace aside, it equals a line of the block; the import is never dropped (it is harmless and
-    the clean run's imports cell binds ``ff`` anyway).
+    A model tends to restate the context before adding to it; run as written, every restated step would become a
+    second copy of a node already on the canvas. A statement is echoed when its ``ast`` equals a canvas statement's
+    (a read's default arguments aside, so the one-line read the prompt shows matches its cell) and it neither reads
+    nor assigns a name a new statement of the script bound before it: a statement on a new step is a new node, even
+    when its text matches a canvas line. Only whole statements go, so what is left parses whenever the script did; a
+    script that does not parse comes back as it is, for the gates to name its line. Imports are never dropped.
     """
-    if not context.block:
+    if not context.block and not context.cells:
         return code
-    seen = {_HINT_RE.sub("", line).strip() for line in context.block.splitlines()}
-    seen.discard(_FLOWFILE_IMPORT)
-    kept = [line for line in code.splitlines() if _HINT_RE.sub("", line).strip() not in seen]
-    return "\n".join(kept)
+    code = code.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    canvas = _canvas_keys(context)
+    rebound: set[str] = set()
+    dropped: set[int] = set()
+    kept: set[int] = set()
+    for statement in tree.body:
+        first = min([statement.lineno, *(d.lineno for d in getattr(statement, "decorator_list", ()))])
+        lines = set(range(first, (statement.end_lineno or statement.lineno) + 1))
+        names = [node for node in ast.walk(statement) if isinstance(node, ast.Name)]
+        assigned = {node.id for node in names if isinstance(node.ctx, ast.Store)}
+        echoed = (
+            not isinstance(statement, ast.Import | ast.ImportFrom)
+            and not {node.id for node in names} & rebound
+            and _statement_key(statement) in canvas
+        )
+        if echoed:
+            dropped |= lines
+        else:
+            kept |= lines
+            rebound |= assigned
+    dropped -= kept
+    source = code.removesuffix("\n").split("\n")
+    return "\n".join(line for number, line in enumerate(source, 1) if number not in dropped)
 
 
 def interpret_script(
@@ -456,7 +569,11 @@ def _relative_paths(settings: Any) -> None:
 
 
 def spec_from_flowfile_data(
-    flowfile_data: dict[str, Any], new_ids: set[int] | None = None, allowed: frozenset[str] = frozenset()
+    flowfile_data: dict[str, Any],
+    new_ids: set[int] | None = None,
+    allowed: frozenset[str] = frozenset(),
+    *,
+    refused: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
     """The clean run's save-format payload as the ``{nodes, edges}`` spec ``_build_simple_diff`` consumes.
 
@@ -466,8 +583,10 @@ def spec_from_flowfile_data(
     split's second frame, a gate's else side). With ``new_ids`` (the nodes the script's own cell built) only
     those become spec nodes, and an input that is not one of them is a live canvas node, carried as
     ``canvas_upstream_ids`` / ``canvas_right_input_id`` with ``canvas_source_handles``.
-    Raises :class:`CodeBuildRefusal` for any node :func:`refused_node_type` refuses, unless its type is in ``allowed``
-    (one of :data:`CODE_NODE_TYPES`, for a surface that stages them), or an installed custom node.
+    Raises :class:`CodeBuildRefusal` for any node the door's node-policy rule refuses (``refused``; code mode's,
+    :func:`refused_node_type`, by default), or an installed custom node. A type in ``allowed`` (from
+    :data:`CODE_NODE_TYPES`) gets paste's rule, :func:`~flowfile_core.ai.node_policy.refused_by_paste`, so the
+    policy stays the ceiling of what a caller lets through.
     """
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
@@ -478,7 +597,8 @@ def spec_from_flowfile_data(
         node_type = str(node.get("type") or "")
         settings = node.get("setting_input") if isinstance(node.get("setting_input"), dict) else {}
         label = node.get("description") or node_type
-        if (refused_node_type(node_type, settings) and node_type not in allowed) or settings.get("is_user_defined"):
+        rule = refused or (node_policy.refused_by_paste if node_type in allowed else refused_node_type)
+        if rule(node_type, settings) or settings.get("is_user_defined"):
             what = "a Polars Code node" if node_type == "polars_code" else f"a {node_type} node"
             raise CodeBuildRefusal(
                 f"the step `{label}` becomes {what}, which Simple build does not place; "

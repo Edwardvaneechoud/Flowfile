@@ -4,8 +4,8 @@ Each helper submits the plan as a deferred result (``DEFERRED_HINTS``), makes on
 ``sample``) and releases it, whether the read succeeded or not. Nothing is computed before that read, and the read
 computes only what it returns: a count, or at most the rows asked for.
 
-The capped reads (``capped_rows``, ``aggregate_row``) are one stored submit each instead, under a result id the caller
-names, so the caller can stop one while it runs with ``backend.cancel(JobHandle(backend.id, result_id))``.
+The capped read (``capped_rows``) is one stored submit instead, under a result id the caller names, so the caller
+can stop it while it runs with ``backend.cancel(JobHandle(backend.id, result_id))``.
 
 Where the work runs is the backend's choice. A failure is the ``ComputeError`` the backend raised, and nothing here
 computes the plan in core instead. The jobs are filed under no flow and no node (``-1``).
@@ -119,21 +119,6 @@ def capped_rows(
     finally:
         backend.release(submitted.ref)
     return rows.slice(0, n), rows.num_rows > n
-
-
-def aggregate_row(backend: ComputeBackend, plan: pl.LazyFrame | pl.DataFrame, *, result_id: str) -> dict[str, Any]:
-    """The one row an aggregate ``plan`` yields, computed by ``backend`` as job ``result_id``, keyed by column name.
-
-    A capped read of one row (``capped_rows``), so ``backend.cancel(JobHandle(backend.id, result_id))`` stops it.
-
-    Raises:
-        ComputeError: ``backend`` could not compute the row, or the read was cancelled.
-        ValueError: ``plan`` yields no row, or more than one.
-    """
-    rows, more = capped_rows(backend, plan, 1, result_id=result_id)
-    if rows.num_rows != 1 or more:
-        raise ValueError(f"An aggregate yields one row; this plan yields {'more' if more else 'none'}")
-    return pl.from_arrow(rows).row(0, named=True)
 
 
 @contextmanager

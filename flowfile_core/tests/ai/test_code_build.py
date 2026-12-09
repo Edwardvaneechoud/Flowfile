@@ -10,6 +10,7 @@ the repair round, the double failure, the answer escape hatch), the no-exec cont
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import Iterator
 from typing import Any
@@ -612,7 +613,7 @@ def test_strip_echoed_drops_the_restated_context_lines_only():
     assert table_line.endswith("# columns: name")
     echoed = (
         f"{IMPORT}\n"
-        f"{code_build._HINT_RE.sub('', table_line)}\n"
+        f"{table_line.split('  # columns:')[0]}\n"
         f"{table_line}\n"
         'only_hans = source_1.filter(ff.col("name") == "hans")\n'
     )
@@ -629,3 +630,81 @@ def test_generate_code_flow_does_not_duplicate_an_echoed_table():
     result = _generate(StubProvider(fenced(echoed)), flow, "keep only hans")
     assert [c["type"] for c in result["created"]] == ["filter"]
     assert "from_raw_data" not in result["code"]
+
+
+SALES_READ = (
+    "sales = ff.scan_csv(\n"
+    '    "/data/sales.csv",\n'
+    '    separator=",",\n'
+    "    has_header=True,\n"
+    "    ignore_errors=False,\n"
+    '    encoding="utf8",\n'
+    "    skip_rows=0,\n"
+    ")"
+)
+SALES_CELLS = [
+    ("imports", IMPORT),
+    ("cell-1", SALES_READ),
+    ("cell-2", 'paid = sales.filter(ff.col("status") == "paid")'),
+    ("cell-3", 'by_region = paid.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'),
+    ("cell-4", 'result = by_region.sort(["total"], descending=[True])'),
+]
+
+
+def test_a_read_in_the_prompt_has_no_default_arguments():
+    assert code_build._prompt_form(SALES_READ) == 'sales = ff.scan_csv("/data/sales.csv")'
+    kept = SALES_READ.replace('separator=","', 'separator=";"')
+    assert code_build._prompt_form(kept) == 'sales = ff.scan_csv("/data/sales.csv", separator=";")'
+
+
+def test_strip_echoed_keeps_new_steps_and_leaves_python():
+    context = code_build.CanvasContext(cells=SALES_CELLS, block="\n".join(code for _, code in SALES_CELLS))
+    script = (
+        f"{IMPORT}\n"
+        'sales = ff.scan_csv("/data/sales.csv")\n'
+        f"{SALES_READ.replace('sales', 'customers', 1).replace('/data/sales.csv', '/data/customers.csv')}\n"
+        'paid = sales.filter(ff.col("status") == "paid")\n'
+        'big = paid.filter(ff.col("amount") > 100)\n'
+        'by_region = big.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))\n'
+        'result = by_region.sort(["total"], descending=[True])\n'
+    )
+    stripped = code_build.strip_echoed(script, context)
+    assert [ast.unparse(statement).split(" = ")[0] for statement in ast.parse(stripped).body] == [
+        "import flowfile as ff",
+        "customers",
+        "big",
+        "by_region",
+        "result",
+    ]
+    assert code_build.strip_echoed("x = (\n", context) == "x = (\n"
+    script_cell = '@ff.python_script(kernel="k1")\ndef cleaned(df):\n    return df\n\n\nout = cleaned(sales)'
+    decorated = code_build.CanvasContext(cells=[*SALES_CELLS, ("cell-9", script_cell)], block=script_cell)
+    echoed = f"{IMPORT}\n{script_cell}\n"
+    assert ast.unparse(ast.parse(code_build.strip_echoed(echoed, decorated))) == "import flowfile as ff"
+    new_step = code_build.strip_echoed(f'{echoed}big = out.filter(ff.col("amount") > 100)\n', decorated)
+    assert [ast.unparse(statement).split(" = ")[0] for statement in ast.parse(new_step).body] == [
+        "import flowfile as ff",
+        "big",
+    ]
+
+
+def test_code_mode_and_paste_place_what_the_node_policy_allows():
+    from flowfile_core.ai import node_policy
+    from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
+
+    for stored in ("database_reader", "catalog_reader", "kafka_source", "list_files", "apply_model"):
+        assert node_policy.refused_by_code_build(stored) and node_policy.refused_by_paste(stored)
+    assert not node_policy.refused_by_code_build("read", {"received_file": {"path": "orders.csv"}})
+    assert node_policy.refused_by_code_build("polars_code") and not node_policy.refused_by_paste("polars_code")
+    assert not node_policy.refused_by_paste("sql_query")
+    for refused in ("python_script", "output", "user_defined", "run_flow"):
+        assert node_policy.refused_by_paste(refused)
+    assert node_policy.refused_by_paste("polars_code", {"is_user_defined": True})
+    code_node = {"nodes": [{"id": 1, "type": "polars_code", "setting_input": {}}]}
+    assert code_build.spec_from_flowfile_data(code_node, allowed=code_build.CODE_NODE_TYPES)["nodes"]
+    with pytest.raises(code_build.CodeBuildRefusal):
+        code_build.spec_from_flowfile_data(code_node)
+    writer = {"nodes": [{"id": 1, "type": "output", "setting_input": {}}]}
+    with pytest.raises(code_build.CodeBuildRefusal):
+        code_build.spec_from_flowfile_data(writer, allowed=frozenset({"output"}))
+    assert code_build.CODE_NODE_TYPES | code_build.STORED_RESOURCE_NODE_TYPES <= set(NODE_TYPE_TO_SETTINGS_CLASS)

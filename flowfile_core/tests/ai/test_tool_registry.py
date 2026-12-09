@@ -243,11 +243,11 @@ def test_agent_complex_surface_is_full_minus_writers() -> None:
     ``== full``; the writer-block policy intentionally trims those
     four tools so the LLM never sees them.
     """
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai.node_policy import REFUSED_TYPES
 
     full = build_tool_catalog()
     agent_complex = build_tool_catalog(surface="agent_complex")
-    blocked_names = {f"flowfile.graph.add_{nt}" for nt in AGENT_BLOCKED_NODE_TYPES}
+    blocked_names = {f"flowfile.graph.add_{nt}" for nt in REFUSED_TYPES}
 
     full_names = {tool.name for tool in full}
     agent_names = {tool.name for tool in agent_complex}

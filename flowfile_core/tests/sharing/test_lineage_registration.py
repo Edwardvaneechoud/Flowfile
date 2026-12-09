@@ -83,3 +83,26 @@ def test_another_persons_registration_id_reads_none_of_their_runs(users, client_
         assert f"| #{run_id} |" not in prompt
     finally:
         bob.post("/editor/close_flow/", params={"flow_id": _FLOW_ID})
+
+
+def test_registering_a_flow_takes_none_of_the_posted_server_owned_settings(client_for):
+    bob = client_for("bob")
+    flow_id = _FLOW_ID + 1
+    posted = {
+        "flow_id": flow_id,
+        "name": "bob_owned",
+        "hub_origin": {"hub_url": "https://hub.example", "flow_uuid": "u", "version": 3},
+        "is_running": True,
+        "is_canceled": True,
+        "track_history": False,
+        "modified_on": 1.0,
+    }
+    registered = bob.post("/flow/register/", json=posted)
+    assert registered.status_code == 200, registered.text
+    try:
+        settings = flow_file_handler.get_flow(flow_id).flow_settings
+        assert settings.name == "bob_owned"
+        assert (settings.hub_origin, settings.is_running, settings.is_canceled) == (None, False, False)
+        assert settings.track_history is True and settings.modified_on is None
+    finally:
+        bob.post("/editor/close_flow/", params={"flow_id": flow_id})

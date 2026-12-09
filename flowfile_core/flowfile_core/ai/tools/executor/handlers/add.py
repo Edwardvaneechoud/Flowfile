@@ -193,9 +193,8 @@ def _handle_add_node(
             refusal_detail=(
                 f"node_type {node_type!r} is blocked for AI agent use. "
                 "Writer nodes (output / database_writer / cloud_storage_writer / "
-                "catalog_writer) and kernel-executed nodes (python_script) "
-                "cannot be staged by the agent — the user adds these "
-                "manually. Suggest the node to the user instead, or pick "
+                "catalog_writer) cannot be staged by the agent — the user adds "
+                "these manually. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
                 "polars_code, select, …) for the next step."
             ),

@@ -571,6 +571,23 @@ def test_get_state_404_unknown(authed_client: TestClient) -> None:
     assert response.status_code == 404
 
 
+def test_a_session_id_no_store_could_name_is_refused(authed_client: TestClient, tmp_path) -> None:
+    from flowfile_core.ai.session_store import DiskSessionRepository
+
+    bad = "not.a.session.id"
+    responses = [
+        authed_client.get(f"/ai/agent/{bad}"),
+        authed_client.post(f"/ai/agent/{bad}/abort"),
+        authed_client.post(f"/ai/agent/{bad}/resume", json={"action": "discard"}),
+        authed_client.post(f"/ai/agent/{bad}/followup", json={"message": "more"}),
+    ]
+    for response in responses:
+        assert response.status_code == 422, response.text
+        assert ["path", "session_id"] in [error["loc"] for error in response.json()["detail"]]
+    with pytest.raises(ValueError):
+        DiskSessionRepository(tmp_path)._session_path(1, "../2/other")
+
+
 def test_get_state_returns_snapshot(authed_client: TestClient, registered_flow: FlowGraph) -> None:
     snap = sessions.capture_graph_snapshot(registered_flow)
     sess = sessions.AgentSession(

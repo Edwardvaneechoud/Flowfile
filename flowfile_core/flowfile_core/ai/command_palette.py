@@ -33,15 +33,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.diff import (
-    GraphDiff,
-    StagedAddition,
-    StagedConnection,
-    StagedDeletion,
-    StagedInsertionContext,
-    StagedSettingsUpdate,
-    register_diff,
-)
+from flowfile_core.ai.diff import GraphDiff, StagedToolEntry, bundle_staged_results, register_diff
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
 from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
@@ -382,88 +374,22 @@ def _bin_tool_results_to_diff(
     results: list[ToolExecutionResult],
     user_id: int,
 ) -> GraphDiff:
-    """Compose a :class:`GraphDiff` from staged tool results.
-
-    Mirrors :func:`flowfile_core.ai.diff_routes._bin_staged_results` —
-    same shape so a follow-up cleanup could lift the helper to a
-    shared module without touching call sites. Replicating inline
-    avoids importing a private helper from the diff_routes module
-    (which is route-layer code).
-    """
-    additions: list[StagedAddition] = []
-    modifications: list[StagedSettingsUpdate] = []
-    connections_added: list[StagedConnection] = []
-    deletions: list[StagedDeletion] = []
-    connections_removed: list[StagedConnection] = []
-
-    for result in results:
-        if result.staged_node_payload is None:
-            continue
-        payload = result.staged_node_payload
-        tool_name = result.tool_name
-
-        if tool_name.startswith(_ADD_PREFIX):
-            node_type = tool_name[len(_ADD_PREFIX) :]
-            additions.append(
-                StagedAddition(
-                    node_type=payload.get("node_type", node_type),
-                    settings=payload.get("settings", {}),
-                    insertion_context=StagedInsertionContext(**payload.get("insertion_context", {})),
-                    predicted_output_schema=payload.get("predicted_output_schema"),
-                    audit_id=result.audit_id,
-                )
-            )
-        elif tool_name == _UPDATE_SETTINGS_NAME:
-            mod_node_id = payload.get("node_id")
-            mod_node_type = payload.get("node_type")
-            if isinstance(mod_node_id, int) and isinstance(mod_node_type, str):
-                modifications.append(
-                    StagedSettingsUpdate(
-                        node_id=mod_node_id,
-                        node_type=mod_node_type,
-                        old_settings=payload.get("old_settings") or {},
-                        new_settings=payload.get("new_settings") or {},
-                        predicted_output_schema=payload.get("predicted_output_schema"),
-                        audit_id=result.audit_id,
-                        settings_digest=payload.get("settings_digest"),
-                    )
-                )
-        elif tool_name == _CONNECT_NAME:
-            connections_added.append(
-                StagedConnection(
-                    connection=payload.get("connection", {}),
-                    audit_id=result.audit_id,
-                )
-            )
-        elif tool_name == _DELETE_NODE_NAME:
-            node_id = payload.get("delete_node_id")
-            if isinstance(node_id, int):
-                deletions.append(
-                    StagedDeletion(
-                        delete_node_id=node_id,
-                        audit_id=result.audit_id,
-                        settings_digest=payload.get("settings_digest"),
-                    )
-                )
-        elif tool_name == _DELETE_CONNECTION_NAME:
-            connections_removed.append(
-                StagedConnection(
-                    connection=payload.get("delete_connection", {}),
-                    audit_id=result.audit_id,
-                )
-            )
-
-    return GraphDiff(
-        session_id=session_id,
-        flow_id=flow_id,
-        user_id=user_id,
-        surface="cmd_k",
-        rationale=rationale,
-        additions=additions,
-        modifications=modifications,
-        connections_added=connections_added,
-        deletions=deletions,
-        connections_removed=connections_removed,
+    """Compose a :class:`GraphDiff` from staged tool results with :func:`bundle_staged_results`, the binner every
+    door shares. Results without a staged payload (a schema read) are left out; raises ``ValueError`` for a payload
+    the binner refuses."""
+    entries = [
+        StagedToolEntry(tool_name=r.tool_name, audit_id=r.audit_id, staged_node_payload=r.staged_node_payload)
+        for r in results
+        if r.staged_node_payload is not None
+    ]
+    return bundle_staged_results(entries).model_copy(
+        update={
+            "session_id": session_id,
+            "flow_id": flow_id,
+            "user_id": user_id,
+            "surface": "cmd_k",
+            "rationale": rationale,
+        }
     )
 
 
@@ -666,20 +592,34 @@ async def run_command_palette(
             refused=refused,
         )
 
-    graph_diff = _bin_tool_results_to_diff(
-        session_id=sid,
-        flow_id=flow_id,
-        rationale=rationale,
-        results=staged_results,
-        user_id=user_id,
-    )
+    try:
+        graph_diff = _bin_tool_results_to_diff(
+            session_id=sid,
+            flow_id=flow_id,
+            rationale=rationale,
+            results=staged_results,
+            user_id=user_id,
+        )
+    except ValueError as exc:
+        logger.warning("command_palette could not bundle the staged calls: %s", exc)
+        record_autocomplete_call(
+            surface=SURFACE,
+            provider=provider.name,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            suggestion_count=0,
+            degraded_reason="all_refused",
+        )
+        return CommandPaletteResponse(
+            degraded=True,
+            reason="all_refused",
+            rationale=rationale,
+            refused=[
+                *refused,
+                *(RefusedToolCall(tool_name=r.tool_name, refusal_detail=str(exc)) for r in staged_results),
+            ],
+        )
     diff_id = register_diff(graph_diff)
-    op_count = (
-        len(graph_diff.additions)
-        + len(graph_diff.connections_added)
-        + len(graph_diff.deletions)
-        + len(graph_diff.connections_removed)
-    )
+    op_count = graph_diff.op_count
 
     record_autocomplete_call(
         surface=SURFACE,

@@ -531,12 +531,13 @@ def build_tool_catalog(*, surface: str | None = None) -> list[ToolSpec]:
     single-shot full-catalog convenience alias.
 
     For agent-shaped surfaces (``agent_complex`` / ``agent_staged`` /
-    ``agent_live``) the :data:`AGENT_BLOCKED_NODE_TYPES` writer set is
-    filtered out of the returned catalog so the LLM never sees an
-    ``add_output`` / ``add_database_writer`` / etc. tool entry.
-    Defense-in-depth pairs with the executor refusal in
-    ``_handle_add_node``: even if the LLM hallucinates the call, the
-    executor refuses with a ``writer_blocked`` reason.
+    ``agent_live``) every node type the node policy refuses to add
+    (writers, ``python_script``, ``promise``, ...) is filtered out of the
+    returned catalog so the LLM never sees an ``add_output`` /
+    ``add_python_script`` / etc. tool entry. Defense-in-depth pairs with
+    the executor refusal in ``_handle_add_node``: even if the LLM
+    hallucinates the call, the executor refuses it (``writer_blocked``
+    for a writer, ``node_policy`` for the rest).
 
     Raises ``KeyError`` for unknown surface names so callers get a hard
     failure rather than a silently empty catalog.

@@ -2717,20 +2717,22 @@ class FlowNode:
         Layout, group membership and the owner are left out (``SETTINGS_FINGERPRINT_EXCLUDE``): a drag
         or a group move while the drawer is open is not a conflict. ``None`` for a node without settings.
         """
-        settings = self.setting_input
-        if settings is None or not hasattr(settings, "model_dump_json"):
-            return None
-        return hashlib.sha256(settings.model_dump_json(exclude=SETTINGS_FINGERPRINT_EXCLUDE).encode()).hexdigest()[:16]
+        digest = self._settings_hash(SETTINGS_FINGERPRINT_EXCLUDE)
+        return digest[:16] if digest is not None else None
 
     def settings_digest(self) -> str | None:
         """A digest of what the node does, comparable across sessions: its settings without the flow id, position,
         group, owner or description (``SETTINGS_DIGEST_EXCLUDE``). An AI change stages it for each node it modifies
         or deletes, and accepting the change refuses a node whose digest moved since. ``None`` without settings.
         """
+        return self._settings_hash(SETTINGS_DIGEST_EXCLUDE)
+
+    def _settings_hash(self, exclude: frozenset[str]) -> str | None:
+        """The sha256 of the settings' JSON without ``exclude``; ``None`` for a node without settings."""
         settings = self.setting_input
         if settings is None or not hasattr(settings, "model_dump_json"):
             return None
-        return hashlib.sha256(settings.model_dump_json(exclude=SETTINGS_DIGEST_EXCLUDE).encode()).hexdigest()
+        return hashlib.sha256(settings.model_dump_json(exclude=exclude).encode()).hexdigest()
 
     def get_node_data(
         self,

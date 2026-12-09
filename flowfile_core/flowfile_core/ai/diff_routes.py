@@ -185,8 +185,6 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
     rows; the client's settings, audit ids and ``user_id`` are never kept. Raises ``HTTPException(422)`` for the
     first op that does not parse or that the executor refuses.
     """
-    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
-
     cache = DryRunCache()
     entries: list[diff.StagedToolEntry] = []
     staged_ids: list[int] = []
@@ -217,16 +215,14 @@ def _replay_staged_results(flow, body: StageDiffRequest, user_id: int) -> list[d
             reason = result.refusal_detail or result.refusal_reason or "refused"
             raise HTTPException(status_code=422, detail=f"staged_results[{index}] ({entry.tool_name}): {reason}")
         payload = result.staged_node_payload
-        entries.append(
-            diff.StagedToolEntry(tool_name=entry.tool_name, audit_id=result.audit_id, staged_node_payload=payload)
-        )
+        staged = diff.StagedToolEntry(tool_name=entry.tool_name, audit_id=result.audit_id, staged_node_payload=payload)
+        entries.append(staged)
         if entry.tool_name.startswith(_ADD_PREFIX):
             node_id = (payload.get("settings") or {}).get("node_id")
             if isinstance(node_id, int):
                 staged_ids.append(node_id)
-                columns = [_staged_dict_to_flowfile_column(c) for c in payload.get("predicted_output_schema") or []]
-                if columns:
-                    staged_schemas[node_id] = columns
+            if (schema := diff.staged_add_schema(staged)) is not None:
+                staged_schemas[schema[0]] = schema[1]
         elif entry.tool_name == _UPDATE_SETTINGS_NAME and isinstance(payload.get("node_id"), int):
             modified_ids.append(payload["node_id"])
     return entries
@@ -295,14 +291,7 @@ async def stage_diff(
         }
     )
     diff_id = diff.register_diff(graph_diff)
-    op_count = (
-        len(graph_diff.additions)
-        + len(graph_diff.modifications)
-        + len(graph_diff.connections_added)
-        + len(graph_diff.deletions)
-        + len(graph_diff.connections_removed)
-    )
-    return StageDiffResponse(diff_id=diff_id, op_count=op_count)
+    return StageDiffResponse(diff_id=diff_id, op_count=graph_diff.op_count)
 
 
 @router.post(
@@ -323,9 +312,9 @@ async def accept_diff(
     * ``404`` — unknown ``diff_id``, another person's or one with no
       owner; or stored ``flow_id`` is not open in the caller's session.
     * ``409`` — drift (one or more referenced node ids missing, or a
-      node the diff modifies or deletes edited since staging). Diff
-      stays in the store so the user can fix the underlying graph and
-      retry.
+      node the diff modifies or deletes edited since staging), or the
+      flow is busy with another edit. Diff stays in the store so the
+      user can fix the underlying graph and retry.
     * ``422`` — body ``flow_id`` doesn't match the stored diff's
       ``flow_id``; staged-diff inconsistency (a staged connection
       references a node id that's neither live nor in this diff's
@@ -384,6 +373,8 @@ async def accept_diff(
                 "diff_id": diff_id,
             },
         ) from exc
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=422,

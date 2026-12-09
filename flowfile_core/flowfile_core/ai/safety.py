@@ -59,7 +59,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from flowfile_core.ai import node_policy
 from flowfile_core.ai.audit import (
     MAX_ARGS_BYTES,
     AuditEvent,
@@ -437,22 +436,6 @@ RefusalReason = Literal[
 ]
 
 
-# Node types the AI agent surfaces (``agent_staged`` /
-# ``agent_complex`` / ``agent_live``) are NOT allowed to stage. These
-# all WRITE TO EXTERNAL DESTINATIONS — files, databases, cloud
-# buckets, the catalog. The user always adds these manually so a
-# rogue / hallucinated agent run can't push to a production sink.
-#
-# ``explore_data`` is intentionally NOT in this set even though the
-# planner classifies it as a "sink" for upstream-attachment purposes
-# — it's a read-only viewer that renders sample data in the UI, no
-# external side-effects, so the agent can legitimately add it as a
-# debugging step at the end of a flow.
-#
-# The set itself lives in ``node_policy`` (writers, python_script, promise).
-AGENT_BLOCKED_NODE_TYPES: frozenset[str] = node_policy.REFUSED_TYPES
-
-
 def validate_column_references(
     refs: Iterable[str],
     available_columns: Iterable[str],
@@ -558,8 +541,6 @@ __all__ = [
     "RefusalReason",
     "detect_network_egress",
     "validate_column_references",
-    # Agent writer-block policy
-    "AGENT_BLOCKED_NODE_TYPES",
     # Audit re-exports — kept stable; do not remove without a contract bump
     "MAX_ARGS_BYTES",
     "AuditEvent",

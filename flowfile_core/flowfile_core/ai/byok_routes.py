@@ -28,7 +28,7 @@ from flowfile_core.ai.credentials import (
 from flowfile_core.ai.providers import PROVIDERS, Message, UnknownProviderError, list_supported_providers
 from flowfile_core.ai.providers.endpoints import api_base_refusal
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.auth.sharing import require_admin_when_shared, sharing_enabled
 from flowfile_core.database.connection import get_db
 
 router = APIRouter()
@@ -102,11 +102,9 @@ def upsert_provider(
     """
     _ensure_known_provider(name)
     if payload.api_base and sharing_enabled():
-        if not current_user.is_admin:
-            raise HTTPException(
-                status_code=422,
-                detail="On a shared server only an administrator can set a provider's address.",
-            )
+        require_admin_when_shared(
+            current_user, "On a shared server only an administrator can set a provider's address.", status_code=422
+        )
         refusal = api_base_refusal(payload.api_base)
         if refusal is not None:
             raise HTTPException(status_code=422, detail=refusal)

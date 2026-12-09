@@ -77,6 +77,21 @@ def sharing_enabled() -> bool:
     return os.environ.get("FLOWFILE_MODE", "electron") != "electron"
 
 
+def admin_or_unshared(user) -> bool:
+    """Whether ``user`` may do what only an administrator does where sharing is on: anyone where it is off."""
+    return not sharing_enabled() or bool(getattr(user, "is_admin", False))
+
+
+def require_admin_when_shared(user, sentence: str, status_code: int = 403):
+    """``user``, or an ``HTTPException`` of ``status_code`` with ``sentence`` when sharing is on and they are not an
+    administrator. Called from a route body, or wrapped in a route dependency."""
+    if not admin_or_unshared(user):
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=status_code, detail=sentence)
+    return user
+
+
 def ambient_credentials_allowed() -> bool:
     """Whether cloud access may fall back to the process's own credentials and local disk.
 

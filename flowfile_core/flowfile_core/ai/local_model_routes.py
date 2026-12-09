@@ -29,7 +29,7 @@ from flowfile_core.ai.streaming import (
     make_streaming_response,
 )
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.auth.sharing import require_admin_when_shared
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +37,9 @@ router = APIRouter()
 
 
 def _require_change(current_user=Depends(get_current_active_user)):
-    if sharing_enabled() and not getattr(current_user, "is_admin", False):
-        raise HTTPException(403, "On a shared server only an administrator can change the on-device model.")
-    return current_user
+    return require_admin_when_shared(
+        current_user, "On a shared server only an administrator can change the on-device model."
+    )
 
 
 @router.get("/local-model/status", tags=["ai"])

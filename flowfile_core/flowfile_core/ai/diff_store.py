@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Protocol
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from shared.path_utils import below
+
 if TYPE_CHECKING:
     from flowfile_core.ai.diff import GraphDiff
 
@@ -120,7 +122,7 @@ class DiskDiffRepository:
         return self._root / str(int(flow_id))
 
     def _diff_path(self, flow_id: int, session_id: str) -> Path:
-        return self._flow_dir(flow_id) / f"{session_id}.diff.json"
+        return Path(below(self._flow_dir(flow_id), f"{session_id}.diff.json"))
 
     @staticmethod
     def _lock_path(target: Path) -> str:

@@ -367,7 +367,7 @@ async def agent_start(
 
 @router.post("/agent/{session_id}/resume", tags=["ai"])
 async def agent_resume(
-    session_id: str,
+    session_id: sessions.SessionId,
     body: AgentResumeRequest,
     request: Request,
     current_user=Depends(get_current_active_user),
@@ -445,7 +445,7 @@ async def agent_resume(
 
 @router.post("/agent/{session_id}/followup", tags=["ai"])
 async def agent_followup(
-    session_id: str,
+    session_id: sessions.SessionId,
     body: AgentFollowupRequest,
     request: Request,
     current_user=Depends(get_current_active_user),
@@ -550,7 +550,7 @@ async def agent_followup(
 
 @router.post("/agent/{session_id}/abort", tags=["ai"])
 async def agent_abort(
-    session_id: str,
+    session_id: sessions.SessionId,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),  # noqa: ARG001 — gate / consistency with sibling routes
 ):
@@ -581,7 +581,7 @@ async def agent_abort(
 
 @router.get("/agent/{session_id}", tags=["ai"])
 async def agent_state(
-    session_id: str,
+    session_id: sessions.SessionId,
     current_user=Depends(get_current_active_user),
 ) -> AgentStateResponse:
     """Public snapshot of an in-flight or terminal session.

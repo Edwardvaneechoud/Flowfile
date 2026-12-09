@@ -9,11 +9,17 @@ that is not installed, an internal type) is refused. An installed custom node is
 class declares an output node, else code. Writers and ``promise`` are refused on every surface, and so is adding a
 ``python_script`` node. Code nodes (``polars_code``, ``sql_query``, ``python_script``), ``run_flow``, ``train_model``
 and custom nodes that do not write are staged for a person to apply; Live never applies one but puts it into the change
-the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`). A
-``read`` whose path has a scheme (``https://``, ``s3://``, ...) is a URL reader; without one it reads a local file.
+the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`); its
+code mode places no reader of a stored resource either (:func:`refused_by_code_build`), and a pasted query or script
+may place a Polars Code or SQL Query node (:func:`refused_by_paste`). A ``read`` whose path has a scheme
+(``https://``, ``s3://``, ...) is a URL reader; without one it reads a local file.
 
 Decisions: ``propose`` (staged; one click), ``person`` (staged; a person applies it), ``apply`` (Live applies it at
 once) and ``refuse``. In Live, ``propose`` and ``person`` put the step into the change the session ends with.
+
+Nothing reads the ``key`` column yet (no caller passes that surface), and no caller tells ``propose`` from
+``person``: the staged surfaces only ask whether a step is refused, Live whether it applies. Both wait for the keys.
+A type with no row is refused, and a test checks that every registered node type has one (:func:`missing_rows`).
 """
 
 from __future__ import annotations
@@ -94,6 +100,7 @@ _TABLE: dict[str, dict[str, dict[str, Decision]]] = {
 _SAFE_CLASSES = frozenset({"transform", "inline_data", "local_file", "catalog_read", "source"})
 _RUNS_CODE = frozenset({"code", "script", "runs_flow", "trains_model"})
 _OUTPUTS_OTHERS_READ = frozenset({"flow_output", "api_response"})
+_STORED_CLASSES = frozenset({"source", "catalog_read"})
 
 REFUSED_TYPES: frozenset[str] = frozenset(
     node_type for node_type, cls in _CLASS_OF_TYPE.items() if _TABLE[cls]["add"]["staged"] == "refuse"
@@ -101,6 +108,11 @@ REFUSED_TYPES: frozenset[str] = frozenset(
 """Node types no AI surface adds."""
 
 WRITER_TYPES: frozenset[str] = frozenset(t for t, cls in _CLASS_OF_TYPE.items() if cls == "writer")
+
+PASTED_CODE_TYPES: frozenset[str] = frozenset(
+    t for t, cls in _CLASS_OF_TYPE.items() if cls == "code" and t != "user_defined"
+)
+"""The code nodes a pasted query or script may place (:func:`refused_by_paste`)."""
 
 
 def missing_rows() -> list[str]:
@@ -166,6 +178,26 @@ def refused_by_simple_build(node_type: str, settings: Any = None) -> bool:
     nodes, ``run_flow``, ``train_model``, custom nodes), which only the staged planner, Cmd+K and ``/ai/diff/stage``
     propose."""
     return refused(node_type, "add", settings) or node_class(node_type, settings) in _RUNS_CODE
+
+
+def reads_stored_resource(node_type: str) -> bool:
+    """Whether a node type reads a stored connection, a catalog table or model, or a folder listing; decided by the
+    type alone, so a ``read`` of a URL is not one."""
+    return _CLASS_OF_TYPE.get(node_type) in _STORED_CLASSES
+
+
+def refused_by_code_build(node_type: str, settings: Any = None) -> bool:
+    """Whether Simple build's code mode drops a node its clean run produced: what Simple build drops, and every reader
+    of a stored resource, since the frame's lookups behind those readers do not check the caller's grants."""
+    return reads_stored_resource(node_type) or refused_by_simple_build(node_type, settings)
+
+
+def refused_by_paste(node_type: str, settings: Any = None) -> bool:
+    """Whether a pasted query or script drops a node: what code mode drops, except a Polars Code or SQL Query node,
+    which paste checks itself before it stages one."""
+    if node_type in PASTED_CODE_TYPES and node_class(node_type, settings) == "code":
+        return False
+    return refused_by_code_build(node_type, settings)
 
 
 def refusal_detail(node_type: str, operation: Operation) -> str:
@@ -264,8 +296,3 @@ def observable(flow: Any, node_id: int) -> bool:
         decide(getattr(n, "node_type", "") or "", "add", "live", getattr(n, "setting_input", None)) == "apply"
         for n in _walk(node, "all_inputs")
     )
-
-
-# Fails at import when a node type has no row.
-if missing_rows():
-    raise RuntimeError(f"node types with no row in the AI node policy: {missing_rows()}")

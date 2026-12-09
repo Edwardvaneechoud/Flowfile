@@ -601,6 +601,27 @@ def test_route_409_drift(authed_client: TestClient, registered_flow: FlowGraph) 
     assert diff.get_diff(diff_id) is not None
 
 
+def test_route_409_when_the_flow_is_busy(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flowfile_core.flowfile import flow_graph as flow_graph_module
+
+    result = _stage_filter(registered_flow)
+    entry = diff.StagedToolEntry(
+        tool_name=result.tool_name, audit_id=result.audit_id, staged_node_payload=result.staged_node_payload
+    )
+    staged = diff.bundle_staged_results([entry])
+    diff_id = diff.register_diff(staged.model_copy(update={"session_id": "busy", "flow_id": 1, "user_id": 1}))
+    monkeypatch.setattr(flow_graph_module, "EDIT_LOCK_TIMEOUT_SECONDS", 0.05)
+    registered_flow._edit_lock.acquire()
+    try:
+        accept = authed_client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": registered_flow.flow_id})
+    finally:
+        registered_flow._edit_lock.release()
+    assert accept.status_code == 409, accept.text
+    assert diff.get_diff(diff_id) is not None
+
+
 # 9b. — 422 diff_inconsistent via the route
 
 
@@ -844,7 +865,7 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
         assert diff.get_diff(diff_id) is None
     else:
         assert accept.status_code == 422, accept.text
-        assert accept.json()["detail"] == f"apply_diff failed: 422: {expected_error}"
+        assert accept.json()["detail"] == expected_error
         assert in_scope_hash(registered_flow.get_flowfile_data().model_dump()) == before_hash
         assert registered_flow.get_node(2) is None
         # Rollback may rebuild nodes: reacquire and compare state, not object identity.

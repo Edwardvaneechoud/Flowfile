@@ -18,7 +18,6 @@ from flowfile_core.notebook import held_run, kernel_runner, lookup
 from flowfile_core.notebook.gate import kernel_sessions_allowed, require_kernel_sessions
 from flowfile_core.notebook.push import NotebookPlanResponse, NotebookPushRequest, plan_push, plan_response
 from flowfile_core.notebook.render import NotebookRendering, render
-from flowfile_core.routes.custom_node_mounts import require_admin
 
 router = APIRouter()
 
@@ -28,7 +27,7 @@ def require_notebook_sync(current_user=Depends(get_current_active_user)):
 
     In the multi-user modes (``sharing.sharing_enabled()``: docker and package) only an admin may sync,
     because the frame's catalog lookups a cell can reach do not yet check the requesting user's grants;
-    the 403 is ``require_admin``'s and comes before the flow lookup. Electron is never gated. Rendering
+    the 403 comes before the flow lookup. Electron is never gated. Rendering
     and running stay open to every user.
 
     The AI's Simple build (``POST /ai/generate``, ``mode="code"``) runs model-written cells through the same
@@ -37,9 +36,7 @@ def require_notebook_sync(current_user=Depends(get_current_active_user)):
     context, so none of those lookups can happen there. Widening that dialect to catalog readers means adding
     the grant check or this gate first.
     """
-    if sharing.sharing_enabled():
-        require_admin(current_user)
-    return current_user
+    return sharing.require_admin_when_shared(current_user, "Admin privileges required")
 
 
 @router.get("/render", response_model=NotebookRendering)

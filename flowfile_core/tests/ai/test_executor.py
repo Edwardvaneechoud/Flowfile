@@ -2432,7 +2432,7 @@ def test_pick_node_type_enum_excludes_writers() -> None:
     / cloud_storage_writer / catalog_writer) so the LLM literally
     cannot pick one at stage 1. ``explore_data`` (read-only viewer)
     stays in the enum."""
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai.node_policy import REFUSED_TYPES
     from flowfile_core.ai.tools.meta_ops import (
         META_OPS_TOOLS,
         PICK_NODE_TYPE_TOOL_NAME,
@@ -2440,7 +2440,7 @@ def test_pick_node_type_enum_excludes_writers() -> None:
 
     spec = next(s for s in META_OPS_TOOLS if s.name == PICK_NODE_TYPE_TOOL_NAME)
     enum_values = spec.parameters["properties"]["node_type"]["enum"]
-    for blocked in AGENT_BLOCKED_NODE_TYPES:
+    for blocked in REFUSED_TYPES:
         assert blocked not in enum_values, (
             f"writer node_type {blocked!r} must be hidden from the "
             f"pick_node_type enum; got enum={enum_values!r}"

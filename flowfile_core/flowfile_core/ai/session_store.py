@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING, Protocol
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from shared.path_utils import below
+
 if TYPE_CHECKING:
     from flowfile_core.ai.sessions import AgentSession
 
@@ -175,13 +177,13 @@ class DiskSessionRepository:
         return self._root / str(int(flow_id))
 
     def _session_path(self, flow_id: int, session_id: str) -> Path:
-        return self._flow_dir(flow_id) / f"{session_id}.json"
+        return Path(below(self._flow_dir(flow_id), f"{session_id}.json"))
 
     def _archive_dir(self, flow_id: int) -> Path:
         return self._flow_dir(flow_id) / "archive"
 
     def _archive_path(self, flow_id: int, session_id: str) -> Path:
-        return self._archive_dir(flow_id) / f"{session_id}.json"
+        return Path(below(self._archive_dir(flow_id), f"{session_id}.json"))
 
     def _lock_path(self, target: Path) -> str:
         return str(target) + ".lock"
@@ -200,7 +202,7 @@ class DiskSessionRepository:
         for child in self._root.iterdir():
             if not child.is_dir():
                 continue
-            candidate = child / f"{session_id}.json"
+            candidate = Path(below(child, f"{session_id}.json"))
             if candidate.is_file():
                 return candidate
         return None

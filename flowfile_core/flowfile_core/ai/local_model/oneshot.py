@@ -35,6 +35,7 @@ import logging
 import re
 import uuid
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -334,26 +335,6 @@ def _next_node_id(flow: Any) -> int:
     return (max(used) + 1) if used else 1
 
 
-def _staged_upstream_schemas(entries: list[diff_module.StagedToolEntry]) -> dict[int, list[Any]]:
-    """``{node_id: [FlowfileColumn-like]}`` for prior staged adds so a chained
-    node can resolve its staged-but-unapplied upstream's columns. Mirrors the
-    planner's ``_collect_staged_upstream_schemas`` (reuses its column rebuilder).
-    """
-    from flowfile_core.ai.agents.planner.staged_schemas import _staged_dict_to_flowfile_column
-
-    out: dict[int, list[Any]] = {}
-    for entry in entries:
-        payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else {}
-        settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
-        nid = settings.get("node_id") if isinstance(settings, dict) else None
-        preds = payload.get("predicted_output_schema")
-        if isinstance(nid, int) and isinstance(preds, list):
-            cols = [_staged_dict_to_flowfile_column(c) for c in preds if isinstance(c, dict)]
-            if cols:
-                out[nid] = cols
-    return out
-
-
 def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) -> dict[str, Any]:
     """Translate a parsed ``{nodes, edges}`` spec into a registered GraphDiff.
 
@@ -397,7 +378,7 @@ def _stage_flow(*, flow: Any, flow_id: int, user_id: int, spec: dict[str, Any]) 
                 mode="stage",
                 flow=flow,
                 dry_run_cache=cache,
-                extra_upstream_schemas=_staged_upstream_schemas(entries) or None,
+                extra_upstream_schemas=dict(filter(None, map(diff_module.staged_add_schema, entries))) or None,
             )
         except Exception as exc:  # noqa: BLE001 — one bad node must not abort the batch
             logger.warning("oneshot: staging %s (%s) raised: %s", p.str_id, p.node_type, exc)
@@ -451,10 +432,11 @@ def _build_simple_diff(
     flow: Any,
     flow_id: int,
     spec: dict[str, Any],
+    user_id: int,
     rationale: str = "Generated flow (simple mode)",
-    user_id: int | None = None,
     allowed: frozenset[str] = frozenset(),
     surface: str = "simple_build",
+    refused: Callable[[str, Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Build a :class:`GraphDiff` DIRECTLY from a ``{nodes, edges}`` spec — the
     light "simple" path: no executor, no schema prediction, no dry-run.
@@ -467,15 +449,20 @@ def _build_simple_diff(
     runs ``settings_cls.model_validate`` when the user clicks Add, so a bad node
     fails *then*, not now. Unknown node types and writer/sink types are dropped
     with a warning (a generated flow must never auto-create an external write).
-    Code nodes are dropped too, unless their type is in ``allowed`` (a staging
-    surface that checked them first); ``surface`` names the door on the diff.
+    Code nodes are dropped too: what is dropped is the door's node-policy rule
+    (``refused``; Simple build's by default), and a type in ``allowed`` gets
+    paste's rule (:func:`~flowfile_core.ai.node_policy.refused_by_paste`).
+    ``user_id`` owns the diff, and ``surface`` names the door on it.
     """
     planned = _plan_insertions(spec, _next_node_id(flow), placer=_canvas_placer(flow, {}))
     if not planned:
         raise OneShotError("model output contained no usable nodes")
 
     def dropped(p: _PlannedNode) -> bool:
-        return node_policy.refused_by_simple_build(p.node_type, p.settings) and p.node_type not in allowed
+        rule = refused or (
+            node_policy.refused_by_paste if p.node_type in allowed else node_policy.refused_by_simple_build
+        )
+        return rule(p.node_type, p.settings)
 
     # Only keep ids that survive filtering, so an addition never references a
     # dropped (writer/unknown) upstream. Live canvas ids a spec node names as

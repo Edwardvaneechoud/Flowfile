@@ -43,6 +43,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from shared.path_utils import below
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,7 +94,7 @@ class ReplayBuffer:
     # ---- Path helpers -----------------------------------------------------
 
     def _replay_path(self, flow_id: int, session_id: str) -> Path:
-        return self._root / str(int(flow_id)) / "replay" / f"{session_id}.ndjson"
+        return Path(below(self._root / str(int(flow_id)) / "replay", f"{session_id}.ndjson"))
 
     def _key(self, flow_id: int, session_id: str) -> _BufferKey:
         return (int(flow_id), session_id)

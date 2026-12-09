@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import socket
 from urllib.parse import urlparse
 
 from flowfile_core.auth.sharing import sharing_enabled
+from shared.net import UnresolvedHost, resolved_addresses
 
 # Metadata services outside the link-local range: AWS over IPv6, Alibaba Cloud, Azure's WireServer.
 _METADATA_ADDRESSES = frozenset(ipaddress.ip_address(a) for a in ("fd00:ec2::254", "100.100.100.200", "168.63.129.16"))
@@ -28,18 +28,14 @@ def api_base_refusal(api_base: str) -> str | None:
     if not host:
         return "A provider address needs a host."
     try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        infos = socket.getaddrinfo(host, port)
-    except (ValueError, OSError):
-        return f"Could not resolve the provider address {host!r}."
-    for info in infos:
-        address = str(info[4][0]).split("%", 1)[0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
+        addresses = resolved_addresses(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except UnresolvedHost as exc:
+        if exc.address is not None:
             return f"The provider address {host!r} resolved to an unusable address."
-        if ip.version == 6 and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
+        return f"Could not resolve the provider address {host!r}."
+    except ValueError:
+        return f"Could not resolve the provider address {host!r}."
+    for ip in addresses:
         if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip in _METADATA_ADDRESSES:
             return f"The provider address {host!r} resolves to {ip}, where prompts are never sent."
     return None
