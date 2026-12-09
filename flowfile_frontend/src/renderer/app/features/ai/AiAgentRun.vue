@@ -17,12 +17,18 @@ import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 
 // `isRunning` lets the parent flag the *active* run so the thinking dots
 // render inside the card (at the end of the body) instead of as a
 // separate placeholder bubble below the card.
 const props = defineProps<{ events: AgentEvent[]; isRunning?: boolean }>();
+
+// `started` only opens the card; the path it names shows in the working line below.
+const shownEvents = computed(() => props.events.filter((event) => event.kind !== "started"));
+const progress = computed(() => runProgress(props.events));
+const working = computed(() => workingLine(progress.value));
 
 // Display HH:MM derived from the run's first event timestamp. Locale-
 // aware via Intl.DateTimeFormat — ``hour: "numeric"`` + ``minute: "2-digit"``
@@ -107,13 +113,21 @@ const startedAtTooltip = computed<string>(() => {
       testid="agent-run"
     >
       <AiAgentEvent
-        v-for="(event, idx) in events"
+        v-for="(event, idx) in shownEvents"
         :key="`${event.kind}-${idx}-${event.at}`"
         :event="event"
       />
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
+        <span class="ai-agent-run__working" data-testid="agent-run-working">{{ working }}</span>
       </div>
+      <p
+        v-else-if="progress.fallback"
+        class="ai-agent-run__fallback"
+        data-testid="agent-run-fallback"
+      >
+        {{ progress.fallback }}
+      </p>
     </AiResultFrame>
   </details>
 </template>
@@ -237,7 +251,20 @@ const startedAtTooltip = computed<string>(() => {
    slightly inset from the event-list so it reads as a footer of the
    card rather than another event row. */
 .ai-agent-run__thinking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 12px 2px;
   margin-top: 2px;
+}
+
+.ai-agent-run__working,
+.ai-agent-run__fallback {
+  font-size: 12px;
+  color: var(--color-text-secondary, #4a5568);
+}
+
+.ai-agent-run__fallback {
+  margin: 0;
 }
 </style>

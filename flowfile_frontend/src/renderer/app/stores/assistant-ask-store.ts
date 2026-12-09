@@ -1,5 +1,6 @@
 // The one answer or profile the dock's card shows, followed until its task ends, and the files
-// dropped on the dock as the question's sources. Kept outside the dock so closing it loses neither.
+// dropped on the dock and the catalog tables picked there as the question's sources. Kept outside
+// the dock so closing it loses none of them.
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
@@ -26,6 +27,15 @@ export interface AskTable {
 
 // The files an ask reads (core's assistant/ask.py FILE_SUFFIXES).
 export const ASK_SUFFIXES = [".csv", ".xlsx", ".xls", ".parquet"];
+
+// The files and tables one question may read (core's assistant/ask.py MAX_SOURCES).
+export const ASK_MAX_SOURCES = 6;
+
+/** The tables a question reads: the page's own, then those picked in the dock, each once. */
+export const askTablesWith = (page: AskTable[], picked: AskTable[]): AskTable[] => [
+  ...page,
+  ...picked.filter((table) => !page.some((t) => t.id === table.id)),
+];
 
 const POLL_MS = 1000;
 // Past the ask's own wall clock on the on-device model (300 s).
@@ -149,6 +159,24 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     files.value = files.value.filter((f) => f.path !== path);
   };
 
+  // Catalog tables picked in the dock, from any page, beside the page's own.
+  const pickedTables = ref<AskTable[]>([]);
+
+  const addTable = (table: AskTable): void => {
+    if (pickedTables.value.some((t) => t.id === table.id)) return;
+    pickedTables.value = [...pickedTables.value, table];
+  };
+
+  const removeTable = (key: string): void => {
+    pickedTables.value = pickedTables.value.filter((t) => t.key !== key);
+  };
+
+  /** A new question's sources: the dropped files, the page's tables and the picked ones, each once. */
+  const sourcesWith = (pageTables: AskTable[]): { files: string[]; table_ids: number[] } => ({
+    files: files.value.map((f) => f.path),
+    table_ids: askTablesWith(pageTables, pickedTables.value).map((t) => t.id),
+  });
+
   return {
     task,
     error,
@@ -157,6 +185,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     files,
     uploading,
     rerunning,
+    pickedTables,
     ask,
     profile,
     show,
@@ -165,5 +194,8 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     rerun,
     upload,
     removeFile,
+    addTable,
+    removeTable,
+    sourcesWith,
   };
 });

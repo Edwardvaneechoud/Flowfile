@@ -1,6 +1,7 @@
 // The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
 // about files and catalog tables, profile one, read a task, list one's own, open the flow behind an
-// answer, run it again; explain and fix a failed run; turn a paste into a staged flow.
+// answer, run it again; keep what an answer taught as a fact or a join (knowledge_routes.py);
+// explain and fix a failed run; turn a paste into a staged flow.
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
 import type { AgentStartRequest } from "../services/aiStreamClient";
@@ -71,6 +72,59 @@ export interface TaskVerdict {
   at: string;
 }
 
+export interface AnswerMetric {
+  name: string;
+  version: number | string | null;
+}
+
+/** A join an answer's code made between catalog tables; `known` when the model holds it already. */
+export interface KnowledgeJoin {
+  index: number;
+  label: string;
+  known: boolean;
+}
+
+/** Where a fact about an answer can go: a column's or a table's description, or a schema's instructions. */
+export interface KnowledgePlace {
+  kind: "column" | "table" | "schema";
+  table_id: number;
+  column: string | null;
+  label: string;
+}
+
+/** What of an answer can be kept as knowledge, or the sentence why nothing can. */
+export interface TaskKnowledge {
+  can_save: boolean;
+  why_not: string | null;
+  joins: KnowledgeJoin[];
+  places: KnowledgePlace[];
+}
+
+export interface FactDraftBody {
+  reason: string;
+  provider: string | null;
+  model: string | null;
+}
+
+/** A fact's wording and place drafted from the person's reason; nulls when AI is not set up. */
+export interface FactDraft {
+  place_index: number | null;
+  text: string | null;
+}
+
+export interface FactBody {
+  kind: KnowledgePlace["kind"];
+  table_id: number;
+  column: string | null;
+  text: string;
+}
+
+/** A fact or a join kept in the semantic model: counted at once, or waiting for review. */
+export interface SavedFact {
+  status: "accepted" | "waiting";
+  label: string;
+}
+
 export interface AssistantTask {
   id: string;
   kind: string;
@@ -109,6 +163,8 @@ export interface AssistantTask {
   created_at: string | null;
   // The approved metrics an answer's code says it used, by name.
   uses?: string[] | null;
+  // An answer that came from one approved metric, with no model-written code.
+  metric?: AnswerMetric | null;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.
   profile?: TableProfile | null;
   summary?: ModelText | null;
@@ -223,6 +279,22 @@ export class AssistantApi {
 
   static rerun(id: string): Promise<AssistantTask> {
     return call(() => axios.post<AssistantTask>(taskUrl(id, "/rerun")));
+  }
+
+  static knowledge(id: string): Promise<TaskKnowledge> {
+    return call(() => axios.get<TaskKnowledge>(taskUrl(id, "/knowledge")));
+  }
+
+  static draftFact(id: string, body: FactDraftBody): Promise<FactDraft> {
+    return call(() => axios.post<FactDraft>(taskUrl(id, "/fact/draft"), body));
+  }
+
+  static saveFact(id: string, body: FactBody): Promise<SavedFact> {
+    return call(() => axios.post<SavedFact>(taskUrl(id, "/fact"), body));
+  }
+
+  static rememberJoin(id: string, index: number): Promise<SavedFact> {
+    return call(() => axios.post<SavedFact>(taskUrl(id, "/remember"), { index }));
   }
 
   static fixRun(body: FixRunBody): Promise<FixRunResult> {

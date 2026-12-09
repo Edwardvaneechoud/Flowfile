@@ -83,6 +83,7 @@ const VALID_STATUSES: ReadonlySet<AgentStoreStatus> = new Set([
 ]);
 
 const VALID_EVENT_KINDS: ReadonlySet<AgentEvent["kind"]> = new Set([
+  "started",
   "thinking",
   "tool_call_proposed",
   "tool_call_staged",

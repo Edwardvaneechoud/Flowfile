@@ -851,12 +851,14 @@ export const useAiStore = defineStore("ai", () => {
       // hiccup collapses to verdict "chat" server-side) so a transient
       // backend failure can't block the chat dispatch — the catch below
       // handles outright network errors the same way.
+      // The routing question runs on its own task's model (Settings, AI), else the main pick.
+      const routePick = settings.requestFor("intent_classifier");
       try {
         const result = await routeMessage({
           message: text,
-          provider: chatPick.provider,
-          model: chatPick.model,
-          send_values: chatPick.send_values,
+          provider: routePick.provider ?? chatPick.provider,
+          model: routePick.provider ? routePick.model : chatPick.model,
+          send_values: routePick.send_values,
           history: classifierHistory.length > 0 ? classifierHistory : undefined,
         });
         if (result.verdict === "agent") {

@@ -65,6 +65,7 @@ export type AgentStoreStatus =
 
 export interface AgentEvent {
   kind:
+    | "started"
     | "thinking"
     | "tool_call_proposed"
     | "tool_call_staged"

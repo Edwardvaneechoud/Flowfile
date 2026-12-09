@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// The dock's "Ask your data" mode: a question over the catalog tables in context and the files
-// dropped or picked here, "What's in this table?" for the one source there, the answer card, a
-// follow-up that changes the answer shown, and the person's earlier answers.
+// The dock's "Ask your data" mode: a question over the catalog tables in context, the tables picked
+// here and the files dropped or chosen here, "What's in this table?" for the one source there, the
+// answer card, a follow-up that changes the answer shown, and the person's earlier answers.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import {
@@ -11,7 +11,9 @@ import {
   type Verdict,
 } from "../../api/assistant.api";
 import {
+  ASK_MAX_SOURCES,
   ASK_SUFFIXES,
+  askTablesWith,
   useAssistantAskStore,
   type AskTable,
 } from "../../stores/assistant-ask-store";
@@ -20,6 +22,7 @@ import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import AiNotSetUp from "../ai/frame/AiNotSetUp.vue";
 import AnswerCard from "./AnswerCard.vue";
+import AskTablePicker from "./AskTablePicker.vue";
 import ContextChip from "./ContextChip.vue";
 import { droppedText } from "./contextCheck";
 
@@ -46,7 +49,16 @@ onMounted(() => {
 });
 
 const ready = computed(() => settings.aiUsable);
-const sourceCount = computed(() => props.tables.length + askStore.files.length);
+// The page's own tables, then the ones picked here.
+const tables = computed(() => askTablesWith(props.tables, askStore.pickedTables));
+const sourceCount = computed(() => tables.value.length + askStore.files.length);
+const picking = ref(false);
+
+const removeTable = (table: AskTable): void => {
+  if (props.tables.some((t) => t.key === table.key)) emit("remove-table", table.key);
+  else askStore.removeTable(table.key);
+};
+
 // A finished answer on the card: the next question changes it, over its own sources.
 const followed = computed(() => {
   const task = askStore.task;
@@ -80,7 +92,7 @@ const status = computed(() => {
 // "What's in this table?" profiles the one file or table in the dock.
 const oneSource = computed(() => {
   if (sourceCount.value !== 1) return null;
-  const [table] = props.tables;
+  const [table] = tables.value;
   if (table) return { file: null, table_id: table.id, noun: "table" };
   return { file: askStore.files[0].path, table_id: null, noun: "file" };
 });
@@ -129,9 +141,7 @@ const send = async (): Promise<void> => {
   const earlier = followed.value;
   question.value = "";
   listing.value = false;
-  const sources = earlier
-    ? sourcesOf(earlier)
-    : { files: askStore.files.map((f) => f.path), table_ids: props.tables.map((t) => t.id) };
+  const sources = earlier ? sourcesOf(earlier) : askStore.sourcesWith(props.tables);
   await askStore.ask({
     question: text,
     ...sources,
@@ -209,7 +219,7 @@ const summaryOf = (row: TaskSummary): string =>
         :label="table.label"
         icon="table_chart"
         data-testid="ask-source"
-        @remove="emit('remove-table', table.key)"
+        @remove="removeTable(table)"
       />
       <ContextChip
         v-for="file in askStore.files"
@@ -223,6 +233,16 @@ const summaryOf = (row: TaskSummary): string =>
       <span v-if="askStore.uploading > 0" class="assistant-status">Uploading…</span>
       <button type="button" class="assistant-link" data-testid="ask-pick-file" @click="pickFile">
         {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
+      </button>
+      <span class="ask-panel__sep" aria-hidden="true">·</span>
+      <button
+        type="button"
+        class="assistant-link"
+        :aria-expanded="picking"
+        data-testid="ask-pick-table"
+        @click="picking = !picking"
+      >
+        Add a table
       </button>
       <input
         ref="fileInput"
@@ -244,8 +264,16 @@ const summaryOf = (row: TaskSummary): string =>
       >
         What's in this {{ oneSource.noun }}?
       </button>
-      <p v-if="sourceCount === 0" class="assistant-status ask-panel__block">
-        Drop a CSV, Excel or Parquet file on the assistant, or open a table in the catalog.
+      <AskTablePicker
+        v-if="picking"
+        :taken-ids="tables.map((t) => t.id)"
+        :full="sourceCount >= ASK_MAX_SOURCES"
+        :max-sources="ASK_MAX_SOURCES"
+        @pick="askStore.addTable"
+        @close="picking = false"
+      />
+      <p v-if="sourceCount === 0 && !picking" class="assistant-status ask-panel__block">
+        Drop a CSV, Excel or Parquet file on the assistant, or add a catalog table.
       </p>
       <p v-if="dropped.length > 0" class="assistant-status ask-panel__block">
         {{ droppedText(dropped) }}

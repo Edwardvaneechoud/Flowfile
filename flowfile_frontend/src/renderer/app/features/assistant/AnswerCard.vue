@@ -1,13 +1,16 @@
 <script setup lang="ts">
 // One answer in the dock: the sentence code wrote from the result, its label, what the model's code
 // assumed, what a follow-up changed, a chart of its rows, the checks in a line, the first rows, the
-// flow behind it and the person's verdict; or why there is no answer and what to do next. A profile
-// shows one row per column, what looks off and three questions to ask next.
+// flow behind it and the person's verdict, with what it can teach kept as a fact; or why there is no
+// answer and what to do next. A profile shows one row per column, what looks off and three
+// questions to ask next. An answer from an approved metric names the metric and has no model text.
 // Text a model wrote is shown as plain text, marked as the model's.
 import { computed } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 import AnswerChart from "./AnswerChart.vue";
+import AnswerKnowledge from "./AnswerKnowledge.vue";
 import {
   cellText,
   chartOf,
@@ -15,12 +18,14 @@ import {
   emptyText,
   failedText,
   labelOf,
+  metricText,
   noAnswerText,
   rangeText,
   SHOWN_ROWS,
   topText,
   usesText,
 } from "./answerCard";
+import { useAnswerKnowledge } from "./answerKnowledge";
 
 const props = defineProps<{ task: AssistantTask; busy?: boolean }>();
 const emit = defineEmits<{
@@ -46,12 +51,23 @@ const moreRows = computed(() => {
   if (hidden > 0) return `${hidden} more ${hidden === 1 ? "row" : "rows"} not shown here.`;
   return table.truncated ? "The result has more rows than were read." : "";
 });
+const metric = computed(() => metricText(props.task.metric));
+// The flow behind an answer: the model's code, or the approved metric's query.
+const hasFlow = computed(() => props.task.code !== null || metric.value !== "");
 const rowsExpired = computed(
-  () => props.task.outcome === "answer" && props.task.code !== null && props.task.table === null,
+  () => props.task.outcome === "answer" && hasFlow.value && props.task.table === null,
 );
-const uses = computed(() => usesText(props.task.uses));
+const uses = computed(() => (metric.value ? "" : usesText(props.task.uses)));
+const assumptions = computed(() => (metric.value ? [] : props.task.assumptions));
 const failed = computed(() => props.task.status === "failed");
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
+const settings = useAiSettingsStore();
+// The fact's wording is drafted on the model the dock's questions use.
+const knowledge = useAnswerKnowledge(
+  () => props.task,
+  () => settings.resolveSurface("assistant_ask"),
+  (verdict, note) => emit("judged", verdict, note),
+);
 </script>
 
 <template>
@@ -81,14 +97,34 @@ const model = computed(() => ({ provider: props.task.provider, model: props.task
           >{{ label.text }}</span
         >
         <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
+        <p v-if="metric" class="answer-card__uses" data-testid="answer-metric">{{ metric }}</p>
         <div
-          v-if="task.assumptions.length > 0"
+          v-else-if="assumptions.length > 0"
           class="answer-card__model answer-card__assumes"
           data-testid="answer-assumptions"
         >
           <span class="answer-card__model-tag">The model wrote</span>
-          <p v-for="(assumption, i) in task.assumptions" :key="i">
+          <p v-for="(assumption, i) in assumptions" :key="i" data-testid="answer-assumption">
             <strong>Assumes:</strong> {{ assumption.text }}
+            <span v-if="task.status === 'done'" class="answer-card__assume-actions">
+              <button
+                v-if="knowledge.canSave"
+                type="button"
+                class="assistant-link"
+                data-testid="answer-assumption-right"
+                @click="knowledge.confirmAssumption(assumption.text)"
+              >
+                That's right
+              </button>
+              <button
+                type="button"
+                class="assistant-link"
+                data-testid="answer-assumption-no"
+                @click="knowledge.denyAssumption(assumption.text)"
+              >
+                No
+              </button>
+            </span>
           </p>
         </div>
         <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
@@ -204,7 +240,7 @@ const model = computed(() => ({ provider: props.task.provider, model: props.task
         </button>
       </p>
 
-      <div v-if="task.status === 'done' && task.code" class="answer-card__actions">
+      <div v-if="task.status === 'done' && hasFlow" class="answer-card__actions">
         <button
           type="button"
           class="btn btn-sm btn-secondary"
@@ -216,6 +252,8 @@ const model = computed(() => ({ provider: props.task.provider, model: props.task
           Open the flow
         </button>
       </div>
+
+      <AnswerKnowledge :k="knowledge" />
     </AiResultFrame>
   </article>
 </template>
@@ -294,6 +332,12 @@ const model = computed(() => ({ provider: props.task.provider, model: props.task
 
 .answer-card__assumes p {
   margin: 0;
+}
+
+.answer-card__assume-actions {
+  display: inline-flex;
+  gap: var(--spacing-2);
+  margin-left: var(--spacing-2);
 }
 
 .answer-card__uses {

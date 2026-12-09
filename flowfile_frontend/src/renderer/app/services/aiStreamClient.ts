@@ -462,6 +462,19 @@ export interface AgentCompleteResult {
   applied?: { node_id: number; node_type: string; tool_name: string }[];
   /** The run's AI record; absent from an older core. */
   record_id?: string | null;
+  /** The path the run ended on; another than `started`'s after a fall-back. Absent from an older core. */
+  path?: AgentPath;
+  /** Why a run that began in one step went step by step, in one sentence. */
+  fallback_reason?: string | null;
+}
+
+/** How a staged run builds: the whole script in one model call, or node by node. */
+export type AgentPath = "one_call" | "staged";
+
+/** `started` event payload, sent before the first model call. */
+export interface AgentStarted {
+  path: AgentPath;
+  session_id?: string;
 }
 
 /** `stage_advanced` event payload. Emitted by the agent_staged planner
@@ -486,6 +499,7 @@ export interface AgentStageAdvanced {
 }
 
 export interface AgentSessionHandlers {
+  onStarted?: (payload: AgentStarted) => void;
   onThinking?: (text: string) => void;
   onToolCallProposed?: (tc: AgentToolCallProposed) => void;
   onToolCallStaged?: (entry: AgentToolCallStaged) => void;
@@ -520,6 +534,9 @@ const dispatchPlannerEvent = (parsed: ParsedEvent, handlers: AgentSessionHandler
   }
 
   switch (parsed.event) {
+    case "started":
+      handlers.onStarted?.(payload as unknown as AgentStarted);
+      break;
     case "thinking": {
       const text = typeof payload.text === "string" ? payload.text : "";
       if (text) handlers.onThinking?.(text);

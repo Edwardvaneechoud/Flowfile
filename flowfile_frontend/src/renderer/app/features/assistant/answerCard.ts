@@ -76,6 +76,10 @@ export function usesText(uses: AssistantTask["uses"]): string {
   return `Used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
 }
 
+/** An answer that came from one approved metric: "From the approved metric revenue". */
+export const metricText = (metric: AssistantTask["metric"]): string =>
+  metric?.name ? `From the approved metric ${metric.name}` : "";
+
 /** A failed task in one sentence: stopped by Flowfile, or something went wrong. */
 export const failedText = (task: AssistantTask): string =>
   task.error_code === "interrupted"

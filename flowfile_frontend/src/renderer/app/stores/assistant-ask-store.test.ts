@@ -63,6 +63,21 @@ describe("useAssistantAskStore", () => {
     expect(store.waiting).toBe(false);
   });
 
+  it("asks over the page's table and the picked ones, each once, beside the files", () => {
+    const store = useAssistantAskStore();
+    store.files = [{ name: "sales.csv", path: "/data/sales.csv" }];
+    const page = [{ key: "ref:table:3", id: 3, label: "table 3" }];
+    store.addTable({ key: "picked:table:3", id: 3, label: "main.sales.orders" });
+    store.addTable({ key: "picked:table:7", id: 7, label: "main.sales.customers" });
+    store.addTable({ key: "picked:table:7", id: 7, label: "main.sales.customers" });
+
+    expect(store.sourcesWith(page)).toEqual({ files: ["/data/sales.csv"], table_ids: [3, 7] });
+    expect(store.sourcesWith([])).toEqual({ files: ["/data/sales.csv"], table_ids: [3, 7] });
+
+    store.removeTable("picked:table:7");
+    expect(store.sourcesWith(page).table_ids).toEqual([3]);
+  });
+
   it("stops following a running answer once cleared", async () => {
     vi.useFakeTimers();
     mocks.ask.mockResolvedValue({ id: "a" });

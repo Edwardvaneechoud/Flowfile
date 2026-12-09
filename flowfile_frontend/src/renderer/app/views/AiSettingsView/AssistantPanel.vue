@@ -463,6 +463,11 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
     tasks: [
       { surface: "chat", label: "Chat", hint: "Answers questions about the open flow." },
       {
+        surface: "intent_classifier",
+        label: "Auto: chat or agent",
+        hint: "Decides whether a message sent in Auto-agent is a question or a change to build.",
+      },
+      {
         surface: "assistant_ask",
         label: "Questions about data",
         hint: "Answers a question about a table or file by writing and running a flow.",

@@ -96,6 +96,11 @@ export const buildAgentHandlers = (deps: AgentHandlerDependencies): AgentSession
   };
 
   return {
+    // The run's first sign of life, before any model call: its card shows at once with the path.
+    onStarted: (payload) => {
+      if (payload.session_id) currentSessionId.value = payload.session_id;
+      appendEvent("started", payload as unknown as Record<string, unknown>);
+    },
     onThinking: (text) => appendEvent("thinking", { text }),
     onToolCallProposed: (tc: AgentToolCallProposed) =>
       appendEvent("tool_call_proposed", tc as unknown as Record<string, unknown>),

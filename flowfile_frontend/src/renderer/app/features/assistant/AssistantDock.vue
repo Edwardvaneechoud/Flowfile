@@ -114,9 +114,8 @@ watch(
 // "Ask your data" unless chosen otherwise, while a table or a file is there to ask about.
 const mode = computed<DockMode>(() => {
   if (!assistantRoutes.value) return "chat";
-  return (
-    chosenMode.value ?? (askTables.value.length > 0 || askStore.files.length > 0 ? "ask" : "chat")
-  );
+  const sources = askTables.value.length + askStore.pickedTables.length + askStore.files.length;
+  return chosenMode.value ?? (sources > 0 ? "ask" : "chat");
 });
 
 // The answer stays in view on the page its flow opened on.
