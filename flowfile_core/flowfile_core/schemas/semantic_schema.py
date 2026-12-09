@@ -419,9 +419,13 @@ class _AiRequest(BaseModel):
 
 
 class SemanticDraftIn(_AiRequest):
-    """``POST /ai/semantic/draft``: words for the rule candidates of ``table_ids`` (default: every table)."""
+    """``POST /ai/semantic/draft``: words for the rule candidates of ``table_ids`` (default: every table).
+
+    ``send_values`` is the person's choice; the server's ``send_data_allowed`` can still withhold the statistics.
+    """
 
     table_ids: list[int] | None = None
+    send_values: bool = True
 
 
 class SemanticDraftTable(BaseModel):
@@ -443,6 +447,7 @@ class SemanticDraftOut(SuggestOut):
     table_outcomes: list[SemanticDraftTable] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class SemanticAskIn(_AiRequest):
@@ -501,14 +506,17 @@ class SemanticAskOut(BaseModel):
     answer: str | None = None
     intent: str | None = None
     facts: SemanticAnswerFacts | None = None
+    record_id: str | None = None
 
 
 class SemanticSuggestRequestIn(_AiRequest):
     """``POST /ai/semantic/suggest``: one request in a person's own words, within ``kinds`` when given; with ``kinds``
-    alone the AI is asked for more of those kinds than the model holds."""
+    alone the AI is asked for more of those kinds than the model holds. ``send_values`` is the person's choice; this
+    route sends no data values either way."""
 
     request: str | None = Field(default=None, max_length=500)
     kinds: list[SuggestKind] | None = None
+    send_values: bool = True
 
     @model_validator(mode="after")
     def _asks_for_something(self) -> "SemanticSuggestRequestIn":
@@ -558,6 +566,7 @@ class SemanticSuggestRequestOut(BaseModel):
     reason: str | None = None
     attempts: int = 0
     withheld_columns: int = 0
+    record_id: str | None = None
 
 
 class AiNotSetUpOut(BaseModel):

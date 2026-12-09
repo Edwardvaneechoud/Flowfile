@@ -305,8 +305,10 @@ async def ask(
     user_id: int | None,
     run: Callable[[MetricQuery], Awaitable[Any]],
     instructions: str | None = None,
+    usage: dict[str, int] | None = None,
 ) -> tuple[AskAnswer, int, Any]:
-    """``(answer, attempts, run_result)``. ``run`` is an async compile-and-run; its ``ValueError`` is fed back once."""
+    """``(answer, attempts, run_result)``. ``run`` is an async compile-and-run; its ``ValueError`` is fed back once.
+    The calls' tokens are added to ``usage``."""
     messages = [
         Message(role="system", content=system_prompt("semantic_ask")),
         Message(role="user", content=user_message(menu, question, instructions)),
@@ -314,7 +316,7 @@ async def ask(
     ans = AskAnswer()
     for attempt in (1, 2):
         content, err, msg = await call_json(
-            provider=provider, messages=messages, user_id=user_id, max_tokens=MAX_TOKENS
+            provider=provider, messages=messages, user_id=user_id, max_tokens=MAX_TOKENS, usage=usage
         )
         if err is not None:
             ans.reason, ans.problems = err, [msg or err]

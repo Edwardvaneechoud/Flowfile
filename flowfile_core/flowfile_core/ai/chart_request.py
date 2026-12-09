@@ -184,7 +184,8 @@ class ChartGenerationResponse(BaseModel):
 
     ``attempts`` is how many model calls this answer took (0, 1, or 2 when the correction
     round ran); ``repairs`` the ``REPAIRS`` codes silently applied to the accepted answer;
-    ``provider`` and ``model`` the ones the route resolved for the call.
+    ``provider`` and ``model`` the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -200,6 +201,7 @@ class ChartGenerationResponse(BaseModel):
     repairs: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1410,14 +1412,16 @@ async def _call(
     user_id: int | None,
     surface: str = SURFACE,
     max_tokens: int = _MAX_TOKENS,
+    usage: dict[str, int] | None = None,
 ) -> tuple[str | None, str | None, str | None]:
-    """One JSON-mode call under ``timeout``: ``(content, reason, message)``."""
+    """One JSON-mode call under ``timeout``: ``(content, reason, message)``; its tokens are added to ``usage``."""
     try:
         response = await ask_model(
             provider,
             messages,
             surface=surface,
             user_id=user_id,
+            usage=usage,
             max_tokens=max_tokens,
             response_format={"type": "json_object"},
             timeout=timeout,
@@ -1455,12 +1459,13 @@ async def generate_chart(
     current_chart: Any = None,
     warnings: Sequence[str] = (),
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> ChartGenerationResponse:
     """Turn a plain-English request into a chart request for the table ``columns`` describe.
 
     ``current_chart`` (the chart on screen, as a chart request) makes the prompt a change to
-    it; one that fails the checks is dropped with a warning. ``timeout`` covers both calls.
-    Never raises.
+    it; one that fails the checks is dropped with a warning. ``timeout`` covers both calls,
+    whose tokens are added to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -1503,7 +1508,7 @@ async def generate_chart(
             return degraded("timeout", "The model did not answer in time.")
         attempts += 1
         content, err, err_message = await _call(
-            provider=provider, messages=messages, timeout=remaining, user_id=user_id
+            provider=provider, messages=messages, timeout=remaining, user_id=user_id, usage=usage
         )
         if err is not None:
             if answer.problem:

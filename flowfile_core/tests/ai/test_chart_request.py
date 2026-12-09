@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import call, chart_profile, chart_routes
+from flowfile_core.ai import call, chart_profile, chart_routes, record
 from flowfile_core.ai import chart_request as cr
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.chart_request import (
@@ -579,14 +579,20 @@ def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
 
-def test_route_generates_a_chart_from_the_profile(
+def test_route_generates_a_chart_from_the_profile_and_records_the_request(
     authed_client: TestClient, table_id: int, worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = ScriptedProvider(_answer({"mark": "bar", "x": "region", "y": "sum(revenue)"}))
     _use_provider(monkeypatch, provider)
     resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {
+    body = resp.json()
+    kept = record.read(1, body.pop("record_id"))
+    assert (kept["kind"], kept["status"], kept["outcome"]) == ("chart", "done", "answered")
+    assert kept["request"] == {"prompt": "revenue by region", "table_id": table_id}
+    assert (kept["provider"], kept["sent"]["level"], kept["sent"]["calls"]) == ("fake", "values", ["chart"])
+    assert kept["usage"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert body == {
         "chart": {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}},
         "title": "Revenue by region",
         "explanation": "Total per region.",

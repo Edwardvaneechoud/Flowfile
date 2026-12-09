@@ -143,7 +143,8 @@ class DashboardPlan(BaseModel):
 class DashboardPlanResponse(BaseModel):
     """``plan`` is set on success; a degraded result carries ``reason`` and a ``message``.
 
-    ``provider`` and ``model`` are the ones the route resolved for the call.
+    ``provider`` and ``model`` are the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -157,6 +158,7 @@ class DashboardPlanResponse(BaseModel):
     attempts: int = 0
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -610,11 +612,13 @@ async def plan_dashboard(
     user_id: int | None = None,
     warnings: Sequence[str] = (),
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> DashboardPlanResponse:
     """Turn a question over ``sources`` into the plan of a dashboard page.
 
     An answer with problems is sent back once. The last answer is taken with its valid items,
-    the lost ones named in ``warnings``. ``timeout`` covers both calls. Never raises.
+    the lost ones named in ``warnings``. ``timeout`` covers both calls, whose tokens are added
+    to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -652,6 +656,7 @@ async def plan_dashboard(
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,
+            usage=usage,
         )
         if err is not None:
             if answer.plan is not None:

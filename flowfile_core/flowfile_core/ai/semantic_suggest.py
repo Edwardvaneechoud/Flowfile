@@ -574,8 +574,10 @@ async def suggest_for_request(
     *,
     user_id: int | None,
     apply: Callable[[list[dict[str, Any]]], Awaitable[list[s.SemanticSuggestionSkipped]]],
+    usage: dict[str, int] | None = None,
 ) -> None:
-    """Ask once, check and store what passes (``apply``), send the refusals back once; the outcome goes into ``out``."""
+    """Ask once, check and store what passes (``apply``), send the refusals back once; the outcome goes into ``out``.
+    The calls' tokens are added to ``usage``."""
     messages = [
         Message(role="system", content=system_prompt("semantic_suggest")),
         Message(role="user", content=user_message(ctx, out.request, out.kinds)),
@@ -583,7 +585,7 @@ async def suggest_for_request(
     first_round: list[s.SemanticSuggestionSkipped] = []
     for attempt in (1, 2):
         out.attempts = attempt
-        content, err, msg = await call_json(provider=provider, messages=messages, user_id=user_id)
+        content, err, msg = await call_json(provider=provider, messages=messages, user_id=user_id, usage=usage)
         if err is not None:
             out.reason = err
             out.notes.append(msg)

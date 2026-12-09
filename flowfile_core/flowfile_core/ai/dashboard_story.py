@@ -142,7 +142,8 @@ class DashboardStoryResponse(BaseModel):
     """``story`` is set on success; a degraded result carries ``reason`` and a ``message``.
 
     ``grounded`` is True when at least one item was measured, so the text rests on numbers.
-    ``provider`` and ``model`` are the ones the route resolved for the call.
+    ``provider`` and ``model`` are the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -157,6 +158,7 @@ class DashboardStoryResponse(BaseModel):
     attempts: int = 0
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -784,11 +786,12 @@ async def write_story(
     user_id: int | None = None,
     warnings: Sequence[str] = (),
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> DashboardStoryResponse:
     """Write the page from the built charts and their evidence.
 
     An answer with problems is sent back once; the last usable answer is taken, its unknown
-    ids dropped. ``timeout`` covers both calls. Never raises.
+    ids dropped. ``timeout`` covers both calls, whose tokens are added to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -848,6 +851,7 @@ async def write_story(
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,
+            usage=usage,
         )
         if err is not None:
             if best is None:

@@ -7,6 +7,9 @@ Runs in electron mode (one user, solo review) on real Delta tables; the 403 path
 
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from flowfile_core.ai import call
@@ -14,6 +17,7 @@ from flowfile_core.catalog.semantic import activity, host
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.database.models import AssistantTask
 from tests.semantic.conftest import RecordingProvider
 from tests.semantic.world import World, say
 
@@ -179,6 +183,48 @@ def test_ai_words_queue_even_on_a_desktop(world: World, client, use_provider) ->
     [region] = [f for f in orders["fields"] if f["name"] == "region"]
     ai = [f for f in region["pending"] if f["source_kind"] == "ai"]
     assert model["review_mode"] == "solo" and [f["status"] for f in ai] == ["proposed"]
+
+
+def test_the_ask_record_keeps_the_question_with_the_metric_and_the_query_it_ran(
+    world: World, client, use_provider
+) -> None:
+    assert _propose(client, world.sales_id, _metric(world)).status_code == 200
+    use_provider(RecordingProvider(lambda _m: {"metric": "order_count"}))
+    question = "How many orders were placed?"
+    response = client.post("/ai/semantic/ask", json={"namespace_id": world.sales_id, "question": question})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["answered_with"]["name"] == "order_count", body
+    with get_db_context() as db:
+        row = db.query(AssistantTask).filter(AssistantTask.task_uuid == body["record_id"]).one()
+        kind, outcome, request, state = row.kind, row.outcome, json.loads(row.request_json), json.loads(row.state_json)
+    assert (kind, outcome, request["question"]) == ("semantic_ask", "answered", question)
+    assert (state["metric"], state["metric_version"]) == ("order_count", body["answered_with"]["version"])
+    assert (state["query"]["metric"], state["sql"]) == ("order_count", body["result"]["sql"])
+
+
+def test_a_draft_with_values_off_sends_no_counts_or_range(world: World, client, use_provider) -> None:
+    provider = use_provider(RecordingProvider(lambda _m: {"table": "One row is one order.", "columns": {}}))
+    response = client.post("/ai/semantic/draft", json={"namespace_id": world.sales_id, "send_values": False})
+    assert response.status_code == 200, response.text
+    assert response.json()["stats_available"], "no statistics were read, so none could have been sent"
+    assert provider.calls and "row count unknown" in provider.sent
+    assert not any(word in provider.sent for word in ("values from", "distinct values", " rows)"))
+
+
+def test_draft_values_are_masked_as_the_chart_profile_masks_them() -> None:
+    from glosslayer.rules import ColumnStats, Suggestions, TableStats
+
+    from flowfile_core.ai.safety import CARD_PLACEHOLDER
+    from flowfile_core.ai.semantic_draft import chunks_for
+    from flowfile_core.catalog.semantic.confidentiality import Withheld
+
+    table = SimpleNamespace(uid=7, key="cat.sales.payments", name="payments", columns=[])
+    card = ColumnStats("card", "Int64", distinct=2, nulls=0, min=4012888888881881, max=4111111111111111)
+    stats = TableStats(table, row_count=2, columns=[card], available=True)
+    [chunk] = chunks_for(Suggestions(stats={table.key: stats}), [7], share_values=True, withheld=Withheld())
+    [(_name, text)] = chunk.columns
+    assert text.endswith(f"values from {CARD_PLACEHOLDER} to {CARD_PLACEHOLDER}"), text
 
 
 def _facts(world: World) -> int:

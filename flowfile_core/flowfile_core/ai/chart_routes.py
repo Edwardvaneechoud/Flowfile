@@ -8,17 +8,23 @@ thread, on a session closed before the model call, so the call holds no connecti
 event loop does no database work. Everything after that is a 200: a provider failure, a
 timeout or an answer that still fails after the retry comes back ``degraded`` with a stable
 ``reason`` (``chart_request.REASONS``). Never 401.
+
+Each request writes one AI record (``ai/record.py``, kind ``chart``) once the provider is resolved, and answers its
+id as ``record_id``. The record helpers here are the catalog AI places' own: a record that cannot be written is
+logged and the answer still goes out.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_profile import TableProfile, private_warning, profile_table, render_profile
 from flowfile_core.ai.chart_request import (
@@ -30,12 +36,91 @@ from flowfile_core.ai.chart_request import (
     generate_chart,
 )
 from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.record import Sent, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 AnswerT = TypeVar("AnswerT", bound=BaseModel)
+Held = tuple[int, str] | None
+_DECLINED = ("no_chart", "no_plan")
+
+
+def begin_record(user_id: int, kind: str, request: dict[str, Any], provider: Any, model: str | None = None) -> Held:
+    """The request's AI record, written before the model is asked: its row id and the id the browser gets.
+
+    ``None`` when it could not be written; that is logged and the request goes on without one.
+    """
+    try:
+        with get_db_context() as db:
+            row = record.create(
+                db,
+                owner_id=user_id,
+                kind=kind,
+                request=request,
+                provider=getattr(provider, "name", None),
+                model=model or getattr(provider, "model", None),
+            )
+            return row.id, row.task_uuid
+    except Exception:  # noqa: BLE001
+        logger.warning("The AI record of a %s request could not be written", kind, exc_info=True)
+        return None
+
+
+def finish_record(held: Held, *, outcome: str, state: dict[str, Any], sent: Sent, usage: Usage) -> str | None:
+    """The record finished; answers the id the browser gets, ``None`` without a record or when it could not be
+    finished (logged)."""
+    if held is None:
+        return None
+    try:
+        record.finish(held[0], outcome=outcome, state=state, sent=sent, usage=usage)
+    except Exception:  # noqa: BLE001
+        logger.warning("The AI record %s could not be finished", held[0], exc_info=True)
+        return None
+    return held[1]
+
+
+def fail_record(held: Held, exc: BaseException) -> None:
+    """The record closed as failed when the request raised; a failure to write that is logged."""
+    if held is None:
+        return
+    try:
+        record.fail(held[0], type(exc).__name__, str(exc)[:500])
+    except Exception:  # noqa: BLE001
+        logger.warning("The AI record %s could not be closed", held[0], exc_info=True)
+
+
+def call_words(first: str, calls: int) -> list[str]:
+    """One word per model call: ``first``, then ``repair`` for each round sent back."""
+    return [first, *["repair"] * (calls - 1)] if calls > 0 else []
+
+
+def outcome_of(result: Any) -> str:
+    """A chart, plan or story answer as a record's outcome: answered, declined by the model, or failed."""
+    if not result.degraded:
+        return "answered"
+    return "abstain" if result.reason in _DECLINED else "failed"
+
+
+def table_source(name: str, columns: int, kept_back: int) -> dict[str, Any]:
+    """A catalog table as a record's ``Sent`` lists it; statistics and example values are no sample rows."""
+    return {"name": name, "kind": "table", "columns": columns, "rows_sampled": 0, "columns_kept_back": kept_back}
+
+
+def profile_sent(profiles: list[TableProfile], calls: list[str]) -> Sent:
+    """What the profiles sent: values when one carries a statistic or an example, else names, types and roles."""
+    values = any(
+        p.row_count is not None or any(c.non_null is not None or c.examples or c.values for c in p.columns)
+        for p in profiles
+    )
+    return Sent(
+        level="values" if values else "structure",
+        sources=[table_source(p.table_name, len(p.columns), len(p.private_columns)) for p in profiles],
+        calls=calls,
+    )
 
 
 class GenerateChartRequest(BaseModel):
@@ -126,23 +211,52 @@ async def generate_chart_route(
     Soft failures (timeout, provider error, unusable answer) return 200 + ``degraded``.
     """
     table, provider = await asyncio.to_thread(_table_and_provider, current_user, body)
-
-    share_values = body.send_values and send_data_allowed()
-    profile = await profile_table(table, current_user, share_values=share_values)
-    warnings = profile_warnings(profile)
-    current_chart, dropped = without_private_filters(body.current_chart, profile)
-    warnings += dropped
-    result = await generate_chart(
-        prompt=body.prompt,
-        columns=profile.column_infos(),
-        profile_text=render_profile(profile),
-        provider=provider,
-        user_id=current_user.id,
-        current_chart=current_chart,
-        warnings=warnings,
-        timeout=body.timeout,
+    asked = {"prompt": body.prompt, "table_id": body.table_id}
+    held = await asyncio.to_thread(begin_record, current_user.id, "chart", asked, provider)
+    usage = Usage()
+    try:
+        share_values = body.send_values and send_data_allowed()
+        profile = await profile_table(table, current_user, share_values=share_values)
+        warnings = profile_warnings(profile)
+        current_chart, dropped = without_private_filters(body.current_chart, profile)
+        warnings += dropped
+        result = await generate_chart(
+            prompt=body.prompt,
+            columns=profile.column_infos(),
+            profile_text=render_profile(profile),
+            provider=provider,
+            user_id=current_user.id,
+            current_chart=current_chart,
+            warnings=warnings,
+            timeout=body.timeout,
+            usage=usage,
+        )
+    except Exception as exc:
+        await asyncio.to_thread(fail_record, held, exc)
+        raise
+    state = {
+        "reason": result.reason,
+        "attempts": result.attempts,
+        "answer": result.model_dump(mode="json", include={"chart", "title", "explanation"}),
+    }
+    sent = profile_sent([profile], call_words("chart", usage["calls"]))
+    result.record_id = await asyncio.to_thread(
+        finish_record, held, outcome=outcome_of(result), state=state, sent=sent, usage=usage
     )
     return answered_by(result, provider)
 
 
-__all__ = ["router", "GenerateChartRequest", "answered_by", "profile_warnings", "without_private_filters"]
+__all__ = [
+    "router",
+    "GenerateChartRequest",
+    "answered_by",
+    "begin_record",
+    "call_words",
+    "fail_record",
+    "finish_record",
+    "outcome_of",
+    "profile_sent",
+    "profile_warnings",
+    "table_source",
+    "without_private_filters",
+]

@@ -7,7 +7,9 @@ local offer. Never 401.
 
 Database work runs in threads on sessions closed before any model call. After resolution every outcome is a 200,
 degraded ones with a ``reason``. Every call is written to the AI audit log with the rows sent to the model (always 0:
-statistics go only when ``send_data_allowed()``, result rows never).
+statistics go only when the request's ``send_values`` and ``send_data_allowed()`` both allow it, result rows never),
+and each request writes one AI record (``ai/record.py``, kinds ``semantic_draft``, ``semantic_ask`` and
+``semantic_suggest``) whose id the answer carries as ``record_id``; the ask's keeps the question's words.
 """
 
 from __future__ import annotations
@@ -125,6 +127,8 @@ async def draft_semantic_model(body: s.SemanticDraftIn, current_user=Depends(get
 
 
 async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
+    from flowfile_core.ai.chart_routes import begin_record, fail_record, finish_record, table_source
+    from flowfile_core.ai.record import Sent, Usage
     from flowfile_core.ai.semantic_draft import draft_words, words_for_store
     from flowfile_core.catalog.semantic import activity
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
@@ -144,25 +148,33 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
         sugg, problem, table_ids, withheld = await _with_service(user, prepare)
-        share_values = send_data_allowed() and sugg.stats_available
+        share_values = body.send_values and send_data_allowed() and sugg.stats_available
+        asked = {"namespace_id": body.namespace_id, "table_ids": body.table_ids}
+        held = await asyncio.to_thread(begin_record, user.id, "semantic_draft", asked, provider, _model_label(provider))
+        usage = Usage()
 
         def progress(done: int, total: int) -> None:
             run.step = f"{done} of {total} tables"
 
-        outcomes = await draft_words(
-            provider,
-            sugg,
-            table_ids,
-            user_id=user.id,
-            share_values=share_values,
-            withheld=withheld,
-            progress=progress,
-        )
-        run.step = "Storing the proposals"
-        words, source = words_for_store(outcomes), _source(provider, model)
-        stored = await _with_service(
-            user, lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source)
-        )
+        try:
+            outcomes = await draft_words(
+                provider,
+                sugg,
+                table_ids,
+                user_id=user.id,
+                share_values=share_values,
+                withheld=withheld,
+                progress=progress,
+                usage=usage,
+            )
+            run.step = "Storing the proposals"
+            words, source = words_for_store(outcomes), _source(provider, model)
+            stored = await _with_service(
+                user, lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source)
+            )
+        except Exception as exc:
+            await asyncio.to_thread(fail_record, held, exc)
+            raise
         failed = [o.table for o in outcomes if not o.ok]
         reason = "no_statistics" if problem else None
         if failed:
@@ -186,6 +198,20 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             },
             reason,
         )
+        columns = {ts.table.uid: len(ts.columns) for ts in sugg.stats.values()}
+        sent = Sent(
+            level="values" if share_values else "structure",
+            sources=[table_source(o.table, columns.get(o.table_id, 0), len(o.withheld_columns)) for o in outcomes],
+            calls=["draft"] * usage["calls"],
+        )
+        record_id = await asyncio.to_thread(
+            finish_record,
+            held,
+            outcome="failed" if reason == "all_tables_failed" else "proposed",
+            state={"reason": reason, "added": stored.added.model_dump(), "failed": failed},
+            sent=sent,
+            usage=usage,
+        )
         run.counts = activity.counts_of(stored.added)
         run.summary = activity.summary_of(run.counts)
         if failed:
@@ -197,6 +223,7 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             table_outcomes=outcomes,
             degraded=reason is not None,
             reason=reason,
+            record_id=record_id,
         )
 
 
@@ -318,7 +345,29 @@ async def ask_semantic_model(body: s.SemanticAskIn, current_user=Depends(get_cur
     return await _or_conflict(_ask(body, current_user))
 
 
+def _ask_sent(menu: _Menu, calls: int) -> Any:
+    """What the ask sent: the accepted model's names and approved facts, never a value (known values stay in core)."""
+    from flowfile_core.ai.chart_routes import call_words, table_source
+    from flowfile_core.ai.record import Sent
+
+    if not calls:
+        return Sent()
+    sources = [
+        table_source(t.name, len(t.fields), len(menu.withheld.names(t.uid, [c.name for c in t.fields])))
+        for t in menu.snap.tables
+    ]
+    facts = {
+        "metrics": [item.name for item in menu.items],
+        "descriptions": sum(1 for item in menu.items if item.meaning),
+        "other_names": sum(len(item.synonyms) for item in menu.items),
+        "instructions": 1 if menu.instructions else 0,
+    }
+    return Sent(level="structure", sources=sources, facts=facts, calls=call_words("ask", calls))
+
+
 async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
+    from flowfile_core.ai.chart_routes import begin_record, fail_record, finish_record
+    from flowfile_core.ai.record import Usage
     from flowfile_core.ai.semantic_ask import ask
 
     def prepare(service: Any) -> Any:
@@ -327,9 +376,15 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
 
     provider, menu = await _with_service(user, prepare)
     out = s.SemanticAskOut(question=body.question, provider=provider.name, model=_model_label(provider))
+    asked = {"namespace_id": body.namespace_id, "question": body.question}
+    held = await asyncio.to_thread(begin_record, user.id, "semantic_ask", asked, provider, out.model)
+    usage = Usage()
     if not menu.items:
         out.no_metric_fits, out.degraded, out.reason = True, True, "no_accepted_metrics"
         out.notes.append("This model has no approved metrics yet. Approve one in Review, then ask again.")
+        out.record_id = await asyncio.to_thread(
+            finish_record, held, outcome="abstain", state={"reason": out.reason}, sent=_ask_sent(menu, 0), usage=usage
+        )
         return out
 
     async def run(q: s.MetricQuery) -> s.MetricQueryResult:
@@ -338,9 +393,13 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         except HTTPException as exc:
             raise (ValueError(exc.detail) if exc.status_code == 422 else exc) from None
 
-    answer, out.attempts, result = await ask(
-        provider, menu.items, body.question, user_id=user.id, run=run, instructions=menu.instructions
-    )
+    try:
+        answer, out.attempts, result = await ask(
+            provider, menu.items, body.question, user_id=user.id, run=run, instructions=menu.instructions, usage=usage
+        )
+    except Exception as exc:
+        await asyncio.to_thread(fail_record, held, exc)
+        raise
     out.notes, out.partial, out.query, out.result = answer.notes, answer.partial, answer.query, result
     if answer.no_metric:
         out.no_metric_fits = True
@@ -375,6 +434,23 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         },
         out.reason,
     )
+    if result is not None and not out.degraded:
+        outcome = "answered"
+    else:
+        outcome = "abstain" if out.no_metric_fits else "failed"
+    state = {
+        "metric": result.metric.name if result is not None else None,
+        "metric_version": result.metric.version if result is not None else None,
+        "query": out.query.model_dump(mode="json") if out.query is not None else None,
+        "sql": result.sql if result is not None else None,
+        "rows_returned": len(result.rows) if result is not None else 0,
+        "answer": out.answer,
+        "partial": out.partial,
+        "reason": out.reason,
+    }
+    out.record_id = await asyncio.to_thread(
+        finish_record, held, outcome=outcome, state=state, sent=_ask_sent(menu, usage["calls"]), usage=usage
+    )
     return out
 
 
@@ -405,6 +481,8 @@ async def suggest_on_request(body: s.SemanticSuggestRequestIn, current_user=Depe
 
 
 async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSuggestRequestOut:
+    from flowfile_core.ai.chart_routes import begin_record, call_words, fail_record, finish_record, table_source
+    from flowfile_core.ai.record import Sent, Usage
     from flowfile_core.ai.semantic_suggest import Context, store_round, suggest_for_request
     from flowfile_core.catalog.semantic import activity
 
@@ -432,8 +510,15 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
                 user, lambda service: store_round(service, body.namespace_id, items, out, ai_source=source)
             )
 
+        asked = {"namespace_id": body.namespace_id, "request": body.request, "kinds": body.kinds}
+        held = await asyncio.to_thread(begin_record, user.id, "semantic_suggest", asked, provider, label)
+        usage = Usage()
         run.step = "Waiting for the AI"
-        await suggest_for_request(provider, ctx, out, user_id=user.id, apply=apply)
+        try:
+            await suggest_for_request(provider, ctx, out, user_id=user.id, apply=apply, usage=usage)
+        except Exception as exc:
+            await asyncio.to_thread(fail_record, held, exc)
+            raise
         if out.reason is None and not out.proposed and any(r.retry for r in out.skipped):
             out.reason = "all_refused"
         out.degraded = out.reason is not None
@@ -458,6 +543,27 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
                 "columns_withheld": out.withheld_columns,
             },
             out.reason,
+        )
+        if out.proposed:
+            outcome = "proposed"
+        else:
+            outcome = "failed" if out.degraded else "abstain"
+        sent = Sent(
+            level="structure",
+            sources=[
+                table_source(t.name, len(t.fields), len(ctx.withheld.names(t.uid, [c.name for c in t.fields])))
+                for t in ctx.tables
+            ],
+            calls=call_words("suggest", usage["calls"]),
+        )
+        state = {
+            "reason": out.reason,
+            "proposed": [p.model_dump(mode="json") for p in out.proposed],
+            "skipped": [r.model_dump(mode="json") for r in out.skipped],
+            "nothing_to_suggest": out.nothing_to_suggest,
+        }
+        out.record_id = await asyncio.to_thread(
+            finish_record, held, outcome=outcome, state=state, sent=sent, usage=usage
         )
         run.counts = dict(Counter(p.kind if p.kind == "synonyms" else f"{p.kind}s" for p in out.proposed))
         if run.counts:

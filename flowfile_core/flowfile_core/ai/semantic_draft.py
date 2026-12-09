@@ -21,6 +21,7 @@ from typing import Any
 
 from pydantic import Field
 
+from flowfile_core.ai.chart_profile import _shown
 from flowfile_core.ai.chart_request import _call
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message, Provider
@@ -131,9 +132,11 @@ class TableOutcome(SemanticDraftTable):
 
 
 def chunks_for(sugg: Any, table_ids: list[int], *, share_values: bool, withheld: Any) -> list[Chunk]:
-    """The calls for ``table_ids``: columns described by type and role, values only when ``share_values``.
+    """The calls for ``table_ids``: columns described by type and role; row and distinct counts and ranges only when
+    ``share_values``.
 
-    A column ``withheld`` keeps from AI is listed by name and type with ``PRIVATE_MARK`` and nothing else.
+    A value goes as the chart profile sends one (``chart_profile._shown``: masked, then cut). A column ``withheld``
+    keeps from AI is listed by name and type with ``PRIVATE_MARK`` and nothing else.
     """
     roles = {(r.table, r.column): r.role for r in sugg.roles}
     by_id = {ts.table.uid: ts for ts in sugg.stats.values()}
@@ -150,17 +153,18 @@ def chunks_for(sugg: Any, table_ids: list[int], *, share_values: bool, withheld:
                 text = f"{c.name} ({word}, {PRIVATE_MARK})"
             else:
                 text = f"{c.name} ({word}, role {role})" if role else f"{c.name} ({word})"
-                if ts.available and c.distinct is not None and role == "category":
+                if share_values and ts.available and c.distinct is not None and role == "category":
                     text += f" {c.distinct} distinct values"
                 if share_values and c.min is not None and c.max is not None:
-                    text += f" values from {str(c.min)[:24]} to {str(c.max)[:24]}"
+                    text += f" values from {_shown(c.min)} to {_shown(c.max)}"
             lines.append((c.name, text))
         metrics = [(m.name, m.expression) for m in sugg.metrics if m.table == ts.key]
         groups = [lines[i : i + MAX_COLUMNS] for i in range(0, len(lines), MAX_COLUMNS)] or [[]]
         for i, group in enumerate(groups):
             private = withheld.names(tid, [n for n, _ in group])
             first = metrics if i == 0 else []
-            out.append(Chunk(tid, ts.name, i + 1, len(groups), ts.row_count, group, first, private))
+            rows = ts.row_count if share_values else None
+            out.append(Chunk(tid, ts.name, i + 1, len(groups), rows, group, first, private))
     return out
 
 
@@ -212,7 +216,7 @@ def read_words(content: str | None, chunk: Chunk) -> tuple[DraftWords, list[str]
 
 
 async def draft_chunk(
-    provider: Provider, chunk: Chunk, *, user_id: int | None
+    provider: Provider, chunk: Chunk, *, user_id: int | None, usage: dict[str, int] | None = None
 ) -> tuple[DraftWords, int, str | None, str | None]:
     """One table part: ``(words, calls, reason, message)``; a reason means the part fell back (partly or wholly)."""
     messages = [
@@ -221,7 +225,7 @@ async def draft_chunk(
     ]
     best = DraftWords()
     for calls in (1, 2):
-        content, err, msg = await call_json(provider=provider, messages=messages, user_id=user_id)
+        content, err, msg = await call_json(provider=provider, messages=messages, user_id=user_id, usage=usage)
         if err is not None:
             return best, calls, err, msg
         words, problems = read_words(content, chunk)
@@ -245,11 +249,13 @@ async def draft_words(
     share_values: bool,
     withheld: Any,
     progress: Callable[[int, int], None],
+    usage: dict[str, int] | None = None,
 ) -> list[TableOutcome]:
     """Every table's words, one table at a time (the local model serves one request at a time anyway).
 
     A table ``withheld`` keeps from AI as a whole is not sent; a column it keeps is sent by name and type, and any
     description the model writes for it is dropped here. ``progress(done, total)`` is called as each table starts.
+    The calls' tokens are added to ``usage``.
     """
     outcomes: dict[int, TableOutcome] = {}
     chunks = chunks_for(sugg, table_ids, share_values=share_values, withheld=withheld)
@@ -262,7 +268,7 @@ async def draft_words(
         out.withheld_columns += chunk.private
         if withheld.whole_table(chunk.table_id):
             continue
-        words, calls, reason, message = await draft_chunk(provider, chunk, user_id=user_id)
+        words, calls, reason, message = await draft_chunk(provider, chunk, user_id=user_id, usage=usage)
         out.calls += calls
         out.words.add(words)
         if reason and out.reason is None:
