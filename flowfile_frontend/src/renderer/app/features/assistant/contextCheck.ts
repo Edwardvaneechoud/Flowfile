@@ -24,6 +24,10 @@ export function applyChecks(
   return { chips, dropped };
 }
 
+/** The line naming the references left out. */
+export const droppedText = (labels: string[]): string =>
+  `Left out ${labels.join(", ")}: not found, or not yours to read.`;
+
 // Each answers the item's name, or undefined when the caller's listing does not hold it.
 type NameLoader = (id: number) => Promise<string | null | undefined>;
 

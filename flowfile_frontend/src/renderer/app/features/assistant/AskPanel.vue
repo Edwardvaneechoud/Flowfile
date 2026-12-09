@@ -4,20 +4,18 @@
 // follow-up that changes the answer shown, and the person's earlier answers.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import {
-  AssistantApi,
-  refusalText,
-  type AssistantTask,
-  type TaskSummary,
-} from "../../api/assistant.api";
+import { AssistantApi, type AssistantTask, type TaskSummary } from "../../api/assistant.api";
 import {
   ASK_SUFFIXES,
   useAssistantAskStore,
   type AskTable,
 } from "../../stores/assistant-ask-store";
+import { failureLine } from "../../stores/assistant-requests";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import AnswerCard from "./AnswerCard.vue";
+import ContextChip from "./ContextChip.vue";
+import { droppedText } from "./contextCheck";
 
 const props = defineProps<{ tables: AskTable[]; dropped: string[] }>();
 const emit = defineEmits<{
@@ -164,7 +162,7 @@ const openFlow = async (): Promise<void> => {
     await router.push({ name: "designer" });
     emit("opened");
   } catch (err) {
-    askStore.error = refusalText(err, "The flow could not be opened.");
+    askStore.error = failureLine(err, "The flow could not be opened.");
   } finally {
     opening.value = false;
   }
@@ -177,7 +175,8 @@ const toggleAnswers = async (): Promise<void> => {
   try {
     answers.value = await AssistantApi.tasks();
   } catch (err) {
-    listError.value = refusalText(err, "Your answers could not be read.");
+    listError.value = failureLine(err, "Your answers could not be read.");
+    if (listError.value === null) listing.value = false;
   }
 };
 
@@ -198,42 +197,25 @@ const openSettings = (): void => {
   <section class="ask-panel" data-testid="ask-panel">
     <div class="ask-panel__sources" data-testid="ask-sources">
       <span class="ask-panel__sources-title">Asking about</span>
-      <span
+      <ContextChip
         v-for="table in tables"
         :key="table.key"
-        class="ask-panel__chip"
+        :label="table.label"
+        icon="table_chart"
         data-testid="ask-source"
-      >
-        <span class="material-icons" aria-hidden="true">table_chart</span>
-        <span class="ask-panel__chip-label">{{ table.label }}</span>
-        <button
-          type="button"
-          class="ask-panel__chip-remove"
-          :aria-label="`Remove ${table.label}`"
-          @click="emit('remove-table', table.key)"
-        >
-          <span class="material-icons" aria-hidden="true">close</span>
-        </button>
-      </span>
-      <span
+        @remove="emit('remove-table', table.key)"
+      />
+      <ContextChip
         v-for="file in askStore.files"
         :key="file.path"
-        class="ask-panel__chip"
+        :label="file.name"
+        :title="file.path"
+        icon="description"
         data-testid="ask-source"
-      >
-        <span class="material-icons" aria-hidden="true">description</span>
-        <span class="ask-panel__chip-label" :title="file.path">{{ file.name }}</span>
-        <button
-          type="button"
-          class="ask-panel__chip-remove"
-          :aria-label="`Remove ${file.name}`"
-          @click="askStore.removeFile(file.path)"
-        >
-          <span class="material-icons" aria-hidden="true">close</span>
-        </button>
-      </span>
-      <span v-if="askStore.uploading > 0" class="ask-panel__hint">Uploading…</span>
-      <button type="button" class="ask-panel__link" data-testid="ask-pick-file" @click="pickFile">
+        @remove="askStore.removeFile(file.path)"
+      />
+      <span v-if="askStore.uploading > 0" class="assistant-status">Uploading…</span>
+      <button type="button" class="assistant-link" data-testid="ask-pick-file" @click="pickFile">
         {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
       </button>
       <input
@@ -249,36 +231,36 @@ const openSettings = (): void => {
       <button
         v-if="oneSource"
         type="button"
-        class="ask-panel__link"
+        class="assistant-link"
         :disabled="!canProfile"
         data-testid="ask-profile"
         @click="profileSource"
       >
         What's in this {{ oneSource.noun }}?
       </button>
-      <p v-if="sourceCount === 0" class="ask-panel__hint ask-panel__hint--block">
+      <p v-if="sourceCount === 0" class="assistant-status ask-panel__block">
         Drop a CSV, Excel or Parquet file on the assistant, or open a table in the catalog.
       </p>
-      <p v-if="dropped.length > 0" class="ask-panel__hint ask-panel__hint--block">
-        Left out {{ dropped.join(", ") }}: not found, or not yours to read.
+      <p v-if="dropped.length > 0" class="assistant-status ask-panel__block">
+        {{ droppedText(dropped) }}
       </p>
     </div>
 
     <div class="ask-panel__body">
       <p v-if="!ready && !settings.providersLoading" class="ask-panel__notice">
-        <template v-if="settings.aiDisabled">AI is switched off on this server.</template>
+        <template v-if="settings.aiDisabled">AI features are disabled.</template>
         <template v-else>
           Set up a provider to ask questions.
-          <button type="button" class="ask-panel__link" @click="openSettings">
+          <button type="button" class="assistant-link" @click="openSettings">
             Open AI settings
           </button>
         </template>
       </p>
 
       <div v-if="listing" class="ask-panel__answers" data-testid="ask-answers">
-        <p v-if="listError" class="ask-panel__error">{{ listError }}</p>
-        <p v-else-if="answers === null" class="ask-panel__hint">Loading…</p>
-        <p v-else-if="answers.length === 0" class="ask-panel__hint">No answers yet.</p>
+        <p v-if="listError" class="assistant-error">{{ listError }}</p>
+        <p v-else-if="answers === null" class="assistant-status">Loading…</p>
+        <p v-else-if="answers.length === 0" class="assistant-status">No answers yet.</p>
         <button
           v-for="row in answers ?? []"
           :key="row.id"
@@ -299,7 +281,7 @@ const openSettings = (): void => {
       </div>
 
       <template v-else>
-        <p v-if="status" class="ask-panel__hint" data-testid="ask-status">{{ status }}</p>
+        <p v-if="status" class="assistant-status" data-testid="ask-status">{{ status }}</p>
         <AnswerCard
           v-if="askStore.task && !status"
           :task="askStore.task"
@@ -310,17 +292,17 @@ const openSettings = (): void => {
           @ask="askNext"
         />
       </template>
-      <p v-if="askStore.error" class="ask-panel__error" data-testid="ask-error">
+      <p v-if="askStore.error" class="assistant-error" data-testid="ask-error">
         {{ askStore.error }}
       </p>
     </div>
 
     <div class="ask-panel__composer">
-      <p v-if="followed" class="ask-panel__hint" data-testid="ask-follows">
+      <p v-if="followed" class="assistant-status" data-testid="ask-follows">
         Your next question changes the answer above.
         <button
           type="button"
-          class="ask-panel__link"
+          class="assistant-link"
           data-testid="ask-new-question"
           @click="askStore.clear()"
         >
@@ -342,7 +324,7 @@ const openSettings = (): void => {
       <div class="ask-panel__composer-row">
         <button
           type="button"
-          class="ask-panel__link"
+          class="assistant-link"
           :aria-pressed="listing"
           data-testid="ask-my-answers"
           @click="toggleAnswers"
@@ -351,7 +333,7 @@ const openSettings = (): void => {
         </button>
         <button
           type="button"
-          class="ask-panel__send"
+          class="btn btn-sm btn-primary"
           :disabled="!canAsk"
           data-testid="ask-send"
           @click="send"
@@ -362,6 +344,8 @@ const openSettings = (): void => {
     </div>
   </section>
 </template>
+
+<style scoped src="./assistant.css"></style>
 
 <style scoped>
 .ask-panel {
@@ -384,43 +368,6 @@ const openSettings = (): void => {
   color: var(--color-text-secondary);
 }
 
-.ask-panel__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  max-width: 100%;
-  padding: 1px 2px 1px var(--spacing-1);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-secondary);
-  color: var(--color-text-primary);
-}
-
-.ask-panel__chip .material-icons {
-  font-size: 14px;
-  color: var(--color-text-tertiary);
-}
-
-.ask-panel__chip-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ask-panel__chip-remove {
-  display: inline-flex;
-  align-items: center;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-}
-
-.ask-panel__chip-remove:hover .material-icons,
-.ask-panel__chip-remove:focus-visible .material-icons {
-  color: var(--color-text-primary);
-}
-
 .ask-panel__file-input {
   display: none;
 }
@@ -430,13 +377,7 @@ const openSettings = (): void => {
   color: var(--color-text-tertiary);
 }
 
-.ask-panel__hint {
-  margin: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-size-xs);
-}
-
-.ask-panel__hint--block {
+.ask-panel__block {
   flex-basis: 100%;
 }
 
@@ -453,12 +394,6 @@ const openSettings = (): void => {
 .ask-panel__notice {
   margin: 0;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-}
-
-.ask-panel__error {
-  margin: 0;
-  color: var(--color-danger);
   font-size: var(--font-size-sm);
 }
 
@@ -532,35 +467,5 @@ const openSettings = (): void => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.ask-panel__send {
-  padding: var(--spacing-1) var(--spacing-3);
-  border: none;
-  border-radius: var(--border-radius-md);
-  background: var(--color-accent);
-  color: var(--color-text-inverse, #fff);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.ask-panel__send:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.ask-panel__link {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--color-accent);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-
-.ask-panel__link:disabled {
-  color: var(--color-text-tertiary);
-  cursor: default;
 }
 </style>

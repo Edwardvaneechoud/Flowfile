@@ -1,0 +1,106 @@
+// The answer card's words: the checks line and the chart an answer's rows draw.
+
+import { describe, expect, it } from "vitest";
+import type { AssistantTask, SentSource } from "../../api/assistant.api";
+import { chartOf, checksLine } from "./answerCard";
+
+const answer = (over: Partial<AssistantTask>): AssistantTask =>
+  ({
+    id: "t1",
+    kind: "ask",
+    status: "done",
+    outcome: "answer",
+    sentence: "Qorvath sold the most.",
+    shape: null,
+    facts: [{ kind: "cell", text: "120", row: 0, column: "total", node: 3 }],
+    assumptions: [],
+    table: null,
+    code: "df = ff.read_csv('sales.csv')",
+    tables: [],
+    sent: null,
+    usage: null,
+    ...over,
+  }) as AssistantTask;
+
+const table = (columns: string[], types: string[], rows: unknown[][]) => ({
+  columns,
+  types,
+  rows,
+  truncated: false,
+});
+
+const BY_CITY = ["city", "total"];
+const TEXT_INT = ["String", "Int64"];
+const BY_MONTH = ["month", "total"];
+const DATE_FLOAT = ["Date", "Float64"];
+
+describe("checksLine", () => {
+  it("says what was read and what was sent, and nothing that holds for every answer", () => {
+    const sent: SentSource = {
+      name: "sales",
+      columns: ["city"],
+      rows_sampled: 5,
+      columns_kept_back: 1,
+      facts: 1,
+    };
+    const rows = [
+      ["a", 1],
+      ["b", 2],
+      ["c", 3],
+    ];
+    expect(
+      checksLine(
+        answer({
+          tables: [{ path: "/uploads/sales.csv" }, { table_id: 12, name: "orders" }],
+          table: table(BY_CITY, TEXT_INT, rows),
+          sent: { sources: [sent] },
+          usage: { calls: 2 },
+        }),
+      ),
+    ).toBe(
+      "Read sales.csv, orders · 3 rows in the result · names, types and sample rows sent · " +
+        "1 column kept back · 2 model calls",
+    );
+    expect(
+      checksLine(
+        answer({
+          table: { ...table(["n"], ["Int64"], [[1]]), truncated: true },
+          sent: { sources: [{ ...sent, rows_sampled: 0, columns_kept_back: 0 }] },
+        }),
+      ),
+    ).toBe("First 1 row of the result · names and types sent, no rows");
+  });
+});
+
+describe("chartOf", () => {
+  it("draws bars for a ranking, a line for a trend, and nothing it cannot read", () => {
+    const ranked = [
+      ["a", 40],
+      ["b", 10],
+    ];
+    expect(chartOf(answer({ shape: "ranking", table: table(BY_CITY, TEXT_INT, ranked) }))).toEqual(
+      expect.objectContaining({
+        kind: "bar",
+        measure: "total",
+        bars: [expect.objectContaining({ share: 100 }), expect.objectContaining({ share: 25 })],
+      }),
+    );
+
+    const months = [
+      ["2026-01-01", 1],
+      ["2026-02-01", 2],
+    ];
+    const trend = chartOf(answer({ shape: "trend", table: table(BY_MONTH, DATE_FLOAT, months) }));
+    expect(trend?.kind).toBe("line");
+
+    const onePoint = table(BY_MONTH, DATE_FLOAT, months.slice(0, 1));
+    expect(chartOf(answer({ shape: "trend", table: onePoint }))).toBeNull();
+
+    const twoNumbers = table(
+      ["city", "orders", "total"],
+      ["String", "Int64", "Int64"],
+      [["a", 1, 2]],
+    );
+    expect(chartOf(answer({ shape: "grouping", table: twoNumbers }))).toBeNull();
+  });
+});

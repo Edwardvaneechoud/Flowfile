@@ -4,13 +4,13 @@ import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
   AssistantApi,
-  refusalText,
   type AskBody,
   type AssistantTask,
   type ProfileBody,
   type Verdict,
 } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
+import { failureLine, judgeTask } from "./assistant-requests";
 
 export interface AskFile {
   name: string;
@@ -52,7 +52,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
         if (ended(next)) return;
       } catch (err) {
         if (token !== followed) return;
-        error.value = refusalText(err, "The answer could not be read.");
+        error.value = failureLine(err, "The answer could not be read.");
         return;
       }
       if (Date.now() - startedAt > GIVE_UP_MS) {
@@ -74,7 +74,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       sending.value = false;
       await follow(started.id, token, Date.now());
     } catch (err) {
-      if (token === followed) error.value = refusalText(err, failure);
+      if (token === followed) error.value = failureLine(err, failure);
     } finally {
       if (token === followed) sending.value = false;
     }
@@ -104,12 +104,10 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
   const judge = async (verdict: Verdict, note: string | null): Promise<void> => {
     const current = task.value;
     if (!current) return;
-    try {
-      const judged = await AssistantApi.verdict(current.id, verdict, note);
-      if (task.value?.id === judged.id) task.value = judged;
-    } catch (err) {
-      error.value = refusalText(err, "The verdict could not be kept.");
-    }
+    const judged = await judgeTask(current.id, verdict, note);
+    if (task.value?.id !== current.id) return;
+    if (judged.task) task.value = judged.task;
+    error.value = judged.error;
   };
 
   const rerunning = ref(false);
@@ -123,7 +121,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       const fresh = await AssistantApi.rerun(current.id);
       if (task.value?.id === fresh.id) task.value = fresh;
     } catch (err) {
-      error.value = refusalText(err, "The flow could not be run again.");
+      error.value = failureLine(err, "The flow could not be run again.");
     } finally {
       rerunning.value = false;
     }
@@ -144,7 +142,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
         files.value = [...files.value, { name: saved.filename, path: saved.filepath }];
       }
     } catch (err) {
-      error.value = refusalText(err, `${file.name} could not be uploaded.`);
+      error.value = failureLine(err, `${file.name} could not be uploaded.`);
     } finally {
       uploading.value--;
     }

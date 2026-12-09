@@ -1,5 +1,6 @@
 // The words an answer card shows, made from the task alone.
 import type { AssistantTask, ProfileColumn } from "../../api/assistant.api";
+import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
 import { plural } from "../../utils/text";
 
@@ -17,18 +18,27 @@ const LABELS: Record<string, { text: string; title: string }> = {
 export const labelOf = (label: string | null): { text: string; title: string } | null =>
   label ? (LABELS[label] ?? { text: label, title: "" }) : null;
 
-/** What was checked and what was sent, in one line. */
+const sourceName = (source: AssistantTask["tables"][number]): string | null => {
+  if (source.name) return source.name;
+  if (source.path) return source.path.split(/[\\/]/).pop() || source.path;
+  return typeof source.table_id === "number" ? `table ${source.table_id}` : null;
+};
+
+const oneLine = (parts: string[]): string => {
+  const line = parts.join(" · ");
+  return line.charAt(0).toUpperCase() + line.slice(1);
+};
+
+/** What was read and what was sent to the model, in one line. */
 export function checksLine(task: AssistantTask): string {
   if (task.kind === "profile") return profileChecksLine(task);
   const parts: string[] = [];
-  if (task.sentence && task.facts.length > 0) {
-    parts.push(`${plural(task.facts.length, "figure")} read from the result`);
-  }
+  const read = task.tables.flatMap((source) => sourceName(source) ?? []);
+  if (read.length > 0) parts.push(`read ${read.join(", ")}`);
   if (task.table) {
     const rows = plural(task.table.rows.length, "row");
-    parts.push(task.table.truncated ? `first ${rows} of more` : rows);
+    parts.push(task.table.truncated ? `first ${rows} of the result` : `${rows} in the result`);
   }
-  if (task.code) parts.push("ran without writing anything");
   const sources = task.sent?.sources ?? [];
   if (sources.length > 0) {
     const sampled = sources.some((s) => s.rows_sampled > 0);
@@ -38,12 +48,12 @@ export function checksLine(task: AssistantTask): string {
   }
   const calls = task.usage?.calls ?? 0;
   if (calls > 0) parts.push(plural(calls, "model call"));
-  return parts.join(" · ");
+  return oneLine(parts);
 }
 
 function profileChecksLine(task: AssistantTask): string {
   const parts: string[] = [];
-  if (task.profile) parts.push(`counted by code over all ${plural(task.profile.rows, "row")}`);
+  if (task.profile) parts.push(`read all ${plural(task.profile.rows, "row")}`);
   const sent = task.sent;
   if (sent?.columns && sent.columns.length > 0) {
     parts.push(
@@ -55,7 +65,7 @@ function profileChecksLine(task: AssistantTask): string {
   if (sent?.columns_kept_back) parts.push(`${plural(sent.columns_kept_back, "column")} kept back`);
   const calls = task.usage?.calls ?? 0;
   if (calls > 0) parts.push(plural(calls, "model call"));
-  return parts.join(" · ");
+  return oneLine(parts);
 }
 
 /** How many rows of a profiled column are empty, with the share. */
@@ -76,13 +86,10 @@ export const topText = (column: ProfileColumn): string =>
   (column.top ?? []).map((t) => `${cellText(t.value)} (${cellText(t.count)})`).join(", ");
 
 /** A cell as the table shows it. */
-export const cellText = (value: unknown): string => {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "number")
-    return value.toLocaleString(undefined, { maximumFractionDigits: 4 });
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-};
+export const cellText = (value: unknown): string =>
+  typeof value === "number"
+    ? value.toLocaleString(undefined, { maximumFractionDigits: 4 })
+    : formatCellValue(value);
 
 export interface ChartBar {
   label: string;

@@ -3,10 +3,10 @@
 // on the task.
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { AssistantApi, refusalText, type AssistantTask, type Verdict } from "../api/assistant.api";
-import { AssistantPasteApi } from "../api/assistantPaste.api";
+import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";
 import { useAiDiffStore } from "./ai-diff-store";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
+import { failureLine, judgeTask } from "./assistant-requests";
 
 export type PastePhase = "idle" | "working" | "done" | "failed";
 
@@ -20,24 +20,19 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
 
   /** Stage the paste on `flowId`, or on a new draft when it is null; answers the flow it is staged on. */
   const paste = async (flowId: number | null): Promise<number | null> => {
-    const aiStore = useAiStore();
+    const { provider, model } = useAiSettingsStore().resolveSurface("assistant_paste");
+    if (!provider) return null;
     task.value = null;
     notTranslated.value = [];
     staged.value = false;
     error.value = null;
-    const provider = aiStore.selectedProvider;
-    if (!provider) {
-      phase.value = "failed";
-      error.value = "Pick a provider in Settings → AI first.";
-      return null;
-    }
     phase.value = "working";
     try {
-      const result = await AssistantPasteApi.pasteFlow({
+      const result = await AssistantApi.pasteFlow({
         text: text.value,
         flow_id: flowId,
         provider,
-        model: aiStore.selectedModel ?? null,
+        model,
       });
       task.value = result.task;
       notTranslated.value = result.not_translated;
@@ -48,19 +43,16 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
       return result.flow_id;
     } catch (err) {
       phase.value = "failed";
-      error.value = refusalText(err, "The paste could not be turned into a flow.");
+      error.value = failureLine(err, "The paste could not be turned into a flow.");
       return null;
     }
   };
 
   const judge = async (verdict: Verdict): Promise<void> => {
     if (!task.value) return;
-    try {
-      task.value = await AssistantApi.verdict(task.value.id, verdict, null);
-      error.value = null;
-    } catch (err) {
-      error.value = refusalText(err, "Your verdict could not be kept.");
-    }
+    const judged = await judgeTask(task.value.id, verdict, null);
+    if (judged.task) task.value = judged.task;
+    error.value = judged.error;
   };
 
   return { text, phase, task, notTranslated, staged, error, paste, judge };

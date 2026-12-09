@@ -1,12 +1,13 @@
 <script setup lang="ts">
-// One answer in the dock: the sentence code wrote from the result, its label, what a follow-up
-// changed, a chart of its rows, the checks in a line, the first rows, the flow behind it and the
-// person's verdict; or why there is no answer and what to do next. A profile shows one row per
-// column, what looks off and three questions to ask next.
+// One answer in the dock: the sentence code wrote from the result, its label, what the model's code
+// assumed, what a follow-up changed, a chart of its rows, the checks in a line, the first rows, the
+// flow behind it and the person's verdict; or why there is no answer and what to do next. A profile
+// shows one row per column, what looks off and three questions to ask next.
 // Text a model wrote is shown as plain text, marked as the model's.
 import { computed, ref, watch } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import AnswerChart from "./AnswerChart.vue";
+import VerdictThumbs from "./VerdictThumbs.vue";
 import {
   cellText,
   chartOf,
@@ -96,6 +97,16 @@ const saveNote = (): void => {
         >{{ label.text }}</span
       >
       <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
+      <div
+        v-if="task.assumptions.length > 0"
+        class="answer-card__model answer-card__assumes"
+        data-testid="answer-assumptions"
+      >
+        <span class="answer-card__model-tag">The model wrote</span>
+        <p v-for="(assumption, i) in task.assumptions" :key="i">
+          <strong>Assumes:</strong> {{ assumption.text }}
+        </p>
+      </div>
       <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
         {{ task.changed }}
       </p>
@@ -157,7 +168,7 @@ const saveNote = (): void => {
               </td>
               <td>{{ column.type }}</td>
               <td>{{ emptyText(column, task.profile.rows) }}</td>
-              <td>{{ column.distinct === null ? "" : cellText(column.distinct) }}</td>
+              <td>{{ cellText(column.distinct) }}</td>
               <td class="answer-card__wrap">{{ rangeText(column) }}</td>
               <td class="answer-card__wrap">{{ topText(column) }}</td>
             </tr>
@@ -203,7 +214,7 @@ const saveNote = (): void => {
     </div>
     <p v-else-if="rowsExpired" class="answer-card__more">
       The result rows are kept for 24 hours.
-      <button type="button" class="answer-card__link" :disabled="busy" @click="emit('rerun')">
+      <button type="button" class="assistant-link" :disabled="busy" @click="emit('rerun')">
         Run the flow again
       </button>
     </p>
@@ -212,7 +223,7 @@ const saveNote = (): void => {
       <button
         v-if="task.code"
         type="button"
-        class="answer-card__open"
+        class="btn btn-sm btn-secondary"
         data-testid="answer-open-flow"
         :disabled="busy"
         @click="emit('open')"
@@ -220,38 +231,18 @@ const saveNote = (): void => {
         <span class="material-icons" aria-hidden="true">account_tree</span>
         Open the flow
       </button>
-      <span class="answer-card__thumbs">
-        <button
-          type="button"
-          class="answer-card__thumb"
-          :class="{ 'is-on': verdict === 'right' }"
-          aria-label="Right"
-          title="Right"
-          :aria-pressed="verdict === 'right'"
-          data-testid="answer-right"
-          @click="judge('right')"
-        >
-          <span class="material-icons" aria-hidden="true">thumb_up</span>
-        </button>
-        <button
-          type="button"
-          class="answer-card__thumb"
-          :class="{ 'is-on': verdict === 'not_right' }"
-          aria-label="Not right"
-          title="Not right"
-          :aria-pressed="verdict === 'not_right'"
-          data-testid="answer-not-right"
-          @click="judge('not_right')"
-        >
-          <span class="material-icons" aria-hidden="true">thumb_down</span>
-        </button>
-      </span>
+      <VerdictThumbs
+        class="answer-card__thumbs"
+        :verdict="verdict"
+        testid="answer"
+        @judge="judge"
+      />
     </footer>
     <div v-if="verdict" class="answer-card__verdict" data-testid="answer-verdict">
       <template v-if="!noting">
         <span>You marked this {{ verdict === "right" ? "right" : "not right" }}.</span>
         <span v-if="task.verdict?.note" class="answer-card__note">“{{ task.verdict.note }}”</span>
-        <button type="button" class="answer-card__link" @click="startNote">
+        <button type="button" class="assistant-link" @click="startNote">
           {{ task.verdict?.note ? "Change the note" : "Add a note" }}
         </button>
       </template>
@@ -265,13 +256,15 @@ const saveNote = (): void => {
           aria-label="Note on the answer"
         ></textarea>
         <span class="answer-card__note-buttons">
-          <button type="button" class="answer-card__link" @click="saveNote">Save note</button>
-          <button type="button" class="answer-card__link" @click="noting = false">Cancel</button>
+          <button type="button" class="assistant-link" @click="saveNote">Save note</button>
+          <button type="button" class="assistant-link" @click="noting = false">Cancel</button>
         </span>
       </template>
     </div>
   </article>
 </template>
+
+<style scoped src="./assistant.css"></style>
 
 <style scoped>
 .answer-card {
@@ -335,6 +328,16 @@ const saveNote = (): void => {
   display: block;
   font-size: var(--font-size-xs);
   color: var(--color-text-tertiary);
+}
+
+/* The model's assumptions decide what the sentence means, so they read at full strength. */
+.answer-card__assumes {
+  border-left-color: var(--color-warning);
+  color: var(--color-text-primary);
+}
+
+.answer-card__assumes p {
+  margin: 0;
 }
 
 .answer-card__detail {
@@ -448,57 +451,8 @@ const saveNote = (): void => {
   gap: var(--spacing-2);
 }
 
-.answer-card__open {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--spacing-1);
-  padding: var(--spacing-1) var(--spacing-2);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--border-radius-md);
-  background: var(--color-background-primary);
-  color: var(--color-text-primary);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.answer-card__open .material-icons {
-  font-size: 16px;
-}
-
 .answer-card__thumbs {
-  display: inline-flex;
-  gap: var(--spacing-1);
   margin-left: auto;
-}
-
-.answer-card__thumb {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: var(--border-radius-md);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-}
-
-.answer-card__thumb .material-icons {
-  font-size: 16px;
-}
-
-.answer-card__thumb:hover,
-.answer-card__thumb:focus-visible {
-  background: var(--color-background-soft);
-  color: var(--color-text-primary);
-  outline: none;
-}
-
-.answer-card__thumb.is-on {
-  border-color: var(--color-border-primary);
-  color: var(--color-accent);
 }
 
 .answer-card__verdict {
@@ -528,19 +482,5 @@ const saveNote = (): void => {
 .answer-card__note-buttons {
   display: inline-flex;
   gap: var(--spacing-2);
-}
-
-.answer-card__link {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--color-accent);
-  font: inherit;
-  cursor: pointer;
-}
-
-.answer-card__link:disabled {
-  color: var(--color-text-tertiary);
-  cursor: default;
 }
 </style>

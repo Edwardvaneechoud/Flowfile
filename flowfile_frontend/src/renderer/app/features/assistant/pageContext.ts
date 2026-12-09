@@ -1,6 +1,7 @@
 // What the assistant dock takes from the page it is on: a pure table by route name, read when
 // Send is pressed. Each item shows as a removable chip; the server checks every one again.
 import type { SearchKind } from "../../types/search.types";
+import { ID_PATTERN, type CatalogSelectionKey } from "../../views/CatalogView/catalogLastLocation";
 import { resourceUri } from "../search/resourceUri";
 
 export type PageContextItem =
@@ -30,8 +31,8 @@ export const KIND_WORDS: Partial<Record<RefKind, string>> = {
   dashboard: "dashboard",
 };
 
-// The catalog's query keys that name one item (catalogLastLocation.ts), in chip order.
-const CATALOG_KEYS: ReadonlyArray<[string, RefKind]> = [
+// The catalog's query keys that name one item, in chip order (a run has no search kind).
+const CATALOG_KEYS: ReadonlyArray<[CatalogSelectionKey, RefKind]> = [
   ["tableId", "table"],
   ["flowId", "flow"],
   ["namespaceId", "namespace"],
@@ -39,8 +40,6 @@ const CATALOG_KEYS: ReadonlyArray<[string, RefKind]> = [
   ["scheduleId", "schedule"],
   ["artifactId", "artifact"],
 ];
-
-const ID_PATTERN = /^\d{1,9}$/;
 
 const idOf = (value: unknown): string | null =>
   typeof value === "string" && ID_PATTERN.test(value) ? value : null;

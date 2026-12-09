@@ -3,11 +3,12 @@
 // preview, where the person accepts or rejects the fix. Right / Not right lands on the task.
 import { defineStore } from "pinia";
 import { ref } from "vue";
-import { AssistantApi, refusalText, type AssistantTask, type Verdict } from "../api/assistant.api";
-import { AssistantFixApi } from "../api/assistantFix.api";
+import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiDiffStore } from "./ai-diff-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore } from "./ai-store";
+import { failureLine, judgeTask } from "./assistant-requests";
 
 export type FixPhase = "explaining" | "fixing" | "done" | "failed";
 
@@ -31,6 +32,9 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     runStart: string | null,
   ): Promise<void> => {
     const aiStore = useAiStore();
+    const settings = useAiSettingsStore();
+    const { provider, model } = settings.resolveSurface("assistant_fix");
+    if (!provider) return;
     runs.value[flowId] = {
       runStart,
       phase: "explaining",
@@ -40,23 +44,12 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       error: null,
     };
     const run = runs.value[flowId];
-    const provider = aiStore.selectedProvider;
-    if (!provider) {
-      run.phase = "failed";
-      run.error = "Pick a provider in Settings → AI first.";
-      return;
-    }
     let result;
     try {
-      result = await AssistantFixApi.fixRun({
-        flow_id: flowId,
-        node_id: nodeId,
-        provider,
-        model: aiStore.selectedModel ?? null,
-      });
+      result = await AssistantApi.fixRun({ flow_id: flowId, node_id: nodeId, provider, model });
     } catch (err) {
       run.phase = "failed";
-      run.error = refusalText(err, "The failed run could not be explained.");
+      run.error = failureLine(err, "The failed run could not be explained.");
       return;
     }
     run.task = result.task;
@@ -87,8 +80,8 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       ...result.agent,
       flow_id: flowId,
       provider,
-      model: aiStore.selectedModel ?? null,
-      verify_plan_completion: aiStore.verifyPlanCompletion,
+      model,
+      verify_plan_completion: settings.verifyPlanCompletion,
     });
     run.staged = agentStore.status === "completed" && useAiDiffStore().currentDiff !== null;
     run.phase = "done";
@@ -97,12 +90,9 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
   const judge = async (flowId: number, verdict: Verdict): Promise<void> => {
     const run = runs.value[flowId];
     if (!run?.task) return;
-    try {
-      run.task = await AssistantApi.verdict(run.task.id, verdict, null);
-      run.error = null;
-    } catch (err) {
-      run.error = refusalText(err, "Your verdict could not be kept.");
-    }
+    const judged = await judgeTask(run.task.id, verdict, null);
+    if (judged.task) run.task = judged.task;
+    run.error = judged.error;
   };
 
   return { runs, explainAndFix, judge };

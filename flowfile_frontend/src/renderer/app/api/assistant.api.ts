@@ -1,7 +1,10 @@
-// The assistant's routes under /ai/assistant (core's assistant/routes.py): ask about files and
-// catalog tables, profile one, read a task, list one's own, open the flow behind an answer, run it
-// again, judge it.
+// The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
+// about files and catalog tables, profile one, read a task, list one's own, open the flow behind an
+// answer, run it again, judge it; explain and fix a failed run; turn a paste into a staged flow.
+import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
+import type { AgentStartRequest } from "../services/aiStreamClient";
+import { AI_DISABLED_DETAIL, AiDisabledError } from "./ai.api";
 
 export type TaskStatus = "queued" | "running" | "done" | "failed";
 export type TaskOutcome = "answer" | "abstain" | "refused";
@@ -141,42 +144,93 @@ export interface ProfileBody {
   model: string | null;
 }
 
+export interface FixRunBody {
+  flow_id: number;
+  node_id: number | null;
+  provider: string;
+  model: string | null;
+}
+
+/** What `POST /ai/agent/start` takes for the fix, besides the flow and the provider. */
+export type FixRunAgent = Pick<AgentStartRequest, "prompt" | "selected_node_ids" | "skip_plan"> & {
+  surface: "agent_staged";
+};
+
+export interface FixRunResult {
+  task: AssistantTask;
+  agent: FixRunAgent | null;
+}
+
+export interface PasteFlowBody {
+  text: string;
+  /** The open flow to stage on; null makes a new draft. */
+  flow_id: number | null;
+  provider: string;
+  model: string | null;
+}
+
+export interface PasteFlowResult {
+  task: AssistantTask;
+  /** The flow the change is staged on; null when nothing was staged. */
+  flow_id: number | null;
+  diff: GraphDiffPayload | null;
+  /** What did not become a node of its own, in plain words. */
+  not_translated: string[];
+}
+
 const BASE = "/ai/assistant";
 
-export class AssistantApi {
-  static async ask(body: AskBody): Promise<{ id: string; status: TaskStatus }> {
-    return (await axios.post(`${BASE}/ask`, body)).data;
-  }
+const taskUrl = (id: string, action = ""): string =>
+  `${BASE}/tasks/${encodeURIComponent(id)}${action}`;
 
-  static async profile(body: ProfileBody): Promise<{ id: string; status: TaskStatus }> {
-    return (await axios.post(`${BASE}/profile`, body)).data;
-  }
-
-  static async task(id: string): Promise<AssistantTask> {
-    return (await axios.get<AssistantTask>(`${BASE}/tasks/${encodeURIComponent(id)}`)).data;
-  }
-
-  static async tasks(): Promise<TaskSummary[]> {
-    return (await axios.get<TaskSummary[]>(`${BASE}/tasks`)).data;
-  }
-
-  static async openFlow(id: string): Promise<number> {
-    return (await axios.post<{ flow_id: number }>(`${BASE}/tasks/${encodeURIComponent(id)}/open`))
-      .data.flow_id;
-  }
-
-  static async rerun(id: string): Promise<AssistantTask> {
-    return (await axios.post<AssistantTask>(`${BASE}/tasks/${encodeURIComponent(id)}/rerun`)).data;
-  }
-
-  static async verdict(id: string, verdict: Verdict, note: string | null): Promise<AssistantTask> {
-    const url = `${BASE}/tasks/${encodeURIComponent(id)}/verdict`;
-    return (await axios.post<AssistantTask>(url, { verdict, note })).data;
+// Core's 503 "AI features are disabled" becomes AiDisabledError, as on the other AI routes.
+async function call<T>(request: () => Promise<{ data: T }>): Promise<T> {
+  try {
+    return (await request()).data;
+  } catch (error) {
+    const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })
+      ?.response;
+    if (response?.status === 503 && response.data?.detail === AI_DISABLED_DETAIL) {
+      throw new AiDisabledError();
+    }
+    throw error;
   }
 }
 
-/** The sentence core answered a refused request with, or `fallback`. */
-export function refusalText(err: unknown, fallback: string): string {
-  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  return typeof detail === "string" && detail.trim() ? detail : fallback;
+export class AssistantApi {
+  static ask(body: AskBody): Promise<{ id: string; status: TaskStatus }> {
+    return call(() => axios.post(`${BASE}/ask`, body));
+  }
+
+  static profile(body: ProfileBody): Promise<{ id: string; status: TaskStatus }> {
+    return call(() => axios.post(`${BASE}/profile`, body));
+  }
+
+  static task(id: string): Promise<AssistantTask> {
+    return call(() => axios.get<AssistantTask>(taskUrl(id)));
+  }
+
+  static tasks(): Promise<TaskSummary[]> {
+    return call(() => axios.get<TaskSummary[]>(`${BASE}/tasks`));
+  }
+
+  static async openFlow(id: string): Promise<number> {
+    return (await call(() => axios.post<{ flow_id: number }>(taskUrl(id, "/open")))).flow_id;
+  }
+
+  static rerun(id: string): Promise<AssistantTask> {
+    return call(() => axios.post<AssistantTask>(taskUrl(id, "/rerun")));
+  }
+
+  static verdict(id: string, verdict: Verdict, note: string | null): Promise<AssistantTask> {
+    return call(() => axios.post<AssistantTask>(taskUrl(id, "/verdict"), { verdict, note }));
+  }
+
+  static fixRun(body: FixRunBody): Promise<FixRunResult> {
+    return call(() => axios.post<FixRunResult>(`${BASE}/fix_run`, body));
+  }
+
+  static pasteFlow(body: PasteFlowBody): Promise<PasteFlowResult> {
+    return call(() => axios.post<PasteFlowResult>(`${BASE}/paste_flow`, body));
+  }
 }
