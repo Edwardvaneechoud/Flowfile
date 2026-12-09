@@ -162,3 +162,14 @@ def test_a_metric_by_month_names_the_month():
     assert monthly.sentence == (
         "revenue by order_date_month went from 100 in January 2025 to 150 in March 2025, a change of +50, over 3 rows."
     )
+
+
+def test_a_share_below_one_noise_a_year_and_an_id_are_written_as_they_are():
+    assert format_cell(4998 / 5000) == "0.9996"
+    days = [date(2025, 1, 1), date(2025, 2, 1)]
+    noise = render(pl.DataFrame({"day": days, "share": [0.3, 0.1 + 0.2]}), truncated=False, node=NODE)
+    assert noise.sentence.endswith(", a change of 0, over 2 rows.")
+    dated = render(pl.DataFrame({"year": [2025], "revenue": [1234.0]}), truncated=False, node=NODE)
+    assert dated.sentence == "year is 2025 and revenue is 1,234.00."
+    order = render(pl.DataFrame({"order_id": [4711]}), truncated=False, node=NODE)
+    assert order.sentence == "order_id is 4711."

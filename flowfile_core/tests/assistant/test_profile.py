@@ -153,3 +153,16 @@ def test_a_key_role_that_repeats_by_design_is_not_flagged_but_a_repeated_primary
         assert "the key in the table's semantic model" in repeats[0]["text"]
     finally:
         drop_world(world)
+
+
+def test_a_summary_that_puts_a_real_number_on_another_column_is_dropped():
+    given = (
+        "## Table\n`customers.csv`: 1,000 rows\n## Columns\n- customer_id (Int64): 0 empty; 1,000 different\n"
+        "- email (String): 211 empty; 789 different\n"
+        "## What looks off\n- `email` is empty in 21% of rows (211 of 1,000)."
+    )
+    misplaced = json.dumps({"summary": "customer_id is empty in 211 of the 1000 rows.", "questions": QUESTIONS})
+    placed = json.dumps({"summary": "Of 1000 customers, 211 have no email.", "questions": QUESTIONS})
+
+    assert profile._words(misplaced, given) == (None, QUESTIONS)
+    assert profile._words(placed, given) == ("Of 1000 customers, 211 have no email.", QUESTIONS)

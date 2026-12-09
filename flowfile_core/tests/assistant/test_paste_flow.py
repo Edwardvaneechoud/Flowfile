@@ -189,3 +189,21 @@ def test_a_paste_that_outlasts_the_clock_abstains_as_a_timeout_and_leaves_no_dra
     assert (body["task"]["outcome"], body["task"]["reason"], body["diff"]) == ("abstain", "timeout", None)
     assert body["task"]["usage"]["calls"] == 1
     assert _held_flows() == before
+
+
+def test_the_repair_round_sends_a_raised_errors_class_and_not_its_text(client, monkeypatch, tmp_path):
+    data = tmp_path / "sec.csv"
+    data.write_text("HEADERCANARY-17,amount\n1,2\n")
+    failing = (
+        f"```python\nimport flowfile as ff\nsec = ff.read_csv({str(data)!r})\n"
+        'totals = sec.group_by(["customer"]).agg(ff.col("amount").sum().alias("t"))\n```'
+    )
+    model = _Scripted(failing)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
+
+    answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})
+
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["task"]["outcome"] == "abstain" and len(model.calls) == 2
+    repair = model.calls[1][-1].content
+    assert "left out" in repair and 'find column "customer"' not in repair and "HEADERCANARY" not in repair

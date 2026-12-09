@@ -32,6 +32,7 @@ MAX_DIMENSIONS_SHOWN = 12
 MAX_FILTER_FIELDS_SHOWN = 16
 MAX_TOKENS = 500
 MAX_INSTRUCTIONS_CHARS = 1200
+DEFAULT_LIMIT = 100
 OPS = get_args(FilterOp)
 GRAINS = get_args(Grain)
 
@@ -273,9 +274,9 @@ def read_answer(content: str | None, menu: list[MenuItem]) -> AskAnswer:
         else:
             order = MetricOrder(field=target, direction=direction)
     try:
-        limit = int(payload.get("limit") or 100)
+        limit = int(payload.get("limit") or DEFAULT_LIMIT)
     except (TypeError, ValueError):
-        limit = 100
+        limit = DEFAULT_LIMIT
     limit = min(max(limit, 1), 10000)
     ans.query = MetricQuery(metric=metric_name, dimensions=dims, filters=filters, grain=grain, order=order, limit=limit)
     hint = payload.get("intent")
@@ -286,7 +287,8 @@ def read_answer(content: str | None, menu: list[MenuItem]) -> AskAnswer:
 
 
 def reading(query: MetricQuery) -> str:
-    """How the question was read, in one line ("total_amount, grouped by customers.country, by month")."""
+    """How the question was read, in one line ("total_amount, grouped by customers.country, by month"), with the cut
+    a limit below :data:`DEFAULT_LIMIT` makes ("the top 3 by revenue") and the order of a ranking."""
     bits = [query.metric]
     if query.dimensions:
         bits.append("grouped by " + ", ".join(query.dimensions))
@@ -294,6 +296,15 @@ def reading(query: MetricQuery) -> str:
         bits.append(f"by {query.grain}")
     for f in query.filters:
         bits.append(f"where {f.field} {f.op} {f.value!r}" if f.value is not None else f"where {f.field} {f.op}")
+    order, ranked = query.order, query.order is not None and query.order.field == query.metric
+    if query.limit < DEFAULT_LIMIT and ranked:
+        bits.append(f"the {'top' if order.direction == 'desc' else 'bottom'} {query.limit} by {query.metric}")
+    elif query.limit < DEFAULT_LIMIT and order is not None:
+        bits.append(f"the first {query.limit} by {order.field}" + (", descending" if order.direction == "desc" else ""))
+    elif query.limit < DEFAULT_LIMIT:
+        bits.append(f"the first {query.limit} rows")
+    elif ranked and query.dimensions:
+        bits.append(f"{'highest' if order.direction == 'desc' else 'lowest'} {query.metric} first")
     return "Read as: " + ", ".join(bits) + "."
 
 

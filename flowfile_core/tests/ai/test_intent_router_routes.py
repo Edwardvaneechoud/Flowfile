@@ -193,6 +193,7 @@ def test_route_forwards_history_to_classifier(
         json={
             "message": "can you implement?",
             "provider": "anthropic",
+            "send_values": True,
             "history": [
                 {"role": "user", "content": "how do I count customers per city?"},
                 {"role": "assistant", "content": "Add a group_by node grouping on city ..."},
@@ -256,6 +257,7 @@ def test_route_promotes_pronoun_followup_after_build_shaped_prior_turn(
         json={
             "message": "Can you implement?",
             "provider": "anthropic",
+            "send_values": True,
             "history": [
                 {
                     "role": "user",
@@ -482,13 +484,16 @@ def test_route_writes_one_intent_record(
     assert (kept["request"], kept["sent"]["level"]) == ({"message": "add a sort node"}, "nothing")
 
 
-def test_an_intent_record_says_when_an_earlier_reply_went_with_the_message(
+def test_an_earlier_reply_goes_only_with_values_and_the_record_says_which(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _asked(message: str, *, usage: Any, **_kwargs: Any) -> IntentClassification:
+    sent: list[list[str]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
         usage["calls"] += 1
+        sent.append([m.role for m in history or []])
         return IntentClassification(kind="chat", confidence=0.9, reason="a question")
 
     monkeypatch.setattr(routes_module, "classify_intent", _asked)
@@ -497,13 +502,16 @@ def test_an_intent_record_says_when_an_earlier_reply_went_with_the_message(
         {"role": "assistant", "content": "Add a group_by on city."},
     ]
     levels = []
-    for turns in (history[:1], history):
-        body = {"message": "and then?", "provider": "anthropic", "history": turns}
+    for values in (None, False, True):
+        body = {"message": "and then?", "provider": "anthropic", "history": history}
+        if values is not None:
+            body["send_values"] = values
         response = authed_client.post("/ai/route", json=body)
         assert response.status_code == 200, response.text
         levels.append(record.read(1, response.json()["record_id"])["sent"]["level"])
 
-    assert levels == ["nothing", "structure"]
+    assert sent == [["user"], ["user"], ["user", "assistant"]]
+    assert levels == ["nothing", "nothing", "values"]
 
 
 def test_route_audit_failure_does_not_break_response(

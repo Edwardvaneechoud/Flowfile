@@ -14,7 +14,8 @@ from. A desktop's own proposal counts at once; with team review it waits. AI onl
 
 :func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources,
 leaving out one whose question or kept code depends on today's date and one whose kept code a later answer of theirs,
-judged not right, ran too. Every ``glosslayer`` import stays inside the service.
+judged not right, ran too; :func:`examples_for` also leaves out one code wrote a warning beside, which is still offered
+as the person's own checked answer. Every ``glosslayer`` import stays inside the service.
 """
 
 from __future__ import annotations
@@ -48,13 +49,24 @@ NO_TEXT = "Write the fact before saving it."
 QUESTION_CHARS = 200
 _SOURCE_CALLS = frozenset({"read_catalog_table", "read_csv", "read_excel", "scan_parquet"})
 _FOLLOWED = 64
+_COUNT_WORDS = (
+    r"\d+|a few|few|several|a couple of|couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve"
+    r"|thirteen|fourteen|fifteen|sixteen|eighteen|twenty|twenty-four|thirty|forty-five|sixty|ninety|hundred"
+)
 _TODAY_WORDS = re.compile(
-    r"\b(?:today|tonight|yesterday|tomorrow|ytd|mtd|qtd|so far|year[- ]to[- ]date"
-    r"|(?:this|last|next|past|previous|current|coming)(?: \d+)? (?:days?|weeks?|months?|quarters?|years?))\b"
+    r"\b(?:today|tonight|yesterday|tomorrow|ytd|mtd|qtd|so far|year[- ]to[- ]date|to[- ]date|latest|recent(?:ly)?"
+    r"|older than|(?:this|last|next|past|previous|current|coming)(?: (?:" + _COUNT_WORDS + r"))?"
+    r" (?:days?|weeks?|months?|quarters?|years?))\b"
 )
 _DATE = re.compile(r"\b(?:19|20)\d\d[-/.]\d\d?\b|\b\d\d?[/.-]\d\d?[/.-]\d{2,4}\b")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _YEARS = range(1900, 2100)
+_PERIOD_CODE = re.compile(
+    r"\b(?:(?:19|20)\d\d[- ]?q[1-4]|q[1-4][- ]?(?:19|20)\d\d|fy ?(?:19|20)\d\d|(?:19|20)\d\d(?:0[1-9]|1[0-2])"
+    r"|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? (?:19|20)\d\d)\b",
+    re.IGNORECASE,
+)
+_WARNING_NOTES = frozenset({"rows", "fan_out", "retry", "assumption"})
 
 
 @dataclass(frozen=True)
@@ -125,12 +137,14 @@ class Knowledge:
 
 @dataclass(frozen=True)
 class RightAnswer:
-    """One of the person's answers judged right: its task id, question, kept code and when it was judged."""
+    """One of the person's answers judged right: its task id, question, kept code and when it was judged. ``warned``
+    when code wrote a warning beside it (rows cut, a join that repeats rows, a second try, an assumption not shown)."""
 
     task_id: str
     question: str
     code: str
     judged_at: datetime | None = None
+    warned: bool = False
 
 
 def _pairs(left: int, left_columns: Sequence[str], right: int, right_columns: Sequence[str]) -> frozenset:
@@ -567,14 +581,16 @@ def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]
                 continue
             if rejected.get(flow.code, datetime.min) > (row.verdict_at or datetime.min):
                 continue
-            out.append(RightAnswer(row.task_uuid, question, flow.code, row.verdict_at))
+            notes = json.loads(row.state_json or "{}").get("notes") or []
+            warned = any(isinstance(n, dict) and n.get("kind") in _WARNING_NOTES for n in notes)
+            out.append(RightAnswer(row.task_uuid, question, flow.code, row.verdict_at, warned))
         return out
 
 
 def examples_for(owner_id: int, table_ids: Iterable[int], files: Iterable[str]) -> list[RightAnswer]:
     """Up to three of the owner's answers judged right over the same tables and files: question and kept code,
-    newest first."""
-    return _right_answers(owner_id, table_ids, files)[:EXAMPLES]
+    newest first. One with a warning beside it is left out: its method is not one to teach."""
+    return [a for a in _right_answers(owner_id, table_ids, files) if not a.warned][:EXAMPLES]
 
 
 def _same_words(text: str) -> str:
@@ -588,17 +604,18 @@ def _depends_on_today(question: str, code: str) -> bool:
 
 
 def _dated(code: str) -> bool:
-    """Whether kept code, its source lines aside, holds a date or a year: the model chose it on the day it was
-    judged."""
+    """Whether kept code, its source lines aside, holds a date, a year or a period code (``2025Q3``, ``FY2026``,
+    ``Dec 2026``, ``202507``): the model chose it on the day it was judged."""
     for statement in _parsed(code).body:
         if _source_call(statement) is not None:
             continue
         for node in ast.walk(statement):
             if not isinstance(node, ast.Constant) or isinstance(node.value, bool):
                 continue
-            if isinstance(node.value, int) and node.value in _YEARS:
+            if isinstance(node.value, int) and (node.value in _YEARS or _PERIOD_CODE.fullmatch(str(node.value))):
                 return True
-            if isinstance(node.value, str) and (_DATE.search(node.value) or _YEAR.fullmatch(node.value.strip())):
+            text = node.value if isinstance(node.value, str) else ""
+            if text and (_DATE.search(text) or _YEAR.fullmatch(text.strip()) or _PERIOD_CODE.search(text)):
                 return True
     return False
 

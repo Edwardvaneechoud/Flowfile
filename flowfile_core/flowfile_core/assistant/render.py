@@ -34,6 +34,8 @@ MAX_LISTED = 6
 MAX_GROUPS = 40
 MAX_NAMED_COLUMNS = 8
 TEXT_CHARS = 80
+NOISE = 1e-9
+"""A trend's change smaller than this share of the cells it was taken from is float noise, and reads as 0."""
 
 
 @dataclass(frozen=True)
@@ -54,19 +56,39 @@ class _Refused(Exception):
 
 def _number(value: int | float) -> str:
     """Thousands separators and two decimals for a fraction, but a fraction below 1 with three significant digits, so
-    a share of 0.0114 reads ``0.0114`` and a value that is not zero never reads as zero."""
+    a share of 0.0114 reads ``0.0114`` and a value that is not zero never reads as zero; with more digits when three
+    would round it to 1, so 0.9996 reads ``0.9996``."""
     if isinstance(value, float) and value != 0 and abs(value) < 1:
-        return f"{value:.{2 - math.floor(math.log10(abs(value)))}f}"
+        digits = 2 - math.floor(math.log10(abs(value)))
+        while digits < 17 and abs(float(f"{value:.{digits}f}")) >= 1:
+            digits += 1
+        return f"{value:.{digits}f}"
     return format_number(value)
 
 
-def format_cell(value: Any) -> str:
-    """How a sentence states a cell: numbers as :func:`_number` writes them, dates as ``2 March 2026``, text as one
-    line of at most :data:`TEXT_CHARS` characters, a null as ``(empty)``."""
+def _plain_whole(value: Any, column: str | None) -> bool:
+    """Whether a cell is a year (1000 to 9999 in a column named ``year`` or ending in ``_year``) or an id (a column
+    named ``id`` or ending in ``_id``), written without thousands separators."""
+    if column is None or isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    if isinstance(value, float) and not (math.isfinite(value) and value.is_integer()):
+        return False
+    name = column.lower()
+    if name == "year" or name.endswith("_year"):
+        return 1000 <= value <= 9999
+    return name == "id" or name.endswith("_id")
+
+
+def format_cell(value: Any, column: str | None = None) -> str:
+    """How a sentence states a cell: numbers as :func:`_number` writes them, a year or an id of ``column`` without
+    separators, dates as ``2 March 2026``, text as one line of at most :data:`TEXT_CHARS` characters, a null as
+    ``(empty)``."""
     if value is None:
         return "(empty)"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if _plain_whole(value, column):
+        return str(int(value))
     if isinstance(value, int | float):
         return _number(value)
     if isinstance(value, datetime):
@@ -133,7 +155,8 @@ class _Sentence:
         value = self.rows[column][row]
         if not _stateable(value):
             raise _Refused("result_not_renderable")
-        text = format_period(value, self.grain) if self.grain and isinstance(value, date) else format_cell(value)
+        period = self.grain and isinstance(value, date)
+        text = format_period(value, self.grain) if period else format_cell(value, column)
         self.fact("cell", text, row=row, column=column)
 
     def count(self, n: int, counts: str, **extra: Any) -> None:
@@ -309,6 +332,8 @@ def _trend(s: _Sentence, label: str, measure: str) -> Rendered:
     s.words(at)
     s.cell(last, label)
     change = values[last] - values[first]
+    if abs(change) < NOISE * max(abs(values[last]), abs(values[first])):
+        change = 0
     s.words(", a change of ")
     s.fact("difference", ("+" if change > 0 else "") + _number(change), row=last, column=measure, minus_row=first)
     s.words(", over ")

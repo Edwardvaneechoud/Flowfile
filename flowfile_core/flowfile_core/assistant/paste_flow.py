@@ -21,7 +21,8 @@ the first value of a column named after the count, is taken out of the script fi
 task's outcome is ``proposed`` with the diff's id, or ``abstain`` with the reason.
 
 What is sent is the pasted text, the person's own words, and nothing of the flow or its data: the record's ``Sent``
-has the level ``nothing`` and a word per model call.
+has the level ``nothing`` and a word per model call. An exception the script raised goes to the repair round as its
+class only (``data_rule.error_for_model``), since its text can quote a line of a file the script names.
 """
 
 from __future__ import annotations
@@ -167,7 +168,7 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
             messages = [
                 *messages,
                 Message(role="assistant", content=content),
-                Message(role="user", content=code_build.repair_message(refusal)),
+                Message(role="user", content=code_build.repair_message(refusal, values=False)),
             ]
     return staged
 

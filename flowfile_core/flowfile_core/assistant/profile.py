@@ -393,15 +393,67 @@ def _numbers(text: str) -> set[str]:
     return out
 
 
+def _lines_of(given: str) -> tuple[str, dict[str, str]]:
+    """The message's table line, and per column the lines about it: its line under Columns and its lines under What
+    looks off."""
+    table, columns, section = "", {}, ""
+    for line in given.splitlines():
+        if line.startswith("## "):
+            section = line[3:]
+        elif section == "Table":
+            table += line + "\n"
+        elif section == "Columns" and line.startswith("- ") and " (" in line:
+            name = line[2:].split(" (", 1)[0]
+            columns[name] = columns.get(name, "") + line + "\n"
+        elif section == "What looks off" and line.startswith("- `"):
+            name = line[3:].split("`", 1)[0]
+            columns[name] = columns.get(name, "") + line + "\n"
+    return table, columns
+
+
+def _mentions(sentence: str, names: list[str]) -> list[tuple[int, str]]:
+    """Where ``sentence`` names a column, written as it is or with spaces for underscores; a longer name wins over one
+    inside it."""
+    found = []
+    for name in names:
+        for written in {name, name.replace("_", " ")}:
+            pattern = rf"(?<!\w){re.escape(written)}(?!\w)"
+            found += [(m.start(), m.end(), name) for m in re.finditer(pattern, sentence, re.IGNORECASE)]
+    kept: list[tuple[int, int, str]] = []
+    for start, end, name in sorted(found, key=lambda f: (f[0], f[0] - f[1])):
+        if not any(start < e and s < end for s, e, _ in kept):
+            kept.append((start, end, name))
+    return [(start, name) for start, _end, name in kept]
+
+
+def _grounded(summary: str, given: str) -> bool:
+    """Whether every number of ``summary`` is in ``given``, each on the right column: a number in a sentence that
+    names a column must be on the lines of the column named nearest before it (else the first after it) or on the
+    table's line; a number in a sentence that names none, anywhere in the message."""
+    table, columns = _lines_of(given)
+    anywhere = _numbers(given)
+    for sentence in re.split(r"[.;!?](?=\s|$)", summary):
+        named = _mentions(sentence, list(columns))
+        for number in _NUMBER.finditer(sentence):
+            before = [name for at, name in named if at < number.start()]
+            after = [name for at, name in named if at > number.start()]
+            column = before[-1] if before else after[0] if after else None
+            allowed = _numbers(columns[column] + table) if column is not None else anywhere
+            if not _numbers(number.group()) <= allowed:
+                return False
+    return True
+
+
 def _words(content: str | None, given: str) -> tuple[str | None, list[str]]:
     """The summary and at most :data:`QUESTIONS` distinct questions of the model's reply, each one line, cut. A
-    summary that states a number ``given`` (the message the model was sent) does not hold is dropped."""
+    summary that states a number ``given`` (the message the model was sent) does not hold, or puts it on another
+    column than the one ``given`` holds it for (:func:`_grounded`), is dropped."""
     payload, _problem = parse_json_payload(content, extract_object=True)
     if not isinstance(payload, dict):
         return None, []
     said = payload.get("summary")
     summary = ask.one_line(said, SUMMARY_CHARS) if isinstance(said, str) and said.strip() else None
-    if summary is not None and not _numbers(summary) <= _numbers(given):
+    if summary is not None and not _grounded(summary, given):
         summary = None
     questions: list[str] = []
     for item in payload.get("questions") or []:

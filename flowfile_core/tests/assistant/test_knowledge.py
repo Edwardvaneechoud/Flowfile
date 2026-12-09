@@ -24,14 +24,16 @@ def world():
     drop_world(w)
 
 
-def _task(owner_id: int, question: str, code: str, sources: list[dict], verdict: str | None = None) -> str:
+def _task(
+    owner_id: int, question: str, code: str, sources: list[dict], verdict: str | None = None, notes: list | None = None
+) -> str:
     with get_db_context() as db:
         task = tasks.create(db, owner_id=owner_id, kind="ask", request={"question": question}, provider=None, model=None)
         task_id, task_uuid = task.id, task.task_uuid
     tasks.finish(
         task_id,
         outcome="answer",
-        state={"sentence": "Answered.", "tables": sources},
+        state={"sentence": "Answered.", "tables": sources, "notes": notes or []},
         result=None,
         code=code,
         payload={"nodes": []},
@@ -236,3 +238,29 @@ def test_a_kept_answer_on_todays_date_or_judged_not_right_later_is_neither_offer
     assert knowledge.same_question(owner_id, "Average order?", [9101], []) is None
     assert knowledge.same_question(owner_id, "Total revenue?", [9101], []).task_id == kept
     assert [a.task_id for a in knowledge.examples_for(owner_id, [9101], [])] == [kept]
+
+
+def test_more_periods_count_as_today_and_an_answer_with_a_warning_is_offered_but_not_an_example(new_user):
+    for question in (
+        "Revenue over the last twelve months?",
+        "Orders in the past few weeks?",
+        "Sales in the latest month?",
+        "Customers older than 90 days?",
+        "Revenue month to date?",
+        "Recent signups?",
+    ):
+        assert knowledge._depends_on_today(question, "answer = orders"), question
+    for literal in ('"2025Q3"', '"Q3 2025"', '"FY2026"', '"Dec 2026"', '"202507"', "202507"):
+        assert knowledge._depends_on_today("Revenue?", f"answer = orders.filter(ff.col('p') == {literal})"), literal
+
+    with get_db_context() as db:
+        owner_id = new_user(db)
+        db.commit()
+    tables = [{"table_id": 9201, "name": "shop.sales.orders"}]
+    code = "import flowfile as ff\norders = ff.read_catalog_table('orders', namespace_full_name='shop.sales')\n"
+    fan_out = [{"kind": "fan_out", "text": "This join returns more rows than orders has."}]
+    plain = _task(owner_id, "Total revenue?", code + "answer = orders.select(ff.col('amount').sum())\n", tables, "right")
+    warned = _task(owner_id, "Revenue with items?", code + "answer = orders\n", tables, "right", notes=fan_out)
+
+    assert [a.task_id for a in knowledge.examples_for(owner_id, [9201], [])] == [plain]
+    assert knowledge.same_question(owner_id, "Revenue with items?", [9201], []).task_id == warned

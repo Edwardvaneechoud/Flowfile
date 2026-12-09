@@ -20,7 +20,10 @@ filtering and future model tuning treat the two as independent.
 
 Each request writes one AI record (``ai/record.py``, kind ``intent``) once
 the answer has gone, as the cron route does, and answers its id as
-``record_id``.
+``record_id``. Unless ``send_values`` and the server allow data values
+(``data_rule.may_send_values``), only the person's own earlier turns go;
+the record's level is ``values`` when an earlier reply went, else
+``nothing``.
 
 Failure modes:
 
@@ -50,6 +53,7 @@ from sqlalchemy.orm import Session
 
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.intent_router import (
     DEFAULT_HISTORY_TURNS,
     SURFACE,
@@ -95,12 +99,13 @@ class ChatHistoryEntry(BaseModel):
 
 
 class RouteRequest(BaseModel):
-    """Body for ``POST /ai/route``."""
+    """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent."""
 
     message: str = Field(min_length=1, max_length=10_000)
     provider: str = Field(min_length=1)
     model: str | None = None
     history: list[ChatHistoryEntry] | None = None
+    send_values: bool | None = None
 
 
 class RouteResponse(BaseModel):
@@ -183,9 +188,12 @@ async def route_message(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
+    # an earlier reply can quote the values its chat was given
+    values = may_send_values(body.send_values)
+    turns = [h for h in body.history or [] if values or h.role == "user"]
     history_messages: list[Message] | None = None
-    if body.history:
-        history_messages = [Message(role=h.role, content=h.content) for h in body.history]
+    if turns:
+        history_messages = [Message(role=h.role, content=h.content) for h in turns]
 
     started_at = now_ms()
     usage = record.Usage()
@@ -208,7 +216,7 @@ async def route_message(
         provider_name=body.provider,
         model_name=getattr(provider, "model", None) or body.model,
     )
-    history = (body.history or [])[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
+    history = turns[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
     replies = sum(1 for turn in history if turn.role == "assistant")
     record_id = write_after(
         background,
@@ -216,8 +224,7 @@ async def route_message(
         kind="intent",
         request={"message": body.message},
         provider=provider,
-        # An earlier reply is the chat's words about the flow, not the person's own.
-        sent=record.Sent(level="structure" if replies else "nothing", calls=["intent"] * usage["calls"]),
+        sent=record.Sent(level="values" if replies else "nothing", calls=["intent"] * usage["calls"]),
         usage=usage,
         state={
             "kind": classification.kind,
