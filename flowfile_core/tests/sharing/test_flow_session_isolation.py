@@ -21,7 +21,6 @@ from flowfile_core.ai import chat_routes
 from flowfile_core.ai import diff as ai_diff
 from flowfile_core.assistant.routes import _desktop_only
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.notebook import gate as notebook_gate
 from flowfile_core.routes.notebook import require_notebook_sync
 from flowfile_core.schemas import input_schema, schemas
@@ -230,13 +229,9 @@ def lookups(monkeypatch) -> list[tuple[int, int | None]]:
 
 
 @pytest.fixture
-def ai_enabled(monkeypatch):
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
-    # Chat resolves its provider before the flow; the test only needs to get past it.
+def ai_enabled(ai_enabled, monkeypatch):
+    """The conftest's AI routes on, and chat's provider stubbed: chat resolves it before the flow."""
     monkeypatch.setattr(chat_routes, "resolve", lambda *args, **kwargs: SimpleNamespace(name="stub", model="stub"))
-    yield
-    FEATURE_FLAG_AI.set(original)
 
 
 @pytest.fixture

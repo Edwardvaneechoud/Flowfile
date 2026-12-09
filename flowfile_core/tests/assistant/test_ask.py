@@ -19,16 +19,15 @@ length, a pivot, the rows line, an example's source order and the notes' clock."
 
 import functools
 from datetime import UTC, date, datetime, timedelta
-from types import SimpleNamespace
 
 import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
-from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.assistant import ask, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
+from tests.ai.fake_providers import LitellmRecorder, fake_litellm
 from tests.conftest import _client_as
 from tests.semantic.world import build_world, drop_world, say
 
@@ -47,41 +46,10 @@ GOOD = (
 BAD_PART = 'typed = sales.with_columns(ff.col("city").cast(ff.Int64).alias("city_number"))\nanswer = typed'
 
 
-class Recorder:
-    """``litellm.acompletion`` answering each call with the next scripted reply and keeping every prompt."""
-
-    def __init__(self, replies: list[str]) -> None:
-        self.replies = list(replies)
-        self.calls: list[list[dict]] = []
-
-    async def __call__(self, **kwargs):
-        self.calls.append(kwargs["messages"])
-        message = SimpleNamespace(content=self.replies.pop(0), tool_calls=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
-
-    @property
-    def sent(self) -> str:
-        return "\n".join(str(m.get("content")) for call in self.calls for m in call)
-
-    def first_prompt(self) -> str:
-        return next(m["content"] for m in self.calls[0] if m["role"] == "user")
-
-
 @pytest.fixture(autouse=True)
 def _setup(running_worker, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
-
-
-@pytest.fixture
-def client(admin_client):
-    return admin_client
-
-
-def _recorder(monkeypatch, replies: list[str]) -> Recorder:
-    recorder = Recorder(replies)
-    monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=recorder))
-    return recorder
 
 
 def _ask(client: TestClient, **body) -> dict:
@@ -95,7 +63,7 @@ def _ask(client: TestClient, **body) -> dict:
 def test_a_question_over_a_file_is_answered_by_the_code_with_its_flow(client, monkeypatch, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    recorder = _recorder(monkeypatch, [GOOD])
+    recorder = fake_litellm(monkeypatch, [GOOD])
 
     task = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=True)
 
@@ -125,7 +93,7 @@ def test_with_the_data_switch_off_no_cell_reaches_a_prompt_even_through_a_failed
     assert control.error is not None and "Qorvath" in control.error
 
     for switch in ("left out", "person", "server"):
-        recorder = _recorder(monkeypatch, [f"```python\n{BAD_PART}\n```", GOOD])
+        recorder = fake_litellm(monkeypatch, [f"```python\n{BAD_PART}\n```", GOOD])
         if switch == "server":
             monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "0")
         said = {} if switch == "left out" else {"send_values": switch == "server"}
@@ -144,7 +112,7 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt(client, monkey
             '```python\nanswer = orders.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'
             '.sort(["total"], descending=[True])\n```'
         )
-        recorder = _recorder(monkeypatch, [reply])
+        recorder = fake_litellm(monkeypatch, [reply])
 
         task = _ask(client, question="Total amount per region?", table_ids=[world.orders_id], send_values=True)
 
@@ -174,7 +142,7 @@ def test_a_follow_up_sends_the_earlier_question_and_code_never_its_result_and_sa
         '```python\nanswer = orders.group_by(["month"]).agg(ff.col("amount").sum().alias("total"))'
         '.sort(["total"], descending=[True])\n```'
     )
-    recorder = _recorder(monkeypatch, [by_region, by_month])
+    recorder = fake_litellm(monkeypatch, [by_region, by_month])
 
     first = _ask(client, question="Total amount per region?", files=[str(path)], send_values=True)
     assert first["sentence"] == "Highest total first: South: 66.50 and North: 45.00."
@@ -192,7 +160,7 @@ def _py(code: str) -> str:
     return f"```python\n{code}\n```"
 
 
-def _repair_prompt(recorder: Recorder) -> str:
+def _repair_prompt(recorder: LitellmRecorder) -> str:
     return recorder.calls[1][-1]["content"]
 
 
@@ -207,7 +175,7 @@ def test_a_unique_over_some_columns_that_keeps_any_row_goes_back_to_the_model(cl
     ).write_csv(path)
     ranked = 'ranked = products.sort(["category", "unit_price"])\n'
     tail = '.sort(["category"]).select(["category", "product", "unit_price"])'
-    recorder = _recorder(
+    recorder = fake_litellm(
         monkeypatch,
         [
             _py(f'{ranked}answer = ranked.unique(["category"]){tail}'),
@@ -232,7 +200,7 @@ def test_a_total_over_no_matching_rows_is_no_number_and_a_count_is_0_with_the_em
     measures = ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")')
     for measure, last_line in [(m, "") for m in measures] + [(measures[1], "\nanswer")]:
         reply = _py(f"{big}answer = big.group_by([]).agg({measure}){last_line}")
-        recorder = _recorder(monkeypatch, [reply])
+        recorder = fake_litellm(monkeypatch, [reply])
 
         task = _ask(client, question="What did we sell above 100,000?", files=[str(path)])
 
@@ -270,7 +238,7 @@ def test_rows_cut_by_head_and_then_grouped_need_an_assumption(client, monkeypatc
         '.sort(["total_spent"], descending=[True])'
     )
     said = "# Assumes: the biggest spenders are the 2 customers who spent the most\n"
-    recorder = _recorder(monkeypatch, [_py(top + grouped), _py(top + said + grouped)])
+    recorder = fake_litellm(monkeypatch, [_py(top + grouped), _py(top + said + grouped)])
 
     task = _ask(client, question="where do our biggest spenders come from?", files=[str(orders), str(customers)])
 
@@ -287,7 +255,7 @@ def test_a_column_of_another_frame_is_named_in_the_repair_with_the_join_it_needs
         'total = sales.group_by([]).agg(ff.col("amount").sum().alias("total_revenue"))\n'
     )
     share = '.with_columns((ff.col("top_revenue") / ff.col("total_revenue") * 100).alias("top_share"))'
-    recorder = _recorder(
+    recorder = fake_litellm(
         monkeypatch,
         [
             _py(f'{frames}answer = top{share}.select(["top_share"])'),
@@ -306,7 +274,7 @@ def test_an_answer_frame_the_model_types_in_is_refused(client, monkeypatch, tmp_
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
     made_up = [_py(f'answer = ff.{name}({{"total_amount": [1234]}})') for name in ("DataFrame", "LazyFrame")]
-    recorder = _recorder(monkeypatch, made_up)
+    recorder = fake_litellm(monkeypatch, made_up)
 
     task = _ask(client, question="What is the total amount?", files=[str(path)])
 
@@ -322,7 +290,7 @@ def test_an_answer_frame_the_model_types_in_is_refused(client, monkeypatch, tmp_
 def test_a_run_the_sandbox_clock_stops_is_a_timeout_with_no_repair_round(client, monkeypatch, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    recorder = _recorder(monkeypatch, [GOOD, GOOD])
+    recorder = fake_litellm(monkeypatch, [GOOD, GOOD])
     run = sandbox.run
 
     def stopped_once_the_model_writes(code, user_id, **kwargs):
@@ -341,7 +309,7 @@ def test_a_run_the_sandbox_clock_stops_is_a_timeout_with_no_repair_round(client,
 def test_run_again_writes_the_sentence_from_todays_rows_without_a_model_call(client, monkeypatch, tmp_path, new_user):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    recorder = _recorder(monkeypatch, [GOOD])
+    recorder = fake_litellm(monkeypatch, [GOOD])
     task = _ask(client, question="Which city sold the most?", files=[str(path)])
     assert task["sentence"] == REFERENCE
     pl.DataFrame({"city": ["Tessaly", "Qorvath"], "amount": [900.5, 100.25]}).write_csv(path)
@@ -400,7 +368,7 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         served = 'served = orders.filter(ff.col("region") != "North")\n'
         total = 'answer = served.group_by([]).agg(ff.col("amount").sum().alias("revenue"))'
         declined = '{"no_metric": true, "why": "Not this time."}'
-        recorder = _recorder(monkeypatch, [declined, _py(f"{served}# Uses: revenue, cards_seen\n{total}")])
+        recorder = fake_litellm(monkeypatch, [declined, _py(f"{served}# Uses: revenue, cards_seen\n{total}")])
 
         tables = [world.orders_id, world.customers_id]
         task = _ask(client, question="What is our turnover?", table_ids=tables, send_values=True)
@@ -448,7 +416,7 @@ def test_an_answer_column_made_from_no_column_goes_back_to_the_model(client, mon
     totals = 'totals = sales.group_by([]).agg(ff.col("amount").sum().alias("total"))\n'
     typed = 'answer = totals.with_columns(ff.lit(7432.0).alias("total")).select(["total"])'
     computed = 'answer = totals.with_columns((ff.col("total") / 100).alias("hundreds")).select(["hundreds"])'
-    recorder = _recorder(monkeypatch, [_py(totals + typed), _py(totals + computed)])
+    recorder = fake_litellm(monkeypatch, [_py(totals + typed), _py(totals + computed)])
 
     task = _ask(client, question="What is the total amount, in hundreds?", files=[str(path)])
 
@@ -479,7 +447,7 @@ def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals
         'answer = kept.group_by(["month"]).agg(ff.col("amount").sum().alias("total")).sort(["total"], descending=[True])'
     )
     every_region = 'answer = orders.group_by(["month"]).agg(ff.col("amount").sum().alias("total"))'
-    recorder = _recorder(monkeypatch, [_py(one_region), _py(every_region)])
+    recorder = fake_litellm(monkeypatch, [_py(one_region), _py(every_region)])
     first = _ask(client, question="Total per month for our biggest region?", files=[str(path)], send_values=True)
 
     _ask(client, question="now for every region", files=[str(path)], follows=first["id"], send_values=False)
@@ -500,7 +468,7 @@ def test_a_follow_up_sends_no_earlier_assumption_with_values_off_nor_earlier_lin
             'answer = one.group_by([]).agg(ff.col("amount").sum().alias("total"))'
         )
         every = 'answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))'
-        recorder = _recorder(monkeypatch, [_py(one_card), _py(every), _py(every)])
+        recorder = fake_litellm(monkeypatch, [_py(one_card), _py(every), _py(every)])
         tables = [world.orders_id]
         first = _ask(client, question="What did the first card spend?", table_ids=tables, send_values=True)
         assert first["outcome"] == "answer", first
@@ -543,14 +511,14 @@ def test_answers_judged_right_over_the_same_table_are_worked_examples_never_one_
             'answer = big.group_by([]).agg(ff.col("amount").sum().alias("total"))'
         )
         cards = 'answer = orders.group_by(["region"]).agg(ff.col("card_number").count().alias("cards")).sort(["cards"])'
-        _recorder(monkeypatch, [_py(west), _py(cards)])
+        fake_litellm(monkeypatch, [_py(west), _py(cards)])
         for question in ("What did our biggest region sell?", "How many cards per region?"):
             task = _ask(client, question=question, table_ids=[world.orders_id], send_values=True)
             assert task["outcome"] == "answer", task
             _judged_right(client, task)
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
         counted = 'answer = orders.group_by(["region"]).agg(ff.col("order_id").count().alias("orders"))'
-        recorder = _recorder(monkeypatch, [_py(counted)])
+        recorder = fake_litellm(monkeypatch, [_py(counted)])
 
         task = _ask(client, question="How many orders per region?", table_ids=[world.orders_id], send_values=False)
 
@@ -572,7 +540,7 @@ def test_the_same_question_judged_right_is_offered_and_asked_again_never_answere
     signed_in = _signed_in(new_user)
     client = next(signed_in)
     try:
-        recorder = _recorder(monkeypatch, [GOOD, GOOD])
+        recorder = fake_litellm(monkeypatch, [GOOD, GOOD])
         first = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=True)
         assert first["sentence"] == REFERENCE and first["checked_before"] is None
         _judged_right(client, first)
@@ -612,7 +580,7 @@ def test_a_share_or_a_total_over_a_condition_no_row_meets_is_no_number(client, m
         'answer = shared.select(["refunded_share"])'
     )
     for reply in (share, of_total):
-        recorder = _recorder(monkeypatch, [_py(reply)])
+        recorder = fake_litellm(monkeypatch, [_py(reply)])
 
         task = _ask(client, question="What share of orders was refunded?", files=[str(path)])
 
@@ -624,7 +592,7 @@ def test_a_count_of_a_column_with_empty_values_goes_back_to_the_model(client, mo
     path = tmp_path / "customers.csv"
     pl.DataFrame({"customer_id": [1, 2, 3, 4], "email": ["a@x.org", None, "c@x.org", None]}).write_csv(path)
     missing = 'missing = customers.filter(ff.col("email").is_null())\n'
-    recorder = _recorder(
+    recorder = fake_litellm(
         monkeypatch,
         [
             _py(f'{missing}answer = missing.group_by([]).agg(ff.col("email").count().alias("without_email"))'),
@@ -643,7 +611,7 @@ def test_an_answer_found_on_a_second_try_after_no_rows_says_what_changed(client,
     path = tmp_path / "orders.csv"
     ORDERS.write_csv(path)
     per_city = 'group_by(["city"]).agg(ff.col("amount").sum().alias("revenue")).sort(["revenue"], descending=[True])'
-    recorder = _recorder(
+    recorder = fake_litellm(
         monkeypatch,
         [
             _py(f'refunded = orders.filter(ff.col("status") == "refunded")\nanswer = refunded.{per_city}'),
@@ -673,7 +641,7 @@ def test_code_notes_say_the_sheet_read_the_rows_covered_the_join_and_a_join_that
         "# Assumes: the answer covers the first 2 orders\n"
         'answer = joined.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))'
     )
-    _recorder(monkeypatch, [_py(reply)])
+    fake_litellm(monkeypatch, [_py(reply)])
 
     task = _ask(client, question="What is the total amount?", files=[str(workbook), str(items)])
 
@@ -696,7 +664,7 @@ def test_an_assumption_holding_a_number_the_code_does_not_use_goes_back_once_the
         "# Assumes: only paid orders count, as over the last 30 days\n"
         'answer = paid.group_by([]).agg(ff.col("amount").sum().alias("total"))'
     )
-    recorder = _recorder(monkeypatch, [reply, reply])
+    recorder = fake_litellm(monkeypatch, [reply, reply])
 
     task = _ask(client, question="What did paid orders bring in?", files=[str(path)])
 
@@ -712,7 +680,7 @@ def test_an_assumption_holding_a_number_the_code_does_not_use_goes_back_once_the
 def test_an_answer_in_words_holding_a_number_the_data_block_does_not_hold_is_not_shown(client, monkeypatch, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    _recorder(monkeypatch, ['```json\n{"answer": "The total revenue is 1,234,567.89 across 5,000 orders."}\n```'])
+    fake_litellm(monkeypatch, ['```json\n{"answer": "The total revenue is 1,234,567.89 across 5,000 orders."}\n```'])
 
     task = _ask(client, question="What is our revenue?", files=[str(path)])
 
@@ -897,7 +865,7 @@ def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_
 ):
     paths = _shop(tmp_path, "orders")
     total = '.group_by([]).agg(ff.col("amount").sum().alias("total"))'
-    _recorder(
+    fake_litellm(
         monkeypatch,
         [
             _py(f'paid = orders.filter(ff.col("status") == "P")\nanswer = paid.unique(["customer_id"]){total}'),
@@ -980,7 +948,7 @@ def test_run_again_counts_again_and_writes_the_join_that_now_repeats_rows(client
         'j = orders.join(items, left_on="order_id", right_on="order_id", how="left")\n'
         'answer = j.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))'
     )
-    _recorder(monkeypatch, [_py(part)])
+    fake_litellm(monkeypatch, [_py(part)])
     task = _ask(client, question="What is the total amount?", files=[paths["orders"], str(items)])
     assert task["sentence"] == "total_amount is 100.00." and [n["kind"] for n in task["notes"]] == ["join"]
     SHOP["items"].write_csv(items)
@@ -1010,7 +978,7 @@ def test_a_question_about_a_period_relative_to_today_goes_back_once_then_the_cod
 ):
     paths = _shop(tmp_path, "orders")
     reply = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("revenue"))')
-    recorder = _recorder(monkeypatch, [reply, reply])
+    recorder = fake_litellm(monkeypatch, [reply, reply])
 
     task = _ask(client, question="What is our revenue this year?", files=[paths["orders"]])
 
@@ -1081,7 +1049,7 @@ def test_an_example_is_used_only_when_its_source_lines_are_the_questions_in_the_
     client = next(signed_in)
     try:
         reply = _py('answer = first.group_by([]).agg(ff.col("amount").sum().alias("total"))')
-        recorder = _recorder(monkeypatch, [reply, reply, reply])
+        recorder = fake_litellm(monkeypatch, [reply, reply, reply])
         task = _ask(client, question="What did the first file sell?", files=[str(first), str(second)])
         _judged_right(client, task)
 

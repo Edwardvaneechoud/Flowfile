@@ -6,20 +6,18 @@ import pytest
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import audit, diff
 from flowfile_core.ai.diff_store import InMemoryDiffRepository
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.schemas import input_schema, transform_schema
+from tests.flowfile.conftest import add_test_manual_input
 
 _FLOW_ID = 987781
 
 
 @pytest.fixture
-def ai_enabled():
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
+def ai_enabled(ai_enabled):
+    """The conftest's AI routes on, with the staged changes kept in memory."""
     previous = diff.set_diff_repo(InMemoryDiffRepository())
     yield
     diff.set_diff_repo(previous)
-    FEATURE_FLAG_AI.set(original)
 
 
 def _stage(client, session_id: str, entry: dict, audit_id: int | None = None):
@@ -54,15 +52,7 @@ def test_another_persons_diff_answers_404_and_their_audit_ids_flip_nothing(users
     flow_file_handler._register_user_session(users["bob"].id, _FLOW_ID)
     flow_file_handler._register_user_session(users["alice"].id, _FLOW_ID)
     try:
-        flow.add_manual_input(
-            input_schema.NodeManualInput(
-                flow_id=_FLOW_ID,
-                node_id=1,
-                raw_data_format=input_schema.RawData(
-                    columns=[input_schema.MinimalFieldInfo(name="region", data_type="String")], data=[["EU", "US"]]
-                ),
-            )
-        )
+        add_test_manual_input(flow, [{"region": "EU"}, {"region": "US"}])
         staged = _stage(alice, "alice-owner-01", _filter_entry())
         assert staged.status_code == 200, staged.text
         diff_id = staged.json()["diff_id"]

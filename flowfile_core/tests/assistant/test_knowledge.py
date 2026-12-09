@@ -6,14 +6,13 @@ right answers over the same tables are examples, and a right answer to the same 
 or its code depends on today's date or a later Not right was given to its code."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from flowfile_core.ai import record
-from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.assistant import knowledge, tasks
 from flowfile_core.database.connection import get_db_context
+from tests.ai.fake_providers import fake_litellm
 from tests.semantic.world import build_world, drop_world, say
 
 
@@ -128,12 +127,7 @@ def test_the_fact_draft_writes_a_record_of_what_it_sent(admin_client, world, mon
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     say(world.field("orders", "card_number"), "confidentiality", "restricted")
     task_uuid = _task(1, "Total amount?", _code(world, "answer = orders.select(ff.col('amount').sum())"), _sources(world))
-
-    async def acompletion(**kwargs):
-        message = SimpleNamespace(content=json.dumps({"place": 1, "text": "In euros."}), tool_calls=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
-
-    monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=acompletion))
+    fake_litellm(monkeypatch, then=json.dumps({"place": 1, "text": "In euros."}))
 
     drafted = admin_client.post(
         f"/ai/assistant/tasks/{task_uuid}/fact/draft", json={"reason": "amounts are in euros", "provider": "openai"}

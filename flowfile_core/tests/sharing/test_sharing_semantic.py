@@ -18,7 +18,7 @@ from flowfile_core.catalog.semantic import host
 from flowfile_core.catalog.service import CatalogService
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
-from tests.semantic.conftest import RecordingProvider
+from tests.ai.fake_providers import RecordingProvider
 from tests.semantic.world import World, add_table, build_world, drop_world, reset_process_state, say
 
 

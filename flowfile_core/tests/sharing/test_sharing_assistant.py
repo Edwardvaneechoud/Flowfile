@@ -2,12 +2,10 @@
 
 import re
 
-import pytest
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from flowfile_core import main
 from flowfile_core.assistant import sandbox
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 
 _BODY = {
     "question": "Which city sold the most?",
@@ -21,14 +19,6 @@ _BODY = {
 """One body every assistant route reads as valid."""
 
 
-@pytest.fixture
-def ai_on():
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
-    yield
-    FEATURE_FLAG_AI.set(original)
-
-
 def _assistant_routes() -> list[tuple[str, str]]:
     """Every live ``/ai/assistant`` route by its mounted path (routers stay nested in ``app.routes``)."""
     return sorted(
@@ -39,7 +29,7 @@ def _assistant_routes() -> list[tuple[str, str]]:
     )
 
 
-def test_every_assistant_route_answers_404_where_sharing_is_on_and_the_sandbox_runs_nothing(client_for, ai_on):
+def test_every_assistant_route_answers_404_where_sharing_is_on_and_the_sandbox_runs_nothing(client_for, ai_enabled):
     alice = client_for("alice")
     routes = _assistant_routes()
     assert len(routes) >= 9

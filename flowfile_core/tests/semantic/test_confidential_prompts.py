@@ -18,7 +18,7 @@ from flowfile_core.ai import chart_routes, dashboard_routes
 from flowfile_core.ai.semantic_draft import PRIVATE_MARK
 from flowfile_core.catalog.semantic import confidentiality
 from flowfile_core.database.connection import get_db_context
-from tests.semantic.conftest import RecordingProvider
+from tests.ai.fake_providers import RecordingProvider
 from tests.semantic.world import CUSTOMERS, ORDERS, World, say
 
 SECRET_WORDS = ("SECRETDESC", "SECRETSYN", "SECRETLABEL", "SECRETTABLE", "SECRETMETRIC")

@@ -9,39 +9,15 @@ import pytest
 
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import call
-from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools.meta_ops import CLASSIFY_INTENT_TOOL_NAME
 from flowfile_core.flowfile.flow_graph import add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
+from tests.ai.fake_providers import ScriptedProvider
+from tests.flowfile.conftest import add_test_manual_input
 from tests.semantic.world import build_world, drop_world, say
 
 _FLOW_ID = 9931
-
-
-class _Scripted:
-    """Answers each chat call with the next scripted reply and keeps the messages each call was sent."""
-
-    name = "openai"
-    model = "scripted"
-    supports_tools = True
-    supports_streaming = True
-
-    def __init__(self, replies: list[tuple[str | None, list[ToolCall]]]) -> None:
-        self.replies = list(replies)
-        self.calls: list[list] = []
-
-    async def chat(self, *args, **kwargs) -> ChatResponse:
-        self.calls.append(list(kwargs.get("messages", args[0] if args else [])))
-        content, tool_calls = self.replies.pop(0) if self.replies else (None, [])
-        finish = "tool_calls" if tool_calls else "stop"
-        return ChatResponse(
-            model=self.model, content=content, tool_calls=tool_calls, finish_reason=finish, usage=Usage()
-        )
-
-
-@pytest.fixture
-def client(admin_client):
-    return admin_client
 
 
 @pytest.fixture
@@ -54,17 +30,7 @@ def failed_flow(tmp_path):
         path=str(tmp_path / "fix.yaml"),
     )
     flow = flow_file_handler.register_flow(settings, user_id=1)
-    columns = [
-        input_schema.MinimalFieldInfo(name="region", data_type="String"),
-        input_schema.MinimalFieldInfo(name="amount", data_type="Double"),
-    ]
-    flow.add_manual_input(
-        input_schema.NodeManualInput(
-            flow_id=_FLOW_ID,
-            node_id=1,
-            raw_data_format=input_schema.RawData(columns=columns, data=[["EU", "US"], [10.0, 20.0]]),
-        )
-    )
+    add_test_manual_input(flow, [{"region": "EU", "amount": 10.0}, {"region": "US", "amount": 20.0}])
     flow.add_filter(
         input_schema.NodeFilter(
             flow_id=_FLOW_ID,
@@ -84,7 +50,7 @@ def failed_flow(tmp_path):
 def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_right_one(client, failed_flow, monkeypatch):
     [failed] = [r for r in failed_flow.latest_run_info.node_step_result if r.success is False]
     assert failed.node_id == 2 and "regin" in failed.error
-    explainer = _Scripted([("The filter reads `regin`, but the column is called `region`.", [])])
+    explainer = ScriptedProvider([("The filter reads `regin`, but the column is called `region`.", [])])
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
 
     body = {"flow_id": _FLOW_ID, "provider": "openai", "send_values": True}
@@ -106,7 +72,7 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
     fixed["filter_input"]["advanced_filter"] = "[region]=='EU'"
     classify = ToolCall(id="c", name=CLASSIFY_INTENT_TOOL_NAME, arguments={"op_kind": "modify", "rationale": "x"})
     update = ToolCall(id="u", name="flowfile.graph.update_node_settings", arguments={"node_id": 2, "settings": fixed})
-    planner = _Scripted([(None, [classify]), (None, [update])])
+    planner = ScriptedProvider([(None, [classify]), (None, [update])])
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: planner)
 
     started = client.post("/ai/agent/start", json={**agent, "flow_id": _FLOW_ID, "provider": "openai"})
@@ -127,7 +93,7 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
 
 def test_with_the_data_switch_off_the_errors_text_reaches_no_model(client, failed_flow, monkeypatch):
     [failed] = [r for r in failed_flow.latest_run_info.node_step_result if r.success is False]
-    explainer = _Scripted([("The filter names a column the data does not have.", [])])
+    explainer = ScriptedProvider([("The filter names a column the data does not have.", [])])
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
 
     explained = client.post("/ai/assistant/fix_run", json={"flow_id": _FLOW_ID, "provider": "openai"})
@@ -170,7 +136,7 @@ def test_a_kept_back_column_of_a_reader_the_budget_leaves_out_reaches_no_model(c
         )
         add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
         flow.run_graph()
-        explainer = _Scripted([("The filter reads `regin`, but the column is called `region`.", [])])
+        explainer = ScriptedProvider([("The filter reads `regin`, but the column is called `region`.", [])])
         monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
 
         explained = client.post(

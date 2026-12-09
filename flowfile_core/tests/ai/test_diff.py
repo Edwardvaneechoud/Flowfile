@@ -622,10 +622,10 @@ def test_route_409_when_the_flow_is_busy(
     assert diff.get_diff(diff_id) is not None
 
 
-# 9b. — 422 diff_inconsistent via the route
+# 9b. Inconsistent connection endpoints: refused at stage, and at accept once an endpoint is gone
 
 
-def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow: FlowGraph) -> None:
+def test_stage_refuses_a_phantom_connection_endpoint(authed_client: TestClient, registered_flow: FlowGraph) -> None:
     """A staged diff carrying a phantom connection endpoint is refused when the stage route replays it through the
     executor, so no diff is stored."""
     staged_filter = _stage_filter(registered_flow, node_id=2, upstream=1)
@@ -655,6 +655,94 @@ def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow:
     assert stage_response.status_code == 422, stage_response.text
     assert "staged_results[1]" in stage_response.json()["detail"]
     assert "node 77 does not exist" in stage_response.json()["detail"]
+
+
+def test_accept_answers_422_diff_inconsistent_when_a_staged_connections_end_was_deleted(
+    authed_client: TestClient, registered_flow: FlowGraph
+) -> None:
+    """A connection staged between two live nodes whose target is deleted before accept: drift looks only at
+    additions, modifications and deletions, so accept answers it as inconsistent and keeps the diff for a Reject."""
+    registered_flow.add_node_promise(
+        input_schema.NodePromise(flow_id=registered_flow.flow_id, node_id=4, node_type="filter")
+    )
+    connection = input_schema.NodeConnection.create_from_simple_input(
+        from_id=1, to_id=4, input_type="input-0", output_handle="output-0"
+    ).model_dump(mode="json")
+    stage = authed_client.post(
+        "/ai/diff/stage",
+        json={
+            "session_id": "session-s",
+            "flow_id": registered_flow.flow_id,
+            "staged_results": [
+                {"tool_name": "flowfile.graph.connect", "staged_node_payload": {"connection": connection}}
+            ],
+        },
+    )
+    assert stage.status_code == 200, stage.text
+    diff_id = stage.json()["diff_id"]
+
+    registered_flow.delete_node(4)
+    accept = authed_client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert accept.status_code == 422, accept.text
+    assert accept.json()["detail"] == {
+        "error": "diff_inconsistent",
+        "missing_endpoints": [[4, "to"]],
+        "diff_id": diff_id,
+    }
+    assert diff.get_diff(diff_id) is not None
+
+
+def test_accept_refusals_carry_the_fields_the_diff_preview_reads(
+    authed_client: TestClient, registered_flow: FlowGraph
+) -> None:
+    """A node edited after staging answers 409 ``node_changed`` with core's sentence, and an operation the node policy
+    refuses answers 422 ``node_policy`` naming the node, its type and the operation: the fields the diff preview reads.
+    Both keep the diff and change nothing."""
+    registered_flow.add_filter(input_schema.NodeFilter(**_filter_settings_dump(2, 1, "[region]=='EU'")))
+    modified = execute_tool_call(
+        flow_id=registered_flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": _filter_settings_dump(2, 1, "[amount] > 50")},
+        insertion_context=InsertionContext(),
+        flow=registered_flow,
+        session_id="test-session-w41",
+        user_id=_user_id(),
+        mode="stage",
+    )
+    entry = diff.StagedToolEntry(tool_name=modified.tool_name, staged_node_payload=modified.staged_node_payload)
+    staged = diff.bundle_staged_results([entry])
+    changed_id = diff.register_diff(staged.model_copy(update={"session_id": "changed", "flow_id": 1, "user_id": 1}))
+    registered_flow.add_filter(input_schema.NodeFilter(**_filter_settings_dump(2, 1, "[amount] > 99")))
+
+    changed = authed_client.post(f"/ai/diff/{changed_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert changed.status_code == 409, changed.text
+    assert changed.json()["detail"] == {
+        "error": "node_changed",
+        "node_ids": [2],
+        "diff_id": changed_id,
+        "message": "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+    }
+    assert diff.get_diff(changed_id) is not None
+    assert registered_flow.get_node(2).setting_input.filter_input.advanced_filter == "[amount] > 99"
+
+    writer = diff.StagedAddition(
+        node_type="output",
+        settings={"flow_id": 1, "node_id": 3},
+        insertion_context=diff.StagedInsertionContext(upstream_node_ids=[1]),
+    )
+    refused_id = diff.register_diff(diff.GraphDiff(session_id="policy", flow_id=1, user_id=1, additions=[writer]))
+
+    refused = authed_client.post(f"/ai/diff/{refused_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == {
+        "error": "node_policy",
+        "refused": [{"node_id": 3, "node_type": "output", "operation": "add"}],
+        "diff_id": refused_id,
+    }
+    assert diff.get_diff(refused_id) is not None and registered_flow.get_node(3) is None
 
 
 # 10. 422 cross-flow mismatch

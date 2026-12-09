@@ -18,7 +18,7 @@ from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
-from tests.semantic.conftest import RecordingProvider
+from tests.ai.fake_providers import RecordingProvider
 from tests.semantic.world import World, say
 
 MISSING = 987654

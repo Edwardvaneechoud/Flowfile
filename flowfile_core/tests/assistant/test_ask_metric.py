@@ -13,7 +13,8 @@ import polars as pl
 import pytest
 
 from flowfile_core import flow_file_handler
-from tests.assistant.test_ask import GOOD, SALES, _ask, _proposed, _py, _recorder
+from tests.ai.fake_providers import fake_litellm
+from tests.assistant.test_ask import GOOD, SALES, _ask, _proposed, _py
 from tests.semantic.world import add_table, build_world, drop_world, say
 
 REVENUE = '{"metric": "revenue", "dimensions": [], "filters": []}'
@@ -26,11 +27,6 @@ def _setup(running_worker, monkeypatch):
 
 
 @pytest.fixture
-def client(admin_client):
-    return admin_client
-
-
-@pytest.fixture
 def world(client):
     w = build_world(owner_id=1)
     metric = {"kind": "metric", "table_id": w.orders_id, "name": "revenue", "expression": "SUM(amount)"}
@@ -40,7 +36,7 @@ def world(client):
 
 
 def test_a_whole_pick_of_an_approved_metric_is_the_answer(client, monkeypatch, world):
-    recorder = _recorder(monkeypatch, [REVENUE])
+    recorder = fake_litellm(monkeypatch, [REVENUE])
 
     task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
 
@@ -65,7 +61,7 @@ def test_a_pick_that_drops_a_filter_falls_through_to_the_code(client, monkeypatc
     say(world.field("orders", "region"), "role", "category")
     dropped = '{"metric": "revenue", "filters": [{"field": "region", "op": "=", "value": "Atlantis"}]}'
     code = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))')
-    recorder = _recorder(monkeypatch, [dropped, code])
+    recorder = fake_litellm(monkeypatch, [dropped, code])
 
     task = _ask(client, question="What was our revenue in Atlantis?", table_ids=[world.orders_id])
 
@@ -77,7 +73,7 @@ def test_a_pick_that_drops_a_filter_falls_through_to_the_code(client, monkeypatc
 def test_a_question_that_names_a_file_never_tries_the_metric(client, monkeypatch, world, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    recorder = _recorder(monkeypatch, [GOOD])
+    recorder = fake_litellm(monkeypatch, [GOOD])
 
     task = _ask(client, question="What is our revenue?", files=[str(path)], table_ids=[world.orders_id])
 
@@ -88,7 +84,7 @@ def test_a_question_that_names_a_file_never_tries_the_metric(client, monkeypatch
 def test_a_metric_answer_opens_as_readers_into_one_sql_node_and_runs_again_without_the_model(
     client, monkeypatch, world
 ):
-    recorder = _recorder(monkeypatch, [REVENUE])
+    recorder = fake_litellm(monkeypatch, [REVENUE])
     task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
     assert task["sentence"] == "revenue is 40.00."
 
@@ -120,7 +116,7 @@ def test_a_metric_answer_opens_as_readers_into_one_sql_node_and_runs_again_witho
 
 def test_a_metric_name_matched_only_by_closeness_falls_through_to_the_code(client, monkeypatch, world):
     code = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))')
-    recorder = _recorder(monkeypatch, ['{"metric": "revenu", "dimensions": [], "filters": []}', code])
+    recorder = fake_litellm(monkeypatch, ['{"metric": "revenu", "dimensions": [], "filters": []}', code])
 
     task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
 
@@ -138,7 +134,7 @@ def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_counts_0_nam
         'big = orders.filter(ff.col("amount") > 1000)\n'
         'answer = big.group_by([]).agg(ff.col("order_id").count().alias("orders"))'
     )
-    recorder = _recorder(monkeypatch, [picked, code])
+    recorder = fake_litellm(monkeypatch, [picked, code])
 
     task = _ask(client, question="How many orders above 1000?", table_ids=[world.orders_id])
 
@@ -153,7 +149,7 @@ def test_a_metric_by_month_reads_each_period_as_a_month_and_so_does_run_again(cl
     daily_id = add_table(world, world.sales_id, "daily", days, owner_id=1)
     metric = {"kind": "metric", "table_id": daily_id, "name": "takings", "expression": "SUM(amount)"}
     _proposed(client, world.sales_id, {**metric, "time_column": "day"})
-    recorder = _recorder(monkeypatch, ['{"metric": "takings", "dimensions": [], "filters": [], "grain": "month"}'])
+    recorder = fake_litellm(monkeypatch, ['{"metric": "takings", "dimensions": [], "filters": [], "grain": "month"}'])
 
     task = _ask(client, question="Takings per month?", table_ids=[daily_id])
     again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun")
@@ -168,7 +164,7 @@ def test_a_metric_the_code_does_not_follow_is_the_models_claim_not_a_use(client,
     counted = _py('# Uses: revenue\nanswer = orders.group_by([]).agg(ff.col("order_id").count().alias("revenue"))')
     summed = _py('# Uses: revenue\nanswer = orders.group_by([]).agg(ff.col("amount").sum().alias("revenue"))')
     declined = '{"no_metric": true, "why": "Not this time."}'
-    _recorder(monkeypatch, [declined, counted, declined, summed])
+    fake_litellm(monkeypatch, [declined, counted, declined, summed])
 
     claimed = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
     followed = _ask(client, question="What is our revenue, summed?", table_ids=[world.orders_id])

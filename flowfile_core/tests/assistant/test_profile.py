@@ -4,14 +4,13 @@ table never reaches the prompt, and with none left no call is made; a summary st
 is dropped."""
 
 import json
-from types import SimpleNamespace
 
 import polars as pl
 import pytest
 
-from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.ai.providers.base import ChatResponse
 from flowfile_core.assistant import profile, routes
+from tests.ai.fake_providers import fake_litellm
 from tests.semantic.world import build_world, drop_world, say
 
 CUSTOMERS = pl.DataFrame(
@@ -23,26 +22,13 @@ CUSTOMERS = pl.DataFrame(
 )
 CANARIES = ("Qorvath", "Lindmere", "Tessaly", "4817.25", "1296.5", "Vexmoor")
 QUESTIONS = ["What is the total spend per city?", "Which city has the most rows?", "What is the average spend?"]
+PROFILED = json.dumps({"summary": "Each row is a customer with a city and a spend.", "questions": QUESTIONS})
 
 
 @pytest.fixture(autouse=True)
 def _setup(running_worker, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
-
-
-def _recorder(monkeypatch) -> list[str]:
-    """Every prompt line the provider is sent; it answers a summary and three questions."""
-    prompts: list[str] = []
-
-    async def acompletion(**kwargs):
-        prompts.extend(str(m.get("content")) for m in kwargs["messages"])
-        reply = json.dumps({"summary": "Each row is a customer with a city and a spend.", "questions": QUESTIONS})
-        message = SimpleNamespace(content=reply, tool_calls=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
-
-    monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=acompletion))
-    return prompts
 
 
 def _profile(client, **body) -> dict:
@@ -54,7 +40,7 @@ def _profile(client, **body) -> dict:
 def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monkeypatch, tmp_path):
     path = tmp_path / "customers.csv"
     CUSTOMERS.write_csv(path)
-    prompts = _recorder(monkeypatch)
+    recorder = fake_litellm(monkeypatch, then=PROFILED)
 
     task = _profile(admin_client, file=str(path), send_values=False)
 
@@ -70,7 +56,7 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monke
         "facts": {},
         "calls": ["profile"],
     }
-    sent = "\n".join(prompts)
+    sent = recorder.sent
     assert "`notes` is mostly empty." in sent and "spend (Float64)" in sent
     assert not [canary for canary in CANARIES if canary in sent]
 
@@ -85,8 +71,7 @@ def test_with_values_off_the_on_device_model_is_sent_no_cell_either(admin_client
 
         async def chat(self, messages, **kwargs):
             prompts.extend(str(m.content) for m in messages)
-            reply = json.dumps({"summary": "Each row is a customer with a city and a spend.", "questions": QUESTIONS})
-            return ChatResponse(model=self.model, content=reply)
+            return ChatResponse(model=self.model, content=PROFILED)
 
     monkeypatch.setattr(routes, "resolve", lambda *args, **kwargs: OnDevice())
 
@@ -103,21 +88,21 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_
     world = build_world(owner_id=1)
     try:
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
-        prompts = _recorder(monkeypatch)
+        recorder = fake_litellm(monkeypatch, then=PROFILED)
 
         task = _profile(admin_client, table_id=world.orders_id, send_values=True)
 
-        sent = "\n".join(prompts)
+        sent = recorder.sent
         assert task["outcome"] == "answer" and "West" in sent
         assert "card_number" not in sent and "CARDVAL" not in sent
         assert {c["name"]: c["kept_back"] for c in task["profile"]["columns"]}["card_number"] is True
-        calls = len(prompts)
+        calls = len(recorder.calls)
 
         say(world.dataset("orders"), "confidentiality", "restricted")
         whole = _profile(admin_client, table_id=world.orders_id)
 
         assert (whole["outcome"], whole["reason"], whole["summary"]) == ("answer", "kept_from_ai", None)
-        assert len(prompts) == calls
+        assert len(recorder.calls) == calls
     finally:
         drop_world(world)
 
@@ -137,7 +122,7 @@ def test_a_summary_that_states_a_number_the_model_was_not_sent_is_dropped():
 def test_a_key_role_that_repeats_by_design_is_not_flagged_but_a_repeated_primary_key_is(admin_client, monkeypatch):
     world = build_world(owner_id=1)
     try:
-        _recorder(monkeypatch)
+        fake_litellm(monkeypatch, then=PROFILED)
         say(world.field("orders", "customer_id"), "role", "key")
 
         pointing = _profile(admin_client, table_id=world.orders_id)

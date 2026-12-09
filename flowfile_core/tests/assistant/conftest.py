@@ -1,5 +1,6 @@
 """Shared set-up for the assistant's tests: the AI routes on, the notebook's runner installed, the agent's stores
-cleared after each test, and throwaway users. A client signed in as user 1 is the core conftest's ``admin_client``."""
+cleared after each test, a client signed in as user 1 and throwaway users. The fake providers are in
+``tests.ai.fake_providers``."""
 
 import uuid
 
@@ -24,6 +25,12 @@ def _assistant_setup():
         FEATURE_FLAG_AI.set(original)
         sessions.clear_for_tests()
         diff_module.clear_for_tests()
+
+
+@pytest.fixture
+def client(admin_client):
+    """The core conftest's ``admin_client``: user 1, ``local_user``."""
+    return admin_client
 
 
 @pytest.fixture

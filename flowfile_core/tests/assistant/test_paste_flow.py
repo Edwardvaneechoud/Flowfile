@@ -11,9 +11,10 @@ import pytest
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import call
 from flowfile_core.ai import diff as diff_module
-from flowfile_core.ai.providers.base import ChatResponse, Usage
+from flowfile_core.ai.providers.base import ChatResponse
 from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.assistant import model as assistant_model
+from tests.ai.fake_providers import ScriptedProvider
 from tests.flowfile.conftest import add_test_manual_input
 
 PASTE = """SELECT o.order_id, c.name, o.amount
@@ -31,34 +32,12 @@ picked = joined.select(["order_id", "name", "amount"])
 ```"""
 
 
-class _Scripted:
-    """Answers every chat call with one reply and keeps the messages each call was sent."""
-
-    name = "openai"
-    model = "scripted"
-
-    def __init__(self, reply: str) -> None:
-        self.reply = reply
-        self.calls: list[list] = []
-        self.surfaces: list[str | None] = []
-
-    async def chat(self, messages, **kwargs) -> ChatResponse:
-        self.calls.append(list(messages))
-        self.surfaces.append(kwargs.get("surface"))
-        return ChatResponse(model=self.model, content=self.reply, tool_calls=[], finish_reason="stop", usage=Usage())
-
-
-@pytest.fixture
-def client(admin_client):
-    return admin_client
-
-
 def _held_flows() -> set[int]:
     return {flow.flow_id for flow in flow_file_handler.get_user_flows(1)}
 
 
 def test_a_pasted_two_table_sql_join_is_staged_as_a_join_node(client, monkeypatch):
-    model = _Scripted(REPLY)
+    model = ScriptedProvider(then=REPLY)
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})
@@ -103,7 +82,7 @@ totals = joined.group_by(["segment"]).agg(ff.col("amount").sum().alias("revenue"
 
 
 def test_a_row_count_written_as_ff_len_is_listed_instead_of_staged_as_a_missing_column(client, monkeypatch):
-    model = _Scripted(COUNT_REPLY)
+    model = ScriptedProvider(then=COUNT_REPLY)
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": COUNT_PASTE, "provider": "openai"})
@@ -121,7 +100,7 @@ def test_a_row_count_written_as_ff_len_is_listed_instead_of_staged_as_a_missing_
 
 
 def test_a_paste_onto_an_open_flow_numbers_its_nodes_above_the_canvas_and_leaves_it_as_it_was(client, monkeypatch):
-    model = _Scripted(REPLY)
+    model = ScriptedProvider(then=REPLY)
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
     flow_id = flow_file_handler.add_flow(user_id=1, persist=False)
     flow = flow_file_handler.get_flow(flow_id, 1)
@@ -154,7 +133,7 @@ def test_a_pastes_model_calls_wait_for_the_providers_budget_and_are_counted(clie
 
     scheduler = RateLimitScheduler(time_source=lambda: clock[0], sleep=sleep)
     monkeypatch.setattr(call, "default_scheduler", lambda: scheduler)
-    model = _Scripted("That query cannot be written as a flow.")
+    model = ScriptedProvider(then="That query cannot be written as a flow.")
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
     before = _held_flows()
 
@@ -169,7 +148,7 @@ def test_a_pastes_model_calls_wait_for_the_providers_budget_and_are_counted(clie
     assert _held_flows() == before
 
 
-class _Slow(_Scripted):
+class _Slow(ScriptedProvider):
     """Never answers within the clock."""
 
     async def chat(self, messages, **kwargs) -> ChatResponse:
@@ -179,7 +158,7 @@ class _Slow(_Scripted):
 
 def test_a_paste_that_outlasts_the_clock_abstains_as_a_timeout_and_leaves_no_draft(client, monkeypatch):
     monkeypatch.setattr(assistant_model, "WALL_SECONDS", 0.2)
-    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: _Slow(REPLY))
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: _Slow(then=REPLY))
     before = _held_flows()
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})
@@ -198,7 +177,7 @@ def test_the_repair_round_sends_a_raised_errors_class_and_not_its_text(client, m
         f"```python\nimport flowfile as ff\nsec = ff.read_csv({str(data)!r})\n"
         'totals = sec.group_by(["customer"]).agg(ff.col("amount").sum().alias("t"))\n```'
     )
-    model = _Scripted(failing)
+    model = ScriptedProvider(then=failing)
     monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: model)
 
     answered = client.post("/ai/assistant/paste_flow", json={"text": PASTE, "provider": "openai"})

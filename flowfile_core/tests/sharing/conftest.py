@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import main
 from flowfile_core.auth.password import pwd_context
+from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
 
@@ -39,6 +40,15 @@ def multi_user_mode(monkeypatch, tmp_path):
 
     monkeypatch.setenv("FLOWFILE_USER_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(storage, "_user_data_dir", tmp_path)
+
+
+@pytest.fixture
+def ai_enabled():
+    """The AI routes on for the test (``FEATURE_FLAG_AI``), set back after."""
+    original = FEATURE_FLAG_AI.value
+    FEATURE_FLAG_AI.set(True)
+    yield
+    FEATURE_FLAG_AI.set(original)
 
 
 @pytest.fixture(scope="session")
