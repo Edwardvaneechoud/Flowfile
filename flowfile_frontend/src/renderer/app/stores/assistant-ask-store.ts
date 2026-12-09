@@ -1,6 +1,7 @@
-// The one answer or profile the dock's card shows, followed until its task ends, and the files
-// dropped on the dock and the catalog tables picked there as the question's sources. Kept outside
-// the dock so closing it loses none of them.
+// The assistant's tasks followed by id, each until it ends, so cards anywhere can show them; the
+// one answer or profile the Ask tab's card shows; and the files dropped on the dock and the catalog
+// tables picked there as the question's sources. Kept outside the dock so closing it loses none
+// of them.
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import {
@@ -8,9 +9,9 @@ import {
   type AskBody,
   type AssistantTask,
   type ProfileBody,
-  type Verdict,
 } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
+import { sourcesOf } from "../features/assistant/answerCard";
 import { failureLine } from "./assistant-requests";
 
 export interface AskFile {
@@ -37,59 +38,126 @@ export const askTablesWith = (page: AskTable[], picked: AskTable[]): AskTable[] 
   ...picked.filter((table) => !page.some((t) => t.id === table.id)),
 ];
 
+/** The sources a question names, as the ask sends them. */
+export interface AskSources {
+  files: string[];
+  table_ids: number[];
+}
+
+const sameSet = <T>(a: T[], b: T[]): boolean => {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((item) => right.has(item));
+};
+
+/**
+ * Whether a new question changes the finished answer on the card: only while the sources chosen in
+ * the dock are that answer's own, or none are chosen. A source added since makes it a new question.
+ */
+export function followsAnswer(task: AssistantTask | null, chosen: AskSources): boolean {
+  if (!task || task.kind !== "ask" || task.status !== "done" || task.tables.length === 0) {
+    return false;
+  }
+  if (chosen.files.length === 0 && chosen.table_ids.length === 0) return true;
+  const own = sourcesOf(task);
+  return sameSet(own.files, chosen.files) && sameSet(own.table_ids, chosen.table_ids);
+}
+
 const POLL_MS = 1000;
 // Past the ask's own wall clock on the on-device model (300 s).
 const GIVE_UP_MS = 330_000;
 
+const ended = (t: AssistantTask | null): boolean =>
+  t !== null && (t.status === "done" || t.status === "failed");
+
 export const useAssistantAskStore = defineStore("assistant-ask", () => {
-  const task = ref<AssistantTask | null>(null);
+  // Every task followed, by id, with its latest read; a card anywhere shows one of these.
+  const tasks = ref<Record<string, AssistantTask>>({});
+  // One token per id: following an id again, or unfollow, ends the poll before.
+  const tokens = new Map<string, number>();
+  let lastToken = 0;
+
+  /** Keeps a task's latest read, so every card showing it shows the same. */
+  const putTask = (next: AssistantTask): void => {
+    tasks.value = { ...tasks.value, [next.id]: next };
+  };
+
+  /** Stops following a task; its last read stays. */
+  const unfollow = (id: string): void => {
+    tokens.delete(id);
+  };
+
+  /**
+   * Follows a task by id until it ends, keeping each read in `tasks`. Resolves once it ends or is no
+   * longer followed, with the line to show when it could not be read or took too long, else null.
+   */
+  const followTask = async (id: string): Promise<string | null> => {
+    const token = ++lastToken;
+    tokens.set(id, token);
+    const mine = (): boolean => tokens.get(id) === token;
+    const startedAt = Date.now();
+    while (mine()) {
+      try {
+        const next = await AssistantApi.task(id);
+        if (!mine()) return null;
+        putTask(next);
+        if (ended(next)) {
+          unfollow(id);
+          return null;
+        }
+      } catch (err) {
+        if (!mine()) return null;
+        unfollow(id);
+        return failureLine(err, "The answer could not be read.");
+      }
+      if (Date.now() - startedAt > GIVE_UP_MS) {
+        unfollow(id);
+        return "The answer is taking longer than expected. Open My answers later to see it.";
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    return null;
+  };
+
+  // The Ask tab's card: one task of the map, by id.
+  const shownId = ref<string | null>(null);
+  const task = computed(() => (shownId.value ? (tasks.value[shownId.value] ?? null) : null));
   // The answer the person checked before, run again from the card shown, as a card of its own.
   const checked = ref<AssistantTask | null>(null);
   const error = ref<string | null>(null);
   const sending = ref(false);
   const files = ref<AskFile[]>([]);
-  // Moves on every new task shown, so a poll for the one before stops.
-  let followed = 0;
+  // Moves on every new task shown, so a late start for the one before is dropped.
+  let turn = 0;
 
-  const ended = (t: AssistantTask | null): boolean =>
-    t !== null && (t.status === "done" || t.status === "failed");
   const waiting = computed(() => sending.value || (task.value !== null && !ended(task.value)));
 
-  const follow = async (id: string, token: number, startedAt: number): Promise<void> => {
-    while (token === followed) {
-      try {
-        const next = await AssistantApi.task(id);
-        if (token !== followed) return;
-        task.value = next;
-        if (ended(next)) return;
-      } catch (err) {
-        if (token !== followed) return;
-        error.value = failureLine(err, "The answer could not be read.");
-        return;
-      }
-      if (Date.now() - startedAt > GIVE_UP_MS) {
-        error.value = "The answer is taking longer than expected. Open My answers later to see it.";
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
+  const stopShown = (): void => {
+    if (shownId.value) unfollow(shownId.value);
+    shownId.value = null;
+  };
+
+  const showFollowed = async (id: string, mine: number): Promise<void> => {
+    shownId.value = id;
+    const failed = await followTask(id);
+    if (mine === turn && failed) error.value = failed;
   };
 
   const begin = async (send: () => Promise<{ id: string }>, failure: string): Promise<void> => {
-    const token = ++followed;
+    const mine = ++turn;
+    stopShown();
     error.value = null;
-    task.value = null;
     checked.value = null;
     sending.value = true;
     try {
       const started = await send();
-      if (token !== followed) return;
+      if (mine !== turn) return;
       sending.value = false;
-      await follow(started.id, token, Date.now());
+      await showFollowed(started.id, mine);
     } catch (err) {
-      if (token === followed) error.value = failureLine(err, failure);
+      if (mine === turn) error.value = failureLine(err, failure);
     } finally {
-      if (token === followed) sending.value = false;
+      if (mine === turn) sending.value = false;
     }
   };
 
@@ -101,72 +169,34 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     begin(() => AssistantApi.profile(body), "The profile could not be started.");
 
   const show = async (id: string): Promise<void> => {
-    const token = ++followed;
+    const mine = ++turn;
+    if (shownId.value !== id) stopShown();
     error.value = null;
     sending.value = false;
     checked.value = null;
-    await follow(id, token, Date.now());
+    await showFollowed(id, mine);
   };
 
   const clear = (): void => {
-    followed++;
-    task.value = null;
+    turn++;
+    stopShown();
     checked.value = null;
     error.value = null;
     sending.value = false;
   };
 
-  /** The verdict core kept on a task shown, or none when it was taken back, so its card keeps it. */
-  const judged = (id: string, verdict: Verdict | null, note: string | null): void => {
-    const kept = verdict ? { verdict, note, at: new Date().toISOString() } : null;
-    if (task.value?.id === id) {
-      task.value = { ...task.value, verdict: kept, judged_before_rerun: false };
-    }
-    if (checked.value?.id === id) {
-      checked.value = { ...checked.value, verdict: kept, judged_before_rerun: false };
-    }
-  };
-
-  /** A forgotten answer leaves the dock; the other card, if one is shown, stays. */
+  /** A forgotten answer leaves every card; the other card, if one is shown, stays. */
   const forgot = (id: string): void => {
+    unfollow(id);
+    const rest = { ...tasks.value };
+    delete rest[id];
+    tasks.value = rest;
     if (checked.value?.id === id) checked.value = null;
-    if (task.value?.id === id) {
-      followed++;
-      task.value = null;
+    if (shownId.value === id) {
+      turn++;
+      shownId.value = null;
       error.value = null;
       sending.value = false;
-    }
-  };
-
-  const rerunning = ref(false);
-
-  const rerun = async (): Promise<void> => {
-    const current = task.value;
-    if (!current) return;
-    error.value = null;
-    rerunning.value = true;
-    try {
-      const fresh = await AssistantApi.rerun(current.id);
-      if (task.value?.id === fresh.id) task.value = fresh;
-    } catch (err) {
-      error.value = failureLine(err, "The flow could not be run again.");
-    } finally {
-      rerunning.value = false;
-    }
-  };
-
-  /** The answer the person checked before, run again on today's data and shown as its own card. */
-  const rerunChecked = async (id: string): Promise<void> => {
-    const shownWith = task.value?.id ?? null;
-    error.value = null;
-    rerunning.value = true;
-    try {
-      const fresh = await AssistantApi.rerun(id);
-      if ((task.value?.id ?? null) === shownWith) checked.value = fresh;
-    } catch (err) {
-      error.value = failureLine(err, "The answer you checked could not be run again.");
-    } finally {
-      rerunning.value = false;
     }
   };
 
@@ -208,12 +238,16 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
   };
 
   /** A new question's sources: the dropped files, the page's tables and the picked ones, each once. */
-  const sourcesWith = (pageTables: AskTable[]): { files: string[]; table_ids: number[] } => ({
+  const sourcesWith = (pageTables: AskTable[]): AskSources => ({
     files: files.value.map((f) => f.path),
     table_ids: askTablesWith(pageTables, pickedTables.value).map((t) => t.id),
   });
 
   return {
+    tasks,
+    putTask,
+    followTask,
+    unfollow,
     task,
     checked,
     error,
@@ -221,16 +255,12 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     waiting,
     files,
     uploading,
-    rerunning,
     pickedTables,
     ask,
     profile,
     show,
     clear,
-    judged,
     forgot,
-    rerun,
-    rerunChecked,
     upload,
     removeFile,
     addTable,

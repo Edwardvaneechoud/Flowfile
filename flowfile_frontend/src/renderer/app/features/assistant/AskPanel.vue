@@ -1,31 +1,27 @@
 <script setup lang="ts">
 // The dock's "Ask your data" mode: a question over the catalog tables in context, the tables picked
-// here and the files dropped or chosen here, "What's in this table?" for the one source there, the
-// answer card, a follow-up that changes the answer shown, the answer checked before when it is run
-// again, and the person's earlier answers, each of which can be forgotten.
+// here and the files dropped or chosen here, or with none of them over a table the assistant finds,
+// "What's in this table?" for the one source there, the answer card, a follow-up that changes the
+// answer shown, the answer checked before when it is run again, and the person's earlier answers,
+// each of which can be forgotten.
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
 import { forgetRecord } from "../../api/ai.api";
-import {
-  AssistantApi,
-  type AssistantTask,
-  type TaskSummary,
-  type Verdict,
-} from "../../api/assistant.api";
+import { AssistantApi, type AskBody, type TaskSummary } from "../../api/assistant.api";
 import {
   ASK_MAX_SOURCES,
   ASK_SUFFIXES,
   askTablesWith,
+  followsAnswer,
   useAssistantAskStore,
   type AskTable,
 } from "../../stores/assistant-ask-store";
 import { failureLine } from "../../stores/assistant-requests";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
-import { useFlowStore } from "../../stores/flow-store";
 import AiNotSetUp from "../ai/frame/AiNotSetUp.vue";
-import AnswerCard from "./AnswerCard.vue";
+import AnswerCardHost from "./AnswerCardHost.vue";
 import AskTablePicker from "./AskTablePicker.vue";
 import ContextChip from "./ContextChip.vue";
+import { sourcesOf } from "./answerCard";
 import { droppedText } from "./contextCheck";
 
 const props = defineProps<{ tables: AskTable[]; dropped: string[] }>();
@@ -36,12 +32,9 @@ const emit = defineEmits<{
 
 const askStore = useAssistantAskStore();
 const settings = useAiSettingsStore();
-const flowStore = useFlowStore();
-const router = useRouter();
 
 const question = ref("");
 const fileInput = ref<HTMLInputElement | null>(null);
-const opening = ref(false);
 const listing = ref(false);
 const answers = ref<TaskSummary[] | null>(null);
 const listError = ref<string | null>(null);
@@ -68,35 +61,20 @@ const removeTable = (table: AskTable): void => {
   else askStore.removeTable(table.key);
 };
 
-// A finished answer on the card: the next question changes it, over its own sources.
+// A finished answer on the card: the next question changes it, over its own sources, while the
+// sources chosen here are its own or none are.
 const followed = computed(() => {
   const task = askStore.task;
-  if (listing.value || !task || task.kind !== "ask" || task.status !== "done") return null;
-  return task.tables.length > 0 ? task : null;
+  if (listing.value || !followsAnswer(task, askStore.sourcesWith(props.tables))) return null;
+  return task;
 });
 const canAsk = computed(
   () =>
     ready.value &&
-    (sourceCount.value > 0 || followed.value !== null) &&
     question.value.trim().length > 0 &&
     !askStore.waiting &&
     askStore.uploading === 0,
 );
-
-const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
-  files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
-  table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
-});
-const status = computed(() => {
-  if (askStore.sending) return "Sending…";
-  const task = askStore.task;
-  if (task?.status === "queued") return "Waiting to start…";
-  if (task?.status === "running" && task.kind === "profile") {
-    return "Profiling every column…";
-  }
-  if (task?.status === "running") return "Writing a flow and running it…";
-  return "";
-});
 
 // "What's in this table?" profiles the one file or table in the dock.
 const oneSource = computed(() => {
@@ -124,20 +102,11 @@ const profileSource = async (): Promise<void> => {
   });
 };
 
-// A question a profile suggests is asked about that profile's own file or table.
-const askNext = async (text: string): Promise<void> => {
-  const task = askStore.task;
-  if (!task || !ready.value || askStore.waiting) return;
-  const { provider, model } = settings.resolveSurface("assistant_ask");
-  if (!provider) return;
+// A question a profile suggests, asked about that profile's own file or table.
+const askNext = async (body: AskBody): Promise<void> => {
+  if (!ready.value || askStore.waiting) return;
   listing.value = false;
-  await askStore.ask({
-    question: text,
-    ...sourcesOf(task),
-    send_values: settings.sendsData,
-    provider,
-    model,
-  });
+  await askStore.ask(body);
 };
 
 const accept = ASK_SUFFIXES.join(",");
@@ -158,6 +127,8 @@ const send = async (): Promise<void> => {
     provider,
     model,
     follows: earlier?.id ?? null,
+    // With no file and no table chosen the assistant looks for the tables.
+    find_tables: sources.files.length === 0 && sources.table_ids.length === 0,
   });
 };
 
@@ -177,20 +148,6 @@ const onPicked = async (event: Event): Promise<void> => {
   for (const file of picked) await askStore.upload(file);
 };
 
-const openFlow = async (task: AssistantTask): Promise<void> => {
-  opening.value = true;
-  try {
-    const flowId = await AssistantApi.openFlow(task.id);
-    flowStore.setFlowId(flowId);
-    await router.push({ name: "designer" });
-    emit("opened");
-  } catch (err) {
-    askStore.error = failureLine(err, "The flow could not be opened.");
-  } finally {
-    opening.value = false;
-  }
-};
-
 const toggleAnswers = async (): Promise<void> => {
   listing.value = !listing.value;
   if (!listing.value) return;
@@ -208,19 +165,19 @@ const showAnswer = (id: string): void => {
   void askStore.show(id);
 };
 
-const onJudged = (id: string, verdict: Verdict | null, note: string | null): void => {
-  askStore.judged(id, verdict, note);
-};
-
 const forgetting = ref(false);
 
-// Forgotten for good: the card or the row goes once core has deleted the answer.
+const forgot = (id: string): void => {
+  askStore.forgot(id);
+  if (answers.value) answers.value = answers.value.filter((row) => row.id !== id);
+};
+
+// Forgotten for good: the row goes once core has deleted the answer.
 const forget = async (id: string): Promise<void> => {
   forgetting.value = true;
   try {
     await forgetRecord(id);
-    askStore.forgot(id);
-    if (answers.value) answers.value = answers.value.filter((row) => row.id !== id);
+    forgot(id);
   } catch (err) {
     askStore.error = failureLine(err, "The answer could not be forgotten.");
   } finally {
@@ -343,29 +300,15 @@ const summaryOf = (row: TaskSummary): string =>
       </div>
 
       <template v-else>
-        <p v-if="status" class="assistant-status" data-testid="ask-status">{{ status }}</p>
-        <AnswerCard
-          v-if="askStore.task && !status"
+        <p v-if="askStore.sending" class="assistant-status" data-testid="ask-status">Sending…</p>
+        <AnswerCardHost
+          v-else-if="askStore.task"
+          v-model:checked="askStore.checked"
           :task="askStore.task"
-          :busy="opening || askStore.rerunning || forgetting"
-          @open="askStore.task && openFlow(askStore.task)"
-          @rerun="askStore.rerun"
-          @judged="(verdict, note) => askStore.task && onJudged(askStore.task.id, verdict, note)"
+          @changed="askStore.putTask"
+          @forgot="forgot"
+          @opened="emit('opened')"
           @ask="askNext"
-          @rerun-checked="askStore.rerunChecked"
-          @forget="askStore.task && forget(askStore.task.id)"
-        />
-        <AnswerCard
-          v-if="askStore.checked && !status"
-          :task="askStore.checked"
-          :busy="opening || askStore.rerunning || forgetting"
-          data-testid="ask-checked-card"
-          @open="askStore.checked && openFlow(askStore.checked)"
-          @rerun="askStore.checked && askStore.rerunChecked(askStore.checked.id)"
-          @judged="
-            (verdict, note) => askStore.checked && onJudged(askStore.checked.id, verdict, note)
-          "
-          @forget="askStore.checked && forget(askStore.checked.id)"
         />
       </template>
       <p v-if="askStore.error" class="assistant-error" data-testid="ask-error">
@@ -385,12 +328,21 @@ const summaryOf = (row: TaskSummary): string =>
           New question
         </button>
       </p>
+      <p v-else-if="sourceCount === 0" class="assistant-hint" data-testid="ask-finds">
+        No table chosen. The assistant will look for one.
+      </p>
       <textarea
         v-model="question"
         class="assistant-field ask-panel__question"
         rows="2"
         maxlength="2000"
-        :placeholder="followed ? 'Change the answer' : 'Ask about this data'"
+        :placeholder="
+          followed
+            ? 'Change the answer'
+            : sourceCount === 0
+              ? 'Ask about your data'
+              : 'Ask about this data'
+        "
         aria-label="Your question"
         data-testid="ask-question"
         @keydown="onKeydown"

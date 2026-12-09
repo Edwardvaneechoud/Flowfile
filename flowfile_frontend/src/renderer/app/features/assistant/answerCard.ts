@@ -1,5 +1,5 @@
 // The words an answer card shows, made from the task alone.
-import type { AssistantTask, ProfileColumn } from "../../api/assistant.api";
+import type { AssistantTask, ProfileColumn, Verdict } from "../../api/assistant.api";
 import { isSent, sentParts, type Sent } from "../ai/frame/sentLine";
 import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
@@ -126,6 +126,41 @@ export const failedText = (task: AssistantTask): string =>
   task.error_code === "interrupted"
     ? "Flowfile stopped before this answer finished."
     : "Something went wrong while answering.";
+
+/** What a card says while its task has not ended; "" once it has. */
+export function waitingText(task: Pick<AssistantTask, "kind" | "status">): string {
+  if (task.status === "queued") return "Waiting to start…";
+  if (task.status !== "running") return "";
+  return task.kind === "profile" ? "Profiling every column…" : "Writing a flow and running it…";
+}
+
+/** The tables the assistant chose for the question, in one line; "" when the person named them. */
+export function pickedText(picked: AssistantTask["picked"]): string {
+  const names = (picked ?? []).flatMap((table) => (table?.name ? [table.name] : []));
+  if (names.length === 0) return "";
+  const listed =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `The assistant chose the ${names.length === 1 ? "table" : "tables"} ${listed}.`;
+}
+
+/** The files and catalog tables a task read, as an ask sends them. */
+export const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
+  files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
+  table_ids: task.tables.flatMap((t) => (typeof t.table_id === "number" ? [t.table_id] : [])),
+});
+
+/** A task with the verdict core kept on it, or none when it was taken back. */
+export const withVerdict = (
+  task: AssistantTask,
+  verdict: Verdict | null,
+  note: string | null,
+): AssistantTask => ({
+  ...task,
+  verdict: verdict ? { verdict, note, at: new Date().toISOString() } : null,
+  judged_before_rerun: false,
+});
 
 /** Why there is no answer, in one sentence: core's own, else one for a time-out. */
 export const noAnswerText = (task: AssistantTask): string =>

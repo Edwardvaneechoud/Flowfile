@@ -7,6 +7,7 @@
 // questions to ask next. An answer from an approved metric names the metric and has no model text.
 // Text a model wrote is shown as plain text, marked as the model's. An answer to a question the
 // person checked before offers that answer, run again; any finished answer can be forgotten.
+// Until its task ends the card says what is happening; it names the tables the assistant chose.
 import { computed } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
@@ -27,15 +28,18 @@ import {
   noAnswerText,
   notesOf,
   numericColumns,
+  pickedText,
   rangeText,
   SHOWN_ROWS,
   topText,
   usesText,
   VERDICT_HINT,
+  waitingText,
 } from "./answerCard";
 import { useAnswerKnowledge } from "./answerKnowledge";
 
-const props = defineProps<{ task: AssistantTask; busy?: boolean }>();
+// hideQuestion: where the question is shown already, as in a chat's bubble.
+const props = defineProps<{ task: AssistantTask; busy?: boolean; hideQuestion?: boolean }>();
 const emit = defineEmits<{
   (e: "open"): void;
   (e: "rerun"): void;
@@ -74,6 +78,9 @@ const assumptions = computed(() => (metric.value ? [] : props.task.assumptions))
 const claims = computed(() => (metric.value ? "" : claimsText(props.task.claims)));
 const notes = computed(() => notesOf(props.task));
 const failed = computed(() => props.task.status === "failed");
+const pending = computed(() => waitingText(props.task));
+const frameState = computed(() => (failed.value ? "error" : pending.value ? "waiting" : "done"));
+const picked = computed(() => pickedText(props.task.picked));
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
 const checkedBefore = computed(() => checkedBeforeText(props.task.checked_before));
 const hint = computed(() =>
@@ -94,9 +101,10 @@ const knowledge = useAnswerKnowledge(
     data-testid="answer-card"
     :data-outcome="failed ? 'failed' : (task.outcome ?? task.status)"
   >
-    <p v-if="task.question" class="answer-card__question">{{ task.question }}</p>
+    <p v-if="task.question && !hideQuestion" class="answer-card__question">{{ task.question }}</p>
     <AiResultFrame
-      :state="failed ? 'error' : 'done'"
+      :state="frameState"
+      :waiting-text="pending"
       :error="failed ? failedText(task) : null"
       :record-id="task.status === 'done' ? task.id : null"
       :model="model"
@@ -107,6 +115,7 @@ const knowledge = useAnswerKnowledge(
       testid="answer"
       @judged="(verdict, note) => emit('judged', verdict, note)"
     >
+      <p v-if="picked" class="answer-card__uses" data-testid="answer-picked">{{ picked }}</p>
       <p v-if="failed" class="answer-card__next" data-testid="answer-next">Ask again.</p>
       <template v-else-if="task.sentence">
         <div class="answer-card__group">
@@ -176,7 +185,7 @@ const knowledge = useAnswerKnowledge(
         </div>
         <AnswerChart v-if="chart" :chart="chart" />
       </template>
-      <template v-else>
+      <template v-else-if="!pending">
         <p class="answer-card__message" data-testid="answer-message">
           {{ noAnswerText(task) }}
         </p>
@@ -203,7 +212,7 @@ const knowledge = useAnswerKnowledge(
           </ul>
         </div>
         <div v-if="task.profile" class="answer-card__table-wrap">
-          <table class="answer-card__table" data-testid="profile-table">
+          <table class="answer-card__table answer-card__table--profile" data-testid="profile-table">
             <thead>
               <tr>
                 <th>Column</th>
@@ -232,8 +241,12 @@ const knowledge = useAnswerKnowledge(
                 <td>{{ column.type }}</td>
                 <td>{{ emptyText(column, task.profile.rows) }}</td>
                 <td>{{ cellText(column.distinct) }}</td>
-                <td class="answer-card__wrap">{{ rangeText(column) }}</td>
-                <td class="answer-card__wrap">{{ topText(column) }}</td>
+                <td>
+                  <span class="answer-card__wrap">{{ rangeText(column) }}</span>
+                </td>
+                <td>
+                  <span class="answer-card__wrap">{{ topText(column) }}</span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -493,9 +506,23 @@ const knowledge = useAnswerKnowledge(
   padding-right: 0;
 }
 
-.answer-card__table td.answer-card__wrap {
+/* Wide enough that a long value wraps into lines, never one word per line; the table scrolls. */
+.answer-card__wrap {
+  display: block;
+  min-width: 14em;
   white-space: normal;
   overflow-wrap: break-word;
+}
+
+/* The column names stay in view while the rest of a profile scrolls sideways. */
+.answer-card__table--profile th:first-child,
+.answer-card__table--profile td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  padding-right: var(--spacing-3);
+  background: var(--color-background-secondary);
+  box-shadow: inset -1px 0 0 var(--color-border-light);
 }
 
 .answer-card__more {

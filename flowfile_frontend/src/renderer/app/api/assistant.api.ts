@@ -135,6 +135,12 @@ export interface SavedFact {
   too_long?: boolean;
 }
 
+/** A catalog table the assistant chose for a question, by its full name. */
+export interface PickedTable {
+  table_id: number;
+  name: string;
+}
+
 /** An earlier answer to the same question that the person checked, offered to run again. */
 export interface CheckedBefore {
   task_id: string;
@@ -191,6 +197,8 @@ export interface AssistantTask {
   checked_before?: CheckedBefore | null;
   // How many of the person's checked answers went to the model as examples.
   examples_used?: number;
+  // The catalog tables the assistant chose for the question; absent when the person named the sources.
+  picked?: PickedTable[] | null;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.
   profile?: TableProfile | null;
   summary?: ModelText | null;
@@ -219,6 +227,8 @@ export interface AskBody {
   model: string | null;
   // The earlier answer this question changes.
   follows?: string | null;
+  // With no file and no table named: the assistant looks for the tables in the catalog.
+  find_tables?: boolean;
 }
 
 /** One file or one catalog table to profile. */

@@ -1,4 +1,4 @@
-// The answer card's words: the checks line and the chart an answer's rows draw.
+// The answer card's words: the checks line, the waiting line and the chart an answer's rows draw.
 
 import { describe, expect, it } from "vitest";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
@@ -9,6 +9,7 @@ import {
   claimsText,
   notesOf,
   numericColumns,
+  waitingText,
 } from "./answerCard";
 
 const answer = (over: Partial<AssistantTask>): AssistantTask =>
@@ -109,6 +110,16 @@ describe("notesOf and claimsText", () => {
     expect(claimsText(["revenue"])).toBe("Says it used the metric revenue");
     expect(claimsText(["revenue", "orders"])).toBe("Says it used the metrics revenue, orders");
     expect(claimsText(null)).toBe("");
+  });
+});
+
+describe("waitingText", () => {
+  it("says what is happening until the task ends, and nothing once it has", () => {
+    expect(waitingText({ kind: "ask", status: "queued" })).toBe("Waiting to start…");
+    expect(waitingText({ kind: "ask", status: "running" })).toBe("Writing a flow and running it…");
+    expect(waitingText({ kind: "profile", status: "running" })).toBe("Profiling every column…");
+    expect(waitingText({ kind: "ask", status: "done" })).toBe("");
+    expect(waitingText({ kind: "ask", status: "failed" })).toBe("");
   });
 });
 
