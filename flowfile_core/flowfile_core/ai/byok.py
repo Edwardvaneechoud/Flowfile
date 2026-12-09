@@ -64,6 +64,8 @@ _PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "ollama": (),  # no key required; falls into ``unconfigured`` until row saved.
 }
 
+_ADMIN_SETS_ADDRESS = "On a shared server only an administrator sets a provider's address."
+
 
 class ProviderNotConfiguredError(RuntimeError):
     """Raised when no credential row exists and no env-var fallback is available.
@@ -114,7 +116,9 @@ def get_configured_provider(
     completely unset — no row, no env var, and not Ollama. The vast
     majority of well-configured calls return cleanly without ever raising.
     Where sharing is on it also raises for a stored ``api_base`` whose owner
-    is not an administrator, before the key is decrypted.
+    is not an administrator, before the key is decrypted, and for a caller who
+    is not one when no address is stored and the class default would be used
+    (Ollama's, on the server itself).
     """
     # Local pseudo-provider: no BYOK row, no key, no env var. The base URL is
     # the live llama-server port, resolved lazily inside ``LocalProvider.stream``
@@ -131,14 +135,19 @@ def get_configured_provider(
 
     cls = PROVIDERS.get(provider)
 
+    stored_base = cred.api_base if cred is not None else None
+    if not stored_base and cls is not None and cls.default_api_base and sharing_enabled():
+        caller = db.get(db_models.User, user_id)
+        if caller is None or not caller.is_admin:
+            raise ProviderNotConfiguredError(provider, _ADMIN_SETS_ADDRESS)
+
     if cred is not None:
         if cred.api_base and sharing_enabled():
             owner = db.get(db_models.User, cred.user_id)
             if owner is None or not owner.is_admin:
                 raise ProviderNotConfiguredError(
                     provider,
-                    "On a shared server only an administrator sets a provider's address. "
-                    f"Delete {provider} in AI settings and add it again without an address.",
+                    f"{_ADMIN_SETS_ADDRESS} Delete {provider} in AI settings and add it again without an address.",
                 )
         api_key = decrypt_api_key(db, cred)
         api_base = cred.api_base

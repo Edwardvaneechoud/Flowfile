@@ -107,9 +107,8 @@ def _handle_update_node_settings(
             refusal_detail=f"node {node_id} not found in flow {flow.flow_id}",
         )
 
-    # Models put the ids on the envelope only; the settings take them from there.
-    if "flow_id" not in settings_payload or "node_id" not in settings_payload:
-        settings_payload = {"flow_id": flow.flow_id, "node_id": node_id, **settings_payload}
+    # The call names the node; ids inside the settings never pick another one.
+    settings_payload = {**settings_payload, "flow_id": flow.flow_id, "node_id": node_id}
 
     node_type = getattr(target_node, "node_type", None)
     if not isinstance(node_type, str) or not node_type:

@@ -283,6 +283,18 @@ def _handle_add_node(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
+    # An add applied at once never lands on a live node, whatever shape its id arrived in.
+    if mode == "apply" and flow.get_node(settings.node_id) is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="self_loop_prevented",
+            refusal_detail=f"node_id {settings.node_id} is already on the canvas; leave node_id out of a new node.",
+        )
+
     # --- Refusal stage 1.5: upstream sink validation ---
     # The Tier-6 resolver fallback already filters sinks (see agents/planner/insertion.py).
     # This guard catches the explicit case where the LLM named a sink in

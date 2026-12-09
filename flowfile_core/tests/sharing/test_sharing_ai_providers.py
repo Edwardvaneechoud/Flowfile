@@ -6,7 +6,9 @@ import threading
 
 import pytest
 
+from flowfile_core.ai.byok import get_configured_provider
 from flowfile_core.ai.credentials import get_provider_credential
+from flowfile_core.ai.providers.endpoints import api_base_refusal
 from flowfile_core.database import models as db_models
 from flowfile_core.database.connection import get_db_context
 
@@ -76,3 +78,25 @@ def test_only_an_admin_points_a_provider_at_an_address(client_for, users, stub):
                 db_models.AiProviderCredential.user_id.in_([users["alice"].id, users["admin"].id])
             ).delete(synchronize_session=False)
             db.commit()
+
+
+def test_only_an_admin_uses_ollamas_default_address(client_for, users):
+    alice = client_for("alice")
+    try:
+        ping = alice.post("/ai/providers/ollama/test").json()
+        assert ping["ok"] is False and "administrator" in ping["error"]
+        assert alice.post("/ai/providers/ollama", json={}).status_code == 200
+        ping = alice.post("/ai/providers/ollama/test").json()
+        assert ping["ok"] is False and "administrator" in ping["error"]
+        with get_db_context() as db:
+            assert get_configured_provider(db, users["admin"].id, "ollama").api_base == "http://localhost:11434"
+    finally:
+        with get_db_context() as db:
+            db.query(db_models.AiProviderCredential).filter(
+                db_models.AiProviderCredential.user_id == users["alice"].id
+            ).delete(synchronize_session=False)
+            db.commit()
+
+
+def test_an_admins_address_may_be_ipv6_loopback():
+    assert api_base_refusal("http://[::1]:11434") is None

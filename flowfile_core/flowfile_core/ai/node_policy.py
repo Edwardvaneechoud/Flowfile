@@ -12,7 +12,9 @@ and custom nodes that do not write are staged for a person to apply; Live never 
 the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`); its
 code mode places no reader of a stored resource either (:func:`refused_by_code_build`), and a pasted query or script
 may place a Polars Code or SQL Query node (:func:`refused_by_paste`). A ``read`` whose path has a scheme
-(``https://``, ``s3://``, ...) is a URL reader; without one it reads a local file.
+(``https://``, ``s3://``, ...) or starts with two slashes or backslashes (a network share) is a URL reader; otherwise
+it reads a local file, which Live applies at once only when its path is read on the canvas already or is in the
+person's words for the run.
 
 Decisions: ``propose`` (staged; one click), ``person`` (staged; a person applies it), ``apply`` (Live applies it at
 once) and ``refuse``. In Live, ``propose`` and ``person`` put the step into the change the session ends with.
@@ -24,7 +26,9 @@ A type with no row is refused, and a test checks that every registered node type
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
+from pathlib import PurePath
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -101,6 +105,7 @@ _SAFE_CLASSES = frozenset({"transform", "inline_data", "local_file", "catalog_re
 _RUNS_CODE = frozenset({"code", "script", "runs_flow", "trains_model"})
 _OUTPUTS_OTHERS_READ = frozenset({"flow_output", "api_response"})
 _STORED_CLASSES = frozenset({"source", "catalog_read"})
+_NETWORK_SHARE = re.compile(r"[\\/]{2}")
 
 REFUSED_TYPES: frozenset[str] = frozenset(
     node_type for node_type, cls in _CLASS_OF_TYPE.items() if _TABLE[cls]["add"]["staged"] == "refuse"
@@ -128,14 +133,18 @@ def _field(settings: Any, name: str) -> Any:
     return getattr(settings, name, None)
 
 
-def _reads_a_url(settings: Any) -> bool:
+def _read_paths(settings: Any) -> list[str]:
     received = _field(settings, "received_file")
     if received is None:
-        return True
-    paths = [_field(received, "path"), _field(received, "abs_file_path")]
-    if not any(isinstance(path, str) and path for path in paths):
-        return True
-    return any(isinstance(path, str) and len(urlsplit(path).scheme) > 1 for path in paths)
+        return []
+    paths = (_field(received, "path"), _field(received, "abs_file_path"))
+    return [path for path in paths if isinstance(path, str) and path]
+
+
+def _reads_a_url(settings: Any) -> bool:
+    """Whether a ``read`` reaches beyond this machine's disk: no path, a scheme, or a network share (``\\\\host``)."""
+    paths = _read_paths(settings)
+    return not paths or any(len(urlsplit(path).scheme) > 1 or _NETWORK_SHARE.match(path) for path in paths)
 
 
 def _custom_node_class(node_type: str) -> str | None:
@@ -245,12 +254,34 @@ def _feeds_an_output(node: Any) -> bool:
     return any(_person_level(n) for n in _walk(node, "leads_to_nodes"))
 
 
-def live_choice(flow: Any, tool_name: str, tool_args: dict[str, Any], insertion_context: Any = None) -> str:
+def _named_in(path: str, words: str) -> bool:
+    return re.search(rf"(?<![\w./\\~-]){re.escape(path)}(?![\w/\\-]|\.\w)", words) is not None
+
+
+def _read_known(flow: Any, settings: Any, words: str | None) -> bool:
+    """Whether every path a local ``read`` names is read on the canvas already or stands in the person's words.
+
+    A ``name`` its path does not end in would be joined onto the path, so the read would name another file: not known.
+    """
+    paths = _read_paths(settings)
+    name = _field(_field(settings, "received_file"), "name")
+    if isinstance(name, str) and name and not (paths and name in PurePath(paths[0]).name):
+        return False
+    nodes = getattr(flow, "nodes", None) or []
+    on_canvas = {path for node in nodes for path in _read_paths(getattr(node, "setting_input", None))}
+    return all(path in on_canvas or (words is not None and _named_in(path, words)) for path in paths)
+
+
+def live_choice(
+    flow: Any, tool_name: str, tool_args: dict[str, Any], insertion_context: Any = None, *, words: str | None = None
+) -> str:
     """How Live handles one tool call: ``apply`` it at once, ``stage`` it into the closing change, or ``refuse``.
 
     ``apply`` only when the call's row says so, every node it names is on the canvas, and nothing at or below the
-    node it changes is a writer, a flow or API output, or a node with no safe row. Deletes and removed connections
-    are always staged. Calls outside ``flowfile.graph`` change nothing and answer ``apply``.
+    node it changes is a writer, a flow or API output, or a node with no safe row. Adding a flow or API output is
+    staged, and so is a local ``read`` of a path neither read on the canvas already nor in ``words``, the person's
+    own words for this run (none given: only paths on the canvas). Deletes and removed connections are always staged.
+    Calls outside ``flowfile.graph`` change nothing and answer ``apply``.
     """
     if not tool_name.startswith(_GRAPH_PREFIX):
         return "apply"
@@ -261,6 +292,10 @@ def live_choice(flow: Any, tool_name: str, tool_args: dict[str, Any], insertion_
         decision = decide(node_type, "add", "live", args)
         if decision != "apply":
             return "refuse" if decision == "refuse" else "stage"
+        if node_type in _OUTPUTS_OTHERS_READ:
+            return "stage"
+        if node_class(node_type, args) == "local_file" and not _read_known(flow, args, words):
+            return "stage"
         upstream = list(getattr(insertion_context, "upstream_node_ids", None) or [])
         right = getattr(insertion_context, "right_input_node_id", None)
         named = [*upstream, *([right] if right is not None else [])]

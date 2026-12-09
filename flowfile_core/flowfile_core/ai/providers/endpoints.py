@@ -2,8 +2,8 @@
 
 On a server (``sharing_enabled()``) only an administrator stores an ``api_base``, and that act marks it as being on
 the server's network, so it may resolve to a private or loopback address. No ``api_base`` may resolve to a link-local,
-multicast, reserved, unspecified or cloud metadata address. The address is checked when it is saved and again before
-each call; on a desktop neither check runs.
+multicast, reserved (IPv6 loopback, which Python counts as reserved, aside), unspecified or cloud metadata address.
+The address is checked when it is saved and again before each call; on a desktop neither check runs.
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ def api_base_refusal(api_base: str) -> str | None:
     except ValueError:
         return f"Could not resolve the provider address {host!r}."
     for ip in addresses:
-        if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip in _METADATA_ADDRESSES:
+        reserved = ip.is_reserved and not ip.is_loopback
+        if ip.is_link_local or ip.is_multicast or reserved or ip.is_unspecified or ip in _METADATA_ADDRESSES:
             return f"The provider address {host!r} resolves to {ip}, where prompts are never sent."
     return None
 

@@ -192,6 +192,14 @@ def execute_tool_call(
     )
 
 
+def _person_words(session_id: str, user_id: int) -> str | None:
+    """The person's own words for the planner run behind ``session_id``, or ``None`` outside a planner session."""
+    from flowfile_core.ai import sessions
+
+    session = sessions.get_session(session_id, user_id=user_id)
+    return session.user_prompt if session is not None else None
+
+
 def _handle_graph(
     *,
     op: str,
@@ -210,7 +218,13 @@ def _handle_graph(
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
 ) -> ToolExecutionResult:
-    if mode == "apply" and node_policy.live_choice(flow, tool_name, tool_args, insertion_context) == "stage":
+    if (
+        mode == "apply"
+        and node_policy.live_choice(
+            flow, tool_name, tool_args, insertion_context, words=_person_words(session_id, user_id)
+        )
+        == "stage"
+    ):
         return _reject_and_audit(
             tool_name=tool_name,
             tool_args=redacted_args,

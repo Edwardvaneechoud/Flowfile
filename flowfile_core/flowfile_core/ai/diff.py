@@ -708,10 +708,18 @@ def renumber_taken_additions(flow, diff: GraphDiff) -> GraphDiff:
     )
 
 
+def _names_another_node(mod: StagedSettingsUpdate) -> bool:
+    try:
+        return int(mod.new_settings.get("node_id")) != mod.node_id  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return True
+
+
 def recheck_against_flow(flow, diff: GraphDiff) -> None:
     """Raise :class:`DiffRefusedError` for an operation the node policy refuses now, then
     :class:`DiffNodeChangedError` for a node the diff modifies or deletes whose settings digest moved since staging.
-    A deletion staged without a digest named no node then, so a node holding its id now counts as changed.
+    A deletion staged without a digest named no node then, so a node holding its id now counts as changed. A
+    modification whose settings name another node than the one it modifies is refused.
     """
     added = {i for i in (_addition_id(add) for add in diff.additions) if i is not None}
     refused: list[tuple[int, str, str]] = []
@@ -723,8 +731,10 @@ def recheck_against_flow(flow, diff: GraphDiff) -> None:
         node = None if mod.node_id in added else flow.get_node(mod.node_id)
         node_type = node.node_type if node is not None else mod.node_type
         live_settings = node.setting_input if node is not None else None
-        if node_policy.refused(node_type, "update", mod.new_settings) or (
-            node is not None and node_policy.refused(node_type, "update", live_settings)
+        if (
+            _names_another_node(mod)
+            or node_policy.refused(node_type, "update", mod.new_settings)
+            or (node is not None and node_policy.refused(node_type, "update", live_settings))
         ):
             refused.append((mod.node_id, node_type, "update"))
         if node is not None and (
