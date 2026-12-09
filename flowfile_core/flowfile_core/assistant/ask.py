@@ -56,8 +56,8 @@ tried but for the call, which ``sent.calls`` names ``metric``.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
-With values off, the literals in those lines and assumptions are masked (:func:`without_literals`), since they may
-have been copied from sample rows.
+With values off, the literals in those lines are masked (:func:`without_literals`) and the assumptions left out, since
+they may have been copied from sample rows. Lines or assumptions that name a column kept back now are left out whole.
 
 A question the person asked before over the same sources, whose answer they judged right, is offered, never answered
 from that answer by itself: the ask runs as for a new question, and the task's ``checked_before`` names the checked
@@ -90,7 +90,7 @@ from typing import Any
 import polars as pl
 
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
-from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, mask_literals, may_send_values
+from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.semantic_answer import decide_intent
@@ -312,7 +312,8 @@ class _Source:
 @dataclass
 class _About:
     """What the asked tables' semantic models add beside each source's own lines (``_Source.facts``): the approved
-    metrics, the joins, the schemas' and catalogs' instructions, and how many facts of each kind went."""
+    metrics, the joins, the schemas' and catalogs' instructions, and how many facts of each kind went, and how many
+    were kept back for naming a column kept back."""
 
     metrics: list[str] = field(default_factory=list)
     joins: list[str] = field(default_factory=list)
@@ -322,11 +323,19 @@ class _About:
     joined: list[list[str]] = field(default_factory=list)
     approved: list[tuple[str, str, frozenset[tuple[str, str]]]] = field(default_factory=list)
     counts: dict[str, int] = field(
-        default_factory=lambda: {"descriptions": 0, "roles": 0, "instructions": 0, "other_names": 0}
+        default_factory=lambda: {"descriptions": 0, "roles": 0, "instructions": 0, "other_names": 0, "kept_back": 0}
     )
 
+    def shown(self, text: str, kept: list[str]) -> bool:
+        """Whether a fact's ``text`` may go; one that names a column kept back is counted as kept back instead."""
+        if without_kept(text, kept) == text:
+            return True
+        self.counts["kept_back"] += 1
+        return False
+
     def record(self) -> dict[str, Any]:
-        """The facts that went, as the record's ``Sent.facts`` keeps them; empty when none went."""
+        """The facts that went, as the record's ``Sent.facts`` keeps them, with ``kept_back`` when some were; empty
+        when none went."""
         facts = {
             "descriptions": self.counts["descriptions"],
             "roles": self.counts["roles"],
@@ -335,6 +344,8 @@ class _About:
             "instructions": self.counts["instructions"] + len(self.instructions),
             "other_names": self.counts["other_names"],
         }
+        if self.counts["kept_back"]:
+            facts["kept_back"] = self.counts["kept_back"]
         return facts if any(facts.values()) else {}
 
 
@@ -434,7 +445,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     kept = [name for s in sources for name in s.kept]
     before = None
     if request.follows is not None:
-        before = without_kept(_earlier_text(request.follows, share), kept)
+        before = without_kept(_earlier_text(request.follows, share, kept), kept)
     examples = await asyncio.to_thread(_examples, user.id, request, len(sources), kept, share)
     o.examples_used = len(examples)
     messages = [
@@ -548,8 +559,10 @@ async def _from_metric(
     found = await asyncio.to_thread(_metric_menu, user, request, sources, kept)
     if found is None:
         return False
-    namespace_id, menu, items = found
-    instructions = without_kept(menu.instructions, kept) if menu.instructions else None
+    namespace_id, menu, items, kept_back = found
+    told = menu.instructions
+    instructions = told if told and without_kept(told, kept) == told else None
+    kept_back += 1 if told and instructions is None else 0
     o.sent.calls.append("metric")
     try:
         picked = await semantic_ask_service.pick(
@@ -592,14 +605,16 @@ async def _from_metric(
         "other_names": sum(len(item.synonyms) for item in items),
         "instructions": 1 if instructions else 0,
     }
+    if kept_back:
+        o.sent.facts["kept_back"] = kept_back
     return True
 
 
 def _metric_menu(
     user: Any, request: AskRequest, sources: list[_Source], kept: list[str]
-) -> tuple[int, Any, list[Any]] | None:
-    """The schema of the tables asked about whose approved metrics the dock may send (:func:`_metric_items`), its menu
-    and those metrics; ``None`` when no schema has one, or more than one does."""
+) -> tuple[int, Any, list[Any], int] | None:
+    """The schema of the tables asked about whose approved metrics the dock may send (:func:`_metric_items`), its menu,
+    those metrics and how many facts were kept back; ``None`` when no schema has one, or more than one does."""
     found = []
     for namespace_id in sorted({t.namespace_id for t in request.tables if t.namespace_id is not None}):
         work = functools.partial(semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question)
@@ -608,16 +623,17 @@ def _metric_menu(
         except Exception:  # noqa: BLE001
             logger.warning("assistant ask: the metrics of namespace %s were not read", namespace_id, exc_info=True)
             continue
-        items = _metric_items(menu, sources, kept)
+        items, kept_back = _metric_items(menu, sources, kept)
         if items:
-            found.append((namespace_id, menu, items))
+            found.append((namespace_id, menu, items, kept_back))
     return found[0] if len(found) == 1 else None
 
 
-def _metric_items(menu: Any, sources: list[_Source], kept: list[str]) -> list[Any]:
+def _metric_items(menu: Any, sources: list[_Source], kept: list[str]) -> tuple[list[Any], int]:
     """The menu's metrics on the tables asked about, as the dock may send them: none whose definition names a kept-back
     column or a table not asked about; of each, only the columns of the tables asked about that are not kept back, and
-    its words with every kept-back name taken out."""
+    none of its words that names a kept-back column. Answers them with how many metrics, meanings and other names were
+    kept back for naming one."""
     from flowfile_core.ai.semantic_ask import MenuItem
 
     asked = {s.table.id for s in sources if s.table is not None}
@@ -626,29 +642,38 @@ def _metric_items(menu: Any, sources: list[_Source], kept: list[str]) -> list[An
         ref = menu.ref(metric, name)
         return menu.column(ref) is not None and menu.snap.table(ref[0]).uid in asked
 
-    items = []
+    def unkept(text: str) -> bool:
+        return without_kept(text, kept) == text
+
+    items, kept_back = [], 0
     for item in menu.items:
         m = item.metric
         table = menu.snap.table(m.table)
         texts = [t for t in (m.expression, m.filter, m.time_column) if isinstance(t, str) and t]
-        if table is None or table.uid not in asked or any(without_kept(t, kept) != t for t in texts):
+        if table is None or table.uid not in asked:
+            continue
+        if not all(unkept(t) for t in texts):
+            kept_back += 1
             continue
         if _reads_other_table(texts, sources):
             continue
         dimensions = [d for d in item.dimensions if shown(m, d)]
-        words = {d: [without_kept(w, kept) for w in item.dimension_words.get(d, [])] for d in dimensions}
+        words = {d: [w for w in item.dimension_words.get(d, []) if unkept(w)] for d in dimensions}
+        meaning = item.meaning if item.meaning and unkept(item.meaning) else None
+        synonyms = [w for w in item.synonyms if unkept(w)]
+        kept_back += (1 if item.meaning and meaning is None else 0) + len(item.synonyms) - len(synonyms)
         items.append(
             MenuItem(
                 metric=m,
-                meaning=without_kept(item.meaning, kept) if item.meaning else None,
-                synonyms=[without_kept(w, kept) for w in item.synonyms],
+                meaning=meaning,
+                synonyms=synonyms,
                 dimensions=dimensions,
                 columns=[c for c in item.columns if shown(m, c)],
                 dimension_words=words,
                 known_values={f: values for f, values in item.known_values.items() if shown(m, f)},
             )
         )
-    return items
+    return items, kept_back
 
 
 def _metric_rows(result: Any) -> pl.DataFrame:
@@ -1555,9 +1580,9 @@ def masked(value: Any, limit: int) -> str:
 def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     """The accepted facts of the tables asked about: per source its table's and columns' descriptions, roles in
     words, other names and instructions (a column's own, else its semantic type's); the approved metrics of those
-    tables; the joins between them; the schemas' and their catalogs' instructions. A kept-back column's name is taken
-    out of every text, and a metric that reads one, or a table not asked about, is left out. A model that cannot be
-    read leaves its facts out."""
+    tables; the joins between them; the schemas' and their catalogs' instructions. A fact whose text names a kept-back
+    column is left out and counted as kept back, and so is a metric that reads one; a metric that reads a table not
+    asked about is left out. A model that cannot be read leaves its facts out."""
     about = _About()
     tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
     if not tables:
@@ -1599,8 +1624,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
             own = snap.value("ai_instructions") if scope.path not in read else None
             read.add(scope.path)
             for told in (own, _catalog_instructions(service, scope, read)):
-                if isinstance(told, str) and told.strip():
-                    about.instructions.append(without_kept(one_line(told, INSTRUCTION_CHARS), kept))
+                text = one_line(told, INSTRUCTION_CHARS) if isinstance(told, str) else ""
+                if text and about.shown(text, kept):
+                    about.instructions.append(text)
     about.joins = list(joins.values())
     return about
 
@@ -1648,7 +1674,7 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
     if table is None:
         return []
     facts = []
-    said = _said(about, table.description, None, None, table.value("synonyms"), table.value("ai_instructions"))
+    said = _said(about, kept, table.description, None, None, table.value("synonyms"), table.value("ai_instructions"))
     if said:
         facts.append(without_kept(f"{s.var}: {'; '.join(said)}", kept))
     for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
@@ -1661,50 +1687,61 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
             if attribute in _INHERITED and own[attribute] in (None, "", []):
                 own[attribute] = value
         said = _said(
-            about, own["description"], column.value("role"), own["label"], own["synonyms"], own["ai_instructions"]
+            about, kept, own["description"], column.value("role"), own["label"], own["synonyms"], own["ai_instructions"]
         )
         if said:
             facts.append(without_kept(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}", kept))
     return facts
 
 
-def _said(about: _About, description: Any, role: Any, label: Any, synonyms: Any, instructions: Any) -> list[str]:
+def _said(
+    about: _About, kept: list[str], description: Any, role: Any, label: Any, synonyms: Any, instructions: Any
+) -> list[str]:
     """A table's or a column's facts as the parts of its line, each counted in ``about``; a role in the semantic
-    panel's words."""
+    panel's words. A description, other name or instruction that names a column kept back is left out."""
     said = []
     if isinstance(description, str) and description.strip():
-        said.append(one_line(description, DESCRIPTION_CHARS))
-        about.counts["descriptions"] += 1
+        text = one_line(description, DESCRIPTION_CHARS)
+        if about.shown(text, kept):
+            said.append(text)
+            about.counts["descriptions"] += 1
     if isinstance(role, str) and role:
         said.append(f"role: {ROLE_WORDS.get(role, role)}")
         about.counts["roles"] += 1
-    names = _other_names(label, synonyms)
+    names = [name for name in _other_names(label, synonyms) if about.shown(name, kept)]
     if names:
         said.append(f"also called: {', '.join(names)}")
         about.counts["other_names"] += len(names)
     if isinstance(instructions, str) and instructions.strip():
-        said.append(f"instructions: {one_line(instructions, DESCRIPTION_CHARS)}")
-        about.counts["instructions"] += 1
+        text = one_line(instructions, DESCRIPTION_CHARS)
+        if about.shown(text, kept):
+            said.append(f"instructions: {text}")
+            about.counts["instructions"] += 1
     return said
 
 
 def _metric_lines(s: _Source, table: Any, sources: list[_Source], kept: list[str], about: _About) -> list[str]:
     """One line per approved metric of the source's table: its description, expression, filter, time column and
-    other names; a metric whose definition names a kept-back column or a table not asked about is left out."""
+    other names; a metric whose definition names a kept-back column or a table not asked about is left out, and so is
+    a description or other name that names a kept-back column."""
     out = []
     for m in table.metrics if table is not None else []:
         if m.status != "accepted" or not isinstance(m.expression, str) or not m.expression.strip():
             continue
         texts = [t for t in (m.expression, m.filter, m.time_column) if isinstance(t, str) and t]
-        if any(without_kept(t, kept) != t for t in texts) or _reads_other_table(texts, sources):
+        if any(without_kept(t, kept) != t for t in texts):
+            about.counts["kept_back"] += 1
             continue
-        said = [one_line(m.description, DESCRIPTION_CHARS)] if isinstance(m.description, str) and m.description else []
+        if _reads_other_table(texts, sources):
+            continue
+        described = one_line(m.description, DESCRIPTION_CHARS) if isinstance(m.description, str) else ""
+        said = [described] if described and about.shown(described, kept) else []
         said.append(f"expression: {one_line(m.expression, DESCRIPTION_CHARS)}")
         if isinstance(m.filter, str) and m.filter.strip():
             said.append(f"filter: {one_line(m.filter, DESCRIPTION_CHARS)}")
         if isinstance(m.time_column, str) and m.time_column.strip():
             said.append(f"time column: {one_line(m.time_column, NAME_CHARS)}")
-        names = _other_names(None, m.synonyms)
+        names = [name for name in _other_names(None, m.synonyms) if about.shown(name, kept)]
         if names:
             said.append(f"also called: {', '.join(names)}")
             about.counts["other_names"] += len(names)
@@ -1795,18 +1832,22 @@ def _user_message(
     return "\n".join(parts)
 
 
-def _earlier_text(e: Earlier, share: bool) -> str:
+def _earlier_text(e: Earlier, share: bool, kept: list[str]) -> str:
     """The ``## The answer before`` section: the earlier question, its assumptions and lines, never its result. With
-    values off the literals of the model's lines and assumptions are masked, as they may have come from sample rows."""
+    values off the literals of the model's lines are masked and its assumptions left out, as they may have come from
+    sample rows; lines or assumptions that name a column kept back now are left out whole."""
     parts = [
         "## The answer before",
         "The question below follows this earlier one. Your lines replace the earlier lines: write them all again, "
         "changed for the new question, and keep every step the new question does not change.",
         f"Earlier question: {one_line(e.question, 2000)}",
     ]
-    assumptions = e.assumptions if share else [mask_literals(a) for a in e.assumptions]
-    if assumptions:
-        parts.append("Earlier assumptions:\n" + "\n".join(f"- {one_line(a, NOTE_CHARS)}" for a in assumptions))
+    written = "\n".join([*e.assumptions, e.lines])
+    if without_kept(written, kept) != written:
+        parts.append("The earlier lines are left out.")
+        return "\n".join(parts)
+    if share and e.assumptions:
+        parts.append("Earlier assumptions:\n" + "\n".join(f"- {one_line(a, NOTE_CHARS)}" for a in e.assumptions))
     lines = e.lines if share or not e.lines else without_literals(e.lines)
     if lines is None:
         parts.append("The earlier lines are left out.")

@@ -4,9 +4,10 @@ as missing). No trailing slashes, and never a 401 of their own.
 
 ``GET …/knowledge`` answers whether the answer can keep a fact, the joins its code made and where a fact can go.
 ``POST …/fact/draft`` has the model word a fact from the person's reason in one call, and answers nulls when AI is not
-set up. ``POST …/fact`` and ``POST …/remember`` write a fact or a join as the person (:mod:`knowledge`), its history
-naming the answer's question; a fact answers ``too_long`` when the text at its place is longer than the ask sends, and
-a join the service's check refuses is a 422 with its sentence.
+set up; a draft the model was asked for writes a ``fact_draft`` record of what was sent once the answer has gone, and
+answers its ``record_id``. ``POST …/fact`` and ``POST …/remember`` write a fact or a join as the person
+(:mod:`knowledge`), its history naming the answer's question; a fact answers ``too_long`` when the text at its place is
+longer than the ask sends, and a join the service's check refuses is a 422 with its sentence.
 """
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ import logging
 from dataclasses import asdict
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from flowfile_core.ai import call
+from flowfile_core.ai import call, record
 from flowfile_core.ai.data_rule import withheld_for
 from flowfile_core.ai.feature_flag import require_ai_enabled
+from flowfile_core.ai.place_record import write_after
 from flowfile_core.assistant import knowledge, tasks
 from flowfile_core.assistant.routes import _desktop_only
 from flowfile_core.auth.jwt import get_current_active_user
@@ -68,10 +70,12 @@ class DraftIn(BaseModel):
 
 
 class DraftOut(BaseModel):
-    """The place the model suggests (an index of ``places``) and its words; both null when it gave none."""
+    """The place the model suggests (an index of ``places``) and its words; both null when it gave none. ``record_id``
+    names the AI record when the model was asked."""
 
     place_index: int | None = None
     text: str | None = None
+    record_id: str | None = None
 
 
 class FactIn(BaseModel):
@@ -134,8 +138,9 @@ def read_knowledge(task_id: str, current_user=Depends(get_current_active_user)) 
 
 
 @handle_catalog_exceptions()
-def _draft_input(user: Any, task_id: str, body: DraftIn) -> tuple[Any, list[Any], set[int]] | None:
-    """The provider and the draft's prompt, or ``None`` when nothing can be drafted (no place, or AI not set up)."""
+def _draft_input(user: Any, task_id: str, body: DraftIn) -> tuple[Any, list[Any], set[int], record.Sent] | None:
+    """The provider, the draft's prompt, the places sent and what goes; ``None`` when nothing can be drafted (no
+    place, or AI not set up)."""
     found = _answer(user, task_id)
     with get_db_context() as db:
         k = knowledge.read(_service(db, user), found.code, found.tables)
@@ -148,26 +153,47 @@ def _draft_input(user: Any, task_id: str, body: DraftIn) -> tuple[Any, list[Any]
         withheld = withheld_for(db, list(k.tables))
     question = (tasks.read(user.id, task_id) or {}).get("question") or ""
     messages, sent = knowledge.draft_messages(question, body.reason, k, withheld)
-    return provider, messages, sent
+    return provider, messages, sent, knowledge.draft_sent(k, withheld, sent)
 
 
 @router.post("/tasks/{task_id}/fact/draft", response_model=DraftOut)
-async def draft_fact(task_id: str, body: DraftIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
+async def draft_fact(
+    task_id: str, body: DraftIn, background: BackgroundTasks, current_user=Depends(get_current_active_user)
+) -> dict[str, Any]:
     """The model's wording of a fact from the person's reason, and the place it suggests; nulls when AI is not set up
     or gave nothing usable. Sends no data values and no kept-back column. 404 another person's answer or none."""
     prepared = await asyncio.to_thread(_draft_input, current_user, task_id, body)
     if prepared is None:
         return {"place_index": None, "text": None}
-    provider, messages, sent = prepared
+    provider, messages, sent, went = prepared
+    usage = record.Usage()
+    failed, place_index, text = None, None, None
     try:
         payload = await call.ask_json(
-            provider, messages, surface=knowledge.SURFACE, user_id=current_user.id, max_tokens=knowledge.MAX_TOKENS
+            provider,
+            messages,
+            surface=knowledge.SURFACE,
+            user_id=current_user.id,
+            usage=usage,
+            max_tokens=knowledge.MAX_TOKENS,
         )
+        place_index, text = knowledge.read_draft(payload, sent)
     except call.ModelUnavailable as exc:
         logger.warning("assistant fact draft: %s", exc)
-        return {"place_index": None, "text": None}
-    place_index, text = knowledge.read_draft(payload, sent)
-    return {"place_index": place_index, "text": text}
+        failed = (exc.reason, str(exc))
+    went.calls = ["fact_draft"] * usage["calls"]
+    record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="fact_draft",
+        request={"task_id": task_id, "reason": body.reason},
+        provider=provider,
+        sent=went,
+        usage=usage,
+        failed=failed,
+        state={"place_index": place_index, "text": text},
+    )
+    return {"place_index": place_index, "text": text, "record_id": record_id}
 
 
 @router.post("/tasks/{task_id}/fact", response_model=SavedOut)

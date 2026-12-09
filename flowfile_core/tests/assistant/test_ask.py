@@ -2,10 +2,12 @@
 the sentence comes from the result; no cell reaches a prompt with the data switch off; a restricted column never
 does; an answer frame typed in by the model is refused; a run the clock stops is a timeout; Run again rewrites the
 sentence from today's rows with no model call; approved metrics, other names and roles reach the prompt, a kept-back
-column in none of them, and what was sent and the metrics used are read back; an answer column typed in goes back,
-also when a variable holds it; with values off a follow-up's earlier lines go with their literals masked; answers
-judged right over the same table are worked examples, never one naming a kept column; the same question judged right
-is offered and asked again, never answered from it by itself; a share over a condition no row meets is no number; a
+column in none of them and no fact that names one, and what was sent and the metrics used are read back; an answer
+column typed in goes back, also when a variable holds it; with values off a follow-up's earlier lines go with their
+literals masked and its earlier assumptions not at all, and earlier lines naming a column kept back since are left
+out; answers judged right over the same table are worked examples, never one naming a kept column; the same question
+judged right is offered and asked again, never answered from it by itself; a share over a condition no row meets is
+no number; a
 count of a column with empty values goes back; a second try after no rows says what changed; code writes its own
 notes; an assumption holding a number the code does not use goes back once, then is noted as left out; a reply in
 words holding a number is not shown; the checks before the run; and the ask's call list offers no call it refuses."""
@@ -366,6 +368,7 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         email_type = f"type:{world.catalog}_email"
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
         say(world.field("orders", "amount"), "description", "Net amount in euros, never the card_number total")
+        say(world.dataset("orders"), "description", "One row per order. card_number CARDVAL-0001 is the test card")
         say(world.field("orders", "region"), "role", "category")
         say(world.field("orders", "region"), "label", "Sales region")
         say(world.field("orders", "region"), "synonyms", ["territory"])
@@ -404,11 +407,12 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         assert "- orders.region: role: Group by (a label to split a number by); also called: Sales region, territory" in (
             prompt
         )
-        assert "- orders.amount: Net amount in euros, never the <kept back> total" in prompt
+        assert "Net amount in euros" not in prompt and "One row per order" not in prompt
         assert "- orders: instructions: Leave out the North region unless it is asked for" in prompt
         assert "- customers.email: An email address; also called: E-mail" in prompt
         assert "- join: orders.customer_id = customers.customer_id" in prompt
         assert "card_number" not in recorder.sent and "cards_seen" not in recorder.sent
+        assert "CARDVAL" not in recorder.sent and "<kept back>" not in recorder.sent
         assert task["sentence"] == "revenue is 37.00."
         assert task["sent"] == {
             "level": "values",
@@ -417,12 +421,13 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
                 for table, n, rows, kept in (("orders", 4, 6, 1), ("customers", 3, 3, 0))
             ],
             "facts": {
-                "descriptions": 2,
+                "descriptions": 1,
                 "roles": 1,
                 "joins": [["orders", "customers"]],
                 "metrics": ["revenue"],
                 "instructions": 1,
                 "other_names": 4,
+                "kept_back": 3,
             },
             "calls": ["metric", "ask"],
         }
@@ -476,6 +481,35 @@ def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals
     prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
     assert "Total per month for our biggest region?" in prompt and "ff.col('region') == <value>" in prompt
     assert "Qorvath" not in prompt
+
+
+def test_a_follow_up_sends_no_earlier_assumption_with_values_off_nor_earlier_lines_naming_a_column_kept_back_since(
+    client, monkeypatch
+):
+    world = build_world(owner_id=1)
+    try:
+        one_card = (
+            "# Assumes: the biggest region is West\n"
+            'one = orders.filter(ff.col("card_number") == "CARDVAL-0001")\n'
+            'answer = one.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+        )
+        every = 'answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+        recorder = _recorder(monkeypatch, [_py(one_card), _py(every), _py(every)])
+        tables = [world.orders_id]
+        first = _ask(client, question="What did the first card spend?", table_ids=tables, send_values=True)
+        assert first["outcome"] == "answer", first
+
+        _ask(client, question="and every card?", table_ids=tables, follows=first["id"], send_values=False)
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        _ask(client, question="and every card?", table_ids=tables, follows=first["id"], send_values=True)
+
+        values_off, kept_since = (next(m["content"] for m in recorder.calls[i] if m["role"] == "user") for i in (1, 2))
+        assert "ff.col('card_number') == <value>" in values_off
+        assert "Earlier assumptions" not in values_off and "West" not in values_off
+        assert "The earlier lines are left out." in kept_since
+        assert "card_number" not in kept_since and "CARDVAL" not in kept_since and "biggest region" not in kept_since
+    finally:
+        drop_world(world)
 
 
 def _signed_in(new_user):

@@ -1,6 +1,7 @@
 """What's in a file or a catalog table, through the route, on the session's worker, with a recorder at the provider: a
-mostly empty column is flagged; a restricted column of a table never reaches the prompt, and with none left no call is
-made; a summary stating a number the model was not sent is dropped."""
+mostly empty column is flagged; with values off the on-device model is sent no cell either; a restricted column of a
+table never reaches the prompt, and with none left no call is made; a summary stating a number the model was not sent
+is dropped."""
 
 import json
 from types import SimpleNamespace
@@ -9,7 +10,8 @@ import polars as pl
 import pytest
 
 from flowfile_core.ai.providers import _litellm_base
-from flowfile_core.assistant import profile
+from flowfile_core.ai.providers.base import ChatResponse
+from flowfile_core.assistant import profile, routes
 from tests.semantic.world import build_world, drop_world, say
 
 CUSTOMERS = pl.DataFrame(
@@ -71,6 +73,28 @@ def test_the_profile_of_a_file_flags_its_mostly_empty_column(admin_client, monke
     sent = "\n".join(prompts)
     assert "`notes` is mostly empty." in sent and "spend (Float64)" in sent
     assert not [canary for canary in CANARIES if canary in sent]
+
+
+def test_with_values_off_the_on_device_model_is_sent_no_cell_either(admin_client, monkeypatch, tmp_path):
+    path = tmp_path / "customers.csv"
+    CUSTOMERS.write_csv(path)
+    prompts: list[str] = []
+
+    class OnDevice:
+        name, model = "local", "on-device"
+
+        async def chat(self, messages, **kwargs):
+            prompts.extend(str(m.content) for m in messages)
+            reply = json.dumps({"summary": "Each row is a customer with a city and a spend.", "questions": QUESTIONS})
+            return ChatResponse(model=self.model, content=reply)
+
+    monkeypatch.setattr(routes, "resolve", lambda *args, **kwargs: OnDevice())
+
+    task = _profile(admin_client, file=str(path), send_values=False, provider="local")
+
+    assert (task["provider"], task["outcome"], task["sent"]["level"]) == ("local", "answer", "structure")
+    sent = "\n".join(prompts)
+    assert "spend (Float64)" in sent and not [canary for canary in CANARIES if canary in sent]
 
 
 def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_means_no_call(

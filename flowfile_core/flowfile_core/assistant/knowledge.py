@@ -10,7 +10,7 @@ first in a column's or a table's description and as the first line of a schema's
 only the start of each, and a join goes through the service's own join check. Each carries a comment naming the
 question it came from and whether AI drafted the words (:func:`source_comment`), so its history says where it came
 from. A desktop's own proposal counts at once; with team review it waits. AI only drafts the words
-(:func:`draft_messages`, :func:`read_draft`) and never accepts anything.
+(:func:`draft_messages`, :func:`read_draft`, what went in :func:`draft_sent`) and never accepts anything.
 
 :func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources,
 leaving out one whose question or kept code depends on today's date and one whose kept code a later answer of theirs,
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from flowfile_core.ai import semantic_draft
+from flowfile_core.ai import record, semantic_draft
 from flowfile_core.ai.data_rule import without_names
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.catalog.exceptions import NamespaceNotFoundError, NotAuthorizedError
@@ -391,6 +391,22 @@ def draft_messages(question: str, reason: str, k: Knowledge, withheld: Any) -> t
     )
     system = semantic_draft.system_prompt(PROMPT)
     return [Message(role="system", content=system), Message(role="user", content=user)], sent
+
+
+def draft_sent(k: Knowledge, withheld: Any, sent: set[int]) -> record.Sent:
+    """What the draft sends, as its record keeps it: the person's words and the labels of the places sent, so names
+    and no values; one source per table, with the column places sent and the columns kept back."""
+    sources = [
+        {
+            "name": t.key,
+            "kind": "table",
+            "columns": sum(1 for i in sent if k.places[i].kind == "column" and k.places[i].table_id == t.id),
+            "rows_sampled": 0,
+            "columns_kept_back": len(withheld.names(t.id, t.columns)),
+        }
+        for t in k.tables.values()
+    ]
+    return record.Sent(level="structure", sources=sources)
 
 
 def read_draft(payload: dict[str, Any], sent: set[int]) -> tuple[int | None, str | None]:

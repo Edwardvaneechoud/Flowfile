@@ -1,12 +1,17 @@
 """What a judged answer adds to the semantic model: the joins its code made, each saying whether the model holds it; a
 fact saved on a column goes first in its description, counts at once on a desktop, says when the text is longer than
-the ask sends and names the answer's question in its history; a reversed join is refused with the join check's
-sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the person's own
+the ask sends and names the answer's question in its history; the fact draft writes a record of what it sent; a
+reversed join is refused with the join check's sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the person's own
 right answers over the same tables are examples, and a right answer to the same question is found, unless the question
 or its code depends on today's date or a later Not right was given to its code."""
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
+from flowfile_core.ai import record
+from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.assistant import knowledge, tasks
 from flowfile_core.database.connection import get_db_context
 from tests.semantic.world import build_world, drop_world, say
@@ -115,6 +120,38 @@ def test_a_fact_saved_on_a_column_goes_first_says_when_too_long_and_names_its_qu
         json={"kind": "table", "table_id": world.orders_id, "text": "One row per order line."},
     )
     assert (long.status_code, long.json()["too_long"]) == (200, True)
+
+
+def test_the_fact_draft_writes_a_record_of_what_it_sent(admin_client, world, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    task_uuid = _task(1, "Total amount?", _code(world, "answer = orders.select(ff.col('amount').sum())"), _sources(world))
+
+    async def acompletion(**kwargs):
+        message = SimpleNamespace(content=json.dumps({"place": 1, "text": "In euros."}), tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+
+    monkeypatch.setattr(_litellm_base, "_lazy_litellm", lambda: SimpleNamespace(acompletion=acompletion))
+
+    drafted = admin_client.post(
+        f"/ai/assistant/tasks/{task_uuid}/fact/draft", json={"reason": "amounts are in euros", "provider": "openai"}
+    )
+
+    assert drafted.status_code == 200, drafted.text
+    body = drafted.json()
+    assert (body["place_index"], body["text"]) == (1, "In euros.")
+    kept = record.read(1, body["record_id"])
+    assert (kept["kind"], kept["status"], kept["outcome"]) == ("fact_draft", "done", "answered")
+    assert kept["request"] == {"task_id": task_uuid, "reason": "amounts are in euros"}
+    assert kept["sent"] == {
+        "level": "structure",
+        "sources": [
+            {"name": world.key("orders"), "kind": "table", "columns": 1, "rows_sampled": 0, "columns_kept_back": 1},
+            {"name": world.key("customers"), "kind": "table", "columns": 0, "rows_sampled": 0, "columns_kept_back": 0},
+        ],
+        "facts": {},
+        "calls": ["fact_draft"],
+    }
 
 
 def test_a_reversed_join_is_refused_with_the_join_checks_sentence(admin_client, world):
