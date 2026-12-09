@@ -24,8 +24,9 @@ vi.mock("../../../api", () => ({
 }));
 vi.mock("../../../services/axios.config", () => ({ default: {} }));
 
+import { defineComponent, h, onMounted, ref } from "vue";
 import CatalogNamespacePicker from "./CatalogNamespacePicker.vue";
-import { lastSchema, rememberSchema } from "../savePlaces";
+import { CANNOT_WRITE, lastSchema, rememberSchema } from "../savePlaces";
 
 beforeEach(() => rememberSchema(null));
 
@@ -117,6 +118,46 @@ describe("CatalogNamespacePicker with save places", () => {
     general.click();
     await settle();
     expect(lastSchema()).toBe(11);
+  });
+
+  const mountHandle = async (props: Record<string, unknown>) => {
+    type Handle = { ready: () => Promise<void>; refusalOf: (id: number | null) => string | null };
+    let handle: Handle | null = null;
+    const Host = defineComponent({
+      setup() {
+        const picker = ref<Handle | null>(null);
+        onMounted(() => (handle = picker.value));
+        return () => h(CatalogNamespacePicker, { ref: picker, modelValue: null, ...props });
+      },
+    });
+    await mountIn(Host, { pinia: createPinia() });
+    await handle!.ready();
+    return handle!;
+  };
+
+  it("refuses a schema the person may not write, and refuses nothing outside a save target", async () => {
+    tree.rows = [
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 11, name: "default", level: 1, parent_id: 1, can_write: true })],
+      }),
+      ns({
+        id: 2,
+        name: "ledger",
+        children: [ns({ id: 22, name: "ledger_flows", level: 1, parent_id: 2, can_write: false })],
+      }),
+    ];
+    tree.places = [{ namespace_id: 11, refusal: "Not in General." }];
+
+    const saving = await mountHandle({ writableOnly: true, savePlaces: true });
+    expect(saving.refusalOf(22)).toBe(CANNOT_WRITE);
+    expect(saving.refusalOf(11)).toBe("Not in General.");
+    expect(saving.refusalOf(null)).toBeNull();
+
+    const browsing = await mountHandle({ writableOnly: true });
+    expect(browsing.refusalOf(22)).toBeNull();
+    expect(browsing.refusalOf(11)).toBeNull();
   });
 
   it("asks for no places outside a save target or for a hub's tree", async () => {

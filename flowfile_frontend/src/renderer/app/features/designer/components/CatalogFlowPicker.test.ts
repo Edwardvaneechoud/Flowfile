@@ -41,11 +41,15 @@ type Handle = {
   ready: () => Promise<void>;
   refresh: () => Promise<void>;
   startAt: (own: number | null) => number | null;
+  selectNamespace: (id: number) => boolean;
   placeOf: (id: number | null) => unknown;
 };
 
+type Picked = { namespaceId: number | null; canWrite?: boolean };
+
 const mountPicker = async (props: Record<string, unknown>) => {
   const selected: (number | null)[] = [];
+  const payloads: Picked[] = [];
   const placesSeen: Map<number, { refusal?: string }>[] = [];
   let handle: Handle | null = null;
   const { defineComponent, h, ref, onMounted } = await import("vue");
@@ -58,14 +62,16 @@ const mountPicker = async (props: Record<string, unknown>) => {
           ref: picker,
           modelValue: null,
           ...props,
-          onSelectNamespace: (payload: { namespaceId: number | null }) =>
-            selected.push(payload.namespaceId),
+          onSelectNamespace: (payload: Picked) => {
+            selected.push(payload.namespaceId);
+            payloads.push(payload);
+          },
           onPlacesLoaded: (places: Map<number, { refusal?: string }>) => placesSeen.push(places),
         });
     },
   });
   const host = await mountIn(Host, { pinia: createPinia() });
-  return { host, selected, placesSeen, handle: () => handle! };
+  return { host, selected, payloads, placesSeen, handle: () => handle! };
 };
 
 beforeEach(() => {
@@ -152,6 +158,35 @@ describe("CatalogFlowPicker with save places", () => {
     await handle().refresh();
     await handle().ready();
     expect(handle().startAt(null)).toBe(22);
+  });
+
+  it("says with each schema it selects whether the person may write it", async () => {
+    api.getNamespaceTree.mockResolvedValue([
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 11, name: "default", level: 1, parent_id: 1, can_write: true })],
+      }),
+      ns({
+        id: 2,
+        name: "ledger",
+        children: [ns({ id: 22, name: "ledger_flows", level: 1, parent_id: 2, can_write: false })],
+      }),
+    ]);
+    const { host, handle, payloads } = await mountPicker({ savePlaces: true });
+    await handle().ready();
+
+    expect(handle().startAt(22)).toBe(22);
+    expect(payloads.at(-1)).toMatchObject({ namespaceId: 22, canWrite: false });
+    expect(handle().selectNamespace(11)).toBe(true);
+    expect(payloads.at(-1)).toMatchObject({ namespaceId: 11, canWrite: true });
+
+    const ledger = Array.from(host.querySelectorAll(".ns-row")).find((el) =>
+      text(el).startsWith("ledger_flows"),
+    ) as HTMLElement;
+    ledger.click();
+    await settle();
+    expect(payloads.at(-1)).toMatchObject({ namespaceId: 22, canWrite: false });
   });
 
   it("never asks for the places without the prop, and picks its default itself", async () => {

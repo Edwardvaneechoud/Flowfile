@@ -815,6 +815,22 @@ describe("SaveDialog's Catalog tab with a schema the person may not write", () =
     );
   });
 
+  it("does not write over another flow there, even one the person owns", async () => {
+    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
+    SCHEMAS[13].can_write = false;
+    const host = await openDialog();
+    await click(host, "pick-13");
+    await typeName(host, "daily-orders");
+    const overwrite = host.querySelector(".collision-hint button") as HTMLElement;
+    overwrite.click();
+    await settle();
+
+    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(CANNOT_WRITE);
+    expect(primary(host).hasAttribute("disabled")).toBe(true);
+    await click(host, "save-dialog-catalog-save");
+    expect(mocks.overwriteFlowInCatalog).not.toHaveBeenCalled();
+  });
+
   it("still saves the open flow in place in its own schema, but nothing under another name", async () => {
     SCHEMAS[11].can_write = false;
     const host = await openDialog();
