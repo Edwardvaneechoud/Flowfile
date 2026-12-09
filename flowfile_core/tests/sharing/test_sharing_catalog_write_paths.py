@@ -754,7 +754,7 @@ def test_ghost_reclaim_refused_for_stranger_allowed_for_owner(
 
 @pytest.fixture
 def ghost_move(users, public_ns, resource_factory, registration_cleanup, tmp_flow_path, tmp_path):
-    """Alice's ``daily_orders`` in the public schema has lost its file; Bob's ``daily_orders`` sits in his own schema."""
+    """Alice's ``daily_orders`` in the public schema has lost its file; Bob's ``daily_orders`` is in his own schema."""
     bob_catalog = resource_factory(
         db_models.CatalogNamespace, name="BobMoveCat", parent_id=None, level=0, owner_id=users["bob"].id
     )
