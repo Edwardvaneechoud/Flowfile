@@ -5,9 +5,11 @@ sentence from today's rows with no model call; approved metrics, other names and
 column in none of them, and what was sent and the metrics used are read back; an answer column typed in goes back,
 also when a variable holds it; with values off a follow-up's earlier lines go with their literals masked; answers
 judged right over the same table are worked examples, never one naming a kept column; the same question judged right
-runs its code again with no model call."""
+runs its code again with no model call; a share over a condition no row meets is no number; a count of a column with
+empty values goes back; a second try after no rows says what changed; code writes its own notes; a reply in words
+holding a number is not shown; and the checks before the run."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import polars as pl
@@ -104,6 +106,7 @@ def test_a_question_over_a_file_is_answered_by_the_code_with_its_flow(client, mo
     ahead = expires - datetime.now(UTC).replace(tzinfo=None)
     assert timedelta(hours=23, minutes=55) < ahead <= timedelta(hours=24)
     assert "Qorvath" in recorder.first_prompt() and "4817.25" in recorder.first_prompt()
+    assert f"Today: {date.today().isoformat()}\n## Question" in recorder.first_prompt()
 
 
 def test_with_the_data_switch_off_no_cell_reaches_a_prompt_even_through_a_failed_run(client, monkeypatch, tmp_path):
@@ -213,8 +216,10 @@ def test_a_unique_over_some_columns_that_keeps_any_row_goes_back_to_the_model(cl
 def test_a_total_or_a_count_over_no_matching_rows_is_no_number(client, monkeypatch, tmp_path):
     path = tmp_path / "sales.csv"
     SALES.write_csv(path)
-    for measure in ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")'):
-        reply = _py(f'big = sales.filter(ff.col("amount") > 100000)\nanswer = big.group_by([]).agg({measure})')
+    measures = ('ff.col("amount").sum().alias("revenue")', 'ff.col("city").count().alias("orders")')
+    for measure, last_line in [(m, "") for m in measures] + [(measures[1], "\nanswer")]:
+        big = 'big = sales.filter(ff.col("amount") > 100000)\n'
+        reply = _py(f"{big}answer = big.group_by([]).agg({measure}){last_line}")
         recorder = _recorder(monkeypatch, [reply])
 
         task = _ask(client, question="What did we sell above 100,000?", files=[str(path)])
@@ -527,3 +532,151 @@ def test_the_same_question_judged_right_runs_its_code_again_with_no_model_call(m
         assert len(recorder.calls) == 1 and again["sent"]["calls"] == []
     finally:
         signed_in.close()
+
+
+ORDERS = pl.DataFrame(
+    {
+        "city": ["Qorvath", "Lindmere", "Qorvath", "Tessaly"],
+        "status": ["paid", "paid", "cancelled", "paid"],
+        "amount": [40.0, 25.0, 10.0, 5.0],
+    }
+)
+
+
+def test_a_share_or_a_total_over_a_condition_no_row_meets_is_no_number(client, monkeypatch, tmp_path):
+    path = tmp_path / "orders.csv"
+    ORDERS.write_csv(path)
+    share = (
+        'flagged = orders.with_columns(ff.when(ff.col("status") == "refunded").then(1).otherwise(0).alias("r"))\n'
+        'answer = flagged.group_by([]).agg(ff.col("r").mean().alias("refunded_share"))'
+    )
+    of_total = (
+        'part = orders.filter(ff.col("status") == "refunded").group_by([]).agg(ff.col("amount").sum().alias("part"))\n'
+        'total = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))\n'
+        'both = total.join(part, how="cross")\n'
+        'shared = both.with_columns((ff.col("part") / ff.col("total")).alias("refunded_share"))\n'
+        'answer = shared.select(["refunded_share"])'
+    )
+    for reply in (share, of_total):
+        recorder = _recorder(monkeypatch, [_py(reply)])
+
+        task = _ask(client, question="What share of orders was refunded?", files=[str(path)])
+
+        assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "no_rows_match", None), reply
+        assert len(recorder.calls) == 1
+
+
+def test_a_count_of_a_column_with_empty_values_goes_back_to_the_model(client, monkeypatch, tmp_path):
+    path = tmp_path / "customers.csv"
+    pl.DataFrame({"customer_id": [1, 2, 3, 4], "email": ["a@x.org", None, "c@x.org", None]}).write_csv(path)
+    missing = 'missing = customers.filter(ff.col("email").is_null())\n'
+    recorder = _recorder(
+        monkeypatch,
+        [
+            _py(f'{missing}answer = missing.group_by([]).agg(ff.col("email").count().alias("without_email"))'),
+            _py(f'{missing}answer = missing.group_by([]).agg(ff.col("customer_id").count().alias("without_email"))'),
+        ],
+    )
+
+    task = _ask(client, question="How many customers have no email?", files=[str(path)])
+
+    repair = _repair_prompt(recorder)
+    assert len(recorder.calls) == 2 and "`email`" in repair and "is_not_null" in repair
+    assert task["sentence"] == "without_email is 2."
+
+
+def test_an_answer_found_on_a_second_try_after_no_rows_says_what_changed(client, monkeypatch, tmp_path):
+    path = tmp_path / "orders.csv"
+    ORDERS.write_csv(path)
+    per_city = 'group_by(["city"]).agg(ff.col("amount").sum().alias("revenue")).sort(["revenue"], descending=[True])'
+    recorder = _recorder(
+        monkeypatch,
+        [
+            _py(f'refunded = orders.filter(ff.col("status") == "refunded")\nanswer = refunded.{per_city}'),
+            _py(f"answer = orders.{per_city}"),
+        ],
+    )
+
+    task = _ask(client, question="Revenue per city for refunded orders?", files=[str(path)])
+
+    assert len(recorder.calls) == 2 and task["outcome"] == "answer"
+    assert task["notes"] == [{"kind": "retry", "text": "The first try matched no rows. Changed since: filter removed."}]
+
+
+def test_code_notes_say_the_sheet_read_the_rows_covered_the_join_and_a_join_that_adds_rows(
+    client, monkeypatch, tmp_path
+):
+    from xlsxwriter import Workbook
+
+    workbook, items = tmp_path / "orders.xlsx", tmp_path / "items.csv"
+    with Workbook(str(workbook)) as book:
+        pl.DataFrame({"order_id": [1, 2, 3], "amount": [10.5, 20.25, 30.75]}).write_excel(book, worksheet="2024")
+        pl.DataFrame({"order_id": [9], "amount": [99.0]}).write_excel(book, worksheet="2025")
+    pl.DataFrame({"order_id": [1, 1, 2, 2, 3, 3], "sku": ["a", "b", "c", "d", "e", "f"]}).write_csv(items)
+    reply = (
+        "top = orders.head(2)\n"
+        'joined = top.join(items, left_on="order_id", right_on="order_id", how="left")\n'
+        "# Assumes: the answer covers the first 2 orders\n"
+        'answer = joined.group_by([]).agg(ff.col("amount").sum().alias("total_amount"))'
+    )
+    _recorder(monkeypatch, [_py(reply)])
+
+    task = _ask(client, question="What is the total amount?", files=[str(workbook), str(items)])
+
+    assert task["sentence"] == "total_amount is 61.50."
+    assert [(n["kind"], n["text"]) for n in task["notes"]] == [
+        ("sheet", "Read the first sheet of the workbook orders.xlsx, '2024'."),
+        ("rows", "Covers only the first 2 rows of orders."),
+        ("join", "Joined orders to items on order_id = order_id (not an approved join)."),
+        ("fan_out", "This join returns more rows than top has (4 for 2), and a sum follows it."),
+    ]
+
+
+def test_an_answer_in_words_holding_a_number_the_data_block_does_not_hold_is_not_shown(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    _recorder(monkeypatch, ['```json\n{"answer": "The total revenue is 1,234,567.89 across 5,000 orders."}\n```'])
+
+    task = _ask(client, question="What is our revenue?", files=[str(path)])
+
+    assert (task["outcome"], task["reason"], task["model_said"]) == ("abstain", "model_cannot", None)
+
+
+def test_a_frame_assigned_after_answer_is_refused():
+    totals = 'x = sales.group_by([]).agg(ff.col("amount").sum().alias("s"))\n'
+
+    assert ask._checked(totals + 'result = x.with_columns(ff.lit(42).alias("total")).select(["total"])') == (
+        ask._ANSWER_LAST,
+        2,
+    )
+
+
+def test_rows_taken_at_random_are_a_row_cut_and_not_offered():
+    sampled = 'some = orders.sample(100)\nanswer = some.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+
+    assert ask._checked(sampled) == (ask._CUT_UNSAID, 2)
+    assert "- .sample(" not in ask.system_prompt()
+
+
+def test_a_first_or_last_row_kept_from_a_frame_not_sorted_first_is_refused():
+    kept = 'answer = products.unique(["category"], keep="first")'
+    latest = 'answer = customers.group_by(["segment"]).agg(ff.col("signup").last().alias("latest_signup"))'
+    joined = 'ranked = products.sort(["price"]).join(stock, on="sku")\n' + kept.replace("products", "ranked")
+
+    assert ask._checked(kept) == (ask._UNSORTED.format(call="unique"), 1)
+    assert ask._checked(latest) == (ask._UNSORTED.format(call="last"), 1)
+    assert ask._checked(joined) == (ask._UNSORTED.format(call="unique"), 2)
+    assert ask._checked(f'ranked = products.sort(["price"])\n{kept.replace("products", "ranked")}') is None
+
+
+def test_a_value_typed_into_a_frame_the_answer_is_not_built_from_is_not_refused():
+    totals = 'totals = sales.group_by([]).agg(ff.col("amount").sum().alias("total"))\n'
+    other = 'other = sales.with_columns(ff.lit(1).alias("total"))\n'
+
+    assert ask._checked(totals + other + 'answer = totals.select(["total"])') is None
+
+
+def test_a_number_in_a_column_name_does_not_back_an_assumption():
+    named = 'top = orders.with_columns(ff.col("amount").alias("top_99"))\n# Assumes: the top 99 customers\nanswer = top'
+
+    assert ask._assumptions(named) == []

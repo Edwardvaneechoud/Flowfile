@@ -24,12 +24,21 @@ RENDER_REASONS: frozenset[str] = frozenset({"result_not_renderable", "empty_resu
 REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
-        "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match",
+        "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match", "count_skips_empty",
     }
 )  # fmt: skip
 """Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
 no usable summary or questions. ``code_check``: code the check before the run refused, as it could state a wrong
-number without saying so. ``no_rows_match``: the last aggregate read no rows, so its 0 or empty value is no answer."""
+number without saying so. ``no_rows_match``: the last aggregate read no rows, so its 0 or empty value is no answer.
+``count_skips_empty``: a total count of a column that is empty in some of the rows it counts, so it is not the number
+of rows."""
+
+NOTE_KINDS: frozenset[str] = frozenset(
+    {"rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading"}
+)
+"""What a line code writes beside an answer says: the rows the answer covers, a join and whether it was approved, a
+join that returns more rows than its left side before a sum, what a second try changed, the period read, the sheet of
+a workbook read, groups that share a value, and how a metric answer read the question."""
 
 ERROR_CODES: frozenset[str] = frozenset({"internal", "interrupted"})
 """Why a task failed: something nobody expected went wrong, or the process running it stopped before it finished."""

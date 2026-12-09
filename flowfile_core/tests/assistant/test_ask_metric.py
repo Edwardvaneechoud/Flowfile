@@ -1,7 +1,9 @@
 """Ask over catalog tables with an approved metric, through the routes, on the session's worker, with a recorder at the
 provider: a whole pick is the answer, with the metric on the task, its rows and no model-written code; a pick that
 drops a filter falls through to the code path; a question that names a file never tries the metric; the flow behind a
-metric answer is catalog readers into one SQL Query node, and Run again runs the metric with no model call."""
+metric answer is catalog readers into one SQL Query node, and Run again runs the metric with no model call; a metric
+named only by closeness and a count of nothing under a filter fall through; a metric the code does not follow is the
+model's claim."""
 
 from pathlib import Path
 
@@ -43,6 +45,7 @@ def test_a_whole_pick_of_an_approved_metric_is_the_answer(client, monkeypatch, w
     assert (task["status"], task["outcome"], task["sentence"]) == ("done", "answer", "revenue is 40.00.")
     assert task["metric"]["name"] == "revenue" and isinstance(task["metric"]["version"], int)
     assert task["uses"] == ["revenue"] and task["table"]["rows"] == [[40.0]]
+    assert task["notes"] == [{"kind": "metric_reading", "text": "Read as: revenue."}] and task["claims"] == []
     assert "SUM" in task["code"] and "ff." not in task["code"] and task["assumptions"] == []
     assert task["sent"] == {
         "level": "structure",
@@ -111,3 +114,42 @@ def test_a_metric_answer_opens_as_readers_into_one_sql_node_and_runs_again_witho
     assert again.status_code == 200, again.text
     assert (again.json()["sentence"], again.json()["metric"]["name"]) == ("revenue is 50.00.", "revenue")
     assert len(recorder.calls) == 1
+
+
+def test_a_metric_name_matched_only_by_closeness_falls_through_to_the_code(client, monkeypatch, world):
+    code = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))')
+    recorder = _recorder(monkeypatch, ['{"metric": "revenu", "dimensions": [], "filters": []}', code])
+
+    task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 2 and task["metric"] is None and task["sent"]["calls"] == ["metric", "ask"]
+    assert (task["outcome"], task["sentence"]) == ("answer", "total is 40.00.")
+
+
+def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_finds_no_rows(client, monkeypatch, world):
+    count = {"kind": "metric", "table_id": world.orders_id, "name": "order_count", "expression": "COUNT(order_id)"}
+    _proposed(client, world.sales_id, count)
+    picked = '{"metric": "order_count", "filters": [{"field": "amount", "op": ">", "value": 1000}]}'
+    code = _py(
+        'big = orders.filter(ff.col("amount") > 1000)\n'
+        'answer = big.group_by([]).agg(ff.col("order_id").count().alias("orders"))'
+    )
+    recorder = _recorder(monkeypatch, [picked, code])
+
+    task = _ask(client, question="How many orders above 1000?", table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 2 and task["metric"] is None and task["sent"]["calls"] == ["metric", "ask"]
+    assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "no_rows_match", None)
+
+
+def test_a_metric_the_code_does_not_follow_is_the_models_claim_not_a_use(client, monkeypatch, world):
+    counted = _py('# Uses: revenue\nanswer = orders.group_by([]).agg(ff.col("order_id").count().alias("revenue"))')
+    summed = _py('# Uses: revenue\nanswer = orders.group_by([]).agg(ff.col("amount").sum().alias("revenue"))')
+    declined = '{"no_metric": true, "why": "Not this time."}'
+    _recorder(monkeypatch, [declined, counted, declined, summed])
+
+    claimed = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+    followed = _ask(client, question="What is our revenue, summed?", table_ids=[world.orders_id])
+
+    assert (claimed["sentence"], claimed["uses"], claimed["claims"]) == ("revenue is 6.", [], ["revenue"])
+    assert (followed["sentence"], followed["uses"], followed["claims"]) == ("revenue is 40.00.", ["revenue"], [])
