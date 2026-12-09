@@ -49,6 +49,9 @@ const mockSymbols = vi.hoisted(() => {
     // which makes the store fall back to the legacy per-flow fields above.
     loadPersistedAiSettings: vi.fn((): Record<string, unknown> | null => null),
     persistAiSettings: vi.fn(),
+    desktop: { on: false },
+    assistantAsk: vi.fn(),
+    assistantTask: vi.fn(),
   };
 });
 
@@ -72,7 +75,7 @@ vi.mock("../services/auth.service", () => {
   const stub = {
     getToken: vi.fn(async () => null),
     logout: vi.fn(),
-    isInDesktopMode: () => false,
+    isInDesktopMode: () => mockSymbols.desktop.on,
     setModeFromBackend: vi.fn(),
     initialize: vi.fn(async () => false),
     hasValidToken: () => false,
@@ -154,13 +157,29 @@ vi.mock("../services/aiDiffClient", () => ({
   acceptDiff: vi.fn(),
 }));
 
+vi.mock("../api/assistant.api", () => ({
+  AssistantApi: { ask: mockSymbols.assistantAsk, task: mockSymbols.assistantTask },
+}));
+
 import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore, type ChatMessage } from "./ai-store";
+import type { AssistantTask } from "../api/assistant.api";
 
 beforeEach(() => {
   setActivePinia(createPinia());
   mockSymbols.streamChat.mockReset();
   mockSymbols.routeMessage.mockReset();
+  mockSymbols.routeMessage.mockResolvedValue({
+    verdict: "chat",
+    kind: "chat",
+    confidence: 0.9,
+    reason: "a question about Flowfile",
+    latencyMs: 5,
+    follow: false,
+  });
+  mockSymbols.desktop.on = false;
+  mockSymbols.assistantAsk.mockReset();
+  mockSymbols.assistantTask.mockReset();
   mockSymbols.agentStoreStart.mockReset();
   mockSymbols.agentStoreAbort.mockReset();
   mockSymbols.fetchAiProviders.mockReset();
@@ -217,6 +236,8 @@ describe("useAiStore - sendMessage with mode", () => {
       send_values: true,
       // First send of the session — no prior turns, so `history` is omitted.
       history: undefined,
+      has_flow: true,
+      sources_in_context: 0,
     });
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
@@ -377,7 +398,15 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(store.messages).toHaveLength(2);
   });
 
-  it("skips /ai/route entirely when mode is chat", async () => {
+  it("asks /ai/route in Chat mode too, and never promotes to the agent there", async () => {
+    mockSymbols.routeMessage.mockResolvedValue({
+      verdict: "agent",
+      kind: "build",
+      confidence: 0.9,
+      reason: "build signal",
+      latencyMs: 5,
+      follow: false,
+    });
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
@@ -385,13 +414,12 @@ describe("useAiStore - sendMessage with mode", () => {
     store.setMode("chat");
     await store.sendMessage("add a sort node");
 
-    expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
   });
 
-  it("skips /ai/route when no flow is loaded", async () => {
-    mockSymbols.flowStoreState.flowId = null;
+  it("asks /ai/route with no flow in context and says so", async () => {
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
@@ -399,7 +427,9 @@ describe("useAiStore - sendMessage with mode", () => {
     store.setPageContext([]);
     await store.sendMessage("add a sort node");
 
-    expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
+    expect(mockSymbols.routeMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ has_flow: false, sources_in_context: 0 }),
+    );
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
   });
 
@@ -462,6 +492,115 @@ describe("useAiStore - sendMessage with mode", () => {
 
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAiStore - a data question asks the data", () => {
+  const TABLE_CHIP = {
+    kind: "ref" as const,
+    key: "ref:table:7",
+    label: "orders",
+    refKind: "table" as const,
+    id: "7",
+  };
+  const route = (verdict: "ask" | "chat", follow = false) => ({
+    verdict,
+    kind: verdict === "ask" ? "data" : "chat",
+    confidence: 0.9,
+    reason: "asks for a number",
+    latencyMs: 5,
+    follow,
+  });
+  const answered = (id: string): AssistantTask =>
+    ({
+      id,
+      kind: "ask",
+      status: "done",
+      outcome: "answer",
+      question: "q",
+      sentence: `Total sales were SENTCANARY-${id} 5,817.25.`,
+      tables: [{ table_id: 7, name: "shop.sales.orders" }],
+    }) as unknown as AssistantTask;
+
+  it("asks with the table in context, follows the card, finds a table with none, and leaves it to the chat on a server", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    let started = 0;
+    mockSymbols.assistantAsk.mockImplementation(async () => ({
+      id: `t${++started}`,
+      status: "queued",
+    }));
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([TABLE_CHIP]);
+
+    // The table in context: the ask reads it, on the ask's own model, and the card holds its id only.
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How much did we sell last year?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0]).toMatchObject({
+      has_flow: false,
+      sources_in_context: 1,
+    });
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      question: "How much did we sell last year?",
+      files: [],
+      table_ids: [7],
+      follows: null,
+      find_tables: false,
+      provider: "anthropic",
+    });
+    expect(store.messages[1]).toMatchObject({
+      role: "assistant",
+      content: "",
+      pending: false,
+      askTaskId: "t1",
+    });
+    expect(store.streamingState).toBe("idle");
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+
+    // A follow changes that answer over its own tables; the router hears no table and no value.
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("and by region?");
+    expect(JSON.stringify(mockSymbols.routeMessage.mock.calls[1][0])).not.toMatch(
+      /shop\.sales\.orders|SENTCANARY/,
+    );
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      follows: "t1",
+      table_ids: [7],
+      find_tables: false,
+    });
+
+    // No table in context: the assistant finds one.
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Which customers ordered the most?");
+    expect(mockSymbols.assistantAsk.mock.calls[2][0]).toMatchObject({
+      files: [],
+      table_ids: [],
+      follows: null,
+      find_tables: true,
+    });
+
+    // With the switch off a later cloud chat gets the tables an answer read, never its sentence.
+    useAiSettingsStore().setShareData(false);
+    await store.sendMessage("thanks, what next?");
+    const sent = JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].messages);
+    expect(sent).toContain("I answered that from shop.sales.orders.");
+    expect(sent).not.toContain("SENTCANARY");
+
+    // Where core answers no asks (404), and off a desktop, the chat answers.
+    mockSymbols.assistantAsk.mockRejectedValueOnce({ response: { status: 404 } });
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How much did we sell?");
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
+    expect(store.messages.filter((m) => m.askTaskId !== undefined)).toHaveLength(3);
+    mockSymbols.desktop.on = false;
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How much did we sell?");
+    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(4);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(3);
   });
 });
 

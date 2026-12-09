@@ -404,7 +404,7 @@ const handleClear = (): void => {
   // Also wipe the agent event trail + persisted state so the chat is
   // genuinely empty after clicking Clear. ``agentStore.clear()`` aborts
   // any in-flight stream and removes the sessionStorage entry too.
-  agentStore.clear();
+  if (aiStore.trailFlowId !== null) agentStore.clear();
 };
 
 // Empty-state suggestion chips. Click fills the composer (no auto-send)
@@ -620,6 +620,11 @@ type ChatTimelineItem = { kind: "message"; at: number; data: ChatMessage };
 type AgentRunTimelineItem = { kind: "agent_run"; at: number; events: AgentEvent[] };
 type TimelineItem = ChatTimelineItem | AgentRunTimelineItem;
 
+// Agent runs belong to the flow they ran on, so the unscoped trail shows none.
+const trailEvents = computed<AgentEvent[]>(() =>
+  aiStore.trailFlowId === null ? [] : agentStore.events,
+);
+
 const timelineItems = computed<TimelineItem[]>(() => {
   type RawItem =
     | { kind: "message"; at: number; data: ChatMessage }
@@ -628,7 +633,7 @@ const timelineItems = computed<TimelineItem[]>(() => {
   for (const msg of aiStore.messages) {
     raw.push({ kind: "message", at: msg.createdAt, data: msg });
   }
-  for (const evt of agentStore.events) {
+  for (const evt of trailEvents.value) {
     // Filter meta routing + housekeeping info events out of the chat
     // trail before grouping, so a streaming run that produces nothing
     // but pick_category + "category narrowed" doesn't render as an
@@ -858,7 +863,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         </div>
       </div>
       <button
-        v-if="aiStore.messages.length > 0 || agentStore.events.length > 0"
+        v-if="aiStore.messages.length > 0 || trailEvents.length > 0"
         type="button"
         class="ai-assistant__clear"
         :disabled="aiStore.isStreaming || isAgentRunning"

@@ -1,7 +1,8 @@
 // The assistant's chat, kept per flow; the AI settings live in `ai-settings-store.ts`.
 
 import { defineStore } from "pinia";
-import { computed, ref, watch } from "vue";
+import { computed, hasInjectionContext, inject, ref, watch } from "vue";
+import { routeLocationKey } from "vue-router";
 
 import {
   AiStreamHttpError,
@@ -16,9 +17,12 @@ import {
   type InlineActionType,
   type RouteHistoryEntry,
 } from "../api/ai.api";
+import { AssistantApi, type AskBody, type AssistantTask } from "../api/assistant.api";
 import type { StreamDone } from "../services/aiStreamClient";
+import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
+import { sourcesOf } from "../features/assistant/answerCard";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
@@ -34,6 +38,7 @@ import {
   loadPersistedAiState,
   persistAiState,
 } from "./ai-store-persistence";
+import { useAssistantAskStore } from "./assistant-ask-store";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
 import { useNodeStore } from "./node-store";
@@ -77,6 +82,42 @@ export interface ChatMessage {
   sent?: Sent | null;
   verdict?: AiVerdict | null;
   verdictNote?: string | null;
+  /** A question the data answered: the ask's task, read by id and never kept on the message; null
+   * until the ask has started. Such a message holds no content. */
+  askTaskId?: string | null;
+}
+
+// What a card in the trail says in place of an answer it cannot show.
+export const ANSWER_GONE = "This answer is no longer kept.";
+export const ANSWER_STOPPED = "Stopped waiting for this answer.";
+const ANSWER_READING = "Reading the answer…";
+// What the router reads for an answer: that the data answered, never a table, a column or a value.
+const ANSWERED_FROM_DATA = "I answered that from the data.";
+
+const taskEnded = (task: AssistantTask): boolean =>
+  task.status === "done" || task.status === "failed";
+
+const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
+  !!task && task.kind === "ask" && task.status === "done" && task.outcome === "answer";
+
+const isNotFound = (err: unknown): boolean =>
+  (err as { response?: { status?: number } } | null)?.response?.status === 404;
+
+/**
+ * What a later request sends for an answer card: its sentence only when values may go to that
+ * model, else one line naming the tables it read; to the router only that the data answered.
+ * Nothing for a card without an answer.
+ */
+export function askTurnText(
+  task: AssistantTask | undefined,
+  mayCarryValues: boolean,
+  forRouter: boolean,
+): string {
+  if (!isAnswer(task)) return "";
+  if (forRouter) return ANSWERED_FROM_DATA;
+  if (mayCarryValues && task.sentence) return task.sentence;
+  const names = task.tables.flatMap((t) => (t.name ? [t.name] : []));
+  return names.length > 0 ? `I answered that from ${names.join(", ")}.` : ANSWERED_FROM_DATA;
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
@@ -146,25 +187,95 @@ const nextMessageId = (): number => {
 // the right conversation and chat survives Electron restart.
 const PERSIST_THROTTLE_MS = 250;
 
-// `flowStore.flowId` is initialised to `-1` for "no flow loaded" (see
-// `flow-store.ts:28`). Translate the sentinel to `null` so the persistence
-// helpers route through the `unscoped` bucket cleanly.
-const _scopedFlowId = (id: number): number | null => (id === -1 ? null : id);
-
 export const useAiStore = defineStore("ai", () => {
   const editorStore = useEditorStore();
-  // The chat store coordinates with the flow store both at hydration time
-  // (load the right per-flow bucket) and on every flow switch (save
-  // outgoing → load incoming). Resolve the store reference once at setup
-  // so the watcher / queuePersist closures don't pay the lookup cost on
-  // every tick.
   const flowStore = useFlowStore();
+  // The page the app shows; none without a router (unit tests).
+  const route = hasInjectionContext() ? inject(routeLocationKey, null) : null;
 
   // Device-wide settings (providers, model picks, the one `aiDisabled` flag).
   const settings = useAiSettingsStore();
+  // The asks' tasks, followed by id; a card in the trail shows one of them.
+  const asks = useAssistantAskStore();
 
   // ----- messages -----
   const messages = ref<ChatMessage[]>([]);
+
+  // The dock's chips (features/assistant/pageContext.ts); a send reads its flow, nodes and tables here.
+  const pageContext = ref<PageContextItem[]>([]);
+  const setPageContext = (items: PageContextItem[]): void => {
+    pageContext.value = items;
+  };
+  // The flow a send may read or build on: the page's flow chip, so none outside the Designer.
+  const contextFlowId = computed<number | null>(() => {
+    for (const item of pageContext.value) if (item.kind === "flow") return item.flowId;
+    return null;
+  });
+  // The trail shown and saved: the Designer's flow, else the unscoped one; chips do not move it.
+  const trailFlowId = computed<number | null>(() =>
+    route?.name === "designer" && flowStore.flowId > 0 ? flowStore.flowId : null,
+  );
+  const contextNodeIds = computed<number[]>(() => {
+    for (const item of pageContext.value) if (item.kind === "nodes") return item.nodeIds;
+    return [];
+  });
+  // The catalog tables in the chips: what an ask from the chat reads; the router hears only how many.
+  const contextTableIds = computed<number[]>(() =>
+    pageContext.value.flatMap((item) =>
+      item.kind === "ref" && item.refKind === "table" && /^\d+$/.test(item.id)
+        ? [Number(item.id)]
+        : [],
+    ),
+  );
+
+  // The line a card shows in place of a task that cannot be shown, by task id; never stored.
+  const askLines = ref<Record<string, string>>({});
+  const setAskLine = (taskId: string, line: string): void => {
+    askLines.value = { ...askLines.value, [taskId]: line };
+  };
+
+  /** The one line a card in the trail shows instead of its answer; "" while the card shows. */
+  const askLineFor = (message: ChatMessage): string => {
+    const id = message.askTaskId;
+    if (!id) return message.pending || message.error ? "" : ANSWER_STOPPED;
+    const task = asks.tasks[id];
+    const line = askLines.value[id];
+    if (task && (!line || taskEnded(task))) return "";
+    return line ?? (message.pending ? "" : ANSWER_READING);
+  };
+
+  /** Reads a card's task again by id, following it until it ends; a task core no longer has is gone. */
+  const readAskAgain = async (taskId: string): Promise<void> => {
+    const rest = { ...askLines.value };
+    delete rest[taskId];
+    askLines.value = rest;
+    const known = asks.tasks[taskId];
+    if (known && taskEnded(known)) return;
+    let task: AssistantTask;
+    try {
+      task = await AssistantApi.task(taskId);
+    } catch (err) {
+      setAskLine(
+        taskId,
+        isNotFound(err) ? ANSWER_GONE : aiErrorText(err, "The answer could not be read."),
+      );
+      return;
+    }
+    asks.putTask(task);
+    if (taskEnded(task)) return;
+    const failed = await asks.followTask(taskId);
+    if (failed) setAskLine(taskId, failed);
+  };
+
+  const readTrailAgain = (list: ChatMessage[]): void => {
+    for (const m of list) if (typeof m.askTaskId === "string") void readAskAgain(m.askTaskId);
+  };
+
+  /** A card's answer forgotten for good: the card says so in its place. */
+  const forgetAsk = (taskId: string): void => {
+    asks.forgot(taskId);
+    setAskLine(taskId, ANSWER_GONE);
+  };
 
   /** Keep a reply's record and what was sent, from its stream's last event. */
   const keepRecord = (message: ChatMessage, done: StreamDone): void => {
@@ -195,6 +306,8 @@ export const useAiStore = defineStore("ai", () => {
   const streamingState = ref<StreamingState>("idle");
   const streamError = ref<string | null>(null);
   let activeAbort: AbortController | null = null;
+  // The ask the chat is waiting on; Stop ends the wait, the task runs on in core.
+  let activeAsk: { taskId: string | null; stopped: boolean } | null = null;
 
   // Track the IMMEDIATELY previous interaction kind so
   // ``_dispatchPromotedAgent`` can decide whether to skip the plan
@@ -235,13 +348,8 @@ export const useAiStore = defineStore("ai", () => {
   // ----- Hydrate from localStorage under the active flow's key -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
   // assignment doesn't trigger a redundant write of what we just read.
-  // Flow id is read from the flow store at hydration time so the right
-  // per-flow bucket loads. When no flow is loaded yet (flow store
-  // sentinel `-1`) we fall through to the `unscoped` bucket which
-  // round-trips correctly once the user later opens a flow (the
-  // watcher saves the unscoped state under that key before swapping to
-  // the new flow's state).
-  const _hydrated = loadPersistedAiState(undefined, _scopedFlowId(flowStore.flowId));
+  // The Designer's flow names the bucket; any other page loads the `unscoped` one.
+  const _hydrated = loadPersistedAiState(undefined, trailFlowId.value);
   if (_hydrated.messages.length > 0) {
     messages.value = _hydrated.messages;
     // Bump the module-scoped counter past any persisted ids so the next
@@ -250,6 +358,7 @@ export const useAiStore = defineStore("ai", () => {
     if (persistedMax > _messageCounter) {
       _messageCounter = persistedMax;
     }
+    readTrailAgain(_hydrated.messages);
   }
   // Seed ``mode`` from sessionStorage (per-tab, fresh on tab close);
   // fall back to the legacy ``autoPromote`` from the localStorage blob
@@ -288,7 +397,7 @@ export const useAiStore = defineStore("ai", () => {
             agentModeAccepted: agentModeAccepted.value,
           },
           undefined,
-          _scopedFlowId(flowStore.flowId),
+          trailFlowId.value,
         );
       },
       isStreaming ? PERSIST_THROTTLE_MS : 0,
@@ -326,11 +435,10 @@ export const useAiStore = defineStore("ai", () => {
   // before the swap so the outgoing snapshot includes the partial
   // assistant response (frozen at swap time, no spinner on rehydrate
   // because `sanitizeMessage` strips `pending`).
+  // The trail follows the page: the Designer's flow, else the unscoped trail.
   watch(
-    () => flowStore.flowId,
-    (newId, oldId) => {
-      const outgoing = _scopedFlowId(oldId);
-      const incoming = _scopedFlowId(newId);
+    () => trailFlowId.value,
+    (incoming, outgoing) => {
       if (outgoing === incoming) return;
 
       abortStream();
@@ -364,27 +472,13 @@ export const useAiStore = defineStore("ai", () => {
       if (persistedMax > _messageCounter) {
         _messageCounter = persistedMax;
       }
+      readTrailAgain(loaded.messages);
     },
     { flush: "sync" },
   );
 
   // ----- derived -----
   const isStreaming = computed(() => streamingState.value === "streaming");
-
-  // The dock's chips (features/assistant/pageContext.ts); a send reads its flow and nodes here.
-  const pageContext = ref<PageContextItem[]>([]);
-  const setPageContext = (items: PageContextItem[]): void => {
-    pageContext.value = items;
-  };
-  // The flow a send may read or build on: the page's flow chip, so none outside the Designer.
-  const contextFlowId = computed<number | null>(() => {
-    for (const item of pageContext.value) if (item.kind === "flow") return item.flowId;
-    return null;
-  });
-  const contextNodeIds = computed<number[]>(() => {
-    for (const item of pageContext.value) if (item.kind === "nodes") return item.nodeIds;
-    return [];
-  });
 
   // ----- actions -----
 
@@ -406,11 +500,21 @@ export const useAiStore = defineStore("ai", () => {
       activeAbort.abort();
       activeAbort = null;
     }
+    if (activeAsk !== null) {
+      const taskId = activeAsk.taskId;
+      activeAsk.stopped = true;
+      activeAsk = null;
+      if (taskId) {
+        asks.unfollow(taskId);
+        const task = asks.tasks[taskId];
+        if (!task || !taskEnded(task)) setAskLine(taskId, ANSWER_STOPPED);
+      }
+    }
     if (streamingState.value === "streaming") {
       streamingState.value = "idle";
-      // Mark any pending placeholder as cancelled so the user sees something.
+      // Mark any pending placeholder as cancelled so the user sees something; a card says it itself.
       const pending = messages.value.find((m) => m.pending);
-      if (pending && !pending.content) {
+      if (pending && !pending.content && pending.askTaskId === undefined) {
         pending.content = "[cancelled]";
       }
       if (pending) {
@@ -547,17 +651,29 @@ export const useAiStore = defineStore("ai", () => {
    * before replies carried a record has none, so it stays out. */
   const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
 
-  /** The earlier turns a request may carry: settled, non-empty ones; of the replies, one written with
-   * values only when the switch is on or the request goes to the on-device model, which keeps them on
-   * this computer; any other reply only if written with no values. */
-  const _trailFor = (sendValues: boolean, provider: string | null): ChatMessage[] => {
+  /** The earlier turns a request may carry, as it sends them: settled, non-empty ones; of the replies,
+   * one written with values only when the switch is on or the request goes to the on-device model,
+   * which keeps them on this computer; any other reply only if written with no values. An answer card
+   * goes as `askTurnText` says, and to the router (`forRouter`) without a name. */
+  const _trailFor = (
+    sendValues: boolean,
+    provider: string | null,
+    forRouter = false,
+  ): { role: ChatRole; content: string }[] => {
     const mayCarryValues = sendValues || provider === LOCAL_PROVIDER_ID;
-    return messages.value.filter(
-      (m) =>
-        !m.pending &&
-        m.content.trim().length > 0 &&
-        (mayCarryValues || m.role !== "assistant" || _writtenWithoutValues(m)),
-    );
+    const turns: { role: ChatRole; content: string }[] = [];
+    for (const m of messages.value) {
+      if (m.pending) continue;
+      const isCard = m.askTaskId !== undefined;
+      if (!isCard && !mayCarryValues && m.role === "assistant" && !_writtenWithoutValues(m)) {
+        continue;
+      }
+      const content = isCard
+        ? askTurnText(m.askTaskId ? asks.tasks[m.askTaskId] : undefined, mayCarryValues, forRouter)
+        : _wireText(m);
+      if (content.trim().length > 0) turns.push({ role: m.role, content });
+    }
+    return turns;
   };
 
   /** What a request sends for a turn: the app's short text where it showed more. */
@@ -597,10 +713,7 @@ export const useAiStore = defineStore("ai", () => {
     //     backend's `min_length=1` validator and 422s the whole request).
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
-    const wireMessages: ChatMessageBody[] = _trailFor(send_values, provider).map((m) => ({
-      role: m.role,
-      content: _wireText(m),
-    }));
+    const wireMessages: ChatMessageBody[] = _trailFor(send_values, provider);
 
     // Pass the page's flow so the backend can build a rich
     // PromptContext (subgraph + schemas). Null outside the Designer or
@@ -791,7 +904,7 @@ export const useAiStore = defineStore("ai", () => {
     if (recent.length === 0) return text;
     const transcript = recent
       .map((m) => {
-        const content = _wireText(m);
+        const content = m.content;
         const trimmed =
           content.length > _PROMOTED_AGENT_TURN_CAP
             ? content.slice(0, _PROMOTED_AGENT_TURN_CAP - 3).trimEnd() + "..."
@@ -813,6 +926,79 @@ export const useAiStore = defineStore("ai", () => {
       "",
       "Use the conversation above as the context for what to build.",
     ].join("\n");
+  };
+
+  /**
+   * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
+   * follows the card before it when the router says the message changes that answer, else reads the
+   * tables in context, else lets the assistant find one. False when the chat should answer instead:
+   * no model for the ask, or core does not answer asks here (404).
+   */
+  const _askFromChat = async (
+    text: string,
+    follow: boolean,
+    previous: ChatMessage | undefined,
+  ): Promise<boolean> => {
+    const { provider, model, send_values } = settings.requestFor("assistant_ask");
+    if (provider === null) return false;
+    const earlier = previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
+    const followed = follow && isAnswer(earlier) ? earlier : null;
+    const tableIds = contextTableIds.value;
+    const body: AskBody = {
+      question: text,
+      ...(followed ? sourcesOf(followed) : { files: [], table_ids: tableIds }),
+      send_values,
+      provider,
+      model,
+      follows: followed?.id ?? null,
+      find_tables: followed === null && tableIds.length === 0,
+    };
+
+    messages.value.push({
+      id: nextMessageId(),
+      createdAt: Date.now(),
+      role: "assistant",
+      content: "",
+      pending: true,
+      askTaskId: null,
+    });
+    const card = messages.value[messages.value.length - 1];
+    streamingState.value = "streaming";
+    streamError.value = null;
+    const mine: { taskId: string | null; stopped: boolean } = { taskId: null, stopped: false };
+    activeAsk = mine;
+
+    let started: { id: string };
+    try {
+      started = await AssistantApi.ask(body);
+    } catch (err) {
+      if (mine.stopped) return true;
+      activeAsk = null;
+      if (isNotFound(err)) {
+        messages.value = messages.value.filter((m) => m.id !== card.id);
+        streamingState.value = "idle";
+        return false;
+      }
+      const message = aiErrorText(err, "The question could not be sent.");
+      card.pending = false;
+      card.error = message;
+      streamingState.value = "error";
+      streamError.value = message;
+      return true;
+    }
+    card.askTaskId = started.id;
+    if (mine.stopped) {
+      setAskLine(started.id, ANSWER_STOPPED);
+      return true;
+    }
+    mine.taskId = started.id;
+    const failed = await asks.followTask(started.id);
+    if (mine.stopped) return true;
+    activeAsk = null;
+    card.pending = false;
+    if (failed) setAskLine(started.id, failed);
+    streamingState.value = "idle";
+    return true;
   };
 
   const sendMessage = async (rawText: string): Promise<void> => {
@@ -837,32 +1023,23 @@ export const useAiStore = defineStore("ai", () => {
     // input vanish during the routing await — feels like a UI glitch.
     //
     // The ``agentModeAccepted`` short-circuit takes precedence over
-    // the user's ``mode`` choice. If the user clicked "Continue as
-    // agent" on a prior promotion banner, every subsequent send in
-    // this session skips classification and dispatches as agent
-    // directly. Otherwise: classification only happens in ``"auto"``
-    // mode — ``"chat"`` skips it (force-chat) and ``"agent"`` bypasses
-    // it (force-agent, handled by AiAssistant.vue's handleSend before
-    // this store action runs).
-    // The local model can't drive the tool-calling agent (no function
-    // calling on a 1.5B model), so never auto-promote it — local always
-    // routes to plain chat here, and to one-shot generation via the
-    // explicit "Generate flow" action (``generateFlowFromComposer``).
-    const wantsClassification =
-      !agentModeAccepted.value &&
-      mode.value === "auto" &&
-      contextFlowId.value !== null &&
-      !settings.isLocalSelected;
-    // ``ChatRole`` is already ``"user" | "assistant"`` (no "system" — those
-    // come from the server, never the chat trail), so the cast to
-    // ``RouteHistoryEntry`` is shape-compatible without a runtime guard.
+    // the user's ``mode`` choice: with the page's flow, every send after
+    // "Continue as agent" goes straight to the agent. Otherwise the router
+    // is asked in Auto-agent and Chat mode, with or without a flow and for
+    // every provider; ``"agent"`` mode never reaches here (AiAssistant.vue's
+    // handleSend), except for the local model, which then stays chat.
+    // Only Auto-agent with the page's flow promotes to the agent, never
+    // the local model (no function calling on a 1.5B model).
+    const hasFlow = contextFlowId.value !== null;
+    const goesToAgent = agentModeAccepted.value && hasFlow && !settings.isLocalSelected;
+    const wantsClassification = !goesToAgent && (mode.value === "auto" || mode.value === "chat");
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
     const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
-      ? _trailFor(routePick.send_values, routePick.provider)
-          .slice(-4)
-          .map((m) => ({ role: m.role, content: _wireText(m) }))
+      ? _trailFor(routePick.send_values, routePick.provider, true).slice(-4)
       : [];
+    // The trail's last item before this message: a card a follow-up changes.
+    const previous = messages.value[messages.value.length - 1];
 
     const userMessage: ChatMessage = {
       id: nextMessageId(),
@@ -879,7 +1056,7 @@ export const useAiStore = defineStore("ai", () => {
     // like a normal chat. Never fires for the local model — it can't
     // drive the agent, so a leftover accept from a prior cloud session
     // must not hijack a local chat send.
-    if (agentModeAccepted.value && contextFlowId.value !== null && !settings.isLocalSelected) {
+    if (goesToAgent) {
       await _dispatchPromotedAgent(text, "session set to continue as agent");
       return;
     }
@@ -896,10 +1073,21 @@ export const useAiStore = defineStore("ai", () => {
           model: routePick.provider ? routePick.model : chatPick.model,
           send_values: routePick.send_values,
           history: classifierHistory.length > 0 ? classifierHistory : undefined,
+          has_flow: hasFlow,
+          sources_in_context: contextTableIds.value.length,
         });
-        if (result.verdict === "agent") {
+        if (
+          result.verdict === "agent" &&
+          mode.value === "auto" &&
+          hasFlow &&
+          !settings.isLocalSelected
+        ) {
           await _dispatchPromotedAgent(text, result.reason);
           return;
+        }
+        // Core answers asks on a desktop only.
+        if (result.verdict === "ask" && authService.isInDesktopMode()) {
+          if (await _askFromChat(text, result.follow, previous)) return;
         }
       } catch (err) {
         // Network error / 401 / 503: silently fall through to chat dispatch.
@@ -1331,11 +1519,16 @@ export const useAiStore = defineStore("ai", () => {
     agentModeAccepted,
     promotionBanner,
     pageContext,
+    askLines,
     // computed
     isStreaming,
     contextFlowId,
     contextNodeIds,
+    contextTableIds,
+    trailFlowId,
     // actions
+    askLineFor,
+    forgetAsk,
     generateFlowFromComposer,
     addBuiltFlow,
     openAiDrawer,

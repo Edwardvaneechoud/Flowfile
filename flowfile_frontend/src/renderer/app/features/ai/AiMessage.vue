@@ -12,7 +12,9 @@
 import { computed } from "vue";
 
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
+import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
+import AnswerCardHost from "../assistant/AnswerCardHost.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
@@ -22,7 +24,22 @@ import { renderSafeMarkdown } from "../../lib/markdown";
 const props = defineProps<{ message: ChatMessage }>();
 const emit = defineEmits<{ (e: "add-build", messageId: number): void }>();
 
+const aiStore = useAiStore();
+const askStore = useAssistantAskStore();
+
 const isAssistant = computed(() => props.message.role === "assistant");
+
+// A data answer's card, by task id; nothing listens for `opened`, so the dock's tab stays.
+const isAsk = computed(() => props.message.askTaskId !== undefined);
+const askLine = computed(() => (isAsk.value ? aiStore.askLineFor(props.message) : ""));
+const askTask = computed(() => {
+  const id = props.message.askTaskId;
+  return id && !askLine.value ? (askStore.tasks[id] ?? null) : null;
+});
+const askState = computed(() => {
+  if (props.message.error) return "error";
+  return props.message.pending && !askLine.value ? "waiting" : "done";
+});
 
 // Simple-build result: show an inline "Add to canvas" button while the diff is
 // pending; flip to a confirmation once applied.
@@ -75,7 +92,7 @@ const sent = computed<Sent | null>(() => {
 });
 
 const judged = (verdict: AiVerdict | null, note: string | null): void => {
-  useAiStore().keepVerdict(props.message.id, verdict, note);
+  aiStore.keepVerdict(props.message.id, verdict, note);
 };
 
 // Assistant content rendered as sanitised HTML via the shared helper —
@@ -115,7 +132,11 @@ const timeTooltip = computed<string>(() => {
 </script>
 
 <template>
-  <div class="ai-message" :class="{ 'is-user': isUser, 'is-assistant': isAssistant }">
+  <div
+    class="ai-message"
+    :class="{ 'is-user': isUser, 'is-assistant': isAssistant, 'is-answer': isAsk }"
+    :data-testid="isAsk ? 'chat-answer' : undefined"
+  >
     <!-- Assistant header: gradient avatar + sentence-case "AI" label + timestamp.
          Hidden for user messages — right-alignment + soft purple already signals identity. -->
     <div v-if="isAssistant" class="ai-message__header">
@@ -126,8 +147,29 @@ const timeTooltip = computed<string>(() => {
         {{ timeLabel }}
       </span>
     </div>
+    <template v-if="isAsk">
+      <AnswerCardHost
+        v-if="askTask"
+        :task="askTask"
+        hide-question
+        @changed="askStore.putTask"
+        @forgot="aiStore.forgetAsk"
+      />
+      <AiResultFrame
+        v-else
+        :state="askState"
+        :error="message.error ?? null"
+        :waiting-text="message.askTaskId ? 'Waiting to start…' : 'Sending…'"
+        testid="chat"
+      >
+        <p v-if="askLine" class="ai-message__hint" data-testid="chat-answer-line">
+          {{ askLine }}
+        </p>
+      </AiResultFrame>
+    </template>
     <component
       :is="isAssistant ? AiResultFrame : 'div'"
+      v-else
       class="ai-message__body"
       v-bind="
         isAssistant
@@ -231,6 +273,14 @@ const timeTooltip = computed<string>(() => {
   background-color: var(--color-background-primary, #ffffff);
   border: 1px solid var(--color-border-primary, #e1e4e8);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+/* An answer card brings its own frame. */
+.ai-message.is-answer {
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
 }
 
 .ai-message__header {

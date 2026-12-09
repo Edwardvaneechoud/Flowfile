@@ -810,10 +810,14 @@ export interface RouteRequestBody {
    * is trimmed server-side. */
   history?: RouteHistoryEntry[];
   send_values?: boolean;
+  /** Whether the page's flow is in the chat's context. */
+  has_flow?: boolean;
+  /** How many catalog tables are in the chat's context; their names never go. */
+  sources_in_context?: number;
 }
 
-export type RouteVerdict = "chat" | "agent";
-export type RouteKind = "build" | "chat" | "ambiguous";
+export type RouteVerdict = "chat" | "agent" | "ask";
+export type RouteKind = "build" | "chat" | "ambiguous" | "data";
 
 export interface RouteResponseBody {
   verdict: RouteVerdict;
@@ -823,6 +827,8 @@ export interface RouteResponseBody {
   /** End-to-end classifier latency in ms. Surfaced for telemetry; the
    * banner doesn't render it. */
   latencyMs: number;
+  /** With "ask": the message changes the data answer just given. */
+  follow: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -831,6 +837,7 @@ interface PyRouteResponseBody {
   confidence: number;
   reason: string;
   latency_ms: number;
+  follow?: boolean;
 }
 
 export const routeMessage = async (
@@ -871,6 +878,7 @@ export const routeMessage = async (
     confidence: raw.confidence,
     reason: raw.reason,
     latencyMs: raw.latency_ms,
+    follow: raw.verdict === "ask" && raw.follow === true,
   };
 };
 

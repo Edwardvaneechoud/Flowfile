@@ -106,6 +106,35 @@ describe("loadPersistedAiState", () => {
     expect(restored.wireContent).toBe('Help me fix this error in node "filter".');
   });
 
+  it("keeps an answer card as its task id only, never the answer", () => {
+    const storage = makeStorage();
+    const card = {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "Total sales were SENTCANARY-5,817.25.",
+      askTaskId: "task-1",
+      recordId: "task-1",
+      sent: { level: "structure", sources: [], facts: {}, calls: ["ask"] },
+      task: { sentence: "SENTCANARY", table: { rows: [["ROWCANARY"]] } },
+    } as unknown as ChatMessage;
+    persistAiState({ messages: [card], agentModeAccepted: null }, storage);
+
+    const stored = storage._data.get(UNSCOPED_KEY)!;
+    expect(stored).toContain("task-1");
+    expect(stored).not.toMatch(/SENTCANARY|ROWCANARY|structure/);
+    const [restored] = loadPersistedAiState(storage).messages;
+    expect(restored).toEqual({
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "",
+      pending: false,
+      error: null,
+      askTaskId: "task-1",
+    });
+  });
+
   it("still reads the legacy settings fields older builds wrote into the flow blob", () => {
     const storage = makeStorage();
     storage.setItem(

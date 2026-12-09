@@ -165,6 +165,9 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
   // counter, but at least monotonic) so the timeline still has *some*
   // ordering signal. New messages always carry ``createdAt`` (Date.now).
   const createdAt = typeof obj.createdAt === "number" ? obj.createdAt : obj.id;
+  if (obj.askTaskId === null || (typeof obj.askTaskId === "string" && obj.askTaskId)) {
+    return askCard(obj.id, createdAt, obj.askTaskId, obj.error);
+  }
   // A pending message means the stream was open at persist time. On
   // hydration the stream is gone, so resurrect it as a non-pending message
   // (with the partial content) rather than a stuck spinner.
@@ -179,6 +182,22 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
     ...answerFields(obj),
   };
 };
+
+/** An answer card as stored: its task id and nothing of the answer, which is read again by id. */
+const askCard = (
+  id: number,
+  createdAt: number,
+  askTaskId: string | null,
+  error: unknown,
+): ChatMessage => ({
+  id,
+  createdAt,
+  role: "assistant",
+  content: "",
+  pending: false,
+  error: typeof error === "string" ? error : null,
+  askTaskId,
+});
 
 /** Which model answered, what was sent and the AI record of a reply, kept when they are well formed. */
 const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
@@ -281,7 +300,11 @@ export const persistAiState = (
   // Only conversation state is written; the legacy settings fields and the
   // deprecated `autoPromote` drop off the entry on the next save.
   const trimmed: PersistedAiState = {
-    messages: state.messages.slice(-MAX_PERSISTED_MESSAGES),
+    messages: state.messages
+      .slice(-MAX_PERSISTED_MESSAGES)
+      .map((m) =>
+        m.askTaskId === undefined ? m : askCard(m.id, m.createdAt, m.askTaskId, m.error),
+      ),
     agentModeAccepted: state.agentModeAccepted ?? null,
   };
 
