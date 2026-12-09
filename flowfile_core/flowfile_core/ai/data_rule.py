@@ -6,35 +6,44 @@ catalog tables (Confidential and Restricted columns, whole tables, and tables wh
 
 For a flow's context: :func:`settings_without_values` is a node's settings with the data typed into them left out (a
 Manual Input node's rows, a basic filter's values, the literals of every formula field and of the code in a code
-node or a reader's query, the node's description); :func:`kept_columns` names the columns a flow's Catalog Reader
-nodes read that are kept from AI, with every name the flow derives from one of them (:func:`with_derived`), and
-:func:`without_names` takes those names out of settings and text. :func:`error_for_model` is a run's error as a model
-may read it: the whole text only when values may go and nothing is kept back, as it can quote cells.
+node or a reader's query with its comments, the node's description, and every list or mapping it has no rule for);
+:func:`kept_columns` names the columns a flow's Catalog Reader nodes read that are kept from AI, with every name the
+flow derives from one of them (:func:`with_derived`), and :func:`without_names` takes those names out of settings and
+text. :func:`error_for_model` is a run's error as a model may read it: the whole text only when values may go and
+nothing is kept back, as it can quote cells. :func:`is_mark` tells the marks these leave in a value's place.
 """
 
 from __future__ import annotations
 
 import ast
+import io
 import json
 import logging
 import re
+import tokenize
 from collections.abc import Iterable
 from typing import Any
 
 from pydantic import BaseModel
 
 from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.flowfile.param_types import FlowParameter
 from flowfile_core.schemas.input_schema import (
     DatabaseSettings,
+    GoogleAnalyticsFilter,
     NodeCatalogReader,
     NotebookCell,
+    OutputFieldInfo,
     PythonScriptInput,
     RawData,
+    RestApiSettings,
+    RunFlowParameterBinding,
 )
 from flowfile_core.schemas.transform_schema import (
     AggColl,
     BasicFilter,
     FunctionInput,
+    GateInput,
     PolarsCodeInput,
     SelectInput,
     SqlQueryInput,
@@ -44,13 +53,52 @@ logger = logging.getLogger(__name__)
 
 VALUE_PLACEHOLDER = "<value>"
 KEPT_PLACEHOLDER = "<kept back>"
+LEFT_OUT_MARK = "<left out>"
 LEFT_OUT = "the error's text is left out, as it can quote values"
+_MARK = re.compile(r"<(?:value|kept back|left out|\d+ (?:rows?|charts?) left out)>")
 _FILTER_VALUES = frozenset({"value", "value2", "filter_value"})
+# Fields that hold only column, output or node names and ids; any other list or mapping is left out.
+_NAMES_ONLY = frozenset(
+    {
+        "columns",
+        "fields",
+        "selected_columns",
+        "index_columns",
+        "value_columns",
+        "group_by_columns",
+        "compare_columns",
+        "feature_columns",
+        "partition_by",
+        "merge_keys",
+        "join_mapping",
+        "aggregations",
+        "depending_on_ids",
+        "output_names",
+        "output_schemas",
+        "input_slots",
+        "output_slots",
+    }
+)
+_VALUE_FIELDS: tuple[tuple[type[BaseModel], str], ...] = (
+    (GoogleAnalyticsFilter, "value"),
+    (GateInput, "value"),
+    (OutputFieldInfo, "default_value"),
+    (FlowParameter, "default_value"),
+    (RunFlowParameterBinding, "constant_value"),
+    (RestApiSettings, "url"),
+    (RestApiSettings, "json_body"),
+)
 _LITERAL = re.compile(
     r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
-_SQL_LITERAL = re.compile(r"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|'(?:[^']|'')*'|(?<![\w.])\d+(?:\.\d+)?(?![\w.])""")
-_PYTHON_LITERAL = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])""")
+_SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
+_SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+_SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
+_DATABASE_LITERAL = re.compile(rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}""")
+_PYTHON_LITERAL = re.compile(
+    r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
+    r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+)
 _LINE_BREAK = re.compile(rb"\r\n|\r|\n")
 _EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
 _CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
@@ -59,13 +107,20 @@ _CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
     (NotebookCell, "code", "python"),
     (SqlQueryInput, "sql_code", "sql"),
     (NodeCatalogReader, "sql_query", "sql"),
-    (DatabaseSettings, "query", "sql"),
+    (DatabaseSettings, "query", "database"),
 )
 
 
 def may_send_values(request_allows: bool | None) -> bool:
-    """Whether data values may go to a cloud model: the person said yes and the server allows it."""
+    """Whether data values may go to a model, the on-device one included: the person said yes and the server allows
+    it."""
     return request_allows is True and send_data_allowed()
+
+
+def is_mark(value: Any) -> bool:
+    """Whether ``value`` is one of the marks this module leaves where data was left out (``<value>``, ``<kept back>``,
+    ``<left out>``, ``<2 rows left out>``), or a text holding one."""
+    return isinstance(value, str) and _MARK.search(value) is not None
 
 
 def withheld_for(db: Any, table_ids: list[int]):
@@ -82,15 +137,19 @@ def mask_literals(expression: str) -> str:
 
 
 def mask_code(code: str, dialect: str) -> str:
-    """``code`` with each string and number literal replaced by the placeholder. SQL: single-quoted strings and
-    numbers, identifiers in double quotes or backticks kept. Python: the literals of its syntax tree, the column names
-    inside ``col(...)`` kept; code that does not parse has every quoted text and number masked."""
-    if dialect == "sql":
-        return _SQL_LITERAL.sub(lambda m: m.group("keep") or VALUE_PLACEHOLDER, code)
+    """``code`` with each string and number literal replaced by the placeholder and its comments dropped. SQL:
+    single-quoted strings and numbers, identifiers in double quotes or backticks kept; a database's own query
+    (``database``) has double-quoted text masked too, since MySQL reads it as a string. Python: the literals of its
+    syntax tree, the column names inside ``col(...)`` kept; code that does not parse has every quoted text and number
+    masked."""
+    if dialect in ("sql", "database"):
+        pattern = _SQL_LITERAL if dialect == "sql" else _DATABASE_LITERAL
+        return pattern.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code)
     try:
+        code = _without_comments(code)
         tree = ast.parse(code)
-    except (SyntaxError, ValueError):
-        return _PYTHON_LITERAL.sub(VALUE_PLACEHOLDER, code)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        return _PYTHON_LITERAL.sub(lambda m: "" if m.group("comment") else VALUE_PLACEHOLDER, code)
     kept = {id(n) for call in ast.walk(tree) if _is_col_call(call) for arg in call.args for n in ast.walk(arg)}
     joined = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)]
     kept |= {id(part) for js in joined for part in ast.walk(js) if part is not js}
@@ -106,6 +165,17 @@ def mask_code(code: str, dialect: str) -> str:
     for start, end in sorted(edges, reverse=True):
         data = data[:start] + placeholder + data[end:]
     return data.decode()
+
+
+def _without_comments(code: str) -> str:
+    """Python ``code`` with each comment taken out, its lines kept; raises when the tokenizer cannot read it."""
+    lines = io.StringIO(code).readlines()
+    comments = [t for t in tokenize.generate_tokens(io.StringIO(code).readline) if t.type == tokenize.COMMENT]
+    for token in reversed(comments):
+        (row, start), (_row, end) = token.start, token.end
+        line = lines[row - 1]
+        lines[row - 1] = line[:start].rstrip(" \t") + line[end:]
+    return "".join(lines)
 
 
 def _is_col_call(node: ast.AST) -> bool:
@@ -160,26 +230,43 @@ def _code_dialect(model: BaseModel, name: str) -> str | None:
     return next((dialect for cls, field, dialect in _CODE_FIELDS if field == name and isinstance(model, cls)), None)
 
 
+def _is_value_field(model: BaseModel, name: str) -> bool:
+    return any(field == name and isinstance(model, cls) for cls, field in _VALUE_FIELDS)
+
+
+def _left_out(name: str, shown: Any) -> str:
+    if name == "specList" and isinstance(shown, list):
+        return f"<{len(shown)} chart{'' if len(shown) == 1 else 's'} left out>"
+    return LEFT_OUT_MARK
+
+
 def _strip(model: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
+    """``dumped`` with the rules applied field by field: a list or mapping that is not settings models, and not a
+    field of names, is left out whole, since what the rule does not know may hold data."""
     for name in type(model).model_fields:
         if name not in dumped:
             continue
         value = getattr(model, name, None)
+        shown = dumped[name]
         if isinstance(model, RawData) and name == "data":
             rows = len(value[0]) if value else 0
             dumped[name] = f"<{rows} rows left out>"
         elif isinstance(model, BasicFilter) and name in _FILTER_VALUES:
-            dumped[name] = VALUE_PLACEHOLDER if dumped[name] else dumped[name]
-        elif isinstance(dumped[name], str) and _is_expression(model, name):
-            dumped[name] = mask_literals(dumped[name])
-        elif isinstance(dumped[name], str) and (dialect := _code_dialect(model, name)):
-            dumped[name] = mask_code(dumped[name], dialect)
-        elif isinstance(value, BaseModel) and isinstance(dumped[name], dict):
-            _strip(value, dumped[name])
-        elif isinstance(value, list | tuple) and isinstance(dumped[name], list):
-            for item, out in zip(value, dumped[name], strict=False):
-                if isinstance(item, BaseModel) and isinstance(out, dict):
+            dumped[name] = VALUE_PLACEHOLDER if shown else shown
+        elif _is_value_field(model, name):
+            dumped[name] = VALUE_PLACEHOLDER if shown not in (None, "", [], {}) else shown
+        elif isinstance(shown, str) and _is_expression(model, name):
+            dumped[name] = mask_literals(shown)
+        elif isinstance(shown, str) and (dialect := _code_dialect(model, name)):
+            dumped[name] = mask_code(shown, dialect)
+        elif isinstance(value, BaseModel) and isinstance(shown, dict):
+            _strip(value, shown)
+        elif isinstance(shown, list) and value and all(isinstance(i, BaseModel) for i in value):
+            for item, out in zip(value, shown, strict=False):
+                if isinstance(out, dict):
                     _strip(item, out)
+        elif isinstance(shown, dict | list) and shown and name not in _NAMES_ONLY:
+            dumped[name] = _left_out(name, shown)
     return dumped
 
 
@@ -311,8 +398,8 @@ def _names_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
 
 
 def without_names(value: Any, names: Iterable[str]) -> Any:
-    """``value`` (text, or settings of dicts and lists) with each of ``names`` replaced by the kept-back mark, in keys
-    and in text."""
+    """``value`` (text, or settings of dicts and lists) with each of ``names`` replaced by the kept-back mark in text
+    and in the values of settings; a settings key is a field's name, never a column's, and stays as written."""
     pattern = _names_pattern(names)
     return value if pattern is None else _replace(value, pattern)
 
@@ -321,7 +408,7 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
     if isinstance(value, str):
         return pattern.sub(KEPT_PLACEHOLDER, value)
     if isinstance(value, dict):
-        return {_replace(k, pattern): _replace(v, pattern) for k, v in value.items()}
+        return {k: _replace(v, pattern) for k, v in value.items()}
     if isinstance(value, list):
         return [_replace(v, pattern) for v in value]
     return value
@@ -330,10 +417,12 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
 __all__ = [
     "KEPT_PLACEHOLDER",
     "LEFT_OUT",
+    "LEFT_OUT_MARK",
     "VALUE_PLACEHOLDER",
     "error_for_model",
     "exception_kind",
     "flow_kept_columns",
+    "is_mark",
     "kept_columns",
     "mask_code",
     "mask_literals",

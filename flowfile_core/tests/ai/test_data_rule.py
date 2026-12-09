@@ -14,9 +14,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import call, chat_routes, data_rule, lineage_routes, record, run_failure_routes
+from flowfile_core.ai import (
+    call,
+    chat_routes,
+    data_rule,
+    diff,
+    docgen_routes,
+    inline_action_routes,
+    lineage_routes,
+    record,
+    run_failure_routes,
+)
 from flowfile_core.ai.context.builder import render_prompt_context
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.ai.providers.base import StreamChunk, Usage
+from flowfile_core.ai.tools import InsertionContext, execute_tool_call
 from flowfile_core.assistant import fix_run
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
@@ -24,6 +36,7 @@ from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
+from flowfile_core.schemas.analysis_schemas import graphic_walker_schemas
 from tests.semantic.world import build_world, drop_world, say
 
 _FLOW_ID = 9931
@@ -31,6 +44,8 @@ _READER_FLOW_ID = 9932
 _SAMPLE_FLOW_ID = 9933
 _FIX_FLOW_ID = 9934
 _DERIVED_FLOW_ID = 9935
+_EXPLORED_FLOW_ID = 9936
+_MARK_FLOW_ID = 9937
 _ERROR = (
     "InvalidOperationError: conversion from `str` to `i64` failed in column 'amount' for 1 out of 2 values: "
     '["ERRCANARY-x1"]'
@@ -473,3 +488,198 @@ def test_with_values_off_a_description_and_the_literals_in_code_stay_out() -> No
     assert 'pl.col("name")' in stripped[0]["polars_code_input"]["polars_code"]
     assert '"name"' in stripped[1]["sql_query_input"]["sql_code"]
     assert "orders" in stripped[3]["sql_query"]
+
+
+def test_settings_the_rule_has_no_rule_for_stay_out(client: TestClient, provider: ScriptedProvider) -> None:
+    flow = FlowGraph(flow_settings=_settings(_EXPLORED_FLOW_ID), name="explored")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=_EXPLORED_FLOW_ID,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[
+                    input_schema.MinimalFieldInfo(name="card_number", data_type="String"),
+                    input_schema.MinimalFieldInfo(name="region", data_type="String"),
+                ],
+                data=[["c"], ["West"]],
+            ),
+        )
+    )
+    saved_filter = {"fid": "card_number", "name": "card_number", "rule": {"type": "one of", "value": ["GWCANARY-01"]}}
+    flow.add_explore_data(
+        input_schema.NodeExploreData(
+            flow_id=_EXPLORED_FLOW_ID,
+            node_id=2,
+            depending_on_id=1,
+            graphic_walker_input=graphic_walker_schemas.GraphicWalkerInput(
+                is_initial=False, specList=[{"visId": "v1", "encodings": {"filters": [saved_filter]}}]
+            ),
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    _open(flow)
+    try:
+        body = _ask(client, _EXPLORED_FLOW_ID, send_values=False)
+        kept_back = render_prompt_context(
+            flow, [], surface="explain", mentions="@flow", kept_columns=frozenset({"card_number"})
+        ).user
+    finally:
+        flow_file_handler._flows.pop(_EXPLORED_FLOW_ID, None)
+    done = json.loads(body.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+    assert "region" in provider.prompt and "GWCANARY" not in provider.prompt
+    assert record.read(1, done["record_id"])["sent"]["level"] == "structure"
+    assert "region" in kept_back and "GWCANARY" not in kept_back
+
+    others = [
+        input_schema.UserDefinedNode(flow_id=1, node_id=3, settings={"main": {"customer": "UDNCANARY Jane"}}),
+        input_schema.GoogleAnalyticsFilter(field="country", operator="equals", value="GACANARY"),
+        input_schema.RestApiSettings(
+            url="https://api.example.org/RESTCANARY-url",
+            headers={"X-Key": "RESTCANARY-header"},
+            query_params={"q": "RESTCANARY-query"},
+            json_body={"name": "RESTCANARY-body"},
+        ),
+        input_schema.OutputFieldInfo(name="region", default_value="DEFCANARY"),
+        transform_schema.GateInput(parameter="who", value="GATECANARY"),
+        input_schema.RunFlowParameterBinding(parameter_name="who", source="constant", constant_value="BINDCANARY"),
+    ]
+    shown = json.dumps([data_rule.settings_without_values(s) for s in others])
+    assert "CANARY" not in shown, shown
+    assert '"output_names": ["main"]' in shown and '"field": "country"' in shown
+
+
+def test_with_values_off_comments_and_quoted_text_in_code_stay_out() -> None:
+    settings = [
+        input_schema.NodePolarsCode(
+            flow_id=1,
+            node_id=1,
+            polars_code_input=transform_schema.PolarsCodeInput(
+                polars_code='# keep CMTCANARY-1 Jane\noutput_df = input_df.filter(pl.col("name") == "x")  # CMTCANARY-2'
+            ),
+        ),
+        input_schema.NodePolarsCode(
+            flow_id=1,
+            node_id=2,
+            polars_code_input=transform_schema.PolarsCodeInput(
+                polars_code='note = """CMTCANARY-3\nJane"""  # CMTCANARY-4\noutput_df = input_df.filter('
+            ),
+        ),
+        input_schema.NodeSqlQuery(
+            flow_id=1,
+            node_id=3,
+            sql_query_input=transform_schema.SqlQueryInput(
+                sql_code="select * from input_1 -- only CMTCANARY-5\nwhere \"name\" = 'x' /* CMTCANARY-6 */"
+            ),
+        ),
+        input_schema.NodeDatabaseReader(
+            flow_id=1,
+            node_id=4,
+            database_settings=input_schema.DatabaseSettings(
+                connection_mode="reference",
+                database_connection_name="warehouse",
+                query_mode="query",
+                query='SELECT * FROM t WHERE name = "MYSQLCANARY Jane"',
+            ),
+        ),
+    ]
+    stripped = [data_rule.settings_without_values(s) for s in settings]
+    shown = json.dumps(stripped)
+    assert "CANARY" not in shown, shown
+    assert 'pl.col("name")' in stripped[0]["polars_code_input"]["polars_code"]
+    assert '"name"' in stripped[2]["sql_query_input"]["sql_code"]
+
+
+def test_a_kept_column_with_an_everyday_name_leaves_the_settings_keys_alone() -> None:
+    settings = {"columns": [{"name": "name", "data_type": "String"}, {"name": "region", "data_type": "String"}]}
+    assert data_rule.without_names(settings, {"name"}) == {
+        "columns": [{"name": "<kept back>", "data_type": "String"}, {"name": "region", "data_type": "String"}]
+    }
+
+
+def test_an_update_that_copies_a_mark_keeps_the_live_value() -> None:
+    flow = FlowGraph(flow_settings=_settings(_MARK_FLOW_ID), name="marks")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=_MARK_FLOW_ID,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="region", data_type="String")], data=[["West", "East"]]
+            ),
+        )
+    )
+    flow.add_filter(
+        input_schema.NodeFilter(
+            flow_id=_MARK_FLOW_ID,
+            node_id=2,
+            depending_on_id=1,
+            filter_input=transform_schema.FilterInput(
+                mode="basic", basic_filter=transform_schema.BasicFilter(field="region", value="West")
+            ),
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    for node in flow.nodes:
+        node.get_predicted_schema()
+
+    def update(node_id: int, settings: dict[str, Any], mode: str) -> Any:
+        return execute_tool_call(
+            flow_id=_MARK_FLOW_ID,
+            tool_name="flowfile.graph.update_node_settings",
+            tool_args={"node_id": node_id, "settings": settings},
+            insertion_context=InsertionContext(),
+            session_id="marks",
+            user_id=1,
+            mode=mode,
+            flow=flow,
+        )
+
+    shown = {**data_rule.settings_without_values(flow.get_node(2).setting_input), "description": "keeps the west"}
+    assert shown["filter_input"]["basic_filter"]["value"] == "<value>"
+
+    staged = update(2, shown, "stage")
+    assert staged.status == "staged", staged.refusal_detail
+    assert staged.staged_node_payload["new_settings"]["filter_input"]["basic_filter"]["value"] == "<value>"
+    entry = diff.StagedToolEntry(tool_name=staged.tool_name, staged_node_payload=staged.staged_node_payload)
+    reviewed = diff.bundle_staged_results([entry]).modifications[0].new_settings
+    assert reviewed["filter_input"]["basic_filter"]["value"] == "West"
+
+    applied = update(2, shown, "apply")
+    assert applied.status in ("applied", "warned"), applied.refusal_detail
+    assert flow.get_node(2).setting_input.filter_input.basic_filter.value == "West"
+    assert flow.get_node(2).setting_input.description == "keeps the west"
+
+    rows = data_rule.settings_without_values(flow.get_node(1).setting_input)
+    assert update(1, rows, "apply").status in ("applied", "warned")
+    assert flow.get_node(1).setting_input.raw_data_format.data == [["West", "East"]]
+
+    rows["raw_data_format"]["columns"].append({"name": "<kept back>", "data_type": "String"})
+    refused = update(1, rows, "apply")
+    assert refused.status == "rejected" and "<kept back>" in refused.refusal_detail
+
+
+@pytest.mark.parametrize(
+    ("module", "path", "body"),
+    [
+        (chat_routes, "/ai/chat/stream", {"messages": [{"role": "user", "content": "what is this?"}]}),
+        (inline_action_routes, "/ai/inline_action", {"node_id": 2, "action": "explain"}),
+        (docgen_routes, "/ai/generate_documentation", {}),
+        (lineage_routes, "/ai/lineage_question", {"question": "why?"}),
+        (run_failure_routes, "/ai/explain_run_failure", {"node_id": 2, "error_message": _ERROR}),
+    ],
+)
+def test_with_values_off_the_on_device_model_gets_what_a_cloud_model_gets(
+    client: TestClient,
+    typed_in_flow: FlowGraph,
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    path: str,
+    body: dict[str, Any],
+) -> None:
+    on_device = ScriptedProvider()
+    on_device.name = LOCAL_PROVIDER_ID
+    monkeypatch.setattr(module, "resolve", lambda *_a, **_k: on_device)
+    response = client.post(path, json={"provider": LOCAL_PROVIDER_ID, "flow_id": _FLOW_ID, "send_values": False, **body})
+    assert response.status_code == 200, response.text
+    assert "region" in on_device.prompt
+    for canary in ("ROWCANARY-71", "LITCANARY-42", "ERRCANARY-x1"):
+        assert canary not in on_device.prompt, canary

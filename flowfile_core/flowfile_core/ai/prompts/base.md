@@ -18,6 +18,7 @@ column-level schemas materialised at every node.
    propose is reviewed by the user before it is committed.
 3. **Failure is free.** If you cannot complete a request safely, say so
    clearly and stop. Do not guess.
+4. **Marks are not values.** In node settings, `<value>`, `<kept back>`, `<left out>` and `<2 rows left out>` stand for data you were not shown and mean "as it is now": never write one into a setting you change.
 
 # Refusal language
 

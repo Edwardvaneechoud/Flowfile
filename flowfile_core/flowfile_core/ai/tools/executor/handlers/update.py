@@ -1,6 +1,8 @@
 """``update_node_settings`` handler.
 
-Mirrors :func:`_handle_add_node`'s shape: validates new settings via the
+Mirrors :func:`_handle_add_node`'s shape: puts the live value back for
+each mark of the data rule the new settings hold (:func:`put_back_marks`),
+validates new settings via the
 Pydantic class for the live node's type, runs the network-egress check
 for code-bearing settings, resolves upstream schemas via the existing
 wiring (or the new primary input a changed ``depending_on_id`` names,
@@ -12,12 +14,13 @@ path so the live node inherits the new settings.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from flowfile_core.ai import node_policy, safety
+from flowfile_core.ai import data_rule, node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
@@ -157,6 +160,24 @@ def _handle_update_node_settings(
             old_settings_dict = current_settings.model_dump(mode="json")
         except Exception:  # noqa: BLE001 — defensive serialisation
             logger.warning("could not serialise existing settings for node %s", node_id)
+
+    # A mark stands for data the model was not shown: the setting stays as it is, and the mark is never written.
+    try:
+        settings_payload, marked = put_back_marks(settings_payload, old_settings_dict)
+    except MarkWithoutValue as exc:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="settings_validation",
+            refusal_detail=(
+                f"settings.{exc.where} holds {exc.mark!r}, which stands for data you were not shown and means the "
+                f"setting as it is, but node {node_id} has no setting there to keep. Write a value of your own there, "
+                "or keep the field where it was shown."
+            ),
+        )
 
     # --- Refusal stage 1: Pydantic shape ---
     try:
@@ -345,12 +366,16 @@ def _handle_update_node_settings(
 
     # --- Apply or stage ---
     if mode == "stage":
+        # The staged settings keep the marks, as they go back to the model; the diff fills them from old_settings.
+        staged_settings = new_settings.model_dump(mode="json")
+        for where, mark in marked:
+            _set_at(staged_settings, where, mark)
         payload = {
             "kind": "modification",
             "node_id": node_id,
             "node_type": node_type,
             "old_settings": old_settings_dict,
-            "new_settings": new_settings.model_dump(mode="json"),
+            "new_settings": staged_settings,
             "predicted_output_schema": schema_to_dict_list(predicted),
             "high_risk": db_query_changed,
             "settings_digest": target_node.settings_digest(),
@@ -407,6 +432,62 @@ def _handle_update_node_settings(
         audit_id=audit_row.id if audit_row is not None else None,
         executed_args=redacted_args,
     )
+
+
+_ABSENT = object()
+Place = tuple[str | int, ...]
+
+
+class MarkWithoutValue(ValueError):
+    """A mark sits where the live settings hold nothing to keep."""
+
+    def __init__(self, place: Place, mark: str) -> None:
+        self.place = place
+        self.mark = mark
+        self.where = "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in place).lstrip(".")
+        super().__init__(f"{self.where} holds {mark!r} and the live settings have no value there")
+
+
+def put_back_marks(new: Any, live: Any) -> tuple[Any, list[tuple[Place, str]]]:
+    """``new`` with every value that holds a mark of the data rule (:func:`flowfile_core.ai.data_rule.is_mark`)
+    replaced by ``live``'s value at the same place, since a mark means the setting as it is; and the places and marks
+    found. A list item is the same place only when both lists have the same length. Raises
+    :class:`MarkWithoutValue` when ``live`` has no value at a mark's place."""
+    found: list[tuple[Place, str]] = []
+
+    def walk(value: Any, current: Any, place: Place) -> Any:
+        if data_rule.is_mark(value):
+            if current is _ABSENT:
+                raise MarkWithoutValue(place, value)
+            found.append((place, value))
+            return copy.deepcopy(current)
+        if isinstance(value, dict):
+            return {
+                k: walk(v, current.get(k, _ABSENT) if isinstance(current, dict) else _ABSENT, (*place, k))
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            same = isinstance(current, list) and len(current) == len(value)
+            return [walk(v, current[i] if same else _ABSENT, (*place, i)) for i, v in enumerate(value)]
+        return value
+
+    return walk(new, live, ()), found
+
+
+def _set_at(tree: Any, place: Place, value: Any) -> None:
+    """Put ``value`` at ``place`` in ``tree`` when every step on the way is there."""
+
+    def has(node: Any, step: str | int) -> bool:
+        if isinstance(node, dict):
+            return step in node
+        return isinstance(node, list) and isinstance(step, int) and step < len(node)
+
+    for step in place[:-1]:
+        if not has(tree, step):
+            return
+        tree = tree[step]
+    if place and has(tree, place[-1]):
+        tree[place[-1]] = value
 
 
 def _new_primary_input(current_settings: Any, new_input: Any, main_input_ids: list[int], node_id: int) -> int | None:

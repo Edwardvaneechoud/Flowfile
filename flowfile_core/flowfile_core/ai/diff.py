@@ -39,6 +39,7 @@ from flowfile_core.ai.tools.executor import (
     _apply_add_node,
     _apply_update_node_settings,
 )
+from flowfile_core.ai.tools.executor.handlers.update import put_back_marks
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.history_schema import HistoryActionType
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
@@ -360,6 +361,9 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
     ``ValueError`` — the route layer maps that to 422; the planner
     surfaces it as a planner-loop error.
 
+    A staged modification keeps the data rule's marks the model wrote; each is filled here from the payload's
+    ``old_settings``, the live settings at staging, so the change a person reviews and applies holds real values.
+
     The returned :class:`GraphDiff` has ``session_id=""`` and ``flow_id=0``;
     callers fill those in alongside ``rationale`` before calling
     :func:`register_diff`. This split keeps the binner pure (no caller
@@ -402,12 +406,14 @@ def bundle_staged_results(staged: list[StagedToolEntry]) -> GraphDiff:
                     f"update_node_settings payload missing integer node_id / string node_type: {payload!r}",
                 )
             try:
+                old_settings = payload.get("old_settings") or {}
+                new_settings, _marks = put_back_marks(payload.get("new_settings") or {}, old_settings)
                 modifications.append(
                     StagedSettingsUpdate(
                         node_id=node_id,
                         node_type=node_type,
-                        old_settings=payload.get("old_settings") or {},
-                        new_settings=payload.get("new_settings") or {},
+                        old_settings=old_settings,
+                        new_settings=new_settings,
                         predicted_output_schema=payload.get("predicted_output_schema"),
                         audit_id=entry.audit_id,
                         settings_digest=payload.get("settings_digest"),

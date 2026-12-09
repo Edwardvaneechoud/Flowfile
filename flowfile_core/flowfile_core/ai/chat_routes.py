@@ -14,8 +14,8 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 :func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
 ``chat`` record per request. A flow's context follows
 :mod:`flowfile_core.ai.data_rule`: data values only when the person's
-``send_values`` and the server allow them (the on-device model keeps
-today's context), never a column the semantic model keeps from AI.
+``send_values`` and the server allow them, for the on-device model as for
+any other, never a column the semantic model keeps from AI.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -204,7 +204,7 @@ def _build_chat_messages(
             body.selected_node_ids,
             mention_text,
         )
-        values = is_local or may_send_values(body.send_values)
+        values = may_send_values(body.send_values)
         kept = kept_columns(db, flow)
         ctx = render_prompt_context(
             flow,

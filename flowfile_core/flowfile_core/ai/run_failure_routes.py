@@ -24,8 +24,8 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 :func:`flowfile_core.ai.assist_stream.answer_stream`, which keeps one
 ``explain`` record per request. What the context carries follows
 :mod:`flowfile_core.ai.data_rule`: data values only when the person's
-``send_values`` and the server allow them (the on-device model keeps
-today's context), never a column the semantic model keeps from AI; the
+``send_values`` and the server allow them, for the on-device model as
+for any other, never a column the semantic model keeps from AI; the
 error's text only then and while no column is kept back, else its
 exception class.
 """
@@ -229,7 +229,7 @@ async def explain_run_failure(
         )
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
-    values = provider.name == LOCAL_PROVIDER_ID or may_send_values(body.send_values)
+    values = may_send_values(body.send_values)
     kept = kept_columns(db, flow)
     label, messages, ctx = _failure_context(
         flow, body.node_id, provider.name, error_text, body.samples_mode, send_values=values, kept=kept
