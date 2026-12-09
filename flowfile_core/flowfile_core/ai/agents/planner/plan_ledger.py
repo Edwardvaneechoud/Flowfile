@@ -43,6 +43,8 @@ _NEXT_H2 = re.compile(r"(?m)^\s*##\s+")
 _REWIRE_STEP = re.compile(r"^\(?\s*re-?wire", re.IGNORECASE)
 # Leading node-type token before an em-dash / hyphen separator.
 _ADD_STEP = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*[—\-]")
+# The same token, also in matching code quotes (``read``).
+_PLANNED_ADD = re.compile(r"^(`{0,2})([a-zA-Z_][a-zA-Z0-9_]*)\1\s*[—\-]")
 _UPDATE_TOOL = "flowfile.graph.update_node_settings"
 # The ``<type>#<id>`` a settings-change summary ends with.
 _CHANGED_NODE = re.compile(r"([a-zA-Z_][a-zA-Z0-9_]*)#(\d+)$")
@@ -242,6 +244,40 @@ def has_pending_steps(session: AgentSession) -> bool:
         return False
     done = annotate_done(session.plan_steps, session.plan_completed_ops)
     return not all(done)
+
+
+def next_add_step(session: AgentSession) -> tuple[str, str] | None:
+    """``(step, node_type)`` for the next pending step when it reads ``<node_type> — …``, else ``None``.
+
+    The node type is the step's leading token exactly as written, in code quotes or not (the plan prompt quotes
+    node types that way); the caller checks it against the type enum. ``None`` as well once the run has left its
+    plan: the nodes added so far must be, in order, the types the earlier steps name, since the checklist counts
+    adds rather than types and would otherwise point at a step another node already covered.
+    """
+    if not session.plan_steps:
+        return None
+    done = annotate_done(session.plan_steps, session.plan_completed_ops)
+    index = next((i for i, is_done in enumerate(done) if not is_done), None)
+    if index is None:
+        return None
+    matches = [_PLANNED_ADD.match(step.strip()) for step in session.plan_steps[: index + 1]]
+    if matches[-1] is None:
+        return None
+    planned = [match.group(2) for match in matches[:-1] if match is not None]
+    added = [op.tool_name.removeprefix(_ADD_PREFIX) for op in session.plan_completed_ops if _categorize_op(op) == "add"]
+    if added != planned:
+        return None
+    return session.plan_steps[index], matches[-1].group(2)
+
+
+def plan_position(session: AgentSession) -> dict[str, int]:
+    """``{plan_step, plan_step_count}``: the step worked on (1-based) and the plan's length; ``{}`` with no plan."""
+    if not session.plan_steps:
+        return {}
+    done = annotate_done(session.plan_steps, session.plan_completed_ops)
+    total = len(session.plan_steps)
+    current = next((i for i, is_done in enumerate(done, start=1) if not is_done), total)
+    return {"plan_step": current, "plan_step_count": total}
 
 
 def build_plan_progress_block(session: AgentSession) -> str | None:

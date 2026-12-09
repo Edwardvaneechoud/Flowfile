@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from flowfile_core.ai import sessions
 from flowfile_core.ai.context.builder import render_prompt_context
 from flowfile_core.ai.providers.base import Message
+from flowfile_core.ai.tools.meta_ops import EMIT_PLAN_TOOL_NAME
 
 from . import plan_ledger
 from ._internal import _ADD_PREFIX, _STAGED_STATE_MACHINE_SURFACES
@@ -188,6 +189,46 @@ def _build_pick_upstream_staged_addendum(
         return None
     blocks = blocks[-10:]
     return "## Staged this session\n\n" + "\n".join(blocks) + "\n"
+
+
+_RECENT_TURNS_KEPT_WHOLE = 4
+_OLD_RESULT_MAX_CHARS = 200
+_OLD_RESULT_DROPPED_PARTS = (" | settings: ", " | extra: ")
+
+
+def _one_line(content: str | None) -> str:
+    """An older tool result as one line: its first line, without the settings echo and extras, capped."""
+    line = (content or "").split("\n", 1)[0]
+    for marker in _OLD_RESULT_DROPPED_PARTS:
+        line = line.split(marker, 1)[0]
+    if len(line) > _OLD_RESULT_MAX_CHARS:
+        line = line[: _OLD_RESULT_MAX_CHARS - 1].rstrip() + "…"
+    return line
+
+
+def _history_for_call(messages: list[Message]) -> list[Message]:
+    """The history one staged call sends, built fresh from ``messages``, which stays whole.
+
+    The system prompt, every user turn (the request, host notes), every assistant turn, the plan's reply and the
+    tool results of the last few assistant turns go as they are; each older tool result goes as one line, so the
+    history no longer grows by the full settings and observations of every node staged before.
+    """
+    assistant_seen = 0
+    keep_from = 0
+    for index in range(len(messages) - 1, -1, -1):
+        if messages[index].role == "assistant":
+            assistant_seen += 1
+            if assistant_seen == _RECENT_TURNS_KEPT_WHOLE:
+                keep_from = index
+                break
+    out: list[Message] = []
+    for index, message in enumerate(messages):
+        if message.role == "tool" and index < keep_from and message.name != EMIT_PLAN_TOOL_NAME:
+            short = _one_line(message.content)
+            if short != message.content:
+                message = message.model_copy(update={"content": short})
+        out.append(message)
+    return out
 
 
 def _refresh_system_prompt_for_stage(session: sessions.AgentSession, flow: FlowGraph | None = None) -> None:

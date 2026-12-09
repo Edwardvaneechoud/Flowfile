@@ -455,14 +455,17 @@ def assemble_system_prompt(
     if local and suffix_name == "assist":
         suffix_name = _LOCAL_ASSIST_PROMPT
     suffix = _load_prompt(suffix_name)
+    live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
     catalog = _build_catalog_block(surface, stage=stage, picked_node_type=picked_node_type, local=local)
-    blocks = [block for block in (base, suffix, catalog) if block]
+    blocks = [block for block in (base, suffix, live_only, catalog) if block]
     return "\n\n".join(blocks)
 
 
 _CATALOG_HEADER = "## Tool catalog"
 _NODE_REFERENCE_HEADER = "## Flowfile node reference"
 _LOCAL_ASSIST_PROMPT = "local_assist"
+# How to read the observation Live appends after a step; a staged run never gets one.
+_LIVE_FILL_SETTINGS_PROMPT = "stage_fill_settings_live"
 
 # Surface that gets the full catalog block. ``agent_complex`` is the
 # one-shot full-catalog surface; ``agent_staged`` renders the catalog
@@ -533,7 +536,11 @@ def _build_catalog_block(
 
     if surface in ("agent_staged", "agent_live"):
         if stage == "pick_type":
-            tools = build_tool_catalog(surface="agent_complex")
+            from flowfile_core.ai.tools.meta_ops import PICKABLE_NODE_TYPES
+
+            # Only what this stage can pick: the node types in the pick_node_type enum.
+            pickable = {f"{_NODE_TYPE_TOOL_PREFIX}{nt}" for nt in PICKABLE_NODE_TYPES}
+            tools = [tool for tool in build_tool_catalog(surface="agent_complex") if tool.name in pickable]
             catalog_block = _render_tool_catalog(tools)
             # Append palette-label vs node_type disambiguation. Only
             # at pick_type (other stages don't pick types and don't
@@ -1333,6 +1340,7 @@ def _compact_json(value: Any) -> str:
         return repr(value)
 
 
+@functools.cache
 def _load_prompt(name: str) -> str:
     path = _PROMPTS_DIR / f"{name}.md"
     if not path.is_file():

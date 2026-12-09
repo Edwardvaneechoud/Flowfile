@@ -40,6 +40,7 @@ MAX_STEPS_HARD_CAP: int = 128
 
 
 PlannerEventName = Literal[
+    "started",
     "thinking",
     "tool_call_proposed",
     "tool_call_staged",

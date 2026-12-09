@@ -103,6 +103,11 @@ def _pick_node_type_disambiguation_text() -> str:
 
 _DISAMBIGUATION_TEXT: Final[str] = _pick_node_type_disambiguation_text()
 
+# The node types ``pick_node_type`` can pick: every registered type the node policy lets the agent add.
+PICKABLE_NODE_TYPES: Final[tuple[str, ...]] = tuple(
+    sorted(nt for nt in NODE_TYPE_TO_SETTINGS_CLASS.keys() if not node_policy.refused(nt, "add", {}))
+)
+
 
 META_OPS_TOOLS: Final[list[ToolSpec]] = [
     ToolSpec(
@@ -350,11 +355,7 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                     # never stage one. Writers go to external
                     # destinations (files, DBs, cloud) and the user
                     # always adds them manually for safety.
-                    "enum": sorted(
-                        nt
-                        for nt in NODE_TYPE_TO_SETTINGS_CLASS.keys()
-                        if not node_policy.refused(nt, "add", {})
-                    ),
+                    "enum": list(PICKABLE_NODE_TYPES),
                     "description": (
                         "The chosen node type. Must be one of Flowfile's registered "
                         "types — exactly as it appears in the enum (snake_case "
@@ -570,6 +571,7 @@ __all__ = [
     "JOIN_SHAPED_NODE_TYPES",
     "META_OPS_TOOLS",
     "OP_KIND_NAMES",
+    "PICKABLE_NODE_TYPES",
     "PICK_NODE_TYPE_TOOL_NAME",
     "PICK_UPSTREAM_TOOL_NAME",
     "VERIFY_COMPLETION_TOOL_NAME",

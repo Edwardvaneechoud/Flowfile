@@ -1273,9 +1273,10 @@ def test_plan_stage_runs_before_classify_and_advances() -> None:
     # otherwise overrides to ``"classify"`` for back-compat.
     sess.stage = "plan"
 
+    # Steps that do not lead with a node type, so the run goes on to classify.
     plan_md = (
-        "1. group_by — group by city, count customer_id as customer_count.\n"
-        "2. sort — order by customer_count descending."
+        "1. Group by city, count customer_id as customer_count.\n"
+        "2. Order by customer_count descending."
     )
 
     provider = _ScriptedProvider(
@@ -2583,7 +2584,8 @@ def test_cycle2_classify_carries_goal_and_progress_block() -> None:
     flow = _make_flow()
     sess = _make_session(flow)
     sess.stage = "plan"
-    plan_md = _proposed_changes("filter — keep EU rows", "filter — keep EU rows again")
+    # Steps that do not lead with a node type, so every cycle starts at classify.
+    plan_md = _proposed_changes("Keep EU rows", "Keep EU rows again")
     provider = _ScriptedProvider(
         [
             _emit_plan_step(plan_md),

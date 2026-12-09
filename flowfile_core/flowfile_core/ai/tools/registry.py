@@ -506,15 +506,30 @@ SURFACE_PRESETS: Final[dict[str, frozenset[str]]] = {
 }
 
 
+_CATALOG_CACHE: dict[tuple[str, ...], list[ToolSpec]] = {}
+
+
 def _full_catalog() -> list[ToolSpec]:
-    """Internal: the complete deduplicated tool list."""
-    tools = list(_build_node_type_tools())
-    seen = {tool.name for tool in tools}
-    for tool in (*GRAPH_OPS_TOOLS, *SCHEMA_OPS_TOOLS, *CODEGEN_OPS_TOOLS, *META_OPS_TOOLS):
-        if tool.name not in seen:
-            seen.add(tool.name)
-            tools.append(tool)
-    return tools
+    """Internal: the complete deduplicated tool list.
+
+    Built once per set of installed custom nodes: every built-in node's spec is static, and a custom node's spec
+    depends only on its key, so the store's keys are the cache key. Installing or removing a custom node changes the
+    key and rebuilds the list. Callers get a new list of shared specs and must not change a spec in place.
+    """
+    from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
+
+    key = tuple(CUSTOM_NODE_STORE)
+    cached = _CATALOG_CACHE.get(key)
+    if cached is None:
+        cached = list(_build_node_type_tools())
+        seen = {tool.name for tool in cached}
+        for tool in (*GRAPH_OPS_TOOLS, *SCHEMA_OPS_TOOLS, *CODEGEN_OPS_TOOLS, *META_OPS_TOOLS):
+            if tool.name not in seen:
+                seen.add(tool.name)
+                cached.append(tool)
+        _CATALOG_CACHE.clear()
+        _CATALOG_CACHE[key] = cached
+    return list(cached)
 
 
 _AGENT_SURFACES_THAT_BLOCK_WRITERS: frozenset[str] = frozenset(

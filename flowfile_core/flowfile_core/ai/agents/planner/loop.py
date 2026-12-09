@@ -34,6 +34,7 @@ from flowfile_core.ai.tools.meta_ops import (
     EMIT_PLAN_TOOL_NAME,
     PICK_NODE_TYPE_TOOL_NAME,
     PICK_UPSTREAM_TOOL_NAME,
+    PICKABLE_NODE_TYPES,
     VERIFY_COMPLETION_TOOL_NAME,
 )
 from flowfile_core.ai.tools.registry import (
@@ -74,7 +75,7 @@ from .insertion import (
     _resolve_insertion_context,
 )
 from .llm_replies import _payload_node_id, _summarise_result_for_llm
-from .messages import _build_initial_messages, _refresh_system_prompt_for_stage
+from .messages import _build_initial_messages, _history_for_call, _refresh_system_prompt_for_stage
 from .rationale import _arg_summary, _capture_rationale, _looks_like_question
 from .recovery import _recover_textual_tool_call
 from .staged_schemas import _collect_staged_upstream_schemas
@@ -202,6 +203,82 @@ def _build_join_pivot_steer(
 
 
 _PICK_UPSTREAM_NAME = PICK_UPSTREAM_TOOL_NAME
+
+
+def _follow_plan_step(session: sessions.AgentSession, flow: FlowGraph) -> PlannerEvent | None:
+    """Go straight to the plan's next add when its step names the node type, skipping classify and pick-type.
+
+    Only for a pending ``<node_type> — …`` step whose type is one the type enum holds, exactly as written, and that
+    no node on the canvas had when the run started: a step naming a type already there may be a change to that
+    node, so it goes through classify like every other step. Returns the ``stage_advanced`` event, or ``None`` when
+    the run stays at classify.
+    """
+    if session.surface not in _STAGED_STATE_MACHINE_SURFACES or session.stage != "classify":
+        return None
+    found = plan_ledger.next_add_step(session)
+    if found is None:
+        return None
+    step, node_type = found
+    if node_type not in PICKABLE_NODE_TYPES or node_type in session.snapshot.node_types.values():
+        return None
+    # The request message as the classify round would have sent it.
+    _refresh_system_prompt_for_stage(session, flow)
+    session.picked_op_kind = "add"
+    session.picked_node_type = node_type
+    upstream_ids: list[int] | None = None
+    if classify_node_type(node_type) == "source":
+        session.picked_upstream_ids = []
+        session.picked_right_input_id = None
+        session.stage = "fill_settings"
+        upstream_ids = []
+        next_move = "fill in its settings"
+    else:
+        session.stage = "pick_upstream"
+        next_move = "pick the node(s) it reads from"
+    session.messages.append(
+        Message(
+            role="user",
+            content=(
+                f'NOTE FROM HOST: the next step of your plan is "{step}". It adds a `{node_type}` node, so the '
+                f"host chose that node type for you; now {next_move}."
+            ),
+        )
+    )
+    _log_stage_transition(
+        session,
+        from_stage="classify",
+        to_stage=session.stage,
+        tool_name="plan_step",
+        op_kind="add",
+        node_type=node_type,
+        upstream_node_ids=upstream_ids,
+    )
+    payload: dict[str, Any] = {
+        "from": "classify",
+        "to": session.stage,
+        "op_kind": "add",
+        "picked_node_type": node_type,
+        "rationale": step,
+        "session_id": session.session_id,
+        "op_kind_meta": "plan_step",
+    }
+    if upstream_ids is not None:
+        payload["picked_upstream_ids"] = []
+        payload["right_input_node_id"] = None
+    return PlannerEvent(event="stage_advanced", payload=payload)
+
+
+def _with_progress(event: PlannerEvent, session: sessions.AgentSession) -> PlannerEvent:
+    """A stage event with the plan step being worked on; the closing event with the path the run took."""
+    if session.surface not in _STAGED_STATE_MACHINE_SURFACES:
+        return event
+    if event.event == "stage_advanced":
+        position = plan_ledger.plan_position(session)
+        if position:
+            return event.model_copy(update={"payload": {**position, **event.payload}})
+    elif event.event == "complete":
+        return event.model_copy(update={"payload": {**event.payload, "path": "staged"}})
+    return event
 
 
 # Followup-message injection
@@ -409,7 +486,7 @@ async def run_planner_session(
             max_retries_per_step=max_retries_per_step,
             usage=usage,
         ):
-            yield event
+            yield _with_progress(event, session)
     except Exception as exc:  # noqa: BLE001 — last-resort safety net
         logger.exception("run_planner_session crashed unexpectedly")
         try:
@@ -570,9 +647,14 @@ async def _run_planner_loop(
     # ``record_completed_op`` site, so the cap (``_MAX_PLAN_NUDGES``) is
     # per-stall, not per-session.
     plan_nudges = 0
+    # Set when the round just ended went to the plan's next add without classify; read by the next reply.
+    followed_plan_step = False
 
     if not session.messages:
         session.messages = _build_initial_messages(flow, session)
+
+    if session.surface in _STAGED_STATE_MACHINE_SURFACES:
+        yield PlannerEvent(event="started", payload={"path": "staged", "session_id": session.session_id})
 
     while True:
         if session.step_count >= session.max_steps:
@@ -646,10 +728,11 @@ async def _run_planner_loop(
         # (FLOWFILE_AI_LOG_PROMPTS=true) tags each entry with the stage
         # the call came from. Without this, every planner entry lands as
         # ``surface=null`` and you can't grep by stage post-hoc.
+        staged = session.surface in _STAGED_STATE_MACHINE_SURFACES
         try:
             response = await ask_model(
                 provider,
-                session.messages,
+                _history_for_call(session.messages) if staged else session.messages,
                 surface=current_surface,
                 user_id=session.user_id,
                 usage=usage,
@@ -662,6 +745,7 @@ async def _run_planner_loop(
             yield _stop(session, f"provider error: {exc}")
             return
 
+        taken_from_plan, followed_plan_step = followed_plan_step, False
         assistant_text = response.content or ""
         if assistant_text:
             session.last_assistant_text = assistant_text
@@ -731,6 +815,9 @@ async def _run_planner_loop(
             yield PlannerEvent(event="thinking", payload={"text": assistant_text})
 
         if not tool_calls:
+            # Words in place of the planned step's call are read as at classify: nudge, question or end.
+            if taken_from_plan and not step_had_rejection:
+                sessions.reset_stage_state(session)
             # A question to the user after a refusal is not a failed attempt: the run waits for the answer.
             if (
                 session.surface in _STAGED_STATE_MACHINE_SURFACES
@@ -823,6 +910,8 @@ async def _run_planner_loop(
             break  # legacy "LLM is done" termination
 
         any_succeeded_this_round = False
+        # Set when classify answered ``other`` with nothing left to nudge or verify: its words close the run.
+        end_after_round = False
 
         # Capture the assistant preamble that landed alongside this
         # turn's tool calls; it's the natural-language "what this step
@@ -1322,6 +1411,10 @@ async def _run_planner_loop(
                         "op_kind_meta": "live_apply",
                     },
                 )
+                planned = _follow_plan_step(session, flow)
+                if planned is not None:
+                    followed_plan_step = True
+                    yield planned
                 any_succeeded_this_round = True
                 continue
 
@@ -1382,6 +1475,10 @@ async def _run_planner_loop(
                         "op_kind_meta": "plan",
                     },
                 )
+                planned = _follow_plan_step(session, flow)
+                if planned is not None:
+                    followed_plan_step = True
+                    yield planned
                 any_succeeded_this_round = True
                 continue
 
@@ -1400,6 +1497,8 @@ async def _run_planner_loop(
                 # ``other`` to verify/terminate (message + info event emitted
                 # after the stage_advanced below).
                 plan_nudged_at_other = False
+                # The backstop's note to the model, sent only when another call follows.
+                forced_note: Message | None = None
                 if isinstance(op_kind, str) and _should_force_other_after_source_add(session, op_kind):
                     forced_other_this_round = True
                     # The backstop must win over the plan ledger: disarm Point
@@ -1418,22 +1517,20 @@ async def _run_planner_loop(
                         f"integrate it, just say so on the next turn (e.g. "
                         f'"now connect node {src_node_id} to ...").'
                     )
-                    session.messages.append(
-                        Message(
-                            role="user",
-                            content=(
-                                f"NOTE FROM HOST: Your classify pick "
-                                f"(op_kind='{result.extra.get('op_kind')}') was overridden "
-                                f"to op_kind='other' because the user's literal "
-                                f"request did not name wiring for the new "
-                                f"{src_node_type}. The new node is staged "
-                                f"standalone. Do NOT emit any further tool "
-                                f"calls. Write a brief wrap-up message that "
-                                f"acknowledges the {src_node_type} was added "
-                                f"as node {src_node_id} standalone — do NOT "
-                                f"claim any connection was made."
-                            ),
-                        )
+                    forced_note = Message(
+                        role="user",
+                        content=(
+                            f"NOTE FROM HOST: Your classify pick "
+                            f"(op_kind='{result.extra.get('op_kind')}') was overridden "
+                            f"to op_kind='other' because the user's literal "
+                            f"request did not name wiring for the new "
+                            f"{src_node_type}. The new node is staged "
+                            f"standalone. Do NOT emit any further tool "
+                            f"calls. Write a brief wrap-up message that "
+                            f"acknowledges the {src_node_type} was added "
+                            f"as node {src_node_id} standalone — do NOT "
+                            f"claim any connection was made."
+                        ),
                     )
                 if isinstance(op_kind, str):
                     session.picked_op_kind = op_kind  # type: ignore[assignment]
@@ -1465,14 +1562,12 @@ async def _run_planner_loop(
                             # ping-pong if a follow-up classify also picks
                             # ``op_kind="other"``.
                             session.stage = "verify_completion"
-                        # ``other`` (no nudge / no verify gate / already
-                        # consumed) leaves stage at ``classify`` — the loop
-                        # calls the LLM again, which sees the rationale
-                        # already in history and will most likely emit no
-                        # tool call, ending the loop with the rationale as
-                        # the final assistant message (question detection
-                        # still routes to ``awaiting_user_input`` if it ends
-                        # in a question).
+                        elif rationale.strip():
+                            # Nothing left to nudge or verify: the rationale is the closing reply.
+                            end_after_round = True
+                        # An empty rationale stays at classify: one more call writes the reply.
+                if forced_note is not None and not end_after_round:
+                    session.messages.append(forced_note)
                 _log_stage_transition(
                     session,
                     from_stage=prev_stage,
@@ -1500,6 +1595,10 @@ async def _run_planner_loop(
                             "session_id": session.session_id,
                         },
                     )
+                if end_after_round:
+                    # The closing turn the extra call would have written, so a followup sees the same history.
+                    session.messages.append(Message(role="assistant", content=rationale))
+                    session.last_assistant_text = rationale
                 any_succeeded_this_round = True
                 continue
 
@@ -1758,6 +1857,10 @@ async def _run_planner_loop(
                             "op_kind_meta": "meta",
                         },
                     )
+                    planned = _follow_plan_step(session, flow)
+                    if planned is not None:
+                        followed_plan_step = True
+                        yield planned
                 any_succeeded_this_round = True
 
         # End of per-tool-call loop.
@@ -1779,6 +1882,8 @@ async def _run_planner_loop(
                 event="retry",
                 payload={"attempt": retries_for_step, "max": max_retries_per_step},
             )
+        if end_after_round:
+            break
         # Loop continues — accumulated tool messages are in session.messages.
 
     # --- Loop ended (no more tool calls) ---
