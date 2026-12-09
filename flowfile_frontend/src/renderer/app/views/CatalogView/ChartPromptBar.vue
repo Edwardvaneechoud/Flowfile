@@ -84,23 +84,28 @@
       </button>
     </div>
 
-    <div
+    <AiResultFrame
       v-if="explanation"
-      class="chart-prompt__line is-explanation"
-      data-testid="chart-prompt-explanation"
+      state="done"
+      :record-id="answered?.recordId ?? null"
+      :model="answered?.model ?? null"
+      :sent="answered?.sent ?? null"
+      testid="chart-prompt"
     >
-      <span class="material-icons chart-prompt__line-icon" aria-hidden="true">auto_awesome</span>
-      <div class="chart-prompt__line-body">
-        <span>{{ explanation }}</span>
-        <span
-          v-for="(warning, i) in warnings"
-          :key="i"
-          class="chart-prompt__detail"
-          data-testid="chart-prompt-warning"
-          >{{ warning }}</span
-        >
+      <div class="chart-prompt__line is-explanation" data-testid="chart-prompt-explanation">
+        <span class="material-icons chart-prompt__line-icon" aria-hidden="true">auto_awesome</span>
+        <div class="chart-prompt__line-body">
+          <span>{{ explanation }}</span>
+          <span
+            v-for="(warning, i) in warnings"
+            :key="i"
+            class="chart-prompt__detail"
+            data-testid="chart-prompt-warning"
+            >{{ warning }}</span
+          >
+        </div>
       </div>
-    </div>
+    </AiResultFrame>
 
     <AiNotSetUp
       v-if="notSetUp"
@@ -130,6 +135,8 @@ import type { ChartGenerationResponse } from "../../api/ai.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiChartStore } from "../../stores/ai-chart-store";
 import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
+import type { Sent } from "../../features/ai/frame/sentLine";
 import {
   AI_OFF_MESSAGE,
   APPLY_FAILED_MESSAGE,
@@ -174,6 +181,12 @@ const message = ref<ChartPromptMessage | null>(null);
 const notSetUp = ref<{ localAvailable: boolean } | null>(null);
 const explanation = ref<string | null>(null);
 const warnings = ref<string[]>([]);
+// The applied answer's record, the model that wrote it and what was sent.
+const answered = ref<{
+  recordId: string | null;
+  model: { provider: string | null; model: string | null };
+  sent: Sent | null;
+} | null>(null);
 const carryNotice = ref<ChartPromptMessage | null>(null);
 // An answer held after a hand edit; shallow, so the handle stays the builder's own object.
 const held = shallowRef<{ response: ChartGenerationResponse; handle: ChartBuilderHandle } | null>(
@@ -221,7 +234,20 @@ const refresh = (): void => {
   }
 };
 
+const setAnswer = (response: ChartGenerationResponse): void => {
+  const asked = store.target;
+  answered.value = {
+    recordId: response.recordId ?? null,
+    model: {
+      provider: response.provider ?? asked.provider ?? null,
+      model: response.model ?? asked.model ?? null,
+    },
+    sent: response.sent ?? null,
+  };
+};
+
 const clearResult = () => {
+  answered.value = null;
   message.value = null;
   notSetUp.value = null;
   explanation.value = null;
@@ -251,6 +277,7 @@ const apply = (response: ChartGenerationResponse, handle: ChartBuilderHandle): b
   appliedKey = seenKey;
   explanation.value = answer.explanation ?? "Done.";
   warnings.value = response.warnings ?? [];
+  setAnswer(response);
   emit("applied", { title: answer.title, chart: answer.chart });
   return true;
 };

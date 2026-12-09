@@ -1,0 +1,20 @@
+// Which model answered, in words: the frame's footer and the places too small for a frame.
+import {
+  LOCAL_PROVIDER_ID,
+  LOCAL_PROVIDER_LABEL,
+} from "../../../views/AiSettingsView/localModelApi";
+
+export interface AnsweredBy {
+  provider: string | null;
+  model: string | null;
+}
+
+/** "Answered by gpt-6-luna (openai)", or "" when neither is known. */
+export function modelLine(answeredBy: AnsweredBy | null | undefined, verb = "Answered"): string {
+  const provider = answeredBy?.provider ?? null;
+  const name = answeredBy?.model ?? null;
+  const label = provider === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : provider;
+  if (name && label) return `${verb} by ${name} (${label})`;
+  if (name || label) return `${verb} by ${name ?? label}`;
+  return "";
+}

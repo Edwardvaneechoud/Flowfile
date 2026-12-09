@@ -447,9 +447,20 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
           detail: story.story ? evidenceDetail(story) : storyFallbackWarning(story),
         });
       }
+      const words = story?.story ? story : planned;
       return {
         status: "ok",
-        page: pageOf(plan, args.prompt, built, story, planned.warnings),
+        page: {
+          ...pageOf(plan, args.prompt, built, story, planned.warnings),
+          answer: {
+            recordId: words.recordId ?? null,
+            model: {
+              provider: words.provider ?? dashboardTarget.value.provider,
+              model: words.model ?? dashboardTarget.value.model,
+            },
+            sent: words.sent ?? null,
+          },
+        },
       };
     } catch (error) {
       if (signal.aborted) return { status: "cancelled" };

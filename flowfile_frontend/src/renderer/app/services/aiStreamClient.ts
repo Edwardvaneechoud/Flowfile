@@ -11,10 +11,11 @@
 //   - `event: chunk\ndata: {"content_delta": "..."}\n\n`
 //   - `event: tool_call\nid: <call_id>\ndata: {...}\n\n`  (not emitted
 //     by the read-only chat surface but the parser handles them anyway).
-//   - `event: done\ndata: {"finish_reason": "stop"}\n\n`
+//   - `event: done\ndata: {"finish_reason": "stop", "record_id": "..."}\n\n`
 //   - `event: error\ndata: {"message": "..."}\n\n`
 
 import { flowfileCorebaseURL } from "../../config/constants";
+import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import authService from "./auth.service";
 
 export interface ChatMessageBody {
@@ -37,11 +38,19 @@ export interface ChatStreamRequest {
   // so chat is grounded in the whole graph by default.
   mentions?: string[] | null;
   chat_mode?: "chat" | "auto_agent" | null;
+  /** The person's data switch. */
+  send_values?: boolean;
+}
+
+/** What a stream's last event says about the answer: its record, and what was sent, when core keeps them. */
+export interface StreamDone {
+  recordId: string | null;
+  sent: Sent | null;
 }
 
 export interface ChatStreamHandlers {
   onChunk?: (delta: string) => void;
-  onDone?: (finishReason: string) => void;
+  onDone?: (finishReason: string, done: StreamDone) => void;
   onError?: (message: string) => void;
 }
 
@@ -106,7 +115,10 @@ const dispatch = (parsed: ParsedEvent, handlers: ChatStreamHandlers): void => {
     }
     case "done": {
       const finish = typeof payload.finish_reason === "string" ? payload.finish_reason : "stop";
-      handlers.onDone?.(finish);
+      handlers.onDone?.(finish, {
+        recordId: typeof payload.record_id === "string" ? payload.record_id : null,
+        sent: isSent(payload.sent) ? payload.sent : null,
+      });
       break;
     }
     case "error": {
@@ -155,6 +167,7 @@ export interface ExplainRunFailureRequest {
   error_message?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export interface GenerateDocumentationRequest {
@@ -163,6 +176,7 @@ export interface GenerateDocumentationRequest {
   model?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export type InlineActionType = "explain" | "add_description" | "regenerate_code";
@@ -175,6 +189,7 @@ export interface InlineActionRequest {
   model?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export interface LineageQuestionRequest {
@@ -186,6 +201,7 @@ export interface LineageQuestionRequest {
   history_limit?: number | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 const _consumeSseResponse = async (
@@ -371,6 +387,8 @@ export interface AgentStartRequest {
    * Default off because of the extra LLM round per run.
    */
   verify_plan_completion?: boolean;
+  /** The person's data switch. */
+  send_values?: boolean;
 }
 
 export interface AgentDriftDetail {
@@ -442,6 +460,8 @@ export interface AgentCompleteResult {
   stopped_early?: boolean;
   /** What a Live run already put on the canvas. */
   applied?: { node_id: number; node_type: string; tool_name: string }[];
+  /** The run's AI record; absent from an older core. */
+  record_id?: string | null;
 }
 
 /** `stage_advanced` event payload. Emitted by the agent_staged planner
@@ -769,6 +789,7 @@ export interface RouteRequestBody {
    * backend caps this at the configured turns budget; oversized history
    * is trimmed server-side. */
   history?: RouteHistoryEntry[];
+  send_values?: boolean;
 }
 
 export type RouteVerdict = "chat" | "agent";

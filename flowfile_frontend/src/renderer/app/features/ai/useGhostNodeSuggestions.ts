@@ -91,7 +91,8 @@ export const useGhostNodeSuggestions = (options: GhostNodeOptions = {}) => {
       (store.awaitingIntent ||
         store.suggestions.length > 0 ||
         store.isLoading ||
-        store.degradedReason !== null),
+        store.degradedReason !== null ||
+        store.lastError !== null),
   );
 
   onUnmounted(() => {
@@ -106,6 +107,8 @@ export const useGhostNodeSuggestions = (options: GhostNodeOptions = {}) => {
     isLoading: computed(() => store.isLoading),
     aiDisabled: computed(() => aiSettings.aiDisabled),
     degradedReason: computed(() => store.degradedReason),
+    lastError: computed(() => store.lastError),
+    answeredBy: computed(() => store.answeredBy),
     submitIntent,
     onViewportClick,
     acceptSuggestion,

@@ -62,6 +62,8 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
   // A 503 turns AI off for every surface; readers use the settings store's flag.
   const aiSettings = useAiSettingsStore();
   const degradedReason = ref<string | null>(null);
+  // The provider and model the shown suggestions were asked of.
+  const answeredBy = ref<{ provider: string | null; model: string | null } | null>(null);
   // True between the deliberate trigger (right-click → begin) and the intent
   // submit — the popover shows its inline "what do you want?" input.
   const awaitingIntent = ref(false);
@@ -127,12 +129,16 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
       ...body,
       provider: (usingCaller ? body.provider : resolved.provider) ?? undefined,
       model: (usingCaller ? body.model : resolved.model) ?? undefined,
+      sendValues: aiSettings.sendsData,
     };
+    answeredBy.value = null;
+    lastError.value = null;
 
     try {
       const result = await fetchNextNodeSuggestions(enriched, controller.signal);
       lastError.value = null;
       aiSettings.aiDisabled = false;
+      answeredBy.value = { provider: enriched.provider ?? null, model: enriched.model ?? null };
       suggestions.value = result.suggestions;
       degradedReason.value = result.degraded ? (result.reason ?? "degraded") : null;
       return result;
@@ -146,8 +152,8 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
         anchor.value = null;
         return null;
       }
+      // Kept open: the popover says why in one sentence, or offers to set AI up.
       lastError.value = error;
-      anchor.value = null;
       return null;
     } finally {
       if (inflight.value === controller) {
@@ -237,6 +243,7 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
     isLoading,
     lastError,
     degradedReason,
+    answeredBy,
     awaitingIntent,
     flowId,
     cancel,

@@ -458,6 +458,38 @@ interface TaskGroup {
 
 const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
   {
+    key: "assistant",
+    name: "Assistant",
+    tasks: [
+      { surface: "chat", label: "Chat", hint: "Answers questions about the open flow." },
+      {
+        surface: "assistant_ask",
+        label: "Questions about data",
+        hint: "Answers a question about a table or file by writing and running a flow.",
+      },
+      {
+        surface: "agent",
+        label: "Agent",
+        hint: "Builds or changes the flow step by step, staged for you to accept.",
+      },
+      {
+        surface: "simple_build",
+        label: "Simple build",
+        hint: "Writes a whole flow from one request.",
+      },
+      {
+        surface: "assistant_paste",
+        label: "Paste",
+        hint: "Turns pasted SQL or Python into a flow.",
+      },
+      {
+        surface: "assistant_fix",
+        label: "Failed runs",
+        hint: "Explains why a run failed, and the dock's card stages a fix.",
+      },
+    ],
+  },
+  {
     key: "flows",
     name: "Flows",
     tasks: [
@@ -467,6 +499,24 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
         hint: "Suggestions inside a node's settings, such as join keys.",
       },
       { surface: "cron", label: "Schedules", hint: "Turns a schedule in words into cron." },
+      {
+        surface: "explain",
+        label: "Node actions",
+        hint: "Explains a node, rewrites its code or writes its description.",
+      },
+      { surface: "docgen", label: "Documentation", hint: "Writes a flow's documentation." },
+      { surface: "lineage", label: "Lineage", hint: "Answers questions about a flow's runs." },
+      { surface: "ghost_node", label: "Next node", hint: "Suggests the node to add after one." },
+      {
+        surface: "cmd_k",
+        label: "Quick command",
+        hint: "Stages a short instruction on the canvas.",
+      },
+      {
+        surface: "node_code",
+        label: "Code from words",
+        hint: "Writes a Polars Code, SQL or Python Script node's code.",
+      },
     ],
   },
   {

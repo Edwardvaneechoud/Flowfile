@@ -34,6 +34,7 @@ import {
   type AgentFollowupRequest,
   type AgentStartRequest,
 } from "../services/aiStreamClient";
+import { aiErrorText } from "../features/ai/frame/aiError";
 import { buildAgentHandlers } from "./ai-agent-handlers";
 import {
   clearPersistedAgentState,
@@ -335,8 +336,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     return activeAbort;
   };
 
+  // The provider and model the current run was started with, stamped on the event that ends it.
+  let runPick: { provider: string | null; model: string | null } | null = null;
+
   const _appendEvent = (kind: AgentEvent["kind"], payload: Record<string, unknown>): void => {
-    events.value = [...events.value, { kind, payload, at: Date.now() }];
+    const ends = kind === "complete" || kind === "awaiting_user_input";
+    const stamped = ends && runPick ? { ...payload, answered_by: runPick } : payload;
+    events.value = [...events.value, { kind, payload: stamped, at: Date.now() }];
   };
 
   // Event-handler factory lives in ai-agent-handlers.ts so the SSE→state
@@ -372,6 +378,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
   const start = async (body: AgentStartRequest): Promise<void> => {
     const controller = _newController();
+    runPick = { provider: body.provider, model: body.model ?? null };
     currentSessionId.value = body.session_id ?? null;
     // Keep prior runs' events visible — the chat trail accumulates across
     // agent invocations so the user can scroll up to the previous run.
@@ -421,7 +428,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         return;
       }
       if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
+        error.value = aiErrorText(err);
         status.value = "failed";
         return;
       }
@@ -452,7 +459,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         return;
       }
       if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
+        error.value = aiErrorText(err);
         status.value = "failed";
         return;
       }
@@ -494,7 +501,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         return;
       }
       if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
+        error.value = aiErrorText(err);
         status.value = "failed";
         return;
       }
@@ -661,7 +668,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         return;
       }
       if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
+        error.value = aiErrorText(err);
         status.value = "failed";
         return;
       }

@@ -35,7 +35,7 @@ const canSubmit = computed(
   () =>
     !palette.loading &&
     aiSettings.hasConfiguredProvider &&
-    aiSettings.selectedProvider !== null &&
+    aiSettings.resolveSurface("cmd_k").provider !== null &&
     palette.prompt.trim().length > 0,
 );
 
@@ -91,7 +91,8 @@ const handleKeyDown = (event: KeyboardEvent): void => {
 
 const doSubmit = async (): Promise<void> => {
   if (!canSubmit.value) return;
-  if (!aiSettings.selectedProvider) return;
+  const pick = aiSettings.requestFor("cmd_k");
+  if (!pick.provider) return;
   const ids = readCanvasSelection(flowStore.vueFlowInstance).map((node) => node.id);
   // Selection becomes the insertion-context upstream so the LLM chains new ops after it.
   const selectedNodeIds = ids.length > 0 ? ids : undefined;
@@ -99,8 +100,9 @@ const doSubmit = async (): Promise<void> => {
   await palette.submit({
     flowId: flowStore.flowId,
     prompt: palette.prompt,
-    provider: aiSettings.selectedProvider,
-    model: aiSettings.selectedModel,
+    provider: pick.provider,
+    model: pick.model,
+    sendValues: pick.send_values,
     selectedNodeIds,
     insertionContext: upstreamNodeIds.length > 0 ? { upstreamNodeIds, posX: 0.0, posY: 0.0 } : null,
   });

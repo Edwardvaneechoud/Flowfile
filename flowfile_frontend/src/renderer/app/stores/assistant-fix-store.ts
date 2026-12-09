@@ -33,7 +33,7 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
   ): Promise<void> => {
     const aiStore = useAiStore();
     const settings = useAiSettingsStore();
-    const { provider, model } = settings.resolveSurface("assistant_fix");
+    const { provider, model, send_values } = settings.requestFor("assistant_fix");
     if (!provider) return;
     runs.value[flowId] = {
       runStart,
@@ -46,7 +46,13 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     const run = runs.value[flowId];
     let result;
     try {
-      result = await AssistantApi.fixRun({ flow_id: flowId, node_id: nodeId, provider, model });
+      result = await AssistantApi.fixRun({
+        flow_id: flowId,
+        node_id: nodeId,
+        provider,
+        model,
+        send_values,
+      });
     } catch (err) {
       run.phase = "failed";
       run.error = failureLine(err, "The failed run could not be explained.");
@@ -71,6 +77,7 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       flow_id: flowId,
       provider,
       model,
+      send_values,
       verify_plan_completion: settings.verifyPlanCompletion,
     });
     run.staged = agentStore.status === "completed" && useAiDiffStore().currentDiff !== null;

@@ -214,6 +214,7 @@ describe("useAiStore - sendMessage with mode", () => {
       message: "add a group_by node grouping by status",
       provider: "anthropic",
       model: "claude-sonnet-4-6",
+      send_values: true,
       // First send of the session — no prior turns, so `history` is omitted.
       history: undefined,
     });
@@ -461,6 +462,37 @@ describe("useAiStore - sendMessage with mode", () => {
 
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAiStore - a node action asks its own model", () => {
+  it("sends the task's own model and the data switch, and keeps the answer's record", async () => {
+    mockSymbols.streamInlineAction.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk("Filters the rows to EU customers.");
+      handlers.onDone("stop", { recordId: "rec-7", sent: null });
+    });
+    const store = _withProvider();
+    const settings = useAiSettingsStore();
+    settings.setSurfaceModel("explain", { provider: "openai", model: "gpt-6-luna" });
+    settings.setShareData(false);
+
+    await store.runInlineAction(1, 3, "explain", "Filter EU");
+
+    expect(mockSymbols.streamInlineAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_id: 1,
+        node_id: 3,
+        action: "explain",
+        provider: "openai",
+        model: "gpt-6-luna",
+        send_values: false,
+      }),
+      expect.anything(),
+      expect.anything(),
+    );
+    const reply = store.messages[store.messages.length - 1];
+    expect(reply.recordId).toBe("rec-7");
+    expect(reply.answeredBy).toEqual({ provider: "openai", model: "gpt-6-luna" });
   });
 });
 
@@ -765,6 +797,7 @@ describe("useAiStore - Simple build in code mode", () => {
       "local",
       "qwen3.5-4b",
       "code",
+      true,
     );
     const reply = store.messages[store.messages.length - 1];
     expect(reply.buildDiffId).toBe("diff-2");
@@ -792,6 +825,7 @@ describe("useAiStore - Simple build in code mode", () => {
       "local",
       "qwen3.5-4b",
       "simple",
+      true,
     );
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(

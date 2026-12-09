@@ -55,14 +55,17 @@ export const useAiCodeGeneratorStore = defineStore("aiCodeGenerator", () => {
     inflight.value = controller;
     loading.value = true;
 
+    // The code-from-words model (Settings, AI), else the main pick; and the person's data switch.
+    const pick = aiSettings.requestFor("node_code");
     try {
       const result = await generateNodeCode(
         {
           flowId: args.flowId,
           nodeId: args.nodeId,
           prompt: args.prompt,
-          provider: args.provider ?? aiSettings.selectedProvider ?? undefined,
-          model: args.model ?? aiSettings.selectedModel ?? undefined,
+          provider: args.provider ?? pick.provider ?? undefined,
+          model: args.model ?? pick.model ?? undefined,
+          sendValues: pick.send_values,
         },
         controller.signal,
       );

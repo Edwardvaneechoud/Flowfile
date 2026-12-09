@@ -20,7 +20,7 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
 
   /** Stage the paste on `flowId`, or on a new draft when it is null; answers the flow it is staged on. */
   const paste = async (flowId: number | null): Promise<number | null> => {
-    const { provider, model } = useAiSettingsStore().resolveSurface("assistant_paste");
+    const { provider, model, send_values } = useAiSettingsStore().requestFor("assistant_paste");
     if (!provider) return null;
     task.value = null;
     notTranslated.value = [];
@@ -33,6 +33,7 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
         flow_id: flowId,
         provider,
         model,
+        send_values,
       });
       task.value = result.task;
       notTranslated.value = result.not_translated;

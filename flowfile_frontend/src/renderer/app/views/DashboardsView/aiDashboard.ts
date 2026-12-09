@@ -1,6 +1,7 @@
 // The AI dashboard builder's pure parts: the page a build produces, its tiles and where they land.
 
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
+import type { Sent } from "../../features/ai/frame/sentLine";
 
 import type {
   DashboardPlanResponse,
@@ -52,6 +53,12 @@ export interface BuiltPage {
   /** Relations between two number columns that were measured, in plain words. */
   relations: PageNote[];
   warnings: string[];
+  /** The page's words as an AI answer: the story's record (else the plan's) and the model that wrote them. */
+  answer?: {
+    recordId: string | null;
+    model: { provider: string | null; model: string | null };
+    sent: Sent | null;
+  };
 }
 
 /** A built chart once it is saved to the catalog. */

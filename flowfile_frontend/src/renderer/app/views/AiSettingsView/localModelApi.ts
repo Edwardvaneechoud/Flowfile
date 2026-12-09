@@ -5,6 +5,7 @@
 // GET-only) — the same pattern as services/aiStreamClient.ts.
 
 import { flowfileCorebaseURL } from "../../../config/constants";
+import { isSent, type Sent } from "../../features/ai/frame/sentLine";
 import authService from "../../services/auth.service";
 import axios from "../../services/axios.config";
 import { AI_DISABLED_DETAIL, AiDisabledError } from "./api";
@@ -211,6 +212,9 @@ export interface GenerateFlowResult {
   // ``mode="code"``: the FlowFrame script the nodes were built from, shown
   // in the chat bubble. ``null`` in the JSON modes and for an answer.
   code: string | null;
+  // The request's AI record and what it says was sent; null from an older core.
+  recordId: string | null;
+  sent: Sent | null;
 }
 
 export type GenerateFlowMode = "simple" | "one_shot" | "code";
@@ -239,6 +243,8 @@ interface PyGenerateFlowResult {
   diff_payload: Record<string, unknown> | null;
   answer?: string | null;
   code?: string | null;
+  record_id?: string | null;
+  sent?: unknown;
 }
 
 // POST /ai/generate — provider-agnostic whole-flow generation (the "Simple
@@ -255,6 +261,7 @@ export const generateFlow = async (
   provider: string,
   model: string | null = null,
   mode: GenerateFlowMode = "code",
+  sendValues?: boolean,
   maxTokens?: number | null,
 ): Promise<GenerateFlowResult> => {
   const response = await axios.post<PyGenerateFlowResult>("/ai/generate", {
@@ -264,6 +271,7 @@ export const generateFlow = async (
     model,
     mode,
     max_tokens: maxTokens ?? null,
+    ...(sendValues === undefined ? {} : { send_values: sendValues }),
   });
   const raw = response.data;
   return {
@@ -275,6 +283,8 @@ export const generateFlow = async (
     diffPayload: raw.diff_payload,
     answer: raw.answer ?? null,
     code: raw.code ?? null,
+    recordId: typeof raw.record_id === "string" ? raw.record_id : null,
+    sent: isSent(raw.sent) ? raw.sent : null,
   };
 };
 

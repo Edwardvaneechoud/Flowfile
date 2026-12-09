@@ -172,7 +172,15 @@
       </template>
 
       <template v-else>
-        <div class="dash-ai__result" data-testid="dashboard-ai-result">
+        <AiResultFrame
+          class="dash-ai__result"
+          data-testid="dashboard-ai-result"
+          state="done"
+          :record-id="result.page.answer?.recordId ?? null"
+          :model="result.page.answer?.model ?? null"
+          :sent="result.page.answer?.sent ?? null"
+          testid="dashboard-ai"
+        >
           <p class="dash-ai__headline">{{ headline }}</p>
           <p v-if="!result.page.grounded" class="dash-ai__hint">
             The text was written without numbers read from the data, so it describes the charts and
@@ -219,7 +227,7 @@
           <p class="dash-ai__hint">
             Undo takes the whole page back. The charts stay in the chart library either way.
           </p>
-        </div>
+        </AiResultFrame>
         <div class="dash-ai__actions">
           <el-button type="primary" data-testid="dashboard-ai-done" @click="close">Done</el-button>
         </div>
@@ -234,6 +242,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useAiDashboardStore, type CheckStatus } from "../../stores/ai-dashboard-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
 import {

@@ -153,6 +153,8 @@ export interface FixRunBody {
   node_id: number | null;
   provider: string;
   model: string | null;
+  /** The person's data switch: without it the error's text, which can quote values, is not sent. */
+  send_values: boolean;
 }
 
 /** What `POST /ai/agent/start` takes for the fix, besides the flow and the provider. */
@@ -171,6 +173,7 @@ export interface PasteFlowBody {
   flow_id: number | null;
   provider: string;
   model: string | null;
+  send_values: boolean;
 }
 
 export interface PasteFlowResult {

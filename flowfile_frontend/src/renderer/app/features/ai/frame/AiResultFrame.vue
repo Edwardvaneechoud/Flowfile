@@ -3,13 +3,10 @@
 // saying which model answered, what was sent, and Right / Not right.
 import { computed } from "vue";
 import type { AiVerdict } from "../../../api/ai.api";
-import {
-  LOCAL_PROVIDER_ID,
-  LOCAL_PROVIDER_LABEL,
-} from "../../../views/AiSettingsView/localModelApi";
 import AiNotSetUp from "./AiNotSetUp.vue";
 import VerdictThumbs from "./VerdictThumbs.vue";
 import { NOT_SET_UP_TEXT, aiErrorText, aiNotSetUp } from "./aiError";
+import { modelLine } from "./modelLine";
 import { sentLine, type Sent } from "./sentLine";
 
 export type AiResultState = "waiting" | "done" | "error" | "not-set-up";
@@ -29,6 +26,8 @@ const props = withDefaults(
     /** Empty when the slot shows its own waiting sign. */
     waitingText?: string;
     localAvailable?: boolean;
+    /** The staged change this answer made was accepted: said in place of the thumbs. */
+    change?: "accepted" | null;
   }>(),
   {
     recordId: null,
@@ -40,6 +39,7 @@ const props = withDefaults(
     testid: "ai",
     waitingText: "Working on it…",
     localAvailable: false,
+    change: null,
   },
 );
 const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
@@ -57,17 +57,12 @@ const errorText = computed(() =>
   typeof props.error === "string" && props.error ? props.error : aiErrorText(props.error),
 );
 
-const modelText = computed(() => {
-  const provider = props.model?.provider ?? null;
-  const name = props.model?.model ?? null;
-  const label = provider === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : provider;
-  if (name && label) return `Answered by ${name} (${label})`;
-  if (name || label) return `Answered by ${name ?? label}`;
-  return "";
-});
+const modelText = computed(() => modelLine(props.model));
 const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
 const hasFooter = computed(
-  () => shown.value === "done" && Boolean(modelText.value || sentText.value || props.recordId),
+  () =>
+    shown.value === "done" &&
+    Boolean(modelText.value || sentText.value || props.recordId || props.change),
 );
 </script>
 
@@ -98,8 +93,14 @@ const hasFooter = computed(
         modelText
       }}</span>
       <span v-if="sentText" class="ai-frame__sent" data-testid="ai-frame-sent">{{ sentText }}</span>
+      <span
+        v-if="change === 'accepted'"
+        class="ai-frame__thumbs ai-frame__change"
+        :data-testid="`${testid}-accepted`"
+        >Accepted</span
+      >
       <VerdictThumbs
-        v-if="recordId"
+        v-else-if="recordId"
         class="ai-frame__thumbs"
         :record-id="recordId"
         :verdict="verdict"

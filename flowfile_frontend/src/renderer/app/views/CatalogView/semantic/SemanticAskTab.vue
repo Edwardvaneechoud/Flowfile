@@ -63,7 +63,14 @@
           >
             <li v-for="n in otherNotes" :key="n">{{ n }}</li>
           </ul>
-          <p v-if="answer.query" class="note">Answered by {{ answerModel }}.</p>
+          <AiResultFrame
+            v-if="answer.query"
+            state="done"
+            :record-id="askAnswer?.recordId ?? null"
+            :model="askAnswer?.model ?? null"
+            :sent="askAnswer?.sent ?? null"
+            testid="ask"
+          />
         </template>
       </template>
       <template v-else>
@@ -296,8 +303,9 @@
 import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
 import AiNotSetUp from "../../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../../features/ai/frame/AiResultFrame.vue";
 import TaskModelPicker from "../../../components/ai/TaskModelPicker.vue";
-import { useSemanticAi } from "../../../composables/useSemanticAi";
+import { answerOf, useSemanticAi } from "../../../composables/useSemanticAi";
 import { SEMANTIC_ASK_SURFACE } from "../../../composables/useTaskModels";
 import { SemanticModelApi } from "../../../api/semanticModel.api";
 import { useSemanticModelStore } from "../../../stores/semantic-model-store";
@@ -343,11 +351,7 @@ const asking = ref(false);
 const answer = ref<SemanticAskOut | null>(null);
 const notSetUp = ref(false);
 const aiReady = computed(() => usable.value && !notSetUp.value);
-const answerModel = computed(() => {
-  const a = answer.value;
-  if (!a) return "";
-  return a.model ? `${a.model} (${a.provider})` : a.provider;
-});
+const askAnswer = computed(() => (answer.value ? answerOf(answer.value) : null));
 
 const readAs = computed(() => answer.value?.notes.find((n) => n.startsWith("Read as:")) ?? "");
 const otherNotes = computed(() => (answer.value?.notes ?? []).filter((n) => n !== readAs.value));

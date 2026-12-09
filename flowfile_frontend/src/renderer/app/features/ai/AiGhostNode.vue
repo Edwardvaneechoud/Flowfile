@@ -24,6 +24,10 @@
     <div v-else-if="aiDisabled" class="ai-ghost-empty">
       AI features are disabled. Ask an admin to enable them in settings.
     </div>
+    <div v-else-if="lastError !== null" class="ai-ghost-empty">
+      <AiNotSetUp v-if="aiNotSetUp(lastError)" compact />
+      <span v-else>{{ aiErrorText(lastError) }}</span>
+    </div>
     <div v-else-if="degradedReason !== null" class="ai-ghost-empty">
       {{ degradedMessage }}
     </div>
@@ -45,6 +49,7 @@
           {{ suggestion.description }}
         </p>
       </li>
+      <li v-if="modelText" class="ai-ghost-model" data-testid="ghost-model">{{ modelText }}</li>
     </ul>
   </div>
 </template>
@@ -52,6 +57,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 
+import AiNotSetUp from "./frame/AiNotSetUp.vue";
+import { aiErrorText, aiNotSetUp } from "./frame/aiError";
+import { modelLine } from "./frame/modelLine";
 import { useGhostNodeSuggestions } from "./useGhostNodeSuggestions";
 
 interface Props {
@@ -70,6 +78,8 @@ const isLoading = computed(() => props.composable.isLoading.value);
 const aiDisabled = computed(() => props.composable.aiDisabled.value);
 const degradedReason = computed(() => props.composable.degradedReason.value);
 const suggestions = computed(() => props.composable.suggestions.value);
+const lastError = computed(() => props.composable.lastError.value);
+const modelText = computed(() => modelLine(props.composable.answeredBy.value, "Suggested"));
 
 const anchorX = computed(() => props.composable.anchor.value?.screenX ?? 0);
 const anchorY = computed(() => props.composable.anchor.value?.screenY ?? 0);
@@ -240,5 +250,12 @@ const onAccept = async (index: number): Promise<void> => {
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
   line-height: 1.4;
+}
+
+.ai-ghost-model {
+  padding: 4px 8px 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+  list-style: none;
 }
 </style>

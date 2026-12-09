@@ -13,9 +13,11 @@
 import { computed } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
+import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import AiResultFrame from "./frame/AiResultFrame.vue";
 
 // `isRunning` lets the parent flag the *active* run so the thinking dots
 // render inside the card (at the end of the body) instead of as a
@@ -39,6 +41,28 @@ const startedAtLabel = computed<string>(() => {
   } catch {
     return "";
   }
+});
+
+// The run's end (its change staged, or a question back): its AI record, the model it was started
+// with, and whether its change was accepted.
+const diffStore = useAiDiffStore();
+const completed = computed(() => {
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const { kind, payload } = props.events[i];
+    if (kind === "complete" || kind === "awaiting_user_input") return payload;
+  }
+  return null;
+});
+const frame = computed(() => {
+  const end = completed.value;
+  if (!end) return null;
+  const by = end.answered_by as { provider?: string | null; model?: string | null } | undefined;
+  const diffId = typeof end.diff_id === "string" ? end.diff_id : null;
+  return {
+    recordId: typeof end.record_id === "string" ? end.record_id : null,
+    model: by ? { provider: by.provider ?? null, model: by.model ?? null } : null,
+    change: diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null,
+  };
 });
 
 const startedAtTooltip = computed<string>(() => {
@@ -73,7 +97,15 @@ const startedAtTooltip = computed<string>(() => {
            <summary> already announce the toggle to screen readers. -->
       <span class="ai-agent-run__toggle-hint" aria-hidden="true" />
     </summary>
-    <div class="ai-agent-run__body">
+    <AiResultFrame
+      class="ai-agent-run__body"
+      :state="frame ? 'done' : 'waiting'"
+      waiting-text=""
+      :record-id="frame?.recordId ?? null"
+      :model="frame?.model ?? null"
+      :change="frame?.change ?? null"
+      testid="agent-run"
+    >
       <AiAgentEvent
         v-for="(event, idx) in events"
         :key="`${event.kind}-${idx}-${event.at}`"
@@ -82,7 +114,7 @@ const startedAtTooltip = computed<string>(() => {
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
       </div>
-    </div>
+    </AiResultFrame>
   </details>
 </template>
 

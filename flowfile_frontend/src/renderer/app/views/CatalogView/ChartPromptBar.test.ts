@@ -23,6 +23,10 @@ const mocks = vi.hoisted(() => ({
   ai: { aiDisabled: false, hasConfiguredProvider: true, sendsData: true },
 }));
 
+vi.mock("../AiSettingsView/localModelApi", () => ({
+  LOCAL_PROVIDER_ID: "local",
+  LOCAL_PROVIDER_LABEL: "On-device AI",
+}));
 vi.mock("../../api/ai.api", () => ({
   AiDisabledError: class AiDisabledError extends Error {},
   generateChart: mocks.generateChart,

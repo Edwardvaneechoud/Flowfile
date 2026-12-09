@@ -69,4 +69,25 @@ describe("AiResultFrame", () => {
     );
     expect(done.querySelector("[data-testid='answer-right']")).not.toBeNull();
   });
+
+  it("names the model without a record and offers no thumbs; an accepted change says so", async () => {
+    const unrecorded = await mountFrame({
+      state: "done",
+      testid: "chart",
+      model: { provider: "openai", model: "gpt-6-luna" },
+    });
+    expect(text(unrecorded.querySelector("[data-testid='ai-frame-model']"))).toBe(
+      "Answered by gpt-6-luna (openai)",
+    );
+    expect(unrecorded.querySelector("[data-testid='chart-right']")).toBeNull();
+
+    const accepted = await mountFrame({
+      state: "done",
+      recordId: "r2",
+      testid: "agent-run",
+      change: "accepted",
+    });
+    expect(text(accepted.querySelector("[data-testid='agent-run-accepted']"))).toBe("Accepted");
+    expect(accepted.querySelector("[data-testid='agent-run-right']")).toBeNull();
+  });
 });

@@ -12,10 +12,13 @@ import {
   streamLineageQuestion,
   streamRunFailureExplanation,
   type ChatMessageBody,
+  type AiVerdict,
   type InlineActionType,
   type RouteHistoryEntry,
 } from "../api/ai.api";
+import type { StreamDone } from "../services/aiStreamClient";
 import { aiErrorText } from "../features/ai/frame/aiError";
+import type { Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { generateFlow, isGenerateFlowFailure } from "../views/AiSettingsView/localModelApi";
@@ -62,6 +65,11 @@ export interface ChatMessage {
   answeredBy?: { provider: string | null; model: string | null } | null;
   /** Whether the reply's request carried the open flow, which sends names, types and node settings. */
   sentFlow?: boolean;
+  /** The reply's AI record, when core keeps one, and what it says was sent. */
+  recordId?: string | null;
+  sent?: Sent | null;
+  verdict?: AiVerdict | null;
+  verdictNote?: string | null;
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
@@ -150,6 +158,20 @@ export const useAiStore = defineStore("ai", () => {
 
   // ----- messages -----
   const messages = ref<ChatMessage[]>([]);
+
+  /** Keep a reply's record and what was sent, from its stream's last event. */
+  const keepRecord = (message: ChatMessage, done: StreamDone): void => {
+    if (done.recordId) message.recordId = done.recordId;
+    if (done.sent) message.sent = done.sent;
+  };
+
+  /** Keep the verdict core accepted on a reply, so it shows again after a reload. */
+  const keepVerdict = (messageId: number, verdict: AiVerdict, note: string | null): void => {
+    const message = messages.value.find((m) => m.id === messageId);
+    if (!message) return;
+    message.verdict = verdict;
+    message.verdictNote = note;
+  };
 
   /** Add turns to the chat trail from outside the store; ids come from the store's own counter. */
   const appendMessages = (...turns: Pick<ChatMessage, "role" | "content">[]): void => {
@@ -402,13 +424,16 @@ export const useAiStore = defineStore("ai", () => {
   // streaming/abort lifecycle.
   interface StreamedSurfaceOptions {
     userVisibleText: string;
+    /** The task whose model the request takes (Settings, AI). */
+    surface: string;
     streamFn: (
       handlers: {
         onChunk: (delta: string) => void;
-        onDone: () => void;
+        onDone: (finishReason: string, done: StreamDone) => void;
         onError: (message: string) => void;
       },
       signal: AbortSignal,
+      pick: { provider: string; model: string | null; send_values: boolean },
     ) => Promise<void>;
     /** Optional post-success side effect; receives the final assistant text. */
     onSuccess?: (finalContent: string) => void;
@@ -423,7 +448,8 @@ export const useAiStore = defineStore("ai", () => {
       // ``sendMessage``.
       return;
     }
-    if (settings.selectedProvider === null) {
+    const { provider, model, send_values } = settings.requestFor(opts.surface);
+    if (provider === null) {
       streamError.value = "Pick a provider first.";
       streamingState.value = "error";
       return;
@@ -441,7 +467,7 @@ export const useAiStore = defineStore("ai", () => {
       role: "assistant",
       content: "",
       pending: true,
-      answeredBy: { provider: settings.selectedProvider, model: settings.selectedModel },
+      answeredBy: { provider, model },
       sentFlow: true,
     };
     messages.value.push(userMessage, assistantPlaceholder);
@@ -459,8 +485,9 @@ export const useAiStore = defineStore("ai", () => {
           onChunk: (delta) => {
             reactivePlaceholder.content += delta;
           },
-          onDone: () => {
+          onDone: (_finish, done) => {
             reactivePlaceholder.pending = false;
+            keepRecord(reactivePlaceholder, done);
             streamingState.value = "idle";
             if (opts.onSuccess) {
               opts.onSuccess(reactivePlaceholder.content);
@@ -475,6 +502,7 @@ export const useAiStore = defineStore("ai", () => {
           },
         },
         activeAbort.signal,
+        { provider, model, send_values },
       );
       reactivePlaceholder.pending = false;
       if (streamingState.value === "streaming") {
@@ -506,7 +534,8 @@ export const useAiStore = defineStore("ai", () => {
   // the user message itself) and ``undoPromotion`` (where the user
   // message is already in history from the original promoted send).
   const _openChatStream = async (): Promise<void> => {
-    if (settings.selectedProvider === null) {
+    const { provider, model, send_values } = settings.requestFor("chat");
+    if (provider === null) {
       streamError.value = "Pick a provider first.";
       streamingState.value = "error";
       return;
@@ -517,7 +546,7 @@ export const useAiStore = defineStore("ai", () => {
       role: "assistant",
       content: "",
       pending: true,
-      answeredBy: { provider: settings.selectedProvider, model: settings.selectedModel },
+      answeredBy: { provider, model },
     };
     messages.value.push(assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -566,8 +595,9 @@ export const useAiStore = defineStore("ai", () => {
     try {
       await streamChat(
         {
-          provider: settings.selectedProvider!,
-          model: settings.selectedModel,
+          provider,
+          model,
+          send_values,
           messages: wireMessages,
           flow_id: activeFlowId,
           selected_node_ids: selectedNodeIds.length > 0 ? selectedNodeIds : null,
@@ -578,8 +608,9 @@ export const useAiStore = defineStore("ai", () => {
           onChunk: (delta) => {
             reactivePlaceholder.content += delta;
           },
-          onDone: () => {
+          onDone: (_finish, done) => {
             reactivePlaceholder.pending = false;
+            keepRecord(reactivePlaceholder, done);
             streamingState.value = "idle";
             // Chat reply finished. Mark this as the most-recent
             // interaction so the next ``_dispatchPromotedAgent`` call
@@ -685,8 +716,7 @@ export const useAiStore = defineStore("ai", () => {
         settings.selectedAgentSurface === "agent_live"
           ? "agent_staged"
           : settings.selectedAgentSurface,
-      provider: settings.selectedProvider ?? "anthropic",
-      model: settings.selectedModel ?? null,
+      ...agentPick(),
       skip_plan: skipPlan,
       verify_plan_completion: settings.verifyPlanCompletion,
       selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
@@ -706,6 +736,12 @@ export const useAiStore = defineStore("ai", () => {
   // ``messages`` is *the same* as ``text``. Strip it from the
   // transcript so the prompt doesn't render *"User: Can you implement?"*
   // in the body *and* repeat it in the *"User's latest message"* tail.
+  /** The agent's provider, model and the data switch (Settings, AI: Agent). */
+  const agentPick = (): { provider: string; model: string | null; send_values: boolean } => {
+    const { provider, model, send_values } = settings.requestFor("agent");
+    return { provider: provider ?? "anthropic", model, send_values };
+  };
+
   const _PROMOTED_AGENT_TURN_CAP = 2_000;
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
   const _buildPromotedAgentPrompt = (text: string): string => {
@@ -746,7 +782,8 @@ export const useAiStore = defineStore("ai", () => {
     const text = rawText.trim();
     if (!text) return;
     if (streamingState.value === "streaming") return;
-    if (settings.selectedProvider === null) {
+    const chatPick = settings.requestFor("chat");
+    if (chatPick.provider === null) {
       streamError.value = "Pick a provider first.";
       streamingState.value = "error";
       return;
@@ -817,8 +854,9 @@ export const useAiStore = defineStore("ai", () => {
       try {
         const result = await routeMessage({
           message: text,
-          provider: settings.selectedProvider,
-          model: settings.selectedModel,
+          provider: chatPick.provider,
+          model: chatPick.model,
+          send_values: chatPick.send_values,
           history: classifierHistory.length > 0 ? classifierHistory : undefined,
         });
         if (result.verdict === "agent") {
@@ -905,13 +943,13 @@ export const useAiStore = defineStore("ai", () => {
 
     await _runStreamedChatSurface({
       userVisibleText,
-      streamFn: (handlers, signal) =>
+      surface: "assistant_fix",
+      streamFn: (handlers, signal, pick) =>
         streamRunFailureExplanation(
           {
             flow_id: flowId,
             node_id: nodeId,
-            provider: settings.selectedProvider!,
-            model: settings.selectedModel,
+            ...pick,
             error_message: trimmedError || null,
           },
           handlers,
@@ -931,12 +969,12 @@ export const useAiStore = defineStore("ai", () => {
 
     await _runStreamedChatSurface({
       userVisibleText,
-      streamFn: (handlers, signal) =>
+      surface: "docgen",
+      streamFn: (handlers, signal, pick) =>
         streamGenerateDocumentation(
           {
             flow_id: flowId,
-            provider: settings.selectedProvider!,
-            model: settings.selectedModel,
+            ...pick,
           },
           handlers,
           signal,
@@ -961,14 +999,14 @@ export const useAiStore = defineStore("ai", () => {
 
     await _runStreamedChatSurface({
       userVisibleText,
-      streamFn: (handlers, signal) =>
+      surface: "explain",
+      streamFn: (handlers, signal, pick) =>
         streamInlineAction(
           {
             flow_id: flowId,
             node_id: nodeId,
             action,
-            provider: settings.selectedProvider!,
-            model: settings.selectedModel,
+            ...pick,
           },
           handlers,
           signal,
@@ -1004,7 +1042,8 @@ export const useAiStore = defineStore("ai", () => {
     let failed = 0;
     let aborted = false;
 
-    if (settings.selectedProvider === null) {
+    const { provider, model, send_values } = settings.requestFor("explain");
+    if (provider === null) {
       streamError.value = "Pick a provider first.";
       streamingState.value = "error";
       return { succeeded, failed: nodeIds.length, aborted: false };
@@ -1032,8 +1071,9 @@ export const useAiStore = defineStore("ai", () => {
             flow_id: flowId,
             node_id: nodeId,
             action: "add_description",
-            provider: settings.selectedProvider,
-            model: settings.selectedModel,
+            provider,
+            model,
+            send_values,
           },
           {
             onChunk: (delta) => {
@@ -1106,13 +1146,13 @@ export const useAiStore = defineStore("ai", () => {
 
     await _runStreamedChatSurface({
       userVisibleText,
-      streamFn: (handlers, signal) =>
+      surface: "lineage",
+      streamFn: (handlers, signal, pick) =>
         streamLineageQuestion(
           {
             flow_id: flowId,
             question: trimmedQuestion,
-            provider: settings.selectedProvider!,
-            model: settings.selectedModel,
+            ...pick,
             focus_node_id: focusNodeId ?? null,
           },
           handlers,
@@ -1131,7 +1171,8 @@ export const useAiStore = defineStore("ai", () => {
     const text = rawText.trim();
     if (!text) return;
     if (streamingState.value === "streaming") return;
-    if (settings.selectedProvider === null) {
+    const { provider, model, send_values } = settings.requestFor("simple_build");
+    if (provider === null) {
       streamError.value = "Pick a provider first.";
       streamingState.value = "error";
       return;
@@ -1156,6 +1197,7 @@ export const useAiStore = defineStore("ai", () => {
       role: "assistant",
       content: "",
       pending: true,
+      answeredBy: { provider, model },
     };
     messages.value.push(userMessage, assistantPlaceholder);
     const reactivePlaceholder = messages.value[messages.value.length - 1];
@@ -1166,11 +1208,14 @@ export const useAiStore = defineStore("ai", () => {
       const result = await generateFlow(
         flowId,
         text,
-        settings.selectedProvider,
-        settings.selectedModel,
+        provider,
+        model,
         settings.simpleBuildOutput === "json" ? "simple" : "code",
+        send_values,
       );
       reactivePlaceholder.pending = false;
+      reactivePlaceholder.recordId = result.recordId;
+      if (result.sent) reactivePlaceholder.sent = result.sent;
       streamingState.value = "idle";
       if (result.answer !== null || result.diffId === null) {
         // Not a pipeline description — the model replied instead of building.
@@ -1258,6 +1303,7 @@ export const useAiStore = defineStore("ai", () => {
     openAiDrawer,
     clearMessages,
     appendMessages,
+    keepVerdict,
     setPageContext,
     // Exposed so ai-agent-store's status watcher can flip it to
     // "agent" when a run terminates.

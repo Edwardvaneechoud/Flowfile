@@ -11,7 +11,8 @@
 
 import { computed } from "vue";
 
-import type { ChatMessage } from "../../stores/ai-store";
+import { useAiStore, type ChatMessage } from "../../stores/ai-store";
+import type { AiVerdict } from "../../api/ai.api";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
@@ -56,8 +57,10 @@ const frameState = computed(() => {
   return props.message.error ? "error" : "done";
 });
 
-// A reply sent with the open flow carries its names, types and node settings; without one, only the chat.
+// What core's record says was sent; else a reply sent with the open flow carries its names, types and
+// node settings, and one without it only the chat.
 const sent = computed<Sent | null>(() => {
+  if (props.message.sent) return props.message.sent;
   if (props.message.sentFlow === undefined) return null;
   return props.message.sentFlow
     ? {
@@ -70,6 +73,10 @@ const sent = computed<Sent | null>(() => {
       }
     : { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
 });
+
+const judged = (verdict: AiVerdict, note: string | null): void => {
+  useAiStore().keepVerdict(props.message.id, verdict, note);
+};
 
 // Assistant content rendered as sanitised HTML via the shared helper —
 // see `lib/markdown.ts`: no images, no raw HTML, links as text.
@@ -129,7 +136,13 @@ const timeTooltip = computed<string>(() => {
               error: message.error ?? null,
               model: message.answeredBy ?? null,
               sent,
+              recordId: message.recordId ?? null,
+              verdict: message.verdict ?? null,
+              note: message.verdictNote ?? null,
+              change: message.buildAdded ? 'accepted' : null,
+              testid: 'chat',
               waitingText: '',
+              onJudged: judged,
             }
           : {}
       "

@@ -148,6 +148,8 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   const loading = ref(false);
   const error = ref<DiffStoreError | null>(null);
   const lastApplyResult = ref<AcceptDiffResponse | null>(null);
+  // Changes accepted in this session, so the run that staged one says so instead of asking for a verdict.
+  const acceptedDiffIds = ref<string[]>([]);
   // Transient banner shown after the backend reports the diff is gone (404)
   // — auto-dismisses after ``STALE_NOTICE_TIMEOUT_MS`` so it doesn't
   // accumulate across sessions. The user can also dismiss it manually via
@@ -294,6 +296,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     try {
       const response = await acceptDiff(diff.diff_id, { flow_id: diff.flow_id }, controller.signal);
       lastApplyResult.value = response;
+      acceptedDiffIds.value = [...acceptedDiffIds.value, diff.diff_id];
       currentDiff.value = null;
       // Mirror the accept decision in the chat trail so the user can see the
       // history of what they decided alongside the agent's outputs. Counts
@@ -418,6 +421,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     loading,
     error,
     lastApplyResult,
+    acceptedDiffIds,
     staleNotice,
     // actions
     stage,

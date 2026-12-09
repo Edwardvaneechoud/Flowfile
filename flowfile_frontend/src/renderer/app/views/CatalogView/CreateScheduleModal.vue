@@ -184,6 +184,14 @@
           </el-button>
         </div>
 
+        <AiResultFrame
+          v-if="cron.frequency === 'custom' && aiAnswer"
+          state="done"
+          :record-id="aiAnswer.recordId"
+          :model="aiAnswer.model"
+          :sent="aiAnswer.sent"
+          testid="cron"
+        />
         <AiNotSetUp v-if="cron.frequency === 'custom' && aiNotReady" compact />
         <div
           v-if="cron.frequency === 'custom'"
@@ -391,6 +399,8 @@ import { useNotificationsStore } from "../../stores/notifications-store";
 import { channelTypeLabel } from "./catalog-formatters";
 import { generateCronExpression } from "../../api/ai.api";
 import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
+import type { Sent } from "../../features/ai/frame/sentLine";
 import { aiErrorText, aiNotSetUp } from "../../features/ai/frame/aiError";
 import { CatalogApi } from "../../api/catalog.api";
 import ScheduleBackendSelect from "./components/ScheduleBackendSelect.vue";
@@ -450,6 +460,12 @@ const aiDescription = ref("");
 const aiGenerating = ref(false);
 const aiError = ref<string | null>(null);
 const aiNotReady = ref(false);
+// The last expression's record and model, for the frame under the field.
+const aiAnswer = ref<{
+  recordId: string | null;
+  model: { provider: string | null; model: string | null };
+  sent: Sent | null;
+} | null>(null);
 
 const form = ref<{
   registration_id: number | null;
@@ -632,14 +648,15 @@ async function generateCron() {
   aiGenerating.value = true;
   aiError.value = null;
   aiNotReady.value = false;
+  aiAnswer.value = null;
   try {
-    // Cron-from-text is a simple surface — resolveSurface routes it to the
-    // simple tier when the user has split models on, else the main selection.
-    const { provider, model } = aiSettings.resolveSurface("cron");
+    // The Schedules model (Settings, AI), else the main pick; and the person's data switch.
+    const { provider, model, send_values } = aiSettings.requestFor("cron");
     const request = {
       description,
       provider: provider ?? undefined,
       model,
+      sendValues: send_values,
     };
     let resp = await generateCronExpression(request);
     // A cold first call can time out while the provider SDK imports; that attempt
@@ -655,6 +672,11 @@ async function generateCron() {
       return;
     }
     cron.value.expression = resp.cronExpression;
+    aiAnswer.value = {
+      recordId: resp.recordId ?? null,
+      model: { provider, model },
+      sent: resp.sent ?? null,
+    };
   } catch (err) {
     if (aiNotSetUp(err)) aiNotReady.value = true;
     else aiError.value = aiErrorText(err, "Couldn't reach the AI service. Try again.");

@@ -17,6 +17,7 @@ import AiMentionAutocomplete from "./AiMentionAutocomplete.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import { isAgentEventHidden } from "./argSummary";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
+import AiResultFrame from "./frame/AiResultFrame.vue";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
 
 const aiStore = useAiStore();
@@ -264,11 +265,9 @@ const handleSend = async (): Promise<void> => {
     // the first-message-of-session case).
     const promptWithHistory = aiStore.buildAgentPromptWithHistory(text);
 
-    // Forward the model the user picked verbatim. If the picker has
-    // a value, that's the user's choice and the backend honours it.
-    // If it's null (no picker rendered, no manual selection), the
-    // backend's surface-aware routing picks a tool-capable model from
-    // ``Provider.surface_models[surface]``.
+    // The agent's own model (Settings, AI), else the main pick; a null model lets the
+    // backend pick a tool-capable one from ``Provider.surface_models[surface]``.
+    const agentPick = aiSettings.requestFor("agent");
     await agentStore.start({
       flow_id: flowId,
       prompt: promptWithHistory,
@@ -277,8 +276,9 @@ const handleSend = async (): Promise<void> => {
       // ``agent_live`` (REPL-style; applies each step live) and
       // ``agent_complex`` (single-shot full catalog) are opt-ins.
       surface: aiSettings.selectedAgentSurface,
-      provider: aiSettings.selectedProvider ?? "anthropic",
-      model: aiSettings.selectedModel ?? null,
+      provider: agentPick.provider ?? "anthropic",
+      model: agentPick.model,
+      send_values: agentPick.send_values,
       // Opt-in verify-completion gate. Default off; toggled on the same
       // settings page so a multi-step plan that ends prematurely gets one
       // auto-correction round.
@@ -856,7 +856,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             </p>
           </div>
           <p class="ai-assistant__settings-hint">
-            Applies to every AI feature, not just this chat.
+            Applies to every AI feature that has no model of its own in Settings, AI.
           </p>
           <!-- Footer link: the full settings page — API keys, per-task
                models, agent variant and verification, on-device AI. -->
@@ -1091,6 +1091,12 @@ const showStandaloneThinking = computed<boolean>(() => {
              the first event arrives). Once events stream in, the
              dots move *inside* the active run's card so the user
              doesn't see two separate "the agent is busy" indicators. -->
+        <AiResultFrame
+          v-if="agentStore.status === 'failed' && agentStore.error"
+          state="error"
+          :error="agentStore.error"
+          data-testid="agent-refused"
+        />
         <div v-if="showStandaloneThinking" class="ai-assistant__thinking">
           <AiAvatar size="md" />
           <span class="ai-assistant__thinking-role">Agent</span>

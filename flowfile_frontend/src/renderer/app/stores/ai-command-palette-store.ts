@@ -47,6 +47,8 @@ export interface SubmitOptions {
   model?: string | null;
   selectedNodeIds?: number[];
   insertionContext?: CommandPaletteInsertionContext | null;
+  /** The person's data switch. */
+  sendValues?: boolean;
 }
 
 export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
@@ -126,6 +128,7 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
       model: options.model ?? null,
       selectedNodeIds: options.selectedNodeIds,
       insertionContext: options.insertionContext ?? null,
+      ...(options.sendValues === undefined ? {} : { sendValues: options.sendValues }),
     };
 
     let response: CommandPaletteResponse | null = null;

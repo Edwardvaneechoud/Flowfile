@@ -9,6 +9,7 @@ import { useAiStore } from "../../stores/ai-store";
 import { useAssistantFixStore } from "../../stores/assistant-fix-store";
 import { useResultsStore } from "../../stores/results-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
+import { isSent } from "../ai/frame/sentLine";
 
 const props = defineProps<{ flowId: number }>();
 const emit = defineEmits<{ (e: "started"): void }>();
@@ -133,6 +134,7 @@ const judged = (value: Verdict, note: string | null): void => {
       state="done"
       :record-id="fix.explained ? (fix.task?.id ?? null) : null"
       :model="fix.task ? { provider: fix.task.provider, model: fix.task.model } : null"
+      :sent="fix.task && isSent(fix.task.sent) ? fix.task.sent : null"
       :verdict="fix.task?.verdict?.verdict ?? null"
       :note="fix.task?.verdict?.note ?? null"
       testid="fix-run"

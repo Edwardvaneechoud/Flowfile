@@ -28,6 +28,10 @@ vi.mock("../../api/ai.api", () => ({
   writeDashboardStory: mocks.writeDashboardStory,
 }));
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: {} }));
+vi.mock("../AiSettingsView/localModelApi", () => ({
+  LOCAL_PROVIDER_ID: "local",
+  LOCAL_PROVIDER_LABEL: "On-device AI",
+}));
 vi.mock("../../composables/useGraphicWalkerCompute", () => ({ useGraphicWalkerCompute: vi.fn() }));
 vi.mock("./aiDashboardCharts", () => ({ createChartConverter: () => mocks.convert }));
 vi.mock("../../stores/ai-settings-store", () => ({

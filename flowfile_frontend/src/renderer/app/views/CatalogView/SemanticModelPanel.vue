@@ -114,6 +114,14 @@
         </div>
         <template v-if="warningsRun === activity.last?.finished_at">
           <p v-for="line in suggestWarnings" :key="line" class="note suggest-warning">{{ line }}</p>
+          <AiResultFrame
+            v-if="draftAnswer"
+            state="done"
+            :record-id="draftAnswer.recordId"
+            :model="draftAnswer.model"
+            :sent="draftAnswer.sent"
+            testid="draft"
+          />
         </template>
       </div>
 
@@ -174,8 +182,9 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Component } from "vue";
 import { ElMessage } from "element-plus";
 import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import { SUGGEST_BUSY_TEXT, useSemanticActivity } from "../../composables/useSemanticActivity";
-import { useSemanticAi } from "../../composables/useSemanticAi";
+import { answerOf, useSemanticAi, type SemanticAnswer } from "../../composables/useSemanticAi";
 import { countsText, ruleCounts } from "../../composables/useSemanticSuggest";
 import { SEMANTIC_SUGGEST_SURFACE } from "../../composables/useTaskModels";
 import { useCatalogStore } from "../../stores/catalog-store";
@@ -233,6 +242,8 @@ const started = ref(false);
 const suggesting = ref(false);
 const suggestWarnings = ref<string[]>([]);
 const warningsRun = ref<string | null>(null);
+// The AI draft behind the last result: its record and the model that wrote it.
+const draftAnswer = ref<SemanticAnswer | null>(null);
 const statusText = computed(
   () => statusLine.value || (suggesting.value ? "Suggesting a model…" : ""),
 );
@@ -321,6 +332,7 @@ async function suggest(withNewModel = false) {
   suggesting.value = true;
   suggestWarnings.value = [];
   warningsRun.value = null;
+  draftAnswer.value = null;
   const useAi = usable.value;
   try {
     const out = await track(async (): Promise<SuggestOut | SemanticDraftOut> => {
@@ -333,6 +345,7 @@ async function suggest(withNewModel = false) {
     });
     const ready = withNewModel ? ["AI on this computer is ready and wrote the descriptions."] : [];
     suggestWarnings.value = [...ready, ...warningsFor(out)];
+    draftAnswer.value = "provider" in out ? answerOf(out) : null;
     warningsRun.value = activity.last?.finished_at ?? null;
     if (!activity.last?.finished_at) ElMessage.success(summarize(out));
     openTab("review");

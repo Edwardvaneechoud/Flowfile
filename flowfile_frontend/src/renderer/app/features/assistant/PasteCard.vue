@@ -11,6 +11,7 @@ import { useAiStore } from "../../stores/ai-store";
 import { useAssistantPasteStore } from "../../stores/assistant-paste-store";
 import { useFlowStore } from "../../stores/flow-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
+import { isSent } from "../ai/frame/sentLine";
 
 const emit = defineEmits<{ (e: "staged"): void }>();
 
@@ -139,6 +140,7 @@ const judged = (value: Verdict, note: string | null): void => {
         state="done"
         :record-id="pasteStore.task.id"
         :model="{ provider: pasteStore.task.provider, model: pasteStore.task.model }"
+        :sent="isSent(pasteStore.task.sent) ? pasteStore.task.sent : null"
         :verdict="pasteStore.task.verdict?.verdict ?? null"
         :note="pasteStore.task.verdict?.note ?? null"
         testid="paste"

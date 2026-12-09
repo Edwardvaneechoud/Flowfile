@@ -291,6 +291,14 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     return { provider: selectedProvider.value, model: selectedModel.value };
   };
 
+  /** What a request for one task carries: its provider and model, and the person's data switch. */
+  const requestFor = (
+    surface: string,
+  ): { provider: string | null; model: string | null; send_values: boolean } => ({
+    ...resolveSurface(surface),
+    send_values: sendsData.value,
+  });
+
   /** Rewrite each task pick's model; the map is replaced only when one changed. */
   const _updateTaskModels = (model: (pick: SurfaceModel) => string | null): void => {
     const entries = Object.entries(surfaceModels.value);
@@ -361,6 +369,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     setSelectedProvider,
     setSelectedModel,
     resolveSurface,
+    requestFor,
     setSurfaceModel,
     setShareData,
     setSelectedAgentSurface,

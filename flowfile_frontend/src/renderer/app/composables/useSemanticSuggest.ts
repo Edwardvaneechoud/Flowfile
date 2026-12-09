@@ -10,7 +10,7 @@ import {
   type SuggestOut,
 } from "../types/semantic.types";
 import { SUGGEST_BUSY_TEXT, useSemanticActivity } from "./useSemanticActivity";
-import { useSemanticAi } from "./useSemanticAi";
+import { answerOf, useSemanticAi, type SemanticAnswer } from "./useSemanticAi";
 import { SEMANTIC_SUGGEST_SURFACE } from "./useTaskModels";
 
 /** What one suggest press ended in, worded for a person: nothing in it is live yet. */
@@ -20,6 +20,8 @@ export interface SuggestOutcome {
   notes: string[];
   skipped: SemanticSuggestionSkipped[];
   warn: boolean;
+  /** The AI's part, when it answered: shown in the frame with its record. */
+  answer?: SemanticAnswer | null;
 }
 
 type Counts = Partial<Record<SemanticSuggestKind, number>>;
@@ -117,7 +119,14 @@ function describeAiOutcome(out: SemanticSuggestRequestOut): SuggestOutcome {
       `${out.withheld_columns} confidential column${out.withheld_columns === 1 ? " was" : "s were"} sent by name and type only.`,
     );
   }
-  return { line, proposed: out.proposed.length, notes, skipped: out.skipped, warn };
+  return {
+    line,
+    proposed: out.proposed.length,
+    notes,
+    skipped: out.skipped,
+    warn,
+    answer: answerOf(out),
+  };
 }
 
 /** The result of a tab's "Suggest …" press: the rules' part plus, when it ran, the AI's. */
@@ -156,7 +165,14 @@ function describeScopedOutcome(
   } else {
     line = `Nothing new to suggest: every ${kindsText(kinds, true)} ${who} found is already in the model.`;
   }
-  return { line, proposed: total, notes, skipped: ai?.skipped ?? [], warn };
+  return {
+    line,
+    proposed: total,
+    notes,
+    skipped: ai?.skipped ?? [],
+    warn,
+    answer: ai ? answerOf(ai) : null,
+  };
 }
 
 /** One suggest surface's state: the header box's request in words, or a tab's scoped "Suggest …" press. */

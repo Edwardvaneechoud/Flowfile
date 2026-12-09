@@ -23,6 +23,7 @@
 // per-test isolation.
 
 import { scopedKey } from "../../config/basePath";
+import { isSent } from "../features/ai/frame/sentLine";
 import type { ChatMessage } from "./ai-store";
 
 export const PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v1");
@@ -174,7 +175,26 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
     content: obj.content,
     pending: false,
     error: typeof obj.error === "string" ? obj.error : null,
+    ...answerFields(obj),
   };
+};
+
+/** Which model answered, what was sent and the AI record of a reply, kept when they are well formed. */
+const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
+  const out: Partial<ChatMessage> = {};
+  const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
+  if (by && typeof by === "object") {
+    out.answeredBy = {
+      provider: typeof by.provider === "string" ? by.provider : null,
+      model: typeof by.model === "string" ? by.model : null,
+    };
+  }
+  if (typeof obj.sentFlow === "boolean") out.sentFlow = obj.sentFlow;
+  if (typeof obj.recordId === "string") out.recordId = obj.recordId;
+  if (isSent(obj.sent)) out.sent = obj.sent;
+  if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
+  if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
+  return out;
 };
 
 /** Pick the settings fields out of a parsed payload, validating each one.
