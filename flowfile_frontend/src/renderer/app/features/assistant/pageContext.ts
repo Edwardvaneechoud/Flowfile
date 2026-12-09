@@ -2,12 +2,13 @@
 // Send is pressed. Each item shows as a removable chip; the server checks every one again.
 import type { SearchKind } from "../../types/search.types";
 import { ID_PATTERN, type CatalogSelectionKey } from "../../views/CatalogView/catalogLastLocation";
-import { resourceUri } from "../search/resourceUri";
+
+export type RefKind = Exclude<SearchKind, "column">;
 
 export type PageContextItem =
   | { kind: "flow"; key: string; label: string; flowId: number }
   | { kind: "nodes"; key: string; label: string; flowId: number; nodeIds: number[] }
-  | { kind: "ref"; key: string; label: string; uri: string };
+  | { kind: "ref"; key: string; label: string; refKind: RefKind; id: string };
 
 export interface PageState {
   routeName: string | null;
@@ -18,8 +19,6 @@ export interface PageState {
   /** The canvas's selected nodes and the node open in its settings drawer. */
   nodes: { id: number; label: string | null }[];
 }
-
-type RefKind = Exclude<SearchKind, "column">;
 
 // The words a chip shows until its check answers the item's name.
 export const KIND_WORDS: Partial<Record<RefKind, string>> = {
@@ -44,10 +43,13 @@ const CATALOG_KEYS: ReadonlyArray<[CatalogSelectionKey, RefKind]> = [
 const idOf = (value: unknown): string | null =>
   typeof value === "string" && ID_PATTERN.test(value) ? value : null;
 
-const refItem = (kind: RefKind, id: string): PageContextItem => {
-  const uri = resourceUri(kind, id);
-  return { kind: "ref", key: uri, label: `${KIND_WORDS[kind] ?? kind} ${id}`, uri };
-};
+const refItem = (kind: RefKind, id: string): PageContextItem => ({
+  kind: "ref",
+  key: `ref:${kind}:${id}`,
+  label: `${KIND_WORDS[kind] ?? kind} ${id}`,
+  refKind: kind,
+  id,
+});
 
 const designer = (page: PageState): PageContextItem[] => {
   if (page.flowId <= 0) return [];

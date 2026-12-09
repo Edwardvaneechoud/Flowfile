@@ -184,6 +184,7 @@
           </el-button>
         </div>
 
+        <AiNotSetUp v-if="cron.frequency === 'custom' && aiNotReady" compact />
         <div
           v-if="cron.frequency === 'custom'"
           class="hint-text"
@@ -388,7 +389,9 @@ import {
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useNotificationsStore } from "../../stores/notifications-store";
 import { channelTypeLabel } from "./catalog-formatters";
-import { AiDisabledError, generateCronExpression } from "../../api/ai.api";
+import { generateCronExpression } from "../../api/ai.api";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import { aiErrorText, aiNotSetUp } from "../../features/ai/frame/aiError";
 import { CatalogApi } from "../../api/catalog.api";
 import ScheduleBackendSelect from "./components/ScheduleBackendSelect.vue";
 
@@ -446,6 +449,7 @@ const aiSettings = useAiSettingsStore();
 const aiDescription = ref("");
 const aiGenerating = ref(false);
 const aiError = ref<string | null>(null);
+const aiNotReady = ref(false);
 
 const form = ref<{
   registration_id: number | null;
@@ -627,6 +631,7 @@ async function generateCron() {
   if (!description || aiGenerating.value) return;
   aiGenerating.value = true;
   aiError.value = null;
+  aiNotReady.value = false;
   try {
     // Cron-from-text is a simple surface — resolveSurface routes it to the
     // simple tier when the user has split models on, else the main selection.
@@ -651,10 +656,8 @@ async function generateCron() {
     }
     cron.value.expression = resp.cronExpression;
   } catch (err) {
-    aiError.value =
-      err instanceof AiDisabledError
-        ? "AI is currently unavailable."
-        : "Couldn't reach the AI service — please try again.";
+    if (aiNotSetUp(err)) aiNotReady.value = true;
+    else aiError.value = aiErrorText(err, "Couldn't reach the AI service. Try again.");
   } finally {
     aiGenerating.value = false;
   }

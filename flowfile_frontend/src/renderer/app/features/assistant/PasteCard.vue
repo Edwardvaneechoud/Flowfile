@@ -10,7 +10,7 @@ import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
 import { useAssistantPasteStore } from "../../stores/assistant-paste-store";
 import { useFlowStore } from "../../stores/flow-store";
-import VerdictThumbs from "./VerdictThumbs.vue";
+import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 
 const emit = defineEmits<{ (e: "staged"): void }>();
 
@@ -35,7 +35,6 @@ const busy = computed(
 const canStart = computed(
   () => pasteStore.text.trim().length > 0 && settings.hasConfiguredProvider && !busy.value,
 );
-const verdict = computed(() => pasteStore.task?.verdict?.verdict ?? null);
 
 const doneText = computed(() => {
   const task = pasteStore.task;
@@ -57,8 +56,8 @@ const start = async (): Promise<void> => {
   emit("staged");
 };
 
-const judge = (value: Verdict): void => {
-  void pasteStore.judge(value);
+const judged = (value: Verdict, note: string | null): void => {
+  pasteStore.judged(value, note);
 };
 </script>
 
@@ -134,10 +133,17 @@ const judge = (value: Verdict): void => {
       >
         Show the paste
       </button>
-      <p v-if="working" class="assistant-status" data-testid="paste-status">
-        Rewriting the paste as a flow…
-      </p>
-      <template v-else-if="pasteStore.phase === 'done' && pasteStore.task">
+      <AiResultFrame v-if="working" state="waiting" waiting-text="Rewriting the paste as a flow…" />
+      <AiResultFrame
+        v-else-if="pasteStore.phase === 'done' && pasteStore.task"
+        state="done"
+        :record-id="pasteStore.task.id"
+        :model="{ provider: pasteStore.task.provider, model: pasteStore.task.model }"
+        :verdict="pasteStore.task.verdict?.verdict ?? null"
+        :note="pasteStore.task.verdict?.note ?? null"
+        testid="paste"
+        @judged="judged"
+      >
         <p class="assistant-status" data-testid="paste-status">{{ doneText }}</p>
         <p v-if="!pasteStore.staged && pasteStore.task.detail" class="assistant-status">
           {{ pasteStore.task.detail }}
@@ -155,14 +161,8 @@ const judge = (value: Verdict): void => {
             <li v-for="(line, index) in pasteStore.notTranslated" :key="index">{{ line }}</li>
           </ul>
         </div>
-        <div class="assistant-verdict">
-          <span>{{ verdict ? "Thanks, kept." : "Was this right?" }}</span>
-          <VerdictThumbs :verdict="verdict" testid="paste" @judge="judge" />
-        </div>
-      </template>
-      <p v-if="pasteStore.error" class="assistant-error" data-testid="paste-error">
-        {{ pasteStore.error }}
-      </p>
+      </AiResultFrame>
+      <AiResultFrame v-if="pasteStore.error" state="error" :error="pasteStore.error" />
     </template>
   </section>
 </template>

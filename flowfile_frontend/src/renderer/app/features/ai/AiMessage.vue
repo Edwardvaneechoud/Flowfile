@@ -14,6 +14,8 @@ import { computed } from "vue";
 import type { ChatMessage } from "../../stores/ai-store";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import AiResultFrame from "./frame/AiResultFrame.vue";
+import type { Sent } from "./frame/sentLine";
 import { renderSafeMarkdown } from "../../lib/markdown";
 
 const props = defineProps<{ message: ChatMessage }>();
@@ -48,6 +50,26 @@ const showThinking = computed(
 const showEmptyHint = computed(
   () => isAssistant.value && !props.message.content && !props.message.pending,
 );
+
+const frameState = computed(() => {
+  if (props.message.pending) return "waiting";
+  return props.message.error ? "error" : "done";
+});
+
+// A reply sent with the open flow carries its names, types and node settings; without one, only the chat.
+const sent = computed<Sent | null>(() => {
+  if (props.message.sentFlow === undefined) return null;
+  return props.message.sentFlow
+    ? {
+        level: "values",
+        sources: [
+          { name: "flow", kind: "flow", columns: 0, rows_sampled: 0, columns_kept_back: 0 },
+        ],
+        facts: {},
+        calls: ["chat"],
+      }
+    : { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
+});
 
 // Assistant content rendered as sanitised HTML via the shared helper —
 // see `lib/markdown.ts`: no images, no raw HTML, links as text.
@@ -97,7 +119,21 @@ const timeTooltip = computed<string>(() => {
         {{ timeLabel }}
       </span>
     </div>
-    <div class="ai-message__body">
+    <component
+      :is="isAssistant ? AiResultFrame : 'div'"
+      class="ai-message__body"
+      v-bind="
+        isAssistant
+          ? {
+              state: frameState,
+              error: message.error ?? null,
+              model: message.answeredBy ?? null,
+              sent,
+              waitingText: '',
+            }
+          : {}
+      "
+    >
       <!-- Assistant: rendered by renderSafeMarkdown before v-html. -->
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div
@@ -110,7 +146,7 @@ const timeTooltip = computed<string>(() => {
       <AiThinkingDots v-if="showThinking" label="Thinking" />
       <span v-if="showEmptyHint" class="ai-message__hint">[no response]</span>
       <span v-if="showCaret" class="ai-message__caret" aria-hidden="true">▍</span>
-      <div v-if="message.error" class="ai-message__error">{{ message.error }}</div>
+      <div v-if="message.error && !isAssistant" class="ai-message__error">{{ message.error }}</div>
       <!-- Simple-build (code mode): the script the nodes came from, or the one
            that failed with its line flagged. A plain <pre>, not an editor:
            it is read-only and the bubble must stay light. -->
@@ -143,7 +179,7 @@ const timeTooltip = computed<string>(() => {
           Added to canvas
         </span>
       </div>
-    </div>
+    </component>
     <!-- User footer: tiny inline timestamp, right-aligned inside the bubble. -->
     <div v-if="isUser && timeLabel" class="ai-message__user-time" :title="timeTooltip">
       {{ timeLabel }}

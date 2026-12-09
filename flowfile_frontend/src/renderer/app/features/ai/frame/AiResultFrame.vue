@@ -1,0 +1,147 @@
+<script setup lang="ts">
+// Wraps any AI result: the waiting, error or not-set-up line, the result itself, and one footer line
+// saying which model answered, what was sent, and Right / Not right.
+import { computed } from "vue";
+import type { AiVerdict } from "../../../api/ai.api";
+import {
+  LOCAL_PROVIDER_ID,
+  LOCAL_PROVIDER_LABEL,
+} from "../../../views/AiSettingsView/localModelApi";
+import AiNotSetUp from "./AiNotSetUp.vue";
+import VerdictThumbs from "./VerdictThumbs.vue";
+import { NOT_SET_UP_TEXT, aiErrorText, aiNotSetUp } from "./aiError";
+import { sentLine, type Sent } from "./sentLine";
+
+export type AiResultState = "waiting" | "done" | "error" | "not-set-up";
+
+const props = withDefaults(
+  defineProps<{
+    state: AiResultState;
+    recordId?: string | null;
+    model?: { provider: string | null; model: string | null } | null;
+    sent?: Sent | null;
+    /** A failed request (axios or stream) or a sentence already made. */
+    error?: object | string | null;
+    verdict?: AiVerdict | null;
+    note?: string | null;
+    /** Prefix of the thumbs' test ids. */
+    testid?: string;
+    /** Empty when the slot shows its own waiting sign. */
+    waitingText?: string;
+    localAvailable?: boolean;
+  }>(),
+  {
+    recordId: null,
+    model: null,
+    sent: null,
+    error: null,
+    verdict: null,
+    note: null,
+    testid: "ai",
+    waitingText: "Working on it…",
+    localAvailable: false,
+  },
+);
+const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
+
+// A chat reply keeps its error as the sentence already, so the not-set-up one is told by its text.
+const notSetUp = computed(() => {
+  if (props.state !== "error") return null;
+  return (
+    aiNotSetUp(props.error) ?? (props.error === NOT_SET_UP_TEXT ? { localAvailable: false } : null)
+  );
+});
+const shown = computed<AiResultState>(() => (notSetUp.value ? "not-set-up" : props.state));
+
+const errorText = computed(() =>
+  typeof props.error === "string" && props.error ? props.error : aiErrorText(props.error),
+);
+
+const modelText = computed(() => {
+  const provider = props.model?.provider ?? null;
+  const name = props.model?.model ?? null;
+  const label = provider === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : provider;
+  if (name && label) return `Answered by ${name} (${label})`;
+  if (name || label) return `Answered by ${name ?? label}`;
+  return "";
+});
+const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
+const hasFooter = computed(
+  () => shown.value === "done" && Boolean(modelText.value || sentText.value || props.recordId),
+);
+</script>
+
+<template>
+  <div class="ai-frame" :data-state="shown">
+    <p
+      v-if="shown === 'waiting' && waitingText"
+      class="ai-frame__waiting"
+      data-testid="ai-frame-waiting"
+    >
+      {{ waitingText }}
+    </p>
+    <AiNotSetUp
+      v-else-if="shown === 'not-set-up'"
+      :local-available="localAvailable || notSetUp?.localAvailable === true"
+    />
+    <p
+      v-else-if="shown === 'error'"
+      class="ai-frame__error"
+      role="alert"
+      data-testid="ai-frame-error"
+    >
+      {{ errorText }}
+    </p>
+    <slot />
+    <footer v-if="hasFooter" class="ai-frame__footer" data-testid="ai-frame-footer">
+      <span v-if="modelText" class="ai-frame__model" data-testid="ai-frame-model">{{
+        modelText
+      }}</span>
+      <span v-if="sentText" class="ai-frame__sent" data-testid="ai-frame-sent">{{ sentText }}</span>
+      <VerdictThumbs
+        v-if="recordId"
+        class="ai-frame__thumbs"
+        :record-id="recordId"
+        :verdict="verdict"
+        :note="note"
+        :testid="testid"
+        @judged="(v, n) => emit('judged', v, n)"
+      />
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.ai-frame {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.ai-frame__waiting,
+.ai-frame__error {
+  margin: 0;
+  font-size: var(--font-size-sm);
+}
+
+.ai-frame__waiting {
+  color: var(--color-text-secondary);
+}
+
+.ai-frame__error {
+  color: var(--color-danger);
+}
+
+.ai-frame__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-3);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.ai-frame__thumbs {
+  margin-left: auto;
+}
+</style>

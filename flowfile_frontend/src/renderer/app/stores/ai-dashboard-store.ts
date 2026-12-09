@@ -37,6 +37,7 @@ import {
   type LogTarget,
 } from "../views/DashboardsView/aiBuildLog";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
+import { aiNotSetUp, NOT_SET_UP_TEXT } from "../features/ai/frame/aiError";
 import {
   degradedMessage,
   requestFailureMessage,
@@ -70,6 +71,7 @@ export type BuildDashboardOutcome =
   | { status: "ok"; page: BuiltPage }
   | { status: "cancelled" }
   | { status: "disabled" }
+  | { status: "not-set-up"; localAvailable: boolean }
   | { status: "failed"; message: ChartPromptMessage };
 
 interface Built {
@@ -343,6 +345,11 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
       } catch (error) {
         if (signal.aborted) return { status: "cancelled" };
         if (error instanceof AiDisabledError) return disabled();
+        const notSetUp = aiNotSetUp(error);
+        if (notSetUp) {
+          logEnd(signal, "plan", { status: "failed", detail: NOT_SET_UP_TEXT });
+          return { status: "not-set-up", localAvailable: notSetUp.localAvailable };
+        }
         const failure = planRequestFailure(error);
         logEnd(signal, "plan", { status: "failed", detail: fullText(failure) });
         return { status: "failed", message: failure };

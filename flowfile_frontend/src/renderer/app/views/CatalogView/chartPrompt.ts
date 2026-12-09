@@ -1,5 +1,6 @@
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
 import type { ChartGenerationResponse } from "../../api/ai.api";
+import { AI_OFF_TEXT, NOT_SET_UP_TEXT } from "../../features/ai/frame/aiError";
 import {
   chartFromRequest,
   describeChart,
@@ -183,7 +184,7 @@ export function requestFailureMessage(error: unknown): ChartPromptMessage {
         ...(detail ? { detail } : {}),
       };
     case 409:
-      return { tone: "error", text: "No AI provider is set up. Add one under Settings → AI." };
+      return { tone: "error", text: NOT_SET_UP_TEXT };
     case 422:
       return {
         tone: "error",
@@ -199,10 +200,7 @@ export function requestFailureMessage(error: unknown): ChartPromptMessage {
   }
 }
 
-export const AI_OFF_MESSAGE: ChartPromptMessage = {
-  tone: "error",
-  text: "AI features are turned off. An administrator can turn them on under Settings → AI.",
-};
+export const AI_OFF_MESSAGE: ChartPromptMessage = { tone: "error", text: AI_OFF_TEXT };
 
 export const CANCELLED_MESSAGE: ChartPromptMessage = {
   tone: "info",

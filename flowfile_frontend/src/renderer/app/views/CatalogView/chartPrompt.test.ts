@@ -8,6 +8,7 @@ import {
   terseComputedFid,
 } from "@kanaries/graphic-walker/models/terse";
 import type { ChartGenerationResponse } from "../../api/ai.api";
+import { NOT_SET_UP_TEXT } from "../../features/ai/frame/aiError";
 import {
   cannotCarryOverMessage,
   chartFromAnswer,
@@ -124,7 +125,7 @@ describe("requestFailureMessage", () => {
       text: "The table or the AI provider was not found.",
       detail: "Catalog table not found",
     });
-    expect(status(409).text).toBe("No AI provider is set up. Add one under Settings → AI.");
+    expect(status(409).text).toBe(NOT_SET_UP_TEXT);
     expect(status(422, [{ msg: "String should have at most 2000 characters" }]).detail).toBe(
       "String should have at most 2000 characters",
     );

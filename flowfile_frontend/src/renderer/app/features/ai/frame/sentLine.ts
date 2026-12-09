@@ -1,0 +1,81 @@
+// What an AI request sent to the model, in one line, from core's one shape of it.
+import { plural } from "../../../utils/text";
+
+/** How much of the data went: only the person's words, names and types, or values too. */
+export type SentLevel = "nothing" | "structure" | "values";
+
+export interface SentSourceSummary {
+  name: string;
+  kind: "table" | "file" | "flow" | "node";
+  columns: number;
+  rows_sampled: number;
+  columns_kept_back: number;
+}
+
+/** The semantic model's approved facts a request used. */
+export interface SentFacts {
+  descriptions?: number;
+  roles?: number;
+  /** Each join by name, or by the two tables it joins. */
+  joins?: (string | string[])[];
+  metrics?: string[];
+  instructions?: number;
+  other_names?: number;
+}
+
+/** What was sent, as core's record keeps it (`ai/record.py`'s `Sent`). */
+export interface Sent {
+  level: SentLevel;
+  sources: SentSourceSummary[];
+  facts: SentFacts;
+  calls: string[];
+}
+
+const named = (word: string, names: (string | string[])[] | undefined): string | null => {
+  if (!names || names.length === 0) return null;
+  const shown = names.map((name) => (Array.isArray(name) ? name.join(" to ") : name));
+  return `the ${names.length === 1 ? word : `${word}s`} ${shown.join(", ")}`;
+};
+
+const counted = (n: number | undefined, word: string): string | null =>
+  n ? plural(n, word) : null;
+
+function factsText(facts: SentFacts): string | null {
+  const parts = [
+    named("metric", facts.metrics),
+    named("join", facts.joins),
+    counted(facts.descriptions, "description"),
+    counted(facts.roles, "column role"),
+    counted(facts.instructions, "instruction"),
+    counted(facts.other_names, "other name"),
+  ].filter((part): part is string => part !== null);
+  return parts.length > 0 ? `approved facts sent: ${parts.join(", ")}` : null;
+}
+
+/** The parts of the line, each in lower case: what went, columns kept back, the facts used. */
+export function sentParts(sent: Sent): string[] {
+  const parts: string[] = [];
+  const sampled = sent.sources.reduce((n, s) => n + (s.rows_sampled || 0), 0);
+  if (sent.level === "nothing") parts.push("nothing about your data was sent");
+  else if (sent.level === "structure") parts.push("names and types sent, no values");
+  else if (sampled > 0) parts.push(`names, types and ${plural(sampled, "sample row")} sent`);
+  else parts.push("names, types and values sent");
+  const kept = sent.sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);
+  if (kept > 0) parts.push(`${plural(kept, "column")} kept back`);
+  const facts = factsText(sent.facts ?? {});
+  if (facts) parts.push(facts);
+  return parts;
+}
+
+/** "Names and types sent, no values · 1 column kept back · …", the first letter capitalised. */
+export function sentLine(sent: Sent): string {
+  const line = sentParts(sent).join(" · ");
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}
+
+/** The kit's `Sent`, when a value has its shape. */
+export const isSent = (value: unknown): value is Sent =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as { level?: unknown }).level === "string" &&
+  Array.isArray((value as { sources?: unknown }).sources);

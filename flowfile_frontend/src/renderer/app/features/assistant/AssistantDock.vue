@@ -6,13 +6,13 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
+import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import authService from "../../services/auth.service";
 import { useAiStore } from "../../stores/ai-store";
 import { useAssistantAskStore, type AskTable } from "../../stores/assistant-ask-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useNodeStore } from "../../stores/node-store";
-import { parseResourceUri } from "../search/resourceUri";
 import AskPanel from "./AskPanel.vue";
 import ContextChip from "./ContextChip.vue";
 import FixRunCard from "./FixRunCard.vue";
@@ -68,14 +68,15 @@ const checks = reactive(new Map<string, ReferenceCheck>());
 // References are checked while the dock is open, through the routes their pages use.
 watch(
   [open, () => items.value.filter((i) => i.kind === "ref").map((i) => i.key)],
-  ([isOpen, uris]) => {
-    for (const uri of Array.from(checks.keys())) if (!uris.includes(uri)) checks.delete(uri);
+  ([isOpen, keys]) => {
+    for (const key of Array.from(checks.keys())) if (!keys.includes(key)) checks.delete(key);
     if (!isOpen) return;
-    for (const uri of uris) {
-      if (checks.has(uri)) continue;
-      checks.set(uri, { status: "ok", name: null });
-      void checkReference(uri).then((result) => {
-        if (checks.has(uri)) checks.set(uri, result);
+    for (const item of items.value) {
+      if (item.kind !== "ref" || checks.has(item.key)) continue;
+      const key = item.key;
+      checks.set(key, { status: "ok", name: null });
+      void checkReference(item.refKind, item.id).then((result) => {
+        if (checks.has(key)) checks.set(key, result);
       });
     }
   },
@@ -95,11 +96,11 @@ const removeChip = (key: string): void => {
 
 // The catalog tables in context are what an ask reads, with the files dropped here.
 const askTables = computed<AskTable[]>(() =>
-  chips.value.flatMap((chip) => {
-    if (chip.kind !== "ref") return [];
-    const ref = parseResourceUri(chip.uri);
-    return ref?.kind === "table" ? [{ key: chip.key, id: Number(ref.id), label: chip.label }] : [];
-  }),
+  chips.value.flatMap((chip) =>
+    chip.kind === "ref" && chip.refKind === "table"
+      ? [{ key: chip.key, id: Number(chip.id), label: chip.label }]
+      : [],
+  ),
 );
 
 type DockMode = "ask" | "chat";
@@ -134,7 +135,6 @@ const showStaged = (): void => {
 
 const dropping = ref(false);
 // WKWebView can swallow the closing dragleave, so the outline clears itself.
-const DRAG_WATCHDOG_MS = 2000;
 let dragWatchdog: ReturnType<typeof setTimeout> | null = null;
 
 const stopDropping = (): void => {
@@ -144,8 +144,7 @@ const stopDropping = (): void => {
 };
 onBeforeUnmount(stopDropping);
 
-const carriesFiles = (event: DragEvent): boolean =>
-  assistantRoutes.value && Array.from(event.dataTransfer?.types ?? []).includes("Files");
+const carriesFiles = (event: DragEvent): boolean => assistantRoutes.value && hasFiles(event);
 
 const onDragOver = (event: DragEvent): void => {
   if (!carriesFiles(event)) return;

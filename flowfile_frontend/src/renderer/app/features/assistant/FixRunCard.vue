@@ -8,7 +8,7 @@ import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
 import { useAssistantFixStore } from "../../stores/assistant-fix-store";
 import { useResultsStore } from "../../stores/results-store";
-import VerdictThumbs from "./VerdictThumbs.vue";
+import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 
 const props = defineProps<{ flowId: number }>();
 const emit = defineEmits<{ (e: "started"): void }>();
@@ -56,7 +56,12 @@ const busy = computed(() => agentStore.status === "running" || aiStore.isStreami
 const canStart = computed(
   () => failure.value !== null && settings.hasConfiguredProvider && !busy.value,
 );
-const verdict = computed(() => fix.value?.task?.verdict?.verdict ?? null);
+
+const waitingText = computed(() =>
+  fix.value?.phase === "explaining"
+    ? "Explaining the failure…"
+    : "Staging a fix in the Assistant below…",
+);
 
 const doneText = computed(() => {
   const current = fix.value;
@@ -79,8 +84,8 @@ const start = (): void => {
   );
 };
 
-const judge = (value: Verdict): void => {
-  void fixStore.judge(props.flowId, value);
+const judged = (value: Verdict, note: string | null): void => {
+  fixStore.judged(props.flowId, value, note);
 };
 </script>
 
@@ -116,25 +121,29 @@ const judge = (value: Verdict): void => {
         <span class="material-icons" aria-hidden="true">auto_fix_high</span>
         Explain and fix
       </button>
-      <p v-if="fix?.error" class="assistant-error" data-testid="fix-run-error">{{ fix.error }}</p>
+      <AiResultFrame v-if="fix?.error" state="error" :error="fix.error" />
     </template>
-    <p v-else-if="fix.phase === 'explaining'" class="assistant-status" data-testid="fix-run-status">
-      Explaining the failure…
-    </p>
-    <p v-else-if="fix.phase === 'fixing'" class="assistant-status" data-testid="fix-run-status">
-      Staging a fix in the Assistant below…
-    </p>
-    <template v-else-if="!folded">
+    <AiResultFrame
+      v-else-if="fix.phase === 'explaining' || fix.phase === 'fixing'"
+      state="waiting"
+      :waiting-text="waitingText"
+    />
+    <AiResultFrame
+      v-else-if="!folded"
+      state="done"
+      :record-id="fix.explained ? (fix.task?.id ?? null) : null"
+      :model="fix.task ? { provider: fix.task.provider, model: fix.task.model } : null"
+      :verdict="fix.task?.verdict?.verdict ?? null"
+      :note="fix.task?.verdict?.note ?? null"
+      testid="fix-run"
+      @judged="judged"
+    >
       <p class="assistant-status" data-testid="fix-run-status">{{ doneText }}</p>
       <p v-if="!fix.explained && fix.task?.next_step" class="assistant-status">
         {{ fix.task.next_step }}
       </p>
-      <div v-if="fix.explained" class="assistant-verdict">
-        <span>{{ verdict ? "Thanks, kept." : "Was this right?" }}</span>
-        <VerdictThumbs :verdict="verdict" testid="fix-run" @judge="judge" />
-      </div>
       <p v-if="fix.error" class="assistant-error" data-testid="fix-run-error">{{ fix.error }}</p>
-    </template>
+    </AiResultFrame>
   </section>
 </template>
 

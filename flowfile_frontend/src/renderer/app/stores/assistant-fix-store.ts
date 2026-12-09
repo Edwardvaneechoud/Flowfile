@@ -8,7 +8,7 @@ import { useAiAgentStore } from "./ai-agent-store";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
 import { useAiStore } from "./ai-store";
-import { failureLine, judgeTask } from "./assistant-requests";
+import { failureLine } from "./assistant-requests";
 
 export type FixPhase = "explaining" | "fixing" | "done" | "failed";
 
@@ -58,22 +58,12 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       return;
     }
     run.explained = true;
-    const now = Date.now();
-    aiStore.messages.push({
-      id: now,
-      createdAt: now,
+    aiStore.appendMessages({
       role: "user",
       content: `Explain and fix the failed run of ${nodeLabel}.`,
     });
     const explanation = result.task.model_said?.text;
-    if (explanation) {
-      aiStore.messages.push({
-        id: now + 1,
-        createdAt: now + 1,
-        role: "assistant",
-        content: explanation,
-      });
-    }
+    if (explanation) aiStore.appendMessages({ role: "assistant", content: explanation });
     run.phase = "fixing";
     const agentStore = useAiAgentStore();
     await agentStore.start({
@@ -87,13 +77,12 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     run.phase = "done";
   };
 
-  const judge = async (flowId: number, verdict: Verdict): Promise<void> => {
+  /** The verdict core kept on the fix's task, so the card keeps it. */
+  const judged = (flowId: number, verdict: Verdict, note: string | null): void => {
     const run = runs.value[flowId];
     if (!run?.task) return;
-    const judged = await judgeTask(run.task.id, verdict, null);
-    if (judged.task) run.task = judged.task;
-    run.error = judged.error;
+    run.task = { ...run.task, verdict: { verdict, note, at: new Date().toISOString() } };
   };
 
-  return { runs, explainAndFix, judge };
+  return { runs, explainAndFix, judged };
 });

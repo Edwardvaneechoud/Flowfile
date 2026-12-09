@@ -102,6 +102,13 @@
       </div>
     </div>
 
+    <AiNotSetUp
+      v-if="notSetUp"
+      :local-available="notSetUp.localAvailable"
+      data-testid="chart-prompt-not-set-up"
+      @installed="notSetUp = null"
+    />
+
     <div
       v-if="carryNotice && !busy"
       class="chart-prompt__line is-warning"
@@ -122,6 +129,7 @@ import type { IChart } from "@kanaries/graphic-walker/interfaces";
 import type { ChartGenerationResponse } from "../../api/ai.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiChartStore } from "../../stores/ai-chart-store";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
 import {
   AI_OFF_MESSAGE,
   APPLY_FAILED_MESSAGE,
@@ -163,6 +171,7 @@ const prompt = ref("");
 const ready = ref(false);
 const hasChart = ref(false);
 const message = ref<ChartPromptMessage | null>(null);
+const notSetUp = ref<{ localAvailable: boolean } | null>(null);
 const explanation = ref<string | null>(null);
 const warnings = ref<string[]>([]);
 const carryNotice = ref<ChartPromptMessage | null>(null);
@@ -214,6 +223,7 @@ const refresh = (): void => {
 
 const clearResult = () => {
   message.value = null;
+  notSetUp.value = null;
   explanation.value = null;
   warnings.value = [];
   held.value = null;
@@ -269,6 +279,10 @@ const submit = async (): Promise<void> => {
   }
   if (outcome.status === "disabled") {
     message.value = AI_OFF_MESSAGE;
+    return;
+  }
+  if (outcome.status === "not-set-up") {
+    notSetUp.value = { localAvailable: outcome.localAvailable };
     return;
   }
   if (outcome.status === "failed") {

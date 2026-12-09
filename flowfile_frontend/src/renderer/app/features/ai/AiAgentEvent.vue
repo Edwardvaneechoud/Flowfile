@@ -37,6 +37,12 @@ const _num = (payload: Record<string, unknown>, key: string): number | null => {
   return typeof v === "number" ? v : null;
 };
 
+// Core opens a stopped run's rationale with "Stopped early: <why>."; that sentence leads.
+const stoppedEarlyText = (rationale: string, ops: number, staged: string): string => {
+  const why = /^Stopped early: [^]*?\.(?=\s|$)/.exec(rationale)?.[0] ?? "Stopped early.";
+  return ops === 0 ? why : `${why} ${staged.charAt(0).toUpperCase()}${staged.slice(1)}.`;
+};
+
 // Strip the dotted MCP prefix so summaries read "filter" not
 // "flowfile.graph.add_filter", and "pick_upstream" not
 // "flowfile.meta.pick_upstream" — meta-op rejections are surfaced in
@@ -232,9 +238,13 @@ const summary = computed<string>(() => {
       return "Agent aborted.";
     case "complete": {
       const ops = _num(p, "op_count") ?? 0;
-      return ops === 0
-        ? "Agent finished — nothing to stage."
-        : `Agent finished — ${ops} ${ops === 1 ? "op" : "ops"} staged for review.`;
+      const staged = `${ops} ${ops === 1 ? "op" : "ops"} staged for review`;
+      if (p.stopped_early === true) return stoppedEarlyText(_str(p, "rationale"), ops, staged);
+      const applied = Array.isArray(p.applied) ? p.applied.length : 0;
+      if (ops === 0 && applied > 0) {
+        return `Agent finished — ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
+      }
+      return ops === 0 ? "Agent finished — nothing to stage." : `Agent finished — ${staged}.`;
     }
     case "info": {
       const msg = _str(p, "message");

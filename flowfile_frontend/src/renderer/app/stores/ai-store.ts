@@ -15,6 +15,7 @@ import {
   type InlineActionType,
   type RouteHistoryEntry,
 } from "../api/ai.api";
+import { aiErrorText } from "../features/ai/frame/aiError";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { generateFlow, isGenerateFlowFailure } from "../views/AiSettingsView/localModelApi";
@@ -57,6 +58,10 @@ export interface ChatMessage {
    * ``buildCodeLine`` the 1-based line the failure names. */
   buildCode?: string | null;
   buildCodeLine?: number | null;
+  /** The provider and model asked for this reply, shown under it. */
+  answeredBy?: { provider: string | null; model: string | null } | null;
+  /** Whether the reply's request carried the open flow, which sends names, types and node settings. */
+  sentFlow?: boolean;
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
@@ -145,6 +150,13 @@ export const useAiStore = defineStore("ai", () => {
 
   // ----- messages -----
   const messages = ref<ChatMessage[]>([]);
+
+  /** Add turns to the chat trail from outside the store; ids come from the store's own counter. */
+  const appendMessages = (...turns: Pick<ChatMessage, "role" | "content">[]): void => {
+    for (const turn of turns) {
+      messages.value.push({ ...turn, id: nextMessageId(), createdAt: Date.now() });
+    }
+  };
 
   // ----- stream lifecycle -----
   const streamingState = ref<StreamingState>("idle");
@@ -429,6 +441,8 @@ export const useAiStore = defineStore("ai", () => {
       role: "assistant",
       content: "",
       pending: true,
+      answeredBy: { provider: settings.selectedProvider, model: settings.selectedModel },
+      sentFlow: true,
     };
     messages.value.push(userMessage, assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -470,7 +484,7 @@ export const useAiStore = defineStore("ai", () => {
       reactivePlaceholder.pending = false;
       const message =
         err instanceof AiStreamHttpError
-          ? `HTTP ${err.status}: ${err.detail}`
+          ? aiErrorText(err)
           : err instanceof Error
             ? err.message
             : String(err);
@@ -503,6 +517,7 @@ export const useAiStore = defineStore("ai", () => {
       role: "assistant",
       content: "",
       pending: true,
+      answeredBy: { provider: settings.selectedProvider, model: settings.selectedModel },
     };
     messages.value.push(assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -527,6 +542,7 @@ export const useAiStore = defineStore("ai", () => {
     // PromptContext (subgraph + schemas). Null outside the Designer or
     // once its chip is removed → backend falls back to the identity-only prompt.
     const activeFlowId = contextFlowId.value;
+    reactivePlaceholder.sentFlow = activeFlowId !== null;
 
     // Forward the user's `@`-mentions and the page's node chip so the
     // backend's `render_prompt_context` pins the right subgraph
@@ -595,7 +611,7 @@ export const useAiStore = defineStore("ai", () => {
       reactivePlaceholder.pending = false;
       const message =
         err instanceof AiStreamHttpError
-          ? `HTTP ${err.status}: ${err.detail}`
+          ? aiErrorText(err)
           : err instanceof Error
             ? err.message
             : String(err);
@@ -1241,6 +1257,7 @@ export const useAiStore = defineStore("ai", () => {
     addBuiltFlow,
     openAiDrawer,
     clearMessages,
+    appendMessages,
     setPageContext,
     // Exposed so ai-agent-store's status watcher can flip it to
     // "agent" when a run terminates.

@@ -58,7 +58,7 @@ describe("checksLine", () => {
         }),
       ),
     ).toBe(
-      "Read sales.csv, orders · 3 rows in the result · names, types and sample rows sent · " +
+      "Read sales.csv, orders · 3 rows in the result · names, types and 5 sample rows sent · " +
         "1 column kept back · 2 model calls",
     );
     expect(
@@ -68,7 +68,7 @@ describe("checksLine", () => {
           sent: { sources: [{ ...sent, rows_sampled: 0, columns_kept_back: 0 }] },
         }),
       ),
-    ).toBe("First 1 row of the result · names and types sent, no rows");
+    ).toBe("First 1 row of the result · names and types sent, no values");
   });
 });
 

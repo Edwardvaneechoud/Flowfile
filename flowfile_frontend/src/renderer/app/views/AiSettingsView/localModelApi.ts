@@ -184,10 +184,7 @@ export const setLocalCtxSize = async (ctxSize: number): Promise<LocalModelStatus
   return fromPyStatus(response.data);
 };
 
-// Stable provider id used to surface the local model in the chat drawer's
-// provider picker. NOT a BYOK provider (it isn't in the backend PROVIDERS
-// map) — the store special-cases it to route chat / generate through the
-// /ai/local-model/* endpoints instead of the BYOK chat path.
+// The on-device model's provider id: core resolves "local" like any other provider.
 export const LOCAL_PROVIDER_ID = "local";
 
 // User-facing display name for the local provider. The wire id stays "local";

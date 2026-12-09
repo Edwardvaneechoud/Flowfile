@@ -59,11 +59,3 @@
   color: var(--color-text-tertiary);
   cursor: default;
 }
-
-.assistant-verdict {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-1);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}

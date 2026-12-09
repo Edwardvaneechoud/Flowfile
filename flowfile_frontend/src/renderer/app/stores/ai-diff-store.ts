@@ -175,13 +175,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   // uses for ``useAiAgentStore``.
   const _pushDecisionMessage = (content: string): void => {
     try {
-      const aiStore = useAiStore();
-      aiStore.messages.push({
-        id: Date.now(),
-        createdAt: Date.now(),
-        role: "user",
-        content,
-      });
+      useAiStore().appendMessages({ role: "user", content });
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable for decision message", err);
     }

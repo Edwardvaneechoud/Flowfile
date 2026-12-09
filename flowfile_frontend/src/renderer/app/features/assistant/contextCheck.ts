@@ -2,8 +2,7 @@
 // A hint only; the server checks the reference again when it is used.
 import { CatalogApi } from "../../api/catalog.api";
 import type { NamespaceTree } from "../../types/catalog.types";
-import { parseResourceUri } from "../search/resourceUri";
-import type { PageContextItem } from "./pageContext";
+import type { PageContextItem, RefKind } from "./pageContext";
 
 export type ReferenceCheck = { status: "ok"; name: string | null } | { status: "dropped" };
 
@@ -40,7 +39,7 @@ const findNamespace = (nodes: NamespaceTree[], id: number): NamespaceTree | unde
   return undefined;
 };
 
-const LOADERS: Record<string, NameLoader> = {
+const LOADERS: Partial<Record<RefKind, NameLoader>> = {
   table: async (id) => (await CatalogApi.getTable(id)).name,
   flow: async (id) => (await CatalogApi.getFlow(id)).name,
   schedule: async (id) => (await CatalogApi.getSchedule(id)).name,
@@ -52,13 +51,11 @@ const LOADERS: Record<string, NameLoader> = {
 const statusOf = (err: unknown): number | undefined =>
   (err as { response?: { status?: number } })?.response?.status;
 
-export async function checkReference(uri: string): Promise<ReferenceCheck> {
-  const ref = parseResourceUri(uri);
-  if (!ref || ref.kind === "column") return { status: "ok", name: null };
-  const loader = LOADERS[ref.kind];
+export async function checkReference(kind: RefKind, id: string): Promise<ReferenceCheck> {
+  const loader = LOADERS[kind];
   if (!loader) return { status: "ok", name: null };
   try {
-    const name = await loader(Number(ref.id));
+    const name = await loader(Number(id));
     return name === undefined ? { status: "dropped" } : { status: "ok", name };
   } catch (err) {
     const status = statusOf(err);

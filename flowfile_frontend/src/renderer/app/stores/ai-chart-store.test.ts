@@ -198,9 +198,7 @@ describe("generate", () => {
     );
 
     const noProvider = await store.generate({ tableId: 1, prompt: "x" });
-    expect(noProvider.status === "failed" && noProvider.message.text).toBe(
-      "No AI provider is set up. Add one under Settings → AI.",
-    );
+    expect(noProvider).toEqual({ status: "not-set-up", localAvailable: false });
   });
 });
 

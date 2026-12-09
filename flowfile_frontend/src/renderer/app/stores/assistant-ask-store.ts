@@ -10,7 +10,7 @@ import {
   type Verdict,
 } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
-import { failureLine, judgeTask } from "./assistant-requests";
+import { failureLine } from "./assistant-requests";
 
 export interface AskFile {
   name: string;
@@ -101,13 +101,10 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     sending.value = false;
   };
 
-  const judge = async (verdict: Verdict, note: string | null): Promise<void> => {
-    const current = task.value;
-    if (!current) return;
-    const judged = await judgeTask(current.id, verdict, note);
-    if (task.value?.id !== current.id) return;
-    if (judged.task) task.value = judged.task;
-    error.value = judged.error;
+  /** The verdict core kept on the task shown, so the card keeps it. */
+  const judged = (id: string, verdict: Verdict, note: string | null): void => {
+    if (task.value?.id !== id) return;
+    task.value = { ...task.value, verdict: { verdict, note, at: new Date().toISOString() } };
   };
 
   const rerunning = ref(false);
@@ -164,7 +161,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     profile,
     show,
     clear,
-    judge,
+    judged,
     rerun,
     upload,
     removeFile,

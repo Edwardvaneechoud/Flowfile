@@ -16,6 +16,7 @@ import AiMessage from "./AiMessage.vue";
 import AiMentionAutocomplete from "./AiMentionAutocomplete.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import { isAgentEventHidden } from "./argSummary";
+import AiNotSetUp from "./frame/AiNotSetUp.vue";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
 
 const aiStore = useAiStore();
@@ -60,11 +61,8 @@ const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
   }));
 });
 
-const placeholder = computed(() =>
-  aiSettings.hasConfiguredProvider
-    ? "Ask anything about Flowfile or your data..."
-    : "Configure a provider in Settings → AI to start chatting.",
-);
+// With no provider the notice above says what to do, so the box keeps one prompt.
+const placeholder = "Ask anything about Flowfile or your data...";
 
 // User-facing provider label: the wire id stays "local"; users see "On-device AI".
 const providerLabel = (id: string): string =>
@@ -171,7 +169,8 @@ watch(
 );
 
 onMounted(async () => {
-  await aiSettings.loadProviders();
+  // AskPanel, mounted beside it, may already be loading them.
+  if (!aiSettings.providersLoading) await aiSettings.loadProviders();
   // Outside-click + Esc dismiss for the settings popover. The handlers
   // early-out when ``settingsOpen`` is false so they're cheap when idle.
   document.addEventListener("click", handleDocumentClick);
@@ -238,12 +237,7 @@ const handleSend = async (): Promise<void> => {
     // ``render_prompt_context``; this synthetic message is purely
     // cosmetic so the user sees what they asked alongside the
     // streamed agent events.
-    aiStore.messages.push({
-      id: Date.now(),
-      createdAt: Date.now(),
-      role: "user",
-      content: `[Agent] ${text}`,
-    });
+    aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
     // When the active session is followup-resumable (``completed`` or
     // ``awaiting_user_input``), route the user's typed message
@@ -891,52 +885,15 @@ const showStandaloneThinking = computed<boolean>(() => {
       </button>
     </header>
 
-    <div v-if="isDisabledByFlag" class="ai-assistant__notice">
-      <p>AI features are disabled.</p>
-      <p class="ai-assistant__notice-hint">
-        An administrator can turn them on under
-        <button
-          type="button"
-          class="ai-assistant__notice-link"
-          @click="openAiSettings('providers')"
-        >
-          Settings → AI
-        </button>
-        or by setting <code>FEATURE_FLAG_AI=true</code> on the backend.
-      </p>
-    </div>
-
-    <div v-else-if="aiSettings.providersLoading" class="ai-assistant__notice">
+    <div v-if="aiSettings.providersLoading && !isDisabledByFlag" class="ai-assistant__notice">
       Loading providers…
     </div>
 
-    <div v-else-if="!aiSettings.hasConfiguredProvider" class="ai-assistant__notice">
-      <p>No providers configured yet.</p>
-      <p class="ai-assistant__notice-hint">
-        Open
-        <button
-          type="button"
-          class="ai-assistant__notice-link"
-          @click="openAiSettings('providers')"
-        >
-          Settings → AI
-        </button>
-        and add an API key (or point at a local Ollama server) to start chatting.
-      </p>
-      <!-- No-account route for a brand-new user: the platform supports a local
-           model and none is installed yet. The multi-GB download itself lives
-           on the settings page, with its progress bar. -->
-      <p v-if="aiSettings.canSetupLocal" class="ai-assistant__notice-hint">
-        No API key? Run a small model on this machine instead —
-        <button
-          type="button"
-          class="ai-assistant__notice-link"
-          @click="openAiSettings('providers')"
-        >
-          set up On-device AI
-        </button>
-        (best for simple tasks).
-      </p>
+    <div
+      v-else-if="isDisabledByFlag || !aiSettings.hasConfiguredProvider"
+      class="ai-assistant__notice"
+    >
+      <AiNotSetUp />
     </div>
 
     <div v-else class="ai-assistant__chat">
@@ -1451,29 +1408,6 @@ const showStandaloneThinking = computed<boolean>(() => {
   border: 1px solid var(--color-border-primary, #e1e4e8);
   font-size: 13px;
   color: var(--color-text-primary, #24292e);
-}
-
-.ai-assistant__notice-hint {
-  margin-top: 6px;
-  color: var(--color-text-muted, #6a737d);
-  font-size: 12px;
-}
-
-.ai-assistant__notice-link {
-  background: none;
-  border: none;
-  padding: 0;
-  font: inherit;
-  color: var(--color-primary, #2563eb);
-  font-weight: 600;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-.ai-assistant__notice-link:hover,
-.ai-assistant__notice-link:focus-visible {
-  color: var(--color-accent-hover);
-  outline: none;
 }
 
 .ai-assistant__error {

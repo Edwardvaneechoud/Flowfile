@@ -67,12 +67,7 @@
         </template>
       </template>
       <template v-else>
-        <LocalModelSetupCard
-          v-if="canOfferLocal || notSetUp"
-          title="Let AI on this computer answer questions"
-          @installed="notSetUp = false"
-          @open-settings="router.push({ name: 'ai' })"
-        />
+        <AiNotSetUp v-if="canOfferLocal || notSetUp" @installed="notSetUp = false" />
         <p class="note">Questions need AI. The controls below work without it.</p>
       </template>
     </section>
@@ -299,9 +294,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import LocalModelSetupCard from "../../../components/ai/LocalModelSetupCard.vue";
+import AiNotSetUp from "../../../features/ai/frame/AiNotSetUp.vue";
 import TaskModelPicker from "../../../components/ai/TaskModelPicker.vue";
 import { useSemanticAi } from "../../../composables/useSemanticAi";
 import { SEMANTIC_ASK_SURFACE } from "../../../composables/useTaskModels";
@@ -343,7 +337,6 @@ const OPS: { op: MetricFilterOp; label: string }[] = [
 
 const EMPTY_FILTER = { field: "", op: "=" as MetricFilterOp, value: "", value2: "" };
 
-const router = useRouter();
 const { usable, canOfferLocal, pick } = useSemanticAi();
 const question = ref("");
 const asking = ref(false);

@@ -6,7 +6,7 @@ import { ref } from "vue";
 import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
-import { failureLine, judgeTask } from "./assistant-requests";
+import { failureLine } from "./assistant-requests";
 
 export type PastePhase = "idle" | "working" | "done" | "failed";
 
@@ -48,12 +48,11 @@ export const useAssistantPasteStore = defineStore("assistant-paste", () => {
     }
   };
 
-  const judge = async (verdict: Verdict): Promise<void> => {
+  /** The verdict core kept on the paste's task, so the card keeps it. */
+  const judged = (verdict: Verdict, note: string | null): void => {
     if (!task.value) return;
-    const judged = await judgeTask(task.value.id, verdict, null);
-    if (judged.task) task.value = judged.task;
-    error.value = judged.error;
+    task.value = { ...task.value, verdict: { verdict, note, at: new Date().toISOString() } };
   };
 
-  return { text, phase, task, notTranslated, staged, error, paste, judge };
+  return { text, phase, task, notTranslated, staged, error, paste, judged };
 });

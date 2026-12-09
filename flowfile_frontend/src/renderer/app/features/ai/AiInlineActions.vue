@@ -20,6 +20,7 @@ import { useAiStore } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import type { InlineActionType } from "../../api/ai.api";
+import AiNotSetUp from "./frame/AiNotSetUp.vue";
 
 const props = defineProps<{
   flowId: number;
@@ -99,16 +100,14 @@ const visibleActions = computed<ActionItem[]>(() =>
 );
 
 const isBusy = computed(() => aiStore.isStreaming);
-const hasProvider = computed(() => aiSettings.hasConfiguredProvider);
+const usable = computed(() => aiSettings.aiUsable);
 
-const disabledReason = computed<string | null>(() => {
-  if (!hasProvider.value) return "Configure a provider in Settings → AI to enable AI actions.";
-  if (isBusy.value) return "Another AI request is in progress — wait or cancel it first.";
-  return null;
-});
+const disabledReason = computed<string | null>(() =>
+  isBusy.value ? "Another AI request is in progress — wait or cancel it first." : null,
+);
 
 const handlePick = async (action: InlineActionType): Promise<void> => {
-  if (disabledReason.value !== null) return;
+  if (!usable.value || disabledReason.value !== null) return;
   emit("picked");
   await aiStore.runInlineAction(props.flowId, props.nodeId, action, props.nodeName);
 };
@@ -123,7 +122,10 @@ const handlePick = async (action: InlineActionType): Promise<void> => {
       <span class="ai-inline-actions__header-label">AI actions</span>
     </div>
 
-    <div v-if="disabledReason" class="ai-inline-actions__notice" role="status">
+    <div v-if="!usable" class="ai-inline-actions__notice">
+      <AiNotSetUp compact />
+    </div>
+    <div v-else-if="disabledReason" class="ai-inline-actions__notice" role="status">
       {{ disabledReason }}
     </div>
 
@@ -133,7 +135,7 @@ const handlePick = async (action: InlineActionType): Promise<void> => {
           type="button"
           role="menuitem"
           class="ai-inline-actions__button"
-          :disabled="disabledReason !== null"
+          :disabled="!usable || disabledReason !== null"
           :title="item.description"
           @click="handlePick(item.action)"
         >

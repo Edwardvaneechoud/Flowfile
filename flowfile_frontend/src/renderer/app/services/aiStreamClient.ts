@@ -438,6 +438,10 @@ export interface AgentCompleteResult {
   op_count: number;
   rationale: string | null;
   diff_payload: Record<string, unknown> | null;
+  /** The run ended before its work was done; the rationale opens with why. Absent from an older core. */
+  stopped_early?: boolean;
+  /** What a Live run already put on the canvas. */
+  applied?: { node_id: number; node_type: string; tool_name: string }[];
 }
 
 /** `stage_advanced` event payload. Emitted by the agent_staged planner

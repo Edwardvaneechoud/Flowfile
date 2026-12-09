@@ -117,13 +117,7 @@
         </template>
       </div>
 
-      <LocalModelSetupCard
-        v-if="canOfferLocal"
-        class="local-offer"
-        title="Let AI on this computer write the descriptions"
-        @installed="suggest(true)"
-        @open-settings="router.push({ name: 'ai' })"
-      />
+      <AiNotSetUp v-if="canOfferLocal" class="local-offer" @installed="suggest(true)" />
 
       <section v-if="isEmpty && !started" class="empty-state" data-testid="semantic-empty">
         <h3>What is a semantic model?</h3>
@@ -178,9 +172,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, type Component } from "vue";
-import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import LocalModelSetupCard from "../../components/ai/LocalModelSetupCard.vue";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
 import { SUGGEST_BUSY_TEXT, useSemanticActivity } from "../../composables/useSemanticActivity";
 import { useSemanticAi } from "../../composables/useSemanticAi";
 import { countsText, ruleCounts } from "../../composables/useSemanticSuggest";
@@ -222,7 +215,6 @@ const store = useSemanticModelStore();
 const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
 
-const router = useRouter();
 const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 
 const {

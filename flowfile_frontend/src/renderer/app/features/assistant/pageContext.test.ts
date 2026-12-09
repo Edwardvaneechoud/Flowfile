@@ -18,8 +18,8 @@ const page = (state: Partial<PageState>): PageState => ({
   ...state,
 });
 
-const TABLE = "flowfile://catalog/tables/12";
-const DASHBOARD = "flowfile://catalog/dashboards/7";
+const TABLE = "ref:table:12";
+const DASHBOARD = "ref:dashboard:7";
 
 describe("the assistant dock's page context", () => {
   it("takes the flow and nodes in the Designer, the item in view elsewhere, nothing on Home", () => {
@@ -33,9 +33,9 @@ describe("the assistant dock's page context", () => {
     expect(pageContext(page({ routeName: "designer", flowId: -1 }))).toEqual([]);
     expect(
       pageContext(page({ routeName: "catalog", query: { tab: "catalog", tableId: "12" } })),
-    ).toEqual([{ kind: "ref", key: TABLE, label: "table 12", uri: TABLE }]);
+    ).toEqual([{ kind: "ref", key: TABLE, label: "table 12", refKind: "table", id: "12" }]);
     expect(pageContext(page({ routeName: "dashboard-view", params: { id: "7" } }))).toEqual([
-      { kind: "ref", key: DASHBOARD, label: "dashboard 7", uri: DASHBOARD },
+      { kind: "ref", key: DASHBOARD, label: "dashboard 7", refKind: "dashboard", id: "7" },
     ]);
     expect(pageContext(page({ routeName: "home", flowId: 4 }))).toEqual([]);
   });
@@ -44,8 +44,8 @@ describe("the assistant dock's page context", () => {
     mocks.getTable.mockRejectedValueOnce({ response: { status: 404 } });
     mocks.getDashboard.mockRejectedValueOnce({ response: { status: 403 } });
     const checks = new Map<string, ReferenceCheck>([
-      [TABLE, await checkReference(TABLE)],
-      [DASHBOARD, await checkReference(DASHBOARD)],
+      [TABLE, await checkReference("table", "12")],
+      [DASHBOARD, await checkReference("dashboard", "7")],
     ]);
     const items = [
       ...pageContext(page({ routeName: "catalog", query: { tableId: "12" } })),
@@ -57,10 +57,10 @@ describe("the assistant dock's page context", () => {
     });
 
     mocks.getTable.mockResolvedValueOnce({ name: "orders" });
-    checks.set(TABLE, await checkReference(TABLE));
+    checks.set(TABLE, await checkReference("table", "12"));
     expect(mocks.getTable).toHaveBeenLastCalledWith(12);
     expect(applyChecks(items, checks, new Set()).chips).toEqual([
-      { kind: "ref", key: TABLE, label: "orders", uri: TABLE },
+      { kind: "ref", key: TABLE, label: "orders", refKind: "table", id: "12" },
     ]);
   });
 });

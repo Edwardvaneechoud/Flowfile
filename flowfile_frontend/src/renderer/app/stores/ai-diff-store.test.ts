@@ -92,7 +92,11 @@ vi.mock("./ai-agent-store", () => ({
 // touches ``window``).
 const mockAiStoreMessages = vi.hoisted(() => ({ messages: [] as Array<Record<string, unknown>> }));
 vi.mock("./ai-store", () => ({
-  useAiStore: () => ({ messages: mockAiStoreMessages.messages }),
+  useAiStore: () => ({
+    messages: mockAiStoreMessages.messages,
+    appendMessages: (...turns: Array<Record<string, unknown>>) =>
+      mockAiStoreMessages.messages.push(...turns),
+  }),
 }));
 
 import { useAiDiffStore } from "./ai-diff-store";

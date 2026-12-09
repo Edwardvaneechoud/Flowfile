@@ -1,0 +1,37 @@
+// What was sent, in one line, at each of the three levels.
+import { describe, expect, it } from "vitest";
+import { sentLine, type Sent } from "./sentLine";
+
+const source = (rows: number, kept = 0) => ({
+  name: "sales",
+  kind: "table" as const,
+  columns: 4,
+  rows_sampled: rows,
+  columns_kept_back: kept,
+});
+
+describe("sentLine", () => {
+  it("says nothing was sent, names and types, or how many sample rows", () => {
+    const nothing: Sent = { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
+    expect(sentLine(nothing)).toBe("Nothing about your data was sent");
+
+    const structure: Sent = {
+      level: "structure",
+      sources: [source(0, 1)],
+      facts: { metrics: ["revenue"], descriptions: 2 },
+      calls: ["ask"],
+    };
+    expect(sentLine(structure)).toBe(
+      "Names and types sent, no values · 1 column kept back · " +
+        "approved facts sent: the metric revenue, 2 descriptions",
+    );
+
+    const values: Sent = {
+      level: "values",
+      sources: [source(5), source(3)],
+      facts: {},
+      calls: ["ask"],
+    };
+    expect(sentLine(values)).toBe("Names, types and 8 sample rows sent");
+  });
+});

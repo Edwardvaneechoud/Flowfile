@@ -26,7 +26,10 @@
         @keydown.enter.meta.prevent="submit"
         @keydown.enter.ctrl.prevent="submit"
       />
-      <p v-if="message" class="ai-gen-panel__msg" :class="{ 'is-error': isError }">{{ message }}</p>
+      <AiNotSetUp v-if="notSetUp" compact />
+      <p v-else-if="message" class="ai-gen-panel__msg" :class="{ 'is-error': isError }">
+        {{ message }}
+      </p>
       <div class="ai-gen-panel__actions">
         <el-button size="small" text :disabled="store.loading" @click="open = false">
           Cancel
@@ -51,6 +54,8 @@ import { ref, computed, nextTick } from "vue";
 import { useAiCodeGeneratorStore } from "../../../stores/ai-code-generator-store";
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import type { NodeCodeGenerationResponse } from "../../../api/ai.api";
+import AiNotSetUp from "../../ai/frame/AiNotSetUp.vue";
+import { AI_OFF_TEXT, aiErrorText, aiNotSetUp } from "../../ai/frame/aiError";
 
 const props = defineProps<{
   flowId: number;
@@ -69,6 +74,7 @@ const open = ref(false);
 const prompt = ref("");
 const message = ref("");
 const isError = ref(false);
+const notSetUp = ref(false);
 const promptRef = ref<{ focus?: () => void } | null>(null);
 
 const title = "Generate this node's code from a description";
@@ -104,6 +110,7 @@ const hint = computed(() =>
 const onShow = () => {
   message.value = "";
   isError.value = false;
+  notSetUp.value = false;
   nextTick(() => promptRef.value?.focus?.());
 };
 
@@ -132,6 +139,7 @@ const submit = async () => {
   if (!text || store.loading) return;
   message.value = "";
   isError.value = false;
+  notSetUp.value = false;
   try {
     const res = await store.generateCode({
       flowId: props.flowId,
@@ -140,9 +148,7 @@ const submit = async () => {
     });
     if (res === null) {
       isError.value = true;
-      message.value = aiSettings.aiDisabled
-        ? "AI features are turned off."
-        : "Couldn't reach the AI service.";
+      message.value = aiSettings.aiDisabled ? AI_OFF_TEXT : "Couldn't reach the AI service.";
       return;
     }
     if (res.degraded || !res.code) {
@@ -153,9 +159,10 @@ const submit = async () => {
     emit("code-generated", res.code);
     prompt.value = "";
     open.value = false;
-  } catch {
+  } catch (err) {
+    notSetUp.value = aiNotSetUp(err) !== null;
     isError.value = true;
-    message.value = "Something went wrong generating code.";
+    message.value = aiErrorText(err, "Something went wrong generating code.");
   }
 };
 </script>

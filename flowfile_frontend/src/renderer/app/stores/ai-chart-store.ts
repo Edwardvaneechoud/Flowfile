@@ -7,6 +7,7 @@ import {
   type ChartGenerationResponse,
   type GenerateChartRequest,
 } from "../api/ai.api";
+import { aiNotSetUp } from "../features/ai/frame/aiError";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
 import { requestFailureMessage, type ChartPromptMessage } from "../views/CatalogView/chartPrompt";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -24,6 +25,7 @@ export type GenerateChartOutcome =
   | { status: "cancelled" }
   | { status: "superseded" }
   | { status: "disabled" }
+  | { status: "not-set-up"; localAvailable: boolean }
   | { status: "failed"; message: ChartPromptMessage };
 
 type AbortReason = "cancelled" | "superseded";
@@ -116,6 +118,8 @@ export const useAiChartStore = defineStore("aiChart", () => {
       if (mine.reason) return { status: mine.reason };
       if (isAbortError(error)) return { status: "cancelled" };
       if (error instanceof AiDisabledError) return { status: "disabled" };
+      const notSetUp = aiNotSetUp(error);
+      if (notSetUp) return { status: "not-set-up", localAvailable: notSetUp.localAvailable };
       return { status: "failed", message: requestFailureMessage(error) };
     } finally {
       if (flights.get(owner) === mine) {

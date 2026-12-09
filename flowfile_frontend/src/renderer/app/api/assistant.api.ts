@@ -1,14 +1,15 @@
 // The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
 // about files and catalog tables, profile one, read a task, list one's own, open the flow behind an
-// answer, run it again, judge it; explain and fix a failed run; turn a paste into a staged flow.
+// answer, run it again; explain and fix a failed run; turn a paste into a staged flow.
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
 import type { AgentStartRequest } from "../services/aiStreamClient";
-import { AI_DISABLED_DETAIL, AiDisabledError } from "./ai.api";
+import type { SentFacts } from "../features/ai/frame/sentLine";
+import { AiDisabledError, isAiDisabledError, type AiVerdict } from "./ai.api";
 
 export type TaskStatus = "queued" | "running" | "done" | "failed";
 export type TaskOutcome = "answer" | "abstain" | "refused";
-export type Verdict = "right" | "not_right";
+export type Verdict = AiVerdict;
 
 export interface AnswerFact {
   kind: "cell" | "count" | "difference";
@@ -86,6 +87,7 @@ export interface AssistantTask {
   tables: { path?: string; table_id?: number; name?: string | null }[];
   sent: {
     sources?: SentSource[];
+    facts?: SentFacts;
     values?: boolean;
     columns?: string[];
     columns_kept_back?: number;
@@ -105,6 +107,8 @@ export interface AssistantTask {
   follows?: string | null;
   changed?: string | null;
   created_at: string | null;
+  // The approved metrics an answer's code says it used, by name.
+  uses?: string[] | null;
   // A profile's: the values for 24 hours, the model's summary and questions, the flags.
   profile?: TableProfile | null;
   summary?: ModelText | null;
@@ -188,11 +192,7 @@ async function call<T>(request: () => Promise<{ data: T }>): Promise<T> {
   try {
     return (await request()).data;
   } catch (error) {
-    const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })
-      ?.response;
-    if (response?.status === 503 && response.data?.detail === AI_DISABLED_DETAIL) {
-      throw new AiDisabledError();
-    }
+    if (isAiDisabledError(error)) throw new AiDisabledError();
     throw error;
   }
 }
@@ -220,10 +220,6 @@ export class AssistantApi {
 
   static rerun(id: string): Promise<AssistantTask> {
     return call(() => axios.post<AssistantTask>(taskUrl(id, "/rerun")));
-  }
-
-  static verdict(id: string, verdict: Verdict, note: string | null): Promise<AssistantTask> {
-    return call(() => axios.post<AssistantTask>(taskUrl(id, "/verdict"), { verdict, note }));
   }
 
   static fixRun(body: FixRunBody): Promise<FixRunResult> {

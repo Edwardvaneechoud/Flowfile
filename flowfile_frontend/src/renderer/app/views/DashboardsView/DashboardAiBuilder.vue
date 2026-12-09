@@ -136,6 +136,11 @@
           </li>
         </ol>
 
+        <AiNotSetUp
+          v-if="notSetUp"
+          :local-available="notSetUp.localAvailable"
+          @installed="notSetUp = null"
+        />
         <div
           v-if="message"
           class="dash-ai__message"
@@ -228,6 +233,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { useAiDashboardStore, type CheckStatus } from "../../stores/ai-dashboard-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
 import {
@@ -285,6 +291,7 @@ const catalogStore = useCatalogStore();
 const tableIds = ref<number[]>([]);
 const prompt = ref("");
 const message = ref<ChartPromptMessage | null>(null);
+const notSetUp = ref<{ localAvailable: boolean } | null>(null);
 const placing = ref(false);
 const result = ref<{ page: BuiltPage; placed: PlacedPage } | null>(null);
 
@@ -418,6 +425,7 @@ const onBeforeClose = (done: () => void) => {
 const onBuild = async () => {
   if (!canBuild.value) return;
   message.value = null;
+  notSetUp.value = null;
   const outcome = await store.build({
     tableIds: [...tableIds.value],
     prompt: prompt.value.trim(),
@@ -429,6 +437,10 @@ const onBuild = async () => {
   }
   if (outcome.status === "disabled") {
     message.value = AI_OFF_MESSAGE;
+    return;
+  }
+  if (outcome.status === "not-set-up") {
+    notSetUp.value = { localAvailable: outcome.localAvailable };
     return;
   }
   if (outcome.status === "failed") {

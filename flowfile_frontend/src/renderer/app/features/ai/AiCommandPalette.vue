@@ -17,6 +17,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useAiCommandPaletteStore } from "../../stores/ai-command-palette-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
+import { readCanvasSelection } from "../assistant/canvasSelection";
 
 const palette = useAiCommandPaletteStore();
 const aiSettings = useAiSettingsStore();
@@ -91,24 +92,10 @@ const handleKeyDown = (event: KeyboardEvent): void => {
 const doSubmit = async (): Promise<void> => {
   if (!canSubmit.value) return;
   if (!aiSettings.selectedProvider) return;
-  // Pull selection from the live VueFlow instance the same way the
-  // chat drawer does (palette mounted from Canvas.vue).
-  const instance = flowStore.vueFlowInstance;
-  let selectedNodeIds: number[] | undefined;
-  let upstreamNodeIds: number[] = [];
-  if (instance) {
-    const selectedRefs = instance.getSelectedNodes?.value ?? [];
-    type SelNode = { id: string; data?: { id?: number | string } };
-    const ids = (selectedRefs as SelNode[])
-      .map((n) => Number(n.data?.id ?? n.id))
-      .filter((id) => Number.isFinite(id));
-    if (ids.length > 0) {
-      selectedNodeIds = ids;
-      // Selection becomes the insertion-context upstream so the LLM
-      // chains new ops after the selected node(s).
-      upstreamNodeIds = ids;
-    }
-  }
+  const ids = readCanvasSelection(flowStore.vueFlowInstance).map((node) => node.id);
+  // Selection becomes the insertion-context upstream so the LLM chains new ops after it.
+  const selectedNodeIds = ids.length > 0 ? ids : undefined;
+  const upstreamNodeIds = ids;
   await palette.submit({
     flowId: flowStore.flowId,
     prompt: palette.prompt,

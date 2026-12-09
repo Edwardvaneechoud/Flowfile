@@ -4,7 +4,12 @@
 // follow-up that changes the answer shown, and the person's earlier answers.
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { AssistantApi, type AssistantTask, type TaskSummary } from "../../api/assistant.api";
+import {
+  AssistantApi,
+  type AssistantTask,
+  type TaskSummary,
+  type Verdict,
+} from "../../api/assistant.api";
 import {
   ASK_SUFFIXES,
   useAssistantAskStore,
@@ -13,6 +18,7 @@ import {
 import { failureLine } from "../../stores/assistant-requests";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
+import AiNotSetUp from "../ai/frame/AiNotSetUp.vue";
 import AnswerCard from "./AnswerCard.vue";
 import ContextChip from "./ContextChip.vue";
 import { droppedText } from "./contextCheck";
@@ -36,10 +42,10 @@ const answers = ref<TaskSummary[] | null>(null);
 const listError = ref<string | null>(null);
 
 onMounted(() => {
-  if (settings.providers.length === 0) void settings.loadProviders();
+  void settings.ensureLoaded();
 });
 
-const ready = computed(() => !settings.aiDisabled && settings.hasConfiguredProvider);
+const ready = computed(() => settings.aiUsable);
 const sourceCount = computed(() => props.tables.length + askStore.files.length);
 // A finished answer on the card: the next question changes it, over its own sources.
 const followed = computed(() => {
@@ -185,12 +191,12 @@ const showAnswer = (id: string): void => {
   void askStore.show(id);
 };
 
+const onJudged = (verdict: Verdict, note: string | null): void => {
+  if (askStore.task) askStore.judged(askStore.task.id, verdict, note);
+};
+
 const summaryOf = (row: TaskSummary): string =>
   row.sentence ?? row.message ?? (row.status === "done" ? "No answer." : "Not finished.");
-
-const openSettings = (): void => {
-  void router.push({ name: "ai", query: { tab: "providers" } });
-};
 </script>
 
 <template>
@@ -247,15 +253,7 @@ const openSettings = (): void => {
     </div>
 
     <div class="ask-panel__body">
-      <p v-if="!ready && !settings.providersLoading" class="ask-panel__notice">
-        <template v-if="settings.aiDisabled">AI features are disabled.</template>
-        <template v-else>
-          Set up a provider to ask questions.
-          <button type="button" class="assistant-link" @click="openSettings">
-            Open AI settings
-          </button>
-        </template>
-      </p>
+      <AiNotSetUp v-if="!ready && !settings.providersLoading" />
 
       <div v-if="listing" class="ask-panel__answers" data-testid="ask-answers">
         <p v-if="listError" class="assistant-error">{{ listError }}</p>
@@ -288,7 +286,7 @@ const openSettings = (): void => {
           :busy="opening || askStore.rerunning"
           @open="openFlow"
           @rerun="askStore.rerun"
-          @judge="askStore.judge"
+          @judged="onJudged"
           @ask="askNext"
         />
       </template>
@@ -389,12 +387,6 @@ const openSettings = (): void => {
   min-height: 0;
   padding: var(--spacing-3);
   overflow-y: auto;
-}
-
-.ask-panel__notice {
-  margin: 0;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
 }
 
 .ask-panel__answers {

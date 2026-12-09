@@ -12,7 +12,6 @@ vi.mock("../api/assistant.api", () => ({
 vi.mock("../api/fileManager.api", () => ({ FileManagerApi: { uploadFile: vi.fn() } }));
 vi.mock("./assistant-requests", () => ({
   failureLine: (_err: unknown, fallback: string) => fallback,
-  judgeTask: vi.fn(),
 }));
 
 import { useAssistantAskStore } from "./assistant-ask-store";

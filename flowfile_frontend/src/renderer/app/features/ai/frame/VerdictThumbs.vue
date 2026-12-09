@@ -1,0 +1,196 @@
+<script setup lang="ts">
+// Right and Not right on one AI record, kept by core, with "why" asked on Not right.
+import { computed, ref, watch } from "vue";
+import { AiDisabledError, judgeRecord, type AiVerdict } from "../../../api/ai.api";
+import { aiErrorText } from "./aiError";
+
+const props = defineProps<{
+  recordId: string;
+  verdict: AiVerdict | null;
+  note?: string | null;
+  testid: string;
+}>();
+const emit = defineEmits<{ (e: "judged", verdict: AiVerdict, note: string | null): void }>();
+
+const THUMBS: { value: AiVerdict; label: string; icon: string; suffix: string }[] = [
+  { value: "right", label: "Right", icon: "thumb_up", suffix: "right" },
+  { value: "not_right", label: "Not right", icon: "thumb_down", suffix: "not-right" },
+];
+
+const current = ref<AiVerdict | null>(props.verdict);
+const currentNote = ref<string | null>(props.note ?? null);
+const asking = ref(false);
+const why = ref("");
+const saving = ref(false);
+const error = ref<string | null>(null);
+
+watch(
+  () => [props.recordId, props.verdict, props.note] as const,
+  ([, verdict, note]) => {
+    current.value = verdict;
+    currentNote.value = note ?? null;
+  },
+);
+watch(
+  () => props.recordId,
+  () => {
+    asking.value = false;
+    why.value = "";
+    error.value = null;
+  },
+);
+
+const label = computed(() => {
+  if (current.value === "right") return "You marked this right.";
+  if (current.value === "not_right") return "You marked this not right.";
+  return "Was this right?";
+});
+
+const keep = async (verdict: AiVerdict, note: string | null): Promise<boolean> => {
+  saving.value = true;
+  error.value = null;
+  try {
+    await judgeRecord(props.recordId, verdict, note);
+    current.value = verdict;
+    currentNote.value = note;
+    emit("judged", verdict, note);
+    return true;
+  } catch (err) {
+    error.value =
+      err instanceof AiDisabledError ? aiErrorText(err) : "Your verdict could not be kept.";
+    return false;
+  } finally {
+    saving.value = false;
+  }
+};
+
+const press = async (value: AiVerdict): Promise<void> => {
+  if (saving.value) return;
+  if (value === "not_right") {
+    if (current.value !== "not_right" && !(await keep("not_right", null))) return;
+    why.value = currentNote.value ?? "";
+    asking.value = true;
+    return;
+  }
+  asking.value = false;
+  if (current.value !== "right") await keep("right", null);
+};
+
+const saveWhy = async (): Promise<void> => {
+  if (await keep("not_right", why.value.trim() || null)) asking.value = false;
+};
+</script>
+
+<template>
+  <div class="verdict-thumbs">
+    <span class="verdict-thumbs__label" :data-testid="`${testid}-verdict`">
+      {{ label }}
+      <span v-if="current === 'not_right' && currentNote && !asking" class="verdict-thumbs__note"
+        >“{{ currentNote }}”</span
+      >
+    </span>
+    <span class="verdict-thumbs__buttons">
+      <button
+        v-for="thumb in THUMBS"
+        :key="thumb.value"
+        type="button"
+        class="btn btn-ghost btn-icon btn-sm verdict-thumbs__thumb"
+        :class="{ 'is-on': current === thumb.value }"
+        :aria-label="thumb.label"
+        :title="thumb.label"
+        :aria-pressed="current === thumb.value"
+        :disabled="saving"
+        :data-testid="`${testid}-${thumb.suffix}`"
+        @click="press(thumb.value)"
+      >
+        <span class="material-icons" aria-hidden="true">{{ thumb.icon }}</span>
+      </button>
+    </span>
+    <div v-if="asking" class="verdict-thumbs__why">
+      <textarea
+        v-model="why"
+        class="verdict-thumbs__why-input"
+        rows="2"
+        maxlength="1000"
+        placeholder="What was wrong about it? (optional)"
+        aria-label="Why it was not right"
+        :data-testid="`${testid}-why`"
+      ></textarea>
+      <span class="verdict-thumbs__why-buttons">
+        <button
+          type="button"
+          class="btn btn-sm btn-secondary"
+          :disabled="saving"
+          :data-testid="`${testid}-why-save`"
+          @click="saveWhy"
+        >
+          Save
+        </button>
+        <button type="button" class="btn btn-sm btn-ghost" @click="asking = false">Skip</button>
+      </span>
+    </div>
+    <p v-if="error" class="verdict-thumbs__error" role="alert">{{ error }}</p>
+  </div>
+</template>
+
+<style scoped>
+.verdict-thumbs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1) var(--spacing-2);
+}
+
+.verdict-thumbs__label {
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-xs);
+}
+
+.verdict-thumbs__note {
+  font-style: italic;
+}
+
+.verdict-thumbs__buttons {
+  display: inline-flex;
+  gap: var(--spacing-1);
+}
+
+.verdict-thumbs__thumb .material-icons {
+  font-size: 16px;
+}
+
+.verdict-thumbs__thumb.is-on {
+  border-color: var(--color-border-primary);
+  color: var(--color-accent);
+}
+
+.verdict-thumbs__why {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.verdict-thumbs__why-input {
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  resize: vertical;
+}
+
+.verdict-thumbs__why-buttons {
+  display: inline-flex;
+  gap: var(--spacing-2);
+}
+
+.verdict-thumbs__error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--color-danger);
+  font-size: var(--font-size-xs);
+}
+</style>

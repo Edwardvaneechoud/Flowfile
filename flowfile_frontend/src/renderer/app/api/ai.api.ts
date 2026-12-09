@@ -90,11 +90,29 @@ const fromPyJoinKeyPair = (raw: PyJoinKeyPair): JoinKeyPair => ({
 // 503 with the disabled-detail marker becomes AiDisabledError so
 // callers can render a dedicated empty-state without sniffing axios
 // error shapes.
-const isAiDisabledError = (error: unknown): boolean => {
+export const isAiDisabledError = (error: unknown): boolean => {
   const detail = (error as { response?: { data?: { detail?: unknown }; status?: number } })
     ?.response?.data?.detail;
   const status = (error as { response?: { status?: number } })?.response?.status;
   return status === 503 && typeof detail === "string" && detail === AI_DISABLED_DETAIL;
+};
+
+export type AiVerdict = "right" | "not_right";
+
+/** Keep Right or Not right, and why, on one AI record of the caller's: `POST /ai/records/{id}/verdict`. */
+export const judgeRecord = async (
+  recordId: string,
+  verdict: AiVerdict,
+  note: string | null,
+): Promise<void> => {
+  try {
+    const body: { verdict: AiVerdict; note?: string } = { verdict };
+    if (note) body.note = note;
+    await axios.post(`/ai/records/${encodeURIComponent(recordId)}/verdict`, body);
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
 };
 
 export const fetchJoinKeySuggestions = async (

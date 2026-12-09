@@ -1,5 +1,6 @@
 // The words an answer card shows, made from the task alone.
 import type { AssistantTask, ProfileColumn } from "../../api/assistant.api";
+import { isSent, sentParts, type Sent } from "../ai/frame/sentLine";
 import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
 import { plural } from "../../utils/text";
@@ -29,27 +30,64 @@ const oneLine = (parts: string[]): string => {
   return line.charAt(0).toUpperCase() + line.slice(1);
 };
 
+/** What an ask sent, in the one shape every AI place uses; null for a profile's older shape. */
+export function sentOf(task: AssistantTask): Sent | null {
+  if (isSent(task.sent)) return task.sent;
+  const sources = task.kind === "profile" ? [] : (task.sent?.sources ?? []);
+  if (sources.length === 0) return null;
+  return {
+    level: sources.some((s) => s.rows_sampled > 0) ? "values" : "structure",
+    sources: sources.map((s) => ({
+      name: s.name,
+      kind: "table",
+      columns: s.columns.length,
+      rows_sampled: s.rows_sampled,
+      columns_kept_back: s.columns_kept_back,
+    })),
+    facts: task.sent?.facts ?? {},
+    calls: [],
+  };
+}
+
 /** What was read and what was sent to the model, in one line. */
 export function checksLine(task: AssistantTask): string {
-  if (task.kind === "profile") return profileChecksLine(task);
+  const sent = sentOf(task);
+  if (task.kind === "profile" && !sent) return profileChecksLine(task);
   const parts: string[] = [];
+  if (task.kind === "profile" && task.profile) {
+    parts.push(`read all ${plural(task.profile.rows, "row")}`);
+  }
   const read = task.tables.flatMap((source) => sourceName(source) ?? []);
-  if (read.length > 0) parts.push(`read ${read.join(", ")}`);
+  if (task.kind !== "profile" && read.length > 0) parts.push(`read ${read.join(", ")}`);
   if (task.table) {
     const rows = plural(task.table.rows.length, "row");
     parts.push(task.table.truncated ? `first ${rows} of the result` : `${rows} in the result`);
   }
-  const sources = task.sent?.sources ?? [];
-  if (sources.length > 0) {
-    const sampled = sources.some((s) => s.rows_sampled > 0);
-    parts.push(sampled ? "names, types and sample rows sent" : "names and types sent, no rows");
-    const kept = sources.reduce((n, s) => n + s.columns_kept_back, 0);
-    if (kept > 0) parts.push(`${plural(kept, "column")} kept back`);
-  }
+  if (sent) parts.push(...sentParts(sent));
   const calls = task.usage?.calls ?? 0;
   if (calls > 0) parts.push(plural(calls, "model call"));
   return oneLine(parts);
 }
+
+/** The approved metrics an answer used: "Used the metric revenue". */
+export function usesText(uses: AssistantTask["uses"]): string {
+  const names = (uses ?? []).filter((name) => typeof name === "string" && name);
+  if (names.length === 0) return "";
+  return `Used the ${names.length === 1 ? "metric" : "metrics"} ${names.join(", ")}`;
+}
+
+/** A failed task in one sentence: stopped by Flowfile, or something went wrong. */
+export const failedText = (task: AssistantTask): string =>
+  task.error_code === "interrupted"
+    ? "Flowfile stopped before this answer finished."
+    : "Something went wrong while answering.";
+
+/** Why there is no answer, in one sentence: core's own, else one for a time-out. */
+export const noAnswerText = (task: AssistantTask): string =>
+  task.message ??
+  (task.reason === "timeout"
+    ? "The answer took too long and was stopped."
+    : "There is no answer to this question.");
 
 function profileChecksLine(task: AssistantTask): string {
   const parts: string[] = [];

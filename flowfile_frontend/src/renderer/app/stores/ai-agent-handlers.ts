@@ -101,25 +101,12 @@ export const buildAgentHandlers = (deps: AgentHandlerDependencies): AgentSession
       appendEvent("tool_call_proposed", tc as unknown as Record<string, unknown>),
     onToolCallStaged: (entry: AgentToolCallStaged) => {
       appendEvent("tool_call_staged", entry as unknown as Record<string, unknown>);
-      // In ``agent_live`` ALL ops dispatch with mode=apply, but only
-      // ``add_*`` ops go through the observation path that emits
-      // ``tool_call_applied``. The other live mutations
-      // (``connect`` / ``delete_connection`` /
-      // ``update_node_settings`` / ``delete_node``) fall through to
-      // the staged-results path that emits ``tool_call_staged`` —
-      // the event name is misleading for agent_live since the server
-      // already mutated the live graph. Refresh the canvas here too
-      // so wire changes / settings updates / deletes become visible
-      // immediately. Other surfaces (agent_staged / agent_complex)
-      // genuinely STAGE — for them the canvas changes only after the
-      // user accepts the diff, so this condition gates correctly.
+      // A Live step that changed the canvas arrives as tool_call_applied; this refresh only re-syncs.
       refreshIfLive();
     },
     onToolCallWarned: (entry: AgentToolCallStaged) => {
       appendEvent("tool_call_warned", entry as unknown as Record<string, unknown>);
-      // Same rationale as ``onToolCallStaged`` above — ``warned``
-      // means the apply succeeded with non-fatal warnings, so
-      // the live graph IS mutated and the canvas needs refresh.
+      // A Live step applied with warnings arrives as tool_call_applied; this refresh only re-syncs.
       refreshIfLive();
     },
     onToolCallRejected: (refusal: AgentToolCallRejected) => {
@@ -132,17 +119,10 @@ export const buildAgentHandlers = (deps: AgentHandlerDependencies): AgentSession
       refreshIfLive();
     },
     onToolCallApplied: (entry: AgentToolCallApplied) => {
-      // agent_live committed a node to the live graph. Record the
-      // event for the chat trail AND ask the canvas store to
-      // re-fetch the flow so the new node materialises on the user's
-      // canvas. ``flow-store.requestReload()`` bumps a counter that
-      // ``Canvas.vue``'s watcher debounces into a single re-render
-      // even if multiple ``tool_call_applied`` events fire rapidly
-      // during a multi-step agent_live run.
+      // Live changed the canvas (an add, a setting, a connection or a delete): reload it once, debounced.
       appendEvent("tool_call_applied", entry as unknown as Record<string, unknown>);
       refreshFlow();
-      // Track the applied count so the post-run banner only appears
-      // when at least one node landed on the canvas.
+      // Any applied change counts toward the post-run layout banner.
       liveAppliedCount.value += 1;
     },
     onDriftDetected: (drift, sessionId) => {
