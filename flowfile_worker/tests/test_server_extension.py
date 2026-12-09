@@ -165,7 +165,9 @@ def test_a_spawned_child_loads_the_extension_only_to_open_a_sealed_credential(mo
 
 
 @pytest.mark.parametrize("named,mounted", [(TOY, True), (None, False)], ids=["named", "not named"])
-def test_the_worker_mounts_the_routes_of_the_extension_its_configuration_names_and_of_no_other(tmp_path, named, mounted):
+def test_the_worker_mounts_the_routes_of_the_extension_its_configuration_names_and_of_no_other(
+    tmp_path, named, mounted
+):
     code = (
         "import flowfile_worker.main as worker_main\n"
         "from fastapi.testclient import TestClient\n"
