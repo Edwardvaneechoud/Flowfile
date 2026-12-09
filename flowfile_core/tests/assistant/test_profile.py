@@ -89,3 +89,24 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_
         assert len(prompts) == calls
     finally:
         drop_world(world)
+
+
+def test_a_key_role_that_repeats_by_design_is_not_flagged_but_a_repeated_primary_key_is(admin_client, monkeypatch):
+    world = build_world(owner_id=1)
+    try:
+        _recorder(monkeypatch)
+        say(world.field("orders", "customer_id"), "role", "key")
+
+        pointing = _profile(admin_client, table_id=world.orders_id)
+
+        assert pointing["outcome"] == "answer"
+        assert not [f for f in pointing["flags"] if f["kind"] == "key_repeats"]
+
+        say(world.dataset("orders"), "primary_key", ["customer_id"])
+        keyed = _profile(admin_client, table_id=world.orders_id)
+
+        repeats = [f for f in keyed["flags"] if f["kind"] == "key_repeats"]
+        assert [f["column"] for f in repeats] == ["customer_id"]
+        assert "the key in the table's semantic model" in repeats[0]["text"]
+    finally:
+        drop_world(world)

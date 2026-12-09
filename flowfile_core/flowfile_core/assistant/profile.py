@@ -9,7 +9,10 @@
    many values match each of :data:`DATE_LAYOUTS`. Core collects nothing. A read the sandbox's clock stops abstains
    with ``timeout``.
 3. :func:`flags` says by rule what looks off: a column empty in at least half the rows, one holding one value only,
-   dates written in more than one layout, a likely key whose values repeat.
+   dates written in more than one layout, a likely key whose values repeat. A table whose semantic model names a key
+   (its primary key, else its columns with the role key) has those as its likely keys; otherwise they are guessed
+   from names and values. Any repeat counts in a one-column primary key; a column of a longer primary key or with
+   the role key, which may point at another table and repeat by design, counts only when nearly all values differ.
 4. One model call (:func:`model.call`) words a short summary and three questions. With the data switch off it gets
    names, types and the flags without their numbers; with it on, also the counts, ranges and commonest values,
    masked. A column ``read_withheld`` names is shown to the person and never put in the prompt; with no column left
@@ -163,9 +166,10 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     row = result.rows.row(0, named=True)
     withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables])
     kept = set(withheld.names(request.table.id, planned.schema.names())) if request.table is not None else set()
+    keys = await asyncio.to_thread(declared_keys, user, request.table)
     p.rows = int(row["__rows"])
     p.columns = _columns(planned.schema, row, kept)
-    p.flags = flags(p.columns, p.rows)
+    p.flags = flags(p.columns, p.rows, keys)
     p.outcome = "answer"
     share = request.send_values and send_data_allowed()
     shown = [c for c in p.columns if not c["kept_back"]]
@@ -280,8 +284,37 @@ def _key_name(name: str) -> bool:
     return False
 
 
-def flags(columns: list[dict[str, Any]], rows: int) -> list[Flag]:
-    """What looks off in the profiled columns, by rule."""
+def declared_keys(user: Any, table: ask.TableSource | None) -> dict[str, bool]:
+    """The columns the table's accepted semantic model names as its key, each with whether it alone is the primary
+    key: its primary key, else the columns whose role is ``key``; none for a file, a table its model says nothing of,
+    or a model that cannot be read."""
+    if table is None or table.namespace_id is None:
+        return {}
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.database.connection import get_db_context
+
+    with get_db_context() as db:
+        try:
+            service = SemanticModelService(db, user, AccessResolver(db, user))
+            snap, _scope = service.snapshot(table.namespace_id, accepted_only=True)
+        except Exception:  # noqa: BLE001
+            logger.warning("assistant profile: the semantic model of namespace %s was not read", table.namespace_id,
+                           exc_info=True)  # fmt: skip
+            return {}
+    shown = snap.table(table.qualified_name or table.name)
+    if shown is None:
+        return {}
+    primary = shown.value("primary_key")
+    if isinstance(primary, list) and primary:
+        return {str(name): len(primary) == 1 for name in primary}
+    return {f.name: False for f in shown.fields if f.value("role") == "key"}
+
+
+def flags(columns: list[dict[str, Any]], rows: int, keys: dict[str, bool] | None = None) -> list[Flag]:
+    """What looks off in the profiled columns, by rule. With ``keys`` (the semantic model's, :func:`declared_keys`)
+    those columns are the likely keys and none is guessed from its name or values: any repeat is flagged in a
+    one-column primary key, and in another key column only when nearly all its values differ."""
     out = []
     for c in columns:
         if not c["profiled"]:
@@ -303,7 +336,18 @@ def flags(columns: list[dict[str, Any]], rows: int) -> list[Flag]:
             ways = f"`{name}` holds dates written in {len(layouts)} ways"
             text = f"{ways}: " + ", ".join(f"{label} ({n:,})" for label, n in layouts) + "."
             out.append(Flag("mixed_dates", name, text, f"{ways}: {', '.join(label for label, _ in layouts)}."))
-        if c["key_type"] and distinct is not None and 1 < filled and distinct < filled:
+        if (
+            keys
+            and name in keys
+            and distinct is not None
+            and 1 < filled
+            and distinct < filled
+            and (keys[name] or distinct >= KEY_BY_NAME * filled)
+        ):
+            said = f"`{name}` is {'the' if keys[name] else 'a'} key in the table's semantic model, but"
+            text = f"{said} its {filled:,} filled rows hold {distinct:,} different values."
+            out.append(Flag("key_repeats", name, text, f"{said} some of its values repeat."))
+        elif not keys and c["key_type"] and distinct is not None and 1 < filled and distinct < filled:
             by_name = _key_name(name) and distinct >= KEY_BY_NAME * filled
             if by_name or (filled >= KEY_MIN_ROWS and distinct >= KEY_BY_VALUES * filled):
                 text = f"`{name}` looks like a key, but its {filled:,} filled rows hold {distinct:,} different values."

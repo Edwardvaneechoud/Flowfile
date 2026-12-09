@@ -9,12 +9,18 @@
    :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``), one its clock
    stops abstains with ``timeout``.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
-   on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models.
+   on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
+   tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
+   type's), the tables' approved metrics, the joins between them and the schemas' and catalogs' instructions. A
+   kept-back column's name is taken out of every fact text, and a metric that reads one, or a table not asked about,
+   is left out. ``sent["facts"]`` records what went.
 4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused (the
    readers, ``ff.from_raw_data`` and the frame constructors ``ff.DataFrame`` and ``ff.LazyFrame``), so the only sources
    are the ones named and no answer frame is typed in, and run behind the source lines by :func:`sandbox.run`. A check
    before the run refuses lines that can state a wrong number without saying so: a ``unique`` over some columns that
-   keeps any row, and rows cut by ``head`` and then grouped with no ``# Assumes:`` line (``code_check``).
+   keeps any row, rows cut by ``head`` and then grouped with no ``# Assumes:`` line, and a column of the ``answer``
+   frame made from no column, such as a bare ``ff.lit(...)`` given a name (``code_check``). The ``# Uses:`` lines
+   naming a metric that was sent are kept as ``uses``.
 5. One repair round, with feedback made by code: a refusal's or a build error's message and its line within the
    model's part; for a run error only the Polars exception class and the columns its text names of those listed or
    named by the model's own lines, never the text, which can quote cells; a missing column of either kind gets a line
@@ -67,6 +73,9 @@ SAMPLE_CHARS = 200
 MAX_LISTED_COLUMNS = 80
 NAME_CHARS = 128
 NOTE_CHARS = 200
+DESCRIPTION_CHARS = 400
+INSTRUCTION_CHARS = NOTE_CHARS * 5
+OTHER_NAMES = 10
 MODEL_TEXT_CHARS = 500
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
@@ -156,6 +165,22 @@ _CUT_NUMBER_UNSAID = (
     "code does not use, so it is not shown. Say which rows the answer covers with the numbers your code uses."
 )
 _FED = "rows_fed"
+_USES = re.compile(r"^\s*#\s*Uses:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_TYPED_IN = (
+    "The column `{name}` of your `answer` frame is made from no column (a value written into the code, such as "
+    "ff.lit(...)), so it does not come from the data. Compute every value of the answer from the columns in ## Data; "
+    "a literal used with columns, such as a threshold or a division by 100, is fine."
+)
+_DEFINES = frozenset({"with_columns", "select", "agg"})
+_ROW_COUNTS = frozenset({"len", "count"})
+_INHERITED = ("description", "label", "synonyms", "ai_instructions")
+ROLE_WORDS: dict[str, str] = {
+    "key": "Identifier (tells rows apart; counted, never added up)",
+    "time": "Date (when it happened; used for trends over time)",
+    "category": "Group by (a label to split a number by)",
+    "amount": "Amount (a number to add up or average)",
+}
+"""Each stored role in the semantic panel's words, with its hint."""
 
 
 @dataclass(frozen=True)
@@ -210,6 +235,32 @@ class _Source:
 
 
 @dataclass
+class _About:
+    """What the asked tables' semantic models add beside each source's own lines (``_Source.facts``): the approved
+    metrics, the joins, the schemas' and catalogs' instructions, and how many facts of each kind went."""
+
+    metrics: list[str] = field(default_factory=list)
+    joins: list[str] = field(default_factory=list)
+    instructions: list[str] = field(default_factory=list)
+    metric_names: list[str] = field(default_factory=list)
+    joined: list[list[str]] = field(default_factory=list)
+    counts: dict[str, int] = field(
+        default_factory=lambda: {"descriptions": 0, "roles": 0, "instructions": 0, "other_names": 0}
+    )
+
+    def record(self) -> dict[str, Any]:
+        """The facts that went, as the task's ``sent["facts"]`` keeps them."""
+        return {
+            "descriptions": self.counts["descriptions"],
+            "roles": self.counts["roles"],
+            "joins": self.joined,
+            "metrics": self.metric_names,
+            "instructions": self.counts["instructions"] + len(self.instructions),
+            "other_names": self.counts["other_names"],
+        }
+
+
+@dataclass
 class Outcome:
     """What an ask came to, filled in as it goes, so a run stopped by the clock still keeps what it sent."""
 
@@ -217,6 +268,7 @@ class Outcome:
     reason: str | None = None
     rendered: render.Rendered | None = None
     assumptions: list[str] = field(default_factory=list)
+    uses: list[str] = field(default_factory=list)
     model_said: str | None = None
     rows: pl.DataFrame | None = None
     truncated: bool = False
@@ -226,7 +278,15 @@ class Outcome:
     tables: list[dict[str, Any]] = field(default_factory=list)
     follows: str | None = None
     changed: str | None = None
-    sent: dict[str, Any] = field(default_factory=lambda: {"calls": [], "sources": [], "joins": 0, "instructions": 0})
+    sent: dict[str, Any] = field(
+        default_factory=lambda: {
+            "calls": [],
+            "sources": [],
+            "joins": 0,
+            "instructions": 0,
+            "facts": _About().record(),
+        }
+    )
     usage: dict[str, int] = field(default_factory=model.new_usage)
 
     def abstain(self, reason: str, detail: str | None = None) -> Outcome:
@@ -272,7 +332,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         if probe.rows is None:
             return o.abstain("timeout" if probe.stopped else "source_unreadable", probe.refusal or probe.error)
         _list_columns(s, probe.rows, withheld, share)
-    joins, instructions = await asyncio.to_thread(_semantic_facts, user, sources)
+    about = await asyncio.to_thread(_semantic_facts, user, sources)
     header = "\n".join([IMPORT, *(s.line for s in sources)])
     block = _data_block(sources)
     o.sent["sources"] = [
@@ -285,7 +345,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         }
         for s in sources
     ]
-    o.sent["joins"], o.sent["instructions"] = len(joins), len(instructions)
+    o.sent["joins"], o.sent["instructions"] = len(about.joins), len(about.instructions)
+    o.sent["facts"] = about.record()
     kept = [name for s in sources for name in s.kept]
     before = None
     if request.follows is not None:
@@ -293,9 +354,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         o.sent["follows"] = request.follows.task_id
     messages = [
         Message(role="system", content=system_prompt()),
-        Message(
-            role="user", content=_user_message(request.question, block, sources, joins, instructions, share, before)
-        ),
+        Message(role="user", content=_user_message(request.question, block, sources, about, share, before)),
     ]
     listed = [name for s in sources for name, _ in s.columns]
     failure = "no_code"
@@ -307,7 +366,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             )
         except model.ModelUnavailable as exc:
             return o.abstain("model_unavailable", exc.detail)
-        o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions = None, None, None, None, None, []
+        o.rows, o.rendered, o.code, o.payload, o.detail, o.assumptions, o.uses = None, None, None, None, None, [], []
         code = code_build.extract_code(content)
         if code is None:
             # only an answer object ends the ask; extract_answer returns plain prose as it is
@@ -354,6 +413,7 @@ async def _try(o: Outcome, part: str, header: str, user_id: int, listed: list[st
     offset = header.count("\n") + 1
     result = await asyncio.to_thread(sandbox.run, script, user_id)
     o.code, o.payload, o.assumptions = script, result.flowfile_data, _assumptions(part)
+    o.uses = _uses(part, o.sent["facts"]["metrics"])
     line = result.line - offset if result.line and result.line > offset else None
     own = [*listed, *_own_names(part)]
     reason, detail, rendered = await asyncio.to_thread(_judge, result, script, user_id)
@@ -445,7 +505,8 @@ def _method_call(node: Any, *names: str) -> bool:
 
 def _checked(part: str) -> tuple[str, int] | None:
     """What the check before the run refuses, with its line in the model's lines: a ``unique`` over some columns
-    that may keep any row, or rows cut by ``head`` and then grouped with no ``# Assumes:`` line."""
+    that may keep any row, rows cut by ``head`` and then grouped with no ``# Assumes:`` line, or a column of the
+    ``answer`` frame made from no column (:func:`_typed_in`)."""
     tree = ast.parse(part)
     for node in ast.walk(tree):
         if _method_call(node, "unique") and _over_some_columns(node):
@@ -459,7 +520,144 @@ def _checked(part: str) -> tuple[str, int] | None:
                 return (_CUT_NUMBER_UNSAID if _ASSUMES.search(part) else _CUT_UNSAID), node.lineno
         if isinstance(statement, ast.Assign) and _reads_cut_rows(statement.value, cut):
             cut |= {t.id for t in statement.targets if isinstance(t, ast.Name)}
+    typed = _typed_in(tree.body)
+    if typed is not None:
+        return _TYPED_IN.format(name=typed[0]), typed[1]
     return None
+
+
+def _typed_in(body: list[ast.stmt]) -> tuple[str, int] | None:
+    """A column the ``answer`` frame ends with whose last making reads no column at all, such as a bare
+    ``ff.lit(...)`` given a name, with that line; a literal used with columns reads them and passes, and an
+    expression that names a variable is not judged (:func:`_names_variable`)."""
+    made: dict[str, int | None] = {}
+    for statement in body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        for call in _calls(statement.value):
+            if call.func.attr in _DEFINES:
+                for name, expr in _items(call):
+                    if expr is not None:
+                        made[name] = None if _reads_columns(expr) or _names_variable(expr) else expr.lineno
+            elif call.func.attr == "rename" and call.args and isinstance(call.args[0], ast.Dict):
+                for old, new in zip(call.args[0].keys, call.args[0].values, strict=False):
+                    if isinstance(old, ast.Constant) and isinstance(new, ast.Constant) and isinstance(new.value, str):
+                        made[new.value] = made.get(old.value)
+    at = _bound_at(body, len(body), "answer")
+    if at is None:
+        return None
+    for name in _frame_columns(body[at].value, body, at):
+        if made.get(name) is not None:
+            return name, made[name]
+    return None
+
+
+def _calls(node: ast.expr) -> list[ast.Call]:
+    """The method calls of a chain such as ``frame.filter(...).select(...)``, the first applied first."""
+    calls = []
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        calls.append(node)
+        node = node.func.value
+    return calls[::-1]
+
+
+def _plain_column(node: ast.expr) -> str | None:
+    """The name in ``ff.col("name")``."""
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "col"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "ff"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Constant)
+        and isinstance(node.args[0].value, str)
+    ):
+        return node.args[0].value
+    return None
+
+
+def _items(call: ast.Call) -> list[tuple[str, ast.expr | None]]:
+    """The columns a ``with_columns``, ``select``, ``agg`` or ``group_by`` call names, each with the expression that
+    makes it, or ``None`` for a column named as it is; an argument whose column name depends on a variable's value
+    (``select(keep)``, ``agg(total)``) is left out."""
+    args = list(call.args)
+    if len(args) == 1 and isinstance(args[0], ast.List | ast.Tuple):
+        args = list(args[0].elts)
+    out: list[tuple[str, ast.expr | None]] = []
+    for arg in args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            out.append((arg.value, None))
+        elif (name := _plain_column(arg)) is not None:
+            out.append((name, None))
+        elif (name := _output_name(arg)) is not None:
+            out.append((name, arg))
+    return out + [(k.arg, k.value) for k in call.keywords if k.arg]
+
+
+def _output_name(expr: ast.expr) -> str | None:
+    """The name Polars gives an expression's column: its ``.alias(...)``, else its first column, else ``literal``;
+    ``None`` when it names a variable instead, whose value the check does not follow."""
+    node = expr
+    while isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr == "alias" and node.args and isinstance(node.args[0], ast.Constant):
+            return str(node.args[0].value)
+        node = node.func.value
+    first = next((name for n in ast.walk(expr) if (name := _plain_column(n)) is not None), None)
+    if first is not None:
+        return first
+    return None if _names_variable(expr) else "literal"
+
+
+def _names_variable(expr: ast.expr) -> bool:
+    """Whether ``expr`` names a variable of the script (anything but ``ff``), which may hold columns."""
+    return any(isinstance(n, ast.Name) and n.id != "ff" for n in ast.walk(expr))
+
+
+def _reads_columns(expr: ast.expr) -> bool:
+    """Whether ``expr`` reads the data: an ``ff.<name>(...)`` naming a column, or a row count."""
+    for node in ast.walk(expr):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "ff"
+        ):
+            continue
+        name = node.func.attr
+        if name in _ROW_COUNTS or (name == "col" and node.args):
+            return True
+        if name != "lit" and any(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in node.args):
+            return True
+    return False
+
+
+def _frame_columns(frame: ast.expr, body: list[ast.stmt], before: int, depth: int = 0) -> list[str]:
+    """The columns a step of the script names that ``frame`` ends with, followed back through the names it builds
+    on and the frames it joins; columns read from a source are not listed."""
+    if depth > len(body):
+        return []
+    names: list[str] = []
+    calls = _calls(frame)
+    for call in reversed(calls):
+        attr = call.func.attr
+        if attr == "with_columns":
+            names += [name for name, _ in _items(call)]
+        elif attr in ("select", "agg"):
+            names += [name for name, _ in _items(call)]
+            if attr == "agg" and _method_call(call.func.value, "group_by"):
+                names += [name for name, _ in _items(call.func.value)]
+            return names
+        elif attr in ("pivot", "unpivot"):
+            return names
+        elif attr == "join" and call.args:
+            names += _frame_columns(call.args[0], body, before, depth + 1)
+    base = calls[0].func.value if calls else frame
+    if isinstance(base, ast.Name):
+        at = _bound_at(body, before, base.id)
+        if at is not None:
+            names += _frame_columns(body[at].value, body, at, depth + 1)
+    return names
 
 
 def _over_some_columns(call: ast.Call) -> bool:
@@ -594,31 +792,38 @@ def masked(value: Any, limit: int) -> str:
     return one_line(safety.scrub_value_regex(str(value)), limit)
 
 
-def _semantic_facts(user: Any, sources: list[_Source]) -> tuple[list[str], list[str]]:
-    """The accepted facts of the tables asked about: descriptions and roles per source, joins between them, the
-    schemas' instructions. A model that cannot be read leaves its facts out."""
+def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
+    """The accepted facts of the tables asked about: per source its table's and columns' descriptions, roles in
+    words, other names and instructions (a column's own, else its semantic type's); the approved metrics of those
+    tables; the joins between them; the schemas' and their catalogs' instructions. A kept-back column's name is taken
+    out of every text, and a metric that reads one, or a table not asked about, is left out. A model that cannot be
+    read leaves its facts out."""
+    about = _About()
     tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
     if not tables:
-        return [], []
+        return about
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.semantic.service import SemanticModelService
     from flowfile_core.database.connection import get_db_context
 
+    kept = [name for s in sources for name in s.kept]
     by_id = {s.table.id: s for s in tables}
     joins: dict[str, str] = {}
-    instructions: list[str] = []
+    read: set[str] = set()
     with get_db_context() as db:
         service = SemanticModelService(db, user, AccessResolver(db, user))
         for namespace_id in sorted({s.table.namespace_id for s in tables}):
             try:
-                snap, _scope = service.snapshot(namespace_id, accepted_only=True)
+                snap, scope = service.snapshot(namespace_id, accepted_only=True)
             except Exception:  # noqa: BLE001
                 logger.warning("assistant ask: the semantic model of namespace %s was not read", namespace_id,
                                exc_info=True)  # fmt: skip
                 continue
             for s in tables:
                 if s.table.namespace_id == namespace_id:
-                    s.facts = _table_facts(s, snap.table(s.table.qualified_name or s.table.name))
+                    table = snap.table(s.table.qualified_name or s.table.name)
+                    s.facts = _table_facts(s, table, _type_facts(service, table), kept, about)
+                    about.metrics += _metric_lines(s, table, tables, kept, about)
             for j in snap.joins:
                 left, right = by_id.get(j.from_uid), by_id.get(j.to_uid)
                 if left is None or right is None or j.key in joins:
@@ -629,28 +834,149 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> tuple[list[str], list[
                     continue
                 pairs = zip(j.from_columns, j.to_columns, strict=False)
                 joins[j.key] = " and ".join(f"{left.var}.{a} = {right.var}.{b}" for a, b in pairs)
-            told = snap.value("ai_instructions")
-            if isinstance(told, str) and told.strip():
-                instructions.append(one_line(told, NOTE_CHARS * 5))
-    return list(joins.values()), instructions
+                about.joined.append([left.table.name, right.table.name])
+            own = snap.value("ai_instructions") if scope.path not in read else None
+            read.add(scope.path)
+            for told in (own, _catalog_instructions(service, scope, read)):
+                if isinstance(told, str) and told.strip():
+                    about.instructions.append(_without(one_line(told, INSTRUCTION_CHARS), kept))
+    about.joins = list(joins.values())
+    return about
 
 
-def _table_facts(s: _Source, table: Any) -> list[str]:
+def _catalog_instructions(service: Any, scope: Any, read: set[str]) -> Any:
+    """The accepted instructions of the scope's catalog, once per catalog and when the caller may read them."""
+    if scope.catalog_path in read:
+        return None
+    read.add(scope.catalog_path)
+    from glosslayer.ids import SubjectId
+
+    subject = SubjectId.model(scope.catalog_path)
+    try:
+        return service.view.current(subject).get("ai_instructions") if service.may_read(subject) else None
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the instructions of catalog %s were not read", scope.catalog_path, exc_info=True)
+        return None
+
+
+def _type_facts(service: Any, table: Any) -> dict[str, dict[str, Any]]:
+    """The accepted facts of the semantic types the table's columns use, by the type's name."""
+    fields = table.fields if table is not None else []
+    names = {f.value("semantic_type") for f in fields if isinstance(f.value("semantic_type"), str)}
+    if not names:
+        return {}
+    from glosslayer.ids import SubjectId
+
+    try:
+        found = service.view.current_many([SubjectId.for_type(name) for name in names])
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the semantic types %s were not read", sorted(names), exc_info=True)
+        return {}
+    return {name: found.get(str(SubjectId.for_type(name))) or {} for name in names}
+
+
+def _other_names(label: Any, synonyms: Any) -> list[str]:
+    """A label and synonyms as the ``also called`` list: one line each, distinct, at most :data:`OTHER_NAMES`."""
+    names = [label] if isinstance(label, str) else []
+    names += [w for w in synonyms if isinstance(w, str)] if isinstance(synonyms, list) else []
+    return list(dict.fromkeys(one_line(n, NAME_CHARS) for n in names if n.strip()))[:OTHER_NAMES]
+
+
+def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept: list[str], about: _About) -> list[str]:
+    """The source's lines: one for its table, one per listed column, each with what its model says."""
     if table is None:
         return []
     facts = []
-    if table.description:
-        facts.append(f"{s.var}: {one_line(table.description, NOTE_CHARS)}")
+    said = _said(about, table.description, None, None, table.value("synonyms"), table.value("ai_instructions"))
+    if said:
+        facts.append(_without(f"{s.var}: {'; '.join(said)}", kept))
     for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
         column = table.column(name)
         if column is None:
             continue
-        said = [one_line(column.value("description"), NOTE_CHARS)] if column.value("description") else []
-        if isinstance(column.value("role"), str):
-            said.append(f"role: {column.value('role')}")
+        own = {attribute: column.value(attribute) for attribute in _INHERITED}
+        kind = column.value("semantic_type")
+        for attribute, value in (types.get(kind) or {}).items() if isinstance(kind, str) else ():
+            if attribute in _INHERITED and own[attribute] in (None, "", []):
+                own[attribute] = value
+        said = _said(
+            about, own["description"], column.value("role"), own["label"], own["synonyms"], own["ai_instructions"]
+        )
         if said:
-            facts.append(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}")
+            facts.append(_without(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}", kept))
     return facts
+
+
+def _said(about: _About, description: Any, role: Any, label: Any, synonyms: Any, instructions: Any) -> list[str]:
+    """A table's or a column's facts as the parts of its line, each counted in ``about``; a role in the semantic
+    panel's words."""
+    said = []
+    if isinstance(description, str) and description.strip():
+        said.append(one_line(description, DESCRIPTION_CHARS))
+        about.counts["descriptions"] += 1
+    if isinstance(role, str) and role:
+        said.append(f"role: {ROLE_WORDS.get(role, role)}")
+        about.counts["roles"] += 1
+    names = _other_names(label, synonyms)
+    if names:
+        said.append(f"also called: {', '.join(names)}")
+        about.counts["other_names"] += len(names)
+    if isinstance(instructions, str) and instructions.strip():
+        said.append(f"instructions: {one_line(instructions, DESCRIPTION_CHARS)}")
+        about.counts["instructions"] += 1
+    return said
+
+
+def _metric_lines(s: _Source, table: Any, sources: list[_Source], kept: list[str], about: _About) -> list[str]:
+    """One line per approved metric of the source's table: its description, expression, filter, time column and
+    other names; a metric whose definition names a kept-back column or a table not asked about is left out."""
+    out = []
+    for m in table.metrics if table is not None else []:
+        if m.status != "accepted" or not isinstance(m.expression, str) or not m.expression.strip():
+            continue
+        texts = [t for t in (m.expression, m.filter, m.time_column) if isinstance(t, str) and t]
+        if any(_without(t, kept) != t for t in texts) or _reads_other_table(texts, sources):
+            continue
+        said = [one_line(m.description, DESCRIPTION_CHARS)] if isinstance(m.description, str) and m.description else []
+        said.append(f"expression: {one_line(m.expression, DESCRIPTION_CHARS)}")
+        if isinstance(m.filter, str) and m.filter.strip():
+            said.append(f"filter: {one_line(m.filter, DESCRIPTION_CHARS)}")
+        if isinstance(m.time_column, str) and m.time_column.strip():
+            said.append(f"time column: {one_line(m.time_column, NAME_CHARS)}")
+        names = _other_names(None, m.synonyms)
+        if names:
+            said.append(f"also called: {', '.join(names)}")
+            about.counts["other_names"] += len(names)
+        out.append(_without(f"metric {one_line(m.name, NAME_CHARS)} on {s.var}: {'; '.join(said)}", kept))
+        about.metric_names.append(m.name)
+    return out
+
+
+def _reads_other_table(texts: list[str], sources: list[_Source]) -> bool:
+    """Whether a metric's texts name a ``table.column`` of a table that is not among the sources."""
+    from glosslayer.query import column_references
+
+    names = {
+        n.lower() for s in sources if s.table is not None for n in (s.table.name, s.table.qualified_name, s.var) if n
+    }
+    for text in texts:
+        for ref in column_references(text):
+            table = ".".join(ref.parts[:-1]).lower()
+            if not any(name == table or name.endswith(f".{table}") for name in names):
+                return True
+    return False
+
+
+def _uses(part: str, sent: list[str]) -> list[str]:
+    """The metrics the model's ``# Uses:`` lines name, of those sent, as they were sent."""
+    known = {name.lower(): name for name in sent}
+    out: list[str] = []
+    for match in _USES.finditer(part):
+        for word in match.group(1).split(","):
+            name = known.get(word.strip().strip("`'\" .").lower())
+            if name is not None and name not in out:
+                out.append(name)
+    return out
 
 
 def _data_block(sources: list[_Source]) -> str:
@@ -666,15 +992,19 @@ def _user_message(
     question: str,
     block: str,
     sources: list[_Source],
-    joins: list[str],
-    instructions: list[str],
+    about: _About,
     share: bool,
     before: str | None = None,
 ) -> str:
     parts = [f"## Data\n```python\n{block}\n```"]
-    about = [*(f for s in sources for f in s.facts), *(f"join: {j}" for j in joins), *instructions]
-    if about:
-        parts.append("## About the data\n" + "\n".join(f"- {line}" for line in about))
+    lines = [
+        *(f for s in sources for f in s.facts),
+        *about.metrics,
+        *(f"join: {j}" for j in about.joins),
+        *about.instructions,
+    ]
+    if lines:
+        parts.append("## About the data\n" + "\n".join(f"- {line}" for line in lines))
     if share:
         samples = [_sample_text(s) for s in sources if s.sample is not None and s.sample.height]
         if samples:
@@ -909,6 +1239,7 @@ def _keep(task_id: int, o: Outcome) -> None:
     state = {
         **_state(o.rendered if answered else None),
         "assumptions": [{"text": a, "model_written": True} for a in o.assumptions],
+        "uses": o.uses,
         "model_said": {"text": o.model_said, "model_written": True} if o.model_said else None,
         **tasks.reason_fields(REASONS, o.reason),
         "tables": o.tables,

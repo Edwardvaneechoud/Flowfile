@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from flowfile_core.ai import safety, semantic_draft
-from flowfile_core.ai.local_model import code_build, oneshot
+from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, tasks
 from flowfile_core.flowfile.flow_data_engine.polars_code_parser import polars_code_parser
@@ -82,7 +82,6 @@ _CODE_STEPS_LINE = (
 _NOT_TRANSLATED_RE = re.compile(r"^\s*#\s*not translated:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 _CODE_FIELDS = {"polars_code": ("polars_code_input", "polars_code"), "sql_query": ("sql_query_input", "sql_code")}
 _NODE_NAMES = {"polars_code": "a Polars Code node", "sql_query": "a SQL Query node"}
-_NEEDS_KERNEL = "; this needs a kernel"
 _ROW_COUNT_REFUSAL = (
     "ff.len() inside .agg(...) is no count Flowfile can stage; count a column instead, for example "
     'ff.col("order_id").count().alias("orders")'
@@ -145,7 +144,7 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
         code = code_build.extract_code(content)
         if code is None:
             staged.reason = "no_code"
-            refusal = code_build.CodeBuildRefusal("the reply held no ```python block with the script")
+            refusal = code_build.CodeBuildRefusal(code_build.NO_BLOCK)
         else:
             staged.code = code = code_build.ensure_import(code)
             try:
@@ -160,42 +159,29 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
         staged.detail = f"Line {refusal.line}: {refusal.message}" if refusal.line else refusal.message
         logger.info("assistant paste_flow attempt %d refused: %s", attempt + 1, staged.detail)
         if attempt < code_build.REPAIR_ROUNDS:
-            where = f"at line {refusal.line}" if refusal.line else "and could not be placed"
             messages = [
                 *messages,
                 Message(role="assistant", content=content),
-                Message(
-                    role="user",
-                    content=f"Your script failed {where}: {refusal.message}\n"
-                    "Rewrite the whole script and fix this. Keep the same steps. Output only one ```python block.",
-                ),
+                Message(role="user", content=code_build.repair_message(refusal)),
             ]
     return staged
 
 
 def _build(code: str, *, flow: Any, user_id: int) -> dict[str, Any]:
-    """Simple build's gates on the script, code nodes let through once checked, then the diff; raises
-    :class:`code_build.CodeBuildRefusal` at the first failure."""
-    code_build.prescan(code, REFUSED_FF_NAMES, REFUSED_METHODS)
-    ceiling = int(getattr(flow, "node_id_ceiling", 0) or 0)
-    result = code_build.interpret_script(code, user_id=user_id, flow_id=flow.flow_id, ceiling=ceiling)
-    if result.error is not None:
-        raise code_build.CodeBuildRefusal(result.error.strip().replace(_NEEDS_KERNEL, ""), result.line)
-    spec = code_build.spec_from_flowfile_data(result.flowfile_data, allowed=code_build.CODE_NODE_TYPES)
-    for node in spec["nodes"]:
-        _check_code(node["type"], node["settings"])
-    try:
-        return oneshot._build_simple_diff(
-            flow=flow,
-            flow_id=flow.flow_id,
-            spec=spec,
-            rationale="Rewritten from a pasted query or script",
-            user_id=user_id,
-            allowed=code_build.CODE_NODE_TYPES,
-            surface=KIND,
-        )
-    except oneshot.OneShotError as exc:
-        raise code_build.CodeBuildRefusal(str(exc)) from exc
+    """Simple build's build step with paste's refusal sets, code nodes let through once :func:`_check_code` passed
+    them; raises :class:`code_build.CodeBuildRefusal` at the first failure."""
+    return code_build.build_script(
+        code,
+        flow=flow,
+        flow_id=flow.flow_id,
+        user_id=user_id,
+        refused_ff=REFUSED_FF_NAMES,
+        refused_methods=REFUSED_METHODS,
+        allowed=code_build.CODE_NODE_TYPES,
+        check=_check_code,
+        rationale="Rewritten from a pasted query or script",
+        surface=KIND,
+    )
 
 
 def _is_row_count(node: ast.AST) -> bool:

@@ -1,8 +1,10 @@
 """Ask over a file and a catalog table, through the routes, on the session's worker, with a recorder at the provider:
 the sentence comes from the result; no cell reaches a prompt with the data switch off; a restricted column never
 does; an answer frame typed in by the model is refused; a run the clock stops is a timeout; Run again rewrites the
-sentence from today's rows with no model call."""
+sentence from today's rows with no model call; approved metrics, other names and roles reach the prompt, a kept-back
+column in none of them, and the facts sent and the metrics used are recorded; an answer column typed in goes back."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -11,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core.ai.providers import _litellm_base
-from flowfile_core.assistant import sandbox
+from flowfile_core.assistant import ask, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
 from tests.semantic.world import build_world, drop_world, say
@@ -331,3 +333,89 @@ def test_run_again_writes_the_sentence_from_todays_rows_without_a_model_call(cli
         row.status, row.owner_id = "done", new_user(db)
         db.commit()
     assert client.post(f"/ai/assistant/tasks/{task['id']}/rerun").status_code == 404
+
+
+def _proposed(client: TestClient, namespace_id: int, *proposals: dict) -> None:
+    stored = client.post(f"/catalog/namespaces/{namespace_id}/semantic-model/proposals", json={"proposals": proposals})
+    assert stored.status_code == 200, stored.text
+
+
+def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_is_recorded(client, monkeypatch):
+    world = build_world(owner_id=1)
+    try:
+        email_type = f"type:{world.catalog}_email"
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        say(world.field("orders", "amount"), "description", "Net amount in euros, never the card_number total")
+        say(world.field("orders", "region"), "role", "category")
+        say(world.field("orders", "region"), "label", "Sales region")
+        say(world.field("orders", "region"), "synonyms", ["territory"])
+        say(world.dataset("orders"), "ai_instructions", "Leave out the North region unless it is asked for")
+        say(email_type, "description", "An email address")
+        say(email_type, "label", "E-mail")
+        say(world.field("customers", "email"), "semantic_type", email_type.removeprefix("type:"))
+        metric = {"kind": "metric", "table_id": world.orders_id}
+        _proposed(
+            client,
+            world.sales_id,
+            metric | {"name": "revenue", "expression": "SUM(amount)", "filter": "region <> 'North'",
+                      "description": "Revenue of the regions we serve", "synonyms": ["turnover"]},
+            metric | {"name": "cards_seen", "expression": "COUNT(card_number)"},
+        )  # fmt: skip
+        join = {"from_columns": ["customer_id"], "to_columns": ["customer_id"]}
+        _proposed(
+            client,
+            world.catalog_id,
+            {"kind": "join", "name": "orders_customers", "from_table_id": world.orders_id,
+             "to_table_id": world.customers_id, **join},
+        )  # fmt: skip
+        served = 'served = orders.filter(ff.col("region") != "North")\n'
+        total = 'answer = served.group_by([]).agg(ff.col("amount").sum().alias("revenue"))'
+        recorder = _recorder(monkeypatch, [_py(f"{served}# Uses: revenue, cards_seen\n{total}")])
+
+        task = _ask(client, question="What is our turnover?", table_ids=[world.orders_id, world.customers_id])
+
+        prompt = recorder.first_prompt()
+        assert (
+            "- metric revenue on orders: Revenue of the regions we serve; expression: SUM(amount); "
+            "filter: region <> 'North'; also called: turnover"
+        ) in prompt
+        assert "- orders.region: role: Group by (a label to split a number by); also called: Sales region, territory" in (
+            prompt
+        )
+        assert "- orders.amount: Net amount in euros, never the <kept back> total" in prompt
+        assert "- orders: instructions: Leave out the North region unless it is asked for" in prompt
+        assert "- customers.email: An email address; also called: E-mail" in prompt
+        assert "- join: orders.customer_id = customers.customer_id" in prompt
+        assert "card_number" not in recorder.sent and "cards_seen" not in recorder.sent
+        assert task["sentence"] == "revenue is 37.00."
+        assert task["sent"]["facts"] == {
+            "descriptions": 2,
+            "roles": 1,
+            "joins": [["orders", "customers"]],
+            "metrics": ["revenue"],
+            "instructions": 1,
+            "other_names": 4,
+        }
+        with get_db_context() as db:
+            state = json.loads(db.query(AssistantTask).filter_by(task_uuid=task["id"]).one().state_json)
+        assert state["uses"] == ["revenue"]
+    finally:
+        drop_world(world)
+
+
+def test_an_answer_column_made_from_no_column_goes_back_to_the_model(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    totals = 'totals = sales.group_by([]).agg(ff.col("amount").sum().alias("total"))\n'
+    typed = 'answer = totals.with_columns(ff.lit(7432.0).alias("total")).select(["total"])'
+    computed = 'answer = totals.with_columns((ff.col("total") / 100).alias("hundreds")).select(["hundreds"])'
+    recorder = _recorder(monkeypatch, [_py(totals + typed), _py(totals + computed)])
+
+    task = _ask(client, question="What is the total amount, in hundreds?", files=[str(path)])
+
+    repair = _repair_prompt(recorder)
+    assert len(recorder.calls) == 2 and "`total`" in repair and "ff.lit" in repair
+    assert task["sentence"] == "hundreds is 74.34."
+    named = 'keep = ["total"]\nanswer = totals.select(keep)'
+    held = 'rev = ff.col("amount").sum().alias("total")\nanswer = sales.group_by([]).agg(rev)'
+    assert ask._checked(totals + named) is None and ask._checked(held) is None

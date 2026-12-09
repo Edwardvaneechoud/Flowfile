@@ -627,15 +627,33 @@ def spec_from_flowfile_data(
     return {"nodes": nodes, "edges": edges}
 
 
-def _build(code: str, *, flow: Any, flow_id: int, user_id: int, context: CanvasContext) -> dict[str, Any]:
+def build_script(
+    code: str,
+    *,
+    flow: Any,
+    flow_id: int,
+    user_id: int,
+    context: CanvasContext | None = None,
+    refused_ff: dict[str, str] = REFUSED_FF_NAMES,
+    refused_methods: dict[str, str] = REFUSED_METHODS,
+    allowed: frozenset[str] = frozenset(),
+    check: Callable[[str, dict[str, Any]], None] | None = None,
+    rationale: str = "Generated flow (code mode)",
+    surface: str = "simple_build",
+) -> dict[str, Any]:
     """The three gates on one script, then the diff; raises :class:`CodeBuildRefusal` at the first failure.
+
+    The defaults are Simple build's. Paste passes its own refusal sets, the code node types it lets through
+    (``allowed``, which then get :func:`~flowfile_core.ai.node_policy.refused_by_paste`), a ``check`` run on each
+    spec node's type and settings before the diff, and the rationale and surface the diff carries.
 
     A failure inside a canvas cell (a live node this caller's clean run cannot rebuild) is a
     :class:`CanvasCellFailure`: not the script's fault, so the caller builds again without the context.
     """
     from flowfile_core.ai.local_model import oneshot
 
-    prescan(code)
+    context = context or CanvasContext()
+    prescan(code, refused_ff, refused_methods)
     ceiling = int(getattr(flow, "node_id_ceiling", 0) or 0)
     result = interpret_script(code, user_id=user_id, flow_id=flow_id, ceiling=ceiling, context=context)
     if result.error is not None:
@@ -646,10 +664,19 @@ def _build(code: str, *, flow: Any, flow_id: int, user_id: int, context: CanvasC
     new_ids = set(result.node_ids_by_cell.get(BUILD_CELL) or []) if context.cells else None
     if new_ids is not None and not new_ids:
         raise CodeBuildRefusal("the script added no new step; write the new lines that continue from the current flow")
-    spec = spec_from_flowfile_data(result.flowfile_data, new_ids)
+    spec = spec_from_flowfile_data(result.flowfile_data, new_ids, allowed)
+    if check is not None:
+        for node in spec["nodes"]:
+            check(node["type"], node["settings"])
     try:
         built = oneshot._build_simple_diff(
-            flow=flow, flow_id=flow_id, spec=spec, rationale="Generated flow (code mode)", user_id=user_id
+            flow=flow,
+            flow_id=flow_id,
+            spec=spec,
+            rationale=rationale,
+            user_id=user_id,
+            allowed=allowed,
+            surface=surface,
         )
     except oneshot.OneShotError as exc:
         raise CodeBuildRefusal(str(exc)) from exc
@@ -659,7 +686,12 @@ def _build(code: str, *, flow: Any, flow_id: int, user_id: int, context: CanvasC
     return built
 
 
-def _repair_message(refusal: CodeBuildRefusal) -> str:
+NO_BLOCK = "the reply held no ```python block with the script"
+"""The refusal a reply without a script gets, for the repair round."""
+
+
+def repair_message(refusal: CodeBuildRefusal) -> str:
+    """The repair round's user turn for a refused script."""
     where = f"at line {refusal.line}" if refusal.line else "and could not be placed"
     return (
         f"Your script failed {where}: {refusal.message}\n"
@@ -738,12 +770,12 @@ async def _generate_with(
                     "answer": answer,
                     "code": None,
                 }
-            refusal = CodeBuildRefusal("the reply held no ```python block with the script")
+            refusal = CodeBuildRefusal(NO_BLOCK)
         else:
             code = ensure_import(strip_echoed(code, context))
             try:
                 return await asyncio.to_thread(
-                    _build, code, flow=flow, flow_id=flow_id, user_id=user_id, context=context
+                    build_script, code, flow=flow, flow_id=flow_id, user_id=user_id, context=context
                 )
             except CanvasCellFailure:
                 raise
@@ -755,6 +787,6 @@ async def _generate_with(
         messages = [
             *messages,
             Message(role="assistant", content=content),
-            Message(role="user", content=_repair_message(refusal)),
+            Message(role="user", content=repair_message(refusal)),
         ]
     raise AssertionError("unreachable")  # pragma: no cover
