@@ -9,7 +9,8 @@ hours), and the person's verdict on it like on an answer.
 
 What is sent follows the data rule the ask follows. The flow's structure always goes; the error's text, which can
 quote values, goes only when the person's switch and ``send_data_allowed()`` both allow it, else only its Polars
-exception class does, to the model and to the staged agent alike. A column ``read_withheld`` keeps from AI in a table
+exception class does, to the model and to the staged agent alike; without it the nodes' settings go without the data
+typed into them too (``render_prompt_context(send_values=...)``). A column ``read_withheld`` keeps from AI in a table
 a Catalog Reader of the flow reads is taken out of the prompt by name, every column of a table kept whole. The readers
 are found in the flow, not in the prompt's subgraph, which the budget trims. The record's ``Sent`` says so:
 ``values`` with the error's text, ``structure`` without it, the flow as its one source.
@@ -115,6 +116,7 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -
     error = _resolve_error_message(flow, node_id, None)
     share = send_values and send_data_allowed()
     local = provider_name == LOCAL_PROVIDER_ID
+    kept = kept_back(flow)
     ctx = render_prompt_context(
         flow,
         [node_id],
@@ -123,8 +125,9 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool) -
         compact_settings=local,
         max_columns_per_node=12 if local else None,
         local=local,
+        send_values=share,
+        kept_columns=set(kept),
     )
-    kept = kept_back(flow)
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     error_sent = ask.without_kept(error_for_model(error, share), kept)
     user = _compose_failure_user_message(

@@ -87,10 +87,12 @@ async def fix_run_route(body: FixRunIn, current_user=Depends(get_current_active_
 
 class PasteIn(BaseModel):
     """A pasted query or script (SQL, Polars or pandas); ``flow_id`` names the open flow to stage the change on, else
-    a new draft holds it."""
+    a new draft holds it. ``send_values`` is the person's data switch, kept with the request: a paste sends only the
+    pasted text, whatever it says."""
 
     text: str = Field(min_length=1, max_length=paste_flow.MAX_CHARS)
     flow_id: int | None = None
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
 
@@ -120,6 +122,7 @@ def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
             "question": paste_flow.question(body.text),
             "paste": body.text,
             "flow_id": body.flow_id,
+            "send_values": body.send_values,
             "provider": body.provider,
             "model": body.model,
         }

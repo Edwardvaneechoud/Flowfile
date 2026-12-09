@@ -287,12 +287,16 @@ def _rerun(user: Any, task_uuid: str) -> None:
                 _readable_table(db, user, int(source["table_id"]))
             elif source.get("path"):
                 _checked_file(source["path"], user.id)
-    ask.rerun(kept.task_id, user.id, kept.code)
+    if kept.metric_query is not None:
+        ask.rerun_metric(kept, user)
+    else:
+        ask.rerun(kept.task_id, user.id, kept.code)
 
 
 @router.post("/tasks/{task_id}/rerun", response_model=TaskOut)
 async def rerun_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
-    """Run the flow behind the caller's answer again and write the sentence from today's rows, with no model call.
+    """Run the flow behind the caller's answer again, or its approved metric, and write the sentence from today's rows,
+    with no model call.
 
     404 no such task or no flow · 409 not finished · 403/404/422 a source the caller may no longer read.
     """

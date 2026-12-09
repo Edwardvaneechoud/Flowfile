@@ -125,13 +125,15 @@ def _scratch(db: Session, task_id: int) -> AssistantScratchFlow | None:
 
 @dataclass(frozen=True)
 class TaskFlow:
-    """The flow behind an owner's answer: the task's row id and status, the code, its built payload and its sources."""
+    """The flow behind an owner's answer: the task's row id and status, the code, its built payload and its sources;
+    for an answer from an approved metric, the metric's query (``namespace_id`` and ``query``)."""
 
     task_id: int
     status: str
     code: str | None
     payload: dict[str, Any] | None
     tables: list[dict[str, Any]]
+    metric_query: dict[str, Any] | None = None
 
 
 def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
@@ -144,7 +146,8 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
         if flow is None:
             return TaskFlow(task.id, task.status, None, None, [])
         payload = json.loads(flow.payload_json) if flow.payload_json else None
-        return TaskFlow(task.id, task.status, flow.code, payload, json.loads(flow.tables_json or "[]"))
+        metric_query = json.loads(task.state_json or "{}").get("metric_query")
+        return TaskFlow(task.id, task.status, flow.code, payload, json.loads(flow.tables_json or "[]"), metric_query)
 
 
 @dataclass(frozen=True)
@@ -174,7 +177,8 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
             status=task.status,
             question=json.loads(task.request_json or "{}").get("question"),
             assumptions=[a["text"] for a in state.get("assumptions") or [] if a.get("text")],
-            code=flow.code if flow is not None else None,
+            # a metric answer's code is its SQL, no lines for a follow-up to change
+            code=flow.code if flow is not None and not state.get("metric_query") else None,
             tables=json.loads(flow.tables_json or "[]") if flow is not None else [],
         )
 
@@ -258,6 +262,7 @@ def read(owner_id: int, task_uuid: str) -> dict[str, Any] | None:
             "question": request.get("question"),
             "table": table,
             "code": flow.code if flow is not None else None,
+            "metric": state.get("metric"),
             "detail": result.get("detail"),
             "profile": result.get("profile"),
             "provider": task.provider,

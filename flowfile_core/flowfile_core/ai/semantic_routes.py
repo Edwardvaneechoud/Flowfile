@@ -16,13 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from flowfile_core.ai.call import AiNotSetUp, resolve
@@ -46,17 +45,9 @@ def resolve_semantic_provider(db: Any, user_id: int, name: str | None, model: st
 
 async def _with_service(user: Any, work: Callable[[Any], Any]) -> Any:
     """``work(service)`` in a thread, on a session of its own; its errors answer as the semantic router's do."""
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
-    from flowfile_core.database.connection import get_db_context
-    from flowfile_core.routes.catalog import handle_catalog_exceptions
+    from flowfile_core.ai.semantic_ask_service import on_service
 
-    @handle_catalog_exceptions()
-    def run() -> Any:
-        with get_db_context() as db:
-            return work(SemanticModelService(db, user, AccessResolver(db, user)))
-
-    return await asyncio.to_thread(run)
+    return await asyncio.to_thread(on_service, user, work)
 
 
 async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
@@ -227,115 +218,6 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
         )
 
 
-_KNOWN_TTL = 300.0
-_known_cache: dict[tuple[int | None, int], tuple[float, dict[tuple[str, str], list[str]]]] = {}
-_TEXT_TYPES = ("str", "utf8", "bool", "cat", "enum")
-
-
-class _Menu:
-    """The accepted metrics as menu items, narrowed to ``MAX_MENU`` by glosslayer's keyword search.
-
-    A column kept from AI stays on the menu by name only: no label or synonyms, no known values read.
-    """
-
-    def __init__(self, service: Any, namespace_id: int, question: str) -> None:
-        from flowfile_core.ai.semantic_ask import MAX_MENU, MenuItem
-        from flowfile_core.catalog.semantic.confidentiality import read_withheld
-
-        self.snap, _scope = service.snapshot(namespace_id, accepted_only=True)
-        self.withheld = read_withheld(service.db, [t.uid for t in self.snap.tables])
-        self.withheld_count = sum(len(self.withheld.names(t.uid, [c.name for c in t.fields])) for t in self.snap.tables)
-        told = self.snap.value("ai_instructions")
-        self.instructions = told if isinstance(told, str) and told.strip() else None
-        metrics = self.snap.metrics
-        if len(metrics) > MAX_MENU:
-            from glosslayer.ids import SubjectId
-
-            hits = service.view.search(question, kinds=["metric"], limit=MAX_MENU, for_ai=True)
-            wanted = {SubjectId.parse(h["subject"]).name for h in hits}
-            metrics = ([m for m in metrics if m.name in wanted] or metrics)[:MAX_MENU]
-        dims = {m.key: self.dimensions(m) for m in metrics}
-        known = self.known_values(service, namespace_id, metrics, dims)
-        self.items = []
-        for m in metrics:
-            table = self.snap.table(m.table)
-            private = self.withheld.whole_table(table.uid)
-            fields = {f: self.ref(m, f) for f in [*dims[m.key], *(c.name for c in table.fields)]}
-            self.items.append(
-                MenuItem(
-                    metric=m,
-                    meaning=None if private else m.description,
-                    synonyms=[] if private else m.synonyms,
-                    dimensions=dims[m.key],
-                    columns=[c.name for c in table.fields],
-                    dimension_words={d: self.column_words(m, d) for d in dims[m.key]},
-                    known_values={f: known[ref] for f, ref in fields.items() if ref in known},
-                )
-            )
-
-    def ref(self, m: Any, field: str) -> tuple[str, str] | None:
-        """``(table key, column)`` of a menu field: a bare column of the metric's table, or ``<table>.<column>``."""
-        owner, _, column = field.rpartition(".")
-        t = self.snap.table(owner or m.table)
-        return (t.key, column) if t is not None else None
-
-    def column(self, ref: tuple[str, str] | None) -> Any | None:
-        """The column, unless it is unknown or kept from AI."""
-        t = self.snap.table(ref[0]) if ref else None
-        return t.column(ref[1]) if t is not None and not self.withheld.blocks(t.uid, ref[1]) else None
-
-    def column_words(self, m: Any, dimension: str) -> list[str]:
-        """A dimension's label and synonyms as the model holds them, for matching the question's words."""
-        col = self.column(self.ref(m, dimension))
-        found = [col.value("label"), *(col.value("synonyms") or [])] if col is not None else []
-        return [x for x in found if isinstance(x, str)]
-
-    def dimensions(self, m: Any) -> list[str]:
-        """What a metric can be grouped by on the menu: its allowed dimensions, else every Group-by column it reaches.
-
-        A metric stored with no allowed dimensions may be broken down by any column it reaches; offering all of those
-        would crowd a small model's menu. A reached table whose short name another one already took is left out, since
-        that name would not say which.
-        """
-        from glosslayer.query import reachable
-
-        if m.dimensions:
-            return m.dimensions
-        tables: dict[str, Any] = {}
-        for t in map(self.snap.table, reachable(self.snap, m.table)):
-            if t is not None:
-                tables.setdefault(t.name, t)
-        return [
-            c.name if t.key == m.table else f"{t.name}.{c.name}"
-            for t in tables.values()
-            for c in t.fields
-            if c.value("role") == "category"
-        ]
-
-    def known_values(
-        self, service: Any, namespace_id: int, metrics: list[Any], dims: dict[str, list[str]]
-    ) -> dict[tuple[str, str], list[str]]:
-        """Distinct values of the menu's category columns, for matching the question's words to filter values.
-
-        They stay in core, never in the prompt. One SQL statement per namespace, cached for ``_KNOWN_TTL`` seconds in
-        this process per caller; a failed read is an empty map. A column kept from AI is never asked for, and filtered
-        out of a cached answer too, so a level raised since counts at once.
-        """
-        key = (service.user_id, namespace_id)
-        hit = _known_cache.get(key)
-        if hit is None or time.monotonic() - hit[0] >= _KNOWN_TTL:
-            wanted = []
-            for m in metrics:
-                own = [c.name for c in self.snap.table(m.table).fields if c.value("role") == "category"]
-                for ref in (self.ref(m, f) for f in [*dims[m.key], *own]):
-                    col = self.column(ref)
-                    role, dtype = (col.value("role"), str(col.dtype or "").lower()) if col else (None, "")
-                    if role == "category" or (role is None and any(t in dtype for t in _TEXT_TYPES)):
-                        wanted.append(ref)
-            hit = _known_cache[key] = (time.monotonic(), service.known_values(wanted))
-        return {ref: values for ref, values in hit[1].items() if self.column(ref) is not None}
-
-
 @router.post("/ask", response_model=s.SemanticAskOut, tags=["ai"], responses={409: {"model": s.AiNotSetUpOut}})
 async def ask_semantic_model(body: s.SemanticAskIn, current_user=Depends(get_current_active_user)):
     """A question answered with one accepted metric, run under the caller's rights; rows never reach the model.
@@ -345,34 +227,14 @@ async def ask_semantic_model(body: s.SemanticAskIn, current_user=Depends(get_cur
     return await _or_conflict(_ask(body, current_user))
 
 
-def _ask_sent(menu: _Menu, calls: int) -> Any:
-    """What the ask sent: the accepted model's names and approved facts, never a value (known values stay in core)."""
-    from flowfile_core.ai.chart_routes import call_words, table_source
-    from flowfile_core.ai.record import Sent
-
-    if not calls:
-        return Sent()
-    sources = [
-        table_source(t.name, len(t.fields), len(menu.withheld.names(t.uid, [c.name for c in t.fields])))
-        for t in menu.snap.tables
-    ]
-    facts = {
-        "metrics": [item.name for item in menu.items],
-        "descriptions": sum(1 for item in menu.items if item.meaning),
-        "other_names": sum(len(item.synonyms) for item in menu.items),
-        "instructions": 1 if menu.instructions else 0,
-    }
-    return Sent(level="structure", sources=sources, facts=facts, calls=call_words("ask", calls))
-
-
 async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
     from flowfile_core.ai.chart_routes import begin_record, fail_record, finish_record
     from flowfile_core.ai.record import Usage
-    from flowfile_core.ai.semantic_ask import ask
+    from flowfile_core.ai.semantic_ask_service import Menu, pick, sent_of
 
     def prepare(service: Any) -> Any:
         provider = resolve_semantic_provider(service.db, user.id, body.provider, body.model)
-        return provider, _Menu(service, body.namespace_id, body.question)
+        return provider, Menu(service, body.namespace_id, body.question)
 
     provider, menu = await _with_service(user, prepare)
     out = s.SemanticAskOut(question=body.question, provider=provider.name, model=_model_label(provider))
@@ -383,23 +245,18 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         out.no_metric_fits, out.degraded, out.reason = True, True, "no_accepted_metrics"
         out.notes.append("This model has no approved metrics yet. Approve one in Review, then ask again.")
         out.record_id = await asyncio.to_thread(
-            finish_record, held, outcome="abstain", state={"reason": out.reason}, sent=_ask_sent(menu, 0), usage=usage
+            finish_record, held, outcome="abstain", state={"reason": out.reason}, sent=sent_of(menu, 0), usage=usage
         )
         return out
 
-    async def run(q: s.MetricQuery) -> s.MetricQueryResult:
-        try:
-            return await _with_service(user, lambda service: service.query_metric(body.namespace_id, q))
-        except HTTPException as exc:
-            raise (ValueError(exc.detail) if exc.status_code == 422 else exc) from None
-
     try:
-        answer, out.attempts, result = await ask(
-            provider, menu.items, body.question, user_id=user.id, run=run, instructions=menu.instructions, usage=usage
+        picked = await pick(
+            provider, user, body.namespace_id, menu.items, body.question, instructions=menu.instructions, usage=usage
         )
     except Exception as exc:
         await asyncio.to_thread(fail_record, held, exc)
         raise
+    answer, out.attempts, result = picked.answer, picked.attempts, picked.result
     out.notes, out.partial, out.query, out.result = answer.notes, answer.partial, answer.query, result
     if answer.no_metric:
         out.no_metric_fits = True
@@ -449,12 +306,12 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         "reason": out.reason,
     }
     out.record_id = await asyncio.to_thread(
-        finish_record, held, outcome=outcome, state=state, sent=_ask_sent(menu, usage["calls"]), usage=usage
+        finish_record, held, outcome=outcome, state=state, sent=sent_of(menu, usage["calls"]), usage=usage
     )
     return out
 
 
-def _answer_sentence(out: s.SemanticAskOut, answer: Any, menu: _Menu) -> None:
+def _answer_sentence(out: s.SemanticAskOut, answer: Any, menu: Any) -> None:
     """The answer in words, rendered in core from the result rows; a failure leaves the table to answer by itself."""
     from flowfile_core.ai.semantic_answer import render
 

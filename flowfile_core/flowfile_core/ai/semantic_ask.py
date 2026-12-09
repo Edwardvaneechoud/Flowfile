@@ -1,6 +1,6 @@
-"""A question → one query of an accepted metric, backing ``POST /ai/semantic/ask``.
+"""A question → one query of an accepted metric, backing ``POST /ai/semantic/ask`` and the assistant's ask.
 
-The model sees a short menu of the **accepted** model only (``semantic_routes._menu``), the model's own instructions
+The model sees a short menu of the **accepted** model only (``semantic_ask_service.Menu``), the model's own instructions
 and today's date, and answers a ``MetricQuery``-shaped object or ``{"no_metric": true, "why": …}``. The model reads the
 language; the model's facts are the only knowledge. Free SQL never comes from the model.
 
@@ -306,15 +306,17 @@ async def ask(
     run: Callable[[MetricQuery], Awaitable[Any]],
     instructions: str | None = None,
     usage: dict[str, int] | None = None,
+    repair: bool = True,
 ) -> tuple[AskAnswer, int, Any]:
     """``(answer, attempts, run_result)``. ``run`` is an async compile-and-run; its ``ValueError`` is fed back once.
-    The calls' tokens are added to ``usage``."""
+    The calls' tokens are added to ``usage``. ``repair=False`` asks once and runs only an answer that passed every
+    check."""
     messages = [
         Message(role="system", content=system_prompt("semantic_ask")),
         Message(role="user", content=user_message(menu, question, instructions)),
     ]
     ans = AskAnswer()
-    for attempt in (1, 2):
+    for attempt in (1, 2) if repair else (1,):
         content, err, msg = await call_json(
             provider=provider, messages=messages, user_id=user_id, max_tokens=MAX_TOKENS, usage=usage
         )

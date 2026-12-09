@@ -1,0 +1,113 @@
+"""Ask over catalog tables with an approved metric, through the routes, on the session's worker, with a recorder at the
+provider: a whole pick is the answer, with the metric on the task, its rows and no model-written code; a pick that
+drops a filter falls through to the code path; a question that names a file never tries the metric; the flow behind a
+metric answer is catalog readers into one SQL Query node, and Run again runs the metric with no model call."""
+
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+from flowfile_core import flow_file_handler
+from tests.assistant.test_ask import GOOD, SALES, _ask, _proposed, _py, _recorder
+from tests.semantic.world import build_world, drop_world, say
+
+REVENUE = '{"metric": "revenue", "dimensions": [], "filters": []}'
+
+
+@pytest.fixture(autouse=True)
+def _setup(running_worker, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("FLOWFILE_AI_SEND_DATA", raising=False)
+
+
+@pytest.fixture
+def client(admin_client):
+    return admin_client
+
+
+@pytest.fixture
+def world(client):
+    w = build_world(owner_id=1)
+    metric = {"kind": "metric", "table_id": w.orders_id, "name": "revenue", "expression": "SUM(amount)"}
+    _proposed(client, w.sales_id, metric)
+    yield w
+    drop_world(w)
+
+
+def test_a_whole_pick_of_an_approved_metric_is_the_answer(client, monkeypatch, world):
+    recorder = _recorder(monkeypatch, [REVENUE])
+
+    task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+
+    assert (task["status"], task["outcome"], task["sentence"]) == ("done", "answer", "revenue is 40.00.")
+    assert task["metric"]["name"] == "revenue" and isinstance(task["metric"]["version"], int)
+    assert task["uses"] == ["revenue"] and task["table"]["rows"] == [[40.0]]
+    assert "SUM" in task["code"] and "ff." not in task["code"] and task["assumptions"] == []
+    assert task["sent"] == {
+        "level": "structure",
+        "sources": [
+            {"name": world.key("orders"), "kind": "table", "columns": 5, "rows_sampled": 0, "columns_kept_back": 0}
+        ],
+        "facts": {"metrics": ["revenue"], "descriptions": 0, "other_names": 0, "instructions": 0},
+        "calls": ["metric"],
+    }
+    assert len(recorder.calls) == 1 and "revenue" in recorder.first_prompt()
+    assert "West" not in recorder.sent and "CARDVAL" not in recorder.sent
+
+
+def test_a_pick_that_drops_a_filter_falls_through_to_the_code(client, monkeypatch, world):
+    say(world.field("orders", "region"), "role", "category")
+    dropped = '{"metric": "revenue", "filters": [{"field": "region", "op": "=", "value": "Atlantis"}]}'
+    code = _py('answer = orders.group_by([]).agg(ff.col("amount").sum().alias("total"))')
+    recorder = _recorder(monkeypatch, [dropped, code])
+
+    task = _ask(client, question="What was our revenue in Atlantis?", table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 2 and task["metric"] is None
+    assert (task["outcome"], task["sentence"]) == ("answer", "total is 40.00.")
+    assert "group_by" in task["code"] and task["sent"]["calls"] == ["metric", "ask"]
+
+
+def test_a_question_that_names_a_file_never_tries_the_metric(client, monkeypatch, world, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    recorder = _recorder(monkeypatch, [GOOD])
+
+    task = _ask(client, question="What is our revenue?", files=[str(path)], table_ids=[world.orders_id])
+
+    assert len(recorder.calls) == 1 and task["sent"]["calls"] == ["ask"]
+    assert task["metric"] is None and "group_by" in task["code"]
+
+
+def test_a_metric_answer_opens_as_readers_into_one_sql_node_and_runs_again_without_the_model(
+    client, monkeypatch, world
+):
+    recorder = _recorder(monkeypatch, [REVENUE])
+    task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+    assert task["sentence"] == "revenue is 40.00."
+
+    opened = client.post(f"/ai/assistant/tasks/{task['id']}/open")
+
+    assert opened.status_code == 200, opened.text
+    flow_id = opened.json()["flow_id"]
+    flow = flow_file_handler.get_flow(flow_id, 1)
+    try:
+        assert sorted(node.node_type for node in flow.nodes) == ["catalog_reader", "sql_query"]
+        [reader] = [node for node in flow.nodes if node.node_type == "catalog_reader"]
+        [sql] = [node for node in flow.nodes if node.node_type == "sql_query"]
+        assert reader.setting_input.catalog_table_id == world.orders_id
+        assert sql.setting_input.sql_query_input.sql_code == task["code"]
+    finally:
+        saved = Path(flow.flow_settings.path) if flow is not None else None
+        flow_file_handler.delete_flow(flow_id, 1)
+        if saved is not None:
+            saved.unlink(missing_ok=True)
+
+    more = {"order_id": [7], "customer_id": [10], "amount": [10.0], "region": ["West"], "card_number": ["CARDVAL-0007"]}
+    pl.DataFrame(more).write_delta(str(world.paths[0]), mode="append")
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun")
+
+    assert again.status_code == 200, again.text
+    assert (again.json()["sentence"], again.json()["metric"]["name"]) == ("revenue is 50.00.", "revenue")
+    assert len(recorder.calls) == 1

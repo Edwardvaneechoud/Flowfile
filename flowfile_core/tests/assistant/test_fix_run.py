@@ -136,6 +136,7 @@ def test_with_the_data_switch_off_the_errors_text_reaches_no_model(client, faile
     task, agent = explained.json()["task"], explained.json()["agent"]
     prompt = "\n".join(m.content for m in explainer.calls[0])
     assert failed.error not in prompt and failed.error not in agent["prompt"]
+    assert "'EU'" not in prompt
     assert "the error's text is left out" in prompt and "the error's text is left out" in agent["prompt"]
     assert (task["sent"]["level"], task["detail"]) == ("structure", failed.error)
 

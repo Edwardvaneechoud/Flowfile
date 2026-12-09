@@ -370,11 +370,12 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         )  # fmt: skip
         served = 'served = orders.filter(ff.col("region") != "North")\n'
         total = 'answer = served.group_by([]).agg(ff.col("amount").sum().alias("revenue"))'
-        recorder = _recorder(monkeypatch, [_py(f"{served}# Uses: revenue, cards_seen\n{total}")])
+        declined = '{"no_metric": true, "why": "Not this time."}'
+        recorder = _recorder(monkeypatch, [declined, _py(f"{served}# Uses: revenue, cards_seen\n{total}")])
 
         task = _ask(client, question="What is our turnover?", table_ids=[world.orders_id, world.customers_id])
 
-        prompt = recorder.first_prompt()
+        prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
         assert (
             "- metric revenue on orders: Revenue of the regions we serve; expression: SUM(amount); "
             "filter: region <> 'North'; also called: turnover"
@@ -402,7 +403,7 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
                 "instructions": 1,
                 "other_names": 4,
             },
-            "calls": ["ask"],
+            "calls": ["metric", "ask"],
         }
         assert task["uses"] == ["revenue"]
     finally:

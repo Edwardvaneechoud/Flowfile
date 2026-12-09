@@ -32,6 +32,13 @@
    ends with ``timeout``, also without a repair round. :func:`rerun` judges a run the same way (:func:`_judge`).
 7. :func:`render.render` writes the sentence from the result rows, after the last model call.
 
+Before step 2, a question over catalog tables alone, not a follow-up, first takes the semantic ask's pick when one
+schema holds approved metrics on the tables asked about (:func:`_from_metric`): one call, no repair round, with no
+value and no kept-back column sent. Whole (it ran, nothing was dropped, no error, a sentence written) it is the
+answer, with the metric on the task, the rows, the flow save-as-flow builds (readers into one SQL Query node) and no
+model-written code; :func:`rerun_metric` runs the metric again. Anything less falls through to step 2 as if nothing
+had been tried but for the call, which ``sent.calls`` names ``metric``.
+
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
 
@@ -57,7 +64,7 @@ from typing import Any
 
 import polars as pl
 
-from flowfile_core.ai import record, safety, semantic_draft
+from flowfile_core.ai import record, safety, semantic_ask_service, semantic_draft
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
@@ -283,6 +290,8 @@ class Outcome:
     tables: list[dict[str, Any]] = field(default_factory=list)
     follows: str | None = None
     changed: str | None = None
+    metric: dict[str, Any] | None = None
+    metric_query: dict[str, Any] | None = None
     sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
 
@@ -323,6 +332,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
+    if request.tables and not request.files and request.follows is None:
+        if await _from_metric(o, provider, request, sources, withheld, user):
+            return o
     share = request.send_values and send_data_allowed()
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
@@ -390,6 +402,146 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             ]
     o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
     return o
+
+
+async def _from_metric(
+    o: Outcome, provider: Any, request: AskRequest, sources: list[_Source], withheld: Any, user: Any
+) -> bool:
+    """Answer from the semantic ask's pick of an approved metric of the tables asked about, when it comes back whole:
+    it ran, nothing was dropped, no error, and the renderer stated it. One call without a repair round, in the task's
+    usage and named ``metric`` in ``sent.calls``; anything less, or any error, leaves the rest of ``o`` as it was."""
+    from flowfile_core.ai.chart_routes import table_source
+
+    tables = [s.table for s in sources if s.table is not None]
+    kept_by = {t.id: withheld.names(t.id, [n for n, _ in t.columns]) for t in tables}
+    kept = [name for names in kept_by.values() for name in names]
+    found = await asyncio.to_thread(_metric_menu, user, request, sources, kept)
+    if found is None:
+        return False
+    namespace_id, menu, items = found
+    instructions = without_kept(menu.instructions, kept) if menu.instructions else None
+    o.sent.calls.append("metric")
+    try:
+        picked = await semantic_ask_service.pick(
+            provider, user, namespace_id, items, request.question, instructions=instructions, usage=o.usage,
+            repair=False,
+        )  # fmt: skip
+        if not picked.whole:
+            return False
+        result, query = picked.result, picked.answer.query
+        payload, sql = await asyncio.to_thread(
+            semantic_ask_service.on_service,
+            user,
+            lambda service: service.metric_flow_data(namespace_id, query, result.metric.name),
+        )
+        rows = _metric_rows(result)
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the approved metric did not answer", exc_info=True)
+        return False
+    rendered = render.render(rows, truncated=result.truncated, node=_sql_node(payload))
+    if rendered.sentence is None:
+        return False
+    o.outcome, o.reason = "answer", None
+    o.rows, o.truncated, o.rendered, o.code, o.payload = rows, result.truncated, rendered, sql, payload
+    o.uses = [result.metric.name]
+    o.metric = {"name": result.metric.name, "version": result.metric.version}
+    o.metric_query = {"namespace_id": namespace_id, "query": query.model_dump(mode="json")}
+    o.sent.level = "structure"
+    o.sent.sources = [
+        table_source(t.qualified_name or t.name, len(t.columns) - len(kept_by[t.id]), len(kept_by[t.id]))
+        for t in tables
+    ]
+    o.sent.facts = {
+        "metrics": [item.name for item in items],
+        "descriptions": sum(1 for item in items if item.meaning),
+        "other_names": sum(len(item.synonyms) for item in items),
+        "instructions": 1 if instructions else 0,
+    }
+    return True
+
+
+def _metric_menu(
+    user: Any, request: AskRequest, sources: list[_Source], kept: list[str]
+) -> tuple[int, Any, list[Any]] | None:
+    """The schema of the tables asked about whose approved metrics the dock may send (:func:`_metric_items`), its menu
+    and those metrics; ``None`` when no schema has one, or more than one does."""
+    found = []
+    for namespace_id in sorted({t.namespace_id for t in request.tables if t.namespace_id is not None}):
+        work = functools.partial(semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question)
+        try:
+            menu = semantic_ask_service.on_service(user, work)
+        except Exception:  # noqa: BLE001
+            logger.warning("assistant ask: the metrics of namespace %s were not read", namespace_id, exc_info=True)
+            continue
+        items = _metric_items(menu, sources, kept)
+        if items:
+            found.append((namespace_id, menu, items))
+    return found[0] if len(found) == 1 else None
+
+
+def _metric_items(menu: Any, sources: list[_Source], kept: list[str]) -> list[Any]:
+    """The menu's metrics on the tables asked about, as the dock may send them: none whose definition names a kept-back
+    column or a table not asked about; of each, only the columns of the tables asked about that are not kept back, and
+    its words with every kept-back name taken out."""
+    from flowfile_core.ai.semantic_ask import MenuItem
+
+    asked = {s.table.id for s in sources if s.table is not None}
+
+    def shown(metric: Any, name: str) -> bool:
+        ref = menu.ref(metric, name)
+        return menu.column(ref) is not None and menu.snap.table(ref[0]).uid in asked
+
+    items = []
+    for item in menu.items:
+        m = item.metric
+        table = menu.snap.table(m.table)
+        texts = [t for t in (m.expression, m.filter, m.time_column) if isinstance(t, str) and t]
+        if table is None or table.uid not in asked or any(without_kept(t, kept) != t for t in texts):
+            continue
+        if _reads_other_table(texts, sources):
+            continue
+        dimensions = [d for d in item.dimensions if shown(m, d)]
+        words = {d: [without_kept(w, kept) for w in item.dimension_words.get(d, [])] for d in dimensions}
+        items.append(
+            MenuItem(
+                metric=m,
+                meaning=without_kept(item.meaning, kept) if item.meaning else None,
+                synonyms=[without_kept(w, kept) for w in item.synonyms],
+                dimensions=dimensions,
+                columns=[c for c in item.columns if shown(m, c)],
+                dimension_words=words,
+                known_values={f: values for f, values in item.known_values.items() if shown(m, f)},
+            )
+        )
+    return items
+
+
+def _metric_rows(result: Any) -> pl.DataFrame:
+    """A metric's result rows as a frame, its date, datetime and decimal columns, which the SQL path answers as text,
+    read back as the types it names."""
+    from flowfile_core.flowfile.flow_data_engine.flow_file_column.utils import known_polars_type
+
+    def read_back(name: str, dtype: Any) -> pl.Expr:
+        if dtype == pl.Date:
+            return pl.col(name).str.to_date(strict=False)
+        if dtype == pl.Datetime:
+            return pl.col(name).str.to_datetime(strict=False)
+        return pl.col(name).cast(dtype, strict=False)
+
+    frame = pl.DataFrame(result.rows, schema=result.columns, orient="row", infer_schema_length=None)
+    typed = {name: known_polars_type(dtype) for name, dtype in zip(result.columns, result.dtypes, strict=False)}
+    return frame.with_columns(
+        [
+            read_back(name, dtype)
+            for name, dtype in typed.items()
+            if dtype in (pl.Date, pl.Datetime, pl.Decimal) and frame.schema[name] == pl.String
+        ]
+    )
+
+
+def _sql_node(payload: dict[str, Any]) -> int | None:
+    """The SQL Query node of a metric answer's flow, which the answer's facts are read from."""
+    return next((node["id"] for node in payload["nodes"] if node["type"] == "sql_query"), None)
 
 
 async def _try(o: Outcome, part: str, header: str, user_id: int, listed: list[str]) -> tuple[str | None, str]:
@@ -1280,6 +1432,35 @@ def rerun(task_id: int, user_id: int, code: str) -> None:
     tasks.keep_rerun(task_id, outcome=outcome, state=state, result=_result(rows, result.truncated, detail))
 
 
+def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
+    """Run a metric answer's approved metric again and write the sentence from today's rows; no model is called."""
+    from flowfile_core.schemas.semantic_schema import MetricQuery
+
+    asked = kept.metric_query
+    rows, rendered, metric = None, None, None
+    try:
+        result = semantic_ask_service.query(user, asked["namespace_id"], MetricQuery.model_validate(asked["query"]))
+    except ValueError as exc:
+        result, detail = None, str(exc)
+    else:
+        detail = result.error
+    if result is not None and result.error is None:
+        rows = _metric_rows(result)
+        rendered = render.render(rows, truncated=result.truncated, node=_sql_node(kept.payload))
+        metric = {"name": result.metric.name, "version": result.metric.version}
+    answered = rendered is not None and rendered.sentence is not None
+    reason = None if answered else rendered.reason if rendered is not None else "run_failed"
+    state = {
+        **_state(rendered if answered else None),
+        **tasks.reason_fields(REASONS, reason),
+        "metric": metric if answered else None,
+    }
+    truncated = result.truncated if result is not None else False
+    tasks.keep_rerun(
+        kept.task_id, outcome="answer" if answered else "abstain", state=state, result=_result(rows, truncated, detail)
+    )
+
+
 def _state(rendered: render.Rendered | None) -> dict[str, Any]:
     """The sentence a task states, with its shape, facts and trust label; empty without an answer."""
     return {
@@ -1311,6 +1492,8 @@ def _keep(task_id: int, o: Outcome) -> None:
         "tables": o.tables,
         "follows": o.follows,
         "changed": o.changed if answered else None,
+        "metric": o.metric if answered else None,
+        "metric_query": o.metric_query if answered else None,
     }
     tasks.finish(
         task_id,
