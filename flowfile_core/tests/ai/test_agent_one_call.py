@@ -185,6 +185,7 @@ def test_a_removed_line_stages_the_removal_of_its_node(client, opened, monkeypat
 
     assert [d["delete_node_id"] for d in staged["deletions"]] == [3]
     assert not (staged["additions"] or staged["modifications"])
+    assert staged["rationale"] == "Removes 1 step. Changed as asked."
 
 
 def test_an_added_line_stages_a_step_wired_to_the_live_node(client, opened, monkeypatch):
@@ -237,8 +238,13 @@ def test_the_started_and_complete_events_carry_the_path_and_the_record(client, o
     opened(FlowGraph(flow_settings=_settings(), name="empty"))
     script = 'import flowfile as ff\norders = ff.read_csv("orders.csv")\npaid = orders.filter(ff.col("status") == "paid")'
     provider = _Scripted(_STRONG, lambda _messages: f"```python\n# Reads orders.csv and keeps paid orders.\n{script}\n```")
+    asked_after_chat = (
+        "The user previously had this chat conversation in the AI drawer:\n\n"
+        "User: what is in orders?\n\nAssistant: It holds CHATCANARY-5.\n\n---\n\n"
+        "User's latest message: keep the paid orders\n\nUse the conversation above as the context for what to build."
+    )
 
-    events = _start(client, monkeypatch, provider)
+    events = _start(client, monkeypatch, provider, prompt=asked_after_chat)
 
     names = [name for name, _ in events]
     started = next(payload for name, payload in events if name == "started")
@@ -247,6 +253,7 @@ def test_the_started_and_complete_events_carry_the_path_and_the_record(client, o
     assert complete["path"] == "one_call" and complete["record_id"]
     kept = record.read(_USER.id, complete["record_id"])
     assert kept["kind"] == "agent" and kept["sent"]["calls"] == [one_call.SURFACE]
+    assert kept["request"]["prompt"] == "keep the paid orders"
 
 
 def test_with_values_off_a_strong_model_sends_no_script_and_takes_the_stages(client, opened, monkeypatch):
@@ -258,6 +265,24 @@ def test_with_values_off_a_strong_model_sends_no_script_and_takes_the_stages(cli
     assert provider.calls
     assert not any("## Current flow" in str(m.content) for messages, _ in provider.calls for m in messages)
     assert _closing(events)["fallback_reason"] == one_call.VALUES_OFF
+
+
+def test_with_values_off_the_repair_round_quotes_no_line_of_a_file(client, opened, monkeypatch, tmp_path):
+    opened(FlowGraph(flow_settings=_settings(), name="empty"))
+    data = tmp_path / "sec.csv"
+    data.write_text("HEADERCANARY-17,x\n1,2\n")
+    script = (
+        f"import flowfile as ff\nsec = ff.read_csv({str(data)!r})\n"
+        'totals = sec.group_by(["customer"]).agg(ff.col("amount").sum().alias("t"))'
+    )
+    replies = [f"```python\n# Totals per customer.\n{script}\n```"] * 2
+
+    provider = _Scripted(_STRONG, lambda _messages: replies.pop(0) if replies else "Nothing to add.")
+    _start(client, monkeypatch, provider, skip_plan=True)
+
+    repair = provider.calls[1][0][-1].content
+    assert repair.startswith("Your script failed")
+    assert "HEADERCANARY" not in repair and "left out" in repair
 
 
 def _follow_up(client: TestClient, session_id: str, **body: Any) -> list[tuple[str, dict[str, Any]]]:

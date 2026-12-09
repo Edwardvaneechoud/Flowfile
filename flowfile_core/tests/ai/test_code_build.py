@@ -338,6 +338,25 @@ def test_generate_code_flow_repairs_once_with_the_line():
     assert "needs a kernel" not in repair[-1].content
 
 
+def test_the_repair_round_quotes_no_line_of_a_file_the_script_names(tmp_path):
+    data = tmp_path / "sec.csv"
+    data.write_text("HEADERCANARY-17,x\n1,2\n")
+    failing = fenced(
+        f"{IMPORT}\nsec = ff.read_csv({str(data)!r})\n"
+        'totals = sec.group_by(["customer"]).agg(ff.col("amount").sum().alias("t"))'
+    )
+    for values in (False, True):
+        provider = StubProvider(failing, fenced(LINEAR))
+        asyncio.run(
+            code_build.generate_code_flow(
+                provider=provider, flow=_empty_flow(), flow_id=1, user_id=1, user_request="x", values=values
+            )
+        )
+        repair = provider.calls[1][-1].content
+        assert "HEADERCANARY" not in repair and "Resolved plan" not in repair
+        assert ('find column "customer"' in repair) is values and ("left out" in repair) is not values
+
+
 def test_generate_code_flow_gives_up_after_the_repair_round():
     provider = StubProvider(
         fenced(f'{IMPORT}\norders = ff.read_json("orders.json")'),
@@ -475,9 +494,10 @@ def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow,
         )
     )
     client = client_for(PydanticUser(id=1, username="u"))
-    for send_values, server_switch in ((False, "1"), (True, "0")):
+    for send_values, server_switch, name in ((False, "1", "stub"), (True, "0", "stub"), (False, "1", "local")):
         monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", server_switch)
         provider = StubProvider(fenced(LINEAR))
+        provider.name = name
         monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, _stub=provider, **k: _stub)
         response = _post(client, registered_flow.flow_id, mode="code", send_values=send_values)
         assert response.status_code == 200, response.text

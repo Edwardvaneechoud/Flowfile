@@ -17,7 +17,9 @@ groups, which a proposed change cannot carry) before the notebook's exec-free in
 :func:`prepare` refuses, with :class:`FallBack`, a canvas holding a node the code path may not touch (the node
 policy's code-mode rule, in every mode) or a cell the pre-scan refuses, so no cell that reaches the runner can make
 a catalog lookup without a grant check. That is why this path, like ``POST /ai/generate``, runs outside the
-notebook's ``require_notebook_sync`` gate. The caller then takes the staged agent instead and says why.
+notebook's ``require_notebook_sync`` gate. The caller then takes the staged agent instead and says why. The pre-scan
+lets file reads through: the interpreter opens a file the script names to learn its columns only when the person may
+read it, by the workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
 """
 
 from __future__ import annotations
@@ -275,6 +277,7 @@ def _plan(flow: Any, session: sessions.AgentSession, prepared: Prepared, matched
         raise code_build.CodeBuildRefusal(
             str(detail["message"]).replace(code_build._NEEDS_KERNEL, ""),
             first + line - 1 if first and line else first,
+            raised=detail.get("kind") == "error",
         ) from None
     return plan
 
@@ -400,6 +403,8 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
         return None
     if not rationale:
         rationale = f"Proposed: {len(additions)} added, {len(modifications)} changed, {len(deletions)} removed."
+    elif deletions:
+        rationale = f"Removes {len(deletions)} step{'' if len(deletions) == 1 else 's'}. {rationale}"
     graph_diff = diff_module.GraphDiff(
         session_id=session.session_id,
         flow_id=session.flow_id,
@@ -503,7 +508,12 @@ async def run(
             messages = [
                 *messages,
                 Message(role="assistant", content=content),
-                Message(role="user", content=code_build.repair_message(refusal)),
+                Message(
+                    role="user",
+                    content=code_build.repair_message(
+                        refusal, values=session.send_values, kept=frozenset(session.kept_columns)
+                    ),
+                ),
             ]
             continue
         except FallBack:

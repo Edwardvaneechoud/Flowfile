@@ -64,7 +64,7 @@ from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.place_record import Opened, close_record, fail_record, open_record, source
-from flowfile_core.ai.providers.base import Provider
+from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
 from flowfile_core.ai.providers.strength import strength_of
 from flowfile_core.ai.replay_buffer import default_replay_buffer
@@ -268,6 +268,16 @@ def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: reco
     )
 
 
+_LATEST_MESSAGE = "User's latest message: "
+_TRANSCRIPT_TAIL = "\n\nUse the conversation above as the context for what to build."
+
+
+def _latest_message(prompt: str) -> str:
+    """The person's own last message of a prompt the chat built around its earlier turns, else the prompt."""
+    _, marker, rest = prompt.rpartition(_LATEST_MESSAGE)
+    return rest.replace(_TRANSCRIPT_TAIL, "", 1).strip() if marker else prompt
+
+
 async def _open_run(
     user_id: int,
     session: sessions.AgentSession,
@@ -276,8 +286,9 @@ async def _open_run(
     prompt: str | None,
     send_values: bool | None = None,
 ) -> Opened | None:
+    """Open the run's record; its request keeps the person's last message, never the chat turns it was asked after."""
     request = {
-        "prompt": prompt,
+        "prompt": _latest_message(prompt) if prompt else prompt,
         "action": action,
         "surface": session.surface,
         "flow_id": session.flow_id,
@@ -372,11 +383,24 @@ def _resolve_flow(flow_id: int, user_id: int):
     return flow
 
 
-async def _take_data_rule(db: Session, session: sessions.AgentSession, flow, send_values: bool | None) -> None:
+async def _take_data_rule(
+    db: Session, session: sessions.AgentSession, flow, send_values: bool | None, added: Message | None = None
+) -> None:
     """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
-    message it already holds, before a follow-up or a resume runs."""
+    message it already holds, before a follow-up or a resume runs.
+
+    When values went before and may not now, the session starts over: its request becomes the person's own message
+    without the chat turns it was asked after, its history the flow message rebuilt under the rule plus ``added``,
+    the follow-up just put in, so no earlier tool reply, sample row or chat turn goes again. The plan stays."""
+    allowed_before = session.send_values
     session.send_values = may_send_values(send_values)
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    if allowed_before and not session.send_values:
+        session.user_prompt = _latest_message(session.user_prompt)
+        if session.messages:
+            rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
+            session.messages = [*rebuilt, *([added] if added is not None else [])]
+        return
     if len(session.messages) >= 2 and session.messages[1].role == "user":
         rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
         session.messages[1] = rebuilt[1]
@@ -675,11 +699,12 @@ async def agent_followup(
     provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
     restarted = session.path == "one_call"
+    added = None
     try:
         if restarted:
             _restart_request(session, flow, body)
         else:
-            inject_followup_message(
+            added = inject_followup_message(
                 session,
                 action=body.action,
                 message=body.message,
@@ -687,7 +712,7 @@ async def agent_followup(
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _take_data_rule(db, session, flow, body.send_values)
+    await _take_data_rule(db, session, flow, body.send_values, added)
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is

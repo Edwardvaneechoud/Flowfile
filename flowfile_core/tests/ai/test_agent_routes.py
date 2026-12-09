@@ -40,7 +40,7 @@ from flowfile_core.ai import call as call_module
 from flowfile_core.ai import sessions
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.byok import ProviderNotConfiguredError
-from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.providers.base import ChatResponse, Message, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
@@ -481,6 +481,49 @@ def test_a_followup_without_the_switch_sends_no_rows_the_start_was_allowed_to_se
     assert response.status_code == 200, response.text
     assert provider.seen and not any("ROWCANARY-71" in text for text in provider.seen)
     assert sessions.get_session("followup-switch").send_values is False
+
+
+def test_a_followup_after_the_switch_goes_off_sends_no_earlier_tool_reply_or_chat_turn(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flow = FlowGraph(flow_settings=_flow_settings(), name="followup_off")
+    flow_file_handler._flows[1] = flow
+    flow_file_handler._register_user_session(1, 1)
+    provider = _RecordingProvider()
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: provider)
+    sess = sessions.AgentSession(
+        session_id="followup-off",
+        flow_id=1,
+        user_id=1,
+        user_prompt=(
+            "The user previously had this chat conversation in the AI drawer:\n\n"
+            "Assistant: The name column holds CHATCANARY-5.\n\n---\n\n"
+            "User's latest message: add a filter\n\nUse the conversation above as the context for what to build."
+        ),
+        surface="agent_complex",
+        provider_name="anthropic",
+        send_values=True,
+        snapshot=sessions.capture_graph_snapshot(flow),
+        status="completed",
+    )
+    sess.messages = [
+        *_build_initial_messages(flow, sess),
+        Message(role="assistant", tool_calls=[ToolCall(id="t1", name="flowfile.graph.add_filter", arguments={})]),
+        Message(role="tool", tool_call_id="t1", name="flowfile.graph.add_filter", content="Sample: name='LIVECANARY'"),
+    ]
+    sessions.register_session(sess)
+    try:
+        response = authed_client.post(
+            "/ai/agent/followup-off/followup",
+            json={"action": "user_message", "message": "also sort it", "send_values": False},
+        )
+    finally:
+        flow_file_handler._flows.pop(1, None)
+    assert response.status_code == 200, response.text
+    sent = "\n".join(provider.seen)
+    assert "also sort it" in sent and "add a filter" in sent
+    assert "LIVECANARY" not in sent and "CHATCANARY" not in sent
 
 
 # Resume

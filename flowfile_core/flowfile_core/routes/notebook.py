@@ -37,7 +37,9 @@ def require_notebook_sync(current_user=Depends(get_current_active_user)):
     the grant check or this gate first. The canvas agent's one-call path (``ai/agents/one_call.py``) is a second
     caller without this gate, for the same reason: the model's script passes the same pre-scan, and a canvas
     holding a node the code path may not touch, or a cell the pre-scan refuses, never reaches the runner, in
-    any mode.
+    any mode. The pre-scan does not keep file reads out: the runner opens a file a cell names to learn its columns
+    only when the person may read it, by the workspace check a read node makes
+    (``flowfile_frame.native._canvas_probe``).
     """
     return sharing.require_admin_when_shared(current_user, "Admin privileges required")
 

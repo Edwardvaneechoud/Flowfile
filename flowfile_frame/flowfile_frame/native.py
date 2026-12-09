@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from flowfile_core.configs import node_store
+from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
@@ -601,6 +602,8 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
 
     Only a local single-file read of ``PROBED_FILE_TYPES`` without a ``${name}`` in its path is
     probed, exactly as the read node's schema callback does; a probe that fails gives no schema.
+    On a server a file the acting user may not read (``workspace.require_data_paths``, the check the
+    read node makes) is not opened and gives no schema.
     A table-mode catalog reader takes the registered ``schema_json`` (plus the change-feed columns
     for a change read); SQL-mode and virtual readers take none.
     """
@@ -611,6 +614,12 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
         if received.file_type not in PROBED_FILE_TYPES or received.scan_mode == "directory":
             return None
         if is_url(path) or "${" in path:
+            return None
+        try:
+            workspace.require_data_paths(
+                current_user_id(), received.abs_file_path or path, expand_glob=True, shown=path
+            )
+        except workspace.NotYours:
             return None
         try:
             return list(FlowDataEngine.create_from_path(received).schema)

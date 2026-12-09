@@ -15,7 +15,9 @@ Nothing the model writes ever executes in core. The script passes three gates, i
    the frame's catalog lookups do not check the caller's grants, and nothing the pre-scan lets through can make one.
    The canvas's own rendered cells are not scanned, so where sharing is enabled a canvas holding a node that reaches
    a stored resource (:data:`STORED_RESOURCE_NODE_TYPES`, a custom node) gets no context at all
-   (:func:`canvas_context`) and the build starts from scratch.
+   (:func:`canvas_context`) and the build starts from scratch. The pre-scan lets file reads through: the interpreter
+   opens a file the script names to learn its columns only when the person may read it, by the workspace check a
+   read node makes (``flowfile_frame.native._canvas_probe``).
 2. The notebook's clean run (:func:`~flowfile_core.notebook.bridge.get_clean_runner`): the installed
    :class:`~flowfile_core.notebook.runner.NotebookRunner` interprets the cell through
    :mod:`flowfile_core.notebook.allowlist` and builds the nodes in frame build mode, executing none of them.
@@ -178,12 +180,16 @@ _ADVERTISED_DT = ("year", "month", "day")
 
 
 class CodeBuildRefusal(Exception):
-    """One gate refused the script: ``message`` for the model, ``line`` (1-based in the script) when known."""
+    """One gate refused the script: ``message`` for the model, ``line`` (1-based in the script) when known.
 
-    def __init__(self, message: str, line: int | None = None) -> None:
+    ``raised`` when ``message`` is the text of an exception a call of the script raised, which can quote a line of a
+    file the script names (:func:`repair_message`)."""
+
+    def __init__(self, message: str, line: int | None = None, *, raised: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.line = line
+        self.raised = raised
 
 
 class CanvasCellFailure(CodeBuildRefusal):
@@ -676,7 +682,7 @@ def build_script(
         message = result.error.strip().replace(_NEEDS_KERNEL, "")
         if result.cell_id not in (None, BUILD_CELL):
             raise CanvasCellFailure(f"cell {result.cell_id}: {message}", result.line)
-        raise CodeBuildRefusal(message, result.line)
+        raise CodeBuildRefusal(message, result.line, raised=result.kind == "error")
     new_ids = set(result.node_ids_by_cell.get(BUILD_CELL) or []) if context.cells else None
     if new_ids is not None and not new_ids:
         raise CodeBuildRefusal("the script added no new step; write the new lines that continue from the current flow")
@@ -711,11 +717,23 @@ CANVAS_KEPT_BACK = (
 )
 
 
-def repair_message(refusal: CodeBuildRefusal) -> str:
-    """The repair round's user turn for a refused script."""
+_VALID_COLUMNS = re.compile(r";?[ \t]*valid columns: [^\n]*")
+_RESOLVED_PLAN = re.compile(r"\s*Resolved plan until failure:.*", re.DOTALL)
+
+
+def repair_message(refusal: CodeBuildRefusal, *, values: bool = True, kept: Collection[str] = ()) -> str:
+    """The repair round's user turn for a refused script.
+
+    Polars' list of a frame's columns and its plan are cut from the message in any case: the columns of a file the
+    script names come from its first line, which can be data. The text of an exception the script raised
+    (``refusal.raised``) goes as :func:`data_rule.error_for_model` allows: whole only when ``values`` may go and
+    nothing is ``kept`` back, else its class alone; the gates' own refusals go as written."""
+    message = _RESOLVED_PLAN.sub("", _VALID_COLUMNS.sub("", refusal.message)).strip()
+    if refusal.raised:
+        message = data_rule.error_for_model(message, values, kept)
     where = f"at line {refusal.line}" if refusal.line else "and could not be placed"
     return (
-        f"Your script failed {where}: {refusal.message}\n"
+        f"Your script failed {where}: {message}\n"
         "Rewrite the whole script and fix this. Keep the same steps. Output only one ```python block."
     )
 
@@ -743,10 +761,11 @@ async def generate_code_flow(
     clean run cannot rebuild drops the context and the build starts over from scratch (logged). ``usage`` counts the
     model calls (:func:`~flowfile_core.ai.call.ask_model`) and their tokens.
 
-    The canvas carries the data typed into it, so it goes only when ``values`` (the provider is the on-device one,
-    or data values may go). ``kept`` names the columns kept back from AI: they leave the column hints, and a canvas
+    The canvas carries the data typed into it, so it goes only when ``values`` (data values may go, for every
+    provider). ``kept`` names the columns kept back from AI: they leave the column hints, and a canvas
     whose code still names one is left out, since the block cannot be masked (:func:`strip_echoed` compares the
-    model's lines with it). A canvas left out is said in ``warnings``.
+    model's lines with it). A canvas left out is said in ``warnings``. The repair round's message follows the same
+    rule (:func:`repair_message`).
     """
     left_out = None
     if not values and getattr(flow, "nodes", None):
@@ -766,6 +785,8 @@ async def generate_code_flow(
                 user_request=user_request,
                 max_tokens=max_tokens,
                 usage=usage,
+                values=values,
+                kept=kept,
             )
             break
         except CanvasCellFailure as failure:
@@ -787,6 +808,8 @@ async def _generate_with(
     user_request: str,
     max_tokens: int | None,
     usage: dict[str, int] | None,
+    values: bool,
+    kept: frozenset[str],
 ) -> dict[str, Any]:
     """One generation with ``context``: the model call, the gates and the repair round."""
     from flowfile_core.ai.local_model import oneshot
@@ -831,6 +854,6 @@ async def _generate_with(
         messages = [
             *messages,
             Message(role="assistant", content=content),
-            Message(role="user", content=repair_message(refusal)),
+            Message(role="user", content=repair_message(refusal, values=values, kept=kept)),
         ]
     raise AssertionError("unreachable")  # pragma: no cover

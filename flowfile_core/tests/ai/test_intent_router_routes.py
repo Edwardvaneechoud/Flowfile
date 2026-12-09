@@ -482,6 +482,30 @@ def test_route_writes_one_intent_record(
     assert (kept["request"], kept["sent"]["level"]) == ({"message": "add a sort node"}, "nothing")
 
 
+def test_an_intent_record_says_when_an_earlier_reply_went_with_the_message(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _asked(message: str, *, usage: Any, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        return IntentClassification(kind="chat", confidence=0.9, reason="a question")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    history = [
+        {"role": "user", "content": "how do I count customers?"},
+        {"role": "assistant", "content": "Add a group_by on city."},
+    ]
+    levels = []
+    for turns in (history[:1], history):
+        body = {"message": "and then?", "provider": "anthropic", "history": turns}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        levels.append(record.read(1, response.json()["record_id"])["sent"]["level"])
+
+    assert levels == ["nothing", "structure"]
+
+
 def test_route_audit_failure_does_not_break_response(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,

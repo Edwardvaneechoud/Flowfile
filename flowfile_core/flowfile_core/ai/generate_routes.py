@@ -38,7 +38,6 @@ from flowfile_core.ai.call import ModelUnavailable, resolve
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.local_model import code_build, manager, oneshot
 from flowfile_core.ai.place_record import close_record, fail_record, open_record, source
-from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -103,7 +102,7 @@ async def generate_flow_route(
         raise HTTPException(status_code=422, detail=f"Flow {body.flow_id} not found")
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
-    values = provider.name == LOCAL_PROVIDER_ID or may_send_values(body.send_values)
+    values = may_send_values(body.send_values)
     kept = await asyncio.to_thread(kept_columns, db, flow) if body.mode == "code" else frozenset()
 
     request = {"user_request": body.user_request, "mode": body.mode, "send_values": body.send_values}

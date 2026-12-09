@@ -51,6 +51,7 @@ from sqlalchemy.orm import Session
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.intent_router import (
+    DEFAULT_HISTORY_TURNS,
     SURFACE,
     IntentClassification,
     RouteVerdict,
@@ -207,15 +208,24 @@ async def route_message(
         provider_name=body.provider,
         model_name=getattr(provider, "model", None) or body.model,
     )
+    history = (body.history or [])[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
+    replies = sum(1 for turn in history if turn.role == "assistant")
     record_id = write_after(
         background,
         owner_id=current_user.id,
         kind="intent",
         request={"message": body.message},
         provider=provider,
-        sent=record.Sent(level="nothing", calls=["intent"] * usage["calls"]),
+        # An earlier reply is the chat's words about the flow, not the person's own.
+        sent=record.Sent(level="structure" if replies else "nothing", calls=["intent"] * usage["calls"]),
         usage=usage,
-        state={"kind": classification.kind, "confidence": classification.confidence, "verdict": verdict},
+        state={
+            "kind": classification.kind,
+            "confidence": classification.confidence,
+            "verdict": verdict,
+            "earlier_turns": len(history),
+            "earlier_replies": replies,
+        },
     )
 
     return RouteResponse(
