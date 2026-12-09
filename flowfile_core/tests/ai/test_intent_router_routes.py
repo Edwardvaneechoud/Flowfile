@@ -28,7 +28,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import audit, call, intent_router
+from flowfile_core.ai import audit, call, intent_router, record
 from flowfile_core.ai import intent_router_routes as routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.intent_router import IntentClassification
@@ -464,6 +464,22 @@ def test_route_emits_audit_event(
     assert args["verdict"] == "agent"
     assert args["latency_ms"] >= 0
     assert "group_by" in args["message_preview"]
+
+
+def test_route_writes_one_intent_record(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+) -> None:
+    patch_classify["result"] = IntentClassification(kind="build", confidence=0.85, reason="adds a node")
+    response = authed_client.post("/ai/route", json={"message": "add a sort node", "provider": "anthropic"})
+    assert response.status_code == 200, response.text
+
+    kept = record.read(1, response.json()["record_id"])
+
+    assert kept is not None
+    assert (kept["kind"], kept["status"], kept["outcome"], kept["provider"]) == ("intent", "done", "answered", "fake")
+    assert (kept["request"], kept["sent"]["level"]) == ({"message": "add a sort node"}, "nothing")
 
 
 def test_route_audit_failure_does_not_break_response(

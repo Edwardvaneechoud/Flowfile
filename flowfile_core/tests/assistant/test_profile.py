@@ -80,7 +80,7 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt_and_none_left_
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
         prompts = _recorder(monkeypatch)
 
-        task = _profile(admin_client, table_id=world.orders_id)
+        task = _profile(admin_client, table_id=world.orders_id, send_values=True)
 
         sent = "\n".join(prompts)
         assert task["outcome"] == "answer" and "West" in sent

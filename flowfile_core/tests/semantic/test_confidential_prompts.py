@@ -152,7 +152,8 @@ def test_chart_profile(world: World, case: Case, client, monkeypatch) -> None:
     provider = RecordingProvider(lambda _m: _chart_answer(case.shared or case.kept))
     monkeypatch.setattr(chart_routes, "resolve", lambda *_a, **_k: provider)
     response = client.post(
-        "/ai/generate_chart", json={"table_id": world.table_id(case.table), "prompt": "rows by value"}
+        "/ai/generate_chart",
+        json={"table_id": world.table_id(case.table), "prompt": "rows by value", "send_values": True},
     )
     assert response.status_code == 200, response.text
     _assert_nothing_kept_was_sent(provider.sent, case)
@@ -187,7 +188,13 @@ def test_dashboard_story(world: World, case: Case, client, monkeypatch) -> None:
         )
     response = client.post(
         "/ai/dashboard_story",
-        json={"table_ids": [table_id], "prompt": "What stands out?", "title": "Records", "charts": charts},
+        json={
+            "table_ids": [table_id],
+            "prompt": "What stands out?",
+            "title": "Records",
+            "charts": charts,
+            "send_values": True,
+        },
     )
     assert response.status_code == 200, response.text
     evidence = {(e["id"], e["kind"]): e["status"] for e in response.json()["evidence"]}

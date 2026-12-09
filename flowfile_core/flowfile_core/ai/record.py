@@ -38,7 +38,7 @@ KINDS: frozenset[str] = frozenset(
     {
         "ask", "profile", "fix_run", "paste_flow", "chat", "explain", "docgen", "lineage", "agent", "simple_build",
         "palette", "ghost", "cron", "node_code", "join_keys", "chart", "dashboard_plan", "dashboard_story",
-        "semantic_draft", "semantic_suggest", "semantic_ask",
+        "semantic_draft", "semantic_suggest", "semantic_ask", "intent",
     }
 )  # fmt: skip
 """The AI places that write a record."""

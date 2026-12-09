@@ -64,7 +64,7 @@ from flowfile_core.ai.dashboard_story import (
     withheld_evidence,
     write_story,
 )
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.record import Sent, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.catalog.semantic.confidentiality import read_withheld
@@ -74,11 +74,12 @@ router = APIRouter()
 
 
 class PlanDashboardRequest(BaseModel):
-    """Body for ``POST /ai/plan_dashboard``. ``send_values`` is the user's choice; the server can still withhold."""
+    """Body for ``POST /ai/plan_dashboard``. ``send_values`` is the user's choice, left out meaning no; the server
+    can still withhold."""
 
     table_ids: list[int] = Field(min_length=1, max_length=MAX_SOURCES)
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LEN)
-    send_values: bool = True
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     timeout: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0.0, le=MAX_TIMEOUT_SECONDS)
@@ -130,7 +131,7 @@ async def plan_dashboard_route(
     held = await asyncio.to_thread(begin_record, current_user.id, "dashboard_plan", asked, provider)
     usage = Usage()
     try:
-        share_values = body.send_values and send_data_allowed()
+        share_values = may_send_values(body.send_values)
         profiles, warnings = await _profiles(tables, current_user, share_values)
         result = await plan_dashboard(
             prompt=body.prompt,
@@ -169,7 +170,7 @@ class DashboardStoryRequest(BaseModel):
     kpis: list[PlannedKpi] = Field(default_factory=list, max_length=MAX_KPIS)
     charts: list[StoryChart] = Field(default_factory=list, max_length=MAX_CHECKS)
     failed: list[StoryFailure] = Field(default_factory=list, max_length=MAX_CHECKS)
-    send_values: bool = True
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     timeout: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0.0, le=MAX_TIMEOUT_SECONDS)
@@ -205,7 +206,7 @@ async def dashboard_story_route(
         by_id = {t.id: t for t in tables}
         keys = dict(zip(by_id, source_keys([t.name for t in tables]), strict=True))
         withheld = await asyncio.to_thread(_withheld, list(by_id))
-        measuring = body.send_values and send_data_allowed() and bool(body.charts)
+        measuring = may_send_values(body.send_values) and bool(body.charts)
         private = keep_private(tables=by_id, withheld=withheld, kpis=body.kpis, charts=body.charts, measuring=measuring)
         if measuring:
             evidence = await gather_evidence(tables=by_id, user=current_user, kpis=private.kpis, charts=private.charts)

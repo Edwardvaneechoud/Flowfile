@@ -3,7 +3,9 @@ the sentence comes from the result; no cell reaches a prompt with the data switc
 does; an answer frame typed in by the model is refused; a run the clock stops is a timeout; Run again rewrites the
 sentence from today's rows with no model call; approved metrics, other names and roles reach the prompt, a kept-back
 column in none of them, and what was sent and the metrics used are read back; an answer column typed in goes back,
-also when a variable holds it."""
+also when a variable holds it; with values off a follow-up's earlier lines go with their literals masked; answers
+judged right over the same table are worked examples, never one naming a kept column; the same question judged right
+runs its code again with no model call."""
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ from flowfile_core.ai.providers import _litellm_base
 from flowfile_core.assistant import ask, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
+from tests.conftest import _client_as
 from tests.semantic.world import build_world, drop_world, say
 
 SALES = pl.DataFrame(
@@ -83,7 +86,7 @@ def test_a_question_over_a_file_is_answered_by_the_code_with_its_flow(client, mo
     SALES.write_csv(path)
     recorder = _recorder(monkeypatch, [GOOD])
 
-    task = _ask(client, question="Which city sold the most?", files=[str(path)])
+    task = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=True)
 
     assert (task["status"], task["outcome"], task["label"]) == ("done", "answer", "new")
     assert task["sentence"] == REFERENCE
@@ -109,11 +112,12 @@ def test_with_the_data_switch_off_no_cell_reaches_a_prompt_even_through_a_failed
     control = sandbox.run(f"import flowfile as ff\nsales = ff.read_csv({str(path)!r})\n{BAD_PART}\n", 1)
     assert control.error is not None and "Qorvath" in control.error
 
-    for switch in ("person", "server"):
+    for switch in ("left out", "person", "server"):
         recorder = _recorder(monkeypatch, [f"```python\n{BAD_PART}\n```", GOOD])
         if switch == "server":
             monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "0")
-        task = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=switch == "server")
+        said = {} if switch == "left out" else {"send_values": switch == "server"}
+        task = _ask(client, question="Which city sold the most?", files=[str(path)], **said)
 
         assert len(recorder.calls) == 2
         assert not [canary for canary in CANARIES if canary in recorder.sent], switch
@@ -130,7 +134,7 @@ def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt(client, monkey
         )
         recorder = _recorder(monkeypatch, [reply])
 
-        task = _ask(client, question="Total amount per region?", table_ids=[world.orders_id])
+        task = _ask(client, question="Total amount per region?", table_ids=[world.orders_id], send_values=True)
 
         assert "West" in recorder.first_prompt()
         assert "CARDVAL" not in recorder.sent and "card_number" not in recorder.sent
@@ -160,9 +164,9 @@ def test_a_follow_up_sends_the_earlier_question_and_code_never_its_result_and_sa
     )
     recorder = _recorder(monkeypatch, [by_region, by_month])
 
-    first = _ask(client, question="Total amount per region?", files=[str(path)])
+    first = _ask(client, question="Total amount per region?", files=[str(path)], send_values=True)
     assert first["sentence"] == "Highest total first: South: 66.50 and North: 45.00."
-    follow_up = _ask(client, question="now by month", files=[str(path)], follows=first["id"])
+    follow_up = _ask(client, question="now by month", files=[str(path)], follows=first["id"], send_values=True)
 
     prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
     assert "Total amount per region?" in prompt and 'orders.group_by(["region"])' in prompt
@@ -373,7 +377,8 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         declined = '{"no_metric": true, "why": "Not this time."}'
         recorder = _recorder(monkeypatch, [declined, _py(f"{served}# Uses: revenue, cards_seen\n{total}")])
 
-        task = _ask(client, question="What is our turnover?", table_ids=[world.orders_id, world.customers_id])
+        tables = [world.orders_id, world.customers_id]
+        task = _ask(client, question="What is our turnover?", table_ids=tables, send_values=True)
 
         prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
         assert (
@@ -436,3 +441,89 @@ def test_a_value_typed_in_behind_a_variable_is_followed_and_refused():
     refused = ask._TYPED_IN.format(name="total")
     assert ask._checked(totals + wrapped) == (refused, 3)
     assert ask._checked(totals + twice) == (refused, 4)
+
+
+def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals_masked(client, monkeypatch, tmp_path):
+    path = tmp_path / "orders.csv"
+    regions = {"region": ["Qorvath", "Lindmere", "Qorvath"], "month": ["2026-01", "2026-01", "2026-02"]}
+    pl.DataFrame({**regions, "amount": [1.5, 2.0, 4.0]}).write_csv(path)
+    one_region = (
+        'kept = orders.filter(ff.col("region") == "Qorvath")\n'
+        'answer = kept.group_by(["month"]).agg(ff.col("amount").sum().alias("total")).sort(["total"], descending=[True])'
+    )
+    every_region = 'answer = orders.group_by(["month"]).agg(ff.col("amount").sum().alias("total"))'
+    recorder = _recorder(monkeypatch, [_py(one_region), _py(every_region)])
+    first = _ask(client, question="Total per month for our biggest region?", files=[str(path)], send_values=True)
+
+    _ask(client, question="now for every region", files=[str(path)], follows=first["id"], send_values=False)
+
+    prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
+    assert "Total per month for our biggest region?" in prompt and "ff.col('region') == <value>" in prompt
+    assert "Qorvath" not in prompt
+
+
+def _signed_in(new_user):
+    """A client signed in as a user of the test's own, so no other test's answers count as theirs."""
+    with get_db_context() as db:
+        owner = new_user(db)
+        db.commit()
+    return _client_as(owner, f"asker_{owner}", is_admin=False)
+
+
+def _judged_right(client: TestClient, task: dict) -> None:
+    given = client.post(f"/ai/assistant/tasks/{task['id']}/verdict", json={"verdict": "right"})
+    assert given.status_code == 200, given.text
+
+
+def test_answers_judged_right_over_the_same_table_are_worked_examples_never_one_naming_a_kept_column(
+    monkeypatch, new_user
+):
+    world = build_world(owner_id=1)
+    signed_in = _signed_in(new_user)
+    client = next(signed_in)
+    try:
+        west = (
+            'big = orders.filter(ff.col("region") == "West")\n'
+            'answer = big.group_by([]).agg(ff.col("amount").sum().alias("total"))'
+        )
+        cards = 'answer = orders.group_by(["region"]).agg(ff.col("card_number").count().alias("cards")).sort(["cards"])'
+        _recorder(monkeypatch, [_py(west), _py(cards)])
+        for question in ("What did our biggest region sell?", "How many cards per region?"):
+            task = _ask(client, question=question, table_ids=[world.orders_id], send_values=True)
+            assert task["outcome"] == "answer", task
+            _judged_right(client, task)
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        counted = 'answer = orders.group_by(["region"]).agg(ff.col("order_id").count().alias("orders"))'
+        recorder = _recorder(monkeypatch, [_py(counted)])
+
+        task = _ask(client, question="How many orders per region?", table_ids=[world.orders_id], send_values=False)
+
+        prompt = recorder.first_prompt()
+        assert "## Worked examples\nQuestion: What did our biggest region sell?" in prompt
+        assert "ff.col('region') == <value>" in prompt and "West" not in prompt
+        assert "How many cards per region?" not in prompt and "card_number" not in recorder.sent
+        assert (task["examples_used"], task["reused"]) == (1, False)
+    finally:
+        signed_in.close()
+        drop_world(world)
+
+
+def test_the_same_question_judged_right_runs_its_code_again_with_no_model_call(monkeypatch, tmp_path, new_user):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    signed_in = _signed_in(new_user)
+    client = next(signed_in)
+    try:
+        recorder = _recorder(monkeypatch, [GOOD])
+        first = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=True)
+        assert first["sentence"] == REFERENCE
+        _judged_right(client, first)
+        pl.DataFrame({"city": ["Tessaly", "Qorvath"], "amount": [900.5, 100.25]}).write_csv(path)
+
+        again = _ask(client, question="  which city SOLD the most? ", files=[str(path)], send_values=True)
+
+        assert (again["outcome"], again["reused"]) == ("answer", True)
+        assert again["sentence"] == "Highest total first: Tessaly: 900.50 and Qorvath: 100.25."
+        assert len(recorder.calls) == 1 and again["sent"]["calls"] == []
+    finally:
+        signed_in.close()

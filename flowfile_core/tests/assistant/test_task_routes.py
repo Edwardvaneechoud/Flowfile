@@ -15,6 +15,7 @@ from flowfile_core.ai.local_model import code_build
 from flowfile_core.assistant import ask, contract, fix_run, paste_flow, profile, tasks
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask, FlowRegistration
+from tests.conftest import _client_as
 
 
 def _task(owner_id: int, question: str, *, code: str | None = None, payload: dict | None = None) -> str:
@@ -146,26 +147,33 @@ def test_with_no_provider_set_up_an_ask_answers_the_one_not_set_up_body(admin_cl
         assert isinstance(detail["local_available"], bool)
 
 
-def test_a_task_left_running_by_a_stopped_process_reads_as_failed_and_one_past_its_expiry_as_gone(admin_client):
+def test_a_task_left_running_by_a_stopped_process_reads_as_failed_and_one_past_its_expiry_as_gone(new_user):
     now = datetime.now(UTC).replace(tzinfo=None)
     with get_db_context() as db:
+        owner = new_user(db)
+        db.commit()
         running, fresh, expired = (
-            tasks.create(db, owner_id=1, kind="ask", request={"question": question}, provider=None, model=None)
+            tasks.create(db, owner_id=owner, kind="ask", request={"question": question}, provider=None, model=None)
             for question in ("Still going?", "Just asked?", "Long ago?")
         )
         running.status, running.created_at = "running", now - tasks.STOPPED_AFTER - timedelta(minutes=1)
         expired.expires_at = now - timedelta(minutes=1)
         db.commit()
         running_id, fresh_id, expired_id = running.task_uuid, fresh.task_uuid, expired.task_uuid
+    # the list shows the newest rows only, so rows other tests wrote for user 1 would push an older one off it
+    signed_in = _client_as(owner, "stopped_task_owner", is_admin=False)
+    client = next(signed_in)
+    try:
+        stopped = client.get(f"/ai/assistant/tasks/{running_id}").json()
 
-    stopped = admin_client.get(f"/ai/assistant/tasks/{running_id}").json()
-
-    assert (stopped["status"], stopped["error_code"], stopped["error_message"]) == (
-        "failed",
-        "interrupted",
-        tasks.INTERRUPTED,
-    )
-    assert admin_client.get(f"/ai/assistant/tasks/{fresh_id}").json()["status"] == "queued"
-    listed = {row["id"]: row["status"] for row in admin_client.get("/ai/assistant/tasks").json()}
-    assert listed[running_id] == "failed" and expired_id not in listed
-    assert admin_client.get(f"/ai/assistant/tasks/{expired_id}").status_code == 404
+        assert (stopped["status"], stopped["error_code"], stopped["error_message"]) == (
+            "failed",
+            "interrupted",
+            tasks.INTERRUPTED,
+        )
+        assert client.get(f"/ai/assistant/tasks/{fresh_id}").json()["status"] == "queued"
+        listed = {row["id"]: row["status"] for row in client.get("/ai/assistant/tasks").json()}
+        assert listed[running_id] == "failed" and expired_id not in listed
+        assert client.get(f"/ai/assistant/tasks/{expired_id}").status_code == 404
+    finally:
+        signed_in.close()

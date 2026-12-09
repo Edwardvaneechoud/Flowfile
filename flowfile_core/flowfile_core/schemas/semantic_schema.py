@@ -421,11 +421,12 @@ class _AiRequest(BaseModel):
 class SemanticDraftIn(_AiRequest):
     """``POST /ai/semantic/draft``: words for the rule candidates of ``table_ids`` (default: every table).
 
-    ``send_values`` is the person's choice; the server's ``send_data_allowed`` can still withhold the statistics.
+    ``send_values`` is the person's choice, left out meaning no; the server's ``send_data_allowed`` can still withhold
+    the statistics.
     """
 
     table_ids: list[int] | None = None
-    send_values: bool = True
+    send_values: bool | None = None
 
 
 class SemanticDraftTable(BaseModel):
@@ -516,7 +517,7 @@ class SemanticSuggestRequestIn(_AiRequest):
 
     request: str | None = Field(default=None, max_length=500)
     kinds: list[SuggestKind] | None = None
-    send_values: bool = True
+    send_values: bool | None = None
 
     @model_validator(mode="after")
     def _asks_for_something(self) -> "SemanticSuggestRequestIn":

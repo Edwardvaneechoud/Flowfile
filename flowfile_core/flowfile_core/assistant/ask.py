@@ -4,8 +4,8 @@
 
 1. The sources are written by code, never by the model: one variable and one ``ff.read_*`` line per file or table.
    A table kept from AI as a whole abstains (``kept_from_ai``) before anything is read.
-2. Each source is read once in the sandbox, for its column types and, when the person's switch and
-   ``send_data_allowed()`` both allow it, up to :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to
+2. Each source is read once in the sandbox, for its column types and, when the person's switch (left out meaning no)
+   and ``send_data_allowed()`` both allow it, up to :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to
    :data:`SAMPLE_CHARS` characters). A source the sandbox cannot read abstains (``source_unreadable``), one its clock
    stops abstains with ``timeout``.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
@@ -41,6 +41,14 @@ had been tried but for the call, which ``sent.calls`` names ``metric``.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
+With values off, the literals in those lines and assumptions are masked (:func:`without_literals`), since they may
+have been copied from sample rows.
+
+Before anything is read for the model, a question the person asked before over the same sources, whose answer they
+judged right and whose code is kept, runs that code again with no model call (:func:`_reused`, ``reused`` on the
+task). Otherwise up to three of the person's own answers judged right over the same sources go into the prompt as
+worked examples (:func:`_examples`, ``examples_used`` on the task): the question and the model's lines, masked as a
+follow-up's are with values off, never one that names a kept-back column.
 
 :func:`run_task` runs it on the event loop under the wall clock (:func:`model.wall_seconds`) and keeps the outcome on
 the task. Every model call goes through :func:`model.call`.
@@ -65,10 +73,10 @@ from typing import Any
 import polars as pl
 
 from flowfile_core.ai import record, safety, semantic_ask_service, semantic_draft
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, mask_literals, may_send_values
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
-from flowfile_core.assistant import model, render, sandbox, tasks
+from flowfile_core.assistant import knowledge, model, render, sandbox, tasks
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.notebook import allowlist
 
@@ -224,12 +232,13 @@ def earlier(found: tasks.Followed) -> Earlier:
 
 @dataclass
 class AskRequest:
-    """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer."""
+    """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer.
+    ``send_values`` left out means no values."""
 
     question: str
     files: list[str] = field(default_factory=list)
     tables: list[TableSource] = field(default_factory=list)
-    send_values: bool = True
+    send_values: bool | None = None
     follows: Earlier | None = None
 
 
@@ -292,6 +301,8 @@ class Outcome:
     changed: str | None = None
     metric: dict[str, Any] | None = None
     metric_query: dict[str, Any] | None = None
+    reused: bool = False
+    examples_used: int = 0
     sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
 
@@ -332,10 +343,12 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
+    if request.follows is None and await _reused(o, request, user):
+        return o
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
-    share = request.send_values and send_data_allowed()
+    share = may_send_values(request.send_values)
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
@@ -359,10 +372,12 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     kept = [name for s in sources for name in s.kept]
     before = None
     if request.follows is not None:
-        before = without_kept(_earlier_text(request.follows), kept)
+        before = without_kept(_earlier_text(request.follows, share), kept)
+    examples = await asyncio.to_thread(_examples, user.id, request, len(sources), kept, share)
+    o.examples_used = len(examples)
     messages = [
         Message(role="system", content=system_prompt()),
-        Message(role="user", content=_user_message(request.question, block, sources, about, share, before)),
+        Message(role="user", content=_user_message(request.question, block, sources, about, share, before, examples)),
     ]
     listed = [name for s in sources for name, _ in s.columns]
     failure = "no_code"
@@ -402,6 +417,56 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             ]
     o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
     return o
+
+
+def _flowframe_code(code: str) -> bool:
+    """Whether kept code is a FlowFrame script; an answer from an approved metric keeps its SQL instead."""
+    return code.startswith(f"{IMPORT}\n")
+
+
+async def _reused(o: Outcome, request: AskRequest, user: Any) -> bool:
+    """Run again, with no model call, the code of the person's own answer judged right to the same question over the
+    same sources (:func:`knowledge.same_question`); answers whether it gave a sentence. Anything less leaves ``o`` as
+    it was."""
+    tables = [t.id for t in request.tables]
+    try:
+        found = await asyncio.to_thread(knowledge.same_question, user.id, request.question, tables, request.files)
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the person's checked answers were not read", exc_info=True)
+        return False
+    if found is None or not _flowframe_code(found.code):
+        return False
+    result = await asyncio.to_thread(sandbox.run, found.code, user.id)
+    reason, _detail, rendered = await asyncio.to_thread(_judge, result, found.code, user.id)
+    if reason is not None or rendered is None or rendered.sentence is None:
+        return False
+    o.outcome, o.reason, o.reused = "answer", None, True
+    o.rows, o.truncated, o.rendered = result.rows, result.truncated, rendered
+    o.code, o.payload, o.assumptions = found.code, result.flowfile_data, _assumptions(found.code)
+    return True
+
+
+def _examples(user_id: int, request: AskRequest, sources: int, kept: list[str], share: bool) -> list[tuple[str, str]]:
+    """The person's own answers judged right over these sources (:func:`knowledge.examples_for`) as worked examples:
+    each question with the lines the model wrote, never one that names a kept-back column; with values off their
+    literals are masked. An example that cannot be read is left out."""
+    try:
+        found = knowledge.examples_for(user_id, [t.id for t in request.tables], request.files)
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the person's checked answers were not read", exc_info=True)
+        return []
+    out = []
+    for right in found:
+        if not _flowframe_code(right.code):
+            continue
+        lines = "\n".join(right.code.splitlines()[1 + sources :]).strip()
+        named = f"{right.question}\n{lines}"
+        if not lines or without_kept(named, kept) != named:
+            continue
+        shown = lines if share else without_literals(lines)
+        if shown:
+            out.append((one_line(right.question, 2000), shown))
+    return out
 
 
 async def _from_metric(
@@ -602,6 +667,37 @@ def without_kept(text: str, names: list[str]) -> str:
     for name in names:
         text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<kept back>", text)
     return text
+
+
+class _MaskLiterals(ast.NodeTransformer):
+    """Puts the placeholder in place of every string and number literal; the text inside ``col(...)`` stays."""
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+        if name == "col":
+            node.func = self.visit(func)
+            return node
+        return self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        if isinstance(node.value, str | bytes | int | float | complex) and not isinstance(node.value, bool):
+            return ast.Name(id=VALUE_PLACEHOLDER, ctx=ast.Load())
+        return node
+
+    def visit_JoinedStr(self, node: ast.JoinedStr) -> ast.AST:
+        return ast.Name(id=VALUE_PLACEHOLDER, ctx=ast.Load())
+
+
+def without_literals(code: str) -> str | None:
+    """``code`` with every string and number literal masked, the column names inside ``col(...)`` kept and the
+    comments left out: what a model may read of lines written while it saw sample rows, when values may not go now.
+    ``None`` when it does not parse."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    return ast.unparse(_MaskLiterals().visit(tree))
 
 
 def _failed_at(message: str, line: int | None) -> str:
@@ -1213,6 +1309,7 @@ def _user_message(
     about: _About,
     share: bool,
     before: str | None = None,
+    examples: list[tuple[str, str]] | None = None,
 ) -> str:
     parts = [f"## Data\n```python\n{block}\n```"]
     lines = [
@@ -1227,23 +1324,32 @@ def _user_message(
         samples = [_sample_text(s) for s in sources if s.sample is not None and s.sample.height]
         if samples:
             parts.append("## Sample rows\n" + "\n".join(samples))
+    if examples:
+        shown = [f"Question: {q}\n```python\n{lines}\n```" for q, lines in examples]
+        parts.append("## Worked examples\n" + "\n".join(shown))
     if before:
         parts.append(before)
     parts.append(f"## Question\n{question}")
     return "\n".join(parts)
 
 
-def _earlier_text(e: Earlier) -> str:
-    """The ``## The answer before`` section: the earlier question, its assumptions and lines, never its result."""
+def _earlier_text(e: Earlier, share: bool) -> str:
+    """The ``## The answer before`` section: the earlier question, its assumptions and lines, never its result. With
+    values off the literals of the model's lines and assumptions are masked, as they may have come from sample rows."""
     parts = [
         "## The answer before",
         "The question below follows this earlier one. Your lines replace the earlier lines: write them all again, "
         "changed for the new question, and keep every step the new question does not change.",
         f"Earlier question: {one_line(e.question, 2000)}",
     ]
-    if e.assumptions:
-        parts.append("Earlier assumptions:\n" + "\n".join(f"- {one_line(a, NOTE_CHARS)}" for a in e.assumptions))
-    parts.append(f"Earlier lines:\n```python\n{e.lines}\n```" if e.lines else "The earlier question got no lines.")
+    assumptions = e.assumptions if share else [mask_literals(a) for a in e.assumptions]
+    if assumptions:
+        parts.append("Earlier assumptions:\n" + "\n".join(f"- {one_line(a, NOTE_CHARS)}" for a in assumptions))
+    lines = e.lines if share or not e.lines else without_literals(e.lines)
+    if lines is None:
+        parts.append("The earlier lines are left out.")
+    else:
+        parts.append(f"Earlier lines:\n```python\n{lines}\n```" if lines else "The earlier question got no lines.")
     return "\n".join(parts)
 
 
@@ -1494,6 +1600,8 @@ def _keep(task_id: int, o: Outcome) -> None:
         "changed": o.changed if answered else None,
         "metric": o.metric if answered else None,
         "metric_query": o.metric_query if answered else None,
+        "reused": o.reused,
+        "examples_used": o.examples_used,
     }
     tasks.finish(
         task_id,

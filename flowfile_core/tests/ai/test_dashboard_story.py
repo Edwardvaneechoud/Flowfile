@@ -431,6 +431,7 @@ def _body(table_id: int, **changes: Any) -> dict[str, Any]:
             {"id": "c2", "table_id": table_id, "title": "Discount against quantity", "chart": SCATTER, "payload": RAW},
             {"id": "c3", "table_id": table_id, "title": "Revenue by category", "chart": BAR, "payload": None},
         ],
+        "send_values": True,
     }
     return {**body, **changes}
 

@@ -311,8 +311,9 @@ async def classify_intent(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     history_turns: int = DEFAULT_HISTORY_TURNS,
     history_chars_per_turn: int = DEFAULT_HISTORY_CHARS_PER_TURN,
+    usage: dict[str, int] | None = None,
 ) -> IntentClassification:
-    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous``.
+    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous``; a model call is counted in ``usage``.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -357,7 +358,13 @@ async def classify_intent(
 
     try:
         payload = await ask_json(
-            provider, llm_messages, surface=SURFACE, user_id=user_id, max_tokens=max_tokens, timeout=timeout
+            provider,
+            llm_messages,
+            surface=SURFACE,
+            user_id=user_id,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            usage=usage,
         )
     except ModelUnavailable as exc:
         if exc.reason == "timeout":

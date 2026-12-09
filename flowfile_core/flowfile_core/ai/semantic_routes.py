@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from flowfile_core.ai.call import AiNotSetUp, resolve
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.schemas import semantic_schema as s
 
@@ -139,7 +139,7 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
         sugg, problem, table_ids, withheld = await _with_service(user, prepare)
-        share_values = body.send_values and send_data_allowed() and sugg.stats_available
+        share_values = may_send_values(body.send_values) and sugg.stats_available
         asked = {"namespace_id": body.namespace_id, "table_ids": body.table_ids}
         held = await asyncio.to_thread(begin_record, user.id, "semantic_draft", asked, provider, _model_label(provider))
         usage = Usage()

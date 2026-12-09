@@ -596,7 +596,8 @@ def test_route_plans_over_every_selected_table(
     _use_provider(monkeypatch, provider)
     orders, customers = table_ids["plan_orders"], table_ids["plan_customers"]
     resp = authed_client.post(
-        "/ai/plan_dashboard", json={"table_ids": [orders, customers, orders], "prompt": "How are sales doing?"}
+        "/ai/plan_dashboard",
+        json={"table_ids": [orders, customers, orders], "prompt": "How are sales doing?", "send_values": True},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()

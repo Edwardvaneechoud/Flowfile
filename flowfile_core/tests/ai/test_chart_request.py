@@ -584,7 +584,9 @@ def test_route_generates_a_chart_from_the_profile_and_records_the_request(
 ) -> None:
     provider = ScriptedProvider(_answer({"mark": "bar", "x": "region", "y": "sum(revenue)"}))
     _use_provider(monkeypatch, provider)
-    resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
+    resp = authed_client.post(
+        "/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region", "send_values": True}
+    )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     kept = record.read(1, body.pop("record_id"))
@@ -629,6 +631,25 @@ def test_route_follow_up_with_a_current_chart(
     assert '"mark": "bar"' in provider.calls[0]["messages"][1].content
 
 
+def test_route_with_values_off_sends_no_filter_value_and_keeps_the_filters_on_the_answer(
+    authed_client: TestClient, table_id: int, worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bar = {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}}
+    filters = [{"field": "region", "oneOf": ["FILTERCANARY-West"]}]
+    provider = ScriptedProvider(_answer(bar))
+    _use_provider(monkeypatch, provider)
+    resp = authed_client.post(
+        "/ai/generate_chart",
+        json={"table_id": table_id, "prompt": "call it sales", "current_chart": {**bar, "filters": filters}},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "FILTERCANARY" not in provider.calls[0]["messages"][1].content
+    assert body["chart"] == {**bar, "filters": filters}
+    assert chart_routes._FILTERS_HELD in body["warnings"]
+    assert record.read(1, body["record_id"])["sent"]["level"] == "structure"
+
+
 @pytest.mark.parametrize(("send_values", "env"), [(False, "true"), (True, "false")])
 def test_route_sends_no_data_values_when_the_user_or_the_server_says_no(
     authed_client: TestClient,
@@ -658,7 +679,9 @@ def test_route_warns_when_the_profile_fails(
     provider = ScriptedProvider(_answer({"mark": "bar", "x": "region", "y": "sum(revenue)"}))
     _use_provider(monkeypatch, provider)
     with patch("flowfile_core.catalog.service.trigger_visualize_fields", side_effect=RuntimeError("worker down")):
-        resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
+        resp = authed_client.post(
+            "/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region", "send_values": True}
+        )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["degraded"] is False

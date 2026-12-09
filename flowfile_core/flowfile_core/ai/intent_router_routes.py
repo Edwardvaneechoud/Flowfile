@@ -18,6 +18,10 @@ it) — see :data:`flowfile_core.ai.intent_router.SURFACE`. Dedicated
 surface key (not borrowing ``settings_autocomplete``) so audit log
 filtering and future model tuning treat the two as independent.
 
+Each request writes one AI record (``ai/record.py``, kind ``intent``) once
+the answer has gone, as the cron route does, and answers its id as
+``record_id``.
+
 Failure modes:
 
 * ``404`` — unknown provider name.
@@ -40,11 +44,11 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from flowfile_core.ai import audit
+from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.intent_router import (
     SURFACE,
@@ -55,6 +59,7 @@ from flowfile_core.ai.intent_router import (
     now_ms,
     verdict_for,
 )
+from flowfile_core.ai.place_record import write_after
 from flowfile_core.ai.providers import Message
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
@@ -105,7 +110,7 @@ class RouteResponse(BaseModel):
     ``verdict="chat"``. ``kind`` / ``confidence`` are surfaced for
     telemetry and the optional banner copy; ``reason`` is the
     one-sentence rationale shown in the *"Switched to Agent mode —
-    \\<reason\\>"* banner.
+    \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
     """
 
     verdict: RouteVerdict
@@ -113,6 +118,7 @@ class RouteResponse(BaseModel):
     confidence: float
     reason: str
     latency_ms: int
+    record_id: str | None = None
 
 
 def _emit_audit(
@@ -161,6 +167,7 @@ def _emit_audit(
 @router.post("/route", tags=["ai"])
 async def route_message(
     body: RouteRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> RouteResponse:
@@ -180,11 +187,13 @@ async def route_message(
         history_messages = [Message(role=h.role, content=h.content) for h in body.history]
 
     started_at = now_ms()
+    usage = record.Usage()
     classification = await classify_intent(
         body.message,
         history=history_messages,
         provider=provider,
         user_id=current_user.id,
+        usage=usage,
     )
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification)
@@ -198,6 +207,16 @@ async def route_message(
         provider_name=body.provider,
         model_name=getattr(provider, "model", None) or body.model,
     )
+    record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="intent",
+        request={"message": body.message},
+        provider=provider,
+        sent=record.Sent(level="nothing", calls=["intent"] * usage["calls"]),
+        usage=usage,
+        state={"kind": classification.kind, "confidence": classification.confidence, "verdict": verdict},
+    )
 
     return RouteResponse(
         verdict=verdict,
@@ -205,6 +224,7 @@ async def route_message(
         confidence=classification.confidence,
         reason=classification.reason,
         latency_ms=latency_ms,
+        record_id=record_id,
     )
 
 

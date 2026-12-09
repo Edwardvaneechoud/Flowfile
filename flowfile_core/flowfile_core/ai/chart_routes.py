@@ -34,8 +34,9 @@ from flowfile_core.ai.chart_request import (
     SURFACE,
     ChartGenerationResponse,
     generate_chart,
+    review_chart,
 )
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.record import Sent, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
@@ -47,6 +48,11 @@ router = APIRouter()
 AnswerT = TypeVar("AnswerT", bound=BaseModel)
 Held = tuple[int, str] | None
 _DECLINED = ("no_chart", "no_plan")
+_FILTERS_HELD = (
+    "The current chart's filters were not sent to the model, as data values are not shared; they are kept on the "
+    "answer as they were."
+)
+_FILTERS_NOT_KEPT = "The current chart's filters do not fit the new chart, so they were left out."
 
 
 def begin_record(user_id: int, kind: str, request: dict[str, Any], provider: Any, model: str | None = None) -> Held:
@@ -128,13 +134,14 @@ class GenerateChartRequest(BaseModel):
 
     ``current_chart`` is the chart on screen as a chart request; it is checked like a model
     answer, and one that fails is dropped with a warning rather than refused. ``send_values``
-    is the user's choice; the server's ``send_data_allowed`` can still withhold them.
+    is the user's choice, left out meaning no; the server's ``send_data_allowed`` can still
+    withhold them.
     """
 
     table_id: int
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_LEN)
     current_chart: dict[str, Any] | None = None
-    send_values: bool = True
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     timeout: float = Field(default=DEFAULT_TIMEOUT_SECONDS, gt=0.0, le=MAX_TIMEOUT_SECONDS)
@@ -194,6 +201,28 @@ def without_private_filters(chart: Any, profile: TableProfile) -> tuple[Any, lis
     ]
 
 
+def without_filters(chart: Any) -> tuple[Any, list[Any]]:
+    """``chart`` (a chart request as sent) without its filters, and the filters taken out: with data values off a
+    filter's values stay here."""
+    filters = chart.get("filters") if isinstance(chart, dict) else None
+    if not isinstance(filters, list) or not filters:
+        return chart, []
+    return {**chart, "filters": None}, filters
+
+
+def with_filters(result: ChartGenerationResponse, filters: list[Any], columns: list[Any]) -> ChartGenerationResponse:
+    """The answer with the chart's own filters put back, and the model's filters on other columns beside them; when
+    they no longer fit the answer it is left as the model wrote it, with a warning."""
+    if result.chart is None or not filters:
+        return result
+    named = {f.get("field") for f in filters if isinstance(f, dict)}
+    own = [f.model_dump(mode="json") for f in result.chart.filters or [] if f.field not in named]
+    chart, _problems = review_chart({**result.chart.model_dump(mode="json"), "filters": [*filters, *own]}, columns)
+    if chart is None:
+        return result.model_copy(update={"warnings": [*result.warnings, _FILTERS_NOT_KEPT]})
+    return result.model_copy(update={"chart": chart})
+
+
 def profile_warnings(profile: TableProfile) -> list[str]:
     """The warnings a profile adds to a response: statistics that fell back, columns kept from AI."""
     out = [] if profile.complete else [_profile_warning(profile.problem or "unknown error")]
@@ -215,10 +244,15 @@ async def generate_chart_route(
     held = await asyncio.to_thread(begin_record, current_user.id, "chart", asked, provider)
     usage = Usage()
     try:
-        share_values = body.send_values and send_data_allowed()
+        share_values = may_send_values(body.send_values)
         profile = await profile_table(table, current_user, share_values=share_values)
         warnings = profile_warnings(profile)
-        current_chart, dropped = without_private_filters(body.current_chart, profile)
+        kept_filters: list[Any] = []
+        if share_values:
+            current_chart, dropped = without_private_filters(body.current_chart, profile)
+        else:
+            current_chart, kept_filters = without_filters(body.current_chart)
+            dropped = [_FILTERS_HELD] if kept_filters else []
         warnings += dropped
         result = await generate_chart(
             prompt=body.prompt,
@@ -231,6 +265,7 @@ async def generate_chart_route(
             timeout=body.timeout,
             usage=usage,
         )
+        result = with_filters(result, kept_filters, profile.column_infos())
     except Exception as exc:
         await asyncio.to_thread(fail_record, held, exc)
         raise

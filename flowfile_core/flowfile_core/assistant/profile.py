@@ -35,7 +35,7 @@ from typing import Any
 import polars as pl
 
 from flowfile_core.ai import record, semantic_draft
-from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, sandbox, tasks
@@ -80,11 +80,11 @@ REASONS: dict[str, tuple[str, str]] = {
 
 @dataclass
 class ProfileRequest:
-    """One checked file path or one readable table to profile."""
+    """One checked file path or one readable table to profile; ``send_values`` left out means no values."""
 
     file: str | None = None
     table: ask.TableSource | None = None
-    send_values: bool = True
+    send_values: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -169,7 +169,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     p.columns = _columns(planned.schema, row, kept)
     p.flags = flags(p.columns, p.rows, keys)
     p.outcome = "answer"
-    share = request.send_values and send_data_allowed()
+    share = may_send_values(request.send_values)
     shown = [c for c in p.columns if not c["kept_back"]]
     if not shown:
         p.reason = "kept_from_ai"

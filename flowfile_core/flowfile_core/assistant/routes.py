@@ -110,14 +110,14 @@ class OpenedOut(BaseModel):
 
 
 class AskIn(BaseModel):
-    """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows; the
-    server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier answer this question
-    changes."""
+    """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
+    meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
+    answer this question changes."""
 
     question: str = Field(min_length=1, max_length=2000)
     files: list[str] = Field(default_factory=list)
     table_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list)
-    send_values: bool = True
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     follows: str | None = Field(default=None, min_length=1, max_length=64)
@@ -188,7 +188,7 @@ class ProfileIn(BaseModel):
 
     file: str | None = Field(default=None, min_length=1)
     table_id: int | None = Field(default=None, ge=1)
-    send_values: bool = True
+    send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
 

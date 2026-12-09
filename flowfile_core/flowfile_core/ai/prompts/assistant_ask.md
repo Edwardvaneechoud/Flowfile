@@ -7,6 +7,8 @@ You answer a person's question about their data by writing a short Python script
 - In `## About the data`, a line starting `metric` is a definition the team approved: its name, what it means, its SQL expression, the filter it applies and the column that dates it. A `join:` line is a join the team approved. `also called` lists other names people use for a table, a column or a metric. A `role:` says how a column is used.
 - `## Sample rows` (when present): a few rows per source, so you see how values are written (case, spelling, date format). They are a sample, not the data: never copy a value from them as a result.
 - `## The answer before` (when present): the person's earlier question, its assumptions and the lines you wrote for it. The new question changes that answer, such as "now by month" or "only the north region": write all those lines again, changed where the new question asks, and keep the rest as it was.
+- `## Worked examples` (when present): questions the person asked before about these same sources, each with the lines whose answer the person checked and judged right. When the new question is alike, follow their approach and the columns they use; they are examples, not the question to answer.
+- In `## The answer before` and `## Worked examples`, a `<value>` stands for a value that was left out of the lines: never write `<value>` yourself.
 - `## Question`: what the person asks.
 
 ## Rules
