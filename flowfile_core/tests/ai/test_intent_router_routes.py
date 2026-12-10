@@ -21,6 +21,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -621,3 +622,58 @@ def test_an_earlier_reply_goes_to_the_on_device_model_with_the_switch_off_and_th
 
     assert sent == [["user", "assistant"], ["user"]]
     assert [(k["level"], k["on_device"]) for k in kept] == [("values", True), ("nothing", False)]
+
+
+def _said(kind: str, **extra: Any) -> str:
+    return json.dumps({"kind": kind, "confidence": 0.9, "follow": False, "reason": "-", **extra})
+
+
+def test_the_router_is_told_the_page_as_kinds_and_counts_never_a_name_or_an_id(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    refs = [
+        {"kind": "table", "id": 4711},
+        {"kind": "table", "id": 4711},
+        {"kind": "table", "id": 4712},
+        {"kind": "namespace", "id": 9001},
+    ]
+    for page in ({"name": "catalog", "refs": refs}, {"name": "sales_orders_2024", "refs": []}):
+        body = {"message": "what is this?", "has_flow": False, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content for messages in model.calls]
+
+    assert told[0].endswith(
+        "Context: no flow is open; tables in the chat's context: 0.\n"
+        "Page: the catalog; in view: 2 catalog tables, 1 catalog or schema."
+    )
+    assert not any(value in told[0] for value in ("4711", "4712", "9001"))
+    assert told[1].endswith("Context: no flow is open; tables in the chat's context: 0.")
+    assert "sales_orders_2024" not in told[1]
+
+
+def test_profile_is_answered_only_with_ask(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("data", profile=True), _said("chat", profile=True), _said("data", profile=True)])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    page = {"name": "catalog", "refs": [{"kind": "table", "id": 3}]}
+
+    def _post() -> dict[str, Any]:
+        body = {"message": "whats in this table", "sources_in_context": 1, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    asked, chatted = _post(), _post()
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    on_server = _post()
+
+    assert (asked["verdict"], asked["profile"]) == ("ask", True)
+    assert (chatted["verdict"], chatted["profile"]) == ("chat", False)
+    assert (on_server["verdict"], on_server["profile"]) == ("chat", False)

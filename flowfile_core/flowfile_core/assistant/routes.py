@@ -4,7 +4,8 @@ sharing is on, for a signed-in person. No trailing slashes, and never a 401 of t
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
 ``follows`` it changes the caller's earlier answer (:func:`ask.earlier`), over that answer's sources when it names
-none; with ``find_tables`` and no source the assistant picks the tables (:mod:`find_tables`). ``GET /tasks``
+none; with ``find_tables`` and no source the assistant picks the tables (:mod:`find_tables`), the tables of the schema
+or dashboard ``near`` names first. ``GET /tasks``
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 ``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
@@ -110,11 +111,19 @@ class OpenedOut(BaseModel):
     flow_id: int
 
 
+class NearIn(BaseModel):
+    """The schema or the dashboard a question is asked from; the finder lists its tables first. One the caller may not
+    read, or that is gone, is ignored."""
+
+    namespace_id: int | None = None
+    dashboard_id: int | None = None
+
+
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
     answer this question changes; with no file and no table it asks over that answer's own. ``find_tables``: with no
-    file and no table, the assistant picks the tables (:mod:`find_tables`)."""
+    file and no table, the assistant picks the tables (:mod:`find_tables`), those ``near`` first."""
 
     question: str = Field(min_length=1, max_length=2000)
     files: list[str] = Field(default_factory=list)
@@ -124,6 +133,7 @@ class AskIn(BaseModel):
     model: str | None = None
     follows: str | None = Field(default=None, min_length=1, max_length=64)
     find_tables: bool = False
+    near: NearIn | None = None
 
 
 _NO_SOURCE = "Name a file or a catalog table to ask about."
@@ -177,6 +187,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
             send_values=body.send_values,
             follows=ask.earlier(found) if found is not None else None,
             find_tables=body.find_tables,
+            near=ask.Near(body.near.namespace_id, body.near.dashboard_id) if body.near is not None else None,
         )
         return task.id, task.task_uuid, provider, request
 

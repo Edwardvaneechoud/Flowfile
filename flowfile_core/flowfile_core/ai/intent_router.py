@@ -36,11 +36,14 @@ from __future__ import annotations
 import logging
 import re
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.providers.base import Message, Provider
+from flowfile_core.ai.providers.local import is_on_device
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +114,13 @@ DEFAULT_TIMEOUT_SECONDS: float = 5.0
 ON_DEVICE_TIMEOUT_SECONDS: float = 30.0
 
 
+COLD_START_TIMEOUT_SECONDS: float = 20.0
+
+
+# the providers whose call has answered once in this process
+_answered: set[str] = set()
+
+
 DEFAULT_MAX_TOKENS: int = 96
 
 
@@ -138,12 +148,14 @@ class IntentClassification:
     ("Switched to Agent mode — *<reason>*. Click here to keep this as
     chat instead.") so users can see *why* their message was routed.
     ``follow`` is true only for a ``data`` message that changes the data answer just given.
+    ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
     kind: ClassifiedKind
     confidence: float
     reason: str
     follow: bool = False
+    profile: bool = False
 
 
 _LLM_SYSTEM_PROMPT = (
@@ -287,8 +299,155 @@ _LLM_SYSTEM_PROMPT = (
     '"confidence": <float in [0, 1]>, '
     '"follow": <true | false>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
+    "No prose outside the JSON.\n\n"
+    "PAGE LINE. A page line may come last, after the context line. It says "
+    "which page of Flowfile the person is on (the catalog, the Designer, a "
+    "dashboard, the home page) and how many things of each kind are in view "
+    "there: catalog tables, catalogs or schemas, registered flows, schedules, "
+    "models, dashboards. It never names one. The same words can mean "
+    "something else on another page: read 'this', 'it' and 'here' as what is "
+    "in view. The chat reads what is in view, so a question about a "
+    "dashboard, a schedule, a registered flow, a model or a schema in view "
+    "(what it shows, when it runs, how its last run ended, which tables it "
+    "holds) is 'chat'. A number, a list or rows worked out from a table is "
+    "still 'data'.\n\n"
+    "PROFILE RULE. Add \"profile\" to every reply. It is true only with "
+    "'data', when the message asks what a catalog table or a file in view "
+    "holds as a whole: 'whats in this table', 'describe this file', 'wat zit "
+    "er in deze tabel', 'what does this data look like'. This rule wins over "
+    "the line above that keeps a question about what a table means in "
+    "'chat': such a question about a whole table or file in view is 'data' "
+    "with \"profile\": true. It stays 'chat' when it is about one column's "
+    "meaning, or about what to do with the table (share it, rename it, export "
+    "it, who can see it), and when nothing is in the chat's context and no "
+    "table is in view. A question for a number, a list or rows is "
+    "\"profile\": false.\n\n"
+    "BARE ORDER RULE. With a flow open, a bare order that names a step on "
+    "the data (filter, sort, group, join, rename, drop or add a column, "
+    "remove duplicates), in any language, is 'build', also without 'add' or "
+    "a node named: 'filter op 2024', 'sorteer op datum', 'nach Region "
+    "gruppieren', 'drop the email column'. Right after a data answer, when "
+    "it changes that answer, it is 'data' with \"follow\": true instead. With "
+    "no flow open there is no flow to change: on a page with a table in view "
+    "the order asks for those rows, 'data'.\n\n"
+    "Page examples:\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"whats in this table\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks what the table in view holds as a whole\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"wat zit er in deze tabel?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks, in Dutch, what the table in view holds\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"'this' is the table in view; it asks what the table holds\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the dashboard in view; the chat reads its charts and the tables they read\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the open flow or its selected node\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"why is this empty?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks why a node of the open flow has no output\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"why is this empty?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks why a chart of the dashboard in view shows nothing\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 schedule)\n"
+    "user: \"show me the last runs\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the runs of the schedule in view, which the chat reads; not rows of a table\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 schedule)\n"
+    "user: \"show me the latest\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the latest runs of the schedule in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"show me the latest\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the newest rows of the table in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"how many are there?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"counts the tables of the schema in view, which the chat reads\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"how many are there?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"counts the rows of the table in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"what was the revenue last month?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a number worked out from a table; one near the dashboard can be found\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"filter op 2024\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order, in Dutch, to filter the data of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"sorteer op datum\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order, in Dutch, to sort the data of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"drop the email column\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order to change the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 1)\n"
+    "user: \"orders per region last year\"\n"
+    "A: \"I answered that from the data.\"\n"
+    "user: \"sorteer op aantal\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"changes the data answer just given: the same rows sorted\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"filter op 2024\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"no flow to change; asks for the 2024 rows of the table in view\"}\n\n"
+    "The full reply shape, with profile, is: "
+    '{"kind": "build" | "chat" | "ambiguous" | "data", '
+    '"confidence": <float in [0, 1]>, '
+    '"follow": <true | false>, '
+    '"profile": <true | false>, '
+    '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
     "No prose outside the JSON."
 )
+
+
+_PAGE_WORDS: dict[str, str] = {
+    "catalog": "the catalog",
+    "designer": "the Designer",
+    "dashboard-view": "a dashboard",
+    "dashboard-edit": "a dashboard, being edited",
+    "home": "the home page",
+}
+
+
+_KIND_WORDS: dict[str, tuple[str, str]] = {
+    "table": ("catalog table", "catalog tables"),
+    "namespace": ("catalog or schema", "catalogs or schemas"),
+    "flow": ("registered flow", "registered flows"),
+    "schedule": ("schedule", "schedules"),
+    "artifact": ("model", "models"),
+    "dashboard": ("dashboard", "dashboards"),
+}
 
 
 def _context_line(has_flow: bool | None, sources_in_context: int) -> str:
@@ -297,6 +456,25 @@ def _context_line(has_flow: bool | None, sources_in_context: int) -> str:
         return ""
     flow = "" if has_flow is None else ("a flow is open; " if has_flow else "no flow is open; ")
     return f"Context: {flow}tables in the chat's context: {sources_in_context}."
+
+
+def page_line(page_name: str | None, page_kinds: Sequence[str]) -> str:
+    """What the router is told about the page: its words and how many things of each kind are in view, never a name
+    or an id. A page name the router does not know is not said; no page, no line."""
+    counts = Counter(kind for kind in page_kinds if kind in _KIND_WORDS)
+    words = _PAGE_WORDS.get(page_name or "")
+    if words is None and not counts:
+        return ""
+    in_view = ", ".join(f"{counts[k]} {_KIND_WORDS[k][counts[k] != 1]}" for k in _KIND_WORDS if counts[k])
+    return f"Page: {words or 'not named'}; in view: {in_view or 'no catalog item'}."
+
+
+def time_limit(provider: Provider) -> float:
+    """How long the router waits for ``provider``: the on-device model's limit; else a cold start's until this
+    provider has answered once in this process, then the default."""
+    if is_on_device(provider):
+        return ON_DEVICE_TIMEOUT_SECONDS
+    return DEFAULT_TIMEOUT_SECONDS if getattr(provider, "name", None) in _answered else COLD_START_TIMEOUT_SECONDS
 
 
 def _clip_message(msg: Message, max_chars: int) -> Message:
@@ -375,7 +553,8 @@ def _read_payload(payload: dict[str, Any]) -> IntentClassification | None:
     if len(reason) > 200:
         reason = reason[:197].rstrip() + "..."
     follow = kind == "data" and payload.get("follow") is True
-    return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow)
+    profile = kind == "data" and payload.get("profile") is True
+    return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)
 
 
 async def classify_intent(
@@ -391,10 +570,14 @@ async def classify_intent(
     usage: dict[str, int] | None = None,
     has_flow: bool | None = None,
     sources_in_context: int = 0,
+    page_name: str | None = None,
+    page_kinds: Sequence[str] = (),
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data``; a model call is counted in ``usage``.
 
-    ``has_flow`` and ``sources_in_context`` go to the model as one context line, and nothing else about the page.
+    ``has_flow`` and ``sources_in_context`` go to the model as one context line, and ``page_name`` with the kinds in
+    view as the page line (:func:`page_line`); nothing else about the page. A call the provider answered, even with
+    an answer that does not read, counts for :func:`time_limit`.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -431,7 +614,8 @@ async def classify_intent(
         turns=history_turns,
         chars_per_turn=history_chars_per_turn,
     )
-    context = _context_line(has_flow, sources_in_context)
+    lines = (_context_line(has_flow, sources_in_context), page_line(page_name, page_kinds))
+    context = "\n".join(line for line in lines if line)
     llm_messages: list[Message] = [
         Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
         *bounded_history,
@@ -463,6 +647,7 @@ async def classify_intent(
                 reason="classifier call failed",
             )
         payload = None
+    _answered.add(provider.name)
 
     parsed = _read_payload(payload) if payload is not None else None
     if parsed is None:
@@ -517,6 +702,7 @@ def now_ms() -> int:
 
 
 __all__ = [
+    "COLD_START_TIMEOUT_SECONDS",
     "ClassifiedKind",
     "DEFAULT_HISTORY_CHARS_PER_TURN",
     "DEFAULT_HISTORY_TURNS",
@@ -530,5 +716,7 @@ __all__ = [
     "classify_intent",
     "message_preview",
     "now_ms",
+    "page_line",
+    "time_limit",
     "verdict_for",
 ]

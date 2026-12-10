@@ -13,6 +13,11 @@ to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
 ``"ask"`` (a question the data answers, ``follow`` when it changes the data
 answer just given) is answered as ``"chat"`` where sharing is on. The model is
 told whether a flow is open and how many tables are in context, nothing else.
+With ``page`` (the page's route name and up to eight references, a kind and an
+id each) it is also told the page and how many things of each kind are in view,
+never a name or an id. ``profile`` is true only with ``"ask"``, when the message
+asks what a table or file in view holds as a whole. The router waits longer
+until a provider has answered once in this process (``intent_router.time_limit``).
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
 rows + env-var fallback + surface-keyed model defaults are honoured the
@@ -59,19 +64,18 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.intent_router import (
     DEFAULT_HISTORY_TURNS,
-    DEFAULT_TIMEOUT_SECONDS,
-    ON_DEVICE_TIMEOUT_SECONDS,
     SURFACE,
     IntentClassification,
     RouteVerdict,
     classify_intent,
     message_preview,
     now_ms,
+    page_line,
+    time_limit,
     verdict_for,
 )
 from flowfile_core.ai.place_record import write_after
 from flowfile_core.ai.providers import Message
-from flowfile_core.ai.providers.local import is_on_device
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
@@ -105,6 +109,20 @@ class ChatHistoryEntry(BaseModel):
     content: str = Field(min_length=1)
 
 
+class RoutePageRef(BaseModel):
+    """One thing in view on the page: its kind and its catalog id; only the kind reaches the model."""
+
+    kind: Literal["table", "namespace", "flow", "schedule", "artifact", "dashboard"]
+    id: int
+
+
+class RoutePage(BaseModel):
+    """The page the message is sent from: its route name and what it shows."""
+
+    name: str | None = Field(default=None, max_length=64)
+    refs: list[RoutePageRef] = Field(default_factory=list, max_length=8)
+
+
 class RouteRequest(BaseModel):
     """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent."""
 
@@ -115,6 +133,7 @@ class RouteRequest(BaseModel):
     send_values: bool | None = None
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
+    page: RoutePage | None = None
 
 
 class RouteResponse(BaseModel):
@@ -127,6 +146,7 @@ class RouteResponse(BaseModel):
     one-sentence rationale shown in the *"Switched to Agent mode —
     \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
     ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given.
+    ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
     """
 
     verdict: RouteVerdict
@@ -136,6 +156,7 @@ class RouteResponse(BaseModel):
     latency_ms: int
     record_id: str | None = None
     follow: bool = False
+    profile: bool = False
 
 
 def _emit_audit(
@@ -206,6 +227,8 @@ async def route_message(
     if turns:
         history_messages = [Message(role=h.role, content=h.content) for h in turns]
 
+    page = body.page or RoutePage()
+    page_kinds = [kind for kind, _id in dict.fromkeys((ref.kind, ref.id) for ref in page.refs)]
     started_at = now_ms()
     usage = record.Usage()
     classification = await classify_intent(
@@ -216,12 +239,15 @@ async def route_message(
         usage=usage,
         has_flow=body.has_flow,
         sources_in_context=body.sources_in_context,
-        timeout=ON_DEVICE_TIMEOUT_SECONDS if is_on_device(provider) else DEFAULT_TIMEOUT_SECONDS,
+        page_name=page.name,
+        page_kinds=page_kinds,
+        timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
     # the ask routes answer 404 where sharing is on
     verdict = verdict_for(classification, has_flow=body.has_flow, may_ask=not sharing_enabled())
     follow = verdict == "ask" and classification.follow
+    profile = verdict == "ask" and classification.profile
 
     _emit_audit(
         user_id=current_user.id,
@@ -247,8 +273,10 @@ async def route_message(
             "confidence": classification.confidence,
             "verdict": verdict,
             "follow": follow,
+            "profile": profile,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
+            "page": page_line(page.name, page_kinds) or None,
             "earlier_turns": len(history),
             "earlier_replies": replies,
         },
@@ -262,6 +290,7 @@ async def route_message(
         latency_ms=latency_ms,
         record_id=record_id,
         follow=follow,
+        profile=profile,
     )
 
 

@@ -2,7 +2,9 @@
 
 :func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
 the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
-them; every entry is a catalog row.
+them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
+schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
+changes nothing.
 
 :func:`menu_for` makes the menu, structure only: each table's qualified name, its accepted description and its column
 names with types, never a row count, a value or a statistic. ``read_withheld`` runs once over every candidate before
@@ -80,9 +82,11 @@ def seconds(provider: Any) -> float:
     return LOCAL_PICK_SECONDS if is_on_device(provider) else PICK_SECONDS
 
 
-def candidate_tables(db: Any, user: Any, question: str, *, limit: int) -> list[ask.TableSource]:
-    """The physical tables kept here that ``user`` may read, in one query: those the ledger's search finds for
-    ``question`` first, then by most recent update, cut at ``limit``."""
+def candidate_tables(
+    db: Any, user: Any, question: str, *, limit: int, near: ask.Near | None = None
+) -> list[ask.TableSource]:
+    """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
+    those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``."""
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
     from flowfile_core.database.models import CatalogNamespace, CatalogTable
@@ -111,11 +115,49 @@ def candidate_tables(db: Any, user: Any, question: str, *, limit: int) -> list[a
         schema = path(row.namespace_id)
         by_key[f"{schema}.{row.name}" if schema else row.name] = row
     found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
-    keys = list(dict.fromkeys([*found, *by_key]))[:limit]
+    first = _near_ids(db, user, access, near, rows, namespaces) if near is not None else set()
+    keys = sorted(dict.fromkeys([*found, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
     return [
         ask.TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
         for k in keys
     ]
+
+
+def _near_ids(
+    db: Any, user: Any, access: Any, near: ask.Near, rows: list[Any], namespaces: dict[int, tuple[str, int | None]]
+) -> set[int]:
+    """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
+    catalog) when the person may see it, and the tables the chart, KPI and table tiles of its dashboard read, each read
+    as the person; none for what they may not read, what is gone or a stored layout that no longer reads."""
+    from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
+
+    ids: set[int] = set()
+    ns = near.namespace_id
+    if ns is not None and ns > 0 and (not access.restricted or ns in access.visible_namespace_ids()):
+        ids |= {r.id for r in rows if r.namespace_id == ns or namespaces.get(r.namespace_id, (None, None))[1] == ns}
+    if near.dashboard_id is None or near.dashboard_id <= 0:
+        return ids
+    user_id = getattr(user, "id", None)
+    service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
+    try:
+        tiles = service.get_dashboard(near.dashboard_id, user_id).layout.tiles
+    except (CatalogError, ValueError):
+        return ids
+    for tile in tiles:
+        if tile.type not in ("viz", "kpi", "table"):
+            continue
+        if tile.table_id is not None:
+            ids.add(tile.table_id)
+            continue
+        if tile.viz_id is None:
+            continue
+        try:
+            chart = service.get_visualization(tile.viz_id, user_id)
+        except CatalogError:
+            continue
+        if chart.source_type == "table" and chart.catalog_table_id is not None:
+            ids.add(chart.catalog_table_id)
+    return ids
 
 
 def _searched(db: Any, user: Any, access: Any, question: str, limit: int) -> list[str]:
@@ -140,15 +182,15 @@ def _columns(schema_json: str | None) -> list[tuple[str, str]]:
         return []
 
 
-def menu_for(user: Any, question: str, provider: Any) -> list[Offered]:
-    """The menu for ``question``: the candidates as they may go to ``provider``'s model."""
+def menu_for(user: Any, question: str, provider: Any, near: ask.Near | None = None) -> list[Offered]:
+    """The menu for ``question``: the candidates as they may go to ``provider``'s model, those ``near`` first."""
     from flowfile_core.catalog.semantic.service import maybe_sync
     from flowfile_core.database.connection import get_db_context
 
     local = is_on_device(provider)
     maybe_sync()
     with get_db_context() as db:
-        tables = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES)
+        tables = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES, near=near)
         return _offered(db, user, tables, LOCAL_MAX_COLUMNS if local else MAX_COLUMNS)
 
 

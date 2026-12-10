@@ -334,6 +334,14 @@ class TableSource:
 
 
 @dataclass(frozen=True)
+class Near:
+    """Where a question was asked from: a schema, or a dashboard, whose tables the finder lists first."""
+
+    namespace_id: int | None = None
+    dashboard_id: int | None = None
+
+
+@dataclass(frozen=True)
 class Earlier:
     """The answer a follow-up changes: its question, its assumptions and the model's lines, never its result."""
 
@@ -353,7 +361,8 @@ def earlier(found: tasks.Followed) -> Earlier:
 @dataclass
 class AskRequest:
     """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer.
-    ``send_values`` left out means no values. ``find_tables``: with no file or table, the assistant picks the tables."""
+    ``send_values`` left out means no values. ``find_tables``: with no file or table, the assistant picks the tables,
+    those ``near`` first."""
 
     question: str
     files: list[str] = field(default_factory=list)
@@ -361,6 +370,7 @@ class AskRequest:
     send_values: bool | None = None
     follows: Earlier | None = None
     find_tables: bool = False
+    near: Near | None = None
 
 
 @dataclass
@@ -482,7 +492,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     o = outcome or Outcome()
     o.follows = request.follows.task_id if request.follows is not None else None
     if request.find_tables and not request.tables and not request.files and request.follows is None:
-        found = await _find_tables(o, provider, request.question, user)
+        found = await _find_tables(o, provider, request.question, user, request.near)
         if found is None:
             return o
         request.tables = found
@@ -588,12 +598,15 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     return o
 
 
-async def _find_tables(o: Outcome, provider: Any, question: str, user: Any) -> list[TableSource] | None:
-    """The tables the assistant picks for a question that names none (:mod:`find_tables`), kept as ``picked``;
-    ``None``, with ``o`` abstained, when no table fits, the pick's own clock stops or the model cannot be reached."""
+async def _find_tables(
+    o: Outcome, provider: Any, question: str, user: Any, near: Near | None = None
+) -> list[TableSource] | None:
+    """The tables the assistant picks for a question that names none (:mod:`find_tables`), those ``near`` first on the
+    menu, kept as ``picked``; ``None``, with ``o`` abstained, when no table fits, the pick's own clock stops or the
+    model cannot be reached."""
     from flowfile_core.assistant import find_tables
 
-    offered = await asyncio.to_thread(find_tables.menu_for, user, question, provider)
+    offered = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near)
     if not offered:
         o.abstain("no_table_found")
         return None

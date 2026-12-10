@@ -328,6 +328,25 @@ async def test_the_time_limit_starts_once_the_provider_library_is_loaded(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_the_router_waits_longer_until_the_provider_has_answered_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first calls after a start may take seconds more than the default; a call that timed out does not count."""
+    monkeypatch.setattr(intent_router, "_answered", set())
+    provider = _FakeProvider(content=_payload("chat", 0.9, "a question"))
+    slow = _FakeProvider(content=_payload("chat", 0.9, "a question"), sleep_before_response=1.0)
+    on_device = _FakeProvider(content=_payload("chat", 0.9, "a question"))
+    on_device.name = "local"
+
+    cold = intent_router.time_limit(provider)
+    await classify_intent("what is a join?", provider=slow, timeout=0.05)
+    after_a_timeout = intent_router.time_limit(provider)
+    await classify_intent("what is a join?", provider=provider)
+
+    assert (cold, after_a_timeout) == (intent_router.COLD_START_TIMEOUT_SECONDS, 20.0)
+    assert intent_router.time_limit(provider) == intent_router.DEFAULT_TIMEOUT_SECONDS == 5.0
+    assert intent_router.time_limit(on_device) == intent_router.ON_DEVICE_TIMEOUT_SECONDS == 30.0
+
+
+@pytest.mark.asyncio
 async def test_classify_intent_falls_back_on_provider_error() -> None:
     provider = _FakeProvider(raise_exc=RuntimeError("boom"))
     classification = await classify_intent(
