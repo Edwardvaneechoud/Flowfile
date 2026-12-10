@@ -427,7 +427,62 @@ _LLM_SYSTEM_PROMPT = (
     '"follow": <true | false>, '
     '"profile": <true | false>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
-    "No prose outside the JSON."
+    "No prose outside the JSON.\n\n"
+    "SELECTED NODES. In the Designer the page line may also say how many "
+    "nodes of the open flow are selected, as in '(page: the Designer, 2 nodes "
+    "selected; in view: no catalog item)'. It never names one. 'this', 'it' "
+    "and 'these' then mean the selected nodes: a question about them, their "
+    "settings, their columns or their output is 'chat', and an order for them "
+    "is 'build'. A number, a list or rows worked out from the data is still "
+    "'data'.\n\n"
+    "RESULT PHRASE RULE. In the Designer with a flow open, a short phrase "
+    "that only names a result (a total, a count, a top 10, a list) and gives "
+    "no order to change the flow is 'data': 'top 10 customers', 'total per "
+    "region', 'omzet per maand'. It is answered from the tables the flow "
+    "reads, so it is 'data' also when no table is in the chat's context. An "
+    "order for the flow stays 'build': it names a step to add or change ('add "
+    "total per region', 'filter op 2024', 'sorteer op datum'), or tells the "
+    "flow to keep or reshape its rows ('keep only the orders from 2024', 'make "
+    "it the top 5'). Right after the assistant changed the flow, a short "
+    "message that changes that step again is 'build'; right after a data "
+    "answer, one that changes it is 'data' with \"follow\": true.\n\n"
+    "SCHEMA PAGE RULE. On the catalog with a catalog or schema in view, a "
+    "question for a number, a list or rows worked out from the data ('totaal "
+    "per regio', 'revenue per month', 'top 10 customers') is 'data': a table "
+    "in that schema can be found. Only a question about the schema itself, "
+    "such as which tables it holds or how many, stays 'chat'.\n\n"
+    "Examples for these rules:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"top 10 customers\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names a result and gives no order; answered from the tables the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"omzet per maand\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names a result, in Dutch: revenue per month, from the tables the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"add total per region\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order to add a step to the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "user: \"what does this do?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks about the selected node of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 2 nodes selected; in view: no catalog item)\n"
+    "user: \"join these on customer_id\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order for the two selected nodes of the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"totaal per regio\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a total per region, in Dutch, worked out from a table in the schema in view\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON."
 )
 
 
@@ -458,13 +513,16 @@ def _context_line(has_flow: bool | None, sources_in_context: int) -> str:
     return f"Context: {flow}tables in the chat's context: {sources_in_context}."
 
 
-def page_line(page_name: str | None, page_kinds: Sequence[str]) -> str:
+def page_line(page_name: str | None, page_kinds: Sequence[str], selected_nodes: int = 0) -> str:
     """What the router is told about the page: its words and how many things of each kind are in view, never a name
-    or an id. A page name the router does not know is not said; no page, no line."""
+    or an id. A page name the router does not know is not said; no page, no line. On the Designer's line, how many
+    nodes are selected when any are."""
     counts = Counter(kind for kind in page_kinds if kind in _KIND_WORDS)
     words = _PAGE_WORDS.get(page_name or "")
     if words is None and not counts:
         return ""
+    if page_name == "designer" and selected_nodes > 0:
+        words = f"{words}, {selected_nodes} {'node' if selected_nodes == 1 else 'nodes'} selected"
     in_view = ", ".join(f"{counts[k]} {_KIND_WORDS[k][counts[k] != 1]}" for k in _KIND_WORDS if counts[k])
     return f"Page: {words or 'not named'}; in view: {in_view or 'no catalog item'}."
 
@@ -572,12 +630,13 @@ async def classify_intent(
     sources_in_context: int = 0,
     page_name: str | None = None,
     page_kinds: Sequence[str] = (),
+    selected_nodes: int = 0,
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data``; a model call is counted in ``usage``.
 
     ``has_flow`` and ``sources_in_context`` go to the model as one context line, and ``page_name`` with the kinds in
-    view as the page line (:func:`page_line`); nothing else about the page. A call the provider answered, even with
-    an answer that does not read, counts for :func:`time_limit`.
+    view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`); nothing else about the
+    page. A call the provider answered, even with an answer that does not read, counts for :func:`time_limit`.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -614,7 +673,7 @@ async def classify_intent(
         turns=history_turns,
         chars_per_turn=history_chars_per_turn,
     )
-    lines = (_context_line(has_flow, sources_in_context), page_line(page_name, page_kinds))
+    lines = (_context_line(has_flow, sources_in_context), page_line(page_name, page_kinds, selected_nodes))
     context = "\n".join(line for line in lines if line)
     llm_messages: list[Message] = [
         Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),

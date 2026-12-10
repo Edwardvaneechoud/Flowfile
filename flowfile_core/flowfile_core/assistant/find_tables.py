@@ -4,7 +4,8 @@
 the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
 them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
-changes nothing.
+changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
+read come first too, and a flow that is not open in their session changes nothing.
 
 :func:`menu_for` makes the menu, structure only: each table's qualified name, its accepted description and its column
 names with types, never a row count, a value or a statistic. ``read_withheld`` runs once over every candidate before
@@ -127,14 +128,17 @@ def _near_ids(
     db: Any, user: Any, access: Any, near: ask.Near, rows: list[Any], namespaces: dict[int, tuple[str, int | None]]
 ) -> set[int]:
     """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
-    catalog) when the person may see it, and the tables the chart, KPI and table tiles of its dashboard read, each read
-    as the person; none for what they may not read, what is gone or a stored layout that no longer reads."""
+    catalog) when the person may see it, the tables the chart, KPI and table tiles of its dashboard read, each read
+    as the person, and the tables their open flow reads; none for what they may not read, what is gone or a stored
+    layout that no longer reads."""
     from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
 
     ids: set[int] = set()
     ns = near.namespace_id
     if ns is not None and ns > 0 and (not access.restricted or ns in access.visible_namespace_ids()):
         ids |= {r.id for r in rows if r.namespace_id == ns or namespaces.get(r.namespace_id, (None, None))[1] == ns}
+    if near.flow_id is not None:
+        ids |= _flow_ids(db, user, near.flow_id, rows)
     if near.dashboard_id is None or near.dashboard_id <= 0:
         return ids
     user_id = getattr(user, "id", None)
@@ -157,6 +161,39 @@ def _near_ids(
             continue
         if chart.source_type == "table" and chart.catalog_table_id is not None:
             ids.add(chart.catalog_table_id)
+    return ids
+
+
+def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> set[int]:
+    """The ids among ``rows`` the Catalog Reader nodes of the flow open in the person's session read: the table a node
+    names by id, else by name as a run resolves it, and the tables its SQL query names; none for a flow that is not
+    open in their session, another person's included."""
+    from flowfile_core import flow_file_handler
+    from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.text_utils import is_table_reference
+
+    user_id = getattr(user, "id", None)
+    flow = flow_file_handler.get_flow(flow_id, user_id) if user_id is not None else None
+    if flow is None:
+        return set()
+    service = CatalogService(SQLAlchemyCatalogRepository(db))
+    ids: set[int] = set()
+    for node in flow.nodes:
+        settings = node.setting_input
+        if node.node_type != "catalog_reader" or getattr(settings, "source", "local") != "local":
+            continue
+        table_id = getattr(settings, "catalog_table_id", None)
+        reference = getattr(settings, "catalog_full_table_name", None) or getattr(settings, "catalog_table_name", None)
+        if table_id is not None:
+            ids.add(table_id)
+        elif reference:
+            try:
+                ids.add(service.resolve_table(reference, getattr(settings, "catalog_namespace_id", None)).id)
+            except CatalogError:
+                pass
+        sql = getattr(settings, "sql_query", None)
+        if sql:
+            ids |= {r.id for r in rows if r.name and is_table_reference(r.name, sql)}
     return ids
 
 

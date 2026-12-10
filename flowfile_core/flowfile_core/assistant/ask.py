@@ -335,10 +335,12 @@ class TableSource:
 
 @dataclass(frozen=True)
 class Near:
-    """Where a question was asked from: a schema, or a dashboard, whose tables the finder lists first."""
+    """Where a question was asked from: a schema, a dashboard, or the flow open in the asker's session, whose tables
+    the finder lists first."""
 
     namespace_id: int | None = None
     dashboard_id: int | None = None
+    flow_id: int | None = None
 
 
 @dataclass(frozen=True)

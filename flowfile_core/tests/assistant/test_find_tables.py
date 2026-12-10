@@ -1,14 +1,17 @@
 """A question that names no table, through the routes, on the session's worker, with a recorder at the provider: the
 assistant picks a table from a menu of names, types and accepted descriptions, a pick off the menu goes back once, the
 ask reads the table picked and says it was picked; a confidential table and a restricted column are not on the menu;
-when no table fits the ask ends without one; the tables near the page come first on the menu."""
+when no table fits the ask ends without one; the tables near the page, and those the asker's open flow reads, come
+first on the menu."""
 
 import json
 
 import pytest
 
+from flowfile_core import flow_file_handler
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogDashboard
+from flowfile_core.schemas import input_schema
 from tests.ai.fake_providers import fake_litellm
 from tests.semantic.world import build_world, drop_world, say
 
@@ -97,4 +100,35 @@ def test_the_tables_near_the_page_come_first_and_a_near_that_is_gone_changes_not
         with get_db_context() as db:
             db.query(CatalogDashboard).filter(CatalogDashboard.id.in_([dashboard_id, unreadable_id])).delete()
             db.commit()
+        drop_world(world)
+
+
+def test_the_tables_the_open_flow_reads_come_first_and_another_persons_flow_changes_nothing(client, monkeypatch):
+    world = build_world(owner_id=1)
+    flows = []
+
+    def reader_flow(user_id: int, **reader) -> int:
+        flow_id = flow_file_handler.add_flow(user_id=user_id, persist=False)
+        flows.append((flow_id, user_id))
+        flow = flow_file_handler.get_flow(flow_id, user_id)
+        flow.add_catalog_reader(input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, **reader))
+        return flow_id
+
+    def first_on_menu(near: dict | None) -> str:
+        recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table holds rainfall."})])
+        task = _ask(client, question="How much did it rain last week?", find_tables=True, near=near)
+        assert task["reason"] == "no_table_found"
+        return next(line for line in recorder.first_prompt().splitlines() if line.startswith("- "))
+
+    try:
+        mine = reader_flow(1, catalog_full_table_name=world.key("orders"))
+        theirs = reader_flow(2, catalog_table_id=world.orders_id)
+
+        newest_first = first_on_menu(None)
+        assert newest_first.startswith(f"- {world.key('customers')}")
+        assert first_on_menu({"flow_id": mine}).startswith(f"- {world.key('orders')}")
+        assert first_on_menu({"flow_id": theirs}) == newest_first
+    finally:
+        for flow_id, user_id in flows:
+            flow_file_handler.delete_flow(flow_id, user_id)
         drop_world(world)

@@ -15,7 +15,8 @@ answer just given) is answered as ``"chat"`` where sharing is on. The model is
 told whether a flow is open and how many tables are in context, nothing else.
 With ``page`` (the page's route name and up to eight references, a kind and an
 id each) it is also told the page and how many things of each kind are in view,
-never a name or an id. ``profile`` is true only with ``"ask"``, when the message
+never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
+many nodes are selected. ``profile`` is true only with ``"ask"``, when the message
 asks what a table or file in view holds as a whole. The router waits longer
 until a provider has answered once in this process (``intent_router.time_limit``).
 
@@ -134,6 +135,7 @@ class RouteRequest(BaseModel):
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
     page: RoutePage | None = None
+    selected_nodes: int = Field(default=0, ge=0)  # how many nodes are selected in the Designer, a count only
 
 
 class RouteResponse(BaseModel):
@@ -241,6 +243,7 @@ async def route_message(
         sources_in_context=body.sources_in_context,
         page_name=page.name,
         page_kinds=page_kinds,
+        selected_nodes=body.selected_nodes,
         timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
@@ -276,7 +279,7 @@ async def route_message(
             "profile": profile,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
-            "page": page_line(page.name, page_kinds) or None,
+            "page": page_line(page.name, page_kinds, body.selected_nodes) or None,
             "earlier_turns": len(history),
             "earlier_replies": replies,
         },

@@ -677,3 +677,23 @@ def test_profile_is_answered_only_with_ask(
     assert (asked["verdict"], asked["profile"]) == ("ask", True)
     assert (chatted["verdict"], chatted["profile"]) == ("chat", False)
     assert (on_server["verdict"], on_server["profile"]) == ("chat", False)
+
+
+def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for page in ({"name": "designer", "refs": []}, {"name": "catalog", "refs": []}):
+        body = {"message": "what does this do?", "has_flow": True, "selected_nodes": 2, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content for messages in model.calls]
+
+    assert told[0].endswith(
+        "Context: a flow is open; tables in the chat's context: 0.\n"
+        "Page: the Designer, 2 nodes selected; in view: no catalog item."
+    )
+    assert told[1].endswith("Page: the catalog; in view: no catalog item.")
