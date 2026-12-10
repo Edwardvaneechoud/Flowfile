@@ -16,6 +16,7 @@ from flowfile_core.ai import sessions
 from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.executor import InsertionContext
+from flowfile_core.ai.tools.meta_ops import JOIN_SHAPED_NODE_TYPES
 
 from ._internal import (
     _ADD_PREFIX,
@@ -80,6 +81,15 @@ def _read_settings_dependency_field(args: dict[str, Any]) -> int | None:
     return None
 
 
+def _join_inputs(node_type: str | None, args: dict[str, Any]) -> list[int]:
+    """A join-shaped node's inputs as its settings name them, ``depending_on_ids`` left first; models write a join's
+    wiring there when no picker gave them the envelope fields."""
+    raw = args.get("depending_on_ids") if node_type in JOIN_SHAPED_NODE_TYPES else None
+    if not isinstance(raw, list):
+        return []
+    return [uid for uid in raw if isinstance(uid, int) and not isinstance(uid, bool) and uid >= 0]
+
+
 def _format_ambiguous_insertion_detail(flow: FlowGraph) -> str:
     """Build a refusal_detail string listing the live candidates.
 
@@ -122,7 +132,9 @@ def _resolve_insertion_context(
        :data:`_SETTINGS_DEPENDENCY_FIELDS`. The catalog generator exposes
        legacy connection-state fields (``depending_on_id``) AND the planner
        param (``upstream_node_ids``) to the LLM; when only the legacy field
-       is set, the resolver canonicalises.
+       is set, the resolver canonicalises. A join-shaped node's
+       ``depending_on_ids`` names its left input first and, with no
+       ``right_input_node_id``, its right input next (:func:`_join_inputs`).
     3. Most-recent in-batch staged ``add_*`` from ``session.staged_results``
        (chained transformations: add_filter → add_sort).
     4. ``session.selected_node_ids`` — the user's canvas selection at start
@@ -153,6 +165,7 @@ def _resolve_insertion_context(
     if tc.name and tc.name.startswith(_ADD_PREFIX):
         node_type = tc.name.removeprefix(_ADD_PREFIX)
     is_source_only = bool(node_type) and classify_node_type(node_type) == "source"
+    joined = _join_inputs(node_type, args)
 
     # Tier 0 — staged stage 3: session state is canonical. The LLM at
     # ``fill_settings`` doesn't see the upstream fields in its tool
@@ -190,6 +203,8 @@ def _resolve_insertion_context(
             settings_dep = _read_settings_dependency_field(args)
             if settings_dep is not None:
                 upstream_ids = [settings_dep]
+        if not upstream_ids and joined:
+            upstream_ids = joined[:1]
 
         # Tier 3 — most-recent in-batch staged add_*.
         if not upstream_ids:
@@ -246,6 +261,8 @@ def _resolve_insertion_context(
     else:
         raw_right = args.get("right_input_node_id")
         right_input_node_id = raw_right if isinstance(raw_right, int) else None
+        if right_input_node_id is None:
+            right_input_node_id = next((uid for uid in joined if uid not in upstream_ids), None)
 
     pos_x = args.get("pos_x")
     pos_y = args.get("pos_y")

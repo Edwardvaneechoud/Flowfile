@@ -11,7 +11,9 @@ class declares an output node, else code. Writers and ``promise`` are refused on
 and custom nodes that do not write are staged for a person to apply; Live never applies one but puts it into the change
 the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`); its
 code mode places no reader of a stored resource either (:func:`refused_by_code_build`), and a pasted query or script
-may place a Polars Code or SQL Query node (:func:`refused_by_paste`). A ``read`` whose path has a scheme
+may place a Polars Code or SQL Query node (:func:`refused_by_paste`). The canvas agent's one-call path reads code
+mode's rule, except that where sharing is off it keeps a Read from Catalog step of the canvas as it stands
+(:func:`refused_by_one_call`). A ``read`` whose path has a scheme
 (``https://``, ``s3://``, ...) or starts with two slashes or backslashes (a network share) is a URL reader; otherwise
 it reads a local file, which Live applies at once only when its path is read on the canvas already or is in the
 person's words for the run.
@@ -199,6 +201,19 @@ def refused_by_code_build(node_type: str, settings: Any = None) -> bool:
     """Whether Simple build's code mode drops a node its clean run produced: what Simple build drops, and every reader
     of a stored resource, since the frame's lookups behind those readers do not check the caller's grants."""
     return reads_stored_resource(node_type) or refused_by_simple_build(node_type, settings)
+
+
+def refused_by_one_call(node_type: str, settings: Any = None) -> bool:
+    """Whether the canvas agent's one-call path leaves a canvas holding this node to the stages: what code mode drops,
+    except a Read from Catalog step of this install while sharing is off, read at the time of the call, since such a
+    catalog has no grants for the frame's lookup to skip. The path itself checks what the reader's tables keep from
+    AI and keeps the step as it stands."""
+    from flowfile_core.auth import sharing
+
+    local = _field(settings, "source") in (None, "local")
+    if node_type == "catalog_reader" and local and not sharing.sharing_enabled():
+        return refused_by_simple_build(node_type, settings)
+    return refused_by_code_build(node_type, settings)
 
 
 def refused_by_paste(node_type: str, settings: Any = None) -> bool:

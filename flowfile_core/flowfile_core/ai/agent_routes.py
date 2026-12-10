@@ -103,6 +103,8 @@ class AgentStartRequest(BaseModel):
     selected_node_ids: list[int] | None = None
     skip_plan: bool = False
     verify_plan_completion: bool = False
+    # A question about the data: the run adds the steps that work it out and keeps every step there is.
+    adds_only: bool = False
 
 
 class AgentResumeRequest(BaseModel):
@@ -551,6 +553,7 @@ async def agent_start(
         "model_name": body.model,
         "snapshot": snapshot,
         "selected_node_ids": list(body.selected_node_ids or []),
+        "adds_only": body.adds_only,
     }
     if body.max_steps is not None:
         session_kwargs["max_steps"] = body.max_steps
@@ -820,6 +823,7 @@ def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRe
         request = (body.message or "").strip()
         if not request:
             raise ValueError("user_message followup requires a non-empty message")
+        session.adds_only = False
     else:
         note = (body.message or "").strip().rstrip(".") or "none given"
         request = (

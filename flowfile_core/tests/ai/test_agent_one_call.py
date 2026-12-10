@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from collections.abc import Callable, Iterator
@@ -13,12 +14,15 @@ from fastapi.testclient import TestClient
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes, diff, record, sessions
 from flowfile_core.ai.agents import one_call
+from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import ChatResponse, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
+from flowfile_core.notebook import reconcile
 from flowfile_core.notebook.runner import install_notebook_runner
 from flowfile_core.schemas import input_schema, schemas, transform_schema
+from tests.semantic.world import build_world, drop_world, say
 
 _FLOW_ID = 9821
 _USER = PydanticUser(id=1, username="local_user")
@@ -179,7 +183,10 @@ def test_an_edited_line_changes_that_node_and_the_canvas_only_on_accept(client, 
 
 def test_a_removed_line_stages_the_removal_of_its_node(client, opened, monkeypatch):
     opened(_plain_canvas())
-    provider = _Scripted(_STRONG, _editing(lambda b: b.replace('    .sort(["amount"], descending=[True])\n', "")))
+    provider = _Scripted(
+        _STRONG,
+        _editing(lambda b: "# removes: ordered_3\n" + b.replace('    .sort(["amount"], descending=[True])\n', "")),
+    )
 
     staged = _staged(_start(client, monkeypatch, provider, send_values=True))
 
@@ -210,7 +217,45 @@ def test_two_statements_on_one_line_stage_one_step_each(client, opened, monkeypa
     assert not (staged["modifications"] or staged["deletions"])
 
 
-def test_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, opened, monkeypatch):
+_READER_FALLBACK = "A one-step change cannot edit a Read from Catalog step, so it went step by step."
+
+
+@pytest.fixture
+def world() -> Iterator[Any]:
+    built = build_world(owner_id=_USER.id)
+    try:
+        yield built
+    finally:
+        drop_world(built)
+
+
+def _reader_canvas(world: Any) -> FlowGraph:
+    """A Read from Catalog step on the world's orders, as the drawer leaves it, and a filter."""
+    graph = FlowGraph(flow_settings=_settings(), name="reader")
+    graph.add_catalog_reader(
+        input_schema.NodeCatalogReader(
+            flow_id=_FLOW_ID,
+            node_id=1,
+            catalog_table_id=world.orders_id,
+            catalog_table_name="orders",
+            catalog_namespace_id=world.sales_id,
+            node_reference="orders",
+        )
+    )
+    graph.add_filter(
+        input_schema.NodeFilter(
+            flow_id=_FLOW_ID,
+            node_id=2,
+            depending_on_id=1,
+            filter_input=transform_schema.FilterInput(mode="advanced", advanced_filter='[region] == "West"'),
+        )
+    )
+    add_connection(graph, input_schema.NodeConnection.create_from_simple_input(1, 2))
+    return graph
+
+
+def test_where_sharing_is_on_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, opened, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
     graph = FlowGraph(flow_settings=_settings(), name="reader")
     graph.add_catalog_reader(input_schema.NodeCatalogReader(flow_id=_FLOW_ID, node_id=1, sql_query="SELECT 1 AS x"))
     opened(graph)
@@ -219,10 +264,108 @@ def test_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, op
     events = _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
 
     assert provider.calls and not _uses_one_call(provider)
+    assert provider.calls[0][1].get("tools")
     assert any(name == "info" and "Read from Catalog" in payload["message"] for name, payload in events)
-    assert _closing(events)["fallback_reason"] == (
-        "A one-step change cannot edit a Read from Catalog step, so it went step by step."
+    assert _closing(events)["fallback_reason"] == _READER_FALLBACK
+
+
+def test_on_a_desktop_a_canvas_reading_a_catalog_table_takes_one_call_and_keeps_the_reader(
+    client, opened, monkeypatch, world
+):
+    flow = opened(_reader_canvas(world))
+    reader_before = flow.get_node(1).setting_input.model_dump()
+    provider = _Scripted(_STRONG, _editing(lambda b: f'{b}\nregions = orders.select(["region"]).unique(["region"])'))
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True))
+
+    assert len(provider.calls) == 1 and _uses_one_call(provider)
+    assert 'orders = ff.read_catalog_table("orders"' in provider.calls[0][0][-1].content
+    assert sorted(a["node_type"] for a in staged["additions"]) == ["select", "unique"]
+    assert not (staged["modifications"] or staged["deletions"] or staged["connections_removed"])
+    accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+    assert accepted.status_code == 200, accepted.text
+    assert flow.get_node(1).setting_input.model_dump() == reader_before
+    assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3, 4]
+
+
+def test_a_step_chained_onto_an_unchanged_catalog_read_leaves_the_reader_as_it_is(client, opened, monkeypatch, world):
+    flow = opened(_reader_canvas(world))
+    reader_before = flow.get_node(1).setting_input.model_dump()
+    chained = _editing(lambda b: re.sub(r"(namespace_id=\d+\))", r"\1.head(50)", b, count=1))
+    provider = _Scripted(_STRONG, chained)
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True))
+
+    assert len(provider.calls) == 1
+    assert [a["node_type"] for a in staged["additions"]] == ["sample"]
+    assert not (staged["modifications"] or staged["deletions"])
+    assert flow.get_node(1).setting_input.model_dump() == reader_before
+
+
+def test_a_catalog_table_with_a_column_kept_back_takes_the_stages_and_the_name_reaches_no_prompt(
+    client, opened, monkeypatch, world
+):
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    opened(_reader_canvas(world))
+    provider = _Scripted(_STRONG, lambda _messages: "Nothing to add.")
+
+    events = _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
+
+    assert provider.calls and not _uses_one_call(provider)
+    assert _closing(events)["fallback_reason"] == one_call.KEPT_BACK
+    sent = [str(m.content or "") for messages, _ in provider.calls for m in messages]
+    assert any("region" in text for text in sent)
+    assert not [text for text in sent if "card_number" in text]
+
+
+@pytest.mark.parametrize("table", ["gone", "another"])
+def test_a_reader_whose_table_cannot_be_told_takes_the_stages_before_any_model_call(opened, world, table):
+    flow = opened(_reader_canvas(world))
+    other = world.orders_id + 10_000 if table == "gone" else world.customers_id
+    flow.get_node(1).setting_input.catalog_table_id = other
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID,
+        user_id=_USER.id,
+        user_prompt="keep the west",
+        send_values=True,
+        provider_name="openai",
+        snapshot=sessions.capture_graph_snapshot(flow),
     )
+
+    with pytest.raises(one_call.FallBack) as fell_back:
+        one_call.prepare(flow, session)
+
+    assert fell_back.value.reason == one_call.CANNOT_TELL
+
+
+def test_a_new_catalog_read_in_the_reply_is_refused_and_the_run_takes_the_stages(client, opened, monkeypatch, world):
+    opened(_reader_canvas(world))
+    new_read = f'customers = ff.read_catalog_table("customers", namespace_id={world.crm_id})'
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\n{new_read}"))
+
+    events = _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
+
+    assert _closing(events)["fallback_reason"] == one_call.DID_NOT_BUILD
+    repair = provider.calls[1][0][-1].content
+    assert repair.startswith("Your script failed") and one_call.CATALOG_READ_REASON in repair
+
+
+def test_a_catalog_read_is_taken_only_as_the_canvas_has_it():
+    canvas = 'orders = ff.read_catalog_table("orders", namespace_id=6)'
+    read = ast.parse(canvas).body[0].value
+    prepared = one_call.Prepared(fingerprint="", imports="", catalog_reads={code_build._statement_key(read)})
+    one_call.check_catalog_reads(f"import flowfile as ff\n{canvas}\nwest = orders.head(2)", prepared)
+
+    for line in (
+        'orders = ff.read_catalog_table("customers", namespace_id=6)',
+        'orders = ff.read_catalog_table("orders", namespace_id=7)',
+        'orders = ff.read_catalog_table("orders", namespace_id=6, delta_version=1)',
+        'orders = ff.read_catalog_sql("SELECT * FROM orders")',
+        "read = ff.read_catalog_table",
+        'other = flowfile.read_catalog_table("orders", namespace_id=6)',
+    ):
+        with pytest.raises(code_build.CodeBuildRefusal):
+            one_call.check_catalog_reads(f"import flowfile as ff\n{canvas}\n{line}", prepared)
 
 
 def test_a_small_model_takes_the_stages(client, opened, monkeypatch):
@@ -338,3 +481,112 @@ def test_a_follow_up_of_a_one_call_run_stays_on_the_one_call_path(client, opened
     assert _closing(typed)["path"] == "one_call"
     assert len(provider.calls) == 3
     assert all(messages[0].content == one_call.system_prompt() for messages, _ in provider.calls)
+
+
+def _named_canvas() -> FlowGraph:
+    """The plain canvas with its steps named source, kept and answer: one statement per step."""
+    graph = _plain_canvas()
+    for node_id, name in ((1, "source"), (2, "kept"), (3, "answer")):
+        graph.get_node(node_id).setting_input.node_reference = name
+    return graph
+
+
+def _without_kept_answer_rebound(block: str) -> str:
+    """The canvas block with the filter left out and ``answer`` rebound to a new step on the source."""
+    kept = [s for s in block.split("\n") if not s.startswith(("kept = ", "answer = ", "    ", ")"))]
+    return "\n".join([*kept, "answer = source.head(1)"])
+
+
+def test_a_step_leaves_only_when_the_reply_names_it(client, opened, monkeypatch):
+    flow = opened(_named_canvas())
+    provider = _Scripted(_STRONG, _editing(_without_kept_answer_rebound))
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True))
+
+    [addition] = staged["additions"]
+    assert addition["insertion_context"]["upstream_node_ids"] == [1]
+    assert addition["settings"]["node_reference"] is None
+    assert not (staged["deletions"] or staged["modifications"] or staged["connections_removed"])
+    assert "Changed as asked" not in staged["rationale"]
+    accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+    assert accepted.status_code == 200, accepted.text
+    assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3, 4]
+    assert flow.get_node(3).setting_input.node_reference == "answer"
+
+
+def test_a_data_question_keeps_every_step_the_reply_leaves_out_or_renames(client, opened, monkeypatch):
+    flow = opened(_named_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: "# removes: kept, answer\n" + _without_kept_answer_rebound(b)))
+
+    plain = _staged(_start(client, monkeypatch, provider, send_values=True))
+    assert sorted(d["delete_node_id"] for d in plain["deletions"]) == [2, 3]
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True, adds_only=True))
+
+    [addition] = staged["additions"]
+    assert addition["insertion_context"]["upstream_node_ids"] == [1]
+    assert addition["settings"]["node_reference"] is None
+    assert not (staged["deletions"] or staged["modifications"] or staged["connections_removed"])
+    assert staged["rationale"] == one_call.KEPT_EVERY_STEP
+    accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+    assert accepted.status_code == 200, accepted.text
+    assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3, 4]
+    names = [n.setting_input.node_reference for n in flow.nodes]
+    assert names.count("answer") == 1 and flow.get_node(3).setting_input.node_reference == "answer"
+
+
+def test_a_change_that_would_still_alter_a_step_of_a_data_question_is_refused():
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID,
+        user_id=_USER.id,
+        user_prompt="how many?",
+        provider_name="openai",
+        snapshot=sessions.GraphSnapshot(flow_id=_FLOW_ID, node_ids=()),
+        adds_only=True,
+    )
+    flow = _named_canvas()
+    plan = reconcile.ReconcilePlan(operations=[schemas.DeleteNodeOperation(op="delete_node", node_id=2)])
+
+    with pytest.raises(code_build.CodeBuildRefusal) as refused:
+        one_call.stage(flow, session, one_call.Prepared(fingerprint="", imports=""), plan, None)
+    assert refused.value.message == one_call.KEEP_EVERY_STEP
+
+
+def test_a_follow_up_message_after_a_data_question_may_change_steps_again(client, opened, monkeypatch):
+    opened(_named_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\ncount = source.head(1)"))
+    first = _closing(_start(client, monkeypatch, provider, send_values=True, adds_only=True))
+    assert sessions.get_session(first["session_id"]).adds_only is True
+
+    _follow_up(client, first["session_id"], action="user_message", message="drop the filter", send_values=True)
+
+    assert sessions.get_session(first["session_id"]).adds_only is False
+
+
+def test_an_added_step_never_takes_the_name_of_a_step_that_stays(client, opened, monkeypatch):
+    flow = opened(_named_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\nanswer = answer.head(1)"))
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True))
+
+    [addition] = staged["additions"]
+    assert addition["insertion_context"]["upstream_node_ids"] == [3]
+    assert addition["settings"]["node_reference"] is None
+    accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+    assert accepted.status_code == 200, accepted.text
+    names = [n.setting_input.node_reference for n in flow.nodes]
+    assert names.count("answer") == 1 and flow.get_node(3).setting_input.node_reference == "answer"
+
+
+def test_a_script_that_changes_nothing_says_so_in_the_apps_words(client, opened, monkeypatch):
+    opened(_plain_canvas())
+
+    def unchanged(messages: list[Any]) -> str:
+        block = _BLOCK.search(messages[-1].content).group(1)
+        return f"```python\n# Removed the unused amount column.\n{block}\n```"
+
+    complete = _closing(_start(client, monkeypatch, _Scripted(_STRONG, unchanged), send_values=True))
+
+    assert complete["path"] == "one_call" and complete["diff_id"] is None and complete["op_count"] == 0
+    assert complete["note"] == one_call.UNCHANGED and complete["rationale"] is None
+    assert "amount column" not in json.dumps(complete)

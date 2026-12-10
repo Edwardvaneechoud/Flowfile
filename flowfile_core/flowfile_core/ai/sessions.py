@@ -200,6 +200,8 @@ class AgentSession(BaseModel):
     staged_node_ids: list[int] = Field(default_factory=list)
     last_added_source: tuple[str, int] | None = None
     selected_node_ids: list[int] = Field(default_factory=list)
+    # The request only adds steps (a question about the data); the one-call path keeps every step as it is.
+    adds_only: bool = False
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None

@@ -5,8 +5,16 @@ The model is shown the canvas as the notebook renders it (one cell per statement
 ``# columns:`` hint per step) and answers with the whole script as it should be after the change. Each top-level
 statement of the reply is given a cell: a statement equal to a canvas cell's is that cell, unchanged (sent with the
 canvas's own code); else one that assigns a name a canvas cell defines is that cell, changed; else it is a new cell.
-A canvas cell no statement took is left out, which deletes its nodes. Inside a cell the notebook matches nodes to
-canvas ids by type and order (``provenance``), so an edited line changes its node instead of adding a twin.
+Inside a cell the notebook matches nodes to canvas ids by type and order (``provenance``), so an edited line changes
+its node instead of adding a twin.
+
+A step leaves the canvas only when the reply says it means to: a comment line ``# removes: <name>, ...`` names each
+statement of the canvas it deletes or takes a step out of (:func:`named_removals`). A canvas cell the reply leaves
+out, or rewrites so that one of its nodes would go (another kind of step under its name, a step taken out of its
+chain), stays as the canvas has it unless that line names it, and the rewritten statement becomes a new cell, staged
+without the name. Whether a rewrite deletes a node is the reconcile's answer, so :func:`_keep_unnamed` keeps such a
+cell and plans the push again until no unnamed cell loses a node; the change then says, in the app's words, how many
+steps stayed. A change to a step's own settings deletes nothing and stays a change.
 
 :func:`~flowfile_core.notebook.push.plan_push` gives the editor operations a push would apply, and nothing is
 applied: they become one :class:`~flowfile_core.ai.diff.GraphDiff` for the review panel, which the person accepts
@@ -15,11 +23,26 @@ or rejects like the staged agent's change.
 Nothing the model writes executes. The reply passes Simple build's pre-scan (``code_build.prescan``, plus visual
 groups, which a proposed change cannot carry) before the notebook's exec-free interpreter sees it, and
 :func:`prepare` refuses, with :class:`FallBack`, a canvas holding a node the code path may not touch (the node
-policy's code-mode rule, in every mode) or a cell the pre-scan refuses, so no cell that reaches the runner can make
-a catalog lookup without a grant check. That is why this path, like ``POST /ai/generate``, runs outside the
-notebook's ``require_notebook_sync`` gate. The caller then takes the staged agent instead and says why. The pre-scan
-lets file reads through: the interpreter opens a file the script names to learn its columns only when the person may
-read it, by the workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
+policy's one-call rule, :func:`~flowfile_core.ai.node_policy.refused_by_one_call`) or a cell the pre-scan refuses;
+the caller then takes the staged agent instead and says why. Where sharing is on, no cell that reaches the runner
+holds a catalog lookup, as in Simple build. Where sharing is off, the cells may hold the canvas's own catalog reads
+(below) and the runner makes their lookups, which that catalog, having no grants, checks none of. This path, like
+``POST /ai/generate``, runs outside the notebook's ``require_notebook_sync`` gate. The pre-scan lets file reads
+through: the interpreter opens a file the script names to learn its columns only when the person may read it, by the
+workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
+
+Where sharing is off (read at the time of the call) a canvas may hold Read from Catalog steps: that catalog has no
+grants, so the lookup a reader cell makes skips none. Such a canvas is taken only when every table its readers read is
+a physical table of this catalog of which the semantic model keeps nothing from AI, and that can be told
+(:func:`_catalog_reads_refusal`); a masked name in the prompt could otherwise come back into a node through the
+rewritten script. The reply may carry a catalog read only as the canvas has it, argument for argument
+(:func:`check_catalog_reads`), and a staged change never adds or changes a Read from Catalog step (:func:`stage`).
+
+A run that only adds steps (``session.adds_only``: a question about the data, answered by the steps that work it
+out) keeps every canvas cell as it is, whatever the reply leaves out, reuses the name of or names on its removes
+line, and refuses a change that would still remove or alter one; when the reply left a step out or reused its name,
+the change says in the app's words that every step stays, since the script's comment may describe the removal. A step
+the change adds never takes the name of a step that stays.
 """
 
 from __future__ import annotations
@@ -28,6 +51,7 @@ import ast
 import asyncio
 import functools
 import logging
+import re
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -57,13 +81,23 @@ _GROUP_REASON = "is not available here; a proposed change cannot carry a visual 
 REFUSED_FF: dict[str, str] = {**code_build.REFUSED_FF_NAMES, "FlowGroup": _GROUP_REASON}
 REFUSED_METHODS: dict[str, str] = {**code_build.REFUSED_METHODS, "add_to_group": _GROUP_REASON}
 
+CATALOG_READS: frozenset[str] = frozenset({"read_catalog_table", "read_catalog_sql"})
+CATALOG_READ_REASON = (
+    "is not available for a new or changed read; keep each catalog read of the current flow exactly as it is and "
+    "build on its name"
+)
+_WITH_CANVAS_READS: dict[str, str] = {k: v for k, v in REFUSED_FF.items() if k not in CATALOG_READS}
+
 VALUES_OFF = "Sending data values is off, so it went step by step."
 KEPT_BACK = "This flow reads a column kept back from AI, so it went step by step."
+CANNOT_TELL = "Whether this flow reads a column kept back from AI could not be told, so it went step by step."
 NOT_RENDERED = "This flow could not be written as a script."
 CANNOT_REWRITE = "This flow has a step a one-step change cannot rewrite."
 TOO_LONG = "This flow is too long to rewrite in one answer."
 DID_NOT_BUILD = "The one-step change did not build, so the steps were taken one by one."
 CANVAS_MOVED = "The flow changed while the change was being written."
+UNCHANGED = "The model wrote the flow back as it stands."
+KEPT_EVERY_STEP = "Adds the steps that work out the answer; every step already in the flow stays as it is."
 
 CUT_OFF = "the reply was cut off before the script ended"
 LEFT_OUT_EVERYTHING = (
@@ -71,6 +105,20 @@ LEFT_OUT_EVERYTHING = (
     "not change exactly as they are"
 )
 CANNOT_CARRY = "the script changes something a proposed change cannot carry"
+KEEP_EVERY_STEP = (
+    "this request only adds steps; keep every statement of the current flow exactly as it is and write each new "
+    "step as a new statement with a new name"
+)
+
+_REMOVES_LINE = re.compile(r"^\s*#\s*removes\s*:(.*)$", re.IGNORECASE)
+_REMOVED_NAME = re.compile(r"([A-Za-z_]\w*)(?:\.\w+)*")
+
+
+def kept_steps(count: int) -> str:
+    """The change's words when ``count`` steps the reply would have removed stay, since it did not name them."""
+    if count == 1:
+        return "1 step the model would have removed stays as it is, since it did not say it meant to remove it."
+    return f"{count} steps the model would have removed stay as they are, since it did not say it meant to remove them."
 
 
 class FallBack(Exception):
@@ -101,9 +149,89 @@ class Prepared:
     provenance: dict[str, list[tuple[str, int]]] = field(default_factory=dict)
     live_nodes: dict[int, dict[str, Any]] = field(default_factory=dict)
     block: str = ""
+    catalog_reads: set[str] = field(default_factory=set)
 
     def cell(self, cell_id: str) -> _Cell:
         return next(c for c in self.cells if c.cell_id == cell_id)
+
+
+def _catalog_read_calls(tree: ast.AST) -> list[ast.Call]:
+    """Every ``ff.read_catalog_table(...)`` and ``ff.read_catalog_sql(...)`` call in ``tree``."""
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "ff"
+        and node.func.attr in CATALOG_READS
+    ]
+
+
+def check_catalog_reads(script: str, prepared: Prepared) -> None:
+    """Refuse, with :class:`~flowfile_core.ai.local_model.code_build.CodeBuildRefusal`, any catalog read in the reply
+    that is not one of the canvas's own, argument for argument; the name of a catalog read anywhere else (on another
+    receiver, outside a call) is refused too."""
+    try:
+        tree = ast.parse(script)
+    except SyntaxError:
+        return
+    allowed = {
+        id(call.func) for call in _catalog_read_calls(tree) if code_build._statement_key(call) in prepared.catalog_reads
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in CATALOG_READS and id(node) not in allowed:
+            raise code_build.CodeBuildRefusal(f"`ff.{node.attr}` {CATALOG_READ_REASON}", getattr(node, "lineno", None))
+
+
+def _catalog_reads_refusal(readers: list[Any]) -> str | None:
+    """Why the one-call path may not take a canvas with these Read from Catalog steps, else ``None``: every table they
+    read must be a table of this catalog that the semantic model keeps nothing of from AI, and each must be told. A
+    reader's cell reads its table by name, so the name it stores must be the name of the table its id reads."""
+    from flowfile_core.ai import data_rule
+    from flowfile_core.catalog.constants import KEPT_ELSEWHERE_FORMAT
+    from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.service import CatalogService
+    from flowfile_core.catalog.validators import format_full_name
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable
+
+    try:
+        with get_db_context() as db:
+            table_ids: set[int] = set()
+            by_id: list[Any] = []
+            for node in readers:
+                settings = node.setting_input
+                if getattr(settings, "sql_query", None):
+                    table_ids.update(data_rule.query_tables(db, settings.sql_query))
+                elif settings.catalog_table_id is not None:
+                    table_ids.add(int(settings.catalog_table_id))
+                    by_id.append(settings)
+                else:
+                    return CANNOT_TELL
+            if not table_ids:
+                return None
+            rows = {row.id: row for row in db.query(CatalogTable).filter(CatalogTable.id.in_(table_ids)).all()}
+            if len(rows) != len(table_ids) or any(
+                row.table_type != "physical" or row.storage_format == KEPT_ELSEWHERE_FORMAT for row in rows.values()
+            ):
+                return CANNOT_TELL
+            catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+            for settings in by_id:
+                row = rows[int(settings.catalog_table_id)]
+                if settings.catalog_full_table_name:
+                    named = format_full_name(catalog.resolve_namespace_full_name(row.namespace_id), row.name)
+                    same = named == settings.catalog_full_table_name
+                else:
+                    same = settings.catalog_namespace_id == row.namespace_id
+                if not same or settings.catalog_table_name != row.name:
+                    return CANNOT_TELL
+            if data_rule.withheld_for(db, sorted(table_ids)):
+                return KEPT_BACK
+    except Exception:
+        logger.warning("one call: what the catalog reads keep from AI could not be read", exc_info=True)
+        return CANNOT_TELL
+    return None
 
 
 @functools.cache
@@ -131,6 +259,12 @@ def _shown_name(node_type: str) -> str:
     return template.name if template is not None else str(node_type).replace("_", " ")
 
 
+def _cannot_edit(node_type: str) -> str:
+    name = _shown_name(node_type)
+    article = "an" if name[:1].lower() in "aeiou" else "a"
+    return f"A one-step change cannot edit {article} {name} step, so it went step by step."
+
+
 def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     """What the model is shown and what its reply is matched against; raises :class:`FallBack` for a canvas this
     path may not take. Renders and reads schemas, so call it in a thread."""
@@ -144,10 +278,11 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
         raise FallBack(KEPT_BACK)
     for node in nodes:
         settings = node.setting_input
-        if node_policy.refused_by_code_build(node.node_type, settings) or getattr(settings, "is_user_defined", False):
-            name = _shown_name(node.node_type)
-            article = "an" if name[:1].lower() in "aeiou" else "a"
-            raise FallBack(f"A one-step change cannot edit {article} {name} step, so it went step by step.")
+        if node_policy.refused_by_one_call(node.node_type, settings) or getattr(settings, "is_user_defined", False):
+            raise FallBack(_cannot_edit(node.node_type))
+    readers = [node for node in nodes if node.node_type == "catalog_reader"]
+    if readers and (reason := _catalog_reads_refusal(readers)) is not None:
+        raise FallBack(reason)
     try:
         rendering = render(flow)
         snapshot = seed_snapshot(flow)
@@ -162,10 +297,11 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     hinted: list[str] = []
     for cell in rendering.cells:
         try:
-            code_build.prescan(cell.code, REFUSED_FF, REFUSED_METHODS)
+            code_build.prescan(cell.code, _WITH_CANVAS_READS if readers else REFUSED_FF, REFUSED_METHODS)
         except code_build.CodeBuildRefusal as refusal:
             logger.info("one call: flow %s cell %s: %s", flow.flow_id, cell.cell_id, refusal.message)
             raise FallBack(CANNOT_REWRITE) from None
+        prepared.catalog_reads.update(code_build._statement_key(c) for c in _catalog_read_calls(ast.parse(cell.code)))
         if cell.kind == "imports":
             prepared.imports = cell.code
             hinted.append(code_build._prompt_form(cell.code).rstrip())
@@ -195,24 +331,62 @@ def _assigned(statement: ast.stmt) -> set[str]:
     return {n.id for n in ast.walk(statement) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
 
 
+def named_removals(script: str) -> frozenset[str]:
+    """The statement names on the reply's ``# removes:`` comment lines (``name.method`` names ``name``)."""
+    names: set[str] = set()
+    for line in script.splitlines():
+        if found := _REMOVES_LINE.match(line):
+            names.update(m.group(1) for m in _REMOVED_NAME.finditer(found.group(1)))
+    return frozenset(names)
+
+
 @dataclass
 class _Match:
     cells: list[tuple[str, str]]
     changed: list[str]
     provenance: dict[str, list[tuple[str, int]]]
     first_line: dict[str, int]
+    kept_aside: bool = False
+    left_out: list[str] = field(default_factory=list)
 
 
-def match(prepared: Prepared, script: str) -> _Match:
+def _with_kept(cells: list[tuple[str, str]], prepared: Prepared, held: set[str]) -> list[tuple[str, str]]:
+    """``cells`` with each held canvas cell, as the canvas has it, right after the last cell placed of the canvas
+    cells before it, so it reads what it reads on the canvas."""
+    order = [c.cell_id for c in prepared.cells]
+    cells = list(cells)
+    for index, cell_id in enumerate(order):
+        if cell_id not in held:
+            continue
+        before = set(order[:index])
+        placed = [at for at, (cid, _) in enumerate(cells) if cid in before]
+        cells.insert(max(placed) + 1 if placed else 1, (cell_id, prepared.cell(cell_id).code))
+    return cells
+
+
+def match(
+    prepared: Prepared,
+    script: str,
+    *,
+    adds_only: bool = False,
+    removes: frozenset[str] | None = None,
+    keep: frozenset[str] = frozenset(),
+) -> _Match:
     """The reply's statements as notebook cells: equal to a canvas cell's statement is that cell unchanged, else
-    assigning a name a free canvas cell defines is that cell changed, else a new cell; imports go to ``imports``."""
+    assigning a name a free canvas cell defines is that cell changed, else a new cell; imports go to ``imports``.
+    With ``adds_only`` no statement takes a canvas cell by its name, and every canvas cell comes first as the canvas
+    has it, so the new cells only add steps.
+
+    With ``removes`` (the names on the reply's removes line) a canvas cell no statement took stays as the canvas has
+    it unless it defines one of those names (``left_out``), and so does every cell in ``keep``, whose statement
+    becomes a new cell."""
     tree = ast.parse(script)
     imports: list[tuple[ast.stmt, str]] = []
     statements: list[tuple[ast.stmt, str]] = []
     for statement in tree.body:
         text = ast.get_source_segment(script, statement) or ""
         (imports if isinstance(statement, ast.Import) else statements).append((statement, text))
-    free = [c.cell_id for c in prepared.cells]
+    free = [c.cell_id for c in prepared.cells if c.cell_id not in keep]
     taken: dict[int, str] = {}
     for index, (statement, _) in enumerate(statements):
         key = code_build._statement_key(statement)
@@ -222,20 +396,26 @@ def match(prepared: Prepared, script: str) -> _Match:
             free.remove(cell_id)
     unchanged = set(taken)
     for index, (statement, _) in enumerate(statements):
-        if index in taken:
+        if index in taken or adds_only:
             continue
         names = _assigned(statement)
         cell_id = next((cid for cid in free if prepared.cell(cid).defines & names), None)
         if cell_id is not None:
             taken[index] = cell_id
             free.remove(cell_id)
-    if prepared.cells and not taken:
+    if prepared.cells and not taken and not adds_only and not keep:
         raise code_build.CodeBuildRefusal(LEFT_OUT_EVERYTHING)
+    left_out = [] if removes is None else [cid for cid in free if not prepared.cell(cid).defines & removes]
     cells = [("imports", "\n".join(text for _, text in imports) or prepared.imports)]
     first_line = {"imports": imports[0][0].lineno} if imports else {}
+    if adds_only:
+        cells.extend((c.cell_id, c.code) for c in prepared.cells)
+        first_line.update({cell_id: statements[index][0].lineno for index, cell_id in taken.items()})
     changed: list[str] = []
     new = 0
     for index, (statement, text) in enumerate(statements):
+        if adds_only and index in taken:
+            continue
         cell_id = taken.get(index)
         if cell_id is None:
             new += 1
@@ -246,8 +426,24 @@ def match(prepared: Prepared, script: str) -> _Match:
             cells.append((cell_id, text))
             changed.append(cell_id)
         first_line[cell_id] = statement.lineno
-    provenance = {cid: prepared.provenance[cid] for cid in taken.values()}
-    return _Match(cells=cells, changed=changed, provenance=provenance, first_line=first_line)
+    held = set(keep) | set(left_out)
+    if held:
+        cells = _with_kept(cells, prepared, held)
+    kept = [c.cell_id for c in prepared.cells] if adds_only else [*taken.values(), *held]
+    provenance = {cid: prepared.provenance[cid] for cid in kept}
+    defined = {name for c in prepared.cells for name in c.defines}
+    kept_aside = adds_only and (
+        len(taken) < len(prepared.cells)
+        or any(_assigned(statement) & defined for index, (statement, _) in enumerate(statements) if index not in taken)
+    )
+    return _Match(
+        cells=cells,
+        changed=changed,
+        provenance=provenance,
+        first_line=first_line,
+        kept_aside=kept_aside,
+        left_out=left_out,
+    )
 
 
 @dataclass
@@ -282,6 +478,24 @@ def _plan(flow: Any, session: sessions.AgentSession, prepared: Prepared, matched
             raised=detail.get("kind") == "error",
         ) from None
     return plan
+
+
+_READ_FIELDS = (
+    "source", "catalog_table_id", "sql_query", "delta_version", "scd2_view", "scd2_as_of", "cdc_mode",
+    "cdc_from_version", "cdc_from_timestamp", "cdc_consumer_name", "cdc_start", "cdc_include_preimage",
+)  # fmt: skip
+
+
+def _keeps_catalog_read(node: Any, settings: dict[str, Any]) -> bool:
+    """Whether a changed cell's Read from Catalog step still reads what the canvas step reads, the same way."""
+    live = getattr(node, "setting_input", None)
+    if live is None:
+        return False
+    try:
+        new = type(live).model_validate(settings)
+    except ValidationError:
+        return False
+    return all(getattr(live, name, None) == getattr(new, name, None) for name in _READ_FIELDS)
 
 
 def _refuse_node(node_type: str, settings: dict[str, Any]) -> None:
@@ -323,8 +537,14 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
     """The plan's operations as one registered :class:`GraphDiff`; ``None`` when nothing is left to stage."""
     ops = list(plan.operations)
     added = {op.node_id: op for op in ops if op.op == "add_node"}
-    if added.keys() & {op.node_id for op in ops if op.op == "delete_node"}:
+    deleted = {op.node_id for op in ops if op.op == "delete_node"}
+    if added.keys() & deleted:
         raise code_build.CodeBuildRefusal(CANNOT_CARRY)
+    staying = {
+        ref
+        for node in getattr(flow, "nodes", None) or []
+        if node.node_id not in deleted and (ref := getattr(node.setting_input, "node_reference", None))
+    }
     connects: dict[int, list[Any]] = defaultdict(list)
     for op in ops:
         if op.op == "connect":
@@ -368,6 +588,9 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
                 "pos_y": add.pos_y,
                 "user_id": session.user_id,
             }
+            # a name a step that stays keeps would name two steps
+            if settings.get("node_reference") in staying:
+                settings["node_reference"] = None
             additions.append(
                 diff_module.StagedAddition(
                     node_type=op.node_type,
@@ -379,6 +602,9 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
             )
             staged_adds.add(node_id)
         elif op.op == "update_settings":
+            live = flow.get_node(int(op.settings["node_id"]))
+            if op.node_type == "catalog_reader" and _keeps_catalog_read(live, op.settings):
+                continue
             _refuse_node(op.node_type, op.settings)
             new = _changed_settings(flow, session, prepared, op)
             if new is None:
@@ -397,10 +623,13 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
             raise code_build.CodeBuildRefusal(CANNOT_CARRY)
     if staged_adds != set(added):
         raise code_build.CodeBuildRefusal(CANNOT_CARRY)
+    into_live = set(connects)
     for target in list(connects):
         connections_added.extend(
             diff_module.StagedConnection(connection=c.model_dump(mode="json")) for c in connects.pop(target)
         )
+    if session.adds_only and (deletions or modifications or connections_removed or into_live):
+        raise code_build.CodeBuildRefusal(KEEP_EVERY_STEP)
     if not (additions or modifications or connections_added or deletions or connections_removed):
         return None
     if not rationale:
@@ -424,8 +653,9 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
 
 
 def _leading_comment(script: str) -> str | None:
-    """The script's first line when it is a comment (the prompt asks for one saying what changed)."""
-    first = next((line.strip() for line in script.splitlines() if line.strip()), "")
+    """The script's first line, the removes line aside, when it is a comment (the prompt asks for one saying what
+    changed)."""
+    first = next((line.strip() for line in script.splitlines() if line.strip() and not _REMOVES_LINE.match(line)), "")
     if not first.startswith("#"):
         return None
     return first.lstrip("#").strip()[:RATIONALE_MAX_LEN] or None
@@ -433,8 +663,32 @@ def _leading_comment(script: str) -> str | None:
 
 @dataclass
 class _Outcome:
+    """A staged change, else the model's answer (``rationale``) or, for a script that changes nothing, ``note``: the
+    app's sentence, since the script's own comment says what it meant to change."""
+
     graph_diff: diff_module.GraphDiff | None = None
     rationale: str | None = None
+    note: str | None = None
+
+
+def _keep_unnamed(
+    flow: Any, session: sessions.AgentSession, prepared: Prepared, script: str, removes: frozenset[str], plan
+) -> tuple[Any, set[int]]:
+    """The plan once every canvas cell that would lose a node, and is not named on the removes line, is kept as the
+    canvas has it (its statement a new cell), and the nodes those cells would have lost."""
+    owner = {nid: c.cell_id for c in prepared.cells for nid in c.node_ids}
+    keep: set[str] = set()
+    lost: set[int] = set()
+    for _ in prepared.cells:
+        unnamed = {nid for nid in plan.deletions if nid in owner and not prepared.cell(owner[nid]).defines & removes}
+        more = {owner[nid] for nid in unnamed} - keep
+        if not more:
+            break
+        keep |= more
+        lost |= unnamed
+        matched = match(prepared, script, removes=removes, keep=frozenset(keep))
+        plan = _plan(flow, session, prepared, matched)
+    return plan, lost
 
 
 def _read_reply(
@@ -449,14 +703,29 @@ def _read_reply(
         raise code_build.CodeBuildRefusal(code_build.NO_BLOCK)
     if finish_reason == "length" or content.count("```") % 2 == 1:
         raise code_build.CodeBuildRefusal(CUT_OFF)
-    code_build.prescan(script, REFUSED_FF, REFUSED_METHODS)
-    matched = match(prepared, script)
+    if prepared.catalog_reads:
+        if node_policy.refused_by_one_call("catalog_reader"):
+            raise FallBack(_cannot_edit("catalog_reader"))
+        check_catalog_reads(script, prepared)
+    code_build.prescan(script, _WITH_CANVAS_READS if prepared.catalog_reads else REFUSED_FF, REFUSED_METHODS)
+    removes = None if session.adds_only else named_removals(script)
+    matched = match(prepared, script, adds_only=session.adds_only, removes=removes)
     plan = _plan(flow, session, prepared, matched)
-    rationale = _leading_comment(script)
+    stayed = {nid for cid in matched.left_out for nid in prepared.cell(cid).node_ids}
+    if removes is not None:
+        plan, lost = _keep_unnamed(flow, session, prepared, script, removes, plan)
+        stayed |= lost
+    # the script's comment may describe a step it left out or renamed, which stays
+    if matched.kept_aside:
+        rationale = KEPT_EVERY_STEP
+    elif stayed:
+        rationale = kept_steps(len(stayed))
+    else:
+        rationale = _leading_comment(script)
     graph_diff = stage(flow, session, prepared, plan, rationale)
     if graph_diff is not None:
         return _Outcome(graph_diff=graph_diff, rationale=graph_diff.rationale)
-    return _Outcome(rationale=rationale or "Nothing to change.")
+    return _Outcome(note=kept_steps(len(stayed)) if stayed else UNCHANGED)
 
 
 async def run(
@@ -525,7 +794,7 @@ async def run(
             raise FallBack(DID_NOT_BUILD) from None
         graph_diff = outcome.graph_diff
         session.diff_id = graph_diff.diff_id if graph_diff is not None else None
-        session.rationale = outcome.rationale
+        session.rationale = outcome.rationale or outcome.note
         session.status = "completed"
         session.touch()
         yield _event(
@@ -539,6 +808,7 @@ async def run(
                 "stopped_early": False,
                 "applied": [],
                 "path": "one_call",
+                **({"note": outcome.note} if outcome.note else {}),
             },
         )
         return

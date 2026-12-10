@@ -35,10 +35,13 @@ def require_notebook_sync(current_user=Depends(get_current_active_user)):
     reach a stored resource, and where sharing is enabled a canvas holding such a node is not sent along as
     context, so none of those lookups can happen there. Widening that dialect to catalog readers means adding
     the grant check or this gate first. The canvas agent's one-call path (``ai/agents/one_call.py``) is a second
-    caller without this gate, for the same reason: the model's script passes the same pre-scan, and a canvas
-    holding a node the code path may not touch, or a cell the pre-scan refuses, never reaches the runner, in
-    any mode. The pre-scan does not keep file reads out: the runner opens a file a cell names to learn its columns
-    only when the person may read it, by the workspace check a read node makes
+    caller without this gate: the model's script passes the same pre-scan, and a canvas holding a node its node
+    policy refuses (``node_policy.refused_by_one_call``), or a cell the pre-scan refuses, never reaches the runner.
+    Where sharing is enabled that policy refuses every Read from Catalog step, so no cell there makes a catalog
+    lookup, as with Simple build. Where sharing is off it lets through a Read from Catalog step of this install,
+    and the reply may carry such a read only exactly as the canvas has it; the runner then makes those lookups, in
+    a catalog that has no grants to check. The pre-scan does not keep file reads out: the runner opens a file a cell
+    names to learn its columns only when the person may read it, by the workspace check a read node makes
     (``flowfile_frame.native._canvas_probe``).
     """
     return sharing.require_admin_when_shared(current_user, "Admin privileges required")

@@ -236,26 +236,27 @@ def test_explain_surface_is_read_only() -> None:
         assert tool.name.startswith("flowfile.schema."), tool.name
 
 
-def test_agent_complex_surface_is_full_minus_writers() -> None:
-    """``agent_complex`` returns the full catalog minus the
-    writer-shaped node tools (output / database_writer /
-    cloud_storage_writer / catalog_writer). previously it was strictly
-    ``== full``; the writer-block policy intentionally trims those
-    four tools so the LLM never sees them.
+def test_agent_complex_surface_is_full_minus_writers_and_the_staged_steps() -> None:
+    """``agent_complex`` returns the full catalog minus the node tools the
+    policy refuses (the writers among them) and minus the staged loop's
+    five step tools, whose handlers run on the staged and Live surfaces
+    only.
     """
     from flowfile_core.ai.node_policy import REFUSED_TYPES
 
     full = build_tool_catalog()
     agent_complex = build_tool_catalog(surface="agent_complex")
     blocked_names = {f"flowfile.graph.add_{nt}" for nt in REFUSED_TYPES}
+    step_names = {tool.name for tool in META_OPS_TOOLS}
 
     full_names = {tool.name for tool in full}
     agent_names = {tool.name for tool in agent_complex}
-    assert full_names - agent_names == blocked_names, (
-        f"agent_complex must drop exactly the writer tools; got dropped="
+    assert full_names - agent_names == blocked_names | step_names, (
+        f"agent_complex must drop exactly the refused node tools and the step tools; got dropped="
         f"{full_names - agent_names!r}"
     )
     assert blocked_names.isdisjoint(agent_names)
+    assert len(step_names) == 5
 
 
 def test_unknown_surface_raises() -> None:

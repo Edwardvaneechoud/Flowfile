@@ -167,3 +167,23 @@ def test_fixed_node_lists_stay_inside_the_policy() -> None:
         assert outside == [], name
     stored = {t for t in schemas.NODE_TYPE_TO_SETTINGS_CLASS if node_policy.reads_stored_resource(t)}
     assert sorted(stored - code_build.STORED_RESOURCE_NODE_TYPES) == []
+
+
+def test_only_the_one_call_path_keeps_a_catalog_read_and_only_where_sharing_is_off(monkeypatch) -> None:
+    monkeypatch.setenv("FLOWFILE_MODE", "electron")
+    assert not node_policy.refused_by_one_call("catalog_reader", {"source": "local"})
+    assert node_policy.refused_by_one_call("catalog_reader", {"source": "hub"})
+    assert node_policy.refused_by_one_call("catalog_reader", {"is_user_defined": True})
+    for node_type in (
+        "apply_model", "database_reader", "cloud_storage_reader", "kafka_source", "google_analytics_reader",
+        "rest_api_reader", "external_source", "list_files", "polars_code", "sql_query", "run_flow", "train_model",
+        "output", "catalog_writer",
+    ):  # fmt: skip
+        assert node_policy.refused_by_one_call(node_type), node_type
+    for path in ("https://example.com/a.csv", "//share/a.csv", "/data/a.csv"):
+        read = {"received_file": {"path": path}}
+        assert node_policy.refused_by_one_call("read", read) == node_policy.refused_by_code_build("read", read)
+    assert node_policy.refused_by_code_build("catalog_reader") and node_policy.refused_by_paste("catalog_reader")
+
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    assert node_policy.refused_by_one_call("catalog_reader", {"source": "local"})
