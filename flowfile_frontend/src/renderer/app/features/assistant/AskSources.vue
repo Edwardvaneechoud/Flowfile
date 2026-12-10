@@ -1,7 +1,5 @@
 <script setup lang="ts">
-// The sources of a question: the catalog tables and files it reads, each removable, with "Add a
-// file", "Add a table", and "What's in this table?" while one source is there. The tables picked
-// and the files added live in the ask store, so the Ask tab and the chat show the same ones.
+// The sources row above the chat's box: the page's chips, the tables and files added, add links.
 import { computed, ref } from "vue";
 import type { ProfileBody } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
@@ -15,41 +13,42 @@ import {
 import AskTablePicker from "./AskTablePicker.vue";
 import ContextChip from "./ContextChip.vue";
 import { droppedText } from "./contextCheck";
+import type { PageContextItem } from "./pageContext";
 
 const props = withDefaults(
   defineProps<{
-    // The page's own tables.
+    // The page's chips, and the catalog tables among them.
+    chips: PageContextItem[];
     tables: AskTable[];
+    // The page's items that could not be read.
     dropped?: string[];
     // Something runs already, so no profile starts.
     busy?: boolean;
-    // In the chat the dock's chips above show the page's tables and what was dropped.
-    inChat?: boolean;
+    // Core answers the ask routes here (a desktop), so tables and files can be added.
+    canAdd?: boolean;
   }>(),
-  { dropped: () => [], busy: false, inChat: false },
+  { dropped: () => [], busy: false, canAdd: false },
 );
 const emit = defineEmits<{
-  (e: "remove-table", key: string): void;
+  (e: "remove-chip", key: string): void;
   (e: "profile", source: Pick<ProfileBody, "file" | "table_id">): void;
 }>();
 
 const askStore = useAssistantAskStore();
 const settings = useAiSettingsStore();
 
-const testid = (name: string): string => `${props.inChat ? "chat" : "ask"}-${name}`;
-
 const fileInput = ref<HTMLInputElement | null>(null);
 const picking = ref(false);
 
-// The page's own tables, then the ones picked here.
+// The page's own tables, then the ones added here; the page's show once, as its chips.
 const tables = computed(() => askTablesWith(props.tables, askStore.pickedTables));
-const shownTables = computed(() =>
-  props.inChat
-    ? tables.value.filter((t) => !props.tables.some((p) => p.key === t.key))
-    : tables.value,
+const addedTables = computed(() =>
+  tables.value.filter((t) => !props.tables.some((p) => p.key === t.key)),
 );
 const sourceCount = computed(() => tables.value.length + askStore.files.length);
-const chipCount = computed(() => shownTables.value.length + askStore.files.length);
+const shows = computed(() => props.canAdd || props.chips.length > 0 || props.dropped.length > 0);
+
+const isTable = (chip: PageContextItem): boolean => chip.kind === "ref" && chip.refKind === "table";
 
 // The short name on the chip, the full path on hover; the full path where two chips share a name.
 const shortName = (label: string): string => label.split(".").pop() || label;
@@ -57,11 +56,6 @@ const chipName = (table: AskTable): string =>
   tables.value.filter((t) => shortName(t.label) === shortName(table.label)).length > 1
     ? table.label
     : shortName(table.label);
-
-const removeTable = (table: AskTable): void => {
-  if (props.tables.some((t) => t.key === table.key)) emit("remove-table", table.key);
-  else askStore.removeTable(table.key);
-};
 
 // "What's in this table?" profiles the one file or table there.
 const oneSource = computed(() => {
@@ -84,104 +78,112 @@ const accept = ASK_SUFFIXES.join(",");
 
 const pickFile = (): void => fileInput.value?.click();
 
-// In the chat a file that could not be added says so here, never later in the Ask tab.
+// A file that could not be added says so here, whether it was chosen or dropped on the panel.
 const uploadErrors = ref<string[]>([]);
+
+const addFiles = async (files: File[]): Promise<void> => {
+  uploadErrors.value = [];
+  for (const file of files) {
+    const failed = await askStore.upload(file);
+    if (failed) uploadErrors.value = [...uploadErrors.value, failed];
+  }
+};
 
 const onPicked = async (event: Event): Promise<void> => {
   const input = event.target as HTMLInputElement;
   const picked = Array.from(input.files ?? []);
   input.value = "";
-  uploadErrors.value = [];
-  for (const file of picked) {
-    const before = askStore.error;
-    const failed = await askStore.upload(file);
-    if (!failed || !props.inChat) continue;
-    uploadErrors.value = [...uploadErrors.value, failed];
-    if (askStore.error === failed) askStore.error = before;
-  }
+  await addFiles(picked);
 };
+
+defineExpose({ addFiles });
 </script>
 
 <template>
-  <div class="ask-sources" :class="{ 'is-chat': inChat }" :data-testid="testid('sources')">
-    <span v-if="!inChat || chipCount > 0" class="ask-sources__title">Asking about</span>
+  <div v-if="shows" class="ask-sources" data-testid="chat-sources">
     <ContextChip
-      v-for="table in shownTables"
-      :key="table.key"
-      :label="chipName(table)"
-      :title="table.label"
-      icon="fa-table"
-      :data-testid="testid('source')"
-      @remove="removeTable(table)"
+      v-for="chip in chips"
+      :key="chip.key"
+      :label="chip.label"
+      :icon="isTable(chip) ? 'fa-table' : undefined"
+      data-testid="assistant-chip"
+      @remove="emit('remove-chip', chip.key)"
     />
-    <ContextChip
-      v-for="file in askStore.files"
-      :key="file.path"
-      :label="file.name"
-      :title="file.path"
-      icon="fa-file-lines"
-      :data-testid="testid('source')"
-      @remove="askStore.removeFile(file.path)"
-    />
-    <span v-if="askStore.uploading > 0" class="assistant-hint">Uploading…</span>
+    <template v-if="canAdd">
+      <ContextChip
+        v-for="table in addedTables"
+        :key="table.key"
+        :label="chipName(table)"
+        :title="table.label"
+        icon="fa-table"
+        data-testid="chat-source"
+        @remove="askStore.removeTable(table.key)"
+      />
+      <ContextChip
+        v-for="file in askStore.files"
+        :key="file.path"
+        :label="file.name"
+        :title="file.path"
+        icon="fa-file-lines"
+        data-testid="chat-source"
+        @remove="askStore.removeFile(file.path)"
+      />
+      <span v-if="askStore.uploading > 0" class="assistant-hint">Uploading…</span>
+      <p
+        v-for="(line, index) in uploadErrors"
+        :key="index"
+        class="assistant-error ask-sources__block"
+        data-testid="chat-source-error"
+      >
+        {{ line }}
+      </p>
+      <div class="ask-sources__links">
+        <button type="button" class="assistant-link" data-testid="chat-pick-file" @click="pickFile">
+          {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
+        </button>
+        <button
+          type="button"
+          class="assistant-link"
+          :aria-expanded="picking"
+          data-testid="chat-pick-table"
+          @click="picking = !picking"
+        >
+          Add a table
+        </button>
+        <button
+          v-if="oneSource"
+          type="button"
+          class="assistant-link"
+          :disabled="!canProfile"
+          data-testid="chat-profile"
+          @click="profile"
+        >
+          What's in this {{ oneSource.noun }}?
+        </button>
+      </div>
+      <input
+        ref="fileInput"
+        type="file"
+        class="ask-sources__file-input"
+        :accept="accept"
+        multiple
+        data-testid="chat-file-input"
+        @change="onPicked"
+      />
+      <AskTablePicker
+        v-if="picking"
+        :taken-ids="tables.map((t) => t.id)"
+        :full="sourceCount >= ASK_MAX_SOURCES"
+        :max-sources="ASK_MAX_SOURCES"
+        @pick="askStore.addTable"
+        @close="picking = false"
+      />
+    </template>
     <p
-      v-for="(line, index) in uploadErrors"
-      :key="index"
-      class="assistant-error ask-sources__block"
-      :data-testid="testid('source-error')"
+      v-if="dropped.length > 0"
+      class="assistant-hint ask-sources__block"
+      data-testid="assistant-context-dropped"
     >
-      {{ line }}
-    </p>
-    <div class="ask-sources__links">
-      <button
-        type="button"
-        class="assistant-link"
-        :data-testid="testid('pick-file')"
-        @click="pickFile"
-      >
-        {{ sourceCount === 0 ? "Choose a file" : "Add a file" }}
-      </button>
-      <button
-        type="button"
-        class="assistant-link"
-        :aria-expanded="picking"
-        :data-testid="testid('pick-table')"
-        @click="picking = !picking"
-      >
-        Add a table
-      </button>
-      <button
-        v-if="oneSource"
-        type="button"
-        class="assistant-link"
-        :disabled="!canProfile"
-        :data-testid="testid('profile')"
-        @click="profile"
-      >
-        What's in this {{ oneSource.noun }}?
-      </button>
-    </div>
-    <input
-      ref="fileInput"
-      type="file"
-      class="ask-sources__file-input"
-      :accept="accept"
-      multiple
-      :data-testid="testid('file-input')"
-      @change="onPicked"
-    />
-    <AskTablePicker
-      v-if="picking"
-      :taken-ids="tables.map((t) => t.id)"
-      :full="sourceCount >= ASK_MAX_SOURCES"
-      :max-sources="ASK_MAX_SOURCES"
-      @pick="askStore.addTable"
-      @close="picking = false"
-    />
-    <p v-if="!inChat && sourceCount === 0 && !picking" class="assistant-hint ask-sources__block">
-      Drop a CSV, Excel or Parquet file here, or add a table.
-    </p>
-    <p v-if="dropped.length > 0" class="assistant-hint ask-sources__block">
       {{ droppedText(dropped) }}
     </p>
   </div>
@@ -195,18 +197,6 @@ const onPicked = async (event: Event): Promise<void> => {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-1);
-  padding: var(--spacing-2) var(--spacing-3);
-  border-bottom: 1px solid var(--color-border-light);
-  font-size: var(--font-size-xs);
-}
-
-.ask-sources.is-chat {
-  padding: 0;
-  border-bottom: none;
-}
-
-.ask-sources__title {
-  color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
 }
 

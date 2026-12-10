@@ -29,7 +29,7 @@ const askStore = useAssistantAskStore();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
-// A data answer's card, by task id; it goes along when its flow opens, and the dock's tab stays.
+// A data answer's card, by task id; it goes along when its flow opens.
 const isAsk = computed(() => props.message.askTaskId !== undefined);
 const askLine = computed(() => (isAsk.value ? aiStore.askLineFor(props.message) : ""));
 const askTask = computed(() => {

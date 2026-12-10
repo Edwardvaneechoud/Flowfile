@@ -27,7 +27,6 @@ const emit = defineEmits<{
   (e: "forgot", id: string): void;
   // The task's flow is made and about to open: the last moment a chat card is still mounted.
   (e: "opening", taskId: string, flowId: number): void;
-  (e: "opened", flowId: number): void;
   // A question a profile suggests, over that profile's own file or table.
   (e: "ask", body: AskBody): void;
 }>();
@@ -58,7 +57,6 @@ const open = async (task: AssistantTask): Promise<void> => {
     emit("opening", task.id, flowId);
     flowStore.setFlowId(flowId);
     await router.push({ name: "designer" });
-    emit("opened", flowId);
   } catch (err) {
     error.value = failureLine(err, "The flow could not be opened.");
   } finally {

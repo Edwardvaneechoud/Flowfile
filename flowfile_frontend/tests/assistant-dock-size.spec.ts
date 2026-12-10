@@ -97,12 +97,10 @@ test.describe("Assistant panel size and place", () => {
     expect(Math.round(moved.y - lifted.y)).toBe(60);
     expect(Math.round(moved.width)).toBe(Math.round(lifted.width));
 
-    // Everything inside still answers: the tabs, the open table's chip, and Cmd/Ctrl+K.
-    await page.getByTestId("assistant-mode-chat").click();
-    await expect(page.getByTestId("assistant-mode-chat")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("assistant-chip").first()).toBeVisible();
-    await page.getByTestId("assistant-mode-ask").click();
-    await expect(page.getByTestId("assistant-mode-ask")).toHaveAttribute("aria-pressed", "true");
+    // Everything inside still answers: the open table's chip in the sources row, and Cmd/Ctrl+K.
+    const sources = dock.getByTestId("chat-sources");
+    await expect(sources.getByTestId("assistant-chip").first()).toBeVisible();
+    await expect(sources.getByTestId("chat-pick-table")).toBeVisible();
     await page.keyboard.press("Control+k");
     await expect(dock).toBeHidden();
     await page.keyboard.press("Control+k");

@@ -1,25 +1,22 @@
 <script setup lang="ts">
-// The assistant, docked beside every page (mounted once in AppLayout). Hosts the
-// AI assistant body and the "Ask your data" mode, and shows what it takes from the
-// page as removable chips. A file dropped on the dock becomes a source of the question.
+// The assistant panel beside every page: Fix and Paste cards, the chat; a dropped file is a source.
 
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import authService from "../../services/auth.service";
 import { useAiStore } from "../../stores/ai-store";
-import { useAssistantAskStore, type AskTable } from "../../stores/assistant-ask-store";
+import type { AskTable } from "../../stores/assistant-ask-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useNodeStore } from "../../stores/node-store";
-import AskPanel from "./AskPanel.vue";
-import ContextChip from "./ContextChip.vue";
+import AskSources from "./AskSources.vue";
 import FixRunCard from "./FixRunCard.vue";
 import PasteCard from "./PasteCard.vue";
 import { canvasNode, readCanvasSelection } from "./canvasSelection";
-import { applyChecks, checkReference, droppedText, type ReferenceCheck } from "./contextCheck";
+import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { pageContext } from "./pageContext";
 import {
   DOCK_DEFAULT_WIDTH,
@@ -49,15 +46,14 @@ const props = defineProps<{
 
 const route = useRoute();
 const aiStore = useAiStore();
-const askStore = useAssistantAskStore();
 const editorStore = useEditorStore();
 const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
 
 const open = computed(() => editorStore.isAiOpen);
 
-// Core answers the /ai/assistant routes on a desktop only (404 wherever sharing is on), so Ask,
-// Paste and Explain and fix show only there.
+// Core answers the /ai/assistant routes on a desktop only (404 wherever sharing is on), so adding
+// tables and files, Paste and Explain and fix show only there.
 const assistantRoutes = computed(() => authService.isInDesktopMode());
 
 const canvasNodes = computed(() => {
@@ -129,34 +125,8 @@ const askTables = computed<AskTable[]>(() =>
   ),
 );
 
-type DockMode = "ask" | "chat";
-const chosenMode = ref<DockMode | null>(null);
-watch(
-  () => route.fullPath,
-  () => {
-    chosenMode.value = null;
-  },
-);
-// "Ask your data" unless chosen otherwise, while a table or a file is there to ask about.
-const mode = computed<DockMode>(() => {
-  if (!assistantRoutes.value) return "chat";
-  const sources = askTables.value.length + askStore.pickedTables.length + askStore.files.length;
-  return chosenMode.value ?? (sources > 0 ? "ask" : "chat");
-});
-
-// The answer stays in view on the page its flow opened on.
-const keepAsking = (): void => {
-  void nextTick(() => {
-    chosenMode.value = "ask";
-  });
-};
-
-// A staged paste is reviewed in the Assistant body, where the diff preview is.
-const showStaged = (): void => {
-  void nextTick(() => {
-    chosenMode.value = "chat";
-  });
-};
+// The chat's sources row; a file dropped on the panel is added there.
+const sources = ref<InstanceType<typeof AskSources> | null>(null);
 
 const dropping = ref(false);
 // WKWebView can swallow the closing dragleave, so the outline clears itself.
@@ -188,8 +158,7 @@ const onDrop = async (event: DragEvent): Promise<void> => {
   if (!carriesFiles(event)) return;
   event.preventDefault();
   stopDropping();
-  chosenMode.value = "ask";
-  for (const file of Array.from(event.dataTransfer?.files ?? [])) await askStore.upload(file);
+  await sources.value?.addFiles(Array.from(event.dataTransfer?.files ?? []));
 };
 
 const close = (): void => {
@@ -539,72 +508,26 @@ const sideLabel = computed(() =>
           </button>
         </el-tooltip>
       </header>
-      <div
-        v-if="assistantRoutes"
-        class="assistant-dock__modes"
-        role="group"
-        aria-label="Assistant mode"
-      >
-        <button
-          type="button"
-          class="assistant-dock__mode"
-          :class="{ 'is-on': mode === 'ask' }"
-          :aria-pressed="mode === 'ask'"
-          data-testid="assistant-mode-ask"
-          @click="chosenMode = 'ask'"
-        >
-          Ask your data
-        </button>
-        <button
-          type="button"
-          class="assistant-dock__mode"
-          :class="{ 'is-on': mode === 'chat' }"
-          :aria-pressed="mode === 'chat'"
-          data-testid="assistant-mode-chat"
-          @click="chosenMode = 'chat'"
-        >
-          Assistant
-        </button>
-      </div>
       <!-- Cards and actions for the page in view go here. -->
       <div v-if="assistantRoutes" class="assistant-dock__cards" data-testid="assistant-dock-cards">
         <FixRunCard
           v-if="route.name === 'designer' && flowStore.flowId > 0"
           :flow-id="flowStore.flowId"
-          @started="chosenMode = 'chat'"
         />
-        <PasteCard @staged="showStaged" />
+        <PasteCard />
       </div>
-      <AskPanel
-        v-if="mode === 'ask'"
-        class="assistant-dock__body"
-        :tables="askTables"
-        :dropped="dropped"
-        @remove-table="removeChip"
-        @opened="keepAsking"
-      />
-      <AiAssistant v-show="mode === 'chat'" class="assistant-dock__body">
-        <template #context>
-          <div
-            v-if="chips.length > 0 || dropped.length > 0"
-            class="assistant-dock__context"
-            data-testid="assistant-context"
-          >
-            <ContextChip
-              v-for="chip in chips"
-              :key="chip.key"
-              :label="chip.label"
-              data-testid="assistant-chip"
-              @remove="removeChip(chip.key)"
-            />
-            <p
-              v-if="dropped.length > 0"
-              class="assistant-dock__dropped"
-              data-testid="assistant-context-dropped"
-            >
-              {{ droppedText(dropped) }}
-            </p>
-          </div>
+      <AiAssistant class="assistant-dock__body">
+        <template #context="{ busy, profile }">
+          <AskSources
+            ref="sources"
+            :chips="chips"
+            :tables="askTables"
+            :dropped="dropped"
+            :busy="busy"
+            :can-add="assistantRoutes"
+            @remove-chip="removeChip"
+            @profile="profile"
+          />
         </template>
       </AiAssistant>
       <div
@@ -806,36 +729,6 @@ const sideLabel = computed(() =>
   outline-offset: -4px;
 }
 
-.assistant-dock__modes {
-  display: flex;
-  gap: var(--spacing-1);
-  padding: var(--spacing-1) var(--spacing-3);
-  border-bottom: 1px solid var(--color-border-light);
-}
-
-.assistant-dock__mode {
-  padding: var(--spacing-1) var(--spacing-2);
-  border: 1px solid transparent;
-  border-radius: var(--border-radius-md);
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-
-.assistant-dock__mode:hover,
-.assistant-dock__mode:focus-visible {
-  background: var(--color-background-soft);
-  color: var(--color-text-primary);
-  outline: none;
-}
-
-.assistant-dock__mode.is-on {
-  border-color: var(--color-border-primary);
-  background: var(--color-background-secondary);
-  color: var(--color-text-primary);
-}
-
 .assistant-dock__cards:empty {
   display: none;
 }
@@ -843,19 +736,5 @@ const sideLabel = computed(() =>
 .assistant-dock__body {
   flex: 1;
   min-height: 0;
-}
-
-.assistant-dock__context {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--spacing-1);
-}
-
-.assistant-dock__dropped {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: var(--font-size-xs);
-  color: var(--color-text-tertiary);
 }
 </style>

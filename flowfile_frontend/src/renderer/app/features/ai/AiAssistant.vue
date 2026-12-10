@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// The assistant's chat: picker, messages, composer; hosted by AssistantDock, which fills `context`.
+// The assistant's chat: picker, messages, composer; the dock fills `context` with the sources row.
 
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
@@ -13,7 +13,6 @@ import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
 import AskAnswersList from "../assistant/AskAnswersList.vue";
-import AskSources from "../assistant/AskSources.vue";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -33,7 +32,13 @@ const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
 const router = useRouter();
 
-// The sources, the profile and My answers show on a desktop, where core answers their routes.
+type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
+defineSlots<{
+  // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
+  context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
+}>();
+
+// My answers shows on a desktop, where core answers its routes.
 const assistantRoutes = computed(() => authService.isInDesktopMode());
 
 // My answers: the list of earlier answers in place of the trail; one chosen goes into the trail.
@@ -44,7 +49,7 @@ const showAnswer = (id: string): void => {
 };
 
 // "What's in this table?": its card goes into the trail, which shows again.
-const profile = (source: Pick<ProfileBody, "file" | "table_id">): void => {
+const profile = (source: ProfileSource): void => {
   listing.value = false;
   void aiStore.profileFromChat(source);
 };
@@ -204,7 +209,7 @@ watch(
 );
 
 onMounted(async () => {
-  // AskPanel, mounted beside it, may already be loading them.
+  // Another part of the page may already be loading them.
   if (!aiSettings.providersLoading) await aiSettings.loadProviders();
   // Outside-click + Esc dismiss for the settings popover. The handlers
   // early-out when ``settingsOpen`` is false so they're cheap when idle.
@@ -1073,12 +1078,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             Back to the chat
           </button>
         </div>
-        <AskAnswersList
-          testid="chat"
-          @show="showAnswer"
-          @forgot="aiStore.forgetAsk"
-          @close="listing = false"
-        />
+        <AskAnswersList @show="showAnswer" @forgot="aiStore.forgetAsk" @close="listing = false" />
       </div>
       <div v-show="!listing" ref="messageContainerRef" class="ai-assistant__messages">
         <div
@@ -1144,14 +1144,7 @@ const showStandaloneThinking = computed<boolean>(() => {
     </div>
 
     <footer v-if="!isDisabledByFlag" class="ai-assistant__composer">
-      <slot name="context" />
-      <AskSources
-        v-if="assistantRoutes"
-        :tables="aiStore.contextTables"
-        in-chat
-        :busy="aiStore.isStreaming || isAgentRunning"
-        @profile="profile"
-      />
+      <slot name="context" :busy="aiStore.isStreaming || isAgentRunning" :profile="profile" />
       <div class="ai-assistant__textarea-wrapper">
         <textarea
           ref="composerTextarea"

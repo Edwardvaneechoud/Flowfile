@@ -5,7 +5,6 @@ import { forgetRecord } from "../../api/ai.api";
 import { AssistantApi, type TaskSummary } from "../../api/assistant.api";
 import { failureLine } from "../../stores/assistant-requests";
 
-const props = withDefaults(defineProps<{ testid?: string }>(), { testid: "ask" });
 const emit = defineEmits<{
   (e: "show", id: string): void;
   (e: "forgot", id: string): void;
@@ -45,7 +44,7 @@ const summaryOf = (row: TaskSummary): string =>
 </script>
 
 <template>
-  <div class="ask-answers" :data-testid="`${props.testid}-answers`">
+  <div class="ask-answers" data-testid="chat-answers">
     <p v-if="error" class="assistant-error">{{ error }}</p>
     <p v-else-if="answers === null" class="assistant-status">Loading…</p>
     <p v-else-if="answers.length === 0" class="assistant-status">No answers yet.</p>
@@ -53,7 +52,7 @@ const summaryOf = (row: TaskSummary): string =>
       <button
         type="button"
         class="ask-answers__answer"
-        :data-testid="`${props.testid}-answer-row`"
+        data-testid="chat-answer-row"
         @click="emit('show', row.id)"
       >
         <span class="ask-answers__question">{{ row.question }}</span>
@@ -72,7 +71,7 @@ const summaryOf = (row: TaskSummary): string =>
         type="button"
         class="assistant-link ask-answers__forget"
         :disabled="forgetting"
-        :data-testid="`${props.testid}-answer-forget`"
+        data-testid="chat-answer-forget"
         @click="forget(row.id)"
       >
         Forget this

@@ -7,7 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { API_URL, BASE_URL, authHeaders, getAuthToken } from "./helpers/api";
 import { dismissTutorial, login } from "./helpers/canvas";
 
-// A data question typed in the dock's Assistant tab, against the real router, answer engine and
+// A data question typed in the assistant dock's chat, against the real router, answer engine and
 // worker. The model is a scripted OpenAI-compatible server on loopback, saved as the openai
 // provider through the API: the router's call is answered "data", the table pick names the table
 // seeded here, and the ask's call gets code that totals the amounts per city. No real model is
@@ -80,13 +80,11 @@ const askSent = (page: Page) =>
     (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/assistant/ask"),
   );
 
-/** Opens the dock on the Assistant tab and sends the question from its chat. */
+/** Opens the dock and sends the question from its chat. */
 async function askInChat(page: Page) {
   await page.getByTestId("topbar-assistant").click();
   const dock = page.getByTestId("assistant-dock");
   await expect(dock).toBeVisible();
-  await page.getByTestId("assistant-mode-chat").click();
-  await expect(page.getByTestId("assistant-mode-chat")).toHaveAttribute("aria-pressed", "true");
   await dock.locator(".ai-assistant__textarea").fill(QUESTION);
   const send = dock.getByRole("button", { name: "Send", exact: true });
   await expect(send).toBeEnabled({ timeout: 30_000 });
@@ -95,7 +93,7 @@ async function askInChat(page: Page) {
   return { dock, body: (await asked).postDataJSON() as Record<string, unknown> };
 }
 
-test.describe("The Assistant tab asks the data", () => {
+test.describe("The assistant asks the data", () => {
   const seen: string[] = [];
   let model: Server | null = null;
   let savedProvider = false;
@@ -176,9 +174,6 @@ test.describe("The Assistant tab asks the data", () => {
     });
     await expect(card.getByTestId("answer-checks")).toContainText(tableName);
     await expect(card.getByTestId("answer-picked")).toHaveCount(0);
-    // Still the Assistant tab, with the card in its own trail.
-    await expect(page.getByTestId("assistant-mode-chat")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("ask-panel")).toHaveCount(0);
     expect(seen).toContain("route");
     expect(seen).toContain("ask");
   });
@@ -197,7 +192,6 @@ test.describe("The Assistant tab asks the data", () => {
     });
     await expect(card.getByTestId("answer-picked")).toContainText("The assistant chose the table");
     await expect(card.getByTestId("answer-picked")).toContainText(tableName);
-    await expect(page.getByTestId("assistant-mode-chat")).toHaveAttribute("aria-pressed", "true");
     expect(seen).toContain("pick");
   });
 });
