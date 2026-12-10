@@ -1,6 +1,6 @@
 // What was sent, in one line, at each of the three levels.
 import { describe, expect, it } from "vitest";
-import { sentLine, type Sent } from "./sentLine";
+import { sentLine, type Sent, type SentSourceSummary } from "./sentLine";
 
 const source = (rows: number, kept = 0) => ({
   name: "sales",
@@ -23,19 +23,19 @@ describe("sentLine", () => {
     };
     // Approved facts go with the switch off too, so the line does not claim that no value went.
     expect(sentLine(structure)).toBe(
-      "Names and types sent, values only in approved facts · 1 column kept back · " +
+      "The table sales: names and types sent, values only in approved facts · 1 column kept back · " +
         "approved facts sent: the metric revenue, 2 descriptions",
     );
     expect(sentLine({ ...structure, facts: {} })).toBe(
-      "Names and types sent, no values · 1 column kept back",
+      "The table sales: names and types sent, no values · 1 column kept back",
     );
     // Facts left out for naming a kept-back column are counted beside the columns, never as sent.
     expect(sentLine({ ...structure, facts: { metrics: ["revenue"], kept_back: 2 } })).toBe(
-      "Names and types sent, values only in approved facts · 1 column kept back · " +
+      "The table sales: names and types sent, values only in approved facts · 1 column kept back · " +
         "2 facts kept back · approved facts sent: the metric revenue",
     );
     expect(sentLine({ ...structure, facts: { kept_back: 0 } })).toBe(
-      "Names and types sent, no values · 1 column kept back",
+      "The table sales: names and types sent, no values · 1 column kept back",
     );
 
     const values: Sent = {
@@ -44,7 +44,7 @@ describe("sentLine", () => {
       facts: {},
       calls: ["ask"],
     };
-    expect(sentLine(values)).toBe("Names, types and 8 sample rows sent");
+    expect(sentLine(values)).toBe("The table sales: names, types and 8 sample rows sent");
   });
 
   it("says values went to the on-device model and nothing left the computer", () => {
@@ -56,10 +56,46 @@ describe("sentLine", () => {
       on_device: true,
     };
     expect(sentLine(onDevice)).toBe(
-      "On-device model, nothing left this computer · 1 column kept back",
+      "The table sales: on-device model, nothing left this computer · 1 column kept back",
     );
     expect(sentLine({ ...onDevice, on_device: false })).toBe(
-      "Names, types and 5 sample rows sent · 1 column kept back",
+      "The table sales: names, types and 5 sample rows sent · 1 column kept back",
     );
+  });
+
+  it("names the page items that went, by kind", () => {
+    const item = (name: string, kind: SentSourceSummary["kind"]) => ({
+      name,
+      kind,
+      columns: 0,
+      rows_sampled: 0,
+      columns_kept_back: 0,
+    });
+    const page: Sent = {
+      level: "values",
+      sources: [item("Samples.sales_analytics.sales", "table")],
+      facts: {},
+      calls: ["chat"],
+    };
+    expect(sentLine(page)).toBe(
+      "The table Samples.sales_analytics.sales: names, types and values sent",
+    );
+    const several: Sent = {
+      level: "structure",
+      sources: [
+        item("sales_analytics", "namespace"),
+        item("sales", "table"),
+        item("customers", "table"),
+        item("Daily FX Sync", "schedule"),
+      ],
+      facts: {},
+      calls: ["chat"],
+    };
+    expect(sentLine(several)).toBe(
+      "The schema sales_analytics, the tables sales and customers and the schedule Daily FX Sync: " +
+        "names and types sent, no values",
+    );
+    // Nothing went, so nothing is named.
+    expect(sentLine({ ...several, level: "nothing" })).toBe("Nothing about your data was sent");
   });
 });

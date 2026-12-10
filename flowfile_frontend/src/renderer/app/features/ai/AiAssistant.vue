@@ -145,10 +145,14 @@ const stageReadableLabel = computed<string>(
   () => STAGE_HUMAN_LABELS[agentStore.stage] ?? agentStore.stage,
 );
 
+// A file still uploading is not yet among the sources, so Send waits for it.
+const uploading = computed(() => askStore.uploading > 0);
+
 const canSend = computed(
   () =>
     !aiStore.isStreaming &&
     !isAgentRunning.value &&
+    !uploading.value &&
     aiSettings.hasConfiguredProvider &&
     composerText.value.trim().length > 0 &&
     aiSettings.selectedProvider !== null,
@@ -446,13 +450,26 @@ const handleClear = (): void => {
   if (aiStore.trailFlowId !== null) agentStore.clear();
 };
 
-// Empty-state suggestion chips. Click fills the composer (no auto-send)
-// so the user can edit / confirm before dispatching.
-const suggestionChips: ReadonlyArray<string> = [
-  "Show columns with nulls in the current dataset",
-  "Group by city and count unique customers",
-  "Join two CSVs on email and dedupe",
-];
+// Empty-state suggestions for what is in view; a click fills the box, it does not send.
+const SUGGESTIONS = {
+  data: ["How many rows are there?", "Which columns have empty values?", "Show the first 10 rows"],
+  flow: [
+    "What does this flow do?",
+    "Add a step that removes duplicate rows",
+    "Rename the columns to lower case",
+  ],
+  none: [
+    "How do I read a CSV file?",
+    "How do I connect to a database?",
+    "How do I run a flow every day?",
+  ],
+} as const;
+
+const suggestionChips = computed<readonly string[]>(() => {
+  const shown = aiStore.contextTables.length + askStore.pickedTables.length + askStore.files.length;
+  if (shown > 0) return SUGGESTIONS.data;
+  return aiStore.contextFlowId !== null ? SUGGESTIONS.flow : SUGGESTIONS.none;
+});
 
 const handleSuggestionPick = (text: string): void => {
   composerText.value = text;
@@ -1208,6 +1225,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           type="button"
           class="ai-assistant__btn ai-assistant__btn--primary"
           :disabled="!canSend"
+          :title="uploading ? 'Waiting for the file to upload' : undefined"
           @click="handleSend"
         >
           {{ aiStore.mode === "simple" ? "Build" : "Send" }}
@@ -1218,7 +1236,9 @@ const showStandaloneThinking = computed<boolean>(() => {
 </template>
 
 <style scoped>
+/* Positioned, so the header's pop-ups are placed and sized inside the chat (a floating panel clips). */
 .ai-assistant {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1633,12 +1653,8 @@ const showStandaloneThinking = computed<boolean>(() => {
   color: var(--color-text-inverse, #ffffff);
 }
 
-/* Info popover (circle-info button → use cases + tips). The whole
-   toolbar cluster is right-aligned, so anchoring `right: 0` makes the
-   popover extend leftward into the drawer body instead of off the
-   right edge. Same posture as the settings popover. */
+/* Info popover (use cases + tips), placed against `.ai-assistant` like the settings popover. */
 .ai-assistant__info-wrapper {
-  position: relative;
   flex-shrink: 0;
 }
 
@@ -1676,11 +1692,13 @@ const showStandaloneThinking = computed<boolean>(() => {
 
 .ai-assistant__info-popover {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  top: 42px;
+  right: 10px;
   z-index: 50;
-  min-width: 360px;
-  max-width: 420px;
+  min-width: min(360px, calc(100% - 20px));
+  max-width: min(420px, calc(100% - 20px));
+  max-height: calc(100% - 52px);
+  overflow-y: auto;
   padding: 14px;
   border-radius: 8px;
   border: 1px solid var(--color-border-primary, #e1e4e8);
@@ -1756,11 +1774,8 @@ const showStandaloneThinking = computed<boolean>(() => {
   box-shadow: 0 1px 0 var(--color-border-primary, #e2e8f0);
 }
 
-/* Model popover (gear button → provider / model + link to Settings → AI).
-   Anchors to the wrapper in the header so it floats below the gear
-   without affecting layout flow. */
+/* Model popover (provider / model + link to Settings → AI), below the header at the chat's right. */
 .ai-assistant__settings-wrapper {
-  position: relative;
   flex-shrink: 0;
 }
 
@@ -1804,15 +1819,16 @@ const showStandaloneThinking = computed<boolean>(() => {
   line-height: 1;
 }
 
-/* Right-aligned popover anchored to the gear so it doesn't drift off
-   the drawer's right edge in narrow widths. */
+/* 42px is the chat's top padding and header row; the width and height stay inside the chat. */
 .ai-assistant__settings-popover {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
+  top: 42px;
+  right: 10px;
   z-index: 50;
-  min-width: 300px;
-  max-width: 360px;
+  min-width: min(300px, calc(100% - 20px));
+  max-width: min(360px, calc(100% - 20px));
+  max-height: calc(100% - 52px);
+  overflow-y: auto;
   padding: 14px;
   border-radius: 8px;
   border: 1px solid var(--color-border-primary, #e1e4e8);

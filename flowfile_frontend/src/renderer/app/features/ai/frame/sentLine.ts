@@ -6,7 +6,7 @@ export type SentLevel = "nothing" | "structure" | "values";
 
 export interface SentSourceSummary {
   name: string;
-  kind: "table" | "file" | "flow" | "node";
+  kind: "table" | "file" | "flow" | "node" | "namespace" | "schedule" | "artifact" | "dashboard";
   columns: number;
   rows_sampled: number;
   columns_kept_back: number;
@@ -80,9 +80,42 @@ export function sentParts(sent: Sent): string[] {
   return parts;
 }
 
-/** "Names and types sent, no values · 1 column kept back · …", the first letter capitalised. */
+const KIND_WORDS: Record<string, string> = {
+  table: "table",
+  file: "file",
+  flow: "flow",
+  node: "node",
+  namespace: "schema",
+  schedule: "schedule",
+  artifact: "model",
+  dashboard: "dashboard",
+};
+
+const andList = (items: string[]): string =>
+  items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0];
+
+/** "the table sales and the flow Daily sync": each source by kind and name; null when none has a name. */
+function sourcesText(sources: SentSourceSummary[]): string | null {
+  const byKind = new Map<string, string[]>();
+  for (const source of sources) {
+    if (!source.name) continue;
+    const names = byKind.get(source.kind) ?? [];
+    if (!names.includes(source.name)) names.push(source.name);
+    byKind.set(source.kind, names);
+  }
+  const groups = Array.from(byKind, ([kind, names]) => {
+    const word = KIND_WORDS[kind];
+    if (!word) return andList(names);
+    return `the ${names.length === 1 ? word : `${word}s`} ${andList(names)}`;
+  });
+  return groups.length > 0 ? andList(groups) : null;
+}
+
+/** "The table sales: names and types sent, no values · 1 column kept back · …", capitalised. */
 export function sentLine(sent: Sent): string {
-  const line = sentParts(sent).join(" · ");
+  const parts = sentParts(sent).join(" · ");
+  const named = sent.level === "nothing" ? null : sourcesText(sent.sources);
+  const line = named ? `${named}: ${parts}` : parts;
   return line.charAt(0).toUpperCase() + line.slice(1);
 }
 

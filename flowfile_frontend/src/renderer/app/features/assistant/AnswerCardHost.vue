@@ -1,8 +1,5 @@
 <script setup lang="ts">
-// One answer card wherever it is shown, with what the card does: open the flow, run it again, run
-// the answer checked before again as a card of its own, forget, keep a verdict, and start a question
-// a profile suggests. It takes the task and reads no store's card; every change goes out as an event
-// for whoever keeps the task.
+// One answer card and what it does; every change goes out as an event for whoever keeps the task.
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { forgetRecord } from "../../api/ai.api";

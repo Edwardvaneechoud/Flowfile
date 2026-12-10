@@ -8,7 +8,6 @@ import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import authService from "../../services/auth.service";
 import { useAiStore } from "../../stores/ai-store";
-import type { AskTable } from "../../stores/assistant-ask-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useNodeStore } from "../../stores/node-store";
@@ -115,15 +114,6 @@ watch(chips, (current) => aiStore.setPageContext(current), { immediate: true });
 const removeChip = (key: string): void => {
   removed.value = new Set([...removed.value, key]);
 };
-
-// The catalog tables in context are what an ask reads, with the files dropped here.
-const askTables = computed<AskTable[]>(() =>
-  chips.value.flatMap((chip) =>
-    chip.kind === "ref" && chip.refKind === "table"
-      ? [{ key: chip.key, id: Number(chip.id), label: chip.label }]
-      : [],
-  ),
-);
 
 // The chat's sources row; a file dropped on the panel is added there.
 const sources = ref<InstanceType<typeof AskSources> | null>(null);
@@ -521,7 +511,7 @@ const sideLabel = computed(() =>
           <AskSources
             ref="sources"
             :chips="chips"
-            :tables="askTables"
+            :tables="aiStore.contextTables"
             :dropped="dropped"
             :busy="busy"
             :can-add="assistantRoutes"
@@ -563,7 +553,7 @@ const sideLabel = computed(() =>
       :style="snapStyle"
       data-testid="assistant-dock-snap"
     >
-      Release to dock
+      <span class="assistant-dock__snap-label">Release to dock</span>
     </div>
   </template>
 </template>
@@ -697,6 +687,15 @@ const sideLabel = computed(() =>
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   pointer-events: none;
+}
+
+/* Opaque, so the label never mixes with the chat text under it. */
+.assistant-dock__snap-label {
+  padding: var(--spacing-1) var(--spacing-3);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--border-radius-full);
+  background: var(--color-background-primary);
+  box-shadow: var(--shadow-md);
 }
 
 .assistant-dock__header {
