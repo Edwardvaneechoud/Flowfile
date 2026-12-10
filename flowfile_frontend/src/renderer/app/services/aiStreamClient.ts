@@ -824,6 +824,8 @@ export interface RouteRequestBody {
   /** How many catalog tables are in the chat's context; their names never go. */
   sources_in_context?: number;
   page?: PageBody;
+  /** How many nodes are selected in the Designer; never their ids or names. */
+  selected_nodes?: number;
 }
 
 export type RouteVerdict = "chat" | "agent" | "ask";

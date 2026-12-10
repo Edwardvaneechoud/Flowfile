@@ -246,6 +246,7 @@ describe("useAiStore - sendMessage with mode", () => {
       has_flow: true,
       sources_in_context: 0,
       page: { name: null, refs: [] },
+      selected_nodes: 0,
     });
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
@@ -732,6 +733,41 @@ describe("useAiStore - a data question asks the data", () => {
       find_tables: true,
       near: { namespace_id: 3, dashboard_id: 4 },
     });
+  });
+
+  it("tells the router how many nodes are selected and the finder which flow is open, never from a removed chip", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    const nodes = {
+      kind: "nodes" as const,
+      key: "nodes:1:4101,5202",
+      label: "NODECANARY",
+      flowId: 1,
+      nodeIds: [4101, 5202],
+    };
+    store.setPageContext([...FLOW_CONTEXT, nodes]);
+
+    // In the Designer with no table and no file: the finder looks at this flow's tables first.
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("top 10 customers");
+    const routed = mockSymbols.routeMessage.mock.calls[0][0];
+    expect(routed.selected_nodes).toBe(2);
+    expect(JSON.stringify(routed)).not.toMatch(/NODECANARY|4101|5202/);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [],
+      find_tables: true,
+      near: { namespace_id: null, dashboard_id: null, flow_id: 1 },
+    });
+
+    // Both chips removed: no nodes counted and nothing to look near.
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("top 10 customers");
+    expect(mockSymbols.routeMessage.mock.calls[1][0].selected_nodes).toBe(0);
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({ find_tables: true });
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).not.toHaveProperty("near");
   });
 });
 

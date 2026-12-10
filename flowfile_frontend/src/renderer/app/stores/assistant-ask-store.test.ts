@@ -1,14 +1,14 @@
-// `useAssistantAskStore`: the newest question's answer is the one shown, clear stops following, two
-// tasks are followed apart, and a new question follows the answer shown only over its own sources.
+// `useAssistantAskStore`: two tasks are followed apart, a question's sources are the page's tables,
+// the picked ones and the files, and a new question follows an answer only over its own sources.
 
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantTask } from "../api/assistant.api";
 
-const mocks = vi.hoisted(() => ({ ask: vi.fn(), task: vi.fn() }));
+const mocks = vi.hoisted(() => ({ task: vi.fn() }));
 
 vi.mock("../api/assistant.api", () => ({
-  AssistantApi: { ask: mocks.ask, task: mocks.task },
+  AssistantApi: { task: mocks.task },
 }));
 vi.mock("../api/fileManager.api", () => ({ FileManagerApi: { uploadFile: vi.fn() } }));
 vi.mock("./assistant-requests", () => ({
@@ -16,15 +16,6 @@ vi.mock("./assistant-requests", () => ({
 }));
 
 import { followsAnswer, useAssistantAskStore } from "./assistant-ask-store";
-
-const body = (question: string) => ({
-  question,
-  files: ["/data/sales.csv"],
-  table_ids: [],
-  send_values: true,
-  provider: "openai",
-  model: null,
-});
 
 const task = (id: string, status: AssistantTask["status"]): AssistantTask =>
   ({
@@ -36,7 +27,6 @@ const task = (id: string, status: AssistantTask["status"]): AssistantTask =>
 
 beforeEach(() => {
   setActivePinia(createPinia());
-  mocks.ask.mockReset();
   mocks.task.mockReset();
 });
 
@@ -45,25 +35,6 @@ afterEach(() => {
 });
 
 describe("useAssistantAskStore", () => {
-  it("shows the newest question's answer, never an older one that started late", async () => {
-    let startFirst: (value: { id: string }) => void = () => undefined;
-    mocks.ask
-      .mockImplementationOnce(() => new Promise((resolve) => (startFirst = resolve)))
-      .mockResolvedValueOnce({ id: "second" });
-    mocks.task.mockImplementation(async (id: string) => task(id, "done"));
-    const store = useAssistantAskStore();
-
-    const first = store.ask(body("Which city sold the most?"));
-    await store.ask(body("Which month sold the most?"));
-    expect(store.task?.id).toBe("second");
-
-    startFirst({ id: "first" });
-    await first;
-    expect(store.task?.id).toBe("second");
-    expect(mocks.task).not.toHaveBeenCalledWith("first");
-    expect(store.waiting).toBe(false);
-  });
-
   it("asks over the page's table and the picked ones, each once, beside the files", () => {
     const store = useAssistantAskStore();
     store.files = [{ name: "sales.csv", path: "/data/sales.csv" }];
@@ -77,25 +48,6 @@ describe("useAssistantAskStore", () => {
 
     store.removeTable("picked:table:7");
     expect(store.sourcesWith(page).table_ids).toEqual([3]);
-  });
-
-  it("stops following a running answer once cleared", async () => {
-    vi.useFakeTimers();
-    mocks.ask.mockResolvedValue({ id: "a" });
-    mocks.task.mockImplementation(async (id: string) => task(id, "running"));
-    const store = useAssistantAskStore();
-
-    const asked = store.ask(body("Which city sold the most?"));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(store.task?.id).toBe("a");
-    expect(mocks.task).toHaveBeenCalledTimes(1);
-
-    store.clear();
-    await vi.advanceTimersByTimeAsync(5000);
-    await asked;
-    expect(mocks.task).toHaveBeenCalledTimes(1);
-    expect(store.task).toBeNull();
-    expect(store.waiting).toBe(false);
   });
 
   it("follows two tasks at once, each to its own end", async () => {

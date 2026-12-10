@@ -266,11 +266,12 @@ export const useAiStore = defineStore("ai", () => {
       )
       .slice(0, MAX_PAGE_REFS),
   }));
-  // Where an ask that finds its own tables looks first: the page's schema or dashboard.
+  // Where an ask that finds its own tables looks first: the page's schema, dashboard or open flow.
   const nearOnPage = (): NonNullable<AskBody["near"]> | null => {
     const idOf = (kind: PageRefKind): number | null =>
       page.value.refs.find((r) => r.kind === kind)?.id ?? null;
     const near = { namespace_id: idOf("namespace"), dashboard_id: idOf("dashboard") };
+    if (contextFlowId.value !== null) return { ...near, flow_id: contextFlowId.value };
     return near.namespace_id === null && near.dashboard_id === null ? null : near;
   };
 
@@ -1036,8 +1037,8 @@ export const useAiStore = defineStore("ai", () => {
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
    * follows the card before it when the router says the message changes that answer and the sources
    * shown are that answer's own or none are, else reads the files and tables in the sources, else
-   * lets the assistant find a table, first near the page's schema or dashboard. False when the chat
-   * should answer instead: no model for the ask, or core does not answer asks here (404).
+   * lets the assistant find a table, first near the page's schema, dashboard or open flow. False
+   * when the chat should answer instead: no model for the ask, or core does not answer asks here (404).
    */
   const _askFromChat = async (
     text: string,
@@ -1222,6 +1223,7 @@ export const useAiStore = defineStore("ai", () => {
           has_flow: hasFlow,
           sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
           page: page.value,
+          selected_nodes: contextNodeIds.value.length,
         });
         if (
           result.verdict === "agent" &&

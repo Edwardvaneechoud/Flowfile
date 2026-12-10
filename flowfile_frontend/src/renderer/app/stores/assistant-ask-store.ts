@@ -1,15 +1,8 @@
-// The assistant's tasks followed by id, each until it ends, so cards anywhere can show them; the
-// one answer or profile the Ask tab's card shows; and the files dropped on the dock and the catalog
-// tables picked there as the question's sources. Kept outside the dock so closing it loses none
-// of them.
+// The assistant's tasks followed by id, so cards anywhere can show them, and the question's files
+// and picked tables. Kept outside the dock so closing it loses none of them.
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
-import {
-  AssistantApi,
-  type AskBody,
-  type AssistantTask,
-  type ProfileBody,
-} from "../api/assistant.api";
+import { ref } from "vue";
+import { AssistantApi, type AssistantTask } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { failureLine } from "./assistant-requests";
@@ -119,97 +112,24 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     return null;
   };
 
-  // The Ask tab's card: one task of the map, by id.
-  const shownId = ref<string | null>(null);
-  const task = computed(() => (shownId.value ? (tasks.value[shownId.value] ?? null) : null));
-  // The answer the person checked before, run again from the card shown, as a card of its own.
-  const checked = ref<AssistantTask | null>(null);
-  const error = ref<string | null>(null);
-  const sending = ref(false);
-  const files = ref<AskFile[]>([]);
-  // Moves on every new task shown, so a late start for the one before is dropped.
-  let turn = 0;
-
-  const waiting = computed(() => sending.value || (task.value !== null && !ended(task.value)));
-
-  const stopShown = (): void => {
-    if (shownId.value) unfollow(shownId.value);
-    shownId.value = null;
-  };
-
-  const showFollowed = async (id: string, mine: number): Promise<void> => {
-    shownId.value = id;
-    const failed = await followTask(id);
-    if (mine === turn && failed) error.value = failed;
-  };
-
-  const begin = async (send: () => Promise<{ id: string }>, failure: string): Promise<void> => {
-    const mine = ++turn;
-    stopShown();
-    error.value = null;
-    checked.value = null;
-    sending.value = true;
-    try {
-      const started = await send();
-      if (mine !== turn) return;
-      sending.value = false;
-      await showFollowed(started.id, mine);
-    } catch (err) {
-      if (mine === turn) error.value = failureLine(err, failure);
-    } finally {
-      if (mine === turn) sending.value = false;
-    }
-  };
-
-  const ask = (body: AskBody): Promise<void> =>
-    begin(() => AssistantApi.ask(body), "The question could not be sent.");
-
-  /** "What's in this table?": a profile of one file or table, followed like an answer. */
-  const profile = (body: ProfileBody): Promise<void> =>
-    begin(() => AssistantApi.profile(body), "The profile could not be started.");
-
-  const show = async (id: string): Promise<void> => {
-    const mine = ++turn;
-    if (shownId.value !== id) stopShown();
-    error.value = null;
-    sending.value = false;
-    checked.value = null;
-    await showFollowed(id, mine);
-  };
-
-  const clear = (): void => {
-    turn++;
-    stopShown();
-    checked.value = null;
-    error.value = null;
-    sending.value = false;
-  };
-
-  /** A forgotten answer leaves every card; the other card, if one is shown, stays. */
+  /** A forgotten answer leaves every card. */
   const forgot = (id: string): void => {
     unfollow(id);
     const rest = { ...tasks.value };
     delete rest[id];
     tasks.value = rest;
-    if (checked.value?.id === id) checked.value = null;
-    if (shownId.value === id) {
-      turn++;
-      shownId.value = null;
-      error.value = null;
-      sending.value = false;
-    }
   };
 
+  const files = ref<AskFile[]>([]);
   const uploading = ref(0);
 
   /**
    * Upload a file dropped or picked on the dock and offer it as a source of the question. Answers
-   * the line it left in `error` when the file could not be added, else null.
+   * the line to show when the file could not be added, else null.
    */
   const upload = async (file: File): Promise<string | null> => {
     if (!ASK_SUFFIXES.some((suffix) => file.name.toLowerCase().endsWith(suffix))) {
-      error.value = `${file.name} is not a CSV, Excel or Parquet file.`;
-      return error.value;
+      return `${file.name} is not a CSV, Excel or Parquet file.`;
     }
     uploading.value++;
     try {
@@ -219,8 +139,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       }
       return null;
     } catch (err) {
-      error.value = failureLine(err, `${file.name} could not be uploaded.`);
-      return error.value;
+      return failureLine(err, `${file.name} could not be uploaded.`);
     } finally {
       uploading.value--;
     }
@@ -253,18 +172,9 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     putTask,
     followTask,
     unfollow,
-    task,
-    checked,
-    error,
-    sending,
-    waiting,
     files,
     uploading,
     pickedTables,
-    ask,
-    profile,
-    show,
-    clear,
     forgot,
     upload,
     removeFile,
