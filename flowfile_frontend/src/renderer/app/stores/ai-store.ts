@@ -27,7 +27,6 @@ import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClie
 import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
-import { sourcesOf } from "../features/assistant/answerCard";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
@@ -104,8 +103,9 @@ export interface ChatMessage {
 export const ANSWER_GONE = "This answer is no longer kept.";
 export const ANSWER_STOPPED = "Stopped waiting for this answer.";
 const ANSWER_READING = "Reading the answer…";
-// What the router reads for an answer: that the data answered, never a table, a column or a value.
+// What the router reads for an answer or a profile: never a table, a column or a value.
 const ANSWERED_FROM_DATA = "I answered that from the data.";
+const PROFILED_DATA = "I showed what the data holds.";
 
 // What a page may name, as core reads it: these kinds, a positive id, at most eight.
 const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
@@ -128,21 +128,36 @@ const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
 const isNotFound = (err: unknown): boolean =>
   (err as { response?: { status?: number } } | null)?.response?.status === 404;
 
+/** Whether a task's sources kept no column back; a task that does not say counts as one that did. */
+const keptNoColumnBack = (task: AssistantTask): boolean => {
+  const sources = task.sent?.sources;
+  if (!sources) return false;
+  return (task.sent?.columns_kept_back ?? 0) === 0 && sources.every((s) => !s.columns_kept_back);
+};
+
 /**
- * What a later request sends for an answer card: its sentence only when values may go to that
- * model, else one line naming the tables it read; to the router only that the data answered.
- * Nothing for a card without an answer.
+ * What a later request sends for a card: one value-free line naming the tables it read, and the
+ * answer's sentence or the profile's summary instead of it only when values may go to that model and
+ * no source kept a column back; to the router a line with no name. Nothing for a card without one.
  */
 export function askTurnText(
   task: AssistantTask | undefined,
   mayCarryValues: boolean,
   forRouter: boolean,
 ): string {
-  if (!isAnswer(task)) return "";
-  if (forRouter) return ANSWERED_FROM_DATA;
-  if (mayCarryValues && task.sentence) return task.sentence;
-  const names = task.tables.flatMap((t) => (t.name ? [t.name] : []));
-  return names.length > 0 ? `I answered that from ${names.join(", ")}.` : ANSWERED_FROM_DATA;
+  if (!task || task.status !== "done" || task.outcome !== "answer") return "";
+  if (task.kind !== "ask" && task.kind !== "profile") return "";
+  const answer = task.kind === "ask";
+  if (forRouter) return answer ? ANSWERED_FROM_DATA : PROFILED_DATA;
+  const withValues = mayCarryValues && keptNoColumnBack(task);
+  const names = task.tables.flatMap((t) => (t.name ? [t.name] : [])).join(", ");
+  if (answer) {
+    if (withValues && task.sentence) return task.sentence;
+    return names ? `I answered that from ${names}.` : ANSWERED_FROM_DATA;
+  }
+  const line = names ? `I showed what ${names} holds.` : PROFILED_DATA;
+  const summary = withValues ? task.summary?.text : undefined;
+  return summary ? `${line} ${summary}` : line;
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
@@ -255,6 +270,11 @@ export const useAiStore = defineStore("ai", () => {
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
   const chatSources = computed<AskSources>(() => asks.sourcesWith(contextTables.value));
+  // Files and tables added by hand go when the page changes, as removed chips come back then.
+  watch(
+    () => route?.fullPath,
+    () => asks.clearAdded(),
+  );
   // The page a chat or router request names: the route and its chips by kind and id, never a label.
   const page = computed<PageBody>(() => ({
     name: typeof route?.name === "string" ? route.name : null,
@@ -355,6 +375,8 @@ export const useAiStore = defineStore("ai", () => {
   let activeAbort: AbortController | null = null;
   // The ask the chat is waiting on; Stop ends the wait, the task runs on in core.
   let activeAsk: { taskId: string | null; stopped: boolean } | null = null;
+  // The waiting bubble while the router is asked; Stop takes it out of the trail.
+  let routingId: number | null = null;
 
   // Track the IMMEDIATELY previous interaction kind so
   // ``_dispatchPromotedAgent`` can decide whether to skip the plan
@@ -547,6 +569,11 @@ export const useAiStore = defineStore("ai", () => {
       activeAbort.abort();
       activeAbort = null;
     }
+    if (routingId !== null) {
+      const waiting = routingId;
+      routingId = null;
+      messages.value = messages.value.filter((m) => m.id !== waiting);
+    }
     if (activeAsk !== null) {
       const taskId = activeAsk.taskId;
       activeAsk.stopped = true;
@@ -699,15 +726,17 @@ export const useAiStore = defineStore("ai", () => {
   const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
 
   /** The earlier turns a request may carry, as it sends them: settled, non-empty ones; of the replies,
-   * one written with values only when the switch is on or the request goes to the on-device model,
-   * which keeps them on this computer; any other reply only if written with no values. An answer card
-   * goes as `askTurnText` says, and to the router (`forRouter`) without a name. */
+   * one written with values only when values may go to that model (core's `may_send_values`: the
+   * server allows them, and the switch is on or the model is the on-device one); any other reply only
+   * if written with no values. A card goes as `askTurnText` says, and to the router (`forRouter`)
+   * without a name. */
   const _trailFor = (
     sendValues: boolean,
     provider: string | null,
     forRouter = false,
   ): { role: ChatRole; content: string }[] => {
-    const mayCarryValues = sendValues || provider === LOCAL_PROVIDER_ID;
+    const mayCarryValues =
+      settings.sendDataAllowed && (sendValues || provider === LOCAL_PROVIDER_ID);
     const turns: { role: ChatRole; content: string }[] = [];
     for (const m of messages.value) {
       if (m.pending) continue;
@@ -977,13 +1006,13 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /**
-   * Puts a card in the trail and follows the task `start` begins until it ends. With `fallBack`, a
-   * 404 (core answers no asks here) takes the card out again and answers false, so the chat answers.
+   * Puts a card in the trail and follows the task `start` begins until it ends. A call that fails,
+   * a 404 included, shows its sentence on the card.
    */
   const _cardFrom = async (
     start: () => Promise<{ id: string }>,
     failure: string,
-    opts: { fallBack?: boolean; showsQuestion?: boolean } = {},
+    opts: { showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
     messages.value.push({
       id: nextMessageId(),
@@ -1006,11 +1035,6 @@ export const useAiStore = defineStore("ai", () => {
     } catch (err) {
       if (mine.stopped) return true;
       activeAsk = null;
-      if (opts.fallBack && isNotFound(err)) {
-        messages.value = messages.value.filter((m) => m.id !== card.id);
-        streamingState.value = "idle";
-        return false;
-      }
       const message = aiErrorText(err, failure);
       card.pending = false;
       card.error = message;
@@ -1037,8 +1061,9 @@ export const useAiStore = defineStore("ai", () => {
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
    * follows the card before it when the router says the message changes that answer and the sources
    * shown are that answer's own or none are, else reads the files and tables in the sources, else
-   * lets the assistant find a table, first near the page's schema, dashboard or open flow. False
-   * when the chat should answer instead: no model for the ask, or core does not answer asks here (404).
+   * lets the assistant find a table, first near the page's schema, dashboard or open flow. A
+   * follow-up names no source: core takes the followed answer's. False when there is no model for
+   * the ask, so the chat answers instead.
    */
   const _askFromChat = async (
     text: string,
@@ -1057,7 +1082,7 @@ export const useAiStore = defineStore("ai", () => {
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question: text,
-      ...(followed ? sourcesOf(followed) : sources),
+      ...(followed ? { files: [], table_ids: [] } : sources),
       send_values,
       provider,
       model,
@@ -1065,9 +1090,7 @@ export const useAiStore = defineStore("ai", () => {
       find_tables: findTables,
       ...(near ? { near } : {}),
     };
-    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
-      fallBack: true,
-    });
+    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.");
   };
 
   // The one file or table in the sources, as a profile names it; null for none or several.
@@ -1082,7 +1105,7 @@ export const useAiStore = defineStore("ai", () => {
   /** The profile's card in the trail, on the ask's model; false when there is no model for it. */
   const _profileCard = async (
     source: Pick<ProfileBody, "file" | "table_id">,
-    opts: { fallBack?: boolean; showsQuestion?: boolean },
+    opts: { showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     if (provider === null) return false;
@@ -1168,18 +1191,14 @@ export const useAiStore = defineStore("ai", () => {
     // chat trail while the classifier round-trip is in flight (~800 ms
     // p50 / ~1500 ms p95). Without optimistic push the user sees their
     // input vanish during the routing await — feels like a UI glitch.
-    //
-    // The ``agentModeAccepted`` short-circuit takes precedence over
-    // the user's ``mode`` choice: with the page's flow, every send after
-    // "Continue as agent" goes straight to the agent. Otherwise the router
-    // is asked in Auto-agent and Chat mode, with or without a flow and for
-    // every provider; ``"agent"`` mode never reaches here (AiAssistant.vue's
-    // handleSend), except for the local model, which then stays chat.
-    // Only Auto-agent with the page's flow promotes to the agent, never
-    // the local model (no function calling on a 1.5B model).
+    // The router is asked only where its answer can change what happens: an ask, or the agent.
     const hasFlow = contextFlowId.value !== null;
     const goesToAgent = agentModeAccepted.value && hasFlow && !settings.isLocalSelected;
-    const wantsClassification = !goesToAgent && (mode.value === "auto" || mode.value === "chat");
+    const agentPossible = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
+    const wantsClassification =
+      !goesToAgent &&
+      (mode.value === "auto" || mode.value === "chat") &&
+      (authService.isInDesktopMode() || agentPossible);
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
     const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
@@ -1209,44 +1228,63 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     if (wantsClassification) {
-      // The classifier is fail-quiet (any timeout / parse error / provider
-      // hiccup collapses to verdict "chat" server-side) so a transient
-      // backend failure can't block the chat dispatch — the catch below
-      // handles outright network errors the same way.
+      // While the router is asked the chat shows it is working; Stop or a trail swap ends the wait.
+      const waiting: ChatMessage = {
+        id: nextMessageId(),
+        createdAt: Date.now(),
+        role: "assistant",
+        content: "",
+        pending: true,
+      };
+      messages.value.push(waiting);
+      routingId = waiting.id;
+      streamingState.value = "streaming";
+      streamError.value = null;
+      const routing = new AbortController();
+      activeAbort = routing;
+      let result: Awaited<ReturnType<typeof routeMessage>> | null = null;
       try {
-        const result = await routeMessage({
-          message: text,
-          provider: routePick.provider ?? chatPick.provider,
-          model: routePick.provider ? routePick.model : chatPick.model,
-          send_values: routePick.send_values,
-          history: classifierHistory.length > 0 ? classifierHistory : undefined,
-          has_flow: hasFlow,
-          sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
-          page: page.value,
-          selected_nodes: contextNodeIds.value.length,
-        });
-        if (
-          result.verdict === "agent" &&
-          mode.value === "auto" &&
-          hasFlow &&
-          !settings.isLocalSelected
-        ) {
-          await _dispatchPromotedAgent(text, result.reason);
-          return;
-        }
-        // Core answers asks on a desktop only. "What does it hold?" over one source is its profile.
-        if (result.verdict === "ask" && authService.isInDesktopMode()) {
-          const one = result.profile ? _oneSource() : null;
-          const answered = one
-            ? await _profileCard(one, { fallBack: true })
-            : await _askFromChat(text, result.follow, previous);
-          if (answered) return;
-        }
+        result = await routeMessage(
+          {
+            message: text,
+            provider: routePick.provider ?? chatPick.provider,
+            model: routePick.provider ? routePick.model : chatPick.model,
+            send_values: routePick.send_values,
+            history: classifierHistory.length > 0 ? classifierHistory : undefined,
+            has_flow: hasFlow,
+            sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
+            page: page.value,
+            selected_nodes: contextNodeIds.value.length,
+          },
+          routing.signal,
+        );
       } catch (err) {
-        // Network error / 401 / 503: silently fall through to chat dispatch.
-        // The user gets their message answered as chat — better than a
-        // cryptic toast about a routing decision they didn't ask for.
-        console.warn("ai-store: /ai/route failed, falling back to chat", err);
+        // A failed call (network, 401, 503) is answered as chat, as core does with its own failures.
+        if (!routing.signal.aborted) {
+          console.warn("ai-store: /ai/route failed, falling back to chat", err);
+        }
+      }
+      if (routing.signal.aborted) return;
+      activeAbort = null;
+      routingId = null;
+      messages.value = messages.value.filter((m) => m.id !== waiting.id);
+      streamingState.value = "idle";
+      if (
+        result?.verdict === "agent" &&
+        mode.value === "auto" &&
+        hasFlow &&
+        !settings.isLocalSelected
+      ) {
+        await _dispatchPromotedAgent(text, result.reason);
+        return;
+      }
+      // Core answers asks on a desktop only. "What does it hold?" over one source is its profile.
+      if (result?.verdict === "ask" && authService.isInDesktopMode()) {
+        const one = result.profile ? _oneSource() : null;
+        const answered = one
+          ? await _profileCard(one)
+          : await _askFromChat(text, result.follow, previous);
+        if (answered) return;
       }
     }
 

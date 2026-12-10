@@ -1,5 +1,4 @@
-// `useAssistantAskStore`: two tasks are followed apart, a question's sources are the page's tables,
-// the picked ones and the files, and a new question follows an answer only over its own sources.
+// `useAssistantAskStore`: tasks followed apart, a question's sources, and when a question follows.
 
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

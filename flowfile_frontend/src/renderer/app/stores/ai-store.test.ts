@@ -1,5 +1,7 @@
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp, nextTick, reactive } from "vue";
+import { routeLocationKey, type RouteLocationNormalizedLoaded } from "vue-router";
 import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 
 const mockSymbols = vi.hoisted(() => {
@@ -167,7 +169,7 @@ vi.mock("../api/assistant.api", () => ({
 }));
 
 import { useAiSettingsStore } from "./ai-settings-store";
-import { useAiStore, type ChatMessage } from "./ai-store";
+import { askTurnText, useAiStore, type ChatMessage } from "./ai-store";
 import { useAssistantAskStore } from "./assistant-ask-store";
 import type { AssistantTask } from "../api/assistant.api";
 
@@ -236,18 +238,21 @@ describe("useAiStore - sendMessage with mode", () => {
     await store.sendMessage("add a group_by node grouping by status");
 
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.routeMessage).toHaveBeenCalledWith({
-      message: "add a group_by node grouping by status",
-      provider: "anthropic",
-      model: "claude-sonnet-4-6",
-      send_values: true,
-      // First send of the session — no prior turns, so `history` is omitted.
-      history: undefined,
-      has_flow: true,
-      sources_in_context: 0,
-      page: { name: null, refs: [] },
-      selected_nodes: 0,
-    });
+    expect(mockSymbols.routeMessage).toHaveBeenCalledWith(
+      {
+        message: "add a group_by node grouping by status",
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        send_values: true,
+        // First send of the session — no prior turns, so `history` is omitted.
+        history: undefined,
+        has_flow: true,
+        sources_in_context: 0,
+        page: { name: null, refs: [] },
+        selected_nodes: 0,
+      },
+      expect.any(AbortSignal),
+    );
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -351,14 +356,19 @@ describe("useAiStore - sendMessage with mode", () => {
     // *nothing* in the chat trail for the classifier latency (~800 ms
     // p50 / ~1500 ms p95). Mirror the agent-mode dispatch's existing
     // posture: push the message first, then route, then dispatch.
-    let captureSnapshot: { messageCount: number; lastContent: string | undefined } | null = null;
+    let captureSnapshot: {
+      messageCount: number;
+      userContent: string | undefined;
+      waiting: boolean | undefined;
+    } | null = null;
     mockSymbols.routeMessage.mockImplementation(async () => {
       // Inspect the store at the moment the classifier round-trip is in
-      // flight — the user's message must already be visible.
+      // flight — the user's message must already be visible, under a waiting bubble.
       const snapshot = useAiStore();
       captureSnapshot = {
         messageCount: snapshot.messages.length,
-        lastContent: snapshot.messages[snapshot.messages.length - 1]?.content,
+        userContent: snapshot.messages[0]?.content,
+        waiting: snapshot.messages[snapshot.messages.length - 1]?.pending,
       };
       return {
         verdict: "agent",
@@ -375,9 +385,11 @@ describe("useAiStore - sendMessage with mode", () => {
     await store.sendMessage("add a sort node");
 
     expect(captureSnapshot).not.toBeNull();
-    expect(captureSnapshot!.messageCount).toBe(1);
-    expect(captureSnapshot!.lastContent).toBe("add a sort node");
-    // Promoted-agent dispatch must NOT push a duplicate user message.
+    expect(captureSnapshot!.messageCount).toBe(2);
+    expect(captureSnapshot!.userContent).toBe("add a sort node");
+    expect(captureSnapshot!.waiting).toBe(true);
+    // Promoted-agent dispatch must NOT push a duplicate user message, and the waiting bubble is gone.
+    expect(store.messages).toHaveLength(1);
     const userMessages = store.messages.filter((m) => m.role === "user");
     expect(userMessages).toHaveLength(1);
     expect(userMessages[0].content).toBe("add a sort node");
@@ -407,7 +419,8 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(store.messages).toHaveLength(2);
   });
 
-  it("asks /ai/route in Chat mode too, and never promotes to the agent there", async () => {
+  it("asks /ai/route in Chat mode on a desktop, never promotes to the agent there, and asks nothing in Chat mode on a server", async () => {
+    mockSymbols.desktop.on = true;
     mockSymbols.routeMessage.mockResolvedValue({
       verdict: "agent",
       kind: "build",
@@ -426,9 +439,15 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+
+    mockSymbols.desktop.on = false;
+    await store.sendMessage("what does a sort do?");
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
   });
 
-  it("asks /ai/route with no flow in context and says so", async () => {
+  it("asks /ai/route on a desktop with no flow in context and says so", async () => {
+    mockSymbols.desktop.on = true;
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
@@ -438,6 +457,7 @@ describe("useAiStore - sendMessage with mode", () => {
 
     expect(mockSymbols.routeMessage).toHaveBeenCalledWith(
       expect.objectContaining({ has_flow: false, sources_in_context: 0 }),
+      expect.any(AbortSignal),
     );
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
   });
@@ -470,6 +490,39 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
     expect(store.promotionBanner).toBeNull();
+  });
+
+  it("shows it is working while the router is asked, takes no second send, and Stop ends the wait", async () => {
+    let routed: AbortSignal | undefined;
+    mockSymbols.routeMessage.mockImplementation(
+      (_body: unknown, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          routed = signal;
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("The router was stopped.", "AbortError")),
+          );
+        }),
+    );
+    const store = _withProvider();
+
+    const first = store.sendMessage("how many orders?");
+    expect(store.isStreaming).toBe(true);
+    expect(store.messages[store.messages.length - 1]).toMatchObject({
+      role: "assistant",
+      pending: true,
+    });
+
+    await store.sendMessage("how many orders?");
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
+    expect(store.messages.filter((m) => m.role === "user")).toHaveLength(1);
+
+    store.abortStream();
+    await first;
+    expect(routed?.aborted).toBe(true);
+    expect(store.isStreaming).toBe(false);
+    expect(store.messages.map((m) => m.content)).toEqual(["how many orders?"]);
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
   });
 
   it("does not call /ai/route or dispatch when no provider is selected", async () => {
@@ -575,9 +628,11 @@ describe("useAiStore - a data question asks the data", () => {
     expect(JSON.stringify(mockSymbols.routeMessage.mock.calls[1][0])).not.toMatch(
       /shop\.sales\.orders|SENTCANARY/,
     );
+    // A follow-up names no source of its own: core takes the followed answer's.
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
       follows: "t1",
-      table_ids: [7],
+      files: [],
+      table_ids: [],
       find_tables: false,
     });
 
@@ -599,17 +654,78 @@ describe("useAiStore - a data question asks the data", () => {
     expect(sent).toContain("I answered that from shop.sales.orders.");
     expect(sent).not.toContain("SENTCANARY");
 
-    // Where core answers no asks (404), and off a desktop, the chat answers.
-    mockSymbols.assistantAsk.mockRejectedValueOnce({ response: { status: 404 } });
+    // A 404 from the ask shows its sentence on the card; the chat does not answer in its place.
+    mockSymbols.assistantAsk.mockRejectedValueOnce({
+      response: { status: 404, data: { detail: "Catalog table not found" } },
+    });
     mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
     await store.sendMessage("How much did we sell?");
-    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
-    expect(store.messages.filter((m) => m.askTaskId !== undefined)).toHaveLength(3);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
+    const cards = store.messages.filter((m) => m.askTaskId !== undefined);
+    expect(cards).toHaveLength(4);
+    expect(cards[3].error).toBe("Catalog table not found");
+
+    // Off a desktop with no flow the router is not asked and the chat answers.
     mockSymbols.desktop.on = false;
-    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
     await store.sendMessage("How much did we sell?");
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(5);
     expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(4);
-    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(3);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds a card's sentence back when a source kept a column back, and from the on-device model when the server's switch is off", async () => {
+    const source = {
+      name: "shop.sales.orders",
+      columns: [],
+      rows_sampled: 0,
+      columns_kept_back: 0,
+      facts: 0,
+    };
+    const shown = { ...answered("t1"), sent: { sources: [source] } } as AssistantTask;
+    const keptSent = { sources: [{ ...source, columns_kept_back: 1 }] };
+    expect(askTurnText(shown, true, false)).toContain("SENTCANARY");
+    expect(askTurnText({ ...shown, sent: keptSent }, true, false)).toBe(
+      "I answered that from shop.sales.orders.",
+    );
+    // A profile: the value-free line always, its summary under the same rule, nothing named to the router.
+    const profile = {
+      ...shown,
+      kind: "profile",
+      summary: { text: "SUMCANARY", model_written: true },
+    } as AssistantTask;
+    expect(askTurnText(profile, true, false)).toBe(
+      "I showed what shop.sales.orders holds. SUMCANARY",
+    );
+    expect(askTurnText({ ...profile, sent: keptSent }, true, false)).toBe(
+      "I showed what shop.sales.orders holds.",
+    );
+    expect(askTurnText(profile, true, true)).toBe("I showed what the data holds.");
+
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setMode("chat");
+    const settings = useAiSettingsStore();
+    settings.selectedProvider = "local";
+    settings.selectedModel = "qwen-4b";
+    useAssistantAskStore().putTask(shown);
+    const trail = (): ChatMessage[] => [
+      { id: 1, createdAt: 1, role: "user", content: "How much did we sell?" },
+      { id: 2, createdAt: 2, role: "assistant", content: "", askTaskId: "t1" },
+    ];
+    store.messages = trail();
+    await store.sendMessage("why?");
+    expect(JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].messages)).toContain(
+      "SENTCANARY",
+    );
+
+    settings.sendDataAllowed = false;
+    store.messages = trail();
+    await store.sendMessage("why?");
+    const sent = JSON.stringify(mockSymbols.streamChat.mock.calls[1][0].messages);
+    expect(sent).toContain("I answered that from shop.sales.orders.");
+    expect(sent).not.toContain("SENTCANARY");
   });
 
   it("asks over the files and picked tables too, and profiles the one source without the router", async () => {
@@ -768,6 +884,26 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.routeMessage.mock.calls[1][0].selected_nodes).toBe(0);
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({ find_tables: true });
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).not.toHaveProperty("near");
+  });
+});
+
+describe("useAiStore - added sources belong to the page", () => {
+  it("clears the files and tables added by hand when the page changes", async () => {
+    const where = reactive({ fullPath: "/main/catalog?tableId=7", name: "catalog" });
+    const app = createApp({});
+    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    useAiStore();
+    const asks = useAssistantAskStore();
+    asks.addTable({ key: "picked:table:9", id: 9, label: "shop.sales.customers" });
+    asks.files = [{ name: "a.csv", path: "/data/a.csv" }];
+
+    where.fullPath = "/main/catalog?tableId=8";
+    await nextTick();
+    expect(asks.pickedTables).toEqual([]);
+    expect(asks.files).toEqual([]);
   });
 });
 

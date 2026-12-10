@@ -1,5 +1,4 @@
-// The assistant's tasks followed by id, so cards anywhere can show them, and the question's files
-// and picked tables. Kept outside the dock so closing it loses none of them.
+// The assistant's tasks followed by id, and the files and tables added to the page's sources.
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { AssistantApi, type AssistantTask } from "../api/assistant.api";
@@ -122,6 +121,8 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
 
   const files = ref<AskFile[]>([]);
   const uploading = ref(0);
+  // Moves on each page change, so an upload that ends on another page adds nothing there.
+  let page = 0;
 
   /**
    * Upload a file dropped or picked on the dock and offer it as a source of the question. Answers
@@ -131,10 +132,11 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     if (!ASK_SUFFIXES.some((suffix) => file.name.toLowerCase().endsWith(suffix))) {
       return `${file.name} is not a CSV, Excel or Parquet file.`;
     }
+    const addedOn = page;
     uploading.value++;
     try {
       const saved = await FileManagerApi.uploadFile(file, undefined, { unique: true });
-      if (!files.value.some((f) => f.path === saved.filepath)) {
+      if (addedOn === page && !files.value.some((f) => f.path === saved.filepath)) {
         files.value = [...files.value, { name: saved.filename, path: saved.filepath }];
       }
       return null;
@@ -167,6 +169,13 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     table_ids: askTablesWith(pageTables, pickedTables.value).map((t) => t.id),
   });
 
+  /** The files and tables added by hand belong to the page they were added on: a page change clears them. */
+  const clearAdded = (): void => {
+    page++;
+    files.value = [];
+    pickedTables.value = [];
+  };
+
   return {
     tasks,
     putTask,
@@ -181,5 +190,6 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     addTable,
     removeTable,
     sourcesWith,
+    clearAdded,
   };
 });
