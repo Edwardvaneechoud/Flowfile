@@ -1,13 +1,37 @@
 <script setup lang="ts">
-// "Add a table" in the dock: a searchable list of the catalog tables the person may read, each
-// named catalog.schema.table. A pick adds the table and keeps the list open for the next.
+// "Add a table" in the dock, and the table an answer card asks for: a searchable list of the catalog
+// tables the person may read, each named catalog.schema.table. A pick adds the table and keeps the
+// list open for the next.
 import { computed, onMounted, ref } from "vue";
 import type { AskTable } from "../../stores/assistant-ask-store";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
 import { isHubRow } from "../../views/CatalogView/hubRows";
+import { pickerOrder } from "./answerCard";
 
-const props = defineProps<{ takenIds: number[]; full: boolean; maxSources: number }>();
+const props = withDefaults(
+  defineProps<{
+    takenIds: number[];
+    full: boolean;
+    maxSources: number;
+    // The Done link that closes the list; Escape closes it either way.
+    showDone?: boolean;
+    autofocus?: boolean;
+    // Something is being answered, so no row can be picked.
+    disabled?: boolean;
+    // The schemas whose tables are listed first.
+    firstSchemaIds?: number[];
+    // The search field's name, which tells this list from another one shown at the same time.
+    label?: string;
+  }>(),
+  {
+    showDone: true,
+    autofocus: true,
+    disabled: false,
+    firstSchemaIds: () => [],
+    label: "Find a table",
+  },
+);
 const emit = defineEmits<{
   (e: "pick", table: AskTable): void;
   (e: "close"): void;
@@ -22,7 +46,7 @@ const loading = ref(false);
 const searchInput = ref<HTMLInputElement | null>(null);
 
 onMounted(async () => {
-  searchInput.value?.focus();
+  if (props.autofocus) searchInput.value?.focus();
   if (catalogStore.allTables.length > 0) return;
   loading.value = true;
   try {
@@ -37,10 +61,12 @@ const nameOf = (table: CatalogTable): string =>
 
 // A hub's rows are read by that hub, so the ask on this machine cannot take them.
 const tables = computed(() =>
-  catalogStore.allTables
-    .filter((table) => !isHubRow(table))
-    .map((table) => ({ table, name: nameOf(table) }))
-    .sort((a, b) => a.name.localeCompare(b.name)),
+  pickerOrder(
+    catalogStore.allTables
+      .filter((table) => !isHubRow(table))
+      .map((table) => ({ table, name: nameOf(table), schemaId: table.namespace_id })),
+    props.firstSchemaIds,
+  ),
 );
 
 const matching = computed(() => {
@@ -52,8 +78,11 @@ const hidden = computed(() => matching.value.length - shown.value.length);
 
 const virtual = (table: CatalogTable): boolean => table.table_type === "virtual";
 
+const unpickable = (table: CatalogTable): boolean =>
+  props.disabled || props.full || virtual(table) || props.takenIds.includes(table.id);
+
 const pick = (table: CatalogTable, name: string): void => {
-  if (props.full || virtual(table) || props.takenIds.includes(table.id)) return;
+  if (unpickable(table)) return;
   emit("pick", { key: `picked:table:${table.id}`, id: table.id, label: name });
 };
 
@@ -73,11 +102,12 @@ const onKeydown = (event: KeyboardEvent): void => {
         v-model="query"
         type="search"
         class="assistant-field ask-table-picker__search"
-        placeholder="Find a table"
-        aria-label="Find a table"
+        :placeholder="label"
+        :aria-label="label"
         data-testid="ask-table-search"
       />
       <button
+        v-if="showDone"
         type="button"
         class="assistant-link"
         data-testid="ask-table-done"
@@ -95,7 +125,7 @@ const onKeydown = (event: KeyboardEvent): void => {
         <button
           type="button"
           class="ask-table-picker__row"
-          :disabled="full || virtual(table) || takenIds.includes(table.id)"
+          :disabled="unpickable(table)"
           :title="virtual(table) ? 'The assistant does not read virtual tables.' : name"
           data-testid="ask-table-option"
           @click="pick(table, name)"

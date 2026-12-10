@@ -21,7 +21,12 @@ import AiResultFrame from "./frame/AiResultFrame.vue";
 import type { Sent } from "./frame/sentLine";
 import { renderSafeMarkdown } from "../../lib/markdown";
 
-const props = defineProps<{ message: ChatMessage }>();
+const props = defineProps<{
+  message: ChatMessage;
+  // The trail's last message, and whether anything in the chat is being answered.
+  last?: boolean;
+  answering?: boolean;
+}>();
 const emit = defineEmits<{ (e: "add-build", messageId: number): void }>();
 
 const aiStore = useAiStore();
@@ -138,6 +143,8 @@ const timeTooltip = computed<string>(() => {
         v-if="askTask"
         :task="askTask"
         :hide-question="!message.askShowsQuestion"
+        :last="last"
+        :answering="answering"
         @changed="askStore.putTask"
         @forgot="aiStore.forgetAsk"
         @ask="aiStore.askFromCard"

@@ -1,9 +1,18 @@
 <script setup lang="ts">
-// The person's earlier answers, read when the list opens, each to show again or forget for good.
-import { onMounted, ref } from "vue";
+// The person's earlier answers, read when the list opens, each to show again or forget for good;
+// once one carries a verdict, buttons above the list show only those marked right or not right. A
+// question with no answer that was asked again shows once.
+import { computed, onMounted, ref } from "vue";
 import { forgetRecord } from "../../api/ai.api";
 import { AssistantApi, type TaskSummary } from "../../api/assistant.api";
 import { failureLine } from "../../stores/assistant-requests";
+import {
+  answersShown,
+  filterInForce,
+  verdictCounts,
+  withoutAskedAgain,
+  type AnswersFilter,
+} from "./askAnswers";
 
 const emit = defineEmits<{
   (e: "show", id: string): void;
@@ -39,6 +48,20 @@ const forget = async (id: string): Promise<void> => {
   }
 };
 
+const counts = computed(() => verdictCounts(answers.value ?? []));
+const chosen = ref<AnswersFilter>("all");
+const filter = computed(() => filterInForce(chosen.value, counts.value));
+const shown = computed(() => answersShown(withoutAskedAgain(answers.value ?? []), filter.value));
+const filters = computed<{ value: AnswersFilter; label: string; count: number | null }[]>(() => [
+  { value: "all", label: "All", count: null },
+  { value: "right", label: `Marked right (${counts.value.right})`, count: counts.value.right },
+  {
+    value: "not_right",
+    label: `Not right (${counts.value.not_right})`,
+    count: counts.value.not_right,
+  },
+]);
+
 const summaryOf = (row: TaskSummary): string =>
   row.sentence ?? row.message ?? (row.status === "done" ? "No answer." : "Not finished.");
 </script>
@@ -48,7 +71,29 @@ const summaryOf = (row: TaskSummary): string =>
     <p v-if="error" class="assistant-error">{{ error }}</p>
     <p v-else-if="answers === null" class="assistant-status">Loading…</p>
     <p v-else-if="answers.length === 0" class="assistant-status">No answers yet.</p>
-    <div v-for="row in answers ?? []" :key="row.id" class="ask-answers__line">
+    <div
+      v-if="counts.right + counts.not_right > 0"
+      class="ask-answers__filters"
+      role="group"
+      aria-label="Show answers"
+      data-testid="chat-answers-filter"
+    >
+      <template v-for="(option, i) in filters" :key="option.value">
+        <span v-if="i > 0" aria-hidden="true">·</span>
+        <button
+          type="button"
+          class="assistant-link"
+          :class="{ 'is-on': filter === option.value }"
+          :aria-pressed="filter === option.value"
+          :disabled="option.count === 0"
+          :data-testid="`chat-answers-filter-${option.value}`"
+          @click="chosen = option.value"
+        >
+          {{ option.label }}
+        </button>
+      </template>
+    </div>
+    <div v-for="row in shown" :key="row.id" class="ask-answers__line">
       <button
         type="button"
         class="ask-answers__answer"
@@ -87,6 +132,20 @@ const summaryOf = (row: TaskSummary): string =>
   display: flex;
   flex-direction: column;
   gap: var(--spacing-1);
+}
+
+.ask-answers__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.ask-answers__filters .is-on {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
 }
 
 .ask-answers__line {

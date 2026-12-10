@@ -1,14 +1,18 @@
-// The answer card's words: the checks line, the waiting line and the chart an answer's rows draw.
+// The answer card's words: the checks line, the waiting line, the chart an answer's rows draw and
+// the question it asks back with its picker's order.
 
 import { describe, expect, it } from "vitest";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
 import {
+  askBack,
   chartOf,
   checkedBeforeText,
   checksLine,
   claimsText,
   notesOf,
   numericColumns,
+  pickerOrder,
+  schemasFirst,
   sentOf,
   waitingText,
 } from "./answerCard";
@@ -173,5 +177,68 @@ describe("numericColumns", () => {
     expect(numericColumns(table(BY_CITY, TEXT_INT, [["a", 1]]))).toEqual([false, true]);
     expect(numericColumns({ ...table(BY_CITY, [], [["a", 1]]), types: [] })).toEqual([false, true]);
     expect(numericColumns(null)).toEqual([]);
+  });
+});
+
+describe("askBack", () => {
+  it("asks which table to use only for an ask that ended because the data at hand lacks the answer", () => {
+    const ended = (reason: string, over: Partial<AssistantTask> = {}) =>
+      answer({ outcome: "abstain", reason, sentence: null, ...over });
+    expect(askBack(ended("no_table_found"), 6)).toEqual({
+      kind: "table",
+      text: "Which table should I use?",
+      otherwise: null,
+    });
+    // the data may not hold it in any table, so the other way stays
+    expect(askBack(ended("model_cannot"), 6)).toEqual({
+      kind: "table",
+      text: "Is the answer in another table?",
+      otherwise: "Or ask about columns the data has.",
+    });
+    expect(askBack(ended("timeout"), 6)).toBeNull();
+    expect(askBack(ended("model_cannot", { status: "running" }), 6)).toBeNull();
+    expect(askBack(ended("no_table_found", { kind: "profile" }), 6)).toBeNull();
+    expect(askBack(answer({ reason: "model_cannot" }), 6)).toBeNull();
+  });
+
+  it("asks nothing once the card holds as many files and tables as a question may read", () => {
+    const tables = [1, 2, 3, 4, 5].map((id) => ({ table_id: id, name: `t${id}` }));
+    const read = (more: AssistantTask["tables"]) =>
+      answer({ outcome: "abstain", reason: "model_cannot", sentence: null, tables: more });
+    expect(askBack(read(tables), 6)).not.toBeNull();
+    expect(askBack(read([...tables, { path: "/data/sales.csv" }]), 6)).toBeNull();
+  });
+});
+
+describe("the card's table picker order", () => {
+  it("lists the schemas of the card's tables first, else the page's schema, then the rest by name", () => {
+    const catalog = [
+      { id: 1, namespace_id: 10 },
+      { id: 2, namespace_id: 20 },
+      { id: 3, namespace_id: null },
+    ];
+    expect(schemasFirst([2, 3], catalog, 30)).toEqual([20]);
+    expect(schemasFirst([], catalog, 30)).toEqual([30]);
+    expect(schemasFirst([9], catalog, null)).toEqual([]);
+
+    const rows = [
+      { name: "main.sales.orders", schemaId: 10 },
+      { name: "main.crm.customers", schemaId: 20 },
+      { name: "main.crm.accounts", schemaId: 20 },
+      { name: "main.ads.clicks", schemaId: null },
+    ];
+    expect(pickerOrder(rows, [20]).map((r) => r.name)).toEqual([
+      "main.crm.accounts",
+      "main.crm.customers",
+      "main.ads.clicks",
+      "main.sales.orders",
+    ]);
+    // with no schema first it is the plain order by name the sources row has
+    expect(pickerOrder(rows, []).map((r) => r.name)).toEqual([
+      "main.ads.clicks",
+      "main.crm.accounts",
+      "main.crm.customers",
+      "main.sales.orders",
+    ]);
   });
 });

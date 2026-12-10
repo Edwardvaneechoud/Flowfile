@@ -1082,6 +1082,8 @@ const showStandaloneThinking = computed<boolean>(() => {
           <AiMessage
             v-if="item.kind === 'message'"
             :message="item.data"
+            :last="idx === timelineItems.length - 1"
+            :answering="aiStore.isStreaming || isAgentRunning"
             @add-build="handleAddBuild"
           />
           <AiAgentRun

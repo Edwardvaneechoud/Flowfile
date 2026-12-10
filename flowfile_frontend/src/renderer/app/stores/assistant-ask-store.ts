@@ -36,23 +36,20 @@ export interface AskSources {
   table_ids: number[];
 }
 
-const sameSet = <T>(a: T[], b: T[]): boolean => {
-  const left = new Set(a);
-  const right = new Set(b);
-  return left.size === right.size && [...left].every((item) => right.has(item));
-};
-
 /**
- * Whether a new question changes the finished answer on the card: only while the sources chosen in
- * the dock are that answer's own, or none are chosen. A source added since makes it a new question.
+ * Whether a new question changes the finished answer on the card: only while every source chosen in
+ * the dock is one that answer read, or none is chosen, as with the page's own table under an answer
+ * asked again with a picked one. A source added since that it did not read makes it a new question.
  */
 export function followsAnswer(task: AssistantTask | null, chosen: AskSources): boolean {
   if (!task || task.kind !== "ask" || task.status !== "done" || task.tables.length === 0) {
     return false;
   }
-  if (chosen.files.length === 0 && chosen.table_ids.length === 0) return true;
   const own = sourcesOf(task);
-  return sameSet(own.files, chosen.files) && sameSet(own.table_ids, chosen.table_ids);
+  return (
+    chosen.files.every((path) => own.files.includes(path)) &&
+    chosen.table_ids.every((id) => own.table_ids.includes(id))
+  );
 }
 
 const POLL_MS = 1000;

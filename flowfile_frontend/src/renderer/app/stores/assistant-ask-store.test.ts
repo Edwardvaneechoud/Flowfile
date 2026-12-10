@@ -72,7 +72,7 @@ describe("useAssistantAskStore", () => {
 });
 
 describe("followsAnswer", () => {
-  it("changes the answer shown only while the sources chosen are its own, or none are", () => {
+  it("changes the answer shown only while every source chosen is one it read, or none is", () => {
     const done = {
       ...task("t", "done"),
       tables: [{ table_id: 3, name: "orders" }, { path: "/data/sales.csv" }],
@@ -81,6 +81,8 @@ describe("followsAnswer", () => {
 
     expect(followsAnswer(done, none)).toBe(true);
     expect(followsAnswer(done, { files: ["/data/sales.csv"], table_ids: [3] })).toBe(true);
+    // the page's own table, under an answer asked again with a picked file or table beside it
+    expect(followsAnswer(done, { files: [], table_ids: [3] })).toBe(true);
     expect(followsAnswer(done, { files: ["/data/sales.csv"], table_ids: [3, 7] })).toBe(false);
     expect(followsAnswer(done, { files: [], table_ids: [7] })).toBe(false);
     expect(followsAnswer({ ...done, status: "running" }, none)).toBe(false);

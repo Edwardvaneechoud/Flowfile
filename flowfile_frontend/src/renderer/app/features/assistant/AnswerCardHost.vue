@@ -1,3 +1,10 @@
+<script lang="ts">
+import { reactive } from "vue";
+
+// The short name of the table each card was asked again with, for the rest of the session.
+const askedAgain = reactive<Record<string, string>>({});
+</script>
+
 <script setup lang="ts">
 // One answer card and what it does; every change goes out as an event for whoever keeps the task.
 import { computed, ref, watch } from "vue";
@@ -10,12 +17,21 @@ import {
   type Verdict,
 } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useAiStore } from "../../stores/ai-store";
+import type { AskTable } from "../../stores/assistant-ask-store";
 import { failureLine } from "../../stores/assistant-requests";
 import { useFlowStore } from "../../stores/flow-store";
+import { itemName } from "../ai/frame/sentLine";
 import AnswerCard from "./AnswerCard.vue";
 import { sourcesOf, withVerdict } from "./answerCard";
 
-const props = defineProps<{ task: AssistantTask; hideQuestion?: boolean }>();
+const props = defineProps<{
+  task: AssistantTask;
+  hideQuestion?: boolean;
+  // The trail's last message, and whether anything in the chat is being answered.
+  last?: boolean;
+  answering?: boolean;
+}>();
 // The answer checked before, run again from this card; kept here unless the parent binds it.
 const checked = defineModel<AssistantTask | null>("checked", { default: null });
 const emit = defineEmits<{
@@ -24,13 +40,24 @@ const emit = defineEmits<{
   (e: "forgot", id: string): void;
   // The task's flow is made and about to open: the last moment a chat card is still mounted.
   (e: "opening", taskId: string, flowId: number): void;
-  // A question a profile suggests, over that profile's own file or table.
+  // A question a profile suggests, or the card's own asked again with a picked table.
   (e: "ask", body: AskBody): void;
 }>();
 
 const settings = useAiSettingsStore();
+const aiStore = useAiStore();
 const flowStore = useFlowStore();
 const router = useRouter();
+
+// The schema open on the page, which a card with no table of its own lists first in its picker.
+const pageSchemaId = computed<number | null>(() => {
+  for (const item of aiStore.pageContext) {
+    if (item.kind === "ref" && item.refKind === "namespace" && /^\d+$/.test(item.id)) {
+      return Number(item.id);
+    }
+  }
+  return null;
+});
 
 const opening = ref(false);
 const rerunning = ref(false);
@@ -117,6 +144,23 @@ const askNext = (question: string): void => {
   if (!provider) return;
   emit("ask", { question, ...sourcesOf(props.task), send_values, provider, model });
 };
+
+/** The card's question asked again at once, over its own files and tables plus the one picked. */
+const askWith = (table: AskTable): void => {
+  const question = props.task.question;
+  const { provider, model, send_values } = settings.requestFor("assistant_ask");
+  if (!question || !provider || props.answering) return;
+  const { files, table_ids } = sourcesOf(props.task);
+  askedAgain[props.task.id] = itemName("table", table.label);
+  emit("ask", {
+    question,
+    files,
+    table_ids: [...table_ids, table.id],
+    send_values,
+    provider,
+    model,
+  });
+};
 </script>
 
 <template>
@@ -125,10 +169,16 @@ const askNext = (question: string): void => {
       :task="task"
       :busy="busy"
       :hide-question="hideQuestion"
+      can-ask-again
+      :last="last"
+      :answering="answering"
+      :page-schema-id="pageSchemaId"
+      :asked-again-with="askedAgain[task.id] ?? null"
       @open="open(task)"
       @rerun="rerun"
       @judged="judged"
       @ask="askNext"
+      @ask-with="askWith"
       @rerun-checked="rerunChecked"
       @forget="forget(task.id)"
     />

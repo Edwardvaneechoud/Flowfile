@@ -87,7 +87,7 @@ export function createFactForm(api: FactFormApi, places: () => KnowledgePlace[])
     state.step = "editing";
   };
 
-  /** "That's right" on an assumption: its words as the fact, the place picked by the person. */
+  /** "Keep as a fact" on an assumption: its words as the fact, the place picked by the person. */
   const openWithWords = (words: string): void => {
     begin();
     state.placeIndex = onlyPlace();

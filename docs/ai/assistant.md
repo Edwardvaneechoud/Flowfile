@@ -62,11 +62,15 @@ A question the data answers reads the tables and files in the sources row. With 
 
 1. It lists catalog tables you may read: those of the schema or dashboard on the page, or those the open flow's Catalog Readers read, first; then those the [semantic model](../users/visual-editor/catalog/semantic-models.md)'s search finds for the question; then the most recently updated. Only tables stored by this install are listed, not virtual tables or tables of a catalog kept elsewhere.
 2. The model sees each table's name, its accepted description and its column names with their types. It sees no rows, counts or statistics, and no table or column kept back from AI.
-3. It names up to three tables, or says none fits. The card then says in one line how many tables it looked at, where it looked first and which it chose ("Looked at 14 tables, this schema's first; chose orders."), and shows the chosen tables' pills marked **chosen**; or it says "No table fits the question." and suggests adding a table or naming the one to use.
+3. It names up to three tables, or says none fits. The card then says in one line how many tables it looked at, where it looked first and which it chose ("Looked at 14 tables, this schema's first; chose orders."), and shows the chosen tables' pills marked **chosen**; or it says "No table fits the question." and asks which table to use (see [When the tables do not hold the answer](#when-the-tables-do-not-hold-the-answer)).
 
 Every table on that list counts in that line, since its name and columns went to the model.
 
 The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next.
+
+### When the tables do not hold the answer
+
+When no table fits the question, or the model says the data cannot answer it, the card asks you back, "Which table should I use?" or "Is the answer in another table?", with the catalog tables you may read listed under it: the tables of the card's own schema first (with none, of the schema on the page), the tables it already read marked **Added**. Pick one and the same question is asked again at once, as a new card, over the card's tables and the one you picked; the first card then says "Asked again with orders." The list opens by itself on the newest card while nothing is being answered; on an earlier card **Pick a table** opens it and **Esc** closes it. Since the answer may be in no table at all, a card where the model says the data cannot answer also says you can ask about the columns the data has instead. A card that already read six files and tables, as many as one question may, asks nothing back.
 
 The question, and the choice of tables, go to the model of **Questions about data** in [Settings → AI → Assistant](providers.md#the-assistant-tab). Sample rows, and the masked literals of an earlier answer's lines in a follow-up, go to that model when **Send data values** is on, and always to the on-device model, which keeps them on this computer; a follow-up to another model with the switch off sends the earlier lines with their literals masked.
 
@@ -103,7 +107,7 @@ The notes say what changes what the number covers. Code writes them from the scr
 - The step that left no rows, for a count of 0.
 - That the model stated an assumption which is not shown, because it held a number the code does not use.
 
-Each `Assumes:` line has **That's right**, which saves it as a fact (see [Keep what an answer teaches](#keep-what-an-answer-teaches)), and **No**, which marks the answer not right with that line as the reason.
+Each `Assumes:` line has **Keep as a fact**, which opens the form that saves that assumption as a fact (see [Keep what an answer teaches](#keep-what-an-answer-teaches)) and gives the answer no verdict, and **Not so: mark not right**, which marks the answer not right with that line as the reason.
 
 ### What each reply shows it was given
 
@@ -121,7 +125,7 @@ After the pills a few words say what of them went: "Names and types", "Names, ty
 
 ### Follow-up questions
 
-Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources, shown as chips above the box until you send; tables the assistant chose for the first answer stay marked **chosen**. While the sources row holds other tables or files than that answer read, or once you remove one of those chips, the message is a new question.
+Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources, shown as chips above the box until you send; tables the assistant chose for the first answer stay marked **chosen**. While the sources row holds a table or file that answer did not read, or once you remove one of those chips, the message is a new question; a table it did read, such as the one on the page, keeps it a follow-up.
 
 ### Answers from an approved metric
 
@@ -149,7 +153,7 @@ On a flow whose last run failed, the panel shows "The last run failed at …" an
 
 ## My answers
 
-**My answers**, the clock button in the chat's toolbar, lists your recent questions, profiles, fixes and pastes, newest first, with the verdict you gave. Choose one to put its card in the chat again, or **Back to the chat** to return. **Forget this** deletes it.
+**My answers**, the clock button in the chat's toolbar, lists your recent questions, profiles, fixes and pastes, newest first, with the verdict you gave. Once one has a verdict, **All**, **Marked right** and **Not right** above the list show every answer or only those you marked that way, each with how many. A question that got no answer and was asked again, such as with a picked table, is listed once, as its latest ask, besides any you gave a verdict. Choose one to put its card in the chat again, or **Back to the chat** to return. **Forget this** deletes it.
 
 ## Right and Not right
 

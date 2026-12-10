@@ -1,9 +1,14 @@
 <script setup lang="ts">
 // Under a judged answer: a join to remember after Right, the reason to keep as a fact after Not
 // right, the small form that keeps it, or why nothing here can be kept.
+import { ref, watch } from "vue";
 import type { AnswerKnowledgeState } from "./answerKnowledge";
 
 const props = defineProps<{ k: AnswerKnowledgeState }>();
+
+// The form opens below the card's footer, so a press brings it into view.
+const opened = ref<HTMLElement | null>(null);
+watch(opened, (el) => el?.scrollIntoView({ block: "nearest" }), { flush: "post" });
 
 const onPlace = (event: Event): void => {
   const value = (event.target as HTMLSelectElement).value;
@@ -63,9 +68,10 @@ const onText = (event: Event): void => {
       </button>
     </p>
 
-    <p v-if="k.form.state.step === 'drafting'" class="assistant-status">Drafting…</p>
+    <p v-if="k.form.state.step === 'drafting'" ref="opened" class="assistant-status">Drafting…</p>
     <form
       v-else-if="k.form.state.step === 'editing' || k.form.state.step === 'saving'"
+      ref="opened"
       class="answer-knowledge__form"
       data-testid="answer-knowledge-form"
       @submit.prevent="k.form.save()"

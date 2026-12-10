@@ -1122,8 +1122,8 @@ export const useAiStore = defineStore("ai", () => {
 
   /**
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
-   * follows the card before it when the router says the message changes that answer and the sources
-   * shown are that answer's own or none are, else reads the files and tables in the sources, else
+   * follows the card before it when the router says the message changes that answer and every source
+   * shown is one that answer read, or none is, else reads the files and tables in the sources, else
    * lets the assistant find a table, first near the page's schema, dashboard or open flow. A
    * follow-up names no source: core takes the followed answer's. False when there is no model for
    * the ask, so the chat answers instead.

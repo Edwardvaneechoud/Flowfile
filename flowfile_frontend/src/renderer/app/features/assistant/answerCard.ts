@@ -136,6 +136,56 @@ export const withVerdict = (
   judged_before_rerun: false,
 });
 
+/**
+ * A question the card asks the person back, answered by picking, and the other way on when picking
+ * may not help; one kind for now.
+ */
+export type AskBack = { kind: "table"; text: string; otherwise: string | null };
+
+// The asks that ended because the data at hand does not hold the answer, and the question for each.
+const TABLE_QUESTIONS: Record<string, Omit<AskBack, "kind">> = {
+  no_table_found: { text: "Which table should I use?", otherwise: null },
+  // no table may hold it, so the other way stays
+  model_cannot: {
+    text: "Is the answer in another table?",
+    otherwise: "Or ask about columns the data has.",
+  },
+};
+
+/**
+ * The question an ask that ended without an answer asks back, or null when it asks none: also when
+ * the card already holds as many files and tables as one question may read, so no pick could help.
+ */
+export function askBack(task: AssistantTask, maxSources: number): AskBack | null {
+  if (task.kind !== "ask" || task.status !== "done" || task.outcome !== "abstain") return null;
+  const question = task.reason ? TABLE_QUESTIONS[task.reason] : undefined;
+  if (!question) return null;
+  const { files, table_ids } = sourcesOf(task);
+  return files.length + table_ids.length < maxSources ? { kind: "table", ...question } : null;
+}
+
+/** The schemas listed first in a card's table picker: its own tables', else the page's schema. */
+export function schemasFirst(
+  cardTableIds: number[],
+  tables: { id: number; namespace_id: number | null }[],
+  pageSchemaId: number | null,
+): number[] {
+  const own = tables.flatMap((t) =>
+    cardTableIds.includes(t.id) && t.namespace_id !== null ? [t.namespace_id] : [],
+  );
+  if (own.length > 0) return [...new Set(own)];
+  return pageSchemaId !== null ? [pageSchemaId] : [];
+}
+
+/** A table picker's rows: those of the first schemas, then the rest, each part by name. */
+export function pickerOrder<T extends { name: string; schemaId: number | null }>(
+  rows: T[],
+  first: number[],
+): T[] {
+  const leads = (row: T): number => (row.schemaId !== null && first.includes(row.schemaId) ? 0 : 1);
+  return [...rows].sort((a, b) => leads(a) - leads(b) || a.name.localeCompare(b.name));
+}
+
 /** Why there is no answer, in one sentence: core's own, else one for a time-out. */
 export const noAnswerText = (task: AssistantTask): string =>
   task.message ??

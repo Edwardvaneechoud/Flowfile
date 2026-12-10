@@ -8,14 +8,19 @@
 // Text a model wrote is shown as plain text, marked as the model's. An answer to a question the
 // person checked before offers that answer, run again; any finished answer can be forgotten.
 // Until its task ends the card says what is happening; once done, the frame's pills show what it was
-// given, the tables the assistant chose and the columns the answer used among them.
-import { computed } from "vue";
+// given, the tables the assistant chose and the columns the answer used among them. An ask the data
+// at hand cannot answer asks which table to use, with the table picker under the question.
+import { computed, nextTick, ref } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { ASK_MAX_SOURCES, type AskTable } from "../../stores/assistant-ask-store";
+import { useCatalogStore } from "../../stores/catalog-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 import AnswerChart from "./AnswerChart.vue";
 import AnswerKnowledge from "./AnswerKnowledge.vue";
+import AskTablePicker from "./AskTablePicker.vue";
 import {
+  askBack,
   cellText,
   chartOf,
   checkedBeforeText,
@@ -29,7 +34,9 @@ import {
   notesOf,
   numericColumns,
   rangeText,
+  schemasFirst,
   sentOf,
+  sourcesOf,
   SHOWN_ROWS,
   topText,
   usesText,
@@ -38,13 +45,26 @@ import {
 } from "./answerCard";
 import { useAnswerKnowledge } from "./answerKnowledge";
 
-// hideQuestion: where the question is shown already, as in a chat's bubble.
-const props = defineProps<{ task: AssistantTask; busy?: boolean; hideQuestion?: boolean }>();
+const props = defineProps<{
+  task: AssistantTask;
+  busy?: boolean;
+  // Where the question is shown already, as in a chat's bubble.
+  hideQuestion?: boolean;
+  // Someone takes the question asked again with a picked table.
+  canAskAgain?: boolean;
+  // The trail's last message, and whether anything in the chat is being answered.
+  last?: boolean;
+  answering?: boolean;
+  pageSchemaId?: number | null;
+  // The short name of the table this card was asked again with.
+  askedAgainWith?: string | null;
+}>();
 const emit = defineEmits<{
   (e: "open"): void;
   (e: "rerun"): void;
   (e: "judged", verdict: Verdict | null, note: string | null): void;
   (e: "ask", question: string): void;
+  (e: "ask-with", table: AskTable): void;
   (e: "rerun-checked", taskId: string): void;
   (e: "forget"): void;
 }>();
@@ -92,6 +112,36 @@ const knowledge = useAnswerKnowledge(
   () => settings.resolveSurface("assistant_ask"),
   (verdict, note) => emit("judged", verdict, note),
 );
+
+// Open by itself on the last card while nothing is answered, unless the person opened or closed it.
+const asked = computed(() => (props.canAskAgain ? askBack(props.task, ASK_MAX_SOURCES) : null));
+const pickerShown = ref<boolean | null>(null);
+const pickerOpen = computed(
+  () => !props.askedAgainWith && (pickerShown.value ?? (props.last === true && !props.answering)),
+);
+const pickLink = ref<HTMLButtonElement | null>(null);
+const askBackBox = ref<HTMLElement | null>(null);
+const askedAgainLine = ref<HTMLElement | null>(null);
+const catalogStore = useCatalogStore();
+const cardSources = computed(() => sourcesOf(props.task));
+const firstSchemaIds = computed(() =>
+  schemasFirst(cardSources.value.table_ids, catalogStore.allTables, props.pageSchemaId ?? null),
+);
+const sourcesFull = computed(
+  () => cardSources.value.files.length + cardSources.value.table_ids.length >= ASK_MAX_SOURCES,
+);
+const closePicker = async (): Promise<void> => {
+  pickerShown.value = false;
+  await nextTick();
+  pickLink.value?.focus();
+};
+// The pick replaces the picker with its line, so focus picked up in the picker goes to that line.
+const pickTable = async (table: AskTable): Promise<void> => {
+  const hadFocus = askBackBox.value?.contains(document.activeElement) ?? false;
+  emit("ask-with", table);
+  await nextTick();
+  if (hadFocus) askedAgainLine.value?.focus();
+};
 </script>
 
 <template>
@@ -158,18 +208,20 @@ const knowledge = useAnswerKnowledge(
                   v-if="knowledge.canSave"
                   type="button"
                   class="assistant-link"
+                  title="Save this assumption as a fact about the data"
                   data-testid="answer-assumption-right"
                   @click="knowledge.confirmAssumption(assumption.text)"
                 >
-                  That's right
+                  Keep as a fact
                 </button>
                 <button
                   type="button"
                   class="assistant-link"
+                  title="Mark the answer not right, with this assumption as the reason"
                   data-testid="answer-assumption-no"
                   @click="knowledge.denyAssumption(assumption.text)"
                 >
-                  No
+                  Not so: mark not right
                 </button>
               </span>
             </p>
@@ -189,7 +241,49 @@ const knowledge = useAnswerKnowledge(
           <span class="answer-card__model-tag">The model wrote</span>
           {{ task.model_said.text }}
         </p>
-        <p v-if="task.next_step" class="answer-card__next" data-testid="answer-next">
+        <div v-if="asked" ref="askBackBox" class="answer-card__ask-back">
+          <p class="answer-card__ask-question" data-testid="answer-ask-back">{{ asked.text }}</p>
+          <p
+            v-if="askedAgainWith"
+            ref="askedAgainLine"
+            class="answer-card__next"
+            tabindex="-1"
+            data-testid="answer-asked-again"
+          >
+            Asked again with {{ askedAgainWith }}.
+          </p>
+          <AskTablePicker
+            v-else-if="pickerOpen"
+            :taken-ids="cardSources.table_ids"
+            :full="sourcesFull"
+            :max-sources="ASK_MAX_SOURCES"
+            :show-done="false"
+            :autofocus="pickerShown === true"
+            :disabled="answering || busy"
+            :first-schema-ids="firstSchemaIds"
+            label="Find a table for this question"
+            @pick="pickTable"
+            @close="closePicker"
+          />
+          <button
+            v-else
+            ref="pickLink"
+            type="button"
+            class="assistant-link"
+            data-testid="answer-pick-table"
+            @click="pickerShown = true"
+          >
+            Pick a table
+          </button>
+          <p
+            v-if="asked.otherwise && !askedAgainWith"
+            class="answer-card__next"
+            data-testid="answer-ask-otherwise"
+          >
+            {{ asked.otherwise }}
+          </p>
+        </div>
+        <p v-else-if="task.next_step" class="answer-card__next" data-testid="answer-next">
           {{ task.next_step }}
         </p>
         <pre v-if="task.detail" class="answer-card__detail">{{ task.detail }}</pre>
@@ -448,6 +542,22 @@ const knowledge = useAnswerKnowledge(
   flex-shrink: 0;
   margin-top: 0.3em;
   color: var(--color-warning);
+}
+
+.answer-card__ask-back {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+}
+
+.answer-card__ask-back > .ask-table-picker {
+  align-self: stretch;
+}
+
+.answer-card__ask-question {
+  margin: 0;
+  font-weight: var(--font-weight-medium);
 }
 
 .answer-card__detail {

@@ -10,12 +10,15 @@ import { dismissTutorial, login } from "./helpers/canvas";
 // A data question typed in the assistant dock's chat, against the real router, answer engine and
 // worker. The model is a scripted OpenAI-compatible server on loopback, saved as the openai
 // provider through the API: the router's call is answered "data", the table pick names the table
-// seeded here, and the ask's call gets code that totals the amounts per city. No real model is
-// called. A core that already holds an openai provider is left alone: the spec skips.
+// seeded here (none for a question that names no city), and the ask's call gets code that totals
+// the amounts per city. No real model is called. A core that already holds an openai provider is
+// left alone: the spec skips.
 
 const SALES =
   "city,amount\nQorvath,4817.25\nLindmere,1296.5\nQorvath,1000\nTessaly,312.75\nLindmere,7.5\n";
 const QUESTION = "Which city sold the most?";
+// The table pick finds no table for this one.
+const UNPLACED = "Which place sold the most?";
 
 type ChatBody = { messages: { role?: string; content?: unknown }[] };
 
@@ -44,10 +47,12 @@ function scriptedModel(tableName: string, seen: string[]): Server {
         });
       } else if (system.startsWith("You choose the catalog tables")) {
         seen.push("pick");
-        const name = prompt
-          .split("\n")
-          .map((line) => /^- (.+?)(?::\s|$)/.exec(line)?.[1] ?? "")
-          .find((n) => n === tableName || n.endsWith(`.${tableName}`));
+        const name = prompt.includes(UNPLACED)
+          ? undefined
+          : prompt
+              .split("\n")
+              .map((line) => /^- (.+?)(?::\s|$)/.exec(line)?.[1] ?? "")
+              .find((n) => n === tableName || n.endsWith(`.${tableName}`));
         content = JSON.stringify(
           name ? { tables: [name] } : { tables: [], none: "No table holds cities." },
         );
@@ -81,11 +86,11 @@ const askSent = (page: Page) =>
   );
 
 /** Opens the dock and sends the question from its chat. */
-async function askInChat(page: Page) {
+async function askInChat(page: Page, question = QUESTION) {
   await page.getByTestId("topbar-assistant").click();
   const dock = page.getByTestId("assistant-dock");
   await expect(dock).toBeVisible();
-  await dock.locator(".ai-assistant__textarea").fill(QUESTION);
+  await dock.locator(".ai-assistant__textarea").fill(question);
   const send = dock.getByRole("button", { name: "Send", exact: true });
   await expect(send).toBeEnabled({ timeout: 30_000 });
   const asked = askSent(page);
@@ -194,5 +199,45 @@ test.describe("The assistant asks the data", () => {
     await expect(card.getByTestId("sent-looked")).toContainText(`chose ${tableName}`);
     await expect(card.getByTestId("sent-pill")).toContainText("chosen");
     expect(seen).toContain("pick");
+  });
+
+  test("when no table fits, the card asks which table to use and a pick asks again", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+
+    const { dock, body } = await askInChat(page, UNPLACED);
+    expect(body).toMatchObject({ question: UNPLACED, table_ids: [], find_tables: true });
+
+    const first = dock.getByTestId("chat-answer").first();
+    await expect(first.getByTestId("answer-ask-back")).toHaveText("Which table should I use?", {
+      timeout: 120_000,
+    });
+    // the question takes the place of the next step
+    await expect(first.getByTestId("answer-next")).toHaveCount(0);
+    const picker = first.getByTestId("ask-table-picker");
+    await expect(picker).toBeVisible();
+    await expect(picker.getByTestId("ask-table-done")).toHaveCount(0);
+    await picker.getByTestId("ask-table-search").fill(tableName);
+    const option = picker.getByTestId("ask-table-option").filter({ hasText: tableName });
+
+    const asked = askSent(page);
+    await option.click();
+    const again = (await asked).postDataJSON() as Record<string, unknown>;
+    expect(again).toMatchObject({ question: UNPLACED, files: [], table_ids: [tableId] });
+    expect(again.find_tables ?? false).toBe(false);
+    expect(again.follows ?? null).toBeNull();
+
+    await expect(first.getByTestId("answer-asked-again")).toHaveText(
+      `Asked again with ${tableName}.`,
+    );
+    await expect(first.getByTestId("ask-table-picker")).toHaveCount(0);
+    const second = dock.getByTestId("chat-answer").nth(1);
+    await expect(second.getByTestId("answer-sentence")).toContainText("Qorvath", {
+      timeout: 120_000,
+    });
+    await expect(second.getByTestId("sent-pill").first()).toContainText(tableName);
   });
 });

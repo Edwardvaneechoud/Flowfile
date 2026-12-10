@@ -165,7 +165,7 @@ REASONS: dict[str, tuple[str, str]] = {
     "no_code": ("The model wrote no code.", "Ask again, naming the columns."),
     "model_cannot": (
         "The model says the data cannot answer this.",
-        "Ask about columns the data has, or add the file or table that has the answer.",
+        "Ask about columns the data has, or pick the table that has the answer.",
     ),
     "not_built": ("The model's code could not be built.", "Ask again, naming the columns."),
     "run_failed": ("The flow failed.", "See the error below, then rephrase."),
@@ -187,7 +187,7 @@ REASONS: dict[str, tuple[str, str]] = {
         "The code counts a column that is empty in some rows, so the number is not the row count.",
         "Ask again, naming a column that is never empty.",
     ),
-    "no_table_found": ("No table fits the question.", "Add a table to the question, or name the one to use."),
+    "no_table_found": ("No table fits the question.", "Pick the table to use, or name it in your question."),
 }
 """Each reason's message and next step, as the person reads them."""
 
