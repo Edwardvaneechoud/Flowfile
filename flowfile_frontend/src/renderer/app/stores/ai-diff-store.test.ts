@@ -259,6 +259,21 @@ describe("ai-diff-store — accept", () => {
     expect(store.error).toBeNull();
   });
 
+  it("keeps the canvas ids an accept gave the added steps, as core answered them", async () => {
+    mockStage.mockResolvedValueOnce(stageOk("diff-1")).mockResolvedValueOnce(stageOk("diff-2"));
+    // the staged id 7 was taken before the accept, so core put the step on 12
+    mockAccept.mockResolvedValue({ ...acceptOk("diff-1"), applied_node_ids: [12] });
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    await store.accept();
+    // the next staged change clears the accept's answer, not the ids kept from it
+    await store.stage(sampleStageRequest());
+
+    expect(store.lastApplyResult).toBeNull();
+    expect(store.appliedNodeIds).toEqual({ "diff-1": [12] });
+  });
+
   it("calls flowStore.requestReload() on accept-success so the canvas refreshes", async () => {
     mockStage.mockResolvedValue(stageOk("diff-1"));
     mockAccept.mockResolvedValue(acceptOk("diff-1"));

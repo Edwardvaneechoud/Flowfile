@@ -148,6 +148,8 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   const lastApplyResult = ref<AcceptDiffResponse | null>(null);
   // Changes accepted in this session, so the run that staged one says so instead of asking for a verdict.
   const acceptedDiffIds = ref<string[]>([]);
+  // Per accepted change, the canvas ids of the steps it added, in the order of its additions.
+  const appliedNodeIds = ref<Record<string, number[]>>({});
   // Transient banner shown after the backend reports the diff is gone (404)
   // — auto-dismisses after ``STALE_NOTICE_TIMEOUT_MS`` so it doesn't
   // accumulate across sessions. The user can also dismiss it manually via
@@ -301,6 +303,11 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       };
       lastApplyResult.value = applied;
       acceptedDiffIds.value = [...acceptedDiffIds.value, diff.diff_id];
+      // core may renumber an addition whose id was taken since staging; the answer has the ids it used
+      appliedNodeIds.value = {
+        ...appliedNodeIds.value,
+        [diff.diff_id]: response.applied_node_ids ?? [],
+      };
       currentDiff.value = null;
       // Mirror the accept decision in the chat trail, with what the apply changed.
       _pushDecisionMessage(`[Accepted] ${appliedText(applied)}.`);
@@ -422,6 +429,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     error,
     lastApplyResult,
     acceptedDiffIds,
+    appliedNodeIds,
     staleNotice,
     // actions
     stage,

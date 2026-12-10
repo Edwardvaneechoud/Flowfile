@@ -33,7 +33,7 @@ const mockSymbols = vi.hoisted(() => {
     generateFlow: vi.fn(),
     agentStoreStart: vi.fn(),
     agentStoreAbort: vi.fn(),
-    agentSession: { id: null as string | null },
+    agentSession: { id: null as string | null, status: "idle" as string },
     clearDiffPayload: vi.fn(),
     diffStore: {
       currentDiff: null as { diff_id: string; session_id: string } | null,
@@ -128,6 +128,7 @@ vi.mock("./ai-agent-store", async () => {
       start: mockSymbols.agentStoreStart,
       abort: mockSymbols.agentStoreAbort,
       currentSessionId: mockSymbols.agentSession.id,
+      status: mockSymbols.agentSession.status,
       clearLastResultDiffPayload: mockSymbols.clearDiffPayload,
     }),
   };
@@ -230,6 +231,7 @@ beforeEach(() => {
   mockSymbols.agentStoreStart.mockReset();
   mockSymbols.agentStoreAbort.mockReset();
   mockSymbols.agentSession.id = null;
+  mockSymbols.agentSession.status = "idle";
   mockSymbols.clearDiffPayload.mockReset();
   mockSymbols.diffStore.currentDiff = null;
   mockSymbols.diffStore.clear.mockReset();
@@ -2019,11 +2021,17 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     mockSymbols.agentSession.id = "s-1";
 
     mockSymbols.routeMessage.mockResolvedValueOnce(build);
+    const before = Date.now();
     await store.sendMessage("add a column with the rate times 100");
-    store.keepAgentEnding(1, Date.now() + 1, staged);
+    const ranAt = Date.now();
+    store.keepAgentEnding(1, ranAt, staged);
     mockSymbols.diffStore.currentDiff = { diff_id: "d-1", session_id: "s-1" };
     await store.undoPromotion();
 
+    // its run reads as taken back; what ran before it and what runs after do not
+    expect(store.wasWithdrawn(ranAt)).toBe(true);
+    expect(store.wasWithdrawn(before - 1)).toBe(false);
+    expect(store.wasWithdrawn(Date.now() + 1000)).toBe(false);
     expect(mockSymbols.rejectDiff).toHaveBeenCalledWith("d-1");
     expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
     expect(mockSymbols.clearDiffPayload).toHaveBeenCalledTimes(1);
@@ -2129,12 +2137,35 @@ describe("useAiStore - the banner over a run the chat started", () => {
     mockSymbols.diffStore.currentDiff = null;
     expect(store.promotionBanner).toBeNull();
 
-    // a run that staged nothing keeps its banner until another run starts
+    // its change still staged, another run starts
     await promote(store);
     mockSymbols.agentSession.id = "s-3";
-    ended(store, "s-3", null);
+    mockSymbols.diffStore.currentDiff = { diff_id: "d-3", session_id: "s-3" };
+    ended(store, "s-3", "d-3");
     expect(store.promotionBanner).not.toBeNull();
     mockSymbols.agentSession.id = "s-4";
     expect(store.promotionBanner).toBeNull();
+  });
+
+  it("goes as soon as its run ends having staged nothing, or is stopped", async () => {
+    mockSymbols.agentStoreStart.mockResolvedValue(undefined);
+    const store = _withProvider();
+
+    // a run that staged nothing leaves nothing to keep as chat
+    await promote(store);
+    mockSymbols.agentSession.id = "s-1";
+    ended(store, "s-1", null);
+    expect(store.promotionBanner).toBeNull();
+
+    // a run stopped while it goes
+    await promote(store);
+    mockSymbols.agentSession.status = "running";
+    expect(store.promotionBanner).not.toBeNull();
+    mockSymbols.agentSession.status = "aborted";
+    expect(store.promotionBanner).toBeNull();
+
+    // a run that was stopped before this one started takes no new banner away
+    await promote(store);
+    expect(store.promotionBanner).not.toBeNull();
   });
 });

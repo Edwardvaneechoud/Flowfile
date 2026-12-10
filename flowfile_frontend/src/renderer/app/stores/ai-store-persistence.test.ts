@@ -175,6 +175,20 @@ describe("loadPersistedAiState", () => {
     expect(sentPills(endedAgain.sent!)).toEqual(sentPills(ending.sent!));
   });
 
+  it("keeps the mark of a question about the data, so its run still says where the answer shows", () => {
+    const storage = makeStorage();
+    const asked: ChatMessage = {
+      id: 1,
+      createdAt: 1,
+      role: "user",
+      content: "How many currencies are there?",
+      dataQuestion: true,
+    };
+    persistAiState({ messages: [asked], agentModeAccepted: null }, storage);
+
+    expect(loadPersistedAiState(storage).messages[0].dataQuestion).toBe(true);
+  });
+
   it("still reads the legacy settings fields older builds wrote into the flow blob", () => {
     const storage = makeStorage();
     storage.setItem(

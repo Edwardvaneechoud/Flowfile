@@ -2,12 +2,16 @@
 // The assistant's chat: picker, messages, composer; the dock fills `context` with the sources row.
 
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiStore, type AiMode } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useDrawerStore } from "../../stores/drawer-store";
+import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
 import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
@@ -30,6 +34,8 @@ const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
+const drawerStore = useDrawerStore();
+const editorStore = useEditorStore();
 const router = useRouter();
 
 type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
@@ -690,6 +696,39 @@ const followsDataQuestion = (idx: number): boolean => {
   return before?.kind === "message" && before.data.dataQuestion === true;
 };
 
+// A run "Keep this as chat instead" took back, told by when it started.
+const runWithdrawn = (item: TimelineItem): boolean => {
+  if (item.kind !== "agent_run") return false;
+  const at = item.events[0]?.at ?? item.ending?.agentRunAt;
+  return at !== undefined && aiStore.wasWithdrawn(at);
+};
+
+// "Show the answer": the Data view opens on the step and fetches its rows, as its Fetch Data does.
+const { triggerNodeFetch } = useFlowExecution(
+  () => flowStore.flowId,
+  { interval: 2000, enabled: true },
+  { persistPolling: true },
+);
+const showAnswerStep = (nodeId: number): void => {
+  const flowId = flowStore.flowId;
+  if (editorStore.isRunning || aiStore.trailFlowId !== flowId) return;
+  // an undo can take the step away again, and the fetch fails on a step that is gone
+  if (!flowStore.vueFlowInstance?.findNode?.(String(nodeId))) {
+    ElMessage.info("That step is no longer in the flow.");
+    return;
+  }
+  drawerStore.selectNodeForPreview(nodeId);
+  triggerNodeFetch(nodeId, {
+    focusResultPanels: false,
+    onComplete: () => {
+      // read the rows again, unless the person moved the Data view to another step meanwhile
+      const stillShown =
+        drawerStore.previewNodeId === nodeId || editorStore.isPoppedOut("table", flowId);
+      if (flowStore.flowId === flowId && stillShown) drawerStore.setPreviewNode(nodeId);
+    },
+  }).catch((err: unknown) => console.warn("ai-assistant: the answer's step was not fetched", err));
+};
+
 // Show the standalone thinking placeholder only when the agent is
 // running AND the most recent timeline item is not yet an agent_run —
 // i.e. the user just sent the prompt but no events have arrived. Once
@@ -960,7 +999,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           <button
             type="button"
             class="ai-assistant__promo-accept"
-            title="The agent keeps going, and later changes go to it without asking again."
+            title="Keeps this message with the agent, and later changes go to it without asking again."
             @click="handleAcceptPromotion"
           >
             Continue as agent
@@ -1119,6 +1158,10 @@ const showStandaloneThinking = computed<boolean>(() => {
             :ending="item.ending ?? null"
             :is-running="!item.ending && isAgentRunning && idx === timelineItems.length - 1"
             :answers-question="followsDataQuestion(idx)"
+            :withdrawn="runWithdrawn(item)"
+            :designer-flow-id="aiStore.trailFlowId"
+            :flow-running="editorStore.isRunning"
+            @show-answer="showAnswerStep"
           />
         </template>
         <!-- Standalone thinking bubble — shown only while the agent is

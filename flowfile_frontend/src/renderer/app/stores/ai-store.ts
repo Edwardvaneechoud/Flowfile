@@ -104,7 +104,8 @@ export interface ChatMessage {
    * `wireContent`, a line of what the run did. */
   agentRunAt?: number;
   agentDiffId?: string | null;
-  /** A question about the data that went to the agent, which adds the steps that work out the answer. */
+  /** A question about the data that went to the agent, which adds the steps that work out the answer.
+   * Stored, so its run still says where the answer shows after a reload or a flow switch. */
   dataQuestion?: boolean;
   /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
    * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
@@ -579,6 +580,31 @@ export const useAiStore = defineStore("ai", () => {
     },
     { flush: "sync" },
   );
+  /** The agent's status while a banner shows; null without one. */
+  const _bannerRunStatus = (): string | null => {
+    if (promotionBanner.value === null) return null;
+    try {
+      return useAiAgentStore().status ?? null;
+    } catch {
+      return null;
+    }
+  };
+  // A run stopped while its banner shows leaves nothing to keep as chat.
+  watch(
+    _bannerRunStatus,
+    (now, before) => {
+      if (now === "aborted" && before !== null && before !== "aborted") {
+        promotionBanner.value = null;
+      }
+    },
+    { flush: "sync" },
+  );
+
+  // When "Keep this as chat instead" took a run back: from its start to the press, for this session.
+  const withdrawals = ref<Array<{ from: number; to: number }>>([]);
+  /** Whether a run that started at `at` was taken back by "Keep this as chat instead". */
+  const wasWithdrawn = (at: number): boolean =>
+    withdrawals.value.some(({ from, to }) => at >= from && at <= to);
 
   // ----- Hydrate from localStorage under the active flow's key -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
@@ -1437,8 +1463,13 @@ export const useAiStore = defineStore("ai", () => {
       banner.since !== undefined &&
       at >= banner.since
     ) {
-      if (typeof end.diff_id === "string") banner.diffId = end.diff_id;
-      if (typeof end.session_id === "string") banner.sessionId = end.session_id;
+      // a run that staged nothing leaves nothing to take back
+      if (typeof end.diff_id !== "string") {
+        promotionBanner.value = null;
+      } else {
+        banner.diffId = end.diff_id;
+        if (typeof end.session_id === "string") banner.sessionId = end.session_id;
+      }
     }
     _addToFlowTrail(
       flowId,
@@ -1623,6 +1654,9 @@ export const useAiStore = defineStore("ai", () => {
     if (banner === null) return;
     promotionBanner.value = null;
     agentModeAccepted.value = false;
+    if (banner.since !== undefined) {
+      withdrawals.value = [...withdrawals.value, { from: banner.since, to: Date.now() }];
+    }
 
     let sessionId: string | null = null;
     try {
@@ -2080,6 +2114,7 @@ export const useAiStore = defineStore("ai", () => {
     setMode,
     dismissPromotionBanner,
     undoPromotion,
+    wasWithdrawn,
     acceptPromotion,
     handsToAgent,
     handToAgent,

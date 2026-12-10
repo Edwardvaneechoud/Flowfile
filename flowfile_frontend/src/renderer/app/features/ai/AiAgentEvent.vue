@@ -21,10 +21,11 @@
 import { computed, ref } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
+import { agentWords } from "./agentWords";
 import { isAgentEventHidden } from "./argSummary";
 import { renderSafeMarkdown } from "../../lib/markdown";
 
-// `wordsShown`: the run already showed the model's closing words as its reply.
+// `wordsShown`: an earlier event of the run already showed the words this one carries.
 const props = defineProps<{ event: AgentEvent; wordsShown?: boolean }>();
 
 // Agent event payload accessors. Templates can't use TS type
@@ -273,15 +274,14 @@ const summary = computed<string>(() => {
 
 const isThinking = computed(() => props.event.kind === "thinking");
 
-// The model's own words under a run that staged nothing, rendered as a reply's text is.
+// The model's own words a run ends or answers with (a question back, an answer at the first stage, the
+// words under a run that staged nothing), rendered as a reply's text is, unless already shown above.
 const closingWordsHtml = computed<string>(() => {
-  const p = props.event.payload ?? {};
-  if (props.event.kind !== "complete" || p.stopped_early === true || props.wordsShown) return "";
-  const applied = Array.isArray(p.applied) ? p.applied.length : 0;
-  if ((_num(p, "op_count") ?? 0) !== 0 || applied > 0 || _str(p, "note")) return "";
-  const said = _str(p, "rationale");
-  return said ? renderSafeMarkdown(said) : "";
+  if (props.event.kind === "thinking" || props.wordsShown) return "";
+  const words = agentWords(props.event);
+  return words ? renderSafeMarkdown(words) : "";
 });
+const speaks = computed(() => !!closingWordsHtml.value && props.event.kind !== "complete");
 
 // The plan stage emits a ``stage_advanced`` event with
 // ``op_kind_meta="plan"`` carrying the LLM's structured markdown
@@ -312,10 +312,23 @@ const thinkingHtml = computed<string>(() => {
   const text = _str(props.event.payload ?? {}, "text");
   return renderSafeMarkdown(text);
 });
+
+// An event with nothing to say draws no bar at all.
+const shows = computed<boolean>(
+  () =>
+    isToolStep.value ||
+    isPlanStage.value ||
+    isThinking.value ||
+    !!closingWordsHtml.value ||
+    !!summary.value.trim(),
+);
 </script>
 
 <template>
-  <div v-if="!isHidden" :class="`ai-agent-event ai-agent-event--${event.kind}`">
+  <div
+    v-if="!isHidden && shows"
+    :class="[`ai-agent-event ai-agent-event--${event.kind}`, { 'ai-agent-event--words': speaks }]"
+  >
     <!-- Rationale-primary tool_step rendering. -->
     <template v-if="isToolStep">
       <div class="ai-agent-event__rationale">{{ toolStepHeadline }}</div>
@@ -360,7 +373,7 @@ const thinkingHtml = computed<string>(() => {
       v-html="thinkingHtml"
     />
     <template v-else-if="closingWordsHtml">
-      <span class="ai-agent-event__summary">{{ summary }}</span>
+      <span v-if="summary" class="ai-agent-event__summary">{{ summary }}</span>
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div class="ai-agent-event__markdown" v-html="closingWordsHtml" />
     </template>
@@ -450,6 +463,16 @@ const thinkingHtml = computed<string>(() => {
   color: var(--color-text-primary, #24292e);
   background-color: var(--color-background-secondary, #f8f9fa);
   border-left: 2px solid var(--color-accent-purple, #667eea);
+  padding: 8px 12px;
+}
+
+/* The model's own words for the person read like a thinking event's prose. */
+.ai-agent-event--words {
+  font-size: 12px;
+  font-style: normal;
+  color: var(--color-text-primary, #24292e);
+  background-color: var(--color-background-secondary, #f8f9fa);
+  border-left-color: var(--color-accent-purple, #667eea);
   padding: 8px 12px;
 }
 

@@ -201,8 +201,8 @@ const askCard = (
   ...(showsQuestion ? { askShowsQuestion: true } : {}),
 });
 
-/** Which model answered, what was sent and the AI record of a reply, and an agent run's ending, kept
- * when they are well formed. */
+/** Which model answered, what was sent and the AI record of a reply, an agent run's ending, and the mark
+ * of a question about the data that went to the agent, kept when they are well formed. */
 const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   const out: Partial<ChatMessage> = {};
   const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
@@ -216,6 +216,7 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   if (isSent(obj.sent)) out.sent = obj.sent;
   if (typeof obj.agentRunAt === "number") out.agentRunAt = obj.agentRunAt;
   if (typeof obj.agentDiffId === "string") out.agentDiffId = obj.agentDiffId;
+  if (obj.dataQuestion === true) out.dataQuestion = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
   return out;

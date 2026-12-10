@@ -4,14 +4,16 @@ import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
 import { expect, test, type Page } from "@playwright/test";
-import { API_URL, BASE_URL, authHeaders, getAuthToken } from "./helpers/api";
-import { dismissTutorial, login } from "./helpers/canvas";
+import { API_URL, BASE_URL, authHeaders, closeFlow, createFlow, getAuthToken } from "./helpers/api";
+import { dismissTutorial, login, openFlow } from "./helpers/canvas";
+import { postEditor } from "./helpers/flows";
 
 // A data question typed in the assistant dock's chat, against the real router, answer engine and
 // worker. The model is a scripted OpenAI-compatible server on loopback, saved as the openai
 // provider through the API: the router's call is answered "data", the table pick names the table
-// seeded here (none for a question that names no city), and the ask's call gets code that totals
-// the amounts per city. No real model is called. A core that already holds an openai provider is
+// seeded here (none for a question that names no city), the ask's call gets code that totals
+// the amounts per city, and the agent's one-call script sends the open flow back with a step
+// that does the same. No real model is called. A core that already holds an openai provider is
 // left alone: the spec skips.
 
 const SALES =
@@ -56,6 +58,13 @@ function scriptedModel(tableName: string, seen: string[]): Server {
         content = JSON.stringify(
           name ? { tables: [name] } : { tables: [], none: "No table holds cities." },
         );
+      } else if (system.startsWith("You are Flowfile's flow editor")) {
+        // the flow as it is, then a step that totals the amounts per city
+        seen.push("agent");
+        const flow = /## Current flow\n```python\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? "";
+        const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
+        const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
+        content = "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
       } else {
         seen.push("ask");
         const source = /^(\w+) = ff\.read_catalog_table\(/m.exec(prompt)?.[1] ?? "sales";
@@ -239,5 +248,86 @@ test.describe("The assistant asks the data", () => {
       timeout: 120_000,
     });
     await expect(second.getByTestId("sent-pill").first()).toContainText(tableName);
+  });
+
+  test("in a flow the question adds a step, and Show the answer opens that step's rows", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    const headers = authHeaders(token);
+    // a model name the agent counts as strong, so it sends the flow back as one script
+    const port = (model!.address() as AddressInfo).port;
+    const strong = await request.post(`${API_URL}/ai/providers/openai`, {
+      headers,
+      data: {
+        api_key: "sk-scripted",
+        api_base: `http://127.0.0.1:${port}/v1`,
+        default_model: "gpt-6-luna",
+      },
+    });
+    expect(strong.ok(), await strong.text()).toBe(true);
+
+    const flowName = `chat_data_flow_${Date.now()}`;
+    const flowId = await createFlow(request, token, flowName);
+    try {
+      await postEditor(request, token, "/editor/add_node/", {
+        flow_id: flowId,
+        node_id: 1,
+        node_type: "manual_input",
+        pos_x: 100,
+        pos_y: 200,
+      });
+      await postEditor(
+        request,
+        token,
+        "/update_settings/",
+        { node_type: "manual_input" },
+        {
+          flow_id: flowId,
+          node_id: 1,
+          raw_data_format: {
+            columns: [
+              { name: "city", data_type: "String" },
+              { name: "amount", data_type: "Float64" },
+            ],
+            data: [
+              ["Qorvath", "Lindmere", "Qorvath", "Tessaly", "Lindmere"],
+              [4817.25, 1296.5, 1000, 312.75, 7.5],
+            ],
+          },
+        },
+      );
+      await dismissTutorial(page);
+      await openFlow(page, token, flowId, flowName);
+
+      await page.getByTestId("topbar-assistant").click();
+      const dock = page.getByTestId("assistant-dock");
+      await expect(dock).toBeVisible();
+      await dock.locator(".ai-assistant__textarea").fill(QUESTION);
+      const send = dock.getByRole("button", { name: "Send", exact: true });
+      await expect(send).toBeEnabled({ timeout: 30_000 });
+      await send.click();
+
+      await expect(dock.getByTestId("agent-run-answer-hint")).toHaveText(
+        "Accept the change to see the answer.",
+        { timeout: 120_000 },
+      );
+      await expect(dock.getByTestId("agent-run-show-answer")).toHaveCount(0);
+      await dock.getByRole("button", { name: "Accept", exact: true }).click();
+
+      const show = dock.getByTestId("agent-run-show-answer");
+      await expect(show).toBeVisible({ timeout: 30_000 });
+      await show.click();
+      const data = page.locator("#bottomDock");
+      await expect(data.locator(".dp-status-bar")).toContainText("showing 3 of 3 rows", {
+        timeout: 120_000,
+      });
+      await expect(data).toContainText("Qorvath");
+      await expect(data).toContainText("5817.25");
+      expect(seen).toContain("agent");
+    } finally {
+      await closeFlow(request, token, flowId);
+    }
   });
 });

@@ -18,8 +18,9 @@ import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import type { GraphDiffPayload } from "./aiDiffTypes";
+import { agentWords } from "./agentWords";
 import { runProgress, workingLine } from "./agentProgress";
-import { isAgentEventHidden } from "./argSummary";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { isSent } from "./frame/sentLine";
 
@@ -28,33 +29,39 @@ import { isSent } from "./frame/sentLine";
 // separate placeholder bubble below the card. `ending`: the run's ending
 // kept in the chat trail, for a run whose events are gone. `answersQuestion`:
 // the run adds the steps that work out a question about the data.
+// `withdrawn`: "Keep this as chat instead" took the run's change back.
+// `designerFlowId`: the flow the Designer shows; `flowRunning`: a run of it is going.
 const props = defineProps<{
   events: AgentEvent[];
   isRunning?: boolean;
   ending?: ChatMessage | null;
   answersQuestion?: boolean;
+  withdrawn?: boolean;
+  designerFlowId?: number | null;
+  flowRunning?: boolean;
 }>();
+const emit = defineEmits<{ (e: "show-answer", nodeId: number): void }>();
 
-// `started` only opens the card; the path it names shows in the working line below.
-const shownEvents = computed(() => props.events.filter((event) => event.kind !== "started"));
+const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"]);
+// `started` only opens the card; the path it names shows in the working line below. A run taken
+// back says so in its own line instead of its ending.
+const shownEvents = computed(() =>
+  props.events.filter(
+    (event) => event.kind !== "started" && !(props.withdrawn && RUN_ENDS.has(event.kind)),
+  ),
+);
 const progress = computed(() => runProgress(props.events));
 
-// The words a run showed as its reply, so its closing line does not say them again.
-const shownWords = computed(() =>
-  shownEvents.value.flatMap((event) => {
-    const text = event.payload?.text;
-    return event.kind === "thinking" &&
-      typeof text === "string" &&
-      text.trim() &&
-      !isAgentEventHidden(event.kind, event.payload)
-      ? [text.trim()]
-      : [];
-  }),
-);
-const wordsShown = (event: AgentEvent): boolean => {
-  const said = event.kind === "complete" ? event.payload?.rationale : null;
-  return typeof said === "string" && !!said.trim() && shownWords.value.includes(said.trim());
-};
+// Per event, whether an earlier one already showed the words it carries, so they show once.
+const wordsShownAt = computed<boolean[]>(() => {
+  const seen = new Set<string>();
+  return shownEvents.value.map((event) => {
+    const words = agentWords(event);
+    const shown = !!words && event.kind !== "thinking" && seen.has(words);
+    if (words) seen.add(words);
+    return shown;
+  });
+});
 const working = computed(() => workingLine(progress.value));
 
 // Display HH:MM derived from the run's first event timestamp. Locale-
@@ -88,11 +95,44 @@ const completed = computed(() => {
 });
 const accepted = (diffId: string | null) =>
   diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null;
-// Where the answer to a question about the data shows once its steps are in the flow.
-const ANSWER_HINT =
-  "To see the answer, accept the change, then click the last step it adds and press Fetch Data.";
-const ANSWER_HINT_ACCEPTED =
-  "To see the answer, click the last step it added and press Fetch Data.";
+// Where the answer to a question about the data shows: before the change is in the flow, and when
+// the step it ends on cannot be told (a run kept from before a reload, a change rejected).
+const ANSWER_PENDING = "Accept the change to see the answer.";
+const ANSWER_UNTOLD =
+  "If you accepted the change, right-click the last step it added, choose View Data and press Fetch Data.";
+const WITHDRAWN = "Taken back: answered in the chat instead.";
+
+/**
+ * The step whose rows answer the question: of the steps the change added, the one no other added step
+ * reads from, the last added when several are. Its id is the one the accept answered with, which keeps
+ * the order of the additions (core moves an addition whose id was taken since staging). Null when the
+ * change or the accept's answer does not tell.
+ */
+const answerStep = (diff: unknown, applied: number[] | undefined): number | null => {
+  if (!diff || typeof diff !== "object" || !applied) return null;
+  const { additions, connections_added } = diff as Partial<GraphDiffPayload>;
+  if (!Array.isArray(additions) || !additions.length || additions.length !== applied.length) {
+    return null;
+  }
+  const added = additions.map((add) => Number(add.settings?.node_id));
+  if (!added.every(Number.isFinite)) return null;
+  const addedIds = new Set(added);
+  const read = new Set<number>();
+  for (const add of additions) {
+    const context = add.insertion_context;
+    for (const id of [...(context?.upstream_node_ids ?? []), context?.right_input_node_id]) {
+      if (typeof id === "number") read.add(id);
+    }
+  }
+  for (const { connection } of connections_added ?? []) {
+    const from = connection?.output_connection?.node_id;
+    const into = connection?.input_connection?.node_id;
+    if (typeof from === "number" && typeof into === "number" && addedIds.has(into)) read.add(from);
+  }
+  for (let i = added.length - 1; i >= 0; i -= 1) if (!read.has(added[i])) return applied[i];
+  return null;
+};
+
 const frame = computed(() => {
   const kept = props.ending;
   if (kept) {
@@ -114,12 +154,30 @@ const frame = computed(() => {
   };
 });
 
-const answerHint = computed(() => {
+// A question about the data whose steps the run staged: a line until its change is in the flow, then
+// the step that holds the answer, which the Designer on that flow opens.
+const answer = computed<{ line: string } | { step: number } | null>(() => {
   const end = completed.value;
   const ops = end && typeof end.op_count === "number" ? end.op_count : 0;
-  if (!props.answersQuestion || ops === 0) return "";
-  return frame.value?.change === "accepted" ? ANSWER_HINT_ACCEPTED : ANSWER_HINT;
+  const diffId = end && typeof end.diff_id === "string" ? end.diff_id : null;
+  if (!props.answersQuestion || props.withdrawn || ops === 0 || diffId === null) return null;
+  if (diffStore.currentDiff?.diff_id === diffId) return { line: ANSWER_PENDING };
+  const diff = end?.diff_payload as Partial<GraphDiffPayload> | null | undefined;
+  const step = accepted(diffId) ? answerStep(diff, diffStore.appliedNodeIds?.[diffId]) : null;
+  if (step !== null && props.designerFlowId != null && diff?.flow_id === props.designerFlowId) {
+    return { step };
+  }
+  return { line: ANSWER_UNTOLD };
 });
+const answerLine = computed(() =>
+  answer.value && "line" in answer.value ? answer.value.line : "",
+);
+const answerStepId = computed(() =>
+  answer.value && "step" in answer.value ? answer.value.step : null,
+);
+const showAnswer = (): void => {
+  if (answerStepId.value !== null && !props.flowRunning) emit("show-answer", answerStepId.value);
+};
 
 const startedAtTooltip = computed<string>(() => {
   try {
@@ -167,7 +225,7 @@ const startedAtTooltip = computed<string>(() => {
         v-for="(event, idx) in shownEvents"
         :key="`${event.kind}-${idx}-${event.at}`"
         :event="event"
-        :words-shown="wordsShown(event)"
+        :words-shown="wordsShownAt[idx]"
       />
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
@@ -180,9 +238,27 @@ const startedAtTooltip = computed<string>(() => {
       >
         {{ progress.fallback }}
       </p>
-      <p v-if="answerHint" class="ai-agent-run__hint" data-testid="agent-run-answer-hint">
-        {{ answerHint }}
+      <p v-if="props.withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
+        {{ WITHDRAWN }}
       </p>
+      <p v-if="answerLine" class="ai-agent-run__hint" data-testid="agent-run-answer-hint">
+        {{ answerLine }}
+      </p>
+      <button
+        v-if="answerStepId !== null"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-show-answer"
+        :disabled="props.flowRunning"
+        :title="
+          props.flowRunning
+            ? 'The flow is running. Try again when it is done.'
+            : 'Opens the step that holds the answer and fetches its rows.'
+        "
+        @click="showAnswer"
+      >
+        Show the answer
+      </button>
     </AiResultFrame>
   </details>
 </template>
@@ -327,5 +403,27 @@ const startedAtTooltip = computed<string>(() => {
   margin: 6px 0 0;
   font-size: 12px;
   color: var(--color-text-secondary, #4a5568);
+}
+
+.ai-agent-run__answer {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-accent, #7c3aed);
+  border-radius: 6px;
+  background-color: var(--color-background-primary, #ffffff);
+  color: var(--color-accent, #7c3aed);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ai-agent-run__answer:hover:not(:disabled) {
+  background-color: var(--color-background-secondary, #f8f9fa);
+}
+
+.ai-agent-run__answer:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

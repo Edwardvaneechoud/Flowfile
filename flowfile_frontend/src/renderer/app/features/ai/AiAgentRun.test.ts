@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // An agent run that stages nothing ends with one line; its words show once, as its reply. A run
-// that works out a question about the data says where the answer shows.
+// that works out a question about the data opens the step that holds the answer once it is accepted.
 import { describe, expect, it, vi } from "vitest";
 import { createPinia } from "pinia";
 import { mountIn, text } from "../../__fixtures__/mount";
@@ -23,9 +23,17 @@ vi.mock("../../api/ai.api", () => ({
   judgeRecord: vi.fn(),
   AiDisabledError: class AiDisabledError extends Error {},
 }));
-const diffs = vi.hoisted(() => ({ accepted: [] as string[] }));
+const diffs = vi.hoisted(() => ({
+  accepted: [] as string[],
+  staged: null as { diff_id: string } | null,
+  applied: {} as Record<string, number[]>,
+}));
 vi.mock("../../stores/ai-diff-store", () => ({
-  useAiDiffStore: () => ({ acceptedDiffIds: diffs.accepted }),
+  useAiDiffStore: () => ({
+    acceptedDiffIds: diffs.accepted,
+    currentDiff: diffs.staged,
+    appliedNodeIds: diffs.applied,
+  }),
 }));
 
 import AiAgentRun from "./AiAgentRun.vue";
@@ -78,6 +86,47 @@ describe("AiAgentRun's closing line", () => {
     expect(closing(el)).not.toContain("**");
   });
 
+  it("shows the sentence a step-by-step run ends on once, and draws no bar for an event with nothing to say", async () => {
+    const SAID =
+      "The existing count step already holds `currency_count`; open its output to see it.";
+    const answeredInWords = await mountIn(AiAgentRun, {
+      props: {
+        events: [
+          { kind: "started", payload: { path: "staged" }, at: 100 },
+          {
+            kind: "stage_advanced",
+            payload: { from: "plan", to: "classify", op_kind_meta: "plan", plan: "1. Reply." },
+            at: 200,
+          },
+          {
+            kind: "stage_advanced",
+            payload: { from: "classify", to: "classify", op_kind: "other", rationale: SAID },
+            at: 300,
+          },
+          { kind: "awaiting_user_input", payload: { question: SAID }, at: 400 },
+        ],
+      },
+      pinia: createPinia(),
+    });
+    const repliedFirst = await mountIn(AiAgentRun, {
+      props: {
+        events: [
+          { kind: "thinking", payload: { text: SAID }, at: 100 },
+          { kind: "awaiting_user_input", payload: { question: SAID }, at: 200 },
+        ],
+      },
+      pinia: createPinia(),
+    });
+
+    for (const el of [answeredInWords, repliedFirst]) {
+      expect(text(el).split("open its output to see it").length - 1).toBe(1);
+      expect(el.querySelector(".ai-agent-event code")?.textContent).toBe("currency_count");
+      const bars = Array.from(el.querySelectorAll(".ai-agent-event"));
+      expect(bars.length).toBeGreaterThan(0);
+      expect(bars.filter((bar) => text(bar) === "")).toEqual([]);
+    }
+  });
+
   it("does not show core's own note that a follow-up read the flow again", async () => {
     const el = await mountIn(AiAgentRun, {
       props: {
@@ -124,40 +173,95 @@ describe("AiAgentRun after a script that changed nothing", () => {
 });
 
 describe("AiAgentRun for a question about the data", () => {
-  const staged = (diffId: string): AgentEvent => ({
+  const addition = (id: number, upstream: number[]) => ({
+    node_type: "filter",
+    settings: { node_id: id },
+    insertion_context: { upstream_node_ids: upstream, right_input_node_id: null },
+  });
+  // a filter, a join on it and a second filter the join reads as its right input: the join answers
+  const joined = {
+    flow_id: 1,
+    additions: [addition(7, [1]), addition(8, [7]), addition(9, [1])],
+    connections_added: [
+      {
+        connection: {
+          output_connection: { node_id: 9, connection_class: "output-0" },
+          input_connection: { node_id: 8, connection_class: "input-1" },
+        },
+      },
+    ],
+  };
+  // two steps on the source that nothing added reads from: the last one answers
+  const side = { flow_id: 1, additions: [addition(7, [1]), addition(8, [1])] };
+  const staged = (diffId: string, change: object): AgentEvent => ({
     kind: "complete",
-    payload: { op_count: 1, rationale: "Counts the currencies.", diff_id: diffId, applied: [] },
+    payload: { op_count: 3, rationale: "Counts it.", diff_id: diffId, diff_payload: change },
     at: 300,
   });
+  const run = (diffId: string, change: object, more: Record<string, unknown> = {}) =>
+    mountIn(AiAgentRun, {
+      props: {
+        events: [staged(diffId, change)],
+        answersQuestion: true,
+        designerFlowId: 1,
+        ...more,
+      },
+      pinia: createPinia(),
+    });
   const hint = (el: HTMLElement) => text(el.querySelector('[data-testid="agent-run-answer-hint"]'));
+  const button = (el: HTMLElement) =>
+    el.querySelector<HTMLButtonElement>('[data-testid="agent-run-show-answer"]');
 
-  it("says where the answer shows once its steps are in the flow, and nothing for any other run", async () => {
-    const asked = await mountIn(AiAgentRun, {
-      props: { events: [staged("d-1")], answersQuestion: true },
-      pinia: createPinia(),
-    });
-    const other = await mountIn(AiAgentRun, {
-      props: { events: [staged("d-2")] },
-      pinia: createPinia(),
-    });
-    const nothing = await mountIn(AiAgentRun, {
-      props: { events: [ended("No change.")], answersQuestion: true },
-      pinia: createPinia(),
-    });
-    diffs.accepted = ["d-3"];
-    const accepted = await mountIn(AiAgentRun, {
-      props: { events: [staged("d-3")], answersQuestion: true },
-      pinia: createPinia(),
-    });
+  it("opens the last step its change added, once the change is in the flow the Designer shows", async () => {
+    diffs.staged = { diff_id: "d-1" };
+    const pending = await run("d-1", joined);
+    diffs.staged = null;
+    const untold = await run("d-1", joined);
+    diffs.accepted = ["d-1", "d-2"];
+    // the join's id was taken before the accept, so core put it on 12
+    diffs.applied = { "d-1": [7, 12, 9], "d-2": [7, 8] };
+    const opened = vi.fn();
+    const accepted = await run("d-1", joined, { onShowAnswer: opened });
+    const lastOfTwo = vi.fn();
+    const sideBySide = await run("d-2", side, { onShowAnswer: lastOfTwo });
+    const busy = vi.fn();
+    const running = await run("d-1", joined, { onShowAnswer: busy, flowRunning: true });
+    const elsewhere = await run("d-1", joined, { designerFlowId: 2 });
+    const notAnswering = await run("d-1", joined, { answersQuestion: false });
     diffs.accepted = [];
+    diffs.applied = {};
 
-    expect(hint(asked)).toBe(
-      "To see the answer, accept the change, then click the last step it adds and press Fetch Data.",
+    expect(hint(pending)).toBe("Accept the change to see the answer.");
+    expect(button(pending)).toBeNull();
+    const untoldLine =
+      "If you accepted the change, right-click the last step it added, choose View Data and press Fetch Data.";
+    expect(hint(untold)).toBe(untoldLine);
+    expect(button(untold)).toBeNull();
+
+    expect(text(button(accepted))).toBe("Show the answer");
+    expect(accepted.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+    button(accepted)?.click();
+    button(sideBySide)?.click();
+    expect(opened).toHaveBeenCalledWith(12);
+    expect(lastOfTwo).toHaveBeenCalledWith(8);
+
+    expect(button(running)?.disabled).toBe(true);
+    button(running)?.click();
+    expect(busy).not.toHaveBeenCalled();
+    expect(button(elsewhere)).toBeNull();
+    expect(hint(elsewhere)).toBe(untoldLine);
+    expect(notAnswering.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+    expect(button(notAnswering)).toBeNull();
+  });
+
+  it("says in one line that Keep this as chat took it back, with no answer line or button", async () => {
+    const el = await run("d-1", joined, { withdrawn: true });
+
+    expect(text(el.querySelector('[data-testid="agent-run-withdrawn"]'))).toBe(
+      "Taken back: answered in the chat instead.",
     );
-    expect(other.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
-    expect(nothing.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
-    expect(hint(accepted)).toBe(
-      "To see the answer, click the last step it added and press Fetch Data.",
-    );
+    expect(text(el)).not.toContain("staged for review");
+    expect(el.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+    expect(button(el)).toBeNull();
   });
 });
