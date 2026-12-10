@@ -1,17 +1,21 @@
 # The Assistant
 
-The assistant is a panel docked at the right of every page. It asks questions of files and catalog tables, describes what is in a table, turns pasted SQL or Python into a flow, explains a failed run and stages its fix, and holds the chat, Simple build and the agent described in [AI Assistant](index.md). This page covers the dock and what each part of an answer means. What each request sends to a model is in [What is sent, and what is kept](index.md#what-is-sent-and-what-is-kept).
+The assistant is one chat in a panel beside every page. A message is answered as a chat, turned into a change to the open flow, or, when it asks for a number, a list or rows from your data, answered from a catalog table or a file with an answer card in the chat. The panel also describes what is in a table, turns pasted SQL or Python into a flow, and explains a failed run and stages its fix. Chat, the agent and Simple build are described in [AI Assistant](index.md); this page covers the panel, questions about your data and what each part of an answer means. What each request sends to a model is in [What is sent, and what is kept](index.md#what-is-sent-and-what-is-kept).
 
-!!! info "Ask your data, Paste and Explain and fix need a single-user install"
-    They run on the desktop app and on `flowfile run ui`. On a server with several users (`FLOWFILE_MODE=docker` or `server`) core does not answer their routes, and the dock shows only its **Assistant** mode: chat, Simple build and the agent.
+!!! info "Questions about data, Paste and Explain and fix need a single-user install"
+    They run on the desktop app and on `flowfile run ui`. On a server with several users (`FLOWFILE_MODE=docker` or `server`) core does not answer their routes: a question about data is answered as chat, and the panel has no **Add a table**, **Add a file**, **What's in this table?**, **My answers**, Paste or Explain and fix. The chat, Simple build and the agent work as on the desktop, and the chat still reads what is on the page, as you.
 
-<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the dock open beside a catalog table, in Ask your data mode, with an answer card showing the sentence, two notes, the checks line, the first rows and the thumbs -->
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the assistant panel beside a catalog table, a question in the chat and its answer card under it, showing the sentence, the line naming the table the assistant chose, two notes, the checks line, the first rows and the thumbs -->
 
 ## Open it
 
-Press the **Assistant** button in the top bar (beside **Search**), **Ask AI** in the Designer's toolbar, or **⌘K** / **Ctrl+K** on any page (not while typing in a field). The dock closes with its own **×** and stays out of a dashboard's present mode.
+Press the **Assistant** button in the top bar (beside **Search**), **Ask AI** in the Designer's toolbar, or **⌘K** / **Ctrl+K** on any page (not while typing in a field). The panel closes with its own **×** and stays out of a dashboard's present mode.
 
-The dock takes context from the page it is on, shown as chips you can remove:
+The panel opens docked at the right and narrows the page beside it. Drag its inner edge to change its width; a double-click on the edge restores the default. In the header, **Move to the left** or **Move to the right** docks it on the other side, and **Float** turns it into a window over the page that you move by its header and resize from its sides and lower corners. Release the window at the left or right edge of the page to dock it there, or press **Dock**. The panel opens where you left it. In a phone-sized window it fills the page.
+
+## The sources row
+
+Above the message box, the sources row shows what the panel takes from the page, as chips you can remove:
 
 | Page | Chips |
 |---|---|
@@ -19,17 +23,58 @@ The dock takes context from the page it is on, shown as chips you can remove:
 | Catalog | The table, flow, schema, schedule or model open on the page |
 | Dashboard | The dashboard |
 
-A chip that names something you may not read is dropped, and the dock says so. A removed chip stays removed until the page changes.
+A chip that names something you may not read is dropped, and the panel says so. A removed chip stays removed until the page changes.
 
-The dock has two modes, **Ask your data** and **Assistant**. It opens on **Ask your data** while a catalog table or a file is there to ask about, and on **Assistant** otherwise.
+Beside the chips, **Add a table** opens a searchable list of the catalog tables you may read, and **Choose a file** (**Add a file** once a source is there) adds a CSV, Excel or Parquet file. A file dropped anywhere on the panel is added too; it is uploaded to your files first. A question about data reads the tables and files in this row, at most six.
 
-## Ask your data
+## How a message is answered
 
-Type a question about the sources listed under **Asking about**: the catalog tables in the page's context, tables added with **Add a table** (a searchable list of the tables you may read), and files. Drop a CSV, Excel or Parquet file on the dock, or use **Choose a file**; a dropped file is uploaded to your files first. One question reads at most six files and tables.
+In **Auto-agent** and **Chat** mode each message first goes to one short model call that sorts it:
 
-The model writes FlowFrame code over those sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next.
+| Sorted as | What happens |
+|---|---|
+| Chat | The chat answers: a question about Flowfile, about the open flow, or about what is on the page. |
+| A change to the flow | In Auto-agent, with a flow open in the Designer, the agent stages the change. Otherwise the chat answers. |
+| A question the data answers | A number, a list or rows worked out from a table or a file. The answer is a card in the chat, under your question. |
 
-The question goes to the model of **Questions about data** in [Settings → AI → Assistant](providers.md#the-assistant-tab). Sample rows, and the masked literals of an earlier answer's lines in a follow-up, go to that model when **Send data values** is on, and always to the on-device model, which keeps them on this computer; a follow-up to another model with the switch off sends the earlier lines with their literals masked.
+That call is told which page you are on, how many things of each kind are in view (tables, schemas, dashboards, selected nodes), whether a flow is open and how many sources the row holds. It is never told a name. So "what is this?" means the table on a table's page and the dashboard on a dashboard, and on a table's page "what's in this table?" starts [What's in this table?](#whats-in-this-table). A message it cannot sort in time goes to the chat. **Agent** mode and **Simple build** skip it. It runs on the **Auto: chat or agent** model in [Settings → AI → Assistant](providers.md#the-assistant-tab).
+
+## What the chat sees of the page
+
+The chat reads the items in the page's chips, as you:
+
+| Item | What the chat reads |
+|---|---|
+| Table | Its full name, description and up to 40 columns with their types |
+| Schema | Its path, description and the tables in it you may read (for a catalog, its schemas) |
+| Registered flow | Its name, description, schema and how its last run ended |
+| Schedule | The flow it runs, when it runs, whether it is on, and how its last run ended |
+| Model | Its name, version, kind and the flow that made it |
+| Dashboard | Its name, description and tabs, and each chart's name with the table it reads |
+
+It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. An item you may not read, or that is gone, is left out. The reply's footer names the items that went. A chat with no flow and nothing on the page says it was given no table, instead of asking you to run a node.
+
+## Questions about your data
+
+A question the data answers reads the tables and files in the sources row. With none there, the assistant looks for the tables itself:
+
+1. It lists catalog tables you may read: those of the schema or dashboard on the page, or those the open flow's Catalog Readers read, first; then those the [semantic model](../users/visual-editor/catalog/semantic-models.md)'s search finds for the question; then the most recently updated. Only tables stored by this install are listed, not virtual tables or tables of a catalog kept elsewhere.
+2. The model sees each table's name, its accepted description and its column names with their types. It sees no rows, counts or statistics, and no table or column kept back from AI.
+3. It names up to three tables, or says none fits. The card then names the table it chose ("The assistant chose the table sales.orders."), or says "No table fits the question." and suggests adding a table or naming the one to use.
+
+The footer of such an answer lists the tables on that list as sent, since their names and columns went to the model.
+
+The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next.
+
+The question, and the choice of tables, go to the model of **Questions about data** in [Settings → AI → Assistant](providers.md#the-assistant-tab). Sample rows, and the masked literals of an earlier answer's lines in a follow-up, go to that model when **Send data values** is on, and always to the on-device model, which keeps them on this computer; a follow-up to another model with the switch off sends the earlier lines with their literals masked.
+
+### An answer card in the chat
+
+Later messages in the chat send the model the answer's sentence only when data values may go to it (**Send data values** on, or the on-device model); otherwise they send one line naming the tables the answer read. The call that sorts messages is only told that the data answered.
+
+**Stop** stops waiting for the answer and the card says so; the answer is still worked out and shows in [My answers](#my-answers). The chat keeps a card as a reference to its answer, not a copy: after a reload the answer is read again, and one that was forgotten or has expired reads "This answer is no longer kept."
+
+In the Designer each flow has its own chat; every other page shares one.
 
 ### An answer
 
@@ -37,6 +82,7 @@ The question goes to the model of **Questions about data** in [Settings → AI �
 |---|---|
 | **New answer** label | The sentence was written by code from the result of the flow behind it. No person has checked it yet. |
 | The sentence | One value, one row, a ranking, a grouping (highest, lowest, how many groups share a value), a trend, a list of names, or a description of a table. Every number in it is a cell of the result or a count or difference worked out from cells. |
+| **The assistant chose …** | The tables the assistant chose, when the question named no source. |
 | Notes | Lines code wrote about what the code chose (below). |
 | **The model wrote** | Text from the model, kept apart from code's lines: its `Assumes:` lines, and a metric it says it used that code could not confirm ("Says it used the metric revenue"). |
 | **Used the metric …** | An approved metric the code follows, confirmed by code. |
@@ -44,7 +90,7 @@ The question goes to the model of **Questions about data** in [Settings → AI �
 | A chart | Bars for a ranking or a grouping, a line for a trend. |
 | The checks line | What was read, how many rows the result has, what was sent to the model, how many columns were kept back, which approved facts went, and how many model calls it took. |
 | The rows | The first ten rows of the result. Result rows are kept for 24 hours; after that the card offers **Run the flow again**, which runs the kept flow with no model call. |
-| **Open the flow** | Opens the flow behind the answer as an unsaved flow in the Designer, in a tab of its own. |
+| **Open the flow** | Opens the flow behind the answer as an unsaved flow in the Designer, in a tab of its own. The card goes along into that flow's chat. |
 | Footer | Which model answered, and **Right** / **Not right**. |
 
 The notes say what changes what the number covers. Code writes them from the script and from counts taken in the run, never the model. Those that change the number are marked with a warning sign.
@@ -61,7 +107,7 @@ Each `Assumes:` line has **That's right**, which saves it as a fact (see [Keep w
 
 ### Follow-up questions
 
-After an answer, the next question changes it: "now by month" rewrites the same answer, and the card says which steps changed. **New question** starts over.
+Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources. While the sources row holds other tables or files than that answer read, the message is a new question over them.
 
 ### Answers from an approved metric
 
@@ -73,27 +119,27 @@ When you ask a question again over the same sources, and you marked an earlier a
 
 ## What's in this table?
 
-With one file or table in the dock, **What's in this table?** (or **What's in this file?**) profiles it. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as **The model wrote** and **Ask next, as the model suggests**; a click on a question asks it.
+With one file or table in the sources row, **What's in this table?** (or **What's in this file?**) profiles it, and its card goes into the chat; asking "what's in this table?" does the same. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as **The model wrote** and **Ask next, as the model suggests**; a click on a question asks it over that table or file.
 
 A column kept back from AI shows in the table with a lock and is not put in the prompt. The counts and values are kept for 24 hours.
 
 ## Paste SQL or Python
 
-**Paste SQL or Python** opens a box for a SQL query or a Polars or pandas script. In the Designer, choose **Add to this flow** or **New flow**, then **Make a flow**. The model rewrites the paste as FlowFrame code, and Flowfile turns the code into a change staged for review in the **Assistant** mode, without running it. A step no node expresses can become a Polars Code or SQL Query node. Writers, stored connections, catalog tables, Python Script nodes and `collect()` are not staged. The reply lists each part the model left out, each node staged as code and each step dropped.
+**Paste SQL or Python** opens a box for a SQL query or a Polars or pandas script. In the Designer, choose **Add to this flow** or **New flow**, then **Make a flow**. The model rewrites the paste as FlowFrame code, and Flowfile turns the code into a change staged for review in the chat below, without running it. A step no node expresses can become a Polars Code or SQL Query node. Writers, stored connections, catalog tables, Python Script nodes and `collect()` are not staged. The reply lists each part the model left out, each node staged as code and each step dropped.
 
 Only the pasted text is sent: nothing of the flow or its data.
 
 ## Explain and fix
 
-On a flow whose last run failed, the dock shows "The last run failed at …" and **Explain and fix**. The explanation comes first, from the **Failed runs** model; then the agent stages a fix on that node in the **Assistant** mode, where you accept or reject it like any staged change. The run's error text goes to a model only when data values may be sent to it and no column is kept back, since it can quote values; otherwise only the kind of error goes. Values may go to the on-device model whatever **Send data values** says and to any other model when it is on, so when the on-device model explains the failure, the agent that stages the fix, which runs on another model, gets the error text only with the switch on.
+On a flow whose last run failed, the panel shows "The last run failed at …" and **Explain and fix**. The explanation comes first, from the **Failed runs** model; then the agent stages a fix on that node in the chat below, where you accept or reject it like any staged change. The run's error text goes to a model only when data values may be sent to it and no column is kept back, since it can quote values; otherwise only the kind of error goes. Values may go to the on-device model whatever **Send data values** says and to any other model when it is on, so when the on-device model explains the failure, the agent that stages the fix, which runs on another model, gets the error text only with the switch on.
 
 ## My answers
 
-**My answers** lists your recent questions, profiles, fixes and pastes, newest first, with the verdict you gave. Click one to show it again. **Forget this** deletes it.
+**My answers**, the clock button in the chat's toolbar, lists your recent questions, profiles, fixes and pastes, newest first, with the verdict you gave. Choose one to put its card in the chat again, or **Back to the chat** to return. **Forget this** deletes it.
 
 ## Right and Not right
 
-Every AI result in Flowfile ends in the same footer: which model answered, what was sent, and **Right** / **Not right**. On an answer in the dock:
+Every AI result in Flowfile ends in the same footer: which model answered, what was sent, and **Right** / **Not right**. On an answer card:
 
 - **Right** keeps the answer, with the flow behind it, for a year from the verdict, and makes it available as a worked example for later questions over the same sources. Up to three such answers go into a prompt.
 - **Not right** asks what was wrong (optional) and offers to save that reason as a fact.
