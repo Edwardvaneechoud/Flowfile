@@ -229,6 +229,8 @@ export interface AskBody {
   follows?: string | null;
   // With no file and no table named: the assistant looks for the tables in the catalog.
   find_tables?: boolean;
+  // Where it looks first: the schema or the dashboard on the page.
+  near?: { namespace_id: number | null; dashboard_id: number | null };
 }
 
 /** One file or one catalog table to profile. */

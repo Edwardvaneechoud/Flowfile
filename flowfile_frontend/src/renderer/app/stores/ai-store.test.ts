@@ -245,6 +245,7 @@ describe("useAiStore - sendMessage with mode", () => {
       history: undefined,
       has_flow: true,
       sources_in_context: 0,
+      page: { name: null, refs: [] },
     });
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
@@ -658,6 +659,78 @@ describe("useAiStore - a data question asks the data", () => {
       content: "",
       askTaskId: "p1",
       askShowsQuestion: true,
+    });
+  });
+
+  it("sends the page by kind and id, profiles the one source when the router asks, and looks near the page's schema", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantProfile.mockResolvedValue({ id: "p1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const chip = (refKind: "namespace" | "dashboard" | "table", id: string, label: string) => ({
+      kind: "ref" as const,
+      key: `ref:${refKind}:${id}`,
+      label,
+      refKind,
+      id,
+    });
+    const store = _withProvider();
+    const asks = useAssistantAskStore();
+    // The dock hands over the chips still shown, so a removed schema chip is not among them.
+    store.setPageContext([
+      chip("table", "7", "shop.sales.TABLECANARY"),
+      chip("table", "x7", "not an id"),
+      chip("dashboard", "4", "DASHCANARY"),
+    ]);
+    const shown = {
+      name: null,
+      refs: [
+        { kind: "table", id: 7 },
+        { kind: "dashboard", id: 4 },
+      ],
+    };
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("chat"));
+    await store.sendMessage("what is this?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].page).toEqual(shown);
+    expect(mockSymbols.streamChat.mock.calls[0][0].page).toEqual(shown);
+    expect(JSON.stringify(mockSymbols.routeMessage.mock.calls[0][0])).not.toMatch(/CANARY/);
+
+    // The router says it asks what the one table holds: its profile, under the person's own bubble.
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask"), profile: true });
+    await store.sendMessage("whats in this table");
+    expect(mockSymbols.assistantProfile.mock.calls[0][0]).toMatchObject({
+      file: null,
+      table_id: 7,
+      provider: "anthropic",
+    });
+    expect(store.messages[store.messages.length - 1]).toMatchObject({ askTaskId: "p1" });
+    expect(store.messages[store.messages.length - 1].askShowsQuestion).toBeUndefined();
+
+    // Two sources: an ordinary ask over both, with nothing to look near.
+    asks.files = [{ name: "a.csv", path: "/data/a.csv" }];
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask"), profile: true });
+    await store.sendMessage("whats in these");
+    expect(mockSymbols.assistantProfile).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      files: ["/data/a.csv"],
+      table_ids: [7],
+      find_tables: false,
+    });
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).not.toHaveProperty("near");
+
+    // No table and no file: the assistant finds a table, first near the page's schema and dashboard.
+    asks.files = [];
+    store.setPageContext([chip("namespace", "3", "SCHEMACANARY"), chip("dashboard", "4", "x")]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Which customers ordered the most?");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      table_ids: [],
+      find_tables: true,
+      near: { namespace_id: 3, dashboard_id: 4 },
     });
   });
 });

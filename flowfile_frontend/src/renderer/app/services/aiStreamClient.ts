@@ -23,6 +23,14 @@ export interface ChatMessageBody {
   content: string;
 }
 
+export type PageRefKind = "table" | "namespace" | "flow" | "schedule" | "artifact" | "dashboard";
+
+/** The page a request is sent from: its route name and what it shows, by kind and catalog id; never a name. */
+export interface PageBody {
+  name: string | null;
+  refs: { kind: PageRefKind; id: number }[];
+}
+
 export interface ChatStreamRequest {
   provider: string;
   model?: string | null;
@@ -40,6 +48,7 @@ export interface ChatStreamRequest {
   chat_mode?: "chat" | "auto_agent" | null;
   /** The person's data switch. */
   send_values?: boolean;
+  page?: PageBody;
 }
 
 /** What a stream's last event says about the answer: its record, and what was sent, when core keeps them. */
@@ -814,6 +823,7 @@ export interface RouteRequestBody {
   has_flow?: boolean;
   /** How many catalog tables are in the chat's context; their names never go. */
   sources_in_context?: number;
+  page?: PageBody;
 }
 
 export type RouteVerdict = "chat" | "agent" | "ask";
@@ -829,6 +839,8 @@ export interface RouteResponseBody {
   latencyMs: number;
   /** With "ask": the message changes the data answer just given. */
   follow: boolean;
+  /** With "ask": the message asks what a table or file in view holds as a whole. */
+  profile: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -838,6 +850,7 @@ interface PyRouteResponseBody {
   reason: string;
   latency_ms: number;
   follow?: boolean;
+  profile?: boolean;
 }
 
 export const routeMessage = async (
@@ -879,6 +892,7 @@ export const routeMessage = async (
     reason: raw.reason,
     latencyMs: raw.latency_ms,
     follow: raw.verdict === "ask" && raw.follow === true,
+    profile: raw.verdict === "ask" && raw.profile === true,
   };
 };
 

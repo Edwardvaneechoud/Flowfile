@@ -23,7 +23,7 @@ import {
   type AssistantTask,
   type ProfileBody,
 } from "../api/assistant.api";
-import type { StreamDone } from "../services/aiStreamClient";
+import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClient";
 import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import type { Sent } from "../features/ai/frame/sentLine";
@@ -106,6 +106,18 @@ export const ANSWER_STOPPED = "Stopped waiting for this answer.";
 const ANSWER_READING = "Reading the answer…";
 // What the router reads for an answer: that the data answered, never a table, a column or a value.
 const ANSWERED_FROM_DATA = "I answered that from the data.";
+
+// What a page may name, as core reads it: these kinds, a positive id, at most eight.
+const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
+  "table",
+  "namespace",
+  "flow",
+  "schedule",
+  "artifact",
+  "dashboard",
+]);
+const PAGE_REF_ID = /^[1-9]\d{0,8}$/;
+const MAX_PAGE_REFS = 8;
 
 const taskEnded = (task: AssistantTask): boolean =>
   task.status === "done" || task.status === "failed";
@@ -243,6 +255,24 @@ export const useAiStore = defineStore("ai", () => {
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
   const chatSources = computed<AskSources>(() => asks.sourcesWith(contextTables.value));
+  // The page a chat or router request names: the route and its chips by kind and id, never a label.
+  const page = computed<PageBody>(() => ({
+    name: typeof route?.name === "string" ? route.name : null,
+    refs: pageContext.value
+      .flatMap((item) =>
+        item.kind === "ref" && PAGE_REF_KINDS.has(item.refKind) && PAGE_REF_ID.test(item.id)
+          ? [{ kind: item.refKind as PageRefKind, id: Number(item.id) }]
+          : [],
+      )
+      .slice(0, MAX_PAGE_REFS),
+  }));
+  // Where an ask that finds its own tables looks first: the page's schema or dashboard.
+  const nearOnPage = (): NonNullable<AskBody["near"]> | null => {
+    const idOf = (kind: PageRefKind): number | null =>
+      page.value.refs.find((r) => r.kind === kind)?.id ?? null;
+    const near = { namespace_id: idOf("namespace"), dashboard_id: idOf("dashboard") };
+    return near.namespace_id === null && near.dashboard_id === null ? null : near;
+  };
 
   // The line a card shows in place of a task that cannot be shown, by task id; never stored.
   const askLines = ref<Record<string, string>>({});
@@ -767,6 +797,7 @@ export const useAiStore = defineStore("ai", () => {
           selected_node_ids: selectedNodeIds.length > 0 ? selectedNodeIds : null,
           mentions: parsedMentions.length > 0 ? parsedMentions : null,
           chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
+          page: page.value,
         },
         {
           onChunk: (delta) => {
@@ -1005,8 +1036,8 @@ export const useAiStore = defineStore("ai", () => {
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
    * follows the card before it when the router says the message changes that answer and the sources
    * shown are that answer's own or none are, else reads the files and tables in the sources, else
-   * lets the assistant find a table. False when the chat should answer instead: no model for the
-   * ask, or core does not answer asks here (404).
+   * lets the assistant find a table, first near the page's schema or dashboard. False when the chat
+   * should answer instead: no model for the ask, or core does not answer asks here (404).
    */
   const _askFromChat = async (
     text: string,
@@ -1020,6 +1051,9 @@ export const useAiStore = defineStore("ai", () => {
     // A source added since the answer makes it a new question, as in the Ask tab.
     const followed =
       follow && isAnswer(earlier) && followsAnswer(earlier, sources) ? earlier : null;
+    const findTables =
+      followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
+    const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question: text,
       ...(followed ? sourcesOf(followed) : sources),
@@ -1027,24 +1061,41 @@ export const useAiStore = defineStore("ai", () => {
       provider,
       model,
       follows: followed?.id ?? null,
-      find_tables:
-        followed === null && sources.files.length === 0 && sources.table_ids.length === 0,
+      find_tables: findTables,
+      ...(near ? { near } : {}),
     };
     return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
       fallBack: true,
     });
   };
 
+  // The one file or table in the sources, as a profile names it; null for none or several.
+  const _oneSource = (): Pick<ProfileBody, "file" | "table_id"> | null => {
+    const { files, table_ids } = chatSources.value;
+    if (files.length + table_ids.length !== 1) return null;
+    return table_ids.length === 1
+      ? { file: null, table_id: table_ids[0] }
+      : { file: files[0], table_id: null };
+  };
+
+  /** The profile's card in the trail, on the ask's model; false when there is no model for it. */
+  const _profileCard = async (
+    source: Pick<ProfileBody, "file" | "table_id">,
+    opts: { fallBack?: boolean; showsQuestion?: boolean },
+  ): Promise<boolean> => {
+    const { provider, model, send_values } = settings.requestFor("assistant_ask");
+    if (provider === null) return false;
+    return _cardFrom(
+      () => AssistantApi.profile({ ...source, send_values, provider, model }),
+      "The profile could not be started.",
+      opts,
+    );
+  };
+
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
   const profileFromChat = async (source: Pick<ProfileBody, "file" | "table_id">): Promise<void> => {
     if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
-    const { provider, model, send_values } = settings.requestFor("assistant_ask");
-    if (provider === null) return;
-    await _cardFrom(
-      () => AssistantApi.profile({ ...source, send_values, provider, model }),
-      "The profile could not be started.",
-      { showsQuestion: true },
-    );
+    await _profileCard(source, { showsQuestion: true });
   };
 
   /** A question a profile suggests, asked over that profile's own source, without the router. */
@@ -1170,6 +1221,7 @@ export const useAiStore = defineStore("ai", () => {
           history: classifierHistory.length > 0 ? classifierHistory : undefined,
           has_flow: hasFlow,
           sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
+          page: page.value,
         });
         if (
           result.verdict === "agent" &&
@@ -1180,9 +1232,13 @@ export const useAiStore = defineStore("ai", () => {
           await _dispatchPromotedAgent(text, result.reason);
           return;
         }
-        // Core answers asks on a desktop only.
+        // Core answers asks on a desktop only. "What does it hold?" over one source is its profile.
         if (result.verdict === "ask" && authService.isInDesktopMode()) {
-          if (await _askFromChat(text, result.follow, previous)) return;
+          const one = result.profile ? _oneSource() : null;
+          const answered = one
+            ? await _profileCard(one, { fallBack: true })
+            : await _askFromChat(text, result.follow, previous);
+          if (answered) return;
         }
       } catch (err) {
         // Network error / 401 / 503: silently fall through to chat dispatch.
