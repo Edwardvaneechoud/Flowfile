@@ -62,6 +62,7 @@ from sqlalchemy.orm import Session
 
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.context.page import PageContext
 from flowfile_core.ai.data_rule import may_send_values
 from flowfile_core.ai.intent_router import (
     DEFAULT_HISTORY_TURNS,
@@ -110,20 +111,6 @@ class ChatHistoryEntry(BaseModel):
     content: str = Field(min_length=1)
 
 
-class RoutePageRef(BaseModel):
-    """One thing in view on the page: its kind and its catalog id; only the kind reaches the model."""
-
-    kind: Literal["table", "namespace", "flow", "schedule", "artifact", "dashboard"]
-    id: int
-
-
-class RoutePage(BaseModel):
-    """The page the message is sent from: its route name and what it shows."""
-
-    name: str | None = Field(default=None, max_length=64)
-    refs: list[RoutePageRef] = Field(default_factory=list, max_length=8)
-
-
 class RouteRequest(BaseModel):
     """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent."""
 
@@ -134,7 +121,7 @@ class RouteRequest(BaseModel):
     send_values: bool | None = None
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
-    page: RoutePage | None = None
+    page: PageContext | None = None  # the chat's own page shape; only the kinds of its refs reach the model
     selected_nodes: int = Field(default=0, ge=0)  # how many nodes are selected in the Designer, a count only
 
 
@@ -229,7 +216,7 @@ async def route_message(
     if turns:
         history_messages = [Message(role=h.role, content=h.content) for h in turns]
 
-    page = body.page or RoutePage()
+    page = body.page or PageContext()
     page_kinds = [kind for kind, _id in dict.fromkeys((ref.kind, ref.id) for ref in page.refs)]
     started_at = now_ms()
     usage = record.Usage()

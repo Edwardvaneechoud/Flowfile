@@ -1,6 +1,7 @@
 """The tables on the person's page reach the chat as the catalog shows them: the columns it may see, never a column
 or a table kept from AI, a row count only when values may go, an item that is gone counted, and the reply's ``sent``
-naming what went. A catalog's description or a model's or flow's name that names a kept-back column does not go."""
+naming what went. A catalog's description or a model's or flow's name that names a kept-back column does not go. A
+registered flow is said to be a flow, with the tables it reads and writes."""
 
 from __future__ import annotations
 
@@ -18,7 +19,13 @@ from flowfile_core.ai.providers.base import StreamChunk
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.database.models import CatalogNamespace, CatalogTableReadLink, FlowRegistration, GlobalArtifact
+from flowfile_core.database.models import (
+    CatalogNamespace,
+    CatalogTable,
+    CatalogTableReadLink,
+    FlowRegistration,
+    GlobalArtifact,
+)
 from tests.semantic.world import build_world, drop_world, say
 
 
@@ -122,6 +129,39 @@ def test_the_chat_reads_the_tables_on_the_page_without_what_is_kept_from_ai(clie
     finally:
         with get_db_context() as db:
             db.query(GlobalArtifact).filter(GlobalArtifact.id == model_id).delete()
+            db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == flow_id).delete()
+            db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
+            db.commit()
+        drop_world(world)
+
+
+def test_a_registered_flow_is_described_as_a_flow_with_the_tables_it_reads_and_writes(client, monkeypatch):
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    world = build_world(owner_id=1)
+    with get_db_context() as db:
+        flow = FlowRegistration(name="Orders per customer", flow_path="/tmp/page_orders_per_customer.yaml", owner_id=1)
+        db.add(flow)
+        db.flush()
+        db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=flow.id))
+        db.get(CatalogTable, world.customers_id).source_registration_id = flow.id
+        db.commit()
+        flow_id = flow.id
+    try:
+        body = {
+            "provider": "openai",
+            "messages": [{"role": "user", "content": "What is this?"}],
+            "page": {"name": "catalog", "refs": [{"kind": "flow", "id": flow_id}]},
+        }
+        response = client.post("/ai/chat/stream", json=body)
+        assert response.status_code == 200, response.text
+        page = next(m for m in provider.seen if m.startswith("## On the page"))
+
+        assert 'Registered flow "Orders per customer"' in page and "It is a flow, not a table" in page
+        assert f"Reads the tables: {world.key('orders')}" in page
+        assert f"Writes the tables: {world.key('customers')}" in page
+    finally:
+        with get_db_context() as db:
             db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == flow_id).delete()
             db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
             db.commit()

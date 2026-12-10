@@ -82,9 +82,10 @@ def outcome_of(result: Any) -> str:
     return "abstain" if result.reason in _DECLINED else "failed"
 
 
-def table_source(name: str, columns: int, kept_back: int) -> dict[str, Any]:
-    """A catalog table as a record's ``Sent`` lists it; statistics and example values are no sample rows."""
-    return {"name": name, "kind": "table", "columns": columns, "rows_sampled": 0, "columns_kept_back": kept_back}
+def table_source(name: str, columns: int, kept_back: int, kind: str = "table") -> dict[str, Any]:
+    """A catalog table (or another catalog item, ``kind``) as a record's ``Sent`` lists it; statistics and example
+    values are no sample rows."""
+    return {"name": name, "kind": kind, "columns": columns, "rows_sampled": 0, "columns_kept_back": kept_back}
 
 
 def profile_sent(profiles: list[TableProfile], calls: list[str]) -> Sent:

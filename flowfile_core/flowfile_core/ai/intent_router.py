@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from flowfile_core.ai.call import ModelUnavailable, ask_json
+from flowfile_core.ai.context.page import PAGE_WORDS
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.local import is_on_device
 
@@ -313,11 +314,14 @@ _LLM_SYSTEM_PROMPT = (
     "still 'data'.\n\n"
     "PROFILE RULE. Add \"profile\" to every reply. It is true only with "
     "'data', when the message asks what a catalog table or a file in view "
-    "holds as a whole: 'whats in this table', 'describe this file', 'wat zit "
-    "er in deze tabel', 'what does this data look like'. This rule wins over "
-    "the line above that keeps a question about what a table means in "
-    "'chat': such a question about a whole table or file in view is 'data' "
-    "with \"profile\": true. It stays 'chat' when it is about one column's "
+    "holds as a whole: 'whats in this table', 'describe this table', "
+    "'describe this file', 'profile it', 'wat zit er in deze tabel', 'what "
+    "does this data look like'. A question about what a table in view is, "
+    "what it is for or what it means is not a profile: it stays 'chat', as "
+    "the line above says, because the chat reads the table in view, its "
+    "description and its columns, and answers it ('what is this?', 'what is "
+    "this table for?', 'what does the status column mean?'). "
+    "It stays 'chat' when it is about one column's "
     "meaning, or about what to do with the table (share it, rename it, export "
     "it, who can see it), and when nothing is in the chat's context and no "
     "table is in view. A question for a number, a list or rows is "
@@ -344,8 +348,23 @@ _LLM_SYSTEM_PROMPT = (
     "(context: no flow is open; tables in the chat's context: 1)\n"
     "(page: the catalog; in view: 1 catalog table)\n"
     "user: \"what is this?\"\n"
-    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": true,\n"
-    "   \"reason\": \"'this' is the table in view; it asks what the table holds\"}\n\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the table in view; the chat reads its description and columns\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what is this table for?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what the table in view is for, which its description answers; no rows wanted\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what does the status column mean?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what one column of the table in view means\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"describe this table\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks what the table in view holds as a whole\"}\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: a dashboard; in view: 1 dashboard)\n"
     "user: \"what is this?\"\n"
@@ -486,15 +505,6 @@ _LLM_SYSTEM_PROMPT = (
 )
 
 
-_PAGE_WORDS: dict[str, str] = {
-    "catalog": "the catalog",
-    "designer": "the Designer",
-    "dashboard-view": "a dashboard",
-    "dashboard-edit": "a dashboard, being edited",
-    "home": "the home page",
-}
-
-
 _KIND_WORDS: dict[str, tuple[str, str]] = {
     "table": ("catalog table", "catalog tables"),
     "namespace": ("catalog or schema", "catalogs or schemas"),
@@ -518,7 +528,7 @@ def page_line(page_name: str | None, page_kinds: Sequence[str], selected_nodes: 
     or an id. A page name the router does not know is not said; no page, no line. On the Designer's line, how many
     nodes are selected when any are."""
     counts = Counter(kind for kind in page_kinds if kind in _KIND_WORDS)
-    words = _PAGE_WORDS.get(page_name or "")
+    words = PAGE_WORDS[page_name][0] if page_name in PAGE_WORDS else None
     if words is None and not counts:
         return ""
     if page_name == "designer" and selected_nodes > 0:

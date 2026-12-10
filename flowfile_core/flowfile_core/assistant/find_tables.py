@@ -13,8 +13,9 @@ any text is built: a table kept from AI as a whole is left off, a kept-back colu
 naming a kept-back column of any candidate is left out. The on-device model gets a smaller menu.
 
 :func:`pick` has the model name up to :data:`MAX_PICKED` tables of the menu, or say why none fits, in one JSON-mode call
-through :func:`model.call`; code checks only that every name is on the menu and that there are at most
-:data:`MAX_PICKED`, with one repair round. The ask runs it under a clock of its own (:func:`seconds`).
+through :func:`call.ask_json`; code checks only that every name is on the menu and that there are at most
+:data:`MAX_PICKED`, with ``ask_json``'s one repair round. The ask runs it under a clock of its own (:func:`seconds`).
+A table's name is the catalog's (its namespace path and :func:`format_full_name`), which the ledger's keys equal.
 """
 
 from __future__ import annotations
@@ -25,11 +26,14 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from flowfile_core.ai import call as ai_call
 from flowfile_core.ai import record, semantic_draft
+from flowfile_core.ai.context.page import dashboard_tiles
+from flowfile_core.ai.data_rule import names_any
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.providers.local import is_on_device
-from flowfile_core.assistant import ask, model
+from flowfile_core.assistant import ask
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +45,10 @@ LOCAL_MAX_TABLES = 8
 LOCAL_MAX_COLUMNS = 8
 MAX_PICKED = 3
 MAX_TOKENS = 400
-REPAIR_ROUNDS = 1
 PICK_SECONDS = 20.0
 LOCAL_PICK_SECONDS = 60.0
 _SEARCHED = ["dataset", "field", "metric"]
+_UNREADABLE = frozenset({"empty_response", "parse_error", "validation_error"})  # ask_json's: no JSON object taken
 _REWRITE = (
     f'Reply with one JSON object: {{"tables": [...]}} naming at most {MAX_PICKED} tables exactly as written under '
     '## Tables, or {"tables": [], "none": "<why>"} when none fits.'
@@ -88,8 +92,10 @@ def candidate_tables(
 ) -> list[ask.TableSource]:
     """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
     those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``."""
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.catalog.validators import format_full_name
     from flowfile_core.database.models import CatalogNamespace, CatalogTable
 
     access = AccessResolver(db, user)
@@ -99,24 +105,12 @@ def candidate_tables(
     if access.restricted:
         query = query.filter(CatalogTable.id.in_(access.accessible_ids("catalog_table")))
     rows = query.order_by(CatalogTable.updated_at.desc(), CatalogTable.id.desc()).all()
-    namespaces = {
-        ns_id: (name, parent_id)
-        for ns_id, name, parent_id in db.query(CatalogNamespace.id, CatalogNamespace.name, CatalogNamespace.parent_id)
-    }
-
-    def path(namespace_id: int | None) -> str | None:
-        if namespace_id not in namespaces:
-            return None
-        name, parent_id = namespaces[namespace_id]
-        above = path(parent_id)
-        return f"{above}.{name}" if above else name
-
-    by_key = {}
-    for row in rows:
-        schema = path(row.namespace_id)
-        by_key[f"{schema}.{row.name}" if schema else row.name] = row
+    parents = dict(db.query(CatalogNamespace.id, CatalogNamespace.parent_id).all())
+    catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+    paths = {ns: catalog.resolve_namespace_full_name(ns) for ns in {row.namespace_id for row in rows}}
+    by_key = {format_full_name(paths[row.namespace_id], row.name): row for row in rows}
     found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
-    first = _near_ids(db, user, access, near, rows, namespaces) if near is not None else set()
+    first = _near_ids(db, user, access, near, rows, parents) if near is not None else set()
     keys = sorted(dict.fromkeys([*found, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
     return [
         ask.TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
@@ -125,7 +119,7 @@ def candidate_tables(
 
 
 def _near_ids(
-    db: Any, user: Any, access: Any, near: ask.Near, rows: list[Any], namespaces: dict[int, tuple[str, int | None]]
+    db: Any, user: Any, access: Any, near: ask.Near, rows: list[Any], parents: dict[int, int | None]
 ) -> set[int]:
     """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
     catalog) when the person may see it, the tables the chart, KPI and table tiles of its dashboard read, each read
@@ -136,7 +130,7 @@ def _near_ids(
     ids: set[int] = set()
     ns = near.namespace_id
     if ns is not None and ns > 0 and (not access.restricted or ns in access.visible_namespace_ids()):
-        ids |= {r.id for r in rows if r.namespace_id == ns or namespaces.get(r.namespace_id, (None, None))[1] == ns}
+        ids |= {r.id for r in rows if r.namespace_id == ns or parents.get(r.namespace_id) == ns}
     if near.flow_id is not None:
         ids |= _flow_ids(db, user, near.flow_id, rows)
     if near.dashboard_id is None or near.dashboard_id <= 0:
@@ -144,24 +138,10 @@ def _near_ids(
     user_id = getattr(user, "id", None)
     service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
     try:
-        tiles = service.get_dashboard(near.dashboard_id, user_id).layout.tiles
+        tiles, _refused = dashboard_tiles(service, service.get_dashboard(near.dashboard_id, user_id), user_id)
     except (CatalogError, ValueError):
         return ids
-    for tile in tiles:
-        if tile.type not in ("viz", "kpi", "table"):
-            continue
-        if tile.table_id is not None:
-            ids.add(tile.table_id)
-            continue
-        if tile.viz_id is None:
-            continue
-        try:
-            chart = service.get_visualization(tile.viz_id, user_id)
-        except CatalogError:
-            continue
-        if chart.source_type == "table" and chart.catalog_table_id is not None:
-            ids.add(chart.catalog_table_id)
-    return ids
+    return ids | {tile.table_id for tile in tiles if tile.table_id is not None}
 
 
 def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> set[int]:
@@ -243,7 +223,7 @@ def _offered(db: Any, user: Any, tables: list[ask.TableSource], columns: int) ->
     for t in shown:
         listed = [(n, d) for n, d in t.columns if n not in kept[t.id]]
         text = descriptions.get(t.id)
-        named = text is not None and ask.without_kept(text, every) != text
+        named = text is not None and names_any(text, every)
         described = ask.one_line(text, ask.DESCRIPTION_CHARS) if text is not None and not named else None
         out.append(Offered(t, described, listed[:columns], max(len(listed) - columns, 0), len(kept[t.id]), named))
     return out
@@ -305,6 +285,10 @@ def read_pick(content: str, offered: list[Offered]) -> tuple[Picked | None, str 
     payload, _problem = parse_json_payload(content, extract_object=True)
     if not isinstance(payload, dict):
         return None, "Your reply was not one JSON object."
+    return _read_names(payload, offered)
+
+
+def _read_names(payload: dict[str, Any], offered: list[Offered]) -> tuple[Picked | None, str | None]:
     names = payload.get("tables", [])
     names = [names] if isinstance(names, str) else names
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
@@ -332,26 +316,27 @@ def read_pick(content: str, offered: list[Offered]) -> tuple[Picked | None, str 
 async def pick(
     provider: Any, question: str, offered: list[Offered], *, user_id: int, usage: dict[str, int], calls: list[str]
 ) -> Picked:
-    """The model's pick of the menu's tables for ``question``; nothing picked when no reply passes after the repair
-    round. Each call is named ``find`` in ``calls`` and counted in ``usage``."""
+    """The model's pick of the menu's tables for ``question``, through :func:`call.ask_json` with its one repair round;
+    nothing picked when the answer taken still does not pass. Each call is named ``find`` in ``calls`` and counted in
+    ``usage``."""
     messages = [
         Message(role="system", content=system_prompt()),
         Message(role="user", content=f"{menu_text(offered)}\n## Question\n{question}"),
     ]
-    for attempt in range(REPAIR_ROUNDS + 1):
-        calls.append("find")
-        content = await model.call(
-            provider,
-            messages,
-            surface=SURFACE,
-            max_tokens=MAX_TOKENS,
-            user_id=user_id,
-            usage=usage,
-            response_format={"type": "json_object"},
+
+    def repair(content: str) -> str | None:
+        problem = read_pick(content, offered)[1]
+        return f"{problem} {_REWRITE}" if problem else None
+
+    before = usage.get("calls", 0)
+    try:
+        payload = await ai_call.ask_json(
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=MAX_TOKENS, repair=repair
         )
-        picked, problem = read_pick(content, offered)
-        if picked is not None:
-            return picked
-        if attempt < REPAIR_ROUNDS:
-            messages = semantic_draft.repair_turn(messages, content, f"{problem} {_REWRITE}")
-    return Picked()
+    except ai_call.ModelUnavailable as exc:
+        if exc.reason not in _UNREADABLE:
+            raise
+        return Picked()
+    finally:
+        calls.extend(["find"] * (usage.get("calls", 0) - before))
+    return _read_names(payload, offered)[0] or Picked()

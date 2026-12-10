@@ -308,7 +308,7 @@ def _reader_columns(db: Any, node: Any, table_id: int) -> set[str]:
     return names
 
 
-def _query_tables(db: Any, sql_query: str) -> list[int]:
+def query_tables(db: Any, sql_query: str) -> list[int]:
     """The ids of the catalog tables whose name ``sql_query`` holds as a word: every table the query may read."""
     from flowfile_core.database.models import CatalogTable
 
@@ -323,7 +323,7 @@ def _reader_tables(db: Any, settings: Any) -> list[int]:
     """The catalog tables a Catalog Reader node reads: the one it names by id and the ones its SQL query names."""
     table_id = getattr(settings, "catalog_table_id", None)
     sql_query = getattr(settings, "sql_query", None)
-    return ([table_id] if table_id is not None else []) + (_query_tables(db, sql_query) if sql_query else [])
+    return ([table_id] if table_id is not None else []) + (query_tables(db, sql_query) if sql_query else [])
 
 
 def kept_columns(db: Any, graph: Any) -> frozenset[str]:
@@ -414,6 +414,12 @@ def _names_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
     return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(w) for w in words) + r")(?!\w)")
 
 
+def names_any(text: str, names: Iterable[str]) -> bool:
+    """Whether ``text`` holds one of ``names`` as a word, as :func:`without_names` would replace it."""
+    pattern = _names_pattern(names)
+    return pattern is not None and pattern.search(text) is not None
+
+
 def without_names(value: Any, names: Iterable[str]) -> Any:
     """``value`` (text, or settings of dicts and lists) with each of ``names`` replaced by the kept-back mark in text
     and in the values of settings; a settings key is a field's name, never a column's, and stays as written."""
@@ -445,6 +451,8 @@ __all__ = [
     "mask_code",
     "mask_literals",
     "may_send_values",
+    "names_any",
+    "query_tables",
     "settings_without_values",
     "with_derived",
     "withheld_for",

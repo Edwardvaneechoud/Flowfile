@@ -8,15 +8,18 @@ not read, or that is gone, is left out and counted.
 
 What is kept from AI (:func:`~flowfile_core.ai.data_rule.withheld_for`) stays out: a table kept back whole is named
 as kept back and nothing more, a kept-back column is left out, a description naming a kept-back column of a table
-the item touches is left out, and such a name in a flow's, schedule's, model's, dashboard's or chart's name is replaced
-by the kept-back mark. A row count goes only when ``values`` (``may_send_values``) says values may go. A dashboard is
-its name, description, tabs and each chart's name with the table it reads, never a column of a chart or a filter.
+the item touches is left out, and such a name in a flow's, schedule's, model's, dashboard's, tab's or chart's name is
+replaced by the kept-back mark. The tables an item touches are all of them, also those the caller may not read (their
+stored column names are read only to mask) and those a SQL chart's query names. A row count goes only when ``values``
+(``may_send_values``) says values may go. A registered flow is said to be a flow, with the tables the catalog records
+it reads and writes, each read as the caller. A dashboard is its name, description, tabs and each chart's name with
+the table it reads, never a column of a chart or a filter.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -24,7 +27,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from flowfile_core.ai.data_rule import withheld_for, without_names
+from flowfile_core.ai.data_rule import KEPT_PLACEHOLDER, names_any, query_tables, withheld_for, without_names
 
 logger = logging.getLogger(__name__)
 
@@ -33,12 +36,13 @@ MAX_COLUMNS = 40
 MAX_LISTED = 40
 MAX_DESCRIPTION = 400
 KEPT_BACK = "kept back from AI"
-PAGE_WORDS: dict[str, str] = {
-    "catalog": "on the catalog",
-    "designer": "in the Designer",
-    "dashboard-view": "looking at a dashboard",
-    "dashboard-edit": "editing a dashboard",
-    "home": "on the home page",
+# a route name: how the router's page line names the page, and how the chat's block says where the person is
+PAGE_WORDS: dict[str, tuple[str, str]] = {
+    "catalog": ("the catalog", "on the catalog"),
+    "designer": ("the Designer", "in the Designer"),
+    "dashboard-view": ("a dashboard", "looking at a dashboard"),
+    "dashboard-edit": ("a dashboard, being edited", "editing a dashboard"),
+    "home": ("the home page", "on the home page"),
 }
 
 RefKind = Literal["table", "namespace", "flow", "schedule", "artifact", "dashboard"]
@@ -82,8 +86,8 @@ class _Item:
 
 @dataclass(frozen=True)
 class _Kept:
-    """The column names kept back among the tables an item touches; not ``complete`` when a table kept back whole
-    could not be read, so some of its names are unknown."""
+    """The column names kept back among the tables an item touches; not ``complete`` when the stored columns of a
+    table kept back whole could not be read, so some of its names are unknown."""
 
     names: frozenset[str] = frozenset()
     complete: bool = True
@@ -124,17 +128,10 @@ class _Reader:
             return None
 
     def schema_path(self, namespace_id: int | None) -> str | None:
-        """``catalog.schema`` of a namespace the caller may see, or ``None``."""
-        from flowfile_core.catalog import CatalogError
-
+        """The catalog's path of a namespace the caller may see (``catalog.schema``), or ``None``."""
         if namespace_id is None or namespace_id <= 0 or not self.may_see_namespace(namespace_id):
             return None
-        try:
-            namespace = self.service.get_namespace(namespace_id)
-            parent = self.service.get_namespace(namespace.parent_id) if namespace.parent_id else None
-        except CatalogError:
-            return None
-        return f"{parent.name}.{namespace.name}" if parent is not None else namespace.name
+        return self.service.resolve_namespace_full_name(namespace_id)
 
     def may_see_namespace(self, namespace_id: int) -> bool:
         return not self.access.restricted or namespace_id in self.access.visible_namespace_ids()
@@ -145,8 +142,31 @@ class _Reader:
         under = [namespace_id, *(n.id for n in self.service.repo.list_child_namespaces(namespace_id))]
         return [t.id for ns in under for t in self.service.repo.list_tables(namespace_id=ns)]
 
+    def lineage(self, registration_id: int | None) -> list[int]:
+        """The ids of the tables a registered flow reads and writes, read without the caller's scope: only to mask
+        names, never written."""
+        if registration_id is None or registration_id <= 0:
+            return []
+        repo = self.service.repo
+        tables = (*repo.list_read_tables_for_flow(registration_id), *repo.list_tables_for_flow(registration_id))
+        return [t.id for t in tables]
+
+    def dashboard_tables(self, layout: Any) -> list[int]:
+        """The ids of the tables a dashboard's tiles and filters read, its charts read without the caller's scope: only
+        to mask names, never written."""
+        ids = [t.table_id for t in layout.tiles] + [f.datasource_id for f in layout.filters]
+        viz_ids = [t.viz_id for t in layout.tiles] + [f.datasource_viz_id for f in layout.filters]
+        queries: list[str] = []
+        for viz_id in {v for v in viz_ids if v is not None and v > 0}:
+            chart = self.service.repo.get_visualization(viz_id)
+            if chart is not None:
+                ids.append(chart.catalog_table_id)
+                queries.append(chart.sql_query or "")
+        query = "\n".join(q for q in queries if q)
+        return [i for i in ids if i is not None] + (query_tables(self.db, query) if query else [])
+
     def kept(self, table_ids: Iterable[int | None]) -> _Kept:
-        """The column names kept back among ``table_ids``."""
+        """The column names kept back among ``table_ids``, those the caller may not read included."""
         ids = sorted({t for t in table_ids if t is not None and t > 0})
         if not ids:
             return _Kept()
@@ -156,36 +176,47 @@ class _Reader:
         for table_id in ids:
             names.update(withheld.columns.get(table_id, ()))
             if withheld.whole_table(table_id):
-                table = self.table(table_id)
-                if table is None:
+                stored = self.stored_names(table_id)
+                if stored is None:
                     complete = False
                 else:
-                    names.update(c.name for c in table.schema_columns)
+                    names.update(stored)
         return _Kept(frozenset(names), complete)
+
+    def stored_names(self, table_id: int) -> list[str] | None:
+        """A table's stored column names, read without the caller's scope: only to mask names, never written. An empty
+        list for a table that is gone; ``None`` when its row is there but holds no column that reads."""
+        row = self.service.repo.get_table(table_id)
+        if row is None:
+            return []
+        try:
+            names = [str(column["name"]) for column in json.loads(row.schema_json or "")]
+        except (ValueError, KeyError, TypeError):
+            return None
+        return names or None
 
 
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
-def _names_one(text: str, names: Iterable[str]) -> bool:
-    return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text) for n in names if n)
-
-
 def _description(text: str | None, kept: _Kept) -> str | None:
     """A description as it may go: left out when it names a kept-back column, or when that cannot be told."""
     shown = " ".join((text or "").split())
-    if not shown or not kept.complete or _names_one(shown, kept.names):
+    if not shown or not kept.complete or names_any(shown, kept.names):
         return None
     return shown[:MAX_DESCRIPTION]
 
 
 def _name(text: str, kept: _Kept) -> str:
-    return without_names(text, kept.names)
+    """A name as it may go: each kept-back column name in it masked; the mark alone when some names are unknown."""
+    return without_names(text, kept.names) if kept.complete else KEPT_PLACEHOLDER
 
 
 def _source(name: str, kind: str, columns: int = 0, kept_back: int = 0) -> dict[str, Any]:
-    return {"name": name, "kind": kind, "columns": columns, "rows_sampled": 0, "columns_kept_back": kept_back}
+    from flowfile_core.ai.chart_routes import table_source
+
+    return table_source(name, columns, kept_back, kind=kind)
 
 
 def _ran(started: datetime | None, success: bool | None, cancelled: bool) -> str:
@@ -258,15 +289,35 @@ def _namespace(r: _Reader, namespace_id: int) -> _Item | None:
     return _Item("\n".join(lines), _source(path, "namespace"))
 
 
+def _named(r: _Reader, table_ids: Iterable[int | None]) -> str:
+    """The tables ``table_ids`` as the caller reads them: each one's name, a table kept back whole marked so, and how
+    many are not theirs to read; ``none recorded`` when there are none."""
+    ids = [i for i in dict.fromkeys(table_ids) if i is not None]
+    tables = [t for t in (r.table(i) for i in ids) if t is not None]
+    withheld = withheld_for(r.db, [t.id for t in tables])
+    parts = [
+        (t.qualified_name or t.name) + (f" ({KEPT_BACK})" if withheld.whole_table(t.id) else "")
+        for t in tables[:MAX_LISTED]
+    ]
+    if len(tables) > MAX_LISTED:
+        parts.append(_plural(len(tables) - MAX_LISTED, "more table"))
+    if len(ids) > len(tables):
+        parts.append(f"{_plural(len(ids) - len(tables), 'table')} not yours to read")
+    return ", ".join(parts) or "none recorded"
+
+
 def _flow(r: _Reader, registration_id: int) -> _Item | None:
     flow = r.service.get_flow(registration_id, r.user_id)
-    kept = r.kept(t.id for t in (*flow.tables_read, *flow.tables_produced))
+    read, written = [t.id for t in flow.tables_read], [t.id for t in flow.tables_produced]
+    kept = r.kept([*read, *written])
     name = _name(flow.name, kept)
-    lines = [f'Registered flow "{name}"']
+    lines = [f'Registered flow "{name}"', "It is a flow, not a table: it holds steps, not rows."]
     if description := _description(flow.description, kept):
         lines.append(f"Description: {description}")
     if schema := r.schema_path(flow.namespace_id):
         lines.append(f"Schema: {schema}")
+    lines.append(f"Reads the tables: {_named(r, read)}")
+    lines.append(f"Writes the tables: {_named(r, written)}")
     lines.append(f"Last run: {_ran(flow.last_run_at, flow.last_run_success, flow.last_run_cancelled)}")
     return _Item("\n".join(lines), _source(name, "flow"))
 
@@ -277,12 +328,7 @@ def _when(r: _Reader, schedule: Any) -> str:
     if schedule.schedule_type == "cron":
         zone = f" ({schedule.cron_timezone})" if schedule.cron_timezone else ""
         return f'on the cron schedule "{schedule.cron_expression or ""}"{zone}'
-    ids = schedule.trigger_table_ids or ([schedule.trigger_table_id] if schedule.trigger_table_id else [])
-    tables = [t for t in (r.table(i) for i in ids) if t is not None]
-    named = ", ".join(t.qualified_name or t.name for t in tables)
-    others = len(ids) - len(tables)
-    if others:
-        named = f"{named} and {_plural(others, 'table')} not yours to read" if named else _plural(others, "table")
+    named = _named(r, schedule.trigger_table_ids or [schedule.trigger_table_id])
     if schedule.schedule_type == "table_set_trigger":
         return f"once each of these tables has been updated: {named}"
     return f"when this table is updated: {named}"
@@ -292,8 +338,7 @@ def _schedule(r: _Reader, schedule_id: int) -> _Item | None:
     schedule = r.service.get_schedule(schedule_id)
     flow = r.flow(schedule.registration_id)
     trigger_ids = [*(schedule.trigger_table_ids or []), schedule.trigger_table_id]
-    flow_tables = [t.id for t in (*flow.tables_read, *flow.tables_produced)] if flow is not None else []
-    kept = r.kept([*flow_tables, *trigger_ids])
+    kept = r.kept([*r.lineage(schedule.registration_id), *trigger_ids])
     name = _name(schedule.name or f"schedule {schedule.id}", kept)
     lines = [f'Schedule "{name}"']
     if description := _description(schedule.description, kept):
@@ -319,7 +364,7 @@ def _artifact(r: _Reader, artifact_id: int) -> _Item | None:
     if artifact is None or artifact.status != "active":
         return None
     flow = r.flow(artifact.source_registration_id)
-    kept = r.kept(t.id for t in (*flow.tables_read, *flow.tables_produced)) if flow is not None else _Kept()
+    kept = r.kept(r.lineage(artifact.source_registration_id))
     name = _name(artifact.name, kept)
     lines = [f'Model "{name}", version {artifact.version}']
     kind = artifact.python_type or artifact.python_module
@@ -329,28 +374,48 @@ def _artifact(r: _Reader, artifact_id: int) -> _Item | None:
     return _Item("\n".join(lines), _source(name, "artifact"))
 
 
-def _dashboard(r: _Reader, dashboard_id: int) -> _Item | None:
+@dataclass(frozen=True)
+class Tile:
+    """A chart, KPI or table tile of a dashboard: its tab, its title, the table it reads (``None`` for a SQL chart)
+    and a SQL chart's query (``None`` for any other tile)."""
+
+    tab_id: str | None
+    title: str
+    table_id: int | None
+    sql: str | None = None
+
+
+def dashboard_tiles(service: Any, dashboard: Any, user_id: int | None) -> tuple[list[Tile], int]:
+    """The chart, KPI and table tiles of ``dashboard`` with the tables they read, each chart read through ``service``
+    as ``user_id``, and how many of its charts that caller may not read."""
     from flowfile_core.catalog import CatalogError
 
-    dashboard = r.service.get_dashboard(dashboard_id, r.user_id)
-    charts: list[tuple[str | None, str, int | None, bool]] = []
+    tiles: list[Tile] = []
     refused = 0
     for tile in dashboard.layout.tiles:
         if tile.type not in ("viz", "kpi", "table"):
             continue
         if tile.viz_id is not None:
             try:
-                chart = r.service.get_visualization(tile.viz_id, r.user_id)
+                chart = service.get_visualization(tile.viz_id, user_id)
             except CatalogError:
                 refused += 1
                 continue
-            sql = chart.source_type == "sql"
-            charts.append((tile.tab_id, tile.title or chart.name, None if sql else chart.catalog_table_id, sql))
+            if chart.source_type == "sql":
+                tiles.append(Tile(tile.tab_id, tile.title or chart.name, None, chart.sql_query or ""))
+            else:
+                tiles.append(Tile(tile.tab_id, tile.title or chart.name, chart.catalog_table_id))
         elif tile.table_id is not None:
             title = tile.title or ("a KPI" if tile.type == "kpi" else "a table of rows")
-            charts.append((tile.tab_id, title, tile.table_id, False))
-    tables = {i: r.table(i) for i in {c[2] for c in charts if c[2] is not None}}
-    kept = r.kept(tables)
+            tiles.append(Tile(tile.tab_id, title, tile.table_id))
+    return tiles, refused
+
+
+def _dashboard(r: _Reader, dashboard_id: int) -> _Item | None:
+    dashboard = r.service.get_dashboard(dashboard_id, r.user_id)
+    charts, refused = dashboard_tiles(r.service, dashboard, r.user_id)
+    tables = {i: r.table(i) for i in {c.table_id for c in charts if c.table_id is not None}}
+    kept = r.kept(r.dashboard_tables(dashboard.layout))
     withheld = withheld_for(r.db, [i for i, t in tables.items() if t is not None])
     name = _name(dashboard.name, kept)
     lines = [f'Dashboard "{name}"']
@@ -361,17 +426,17 @@ def _dashboard(r: _Reader, dashboard_id: int) -> _Item | None:
         lines.append("Tabs: " + ", ".join(tabs.values()))
     if charts:
         lines.append("Charts:")
-    for tab_id, title, table_id, sql in charts[:MAX_LISTED]:
-        table = tables.get(table_id) if table_id is not None else None
-        if sql:
+    for chart in charts[:MAX_LISTED]:
+        table = tables.get(chart.table_id) if chart.table_id is not None else None
+        if chart.sql is not None:
             reads = "reads a SQL query"
         elif table is None:
             reads = "reads a table not yours to read"
         else:
             reads = f"reads {table.qualified_name or table.name}"
             reads += f" ({KEPT_BACK})" if withheld.whole_table(table.id) else ""
-        where = f" (tab {tabs[tab_id]})" if tab_id in tabs else ""
-        lines.append(f"- {_name(title, kept)}, {reads}{where}")
+        where = f" (tab {tabs[chart.tab_id]})" if chart.tab_id in tabs else ""
+        lines.append(f"- {_name(chart.title, kept)}, {reads}{where}")
     if len(charts) > MAX_LISTED:
         lines.append(f"{_plural(len(charts) - MAX_LISTED, 'more chart')} not listed.")
     if refused:
@@ -422,8 +487,8 @@ def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBloc
     if not items and not left_out:
         return PageBlock()
     lines = ["## On the page", ""]
-    if words := PAGE_WORDS.get(page.name or ""):
-        lines += [f"The person is {words}.", ""]
+    if page.name in PAGE_WORDS:
+        lines += [f"The person is {PAGE_WORDS[page.name][1]}.", ""]
     for item in items:
         lines += [item.text, ""]
     if left_out:
@@ -436,4 +501,4 @@ def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBloc
     )
 
 
-__all__ = ["MAX_REFS", "PageBlock", "PageContext", "PageRef", "describe"]
+__all__ = ["MAX_REFS", "PAGE_WORDS", "PageBlock", "PageContext", "PageRef", "Tile", "dashboard_tiles", "describe"]

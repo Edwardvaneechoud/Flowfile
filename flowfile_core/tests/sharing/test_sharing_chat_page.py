@@ -1,10 +1,14 @@
 """On a shared server the chat describes only what is on the page that the person may read: another person's table,
-schema, flow, schedule, model and dashboard are left out and counted, and a table shared with them is described."""
+schema, flow, schedule, model and dashboard are left out and counted, and a table shared with them is described. A name
+on the page is masked against the columns of a table kept back whole, also one the person may not read."""
 
 import json
 
 from flowfile_core.ai import chat_routes
+from flowfile_core.ai.data_rule import KEPT_PLACEHOLDER
 from flowfile_core.database import models as db_models
+from flowfile_core.database.connection import get_db_context
+from tests.semantic.world import build_world, drop_world, reset_process_state, say
 
 
 class _Provider:
@@ -84,3 +88,77 @@ def test_the_chat_leaves_out_what_is_on_the_page_that_the_person_may_not_read(
 
     assert "page_chat_table" in text and "5 more items on the page left out" in text
     assert "page_chat_flow" not in text and "page_chat_dashboard" not in text
+
+
+def test_names_are_masked_against_a_table_kept_back_whole_that_the_person_may_not_read(
+    users, client_for, group_factory, grant_factory, ai_enabled, monkeypatch
+):
+    monkeypatch.setattr(chat_routes, "resolve", lambda *args, **kwargs: _Provider())
+    alice = users["alice"].id
+    reset_process_state()
+    world = build_world(owner_id=alice)
+    say(world.dataset("customers"), "confidentiality", "restricted", user_id=alice)
+    with get_db_context() as db:
+        flow = db_models.FlowRegistration(name="segment lookup", flow_path="/tmp/page_mask.flowfile", owner_id=alice)
+        chart = db_models.CatalogVisualization(
+            name="Signups by email",
+            spec_json="[]",
+            source_type="sql",
+            sql_query="SELECT email FROM customers",
+            created_by=alice,
+        )
+        hidden = db_models.CatalogVisualization(
+            name="Segments", spec_json="[]", catalog_table_id=world.customers_id, created_by=alice
+        )
+        db.add_all([flow, chart, hidden])
+        db.flush()
+        db.add(db_models.CatalogTableReadLink(table_id=world.customers_id, registration_id=flow.id))
+        tile = {"id": "t1", "type": "viz", "viz_id": chart.id, "x": 0, "y": 0, "w": 6, "h": 4}
+        layout = json.dumps({"tiles": [tile]})
+        dashboard = db_models.CatalogDashboard(name="Growth", layout_json=layout, created_by=alice)
+        audit_tile = {**tile, "viz_id": hidden.id, "tab_id": "tab1"}
+        audit_layout = json.dumps({"tiles": [audit_tile], "tabs": [{"id": "tab1", "title": "segment by region"}]})
+        audit = db_models.CatalogDashboard(name="segment audit", layout_json=audit_layout, created_by=alice)
+        db.add_all([dashboard, audit])
+        db.commit()
+        flow_id, chart_id, dashboard_id = flow.id, chart.id, dashboard.id
+        hidden_id, audit_id = hidden.id, audit.id
+    team = group_factory("page-mask-team", users["admin"].id, {users["bob"].id: "member"})
+    for kind, resource in (
+        ("flow", flow_id),
+        ("visualization", chart_id),
+        ("dashboard", dashboard_id),
+        ("dashboard", audit_id),
+    ):
+        grant_factory(kind, resource, team, granted_by=alice)
+    try:
+        refs = [
+            {"kind": "flow", "id": flow_id},
+            {"kind": "dashboard", "id": dashboard_id},
+            {"kind": "dashboard", "id": audit_id},
+        ]
+        body = {"messages": [{"role": "user", "content": "What is this?"}], "page": {"name": "catalog", "refs": refs}}
+        response = client_for("bob").post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        page = next(m["content"] for m in response.json()["messages"] if m["content"].startswith("## On the page"))
+
+        assert f'Registered flow "{KEPT_PLACEHOLDER} lookup"' in page
+        assert "Reads the tables: 1 table not yours to read" in page
+        assert f"- Signups by {KEPT_PLACEHOLDER}, reads a SQL query" in page
+        assert f'Dashboard "{KEPT_PLACEHOLDER} audit"' in page and f"Tabs: {KEPT_PLACEHOLDER} by region" in page
+        assert "1 chart not yours to read." in page
+        assert "segment" not in page and "email" not in page and world.key("customers") not in page
+    finally:
+        with get_db_context() as db:
+            db.query(db_models.CatalogDashboard).filter(
+                db_models.CatalogDashboard.id.in_([dashboard_id, audit_id])
+            ).delete()
+            db.query(db_models.CatalogVisualization).filter(
+                db_models.CatalogVisualization.id.in_([chart_id, hidden_id])
+            ).delete()
+            db.query(db_models.CatalogTableReadLink).filter(
+                db_models.CatalogTableReadLink.registration_id == flow_id
+            ).delete()
+            db.query(db_models.FlowRegistration).filter(db_models.FlowRegistration.id == flow_id).delete()
+            db.commit()
+        drop_world(world)
