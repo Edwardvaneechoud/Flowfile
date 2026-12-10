@@ -147,6 +147,24 @@ The same flow with the [`flowfile` Python API](../../python-api/index.md). Refer
 
 Load a table (the Table Editor has a CSV import), then use it as the source in the read step. Everything downstream — transform, aggregate, write back — is identical.
 
+## Connecting to Prisma Postgres
+
+[Prisma Postgres](https://www.prisma.io/postgres) is hosted PostgreSQL. If you have no server to point at, one command creates a temporary database without an account or Docker (it needs Node.js):
+
+```bash
+npx create-db@latest
+```
+
+It prints a connection string like `postgres://USER:PASSWORD@db.prisma.io:5432/postgres?sslmode=require` and a link to claim the database if you want to keep it. Copy the parts into the connection form:
+
+- **Host**: `db.prisma.io`
+- **Port**: `5432`
+- **Database**: `postgres`
+- **Username** / **Password**: the user and password from the connection string
+- **Enable SSL**: on (Prisma Postgres only accepts TLS connections)
+
+The pooled host, `pooled.db.prisma.io`, works the same way for both the read and the write step. Load a table (for example with `psql` and `\copy`), then use it as the source in the read step. Everything downstream is identical.
+
 ## Next steps
 
 - Reference the same connection in other flows — no need to re-enter credentials.
