@@ -19,22 +19,42 @@ import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import { runProgress, workingLine } from "./agentProgress";
+import { isAgentEventHidden } from "./argSummary";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { isSent } from "./frame/sentLine";
 
 // `isRunning` lets the parent flag the *active* run so the thinking dots
 // render inside the card (at the end of the body) instead of as a
 // separate placeholder bubble below the card. `ending`: the run's ending
-// kept in the chat trail, for a run whose events are gone.
+// kept in the chat trail, for a run whose events are gone. `answersQuestion`:
+// the run adds the steps that work out a question about the data.
 const props = defineProps<{
   events: AgentEvent[];
   isRunning?: boolean;
   ending?: ChatMessage | null;
+  answersQuestion?: boolean;
 }>();
 
 // `started` only opens the card; the path it names shows in the working line below.
 const shownEvents = computed(() => props.events.filter((event) => event.kind !== "started"));
 const progress = computed(() => runProgress(props.events));
+
+// The words a run showed as its reply, so its closing line does not say them again.
+const shownWords = computed(() =>
+  shownEvents.value.flatMap((event) => {
+    const text = event.payload?.text;
+    return event.kind === "thinking" &&
+      typeof text === "string" &&
+      text.trim() &&
+      !isAgentEventHidden(event.kind, event.payload)
+      ? [text.trim()]
+      : [];
+  }),
+);
+const wordsShown = (event: AgentEvent): boolean => {
+  const said = event.kind === "complete" ? event.payload?.rationale : null;
+  return typeof said === "string" && !!said.trim() && shownWords.value.includes(said.trim());
+};
 const working = computed(() => workingLine(progress.value));
 
 // Display HH:MM derived from the run's first event timestamp. Locale-
@@ -68,6 +88,11 @@ const completed = computed(() => {
 });
 const accepted = (diffId: string | null) =>
   diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null;
+// Where the answer to a question about the data shows once its steps are in the flow.
+const ANSWER_HINT =
+  "To see the answer, accept the change, then click the last step it adds and press Fetch Data.";
+const ANSWER_HINT_ACCEPTED =
+  "To see the answer, click the last step it added and press Fetch Data.";
 const frame = computed(() => {
   const kept = props.ending;
   if (kept) {
@@ -87,6 +112,13 @@ const frame = computed(() => {
     sent: isSent(end.sent) ? end.sent : null,
     change: accepted(typeof end.diff_id === "string" ? end.diff_id : null),
   };
+});
+
+const answerHint = computed(() => {
+  const end = completed.value;
+  const ops = end && typeof end.op_count === "number" ? end.op_count : 0;
+  if (!props.answersQuestion || ops === 0) return "";
+  return frame.value?.change === "accepted" ? ANSWER_HINT_ACCEPTED : ANSWER_HINT;
 });
 
 const startedAtTooltip = computed<string>(() => {
@@ -135,6 +167,7 @@ const startedAtTooltip = computed<string>(() => {
         v-for="(event, idx) in shownEvents"
         :key="`${event.kind}-${idx}-${event.at}`"
         :event="event"
+        :words-shown="wordsShown(event)"
       />
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
@@ -146,6 +179,9 @@ const startedAtTooltip = computed<string>(() => {
         data-testid="agent-run-fallback"
       >
         {{ progress.fallback }}
+      </p>
+      <p v-if="answerHint" class="ai-agent-run__hint" data-testid="agent-run-answer-hint">
+        {{ answerHint }}
       </p>
     </AiResultFrame>
   </details>
@@ -285,5 +321,11 @@ const startedAtTooltip = computed<string>(() => {
 
 .ai-agent-run__fallback {
   margin: 0;
+}
+
+.ai-agent-run__hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary, #4a5568);
 }
 </style>

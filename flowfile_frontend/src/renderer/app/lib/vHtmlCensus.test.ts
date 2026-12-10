@@ -11,6 +11,7 @@ const RENDERER_DIR = resolve(process.cwd(), "src/renderer");
  * constants only; `sandboxed` ones are srcdoc frames with an opaque origin.
  */
 const SINKS: Record<string, { renderer: string; via?: string }> = {
+  "app/features/ai/AiAgentEvent.vue|closingWordsHtml": { renderer: "renderSafeMarkdown" },
   "app/features/ai/AiAgentEvent.vue|planHtml": { renderer: "renderSafeMarkdown" },
   "app/features/ai/AiAgentEvent.vue|thinkingHtml": { renderer: "renderSafeMarkdown" },
   "app/features/ai/AiDiffPreview.vue|renderedRationale": { renderer: "renderSafeMarkdown" },

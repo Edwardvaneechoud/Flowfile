@@ -1187,3 +1187,88 @@ def test_chat_preview_matches_stream_messages(
         body["flow_id"] = _W28_FLOW_ID
     streamed, previewed = _stream_and_preview(authed_client, patch_get_configured_provider, body)
     assert previewed == streamed
+
+
+def test_a_flow_chat_where_the_agent_can_run_names_the_step_a_values_question_needs(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(provider: str = "anthropic", **extra: Any) -> str:
+        patch_get_configured_provider.name = provider
+        body = {
+            "provider": provider,
+            "messages": [{"role": "user", "content": "How many regions are there?"}],
+            **extra,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["messages"][0]["content"]
+
+    heading = "# When a question needs the values in the flow's data"
+    in_auto_agent = _system(flow_id=_W28_FLOW_ID, chat_mode="auto_agent")
+    in_chat_mode = _system(flow_id=_W28_FLOW_ID, chat_mode="chat")
+    on_device = _system("local", flow_id=_W28_FLOW_ID, chat_mode="auto_agent")
+    without_flow = _system(chat_mode="auto_agent")
+
+    assert heading in in_auto_agent
+    assert "Do this in" in in_auto_agent
+    assert "Joined onto" not in in_auto_agent
+    assert heading not in in_chat_mode
+    assert heading not in on_device
+    assert heading not in without_flow
+
+
+def test_a_flow_chat_where_the_agent_can_run_points_at_the_button_instead_of_the_old_footer(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(chat_mode: str) -> str:
+        body = {
+            "provider": "anthropic",
+            "messages": [{"role": "user", "content": "add a column with the amount times 100"}],
+            "flow_id": _W28_FLOW_ID,
+            "chat_mode": chat_mode,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return "\n".join(m["content"] for m in response.json()["messages"] if m["role"] == "system")
+
+    rule = "# How a reply in this chat ends"
+    in_auto_agent = _system("auto_agent")
+    in_chat_mode = _system("chat")
+
+    assert rule in in_auto_agent
+    assert "never write the lines" in in_auto_agent
+    assert rule not in in_chat_mode
+    assert "CHAT-ONLY mode" in in_chat_mode
+
+
+def test_a_chat_without_a_flow_never_points_at_agent_mode(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+) -> None:
+    def _systems(chat_mode: str) -> list[str]:
+        body = {
+            "provider": "anthropic",
+            "messages": [{"role": "user", "content": "add a filter for USD"}],
+            "chat_mode": chat_mode,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return [m["content"] for m in response.json()["messages"] if m["role"] == "system"]
+
+    for chat_mode in ("auto_agent", "chat"):
+        systems = _systems(chat_mode)
+        assert len(systems) == 1, chat_mode
+        assert "# How a reply in this chat ends" in systems[0]
+        assert "never mention agent mode" in systems[0]
+
+
+def test_the_flow_chat_rule_keeps_the_chat_prompt_within_its_budget() -> None:
+    from flowfile_core.ai.context import assemble_system_prompt
+    from flowfile_core.ai.context.builder import _load_prompt
+
+    text = "\n\n".join((assemble_system_prompt("explain"), _load_prompt("chat_page"), _load_prompt("chat_in_flow")))
+    assert len(text) // 4 <= 12_000

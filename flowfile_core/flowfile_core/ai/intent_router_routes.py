@@ -12,7 +12,9 @@ to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
 ``"agent"`` is never answered when the request says no flow is open, and
 ``"ask"`` (a question the data answers, ``follow`` when it changes the data
 answer just given) is answered as ``"chat"`` where sharing is on. The model is
-told whether a flow is open and how many tables are in context, nothing else.
+told whether a flow is open and how many tables are in context and, when the
+request says (``steps_addable``), whether steps can be added to that flow there,
+nothing else.
 With ``page`` (the page's route name and up to eight references, a kind and an
 id each) it is also told the page and how many things of each kind are in view,
 never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
@@ -70,6 +72,7 @@ from flowfile_core.ai.intent_router import (
     IntentClassification,
     RouteVerdict,
     classify_intent,
+    is_data_question,
     message_preview,
     now_ms,
     page_line,
@@ -123,6 +126,7 @@ class RouteRequest(BaseModel):
     sources_in_context: int = Field(default=0, ge=0)
     page: PageContext | None = None  # the chat's own page shape; only the kinds of its refs reach the model
     selected_nodes: int = Field(default=0, ge=0)  # how many nodes are selected in the Designer, a count only
+    steps_addable: bool | None = None  # whether the agent can add steps to the open flow here; None: not said
 
 
 class RouteResponse(BaseModel):
@@ -136,6 +140,8 @@ class RouteResponse(BaseModel):
     \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
     ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given.
     ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
+    ``data_question`` says the model read the message as a question the data answers, sure enough to act on, also
+    where no ask is answered (a server), so the browser can hand it to the agent in a flow.
     """
 
     verdict: RouteVerdict
@@ -146,6 +152,7 @@ class RouteResponse(BaseModel):
     record_id: str | None = None
     follow: bool = False
     profile: bool = False
+    data_question: bool = False
 
 
 def _emit_audit(
@@ -231,6 +238,7 @@ async def route_message(
         page_name=page.name,
         page_kinds=page_kinds,
         selected_nodes=body.selected_nodes,
+        steps_addable=body.steps_addable,
         timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
@@ -266,8 +274,10 @@ async def route_message(
             "verdict": verdict,
             "follow": follow,
             "profile": profile,
+            "data_question": is_data_question(classification),
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
+            "steps_addable": body.steps_addable,
             "page": page_line(page.name, page_kinds, body.selected_nodes) or None,
             "earlier_turns": len(history),
             "earlier_replies": replies,
@@ -283,6 +293,7 @@ async def route_message(
         record_id=record_id,
         follow=follow,
         profile=profile,
+        data_question=is_data_question(classification),
     )
 
 

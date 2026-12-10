@@ -396,6 +396,9 @@ export interface AgentStartRequest {
    * Default off because of the extra LLM round per run.
    */
   verify_plan_completion?: boolean;
+  /** A question about the data: the run adds the steps that work out the answer and keeps every
+   * step already in the flow. */
+  adds_only?: boolean;
   /** The person's data switch. */
   send_values?: boolean;
 }
@@ -828,6 +831,8 @@ export interface RouteRequestBody {
   page?: PageBody;
   /** How many nodes are selected in the Designer; never their ids or names. */
   selected_nodes?: number;
+  /** With the page's flow: whether the agent can add steps to it here (left out: not said). */
+  steps_addable?: boolean;
 }
 
 export type RouteVerdict = "chat" | "agent" | "ask";
@@ -845,6 +850,8 @@ export interface RouteResponseBody {
   follow: boolean;
   /** With "ask": the message asks what a table or file in view holds as a whole. */
   profile: boolean;
+  /** The model read it as a question the data answers, also where no ask is answered (a server). */
+  dataQuestion: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -855,6 +862,7 @@ interface PyRouteResponseBody {
   latency_ms: number;
   follow?: boolean;
   profile?: boolean;
+  data_question?: boolean;
 }
 
 export const routeMessage = async (
@@ -897,6 +905,8 @@ export const routeMessage = async (
     latencyMs: raw.latency_ms,
     follow: raw.verdict === "ask" && raw.follow === true,
     profile: raw.verdict === "ask" && raw.profile === true,
+    // a core from before the field: an ask is a data question
+    dataQuestion: raw.data_question ?? raw.verdict === "ask",
   };
 };
 

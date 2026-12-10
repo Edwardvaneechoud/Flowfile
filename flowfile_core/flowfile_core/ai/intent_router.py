@@ -501,7 +501,75 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"totaal per regio\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a total per region, in Dutch, worked out from a table in the schema in view\"}\n\n"
-    "Reply with the full reply shape, with profile. No prose outside the JSON."
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "FLOW CHANGE RULE. With a flow open, a message that says what the flow, its output or one of its "
+    "steps should hold, keep or leave out is 'build', also with no order verb and no step named: 'it "
+    "should be EUR not USD', 'we don't need the amount column', 'the output should have one row per "
+    "currency', 'EUR as well'. It tells the flow to keep or reshape its rows, as the RESULT PHRASE RULE "
+    "says. A short correction right after the assistant described the open flow or one of its steps is "
+    "'build' too: it changes that step. Right after a data answer, a message that changes that answer "
+    "stays 'data' with \"follow\": true.\n\n"
+    "FLOW VALUES RULE. This rule wins over the line in the DATA RULE that keeps a question about the "
+    "open flow's columns or output 'chat'. With a flow open, a question whose answer is in the values of "
+    "the data is 'data': how many rows, how many or which values a column holds, a total, an average, "
+    "the latest date, whether a column has empty values. It is 'data' also when it says 'the input', "
+    "'the output' or 'this data', or names a step: steps that work it out can be added to the flow. A "
+    "question about what the steps are or do, their settings, which columns a step makes, which step "
+    "reads a table, or why a step failed or is empty, stays 'chat'.\n\n"
+    "TEXT RULE. A request for code, a formula, SQL, a regular expression or an explanation to read or "
+    "copy is 'chat', also with a flow open and also when it says 'here' or 'add': 'write the python code "
+    "I can copy paste', 'what would the SQL look like', 'give me the formula'. The person wants words to "
+    "read, not a change to the flow.\n\n"
+    "Examples for these three rules:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"it should be 2025, not 2024\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the open flow should keep: a change to its step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"we don't need the notes column\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the output should leave out\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"GBP too\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the open flow should also keep\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"What does this flow do?\"\n"
+    "A: \"It reads the orders table and keeps the rows where region is EU.\"\n"
+    "user: \"no, all regions\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"corrects the step the assistant just described\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"how many rows are in the source?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a count of rows in the data the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which regions are in the output?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the values a column holds in the flow's data\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which step drops the empty rows?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what a step of the open flow does\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"write the SQL here so I can paste it in my database tool\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks for code to copy, not a change to the flow\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "STEPS RULE. This rule is only for a question, never for an order to change the flow, and only when "
+    "the context line says that steps cannot be added to the flow here: then a question that names one "
+    "step or the flow's output or result and asks what that step or the flow produces (a count, a total "
+    "or the values of that result) is 'chat', because the chat names the step that would work it out, "
+    "while a question that names no step and no output or result, or that names the input, the source "
+    "table or the data the flow reads, stays 'data'; when the context line says nothing about steps, or "
+    "says that steps can be added, every rule above holds exactly as written."
 )
 
 
@@ -515,12 +583,19 @@ _KIND_WORDS: dict[str, tuple[str, str]] = {
 }
 
 
-def _context_line(has_flow: bool | None, sources_in_context: int) -> str:
-    """What the router is told about the page: whether a flow is open and how many tables are in context, no names."""
+def _context_line(has_flow: bool | None, sources_in_context: int, steps_addable: bool | None = None) -> str:
+    """What the router is told about the page: whether a flow is open and how many tables are in context, no names.
+
+    With a flow open and ``steps_addable`` said, also whether steps can be added to that flow where the person asks;
+    ``None`` leaves the line as it was before the browser said so.
+    """
     if has_flow is None and not sources_in_context:
         return ""
     flow = "" if has_flow is None else ("a flow is open; " if has_flow else "no flow is open; ")
-    return f"Context: {flow}tables in the chat's context: {sources_in_context}."
+    steps = ""
+    if has_flow and steps_addable is not None:
+        steps = "; steps can be added to the flow" if steps_addable else "; steps cannot be added to the flow here"
+    return f"Context: {flow}tables in the chat's context: {sources_in_context}{steps}."
 
 
 def page_line(page_name: str | None, page_kinds: Sequence[str], selected_nodes: int = 0) -> str:
@@ -641,12 +716,14 @@ async def classify_intent(
     page_name: str | None = None,
     page_kinds: Sequence[str] = (),
     selected_nodes: int = 0,
+    steps_addable: bool | None = None,
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data``; a model call is counted in ``usage``.
 
-    ``has_flow`` and ``sources_in_context`` go to the model as one context line, and ``page_name`` with the kinds in
-    view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`); nothing else about the
-    page. A call the provider answered, even with an answer that does not read, counts for :func:`time_limit`.
+    ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
+    with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
+    nothing else about the page. A call the provider answered, even with an answer that does not read, counts for
+    :func:`time_limit`.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -683,7 +760,10 @@ async def classify_intent(
         turns=history_turns,
         chars_per_turn=history_chars_per_turn,
     )
-    lines = (_context_line(has_flow, sources_in_context), page_line(page_name, page_kinds, selected_nodes))
+    lines = (
+        _context_line(has_flow, sources_in_context, steps_addable),
+        page_line(page_name, page_kinds, selected_nodes),
+    )
     context = "\n".join(line for line in lines if line)
     llm_messages: list[Message] = [
         Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
@@ -742,9 +822,15 @@ def verdict_for(
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
     if classification.kind == "build" and sure and has_flow is not False:
         return "agent"
-    if classification.kind == "data" and sure and may_ask:
+    if is_data_question(classification) and may_ask:
         return "ask"
     return "chat"
+
+
+def is_data_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as a question the data answers, sure enough to act on, whether or not an
+    ask can be made where it was sent."""
+    return classification.kind == "data" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
 
 
 def message_preview(message: str, *, max_chars: int = 200) -> str:
@@ -783,6 +869,7 @@ __all__ = [
     "RouteVerdict",
     "SURFACE",
     "classify_intent",
+    "is_data_question",
     "message_preview",
     "now_ms",
     "page_line",

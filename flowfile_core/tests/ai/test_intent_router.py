@@ -53,6 +53,7 @@ from flowfile_core.ai.intent_router import (
     PROMOTION_CONFIDENCE_THRESHOLD,
     IntentClassification,
     classify_intent,
+    is_data_question,
     verdict_for,
 )
 from flowfile_core.ai.providers.base import ChatResponse, Message, Usage
@@ -275,6 +276,20 @@ def test_system_prompt_covers_direct_request_patterns() -> None:
     assert "ONLY for the bare-confirmation case" in prompt
 
 
+def test_the_prompt_sends_flow_statements_to_build_value_questions_to_data_and_code_requests_to_chat() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    assert "FLOW CHANGE RULE" in prompt
+    assert "'it should be EUR not USD'" in prompt
+    assert "A short correction right after the assistant described the open flow" in prompt
+    assert "FLOW VALUES RULE. This rule wins over the line in the DATA RULE" in prompt
+    assert "also when it says 'the input'" in prompt
+    assert "TEXT RULE" in prompt
+    assert "also when it says 'here' or 'add'" in prompt
+    # the earlier rules stay as they were; the new ones come after them
+    assert prompt.index("SCHEMA PAGE RULE") < prompt.index("FLOW CHANGE RULE")
+    assert "Reply with the full reply shape, with profile. No prose outside the JSON." in prompt
+
+
 # Failure modes
 
 
@@ -450,6 +465,16 @@ async def test_a_data_reply_is_an_ask_and_follow_is_read_only_with_it() -> None:
         "Context: no flow is open; tables in the chat's context: 1."
     )
     assert (chat.kind, chat.follow) == ("chat", False)
+
+
+def test_a_data_question_is_one_also_where_no_ask_can_be_made() -> None:
+    sure = IntentClassification(kind="data", confidence=PROMOTION_CONFIDENCE_THRESHOLD, reason="-")
+    unsure = IntentClassification(kind="data", confidence=PROMOTION_CONFIDENCE_THRESHOLD - 0.1, reason="-")
+    built = IntentClassification(kind="build", confidence=0.9, reason="-")
+
+    assert (is_data_question(sure), verdict_for(sure, may_ask=False)) == (True, "chat")
+    assert is_data_question(unsure) is False
+    assert is_data_question(built) is False
 
 
 # Lazy-litellm contract

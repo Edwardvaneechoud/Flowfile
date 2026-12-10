@@ -34,8 +34,11 @@ import {
   isGenerateFlowFailure,
   LOCAL_PROVIDER_ID,
 } from "../views/AiSettingsView/localModelApi";
-import { acceptDiff } from "../services/aiDiffClient";
+import { acceptDiff, rejectDiff } from "../services/aiDiffClient";
+import { FlowApi } from "../api/flow.api";
+import { NodeApi } from "../api/node.api";
 import { useAiAgentStore } from "./ai-agent-store";
+import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
 import {
   highestPersistedMessageId,
@@ -43,6 +46,7 @@ import {
   persistAiState,
 } from "./ai-store-persistence";
 import {
+  ASK_MAX_SOURCES,
   followsAnswer,
   useAssistantAskStore,
   type AskSources,
@@ -96,9 +100,15 @@ export interface ChatMessage {
    * shows its task's own question. */
   askShowsQuestion?: boolean;
   /** An agent run's ending, kept in the trail so its pills outlive the run's events: the `at` of the
-   * event that ended it, and its staged change. Such a message holds no content and is never sent. */
+   * event that ended it, and its staged change. Such a message shows no content; later requests get its
+   * `wireContent`, a line of what the run did. */
   agentRunAt?: number;
   agentDiffId?: string | null;
+  /** A question about the data that went to the agent, which adds the steps that work out the answer. */
+  dataQuestion?: boolean;
+  /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
+   * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
+  typedReply?: boolean;
 }
 
 // What a card in the trail says in place of an answer it cannot show.
@@ -108,6 +118,67 @@ const ANSWER_READING = "Reading the answer…";
 // What the router reads for an answer or a profile: never a table, a column or a value.
 const ANSWERED_FROM_DATA = "I answered that from the data.";
 const PROFILED_DATA = "I showed what the data holds.";
+// What the agent is told after the person's words when a question about the data adds steps instead.
+export const DATA_QUESTION_NOTE =
+  "The user asked a question about the data. Add the steps to this flow that work out the answer, " +
+  "starting from the step that holds the data the question is about, rather than answering in words.";
+// The banner's words when a question about the data, or a reply handed over, goes to the agent.
+const DATA_QUESTION_REASON =
+  "a question about the data, so the steps that work it out go in this flow";
+const HANDED_REASON = "you asked to do it in the flow";
+// What the router said about an ask, and the trail's last item before the message it sorted.
+interface RoutedAsk {
+  follow: boolean;
+  profile: boolean;
+  previous?: ChatMessage;
+}
+/** The banner over a run the router or "Do this in the flow" started from the chat. */
+interface PromotionBanner {
+  reason: string;
+  /** The person's message the run works on. */
+  message: string;
+  /** The agent variant the run uses, by its name in Settings. */
+  variant: string;
+  /** A written reply handed to the agent, whose message already has its answer. */
+  handed?: boolean;
+  /** The router's ask for a data question, which "Keep this as chat" asks instead. */
+  ask?: RoutedAsk;
+  /** When the run started, so "Keep this as chat" can take back what it left. */
+  since?: number;
+  /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
+  sessionId?: string;
+  diffId?: string;
+}
+// A run from the chat always stages, so Live runs as Staged there.
+const PROMOTED_VARIANT_NAMES: Record<string, string> = {
+  agent_staged: "Staged",
+  agent_complex: "Single-shot full",
+};
+// The marks some modes put before the person's words in the trail.
+const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
+// How much of an agent run's own words a later request carries.
+const ENDING_WORDS_CAP = 600;
+
+/** What an agent run's ending says to later requests: what it did, in the app's words, then the run's own. */
+export function agentEndingLine(end: Record<string, unknown>): string {
+  const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const cap = (words: string): string =>
+    words.length > ENDING_WORDS_CAP
+      ? `${words.slice(0, ENDING_WORDS_CAP - 3).trimEnd()}...`
+      : words;
+  const question = text(end.question);
+  if (question) return `I asked: ${cap(question)}`;
+  const ops = typeof end.op_count === "number" ? end.op_count : 0;
+  const applied = Array.isArray(end.applied) ? end.applied.length : 0;
+  const did =
+    ops > 0 || text(end.diff_id)
+      ? "I staged a change to the flow for you to accept or reject."
+      : applied > 0
+        ? "I changed the flow."
+        : "I staged no change to the flow.";
+  const words = cap(text(end.rationale) || text(end.note));
+  return words ? `${did} ${words}` : did;
+}
 
 // What a page may name, as core reads it: these kinds, a positive id, at most eight.
 const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
@@ -351,8 +422,19 @@ export const useAiStore = defineStore("ai", () => {
       return [{ key, label: itemName(kind, name, names), title: name, kind }];
     });
   });
-  /** Whether a question with no source in the row has the assistant find its own tables. */
-  const findsTables = computed(() => noSources.value && !findOff.value && asksData.value);
+  /** Whether a question with no source in the row has the assistant find its own tables; the flow chip
+   * stands for its own tables, so not while it is in the row. */
+  const findsTables = computed(
+    () => noSources.value && !findOff.value && asksData.value && contextFlowId.value === null,
+  );
+  // removing the flow chip brings "Tables it finds" back
+  watch(
+    contextFlowId,
+    (now, before) => {
+      if (before !== null && now === null) findOff.value = false;
+    },
+    { flush: "sync" },
+  );
   const stopFollowing = (): void => {
     followOff.value = true;
   };
@@ -464,20 +546,39 @@ export const useAiStore = defineStore("ai", () => {
   // survives refresh, resets on tab close). Migrated from any legacy
   // ``autoPromote`` value found in the localStorage chat blob on first
   // hydrate.
-  //
-  // ``agentModeAccepted`` is the post-promotion accept flag: when the
-  // promotion banner's "Continue as agent" button
-  // is clicked, this flips to ``true`` and short-circuits
-  // classification on subsequent sends so every future message goes
-  // straight to the agent. Cleared by ``undoPromotion`` and
-  // ``clearMessages``.
   // Initialised to the default; the actual seed runs in the hydration
   // block below once ``_hydrated`` is available. Declaring it here
   // (rather than after `_hydrated`) so it stays grouped with the other
   // top-level state refs.
   const mode = ref<AiMode>("auto");
+  // "Continue as agent" was pressed: later promotions in this chat show no banner.
   const agentModeAccepted = ref<boolean>(false);
-  const promotionBanner = ref<{ reason: string; message: string } | null>(null);
+  const promotionBanner = ref<PromotionBanner | null>(null);
+
+  /** The agent's session and staged change now, read only once the banner's run has ended. */
+  const _bannerRunNow = (): { session: string | null; diff: string | null } | null => {
+    const banner = promotionBanner.value;
+    if (banner === null || banner.sessionId === undefined) return null;
+    try {
+      return {
+        session: useAiAgentStore().currentSessionId ?? null,
+        diff: useAiDiffStore().currentDiff?.diff_id ?? null,
+      };
+    } catch {
+      return null;
+    }
+  };
+  // The banner goes once its run's change is accepted or rejected, or another run starts.
+  watch(
+    _bannerRunNow,
+    (now) => {
+      const banner = promotionBanner.value;
+      if (now === null || banner === null) return;
+      const diffMoved = banner.diffId !== undefined && now.diff !== banner.diffId;
+      if (now.session !== banner.sessionId || diffMoved) promotionBanner.value = null;
+    },
+    { flush: "sync" },
+  );
 
   // ----- Hydrate from localStorage under the active flow's key -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
@@ -837,6 +938,7 @@ export const useAiStore = defineStore("ai", () => {
       content: "",
       pending: true,
       answeredBy: { provider, model },
+      typedReply: true,
     };
     messages.value.push(assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -965,7 +1067,11 @@ export const useAiStore = defineStore("ai", () => {
   // user says *"Can you implement?"* after a chat turn that proposed
   // concrete nodes). Per-turn payload is capped at 2 K chars to bound
   // the first-call token cost.
-  const _dispatchPromotedAgent = async (text: string, reason: string): Promise<void> => {
+  const _dispatchPromotedAgent = async (
+    text: string,
+    reason: string,
+    opts: { dataQuestion?: boolean; handed?: boolean; ask?: RoutedAsk } = {},
+  ): Promise<void> => {
     const flowId = contextFlowId.value;
     if (flowId === null) {
       // Defensive — sendMessage gates on the page's flow before classifying, but we
@@ -975,8 +1081,26 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
-    const enrichedPrompt = _buildPromotedAgentPrompt(text);
-    promotionBanner.value = { reason, message: text };
+    const promptWithHistory = _buildPromotedAgentPrompt(text);
+    const enrichedPrompt = opts.dataQuestion
+      ? `${promptWithHistory}\n\n${DATA_QUESTION_NOTE}`
+      : promptWithHistory;
+    // Auto-promotion always stages; Live runs only from the explicit Agent mode.
+    const surface =
+      settings.selectedAgentSurface === "agent_live"
+        ? "agent_staged"
+        : settings.selectedAgentSurface;
+    // After "Continue as agent" the banner does not ask again in that chat.
+    promotionBanner.value = agentModeAccepted.value
+      ? null
+      : {
+          reason,
+          message: text,
+          variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
+          since: Date.now(),
+          ...(opts.handed ? { handed: true } : {}),
+          ...(opts.ask ? { ask: opts.ask } : {}),
+        };
 
     // Skip the plan stage ONLY when the IMMEDIATELY-PREVIOUS
     // interaction was a chat reply (i.e. there's fresh chat-mode
@@ -999,15 +1123,13 @@ export const useAiStore = defineStore("ai", () => {
     await agentStore.start({
       flow_id: flowId,
       prompt: enrichedPrompt,
-      // Auto-promotion always stages; Live runs only from the explicit Agent mode.
-      surface:
-        settings.selectedAgentSurface === "agent_live"
-          ? "agent_staged"
-          : settings.selectedAgentSurface,
+      surface,
       ...agentPick(),
       skip_plan: skipPlan,
       verify_plan_completion: settings.verifyPlanCompletion,
       selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
+      // a question about the data adds steps and keeps every step there is
+      ...(opts.dataQuestion ? { adds_only: true } : {}),
     });
   };
 
@@ -1120,13 +1242,29 @@ export const useAiStore = defineStore("ai", () => {
     return true;
   };
 
+  /** The card a message follows: the trail's last one, when the router says the message changes that
+   * answer and every source shown is one that answer read, or none is; null otherwise. */
+  const _followedCard = (
+    follow: boolean,
+    previous: ChatMessage | undefined,
+  ): AssistantTask | null => {
+    const earlier = previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
+    // A source added since the answer makes it a new question, as in the Ask tab.
+    return follow &&
+      !followOff.value &&
+      isAnswer(earlier) &&
+      followsAnswer(earlier, chatSources.value)
+      ? earlier
+      : null;
+  };
+
   /**
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
-   * follows the card before it when the router says the message changes that answer and every source
-   * shown is one that answer read, or none is, else reads the files and tables in the sources, else
-   * lets the assistant find a table, first near the page's schema, dashboard or open flow. A
+   * follows the card before it (`_followedCard`), else reads the files and tables in the sources, else,
+   * with the flow chip in the row, the tables the flow's Read from Catalog steps read, else lets the
+   * assistant find a table, first near the page's schema, dashboard or open flow. A
    * follow-up names no source: core takes the followed answer's. False when there is no model for
-   * the ask, so the chat answers instead.
+   * the ask, or when "Tables it finds" was removed outside a flow, so the chat answers instead.
    */
   const _askFromChat = async (
     text: string,
@@ -1135,21 +1273,20 @@ export const useAiStore = defineStore("ai", () => {
   ): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     if (provider === null) return false;
-    const earlier = previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
     const sources = chatSources.value;
-    // A source added since the answer makes it a new question, as in the Ask tab.
-    const followed =
-      follow && !followOff.value && isAnswer(earlier) && followsAnswer(earlier, sources)
-        ? earlier
-        : null;
-    const findTables =
+    const followed = _followedCard(follow, previous);
+    const noneNamed =
       followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
-    // its chip removed, the chat answers instead
-    if (findTables && findOff.value) return false;
+    // its chip removed, the chat answers instead; the flow chip stands for the tables the flow reads
+    if (noneNamed && findOff.value && contextFlowId.value === null) return false;
+    const flowTables =
+      noneNamed && contextFlowId.value !== null ? await _flowTables(contextFlowId.value) : [];
+    const findTables = noneNamed && flowTables.length === 0;
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question: text,
       ...(followed ? { files: [], table_ids: [] } : sources),
+      ...(flowTables.length > 0 ? { files: [], table_ids: flowTables } : {}),
       send_values,
       provider,
       model,
@@ -1158,6 +1295,28 @@ export const useAiStore = defineStore("ai", () => {
       ...(near ? { near } : {}),
     };
     return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.");
+  };
+
+  /** The catalog tables the flow's Read from Catalog steps read by id, at most six; none when they
+   * cannot be read, so the ask finds its tables instead, the flow's first. */
+  const _flowTables = async (flowId: number): Promise<number[]> => {
+    try {
+      const { node_inputs } = await FlowApi.getFlowData(flowId);
+      const readers = node_inputs.filter((n) => n.item === "catalog_reader");
+      const ids: number[] = [];
+      for (const reader of readers) {
+        const settings = (await NodeApi.getNodeData(flowId, reader.id, false, false))
+          ?.setting_input as { catalog_table_id?: unknown; source?: unknown } | undefined;
+        const id = settings?.catalog_table_id;
+        if ((settings?.source ?? "local") === "local" && typeof id === "number" && id > 0) {
+          ids.push(id);
+        }
+      }
+      return [...new Set(ids)].slice(0, ASK_MAX_SOURCES);
+    } catch (err) {
+      console.warn("ai-store: the flow's tables could not be read", err);
+      return [];
+    }
   };
 
   // The one file or table in the sources, as a profile names it; null for none or several.
@@ -1181,6 +1340,13 @@ export const useAiStore = defineStore("ai", () => {
       "The profile could not be started.",
       opts,
     );
+  };
+
+  /** The card for a message the router sorted as an ask: "what does it hold?" over one source is its
+   * profile, else the ask. False when there is no model for it, so the chat answers instead. */
+  const _routedCard = async (text: string, ask: RoutedAsk): Promise<boolean> => {
+    const one = ask.profile ? _oneSource() : null;
+    return one ? _profileCard(one) : _askFromChat(text, ask.follow, ask.previous);
   };
 
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
@@ -1251,7 +1417,8 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** An agent run's ending kept in its flow's trail: its record, model, what it was given and its
-   * change, so its pills read the same once the run's events are gone. */
+   * change, so its pills read the same once the run's events are gone. It shows no text; later
+   * requests carry what the run did (`agentEndingLine`), so the chat knows that request was taken. */
   const keepAgentEnding = (
     flowId: number,
     at: number,
@@ -1260,8 +1427,19 @@ export const useAiStore = defineStore("ai", () => {
       sent?: unknown;
       diff_id?: unknown;
       answered_by?: { provider?: string | null; model?: string | null } | null;
+      [key: string]: unknown;
     },
   ): void => {
+    const banner = promotionBanner.value;
+    if (
+      banner &&
+      banner.sessionId === undefined &&
+      banner.since !== undefined &&
+      at >= banner.since
+    ) {
+      if (typeof end.diff_id === "string") banner.diffId = end.diff_id;
+      if (typeof end.session_id === "string") banner.sessionId = end.session_id;
+    }
     _addToFlowTrail(
       flowId,
       () => ({
@@ -1269,6 +1447,7 @@ export const useAiStore = defineStore("ai", () => {
         createdAt: at,
         role: "assistant",
         content: "",
+        wireContent: agentEndingLine(end),
         agentRunAt: at,
         agentDiffId: typeof end.diff_id === "string" ? end.diff_id : null,
         recordId: typeof end.record_id === "string" ? end.record_id : null,
@@ -1303,10 +1482,8 @@ export const useAiStore = defineStore("ai", () => {
     // input vanish during the routing await — feels like a UI glitch.
     // The router is asked only where its answer can change what happens: an ask, or the agent.
     const hasFlow = contextFlowId.value !== null;
-    const goesToAgent = agentModeAccepted.value && hasFlow && !settings.isLocalSelected;
     const agentPossible = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
     const wantsClassification =
-      !goesToAgent &&
       (mode.value === "auto" || mode.value === "chat") &&
       (authService.isInDesktopMode() || agentPossible);
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
@@ -1324,18 +1501,6 @@ export const useAiStore = defineStore("ai", () => {
       content: text,
     };
     messages.value.push(userMessage);
-
-    // Once accepted, every send goes straight to the agent without
-    // re-classifying. We still gate on a flow being loaded; otherwise
-    // dispatching the agent would surface a confusing "Open a flow
-    // first" error from ``_dispatchPromotedAgent`` for what looks
-    // like a normal chat. Never fires for the local model — it can't
-    // drive the agent, so a leftover accept from a prior cloud session
-    // must not hijack a local chat send.
-    if (goesToAgent) {
-      await _dispatchPromotedAgent(text, "session set to continue as agent");
-      return;
-    }
 
     if (wantsClassification) {
       // While the router is asked the chat shows it is working; Stop or a trail swap ends the wait.
@@ -1365,6 +1530,8 @@ export const useAiStore = defineStore("ai", () => {
             sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
             page: page.value,
             selected_nodes: contextNodeIds.value.length,
+            // where steps cannot be added a question about a step's output is answered in writing
+            ...(hasFlow ? { steps_addable: agentPossible && noSources.value } : {}),
           },
           routing.signal,
         );
@@ -1379,21 +1546,35 @@ export const useAiStore = defineStore("ai", () => {
       routingId = null;
       messages.value = messages.value.filter((m) => m.id !== waiting.id);
       streamingState.value = "idle";
-      if (
-        result?.verdict === "agent" &&
-        mode.value === "auto" &&
-        hasFlow &&
-        !settings.isLocalSelected
-      ) {
+      const agentNow = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
+      if (result?.verdict === "agent" && agentNow) {
         await _dispatchPromotedAgent(text, result.reason);
         return;
       }
-      // Core answers asks on a desktop only. "What does it hold?" over one source is its profile.
+      // in a flow a data question adds the steps that answer it, unless it follows a card or names a source
+      if (
+        result?.dataQuestion &&
+        agentNow &&
+        noSources.value &&
+        _followedCard(result.follow, previous) === null
+      ) {
+        // kept so "Keep this as chat" can still answer it from the data
+        const ask =
+          result.verdict === "ask" && authService.isInDesktopMode()
+            ? { follow: result.follow, profile: result.profile, previous }
+            : undefined;
+        const asked = messages.value.find((m) => m.id === userMessage.id);
+        if (asked) asked.dataQuestion = true;
+        await _dispatchPromotedAgent(text, DATA_QUESTION_REASON, { dataQuestion: true, ask });
+        return;
+      }
+      // Core answers asks on a desktop only.
       if (result?.verdict === "ask" && authService.isInDesktopMode()) {
-        const one = result.profile ? _oneSource() : null;
-        const answered = one
-          ? await _profileCard(one)
-          : await _askFromChat(text, result.follow, previous);
+        const answered = await _routedCard(text, {
+          follow: result.follow,
+          profile: result.profile,
+          previous,
+        });
         if (answered) return;
       }
     }
@@ -1410,44 +1591,83 @@ export const useAiStore = defineStore("ai", () => {
     promotionBanner.value = null;
   };
 
+  /** Takes back what a run "Keep this as chat" stopped had left: the change it staged, rejected so
+   * nothing stays pinned to accept, and its ending's line, which later requests no longer carry. */
+  const _withdrawRun = async (
+    sessionId: string | null,
+    since: number | undefined,
+  ): Promise<void> => {
+    if (since !== undefined) {
+      for (const m of messages.value) {
+        if (m.agentRunAt !== undefined && m.agentRunAt >= since) delete m.wireContent;
+      }
+    }
+    if (sessionId === null) return;
+    try {
+      const diffStore = useAiDiffStore();
+      const staged = diffStore.currentDiff;
+      if (staged === null || staged.session_id !== sessionId) return;
+      await rejectDiff(staged.diff_id).catch((err: unknown) => {
+        console.warn("ai-store: the staged change could not be withdrawn in core", err);
+      });
+      diffStore.clear();
+      useAiAgentStore().clearLastResultDiffPayload();
+    } catch (err) {
+      console.warn("ai-store: failed to withdraw the staged change", err);
+    }
+  };
+
   const undoPromotion = async (): Promise<void> => {
-    // Banner "Click here to keep this as chat instead" affordance.
-    // Aborts the in-flight agent run, flips the session mode to
-    // ``"chat"`` (so a follow-up Send doesn't re-classify the same
-    // way), then re-dispatches the saved message as a regular chat.
-    // The user message is already in ``messages`` from the original
-    // promoted send — we skip pushing it again to keep the chat trail
-    // readable.
-    //
-    // Also reset ``agentModeAccepted`` since "back to chat" and
-    // "continue as agent" are mutually exclusive — leaving the accept
-    // on would force the next send back to agent and erase the undo.
+    // "Keep this as chat instead": that one message is answered as in Chat mode and the mode stays.
     const banner = promotionBanner.value;
     if (banner === null) return;
     promotionBanner.value = null;
-    mode.value = "chat";
     agentModeAccepted.value = false;
 
+    let sessionId: string | null = null;
     try {
       const agentStore = useAiAgentStore();
+      sessionId = agentStore.currentSessionId ?? null;
       await agentStore.abort();
     } catch (err) {
       console.warn("ai-store: failed to abort agent during undoPromotion", err);
     }
+    await _withdrawRun(sessionId, banner.since);
 
+    // a reply handed to the agent already has its written answer
+    if (banner.handed) return;
+    // a data question the router could ask gets its answer card, as in Chat mode
+    if (banner.ask && (await _routedCard(banner.message, banner.ask))) return;
     await _openChatStream();
   };
 
   const acceptPromotion = (): void => {
-    // Banner "Continue as agent" affordance. The user has confirmed
-    // they want subsequent sends to go directly to the agent. Flip
-    // the session-scoped flag so ``sendMessage`` skips ``routeMessage``
-    // going forward; clear the banner since its job is done. We do NOT
-    // abort the in-flight agent run — accepting means *"keep going"*,
-    // not *"start over"*.
+    // "Continue as agent": the run keeps going and the banner does not ask again in this chat.
     if (promotionBanner.value === null) return;
     agentModeAccepted.value = true;
     promotionBanner.value = null;
+  };
+
+  /** Whether a written reply can be handed to the agent: Auto-agent, the page's flow, not on-device. */
+  const handsToAgent = computed(
+    () => mode.value === "auto" && contextFlowId.value !== null && !settings.isLocalSelected,
+  );
+
+  /** "Do this in the flow" under a reply the chat wrote for a typed message: that message goes to the
+   * agent, staged. */
+  const handToAgent = async (replyId: number): Promise<void> => {
+    if (!handsToAgent.value || streamingState.value === "streaming") return;
+    const agentStore = useAiAgentStore();
+    if (agentStore.status === "running" || agentStore.status === "paused_drift") return;
+    const at = messages.value.findIndex((m) => m.id === replyId);
+    if (at < 0 || messages.value[at].typedReply !== true) return;
+    const asked = messages.value
+      .slice(0, at)
+      .reverse()
+      .find((m) => m.role === "user" && _wireText(m).trim());
+    const text = asked ? _wireText(asked).replace(MODE_MARK, "").trim() : "";
+    if (!text) return;
+    await _dispatchPromotedAgent(text, HANDED_REASON, { handed: true });
   };
 
   const explainRunFailure = async (
@@ -1861,6 +2081,8 @@ export const useAiStore = defineStore("ai", () => {
     dismissPromotionBanner,
     undoPromotion,
     acceptPromotion,
+    handsToAgent,
+    handToAgent,
     // Public re-export of ``_buildPromotedAgentPrompt`` so
     // ``AiAssistant.vue``'s manual-Agent-toggle path can fold in chat
     // history the same way auto-promotion does. Without this, flipping

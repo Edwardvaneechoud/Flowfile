@@ -27,7 +27,10 @@ const props = defineProps<{
   last?: boolean;
   answering?: boolean;
 }>();
-const emit = defineEmits<{ (e: "add-build", messageId: number): void }>();
+const emit = defineEmits<{
+  (e: "add-build", messageId: number): void;
+  (e: "hand-to-agent", messageId: number): void;
+}>();
 
 const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
@@ -62,6 +65,21 @@ const codeLines = computed<string[]>(() =>
 );
 const flaggedLine = computed<number | null>(() => props.message.buildCodeLine ?? null);
 const isUser = computed(() => props.message.role === "user");
+// "Do this in the flow": under the last reply the chat wrote for a typed message, while nothing runs.
+const canHand = computed(
+  () =>
+    isAssistant.value &&
+    props.message.typedReply === true &&
+    !isAsk.value &&
+    !hasBuild.value &&
+    !!props.last &&
+    !props.answering &&
+    !props.message.pending &&
+    !props.message.error &&
+    props.message.agentRunAt === undefined &&
+    !!props.message.content.trim() &&
+    aiStore.handsToAgent,
+);
 // Streaming caret only renders once content has started arriving; the
 // pre-content "thinking" state shows the dots animation instead.
 const showCaret = computed(
@@ -228,6 +246,18 @@ const timeTooltip = computed<string>(() => {
           <i class="fa-solid fa-circle-check"></i>
           Added to canvas
         </span>
+      </div>
+      <div v-if="canHand" class="ai-message__hand">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          title="The agent adds the steps to this flow for you to review; nothing changes until you accept."
+          data-testid="chat-hand-to-agent"
+          @click="emit('hand-to-agent', message.id)"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          <span>Do this in the flow</span>
+        </button>
       </div>
     </component>
     <!-- User footer: tiny inline timestamp, right-aligned inside the bubble. -->
@@ -403,6 +433,28 @@ const timeTooltip = computed<string>(() => {
 
 .ai-message__build-btn:hover {
   filter: brightness(1.05);
+}
+
+.ai-message__hand {
+  margin-top: 8px;
+}
+
+.ai-message__hand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-accent, #6b4eff);
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--color-accent, #6b4eff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-message__hand-btn:hover {
+  background-color: var(--color-focus-ring-purple-light, #ece7ff);
 }
 
 .ai-message__build-done {

@@ -182,6 +182,31 @@ def test_a_data_question_is_chat_on_a_server_and_a_build_is_chat_without_a_flow(
     assert (asked_on_server["verdict"], asked_on_server["follow"]) == ("chat", False)
 
 
+def test_a_data_question_says_so_also_on_a_server_where_it_is_no_ask(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _post(kind: str, confidence: float) -> dict[str, Any]:
+        patch_classify["result"] = IntentClassification(kind=kind, confidence=confidence, reason="-")
+        body = {"message": "how many currencies are there?", "provider": "anthropic", "has_flow": True}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    on_desktop = _post("data", 0.85)
+    unsure = _post("data", 0.4)
+    built = _post("build", 0.9)
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    on_server = _post("data", 0.85)
+
+    assert (on_desktop["verdict"], on_desktop["data_question"]) == ("ask", True)
+    assert (unsure["verdict"], unsure["data_question"]) == ("chat", False)
+    assert (built["verdict"], built["data_question"]) == ("agent", False)
+    assert (on_server["verdict"], on_server["kind"], on_server["data_question"]) == ("chat", "data", True)
+
+
 def test_route_low_confidence_build_falls_back_to_chat(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
@@ -697,3 +722,26 @@ def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(
         "Page: the Designer, 2 nodes selected; in view: no catalog item."
     )
     assert told[1].endswith("Page: the catalog; in view: no catalog item.")
+
+
+def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat")] * 4)
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for has_flow, addable in ((True, True), (True, False), (True, None), (False, False)):
+        body: dict[str, Any] = {"message": "how many rows come out of this filter", "has_flow": has_flow}
+        if addable is not None:
+            body["steps_addable"] = addable
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content.rsplit("\n", 1)[-1] for messages in model.calls]
+
+    assert told == [
+        "Context: a flow is open; tables in the chat's context: 0; steps can be added to the flow.",
+        "Context: a flow is open; tables in the chat's context: 0; steps cannot be added to the flow here.",
+        "Context: a flow is open; tables in the chat's context: 0.",
+        "Context: no flow is open; tables in the chat's context: 0.",
+    ]

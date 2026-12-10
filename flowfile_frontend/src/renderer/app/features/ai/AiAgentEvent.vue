@@ -24,7 +24,8 @@ import type { AgentEvent } from "../../stores/ai-agent-store";
 import { isAgentEventHidden } from "./argSummary";
 import { renderSafeMarkdown } from "../../lib/markdown";
 
-const props = defineProps<{ event: AgentEvent }>();
+// `wordsShown`: the run already showed the model's closing words as its reply.
+const props = defineProps<{ event: AgentEvent; wordsShown?: boolean }>();
 
 // Agent event payload accessors. Templates can't use TS type
 // assertions, so unwrap with helpers that return safe defaults.
@@ -79,7 +80,12 @@ const isToolStep = computed<boolean>(() => {
 // user-facing chat trail. Shared helper keeps this in lockstep with
 // the timeline-grouping filter in AiAssistant.vue (so meta-only
 // agent runs don't produce empty bubbles either).
-const isHidden = computed<boolean>(() => isAgentEventHidden(props.event.kind, props.event.payload));
+const isHidden = computed<boolean>(
+  () =>
+    isAgentEventHidden(props.event.kind, props.event.payload) ||
+    // core's note that a follow-up read the flow again is for the log, not the person
+    (props.event.kind === "info" && "previous_status" in (props.event.payload ?? {})),
+);
 
 // Rationale-primary headline for tool_call_* events.
 //
@@ -245,10 +251,12 @@ const summary = computed<string>(() => {
         return `Agent finished: ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
       }
       if (ops === 0) {
+        // the app's own words, when the model's script changed nothing
+        const note = _str(p, "note");
+        if (note) return `Nothing to stage. ${note}`;
         const said = _str(p, "rationale");
-        return said
-          ? `Nothing to stage. The model says: ${said}`
-          : "Agent finished: nothing to stage.";
+        if (!said) return "Agent finished: nothing to stage.";
+        return props.wordsShown ? "Nothing to stage." : "Nothing to stage. The model says:";
       }
       return `Agent finished: ${staged}.`;
     }
@@ -264,6 +272,16 @@ const summary = computed<string>(() => {
 });
 
 const isThinking = computed(() => props.event.kind === "thinking");
+
+// The model's own words under a run that staged nothing, rendered as a reply's text is.
+const closingWordsHtml = computed<string>(() => {
+  const p = props.event.payload ?? {};
+  if (props.event.kind !== "complete" || p.stopped_early === true || props.wordsShown) return "";
+  const applied = Array.isArray(p.applied) ? p.applied.length : 0;
+  if ((_num(p, "op_count") ?? 0) !== 0 || applied > 0 || _str(p, "note")) return "";
+  const said = _str(p, "rationale");
+  return said ? renderSafeMarkdown(said) : "";
+});
 
 // The plan stage emits a ``stage_advanced`` event with
 // ``op_kind_meta="plan"`` carrying the LLM's structured markdown
@@ -341,6 +359,11 @@ const thinkingHtml = computed<string>(() => {
       class="ai-agent-event__markdown"
       v-html="thinkingHtml"
     />
+    <template v-else-if="closingWordsHtml">
+      <span class="ai-agent-event__summary">{{ summary }}</span>
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <div class="ai-agent-event__markdown" v-html="closingWordsHtml" />
+    </template>
     <span v-else class="ai-agent-event__summary">{{ summary }}</span>
   </div>
 </template>

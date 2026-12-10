@@ -248,6 +248,11 @@ const handleAddBuild = (messageId: number): void => {
   void aiStore.addBuiltFlow(messageId);
 };
 
+// "Do this in the flow" under a written reply: the message it answered goes to the agent.
+const handleHandToAgent = (messageId: number): void => {
+  void aiStore.handToAgent(messageId);
+};
+
 const handleSend = async (): Promise<void> => {
   if (!canSend.value) return;
   const text = composerText.value;
@@ -270,6 +275,8 @@ const handleSend = async (): Promise<void> => {
   }
 
   if (aiStore.mode === "agent") {
+    // a banner belongs to a run the chat started, not to this one
+    aiStore.dismissPromotionBanner();
     const flowId = aiStore.contextFlowId;
     if (flowId === null) {
       // Agent mode without the page's flow (outside the Designer, or its chip
@@ -349,21 +356,29 @@ const handleAgentResumeContinue = async (): Promise<void> => {
   await agentStore.resumeContinue(sid);
 };
 
-// Banner "Keep this as chat instead" affordance: aborts the
-// in-flight agent run, flips the session mode to chat, and
-// re-dispatches the saved message as a regular chat. The store
-// wraps all of that.
+// "Keep this as chat instead": the run stops and that one message is answered as chat.
 const handleUndoPromotion = async (): Promise<void> => {
   await aiStore.undoPromotion();
 };
 
-// Banner "Continue as agent" affordance: keeps the current run going
-// AND short-circuits classification on subsequent sends so every
-// future message dispatches straight to the agent. The store handles
-// the session-flag flip; we just clear the banner via the store.
+// "Continue as agent": the run goes on and later promotions show no banner.
 const handleAcceptPromotion = (): void => {
   aiStore.acceptPromotion();
 };
+
+/** The banner's line: the variant the run uses and the router's reason, ending in one full stop. */
+const promotionLine = computed<string>(() => {
+  const banner = aiStore.promotionBanner;
+  if (banner === null) return "";
+  const reason = banner.reason.trim();
+  const stop = /[.!?]$/.test(reason) ? "" : ".";
+  return `Switched to the agent (${banner.variant}): ${reason}${stop}`;
+});
+const keepAsChatTitle = computed<string>(() =>
+  aiStore.promotionBanner?.handed
+    ? "Stops the agent and takes back what it staged; the written reply stays as it is."
+    : "Stops the agent, takes back what it staged and answers this message in the chat instead.",
+);
 
 // Unified mode dropdown next to Send. Persisted via the store's
 // sessionStorage `mode` key so refresh keeps the user's choice
@@ -669,6 +684,12 @@ const timelineItems = computed<TimelineItem[]>(() =>
   chatTimeline(aiStore.messages, trailEvents.value),
 );
 
+// A run right after a question about the data that went to the agent works out its answer.
+const followsDataQuestion = (idx: number): boolean => {
+  const before = timelineItems.value[idx - 1];
+  return before?.kind === "message" && before.data.dataQuestion === true;
+};
+
 // Show the standalone thinking placeholder only when the agent is
 // running AND the most recent timeline item is not yet an agent_run —
 // i.e. the user just sent the prompt but no events have arrived. Once
@@ -933,18 +954,23 @@ const showStandaloneThinking = computed<boolean>(() => {
       <div v-if="aiStore.promotionBanner !== null" class="ai-assistant__promo-banner">
         <p class="ai-assistant__promo-text">
           <span class="ai-assistant__promo-icon">✨</span>
-          <span> Switched to the agent (staged): {{ aiStore.promotionBanner?.reason }}. </span>
+          <span> {{ promotionLine }} </span>
         </p>
         <div class="ai-assistant__promo-actions">
           <button
             type="button"
             class="ai-assistant__promo-accept"
-            title="Every message goes to the agent until you Clear or undo."
+            title="The agent keeps going, and later changes go to it without asking again."
             @click="handleAcceptPromotion"
           >
             Continue as agent
           </button>
-          <button type="button" class="ai-assistant__promo-undo" @click="handleUndoPromotion">
+          <button
+            type="button"
+            class="ai-assistant__promo-undo"
+            :title="keepAsChatTitle"
+            @click="handleUndoPromotion"
+          >
             Keep this as chat instead
           </button>
         </div>
@@ -1085,12 +1111,14 @@ const showStandaloneThinking = computed<boolean>(() => {
             :last="idx === timelineItems.length - 1"
             :answering="aiStore.isStreaming || isAgentRunning"
             @add-build="handleAddBuild"
+            @hand-to-agent="handleHandToAgent"
           />
           <AiAgentRun
             v-else
             :events="item.events"
             :ending="item.ending ?? null"
             :is-running="!item.ending && isAgentRunning && idx === timelineItems.length - 1"
+            :answers-question="followsDataQuestion(idx)"
           />
         </template>
         <!-- Standalone thinking bubble — shown only while the agent is

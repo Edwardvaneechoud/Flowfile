@@ -225,7 +225,11 @@ def _build_chat_messages(
     ``current_user``'s session. In both branches the items on the page (``body.page``) the caller may
     read go as their own message after the context and the earlier turns, right before the newest
     user turn, with ``prompts/chat_page.md`` joined onto the system message in place of
-    ``chat_no_flow.md``.
+    ``chat_no_flow.md``. A flow chat in Auto-agent mode on a model other than the on-device one, where
+    the agent can run, also gets ``prompts/chat_in_flow.md``: a question that needs the data's values
+    is answered with the step that would work it out instead of only "I can't tell". A chat that
+    gets ``chat_no_flow.md`` gets no Chat-mode footer override: with no flow there is no agent mode to
+    point at, and that file says how such a reply ends.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
@@ -274,8 +278,10 @@ def _build_chat_messages(
             send_values=values,
             kept_columns=kept,
         )
+        # where the agent can run, a question needing the data's values names the step that works it out
+        flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""
         messages = [
-            Message(role="system", content="\n\n".join(part for part in (ctx.system, page_rule) if part)),
+            Message(role="system", content="\n\n".join(part for part in (ctx.system, page_rule, flow_rule) if part)),
             Message(role="user", content=ctx.user),
             *_turns_with_page(body.messages, page),
         ]
@@ -291,7 +297,9 @@ def _build_chat_messages(
     _add_page_sent(sent, page)
     sent.turns = max(len(body.messages) - 1, 0)
 
-    footer_override = _chat_mode_footer_override(body.chat_mode, provider_name)
+    # chat_no_flow.md says how a reply ends where there is no flow and nothing on the page
+    told_no_flow = body.flow_id is None and not page_rule
+    footer_override = None if told_no_flow else _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
         messages.append(Message(role="system", content=footer_override))
     return messages, sent

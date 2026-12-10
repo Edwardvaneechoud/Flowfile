@@ -78,6 +78,9 @@ const profile = (): void => {
 
 const accept = ASK_SUFFIXES.join(",");
 
+// The flow chip stands for its tables too; "Tables it finds" shows once it is removed.
+const FLOW_CHIP_TITLE = "This flow, and the tables it reads when you ask about the data";
+
 const pickFile = (): void => fileInput.value?.click();
 
 // A file that could not be added says so here, whether it was chosen or dropped on the panel.
@@ -107,6 +110,7 @@ defineExpose({ addFiles });
       v-for="chip in chips"
       :key="chip.key"
       :label="chip.label"
+      :title="chip.kind === 'flow' ? FLOW_CHIP_TITLE : undefined"
       :icon="iconOf(chipKind(chip))"
       data-testid="assistant-chip"
       @remove="emit('remove-chip', chip.key)"
