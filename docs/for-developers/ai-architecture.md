@@ -32,7 +32,7 @@ flowfile_core/flowfile_core/ai/
 ├── lineage_routes.py             # /ai/lineage_question
 ├── run_failure_routes.py         # /ai/explain_run_failure
 ├── docgen_routes.py              # /ai/generate_documentation
-├── intent_router_routes.py       # /ai/route (chat ↔ agent classifier)
+├── intent_router_routes.py       # /ai/route (chat, agent or ask)
 ├── diff_routes.py                # /ai/diff/{stage,{id}/accept,{id}/reject}
 ├── byok_routes.py                # /ai/providers (CRUD + test)
 │
@@ -40,7 +40,7 @@ flowfile_core/flowfile_core/ai/
 ├── session_store.py              # In-memory + disk-backed repos
 ├── byok.py                       # get_configured_provider, env fallback
 ├── credentials.py                # ProviderCredential CRUD, Fernet
-├── intent_router.py              # Lightweight chat-vs-edit classifier
+├── intent_router.py              # Sorts a chat message: chat, a change to the flow, or a data question
 ├── command_palette.py            # Cmd+K orchestration
 ├── autocomplete.py               # Formula / join-key suggestions
 ├── suggest_next_node.py          # Ghost-node suggestions
@@ -55,7 +55,8 @@ flowfile_core/flowfile_core/ai/
 ├── context/
 │   ├── builder.py                # render_prompt_context
 │   ├── budget.py                 # Token-budget truncation
-│   └── mentions.py               # @flow / @node:id parsing
+│   ├── mentions.py               # @flow / @node:id parsing
+│   └── page.py                   # The chat's page block: what is on the person's page, read as them
 │
 ├── tools/
 │   ├── executor/                 # execute_tool_call dispatcher and its handlers
@@ -85,7 +86,8 @@ flowfile_core/flowfile_core/ai/
 │
 ├── prompts/                      # Markdown system prompts
 │   ├── base.md, copilot.md, planner.md, assist.md, agent_one_call.md, code_build.md
-│   ├── assistant_{ask,profile,paste,fact}.md
+│   ├── chat_page.md, chat_no_flow.md
+│   ├── assistant_{ask,find_tables,profile,paste,fact}.md
 │   └── stage_{plan,classify,pick_type,pick_upstream,fill_settings,fill_settings_live,verify_completion}.md
 │
 ├── diff.py                       # GraphDiff, bundle_staged_results, apply_diff
@@ -102,6 +104,7 @@ flowfile_core/flowfile_core/assistant/   # imports ai/; ai/ never imports assist
 ├── build_routes.py               # /ai/assistant/fix_run, /ai/assistant/paste_flow
 ├── knowledge_routes.py           # /ai/assistant/tasks/{id}/knowledge, fact/draft, fact, remember
 ├── ask.py                        # A question over files and catalog tables
+├── find_tables.py                # The tables for a question that names none: a menu of names and columns
 ├── sandbox.py                    # Builds model-written FlowFrame code and runs it where nothing is written
 ├── render.py                     # The sentence, written by code from the result rows
 ├── knowledge.py                  # Facts and joins from a judged answer, into the semantic model
@@ -119,15 +122,16 @@ flowfile_frontend/src/renderer/app/
 ├── api/ai.api.ts                              # Axios client for /ai/*
 ├── stores/
 │   ├── ai-settings-store.ts                   # Device-wide AI settings: providers, picks, sendsData, aiDisabled
-│   ├── ai-store.ts                            # The assistant's chat, per flow, and the mode
-│   ├── assistant-{ask,fix,paste}-store.ts     # Ask your data, Explain and fix, Paste
+│   ├── ai-store.ts                            # The one chat, per flow: the mode, the router call, the cards
+│   ├── assistant-{ask,fix,paste}-store.ts     # Data questions and profiles, Explain and fix, Paste
 │   ├── ai-agent-store.ts                      # Agent session state + events
 │   ├── ai-autocomplete-store.ts               # Formula/join suggestions
 │   ├── ai-command-palette-store.ts            # Cmd+K state
 │   ├── ai-diff-store.ts                       # Pending diffs
 │   └── ai-ghost-node-store.ts                 # Ghost-node suggestions
 ├── features/ai/
-│   ├── AiAssistant.vue                        # The dock's Assistant mode (chat, agent, Simple build)
+│   ├── AiAssistant.vue                        # The dock's one chat: chat, agent, Simple build, answer cards
+│   ├── AiMessage.vue                          # One message; a card message is drawn as AnswerCardHost
 │   ├── AiAgentRun.vue / AiAgentEvent.vue / agentProgress.ts
 │   ├── AiCommandPalette.vue
 │   ├── AiInlineActions.vue
@@ -135,8 +139,10 @@ flowfile_frontend/src/renderer/app/
 │   ├── AiGhostNode.vue
 │   ├── AiMentionAutocomplete.vue / mentionVocabulary.ts
 │   └── frame/                                 # AiResultFrame, VerdictThumbs, AiNotSetUp, aiError, sentLine, modelLine
-├── features/assistant/                        # AssistantDock (mounted once in AppLayout), AskPanel, AnswerCard,
-│                                              # AnswerKnowledge, FixRunCard, PasteCard, pageContext, contextCheck
+├── features/assistant/                        # AssistantDock (mounted once in AppLayout), assistantPlacement,
+│                                              # AskSources, AskTablePicker, AnswerCardHost, AnswerCard,
+│                                              # AnswerKnowledge, AskAnswersList, FixRunCard, PasteCard,
+│                                              # pageContext, contextCheck
 └── views/AiSettingsView/                      # Settings → AI page: ProvidersPanel (BYOK + OnDeviceProviderRow), AssistantPanel
 ```
 
@@ -222,9 +228,13 @@ Every AI result in the renderer sits in `AiResultFrame.vue` (props `state`, `rec
 
 ## The assistant
 
-`flowfile_core/flowfile_core/assistant/` is the engine behind the dock's **Ask your data**, **What's in this table?**, **Paste SQL or Python** and **Explain and fix**. It imports `ai/`; `ai/` never imports `assistant/`, so whatever every AI place needs lives in `ai/`.
+The dock holds one chat. A message is sorted by [`POST /ai/route`](#intent-router) into chat, a change to the flow or a question the data answers; the browser then opens `/ai/chat/stream`, which reads the person's page ([The page](#the-page-aicontextpagepy)), starts the agent, or puts an answer card in the chat. A card shows one of the assistant's tasks: an answer over the sources row the dock shows, or over the tables the assistant finds when the row is empty, or the profile of a table or file.
 
-- **Routes** under `/ai/assistant` (`routes.py`, `build_routes.py`, `knowledge_routes.py`, mounted in `main.py`): behind `FEATURE_FLAG_AI`, no trailing slashes, never a `401` of their own, and **every one answers `404` where `sharing_enabled()`** (`routes._desktop_only`, read per request). The frontend shows the features only in desktop mode.
+`flowfile_core/flowfile_core/assistant/` is the engine behind the cards (a question the data answers, **What's in this table?**) and the panel's **Paste SQL or Python** and **Explain and fix**. It imports `ai/`; `ai/` never imports `assistant/` (`tests/ai/test_import_direction.py`), so whatever every AI place needs lives in `ai/`.
+
+- **Routes** under `/ai/assistant` (`routes.py`, `build_routes.py`, `knowledge_routes.py`, mounted in `main.py`): behind `FEATURE_FLAG_AI`, no trailing slashes, never a `401` of their own, and **every one answers `404` where `sharing_enabled()`** (`routes._desktop_only`, read per request). The router never answers `ask` there, and the frontend shows the features only in desktop mode.
+- **What an ask reads.** `POST /ai/assistant/ask` starts a task over the files and catalog tables of the sources row (at most six). With `follows` it changes the caller's earlier answer, over that answer's sources when it names none; with `find_tables` and no source the assistant first finds the tables (below), those `near` names first. A request with no source, no `follows` and no `find_tables` is a `422`.
+- **Finding the tables** (`find_tables.py`, prompt `assistant_find_tables.md`): `candidate_tables` lists the physical tables kept by this install (no virtual table, no table of a catalog kept elsewhere) that the caller may read: those `near` names first (a schema's tables, the tables a dashboard's tiles read through `context/page.py::dashboard_tiles`, the tables the Catalog Readers of the caller's open flow read), then the semantic model's search hits for the question, then the newest; at most 20 tables and 12 columns each, 8 and 8 for the on-device model. `menu_for` writes the menu, structure only (qualified name, accepted description, column names with types; never a count, a value or a statistic), after one `read_withheld` over every candidate. `pick` is one `call.ask_json` call under a clock of its own (`seconds`: 20 s, 60 s on-device) that names up to `MAX_PICKED` (3) tables on the menu or says why none fits. The picked tables become the ask's tables and the task keeps them as `picked`; none picked ends the task with `no_table_found`. The menu's tables go into the task's `Sent` (`_with_offered`), so its footer lists them as sent.
 - **The ask** (`ask.py`): code writes one source line per file or table; each source is read once in the sandbox for its types and, when `may_send_values` allows, a few masked sample rows; kept-back columns are taken out where a source's column list is made; the accepted semantic facts of the tables' schema models go with the prompt; the model writes the new lines only, pre-scanned so it can start no frame of its own; a check before the run refuses code that can state a wrong number without saying so; one repair round with feedback written by code (never a run error's text); `render.render` writes the sentence from the result rows and `_code_notes` the notes beside it. A question over catalog tables first tries the semantic ask's pick of an approved metric. A follow-up sends the earlier question and lines, never the earlier result.
 - **The sandbox** (`sandbox.py`): Simple build's pre-scan with `ff.read_catalog_table` let through, the notebook's clean run on a fresh graph that executes nothing, a positive list of node types and a cap on nodes, a graph that lives for the call (no tab, no feed event, no run record), Performance mode with `commit_sources=False` inside `registry.acting_for`, one capped read, and a wall clock. Its catalog lookups check no grant, so it refuses to run where sharing is on.
 - **The sentence** (`render.py`): the shape comes from the result alone; every number in the sentence is a cell, a count or a difference, each a fact with its place in the sentence; a cell it cannot state refuses the result.
@@ -422,6 +432,14 @@ Sessions are persisted via `session_store.py`. The default repo is in-memory; a 
 - A **user message** containing a deterministic JSON-markdown rendering of the flow: every node's id, type, settings, predicted output schema, plus optional sample rows. The walk is BFS upstream from pinned nodes (or the whole flow when nothing is pinned), bounded by `context/budget.py`'s token budget. `send_values=False` sends no sample rows and each node's settings through `data_rule.settings_without_values`; `kept_columns` (by default `data_rule.flow_kept_columns(graph)`) replaces the kept-back names and sends no sample rows either.
 
 `context/mentions.py` parses `@flow` and `@node:42` references in user messages; mentions become pin signals for the BFS.
+
+### The page: `ai/context/page.py`
+
+The chat reads what is on the person's page. `POST /ai/chat/stream` takes `page`, a `PageContext`: the page's route name and at most `MAX_REFS` (8) references, each a kind (`table`, `namespace`, `flow`, `schedule`, `artifact`, `dashboard`) and a catalog id. The dock sends its chips this way, never a label. `describe(db, user, page, values=)` reads each reference as the caller, through a `CatalogService` with the caller's `AccessResolver` (a model through `accessible_ids("global_artifact")`), one describer per kind, and writes a few lines per item, structure only: up to 40 columns of a table; a schema's tables the caller may read (a catalog's schemas); a registered flow said to be a flow, not a table, with the tables it reads and writes and how its last run ended; a schedule's flow, when it runs, whether it is on and its last run; a model's version, kind and flow; a dashboard's tabs and each chart's name with the table it reads (`dashboard_tiles`, which the table finder's `near` uses too). A row count goes only when `may_send_values` allows. A reference that is gone or not the caller's is left out and counted.
+
+What is kept from AI stays out: a table kept back whole is named as kept back and nothing more, kept-back columns are left out, a description naming one is left out (`data_rule.names_any`), and such a name inside a flow's, schedule's, model's, dashboard's, tab's or chart's name becomes `without_names`' mark. The names checked are those kept back in every table the item touches, tables the caller may not read included (their stored column names are read only to mask); when those cannot be read, a name is the mark alone and no description goes.
+
+The block goes as its own user message after the flow context, with `prompts/chat_page.md` joined onto the system message; a chat with neither a flow nor a page item gets `prompts/chat_no_flow.md` instead. `chat_routes._add_page_sent` names the items in the record's `Sent` (`values` when a row count went, else at least `structure`). `PAGE_WORDS` names each page twice, once for the router's page line and once for the chat's block, and the router takes the same `PageContext` ([Intent router](#intent-router)).
 
 ---
 
@@ -624,16 +642,25 @@ A 15-second keepalive frame is emitted on every stream so connections survive lo
 
 ## Intent router
 
-`intent_router.py::classify_intent(message, *, provider, surface="intent_classifier", ...)` runs a small fast model (Haiku, Flash, 4.1-mini) and returns a discriminated decision:
+`POST /ai/route` (`intent_router_routes.py`, surface `intent_classifier`) sorts a chat message before the browser dispatches it. `intent_router.py::classify_intent` asks one short JSON-mode question of a small fast model, which answers a kind (`build`, `chat`, `ambiguous` or `data`) and a confidence; `verdict_for` turns that into the verdict:
 
 ```python
 class RouteResponse(BaseModel):
-    target: Literal["chat", "agent"]
-    confidence: Literal["low", "medium", "high"]
+    verdict: Literal["chat", "agent", "ask"]
+    kind: str
+    confidence: float
     reason: str
+    latency_ms: int
+    record_id: str | None = None
+    follow: bool = False   # with "ask": the message changes the data answer just given
+    profile: bool = False  # with "ask": it asks what a table or file in view holds as a whole
 ```
 
-The assistant's *Auto-agent* mode hits `POST /ai/route` first, then dispatches to `/ai/chat/stream` or `/ai/agent/start` based on the result. Failure (timeout, parse error) defaults to `"chat"` — auto-promotion is a convenience, not a correctness requirement.
+- **`agent`** only for `build` at `PROMOTION_CONFIDENCE_THRESHOLD` and never when `has_flow` is false; **`ask`** only for `data` at the same threshold and never where `sharing_enabled()`, since the ask routes answer `404` there; everything else is **`chat`**. A browser that knows only `agent` reads the rest as chat.
+- **The page as kinds and counts.** `RouteRequest` carries `has_flow`, `sources_in_context`, `page` (the chat's own [`PageContext`](#the-page-aicontextpagepy)) and `selected_nodes`. The model is told one context line (whether a flow is open, how many sources the row holds) and one page line (`page_line`: the page's words from `page.PAGE_WORDS`, a count per kind in view, the Designer's count of selected nodes), never a name or an id. The record (kind `intent`) keeps the page line. Earlier turns go as the person's own only, unless `may_send_values` allows the replies too.
+- **Time limit** (`time_limit`): `ON_DEVICE_TIMEOUT_SECONDS` for the on-device model, `COLD_START_TIMEOUT_SECONDS` until that provider has answered once in this process, else `DEFAULT_TIMEOUT_SECONDS`. Every failure (timeout, parse error, provider error) is `chat`: routing is a convenience, not a correctness requirement.
+
+The browser asks only where the verdict can change what happens: in *Auto-agent* and *Chat* mode, on a desktop (where an ask is possible), else in *Auto-agent* with a flow open and a model other than the on-device one. *Agent* mode, *Simple build* and every send after the banner's **Continue as agent** skip it. `agent` starts the agent with a promotion banner (in *Auto-agent*, with a flow open, not on the on-device model); `ask` puts a card in the chat on a desktop ([Frontend integration](#frontend-integration)); anything else, a failed call included, opens `/ai/chat/stream`.
 
 ---
 
@@ -642,8 +669,8 @@ The assistant's *Auto-agent* mode hits `POST /ai/route` first, then dispatches t
 The frontend is Vue 3 + Pinia. The store / component split:
 
 - **`stores/ai-settings-store.ts`** — the device-wide AI settings (localStorage `flowfile.ai.settings.v1`): providers, the main pick, per-task picks (`surfaceModels`, read through `resolveSurface(surface)` and `requestFor(surface)`), the data switch (`shareData`, the server's `sendDataAllowed` from `GET /ai/data_policy`, and `sendsData`, both together), the agent variant (default `agent_staged`), the on-device model's status, and `aiDisabled`, the one flag every AI place reads after a 503.
-- **`stores/ai-store.ts`** — the assistant's chat, kept per flow (`flowfile.ai.chat.v1.<flow id>`), the mode (Chat / Auto-agent / Agent / Simple build), in-flight stream handle, and the dock's page context.
-- **`stores/assistant-ask-store.ts`**, **`assistant-fix-store.ts`**, **`assistant-paste-store.ts`** — Ask your data, Explain and fix, Paste SQL or Python, over `api/assistant.api.ts`.
+- **`stores/ai-store.ts`** — the one chat, kept per flow (`flowfile.ai.chat.v1.<flow id>`, and `flowfile.ai.chat.v1.unscoped` for every page but the Designer), the mode (Chat / Auto-agent / Agent / Simple build), in-flight stream handle, the dock's page context (`setPageContext`, sent as `page` to both `/ai/route` and `/ai/chat/stream`) and the dispatch after the [router](#intent-router) (`services/aiStreamClient.ts::routeMessage`). An `ask` verdict becomes the profile of the one source shown when `profile` is set, else an ask that `follows` the chat's last card when the router says `follow` and the sources shown are that answer's or none (`assistant-ask-store.ts::followsAnswer`), else an ask over the sources shown, else one with `find_tables` and `near` (the page's schema or dashboard chip, the open flow as `flow_id`); with no provider for `requestFor("assistant_ask")`, the chat answers instead. A card is a message holding only `askTaskId`, drawn by `AiMessage.vue` as `AnswerCardHost`; `ai-store-persistence.ts` keeps the id alone, so a reload reads the task again. Later turns send a card as `askTurnText`: one line naming its tables, with its sentence or summary only when values may go to that model and no source kept a column back; the router reads only that the data answered.
+- **`stores/assistant-ask-store.ts`** — the tasks behind the cards, followed by id (`followTask`, `putTask`, `forgot`), and the tables and files added to the sources row, cleared when the page changes. **`assistant-fix-store.ts`**, **`assistant-paste-store.ts`** — Explain and fix, Paste SQL or Python. All three over `api/assistant.api.ts`.
 - **`stores/ai-agent-store.ts`** — agent session id, current `stage` / `picked_op_kind` / `picked_node_type`, event timeline, staged diff id. Also handles SSE subscription, including reconnect on cold-start.
 - **`stores/ai-diff-store.ts`** — pending diffs by id, accept/reject actions.
 - **`stores/ai-autocomplete-store.ts`** — formula / join-key suggestion cache with timeouts and degraded-flag handling.
@@ -652,7 +679,8 @@ The frontend is Vue 3 + Pinia. The store / component split:
 
 Components:
 
-- `features/assistant/AssistantDock.vue` — the dock, mounted once in `layouts/AppLayout.vue` (left out in a dashboard's present mode), toggled by the top bar's **Assistant** button and `⌘K` / `Ctrl+K` (`features/search/globalSearchHotkey.ts::isAssistantShortcut`). It turns the page into removable chips (`pageContext.ts`, checked through the routes their pages use by `contextCheck.ts`), switches between **Ask your data** (`AskPanel.vue`, `AnswerCard.vue`, `AnswerKnowledge.vue`) and **Assistant** (`features/ai/AiAssistant.vue`), and shows `FixRunCard.vue` and `PasteCard.vue`. The ask, fix and paste parts show only in desktop mode, since core answers their routes only there.
+- `features/assistant/AssistantDock.vue` — the dock, mounted once in `layouts/AppLayout.vue` (left out in a dashboard's present mode), toggled by the top bar's **Assistant** button, the Designer's **Ask AI** and `⌘K` / `Ctrl+K` (`features/search/globalSearchHotkey.ts::isAssistantShortcut`). Where it sits (docked left or right with a drag edge, or floating over the page) is the pure `assistantPlacement.ts`, saved in localStorage `flowfile.assistantDock.v1`. It turns the page into removable chips (`pageContext.ts`, checked through the routes their pages use by `contextCheck.ts`) for `aiStore.setPageContext`, and mounts `FixRunCard.vue` and `PasteCard.vue` above one chat, `features/ai/AiAssistant.vue`, whose `context` slot holds the sources row, `AskSources.vue`: the page's chips, the tables added with **Add a table** (`AskTablePicker.vue`) and the files chosen or dropped on the panel, at most six, with **What's in this table?** when exactly one is shown. The add links, the profile, My answers, fix and paste show only in desktop mode, since core answers their routes only there; elsewhere the row shows the page's chips alone.
+- `features/assistant/AnswerCardHost.vue` — takes a card's task and does what a card does (open its flow, run it again, run a checked answer again, forget, a verdict, a question a profile suggests), sending each change out as an event; `AnswerCard.vue` (+ `answerCard.ts`), `AnswerKnowledge.vue` and `AnswerChart.vue` draw it. `AskAnswersList.vue` is **My answers**, swapped in for the chat by the toolbar's clock button.
 - `features/ai/frame/` — the one frame every AI result sits in (see [The frame on screen](#the-frame-on-screen-featuresaiframe)).
 - `AiAgentRun.vue` / `AiAgentEvent.vue` — agent panel and per-event renderers; `agentProgress.ts` words the path ("in one step", "step by step") and a fall-back's reason.
 - `AiDiffPanel.vue` / `AiDiffPreview.vue` — diff review UI; `StagedCodeBlock.vue` / `stagedCode.ts` show a staged code node's code and the lines a change touched.
