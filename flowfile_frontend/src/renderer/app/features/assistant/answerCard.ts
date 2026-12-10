@@ -1,6 +1,6 @@
 // The words an answer card shows, made from the task alone.
 import type { AssistantTask, ProfileColumn, Verdict } from "../../api/assistant.api";
-import { isSent, sentParts, type Sent } from "../ai/frame/sentLine";
+import { isSent, type Sent } from "../ai/frame/sentLine";
 import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
 import { plural } from "../../utils/text";
@@ -17,12 +17,6 @@ const LABELS: Record<string, { text: string; title: string }> = {
 
 export const labelOf = (label: string | null): { text: string; title: string } | null =>
   label ? (LABELS[label] ?? { text: label, title: "" }) : null;
-
-const sourceName = (source: AssistantTask["tables"][number]): string | null => {
-  if (source.name) return source.name;
-  if (source.path) return source.path.split(/[\\/]/).pop() || source.path;
-  return typeof source.table_id === "number" ? `table ${source.table_id}` : null;
-};
 
 const oneLine = (parts: string[]): string => {
   const line = parts.join(" · ");
@@ -48,21 +42,16 @@ export function sentOf(task: AssistantTask): Sent | null {
   };
 }
 
-/** What was read and what was sent to the model, in one line. */
+/** The rows read, the rows in the result and the model calls, in one line; what went is the pills'. */
 export function checksLine(task: AssistantTask): string {
-  const sent = sentOf(task);
-  if (task.kind === "profile" && !sent) return profileChecksLine(task);
   const parts: string[] = [];
   if (task.kind === "profile" && task.profile) {
     parts.push(`read all ${plural(task.profile.rows, "row")}`);
   }
-  const read = task.tables.flatMap((source) => sourceName(source) ?? []);
-  if (task.kind !== "profile" && read.length > 0) parts.push(`read ${read.join(", ")}`);
   if (task.table) {
     const rows = plural(task.table.rows.length, "row");
     parts.push(task.table.truncated ? `first ${rows} of the result` : `${rows} in the result`);
   }
-  if (sent) parts.push(...sentParts(sent));
   const calls = task.usage?.calls ?? 0;
   if (calls > 0) parts.push(plural(calls, "model call"));
   return oneLine(parts);
@@ -100,10 +89,6 @@ export function notesOf(task: AssistantTask): ShownNote[] {
   );
 }
 
-/** The checked answers the model was shown as examples, in one sentence. */
-export const examplesText = (n: number | undefined): string =>
-  n ? `Used ${plural(n, "checked answer")} as examples` : "";
-
 /** What the thumbs on an answer do, said under them until a verdict is given. */
 export const VERDICT_HINT =
   "Right: kept for a year, used as an example. Not right: save why as a fact.";
@@ -134,17 +119,6 @@ export function waitingText(task: Pick<AssistantTask, "kind" | "status">): strin
   return task.kind === "profile" ? "Profiling every column…" : "Writing a flow and running it…";
 }
 
-/** The tables the assistant chose for the question, in one line; "" when the person named them. */
-export function pickedText(picked: AssistantTask["picked"]): string {
-  const names = (picked ?? []).flatMap((table) => (table?.name ? [table.name] : []));
-  if (names.length === 0) return "";
-  const listed =
-    names.length === 1
-      ? names[0]
-      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return `The assistant chose the ${names.length === 1 ? "table" : "tables"} ${listed}.`;
-}
-
 /** The files and catalog tables a task read, as an ask sends them. */
 export const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
   files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),
@@ -165,26 +139,7 @@ export const withVerdict = (
 /** Why there is no answer, in one sentence: core's own, else one for a time-out. */
 export const noAnswerText = (task: AssistantTask): string =>
   task.message ??
-  (task.reason === "timeout"
-    ? "The answer took too long."
-    : "No answer to this question.");
-
-function profileChecksLine(task: AssistantTask): string {
-  const parts: string[] = [];
-  if (task.profile) parts.push(`read all ${plural(task.profile.rows, "row")}`);
-  const sent = task.sent;
-  if (sent?.columns && sent.columns.length > 0) {
-    parts.push(
-      sent.values
-        ? "names, types, counts and common values sent"
-        : "names, types and what looks off sent, no values",
-    );
-  }
-  if (sent?.columns_kept_back) parts.push(`${plural(sent.columns_kept_back, "column")} kept back`);
-  const calls = task.usage?.calls ?? 0;
-  if (calls > 0) parts.push(plural(calls, "model call"));
-  return oneLine(parts);
-}
+  (task.reason === "timeout" ? "The answer took too long." : "No answer to this question.");
 
 /** How many rows of a profiled column are empty, with the share. */
 export function emptyText(column: ProfileColumn, rows: number): string {

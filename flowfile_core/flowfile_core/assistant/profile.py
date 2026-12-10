@@ -182,7 +182,14 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
         "rows_sampled": 0,
         "columns_kept_back": len(kept),
     }
-    p.sent = record.Sent(level="values" if share else "structure", sources=[source], calls=["profile"])
+    # a flag from the semantic model's key says an approved role
+    roles = sum(1 for f in p.flags if keys and f.kind == "key_repeats" and f.column not in kept)
+    p.sent = record.Sent(
+        level="values" if share else "structure",
+        sources=[source],
+        facts={"roles": roles} if roles else {},
+        calls=["profile"],
+    )
     given = _user_message(p, shown, kept, share)
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=given)]
     try:

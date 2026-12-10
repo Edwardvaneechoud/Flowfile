@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from flowfile_core.ai import record
 from flowfile_core.ai.call import stream_model
-from flowfile_core.ai.place_record import Opened, close_record, fail_record, write_record
+from flowfile_core.ai.place_record import Opened, close_record, fail_record, node_name, write_record
 from flowfile_core.ai.providers.base import Message, Provider, StreamChunk
 from flowfile_core.ai.streaming import SSEEvent, sse_stream
 
@@ -40,21 +40,64 @@ def record_request(
     return write_record(db, owner_id=user_id, kind=kind, request=request, provider=provider, flow_id=flow_id)
 
 
-def flow_sent(ctx: Any, *, name: str, kind: str, values: bool, kept: Iterable[str]) -> record.Sent:
-    """What a flow's context sent: its node kinds, names, types and settings, with data when ``values``."""
+def flow_sent(
+    ctx: Any,
+    *,
+    name: str,
+    kind: str,
+    values: bool,
+    kept: Iterable[str],
+    nodes: Iterable[int | str] = (),
+    flow: Any = None,
+) -> record.Sent:
+    """What a flow's context sent: its node kinds, names, types and settings, with data when ``values``. A ``flow`` is
+    the one open in the Designer (``open``); ``nodes``, the nodes the request named, each add a ``node`` entry named
+    as ``flow``'s canvas names it, in the flow's own order (upstream first)."""
     columns = [c for node in ctx.snapshot.nodes for c in (node.schema_columns or [])]
+    source = {
+        "name": name,
+        "kind": kind,
+        "columns": len({c.name for c in columns}),
+        "rows_sampled": max((len(c.sample or []) for c in columns), default=0),
+        "columns_kept_back": len(set(kept)),
+    }
+    named = set(nodes)
+    picked = [node for node in ctx.snapshot.nodes if node.node_id in named]
+    if flow is not None:
+        picked.sort(key=lambda node: _upstream_count(flow, node.node_id))
     return record.Sent(
         level="values" if values else "structure",
         sources=[
-            {
-                "name": name,
-                "kind": kind,
-                "columns": len({c.name for c in columns}),
-                "rows_sampled": max((len(c.sample or []) for c in columns), default=0),
-                "columns_kept_back": len(set(kept)),
-            }
+            {**source, "open": True} if kind == "flow" else source,
+            *(node_source(node, flow) for node in picked),
         ],
     )
+
+
+def _upstream_count(flow: Any, node_id: int | str) -> int:
+    """How many nodes of ``flow`` feed the node, directly or not; a node upstream of another has fewer."""
+    node = flow.get_node(node_id)
+    seen: set[int | str] = set()
+    todo = list(node.all_inputs) if node is not None else []
+    while todo:
+        parent = todo.pop()
+        if parent.node_id not in seen:
+            seen.add(parent.node_id)
+            todo.extend(parent.all_inputs)
+    return len(seen)
+
+
+def node_source(node: Any, flow: Any) -> dict[str, Any]:
+    """A node the request named, as ``Sent`` lists it: its name as the canvas shows it (:func:`node_name`, the chip's
+    name) and the columns sent for it."""
+    on_canvas = flow.get_node(node.node_id) if flow is not None else None
+    return {
+        "name": node_name(on_canvas),
+        "kind": "node",
+        "columns": len(node.schema_columns or []),
+        "rows_sampled": 0,
+        "columns_kept_back": 0,
+    }
 
 
 def _finish(opened: Opened | None, *, text: str, reason: str, sent: record.Sent, usage: record.Usage) -> None:
@@ -120,4 +163,4 @@ async def answer_stream(
     yield SSEEvent(event="done", data=json.dumps(done)).format()
 
 
-__all__ = ["Opened", "answer_stream", "flow_sent", "record_request"]
+__all__ = ["Opened", "answer_stream", "flow_sent", "node_source", "record_request"]

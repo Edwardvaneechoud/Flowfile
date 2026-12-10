@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -255,21 +256,37 @@ async def _agent_events(
 
 
 def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage, run: _Run) -> record.Sent:
-    """What a run sent: the flow's nodes and their settings, and Live's rows and errors after each step it applied,
-    all with their data only when values may go."""
+    """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
+    it was started on), Live's rows after each step it applied, all with their data only when values may go, and the
+    earlier chat turns its prompt carried."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
     values = shown and session.send_values
     one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
+    sources: list[dict[str, Any]] = []
+    if shown:
+        flow_entry = {**source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow"), "open": True}
+        sources = [dict(s) for s in session.context_sources or [flow_entry]]
+        sources[0]["rows_sampled"] = sources[0].get("rows_sampled", 0) + session.rows_observed
     return record.Sent(
         level="values" if values else "structure" if shown else "nothing",
-        sources=[source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow")] if shown else [],
+        sources=sources,
         calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
+        turns=_earlier_turns(session.user_prompt),
     )
 
 
 _LATEST_MESSAGE = "User's latest message: "
 _TRANSCRIPT_TAIL = "\n\nUse the conversation above as the context for what to build."
+_TRANSCRIPT_TURN = re.compile(r"^(?:User|Assistant): ", re.MULTILINE)
+
+
+def _earlier_turns(prompt: str | None) -> int:
+    """How many earlier chat turns a prompt the chat built around them carries; none for a plain prompt."""
+    if not prompt or _latest_message(prompt) == prompt:
+        return 0
+    before = prompt.rpartition(_LATEST_MESSAGE)[0]
+    return max(len(_TRANSCRIPT_TURN.findall(before)), 1)
 
 
 def _latest_message(prompt: str) -> str:
@@ -355,16 +372,18 @@ async def _end_run(
             state["path"] = run.path or "staged"
             if run.reason is not None:
                 state["fallback_reason"] = run.reason
+        sent = _run_sent(flow, session, had_nodes, usage, run).for_provider(session.provider_name)
         await asyncio.to_thread(
             close_record,
             opened,
             outcome="proposed" if diff_id else "answered",
-            sent=_run_sent(flow, session, had_nodes, usage, run),
+            sent=sent,
             usage=usage,
             state=state,
             diff_id=diff_id,
         )
         payload["record_id"] = opened.uuid if opened is not None else None
+        payload["sent"] = sent.as_dict()
         return event.model_copy(update={"payload": payload})
     if event.event == "error":
         failed = ("agent_error", str(payload.get("message") or "The agent stopped."))

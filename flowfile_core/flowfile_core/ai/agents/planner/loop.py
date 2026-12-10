@@ -1314,9 +1314,9 @@ async def _run_planner_loop(
                 # ``asyncio.to_thread`` so the SSE generator's event loop
                 # stays free.
                 obs = await observe_after_apply(flow, live_node_id)
-                obs_block = data_rule.without_names(
-                    format_observation_block(_observation_for_model(obs, session.send_values)), session.kept_columns
-                )
+                shown_obs = _observation_for_model(obs, session.send_values)
+                session.rows_observed += len(shown_obs.sample_rows or [])
+                obs_block = data_rule.without_names(format_observation_block(shown_obs), session.kept_columns)
 
                 # Append the observation block to the existing tool
                 # reply so the LLM sees it on its next round.

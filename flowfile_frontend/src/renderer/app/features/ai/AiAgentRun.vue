@@ -13,17 +13,24 @@
 import { computed } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
+import type { ChatMessage } from "../../stores/ai-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
+import { isSent } from "./frame/sentLine";
 
 // `isRunning` lets the parent flag the *active* run so the thinking dots
 // render inside the card (at the end of the body) instead of as a
-// separate placeholder bubble below the card.
-const props = defineProps<{ events: AgentEvent[]; isRunning?: boolean }>();
+// separate placeholder bubble below the card. `ending`: the run's ending
+// kept in the chat trail, for a run whose events are gone.
+const props = defineProps<{
+  events: AgentEvent[];
+  isRunning?: boolean;
+  ending?: ChatMessage | null;
+}>();
 
 // `started` only opens the card; the path it names shows in the working line below.
 const shownEvents = computed(() => props.events.filter((event) => event.kind !== "started"));
@@ -34,7 +41,7 @@ const working = computed(() => workingLine(progress.value));
 // aware via Intl.DateTimeFormat — ``hour: "numeric"`` + ``minute: "2-digit"``
 // produces "10:23 AM" / "10:23" depending on the user's locale.
 const startedAt = computed<number>(() => {
-  if (props.events.length === 0) return Date.now();
+  if (props.events.length === 0) return props.ending?.createdAt ?? Date.now();
   return props.events[0].at;
 });
 
@@ -50,7 +57,7 @@ const startedAtLabel = computed<string>(() => {
 });
 
 // The run's end (its change staged, or a question back): its AI record, the model it was started
-// with, and whether its change was accepted.
+// with, what it was given, and whether its change was accepted.
 const diffStore = useAiDiffStore();
 const completed = computed(() => {
   for (let i = props.events.length - 1; i >= 0; i -= 1) {
@@ -59,15 +66,26 @@ const completed = computed(() => {
   }
   return null;
 });
+const accepted = (diffId: string | null) =>
+  diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null;
 const frame = computed(() => {
+  const kept = props.ending;
+  if (kept) {
+    return {
+      recordId: kept.recordId ?? null,
+      model: kept.answeredBy ?? null,
+      sent: kept.sent ?? null,
+      change: accepted(kept.agentDiffId ?? null),
+    };
+  }
   const end = completed.value;
   if (!end) return null;
   const by = end.answered_by as { provider?: string | null; model?: string | null } | undefined;
-  const diffId = typeof end.diff_id === "string" ? end.diff_id : null;
   return {
     recordId: typeof end.record_id === "string" ? end.record_id : null,
     model: by ? { provider: by.provider ?? null, model: by.model ?? null } : null,
-    change: diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null,
+    sent: isSent(end.sent) ? end.sent : null,
+    change: accepted(typeof end.diff_id === "string" ? end.diff_id : null),
   };
 });
 
@@ -109,6 +127,7 @@ const startedAtTooltip = computed<string>(() => {
       waiting-text=""
       :record-id="frame?.recordId ?? null"
       :model="frame?.model ?? null"
+      :sent="frame?.sent ?? null"
       :change="frame?.change ?? null"
       testid="agent-run"
     >

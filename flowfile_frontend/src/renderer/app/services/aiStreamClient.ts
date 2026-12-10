@@ -471,6 +471,8 @@ export interface AgentCompleteResult {
   applied?: { node_id: number; node_type: string; tool_name: string }[];
   /** The run's AI record; absent from an older core. */
   record_id?: string | null;
+  /** What the run was given, as its record keeps it; absent from an older core. */
+  sent?: Sent | null;
   /** The path the run ended on; another than `started`'s after a fall-back. Absent from an older core. */
   path?: AgentPath;
   /** Why a run that began in one step went step by step, in one sentence. */

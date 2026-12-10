@@ -27,7 +27,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai import record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import kept_columns
-from flowfile_core.ai.place_record import degraded, source, write_after
+from flowfile_core.ai.place_record import degraded, node_name, source, write_after
 from flowfile_core.ai.suggest_next_node import (
     DEFAULT_TIMEOUT_SECONDS,
     MAX_SUGGESTIONS,
@@ -111,7 +111,7 @@ async def suggest_next_node_route(
         provider=provider,
         sent=record.Sent(
             level="structure",
-            sources=[source(f"node {body.upstream_node_id}", "node")],
+            sources=[source(node_name(flow.get_node(body.upstream_node_id)), "node")],
             calls=["ghost"] * usage["calls"],
         ),
         usage=usage,

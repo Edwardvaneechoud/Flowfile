@@ -5,7 +5,7 @@ The assistant is one chat in a panel beside every page. A message is answered as
 !!! info "Questions about data, Paste and Explain and fix need a single-user install"
     They run on the desktop app and on `flowfile run ui`. On a server with several users (`FLOWFILE_MODE=docker` or `server`) core does not answer their routes: a question about data is answered as chat, and the panel has no **Add a table**, **Add a file**, **What's in this table?**, **My answers**, Paste or Explain and fix. The chat, Simple build and the agent work as on the desktop, and the chat still reads what is on the page, as you.
 
-<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the assistant panel beside a catalog table, a question in the chat and its answer card under it, showing the sentence, the line naming the table the assistant chose, two notes, the checks line, the first rows and the thumbs -->
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the assistant panel beside a catalog table, a question in the chat and its answer card under it, showing the sentence, two notes, the first rows, the line "Looked at 14 tables, this schema's first; chose orders.", the orders pill marked chosen with its column pills, the words on what went and the thumbs -->
 
 ## Open it
 
@@ -23,7 +23,9 @@ Above the message box, the sources row shows what the panel takes from the page,
 | Catalog | The table, flow, schema, schedule or model open on the page |
 | Dashboard | The dashboard |
 
-A chip that names something you may not read is dropped, and the panel says so. A removed chip stays removed until the page changes.
+A chip reads "This table", "This schema" and so on until its name is checked; one that names something you may not read is dropped, and the panel says so. A removed chip stays removed until the page changes.
+
+On a single-user install two more chips say what a question about data reads when the row holds no table or file. They are drawn with a dashed outline and no fill, since they are used only if the question calls for them, and their hover says when. Right after an answer card, that answer's tables show as chips: a follow-up reads them again, and removing one makes the next question a new one. **Tables it finds** says the assistant looks for a table in the catalog if your question needs one (see [Questions about your data](#questions-about-your-data)); removing it leaves such a question to the chat.
 
 Beside the chips, **Add a table** opens a searchable list of the catalog tables you may read, and **Choose a file** (**Add a file** once a source is there) adds a CSV, Excel or Parquet file. A file dropped anywhere on the panel is added too; it is uploaded to your files first, and **Send** waits until it is. A question about data reads the tables and files in this row, at most six. The tables and files you add belong to the page you added them on: they are cleared when the page changes.
 
@@ -52,7 +54,7 @@ The chat reads the items in the page's chips, as you:
 | Model | Its name, version, kind and the flow that made it |
 | Dashboard | Its name, description and tabs, and each chart's name with the table it reads |
 
-It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. A kept-back column's name in the name of a flow, schedule, model, dashboard or chart is masked, also when the column is in a table you may not read. An item you may not read, or that is gone, is left out. The reply's footer names the items that went. A chat with no flow and nothing on the page says it was given no table, instead of asking you to run a node.
+It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. A kept-back column's name in the name of a flow, schedule, model, dashboard or chart is masked, also when the column is in a table you may not read. An item you may not read, or that is gone, is left out. The page goes to the model right before your newest message, so "this" means what is on the page now, even after a talk about something else. Under the reply the items that went show as pills (see [What each reply shows it was given](#what-each-reply-shows-it-was-given)), and a table's description counts as a fact from the catalog the way an answer card counts it: the semantic model's accepted description, else the table's own description in the catalog, also while the model still has it to review. A chat with no flow and nothing on the page says it was given no table (or no flow, for a question about a flow), instead of asking you to run a node.
 
 ## Questions about your data
 
@@ -60,9 +62,9 @@ A question the data answers reads the tables and files in the sources row. With 
 
 1. It lists catalog tables you may read: those of the schema or dashboard on the page, or those the open flow's Catalog Readers read, first; then those the [semantic model](../users/visual-editor/catalog/semantic-models.md)'s search finds for the question; then the most recently updated. Only tables stored by this install are listed, not virtual tables or tables of a catalog kept elsewhere.
 2. The model sees each table's name, its accepted description and its column names with their types. It sees no rows, counts or statistics, and no table or column kept back from AI.
-3. It names up to three tables, or says none fits. The card then names the table it chose ("The assistant chose the table sales.orders."), or says "No table fits the question." and suggests adding a table or naming the one to use.
+3. It names up to three tables, or says none fits. The card then says in one line how many tables it looked at, where it looked first and which it chose ("Looked at 14 tables, this schema's first; chose orders."), and shows the chosen tables' pills marked **chosen**; or it says "No table fits the question." and suggests adding a table or naming the one to use.
 
-The footer of such an answer lists the tables on that list as sent, since their names and columns went to the model.
+Every table on that list counts in that line, since its name and columns went to the model.
 
 The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next.
 
@@ -82,16 +84,14 @@ In the Designer each flow has its own chat; every other page shares one.
 |---|---|
 | **New answer** label | The sentence was written by code from the result of the flow behind it. No person has checked it yet. |
 | The sentence | One value, one row, a ranking, a grouping (highest, lowest, how many groups share a value), a trend, a list of names, or a description of a table. Every number in it is a cell of the result or a count or difference worked out from cells. |
-| **The assistant chose …** | The tables the assistant chose, when the question named no source. |
 | Notes | Lines code wrote about what the code chose (below). |
 | **The model wrote** | Text from the model, kept apart from code's lines: its `Assumes:` lines, and a metric it says it used that code could not confirm ("Says it used the metric revenue"). |
 | **Used the metric …** | An approved metric the code follows, confirmed by code. |
-| **Used N of your checked answers as examples** | Answers you marked right that went into the prompt as worked examples. |
 | A chart | Bars for a ranking or a grouping, a line for a trend. |
-| The checks line | What was read, how many rows the result has, what was sent to the model, how many columns were kept back, which approved facts went, and how many model calls it took. |
+| The checks line | How many rows were read (for a profile), how many rows the result has and how many model calls it took. |
 | The rows | The first ten rows of the result. Result rows are kept for 24 hours; after that the card offers **Run the flow again**, which runs the kept flow with no model call. |
 | **Open the flow** | Opens the flow behind the answer as an unsaved flow in the Designer, in a tab of its own. The card goes along into that flow's chat. |
-| Footer | Which model answered, and **Right** / **Not right**. |
+| Footer | What the answer was given, as pills (below), which model answered, and **Right** / **Not right**. |
 
 The notes say what changes what the number covers. Code writes them from the script and from counts taken in the run, never the model. Those that change the number are marked with a warning sign.
 
@@ -105,9 +105,23 @@ The notes say what changes what the number covers. Code writes them from the scr
 
 Each `Assumes:` line has **That's right**, which saves it as a fact (see [Keep what an answer teaches](#keep-what-an-answer-teaches)), and **No**, which marks the answer not right with that line as the reason.
 
+### What each reply shows it was given
+
+Under every reply (a chat answer, an answer card, a profile, an agent run, a Simple build, an explained failure) the things it was given show as pills, the same as the chips above the box, without their remove button:
+
+| Pill | When |
+|---|---|
+| **This flow** (the flow's name on hover) | The open flow went: its nodes, their settings and columns |
+| The selected node by its kind (**Filter data**), or **3 nodes** (their kinds on hover, in the flow's order) | Only the selected nodes and what feeds them went |
+| A table, a file, a schema, a schedule, a model, a dashboard | That item went; a table or a schema shows its short name, as its chip does, the full name on hover |
+| **chosen** after a table | The assistant chose that table itself |
+| Smaller pills after a table | The columns a data answer used from that table (read, filtered on, grouped by, summed, counted or sorted on), worked out by code from what the answer ran, at most six and then "+N more". A column counts for a table only when the step using it read that table's column: after a join, a column both tables have counts for the one whose column the step read. A join's key counts for both sides. A column the answer made, such as a new total, is not one of them. A profile reads every column, so it shows none. |
+
+After the pills a few words say what of them went: "Names and types", "Names, types and 20 sample rows", "Names, types and settings" (a flow or its nodes when no row went: what is typed into the steps), "Names, types, settings and the error" (an explained failure whose error text went whole), "Names, types and values, kept on this computer" (the on-device model), and how many columns were kept back. Facts about the data from the catalog (a table's description and what its semantic model holds) and the chat so far go without a chip, so the words name them when they went ("3 facts from the catalog", "2 checked answers as examples", "with the chat so far"), and a page item left out is counted ("1 item left out"). A reply given nothing from the page says "Nothing from the page" and shows no pill. The pills come from the request's own record, so they read the same after a reload, after a chip is removed and on another page; an agent run's pills stay in the chat after its steps are gone.
+
 ### Follow-up questions
 
-Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources. While the sources row holds other tables or files than that answer read, the message is a new question over them.
+Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources, shown as chips above the box until you send; tables the assistant chose for the first answer stay marked **chosen**. While the sources row holds other tables or files than that answer read, or once you remove one of those chips, the message is a new question.
 
 ### Answers from an approved metric
 
@@ -139,7 +153,7 @@ On a flow whose last run failed, the panel shows "The last run failed at …" an
 
 ## Right and Not right
 
-Every AI result in Flowfile ends in the same footer: which model answered, what was sent, and **Right** / **Not right**. On an answer card:
+Every AI result in Flowfile ends in the same footer: the pills of what it was given, which model answered, and **Right** / **Not right**. On an answer card:
 
 - **Right** keeps the answer, with the flow behind it, for a year from the verdict, and makes it available as a worked example for later questions over the same sources. Up to three such answers go into a prompt.
 - **Not right** asks what was wrong (optional) and offers to save that reason as a fact.

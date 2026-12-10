@@ -4,7 +4,7 @@
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
-import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
+import { useAiStore, type AiMode } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
@@ -20,7 +20,7 @@ import AiMessage from "./AiMessage.vue";
 import AiMentionAutocomplete from "./AiMentionAutocomplete.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import { runProgress } from "./agentProgress";
-import { isAgentEventHidden } from "./argSummary";
+import { chatTimeline, type TimelineItem } from "./chatTimeline";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
@@ -659,62 +659,15 @@ const formatDriftExternalAdd = (id: number): string => {
   return `${_formatNodeType(nt ?? "")} ${id} was added externally`;
 };
 
-// Merged chronological timeline of chat messages and agent events.
-//
-// `ChatMessage.createdAt` is `Date.now()` at push time; `AgentEvent.at`
-// is `Date.now()` captured at append. Both directly comparable.
-// `ChatMessage.id` is a small monotonic counter — historically used here,
-// but it can't interleave with event timestamps (1, 2, 3 always sort
-// before 1.7e12), which is why earlier layouts pinned all events to the
-// bottom even when they were newer than the messages above them.
-//
-// Walk the sorted list and **group consecutive agent events into a single
-// "agent run" bubble**, breaking only when a chat message appears between
-// events. The result reads chronologically: user q → assistant a → [Agent]
-// q → agent run (one bubble) → next user q → next assistant a.
-type ChatTimelineItem = { kind: "message"; at: number; data: ChatMessage };
-type AgentRunTimelineItem = { kind: "agent_run"; at: number; events: AgentEvent[] };
-type TimelineItem = ChatTimelineItem | AgentRunTimelineItem;
-
 // Agent runs belong to the flow they ran on, so the unscoped trail shows none.
 const trailEvents = computed<AgentEvent[]>(() =>
   aiStore.trailFlowId === null ? [] : agentStore.events,
 );
 
-const timelineItems = computed<TimelineItem[]>(() => {
-  type RawItem =
-    | { kind: "message"; at: number; data: ChatMessage }
-    | { kind: "event"; at: number; data: AgentEvent };
-  const raw: RawItem[] = [];
-  for (const msg of aiStore.messages) {
-    raw.push({ kind: "message", at: msg.createdAt, data: msg });
-  }
-  for (const evt of trailEvents.value) {
-    // Filter meta routing + housekeeping info events out of the chat
-    // trail before grouping, so a streaming run that produces nothing
-    // but pick_category + "category narrowed" doesn't render as an
-    // empty agent bubble between user/assistant messages.
-    if (isAgentEventHidden(evt.kind, evt.payload)) continue;
-    raw.push({ kind: "event", at: evt.at, data: evt });
-  }
-  raw.sort((a, b) => a.at - b.at);
-
-  const grouped: TimelineItem[] = [];
-  let currentRun: AgentRunTimelineItem | null = null;
-  for (const item of raw) {
-    if (item.kind === "event") {
-      if (currentRun === null) {
-        currentRun = { kind: "agent_run", at: item.at, events: [] };
-        grouped.push(currentRun);
-      }
-      currentRun.events.push(item.data);
-    } else {
-      currentRun = null;
-      grouped.push({ kind: "message", at: item.at, data: item.data });
-    }
-  }
-  return grouped;
-});
+// Messages and agent runs in time order (`chatTimeline.ts`).
+const timelineItems = computed<TimelineItem[]>(() =>
+  chatTimeline(aiStore.messages, trailEvents.value),
+);
 
 // Show the standalone thinking placeholder only when the agent is
 // running AND the most recent timeline item is not yet an agent_run —
@@ -1134,7 +1087,8 @@ const showStandaloneThinking = computed<boolean>(() => {
           <AiAgentRun
             v-else
             :events="item.events"
-            :is-running="isAgentRunning && idx === timelineItems.length - 1"
+            :ending="item.ending ?? null"
+            :is-running="!item.ending && isAgentRunning && idx === timelineItems.length - 1"
           />
         </template>
         <!-- Standalone thinking bubble — shown only while the agent is

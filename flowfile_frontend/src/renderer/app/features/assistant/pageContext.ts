@@ -20,9 +20,9 @@ export interface PageState {
   nodes: { id: number; label: string | null }[];
 }
 
-// The words a chip shows until its check answers the item's name.
+// The words a chip shows ("This table") until its check answers the item's name.
 export const KIND_WORDS: Partial<Record<RefKind, string>> = {
-  namespace: "namespace",
+  namespace: "schema",
   table: "table",
   flow: "flow",
   schedule: "schedule",
@@ -46,10 +46,14 @@ const idOf = (value: unknown): string | null =>
 const refItem = (kind: RefKind, id: string): PageContextItem => ({
   kind: "ref",
   key: `ref:${kind}:${id}`,
-  label: `${KIND_WORDS[kind] ?? kind} ${id}`,
+  label: `This ${KIND_WORDS[kind] ?? "item"}`,
   refKind: kind,
   id,
 });
+
+/** The kind a chip names, as core's record names it, for its icon. */
+export const chipKind = (item: PageContextItem): string =>
+  item.kind === "ref" ? item.refKind : item.kind === "nodes" ? "node" : "flow";
 
 const designer = (page: PageState): PageContextItem[] => {
   if (page.flowId <= 0) return [];
@@ -59,8 +63,7 @@ const designer = (page: PageState): PageContextItem[] => {
   const nodes = page.nodes.filter((n, i) => page.nodes.findIndex((m) => m.id === n.id) === i);
   if (nodes.length > 0) {
     const nodeIds = nodes.map((n) => n.id);
-    const label =
-      nodes.length === 1 ? (nodes[0].label ?? `node ${nodes[0].id}`) : `${nodes.length} nodes`;
+    const label = nodes.length === 1 ? (nodes[0].label ?? "This node") : `${nodes.length} nodes`;
     items.push({
       kind: "nodes",
       key: `nodes:${page.flowId}:${nodeIds.join(",")}`,

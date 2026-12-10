@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The frame's states: waiting, an error as one sentence, "not set up" as the one notice, and the
-// result with its footer (the model, what was sent, the thumbs).
+// result with its footer (the model, the pills of what it was given, the thumbs).
 import { describe, expect, it, vi } from "vitest";
 import { h, type Component } from "vue";
 import { mountIn, text } from "../../../__fixtures__/mount";
@@ -58,15 +58,32 @@ describe("AiResultFrame", () => {
       recordId: "r1",
       testid: "answer",
       model: { provider: "local", model: "qwen-4b" },
-      sent: { level: "structure", sources: [], facts: {}, calls: ["ask"] },
+      sent: {
+        level: "structure",
+        sources: [
+          {
+            name: "cat.sales.orders",
+            kind: "table",
+            columns: 4,
+            rows_sampled: 0,
+            columns_kept_back: 0,
+            used: ["region"],
+          },
+        ],
+        facts: {},
+        calls: ["ask"],
+      },
     });
     expect(text(done.querySelector(".the-result"))).toBe("Qorvath sold the most.");
     expect(text(done.querySelector("[data-testid='ai-frame-model']"))).toBe(
       "Answered by qwen-4b (On-device AI)",
     );
-    expect(text(done.querySelector("[data-testid='ai-frame-sent']"))).toBe(
-      "Names and types sent, no values",
-    );
+    // the same pill as above the box, without its remove button, then its column and the words
+    const pill = done.querySelector("[data-testid='sent-pill']");
+    expect(text(pill)).toBe("orders");
+    expect(pill?.querySelector("button")).toBeNull();
+    expect(text(done.querySelector("[data-testid='sent-column']"))).toBe("region");
+    expect(text(done.querySelector("[data-testid='sent-words']"))).toBe("Names and types");
     expect(done.querySelector("[data-testid='answer-right']")).not.toBeNull();
   });
 

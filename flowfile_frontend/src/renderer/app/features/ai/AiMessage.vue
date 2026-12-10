@@ -74,22 +74,8 @@ const frameState = computed(() => {
   return props.message.error ? "error" : "done";
 });
 
-// What core's record says was sent; else a reply sent with the open flow carries its names, types and
-// node settings, and one without it only the chat.
-const sent = computed<Sent | null>(() => {
-  if (props.message.sent) return props.message.sent;
-  if (props.message.sentFlow === undefined) return null;
-  return props.message.sentFlow
-    ? {
-        level: "values",
-        sources: [
-          { name: "flow", kind: "flow", columns: 0, rows_sampled: 0, columns_kept_back: 0 },
-        ],
-        facts: {},
-        calls: ["chat"],
-      }
-    : { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
-});
+// What core's record says the reply was given; nothing is shown without one.
+const sent = computed<Sent | null>(() => props.message.sent ?? null);
 
 const judged = (verdict: AiVerdict | null, note: string | null): void => {
   aiStore.keepVerdict(props.message.id, verdict, note);

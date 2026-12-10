@@ -41,6 +41,7 @@ from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_requ
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.place_record import node_name
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
@@ -258,7 +259,7 @@ async def inline_action(
         provider=provider,
         flow_id=body.flow_id,
     )
-    sent = flow_sent(ctx, name=node_label, kind="node", values=values, kept=kept)
+    sent = flow_sent(ctx, name=node_name(node), kind="node", values=values, kept=kept)
     return make_streaming_response(
         answer_stream(
             provider,

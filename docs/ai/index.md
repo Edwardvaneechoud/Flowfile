@@ -7,7 +7,7 @@ Flowfile uses LLMs to answer questions about your data and to **build, document,
 
 Most of it lives in **[the assistant](assistant.md)**, a panel docked at the right of every page (the **Assistant** button in the top bar, or **⌘K** / **Ctrl+K**): asking files and catalog tables, profiling a table, pasting SQL or Python, explaining a failed run, and the chat, Simple build and agent below. The rest sits where you work: a node's ✨ actions, the run report, the chart builder, the dashboard library and the semantic model.
 
-Every AI place works the same way underneath. It picks its provider and model by one rule ([Provider Setup](providers.md#which-provider-and-model-answer)), answers "AI is not set up" the same way when nothing can answer ([below](#ai-is-not-set-up)), follows the one **Send data values** switch ([What is sent](#what-is-sent-and-what-is-kept)), and shows its result in the same frame: which model answered, what was sent, and **Right** / **Not right**.
+Every AI place works the same way underneath. It picks its provider and model by one rule ([Provider Setup](providers.md#which-provider-and-model-answer)), answers "AI is not set up" the same way when nothing can answer ([below](#ai-is-not-set-up)), follows the one **Send data values** switch ([What is sent](#what-is-sent-and-what-is-kept)), and shows its result in the same frame: what it was given, as the same pills as the chips above the assistant's box, which model answered, and **Right** / **Not right**.
 
 <!-- IMAGE-PLACEHOLDER-TO-CHANGE: the overview below still shows the old Designer drawer; it should show the assistant dock beside the canvas, a chat reply with its footer, and a staged change -->
 ![Flowfile AI Assistant in action](../assets/images/ai/ai-overview.gif)
@@ -165,7 +165,7 @@ The **Live (REPL)** variant and Inline ✨ actions skip this layer. Drift detect
 
 ## What is sent, and what is kept
 
-Every AI place decides what goes to a model by the same rule, and its result's footer says what went, for example "Names and types sent, no values · 1 column kept back · approved facts sent: the metric revenue".
+Every AI place decides what goes to a model by the same rule, and its result's footer shows what it was given as pills (**This flow**, a table with the columns an answer used) followed by a few words on what of them went, for example "Names and types · 1 column kept back · 2 approved facts" ([What each reply shows it was given](assistant.md#what-each-reply-shows-it-was-given)).
 
 ### Send data values
 
@@ -176,9 +176,9 @@ The **Send data values** switch (Settings → AI → Assistant, **Data sent to t
 | Names | Tables, columns and their types, the flow's nodes, how they connect and their settings, and your prompt | The same, with node settings stripped of the data typed into them |
 | Data values | Depending on the place: sample rows (masked for emails and card numbers, each cell cut short), row counts and summary statistics, the values typed into node settings (a Manual Input's rows, filter values, the literals in formulas, code and queries), and a run's error text | None. A run's error goes as its kind only, since its text can quote cells |
 
-With the switch off only the on-device model gets data values, because it runs on this computer and nothing leaves it; no other model does. A request to any other model that does not say which way the switch is set counts as off. `FLOWFILE_AI_SEND_DATA=0` stops values for every model, the on-device one too. When values went to the on-device model, the result's footer says "sent to the on-device model, nothing left this computer". An earlier reply written with values is sent again only to a model that may get values, so a chat with the on-device model keeps its own earlier replies with the switch off, and a later request to another model leaves them out.
+With the switch off only the on-device model gets data values, because it runs on this computer and nothing leaves it; no other model does. A request to any other model that does not say which way the switch is set counts as off. `FLOWFILE_AI_SEND_DATA=0` stops values for every model, the on-device one too. When values went to the on-device model, the result's footer says "kept on this computer". An earlier reply written with values is sent again only to a model that may get values, so a chat with the on-device model keeps its own earlier replies with the switch off, and a later request to another model leaves them out.
 
-Facts people approved in a semantic model (descriptions, instructions, other names, metric definitions) are sent whatever the switch says, because the assistant needs them to answer, and the footer says when they went. A fact that names a kept-back column is not sent.
+Facts people approved in a semantic model (descriptions, instructions, other names, metric definitions) are sent whatever the switch says, because the assistant needs them to answer, and the footer counts them when they went. A fact that names a kept-back column is not sent.
 
 Lineage Q&A also sends the last runs' times, outcomes and per-node runtimes. Never sent: your provider API key (encrypted in the Flowfile database and used only for the request to the provider), and other people's flows, sessions or answers.
 

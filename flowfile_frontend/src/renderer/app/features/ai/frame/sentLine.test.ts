@@ -1,101 +1,178 @@
-// What was sent, in one line, at each of the three levels.
+// What each kind of reply was given, as pills and a few words, from core's one Sent shape.
 import { describe, expect, it } from "vitest";
-import { sentLine, type Sent, type SentSourceSummary } from "./sentLine";
+import { sentPills, type Sent, type SentSourceSummary } from "./sentLine";
 
-const source = (rows: number, kept = 0) => ({
-  name: "sales",
-  kind: "table" as const,
+const source = (over: Partial<SentSourceSummary>): SentSourceSummary => ({
+  name: "cat.sales.orders",
+  kind: "table",
   columns: 4,
-  rows_sampled: rows,
-  columns_kept_back: kept,
+  rows_sampled: 0,
+  columns_kept_back: 0,
+  ...over,
 });
 
-describe("sentLine", () => {
-  it("says nothing was sent, names and types, or how many sample rows", () => {
-    const nothing: Sent = { level: "nothing", sources: [], facts: {}, calls: ["chat"] };
-    expect(sentLine(nothing)).toBe("Nothing about your data was sent");
+const sent = (over: Partial<Sent>): Sent => ({
+  level: "structure",
+  sources: [],
+  facts: {},
+  calls: ["chat"],
+  ...over,
+});
 
-    const structure: Sent = {
-      level: "structure",
-      sources: [source(0, 1)],
-      facts: { metrics: ["revenue"], descriptions: 2 },
-      calls: ["ask"],
-    };
-    // Approved facts go with the switch off too, so the line does not claim that no value went.
-    expect(sentLine(structure)).toBe(
-      "The table sales: names and types sent, values only in approved facts · 1 column kept back · " +
-        "approved facts sent: the metric revenue, 2 descriptions",
-    );
-    expect(sentLine({ ...structure, facts: {} })).toBe(
-      "The table sales: names and types sent, no values · 1 column kept back",
-    );
-    // Facts left out for naming a kept-back column are counted beside the columns, never as sent.
-    expect(sentLine({ ...structure, facts: { metrics: ["revenue"], kept_back: 2 } })).toBe(
-      "The table sales: names and types sent, values only in approved facts · 1 column kept back · " +
-        "2 facts kept back · approved facts sent: the metric revenue",
-    );
-    expect(sentLine({ ...structure, facts: { kept_back: 0 } })).toBe(
-      "The table sales: names and types sent, no values · 1 column kept back",
-    );
+const labels = (s: Sent) => sentPills(s).pills.map((p) => [p.label, p.icon, p.mark]);
 
-    const values: Sent = {
-      level: "values",
-      sources: [source(5), source(3)],
-      facts: {},
-      calls: ["ask"],
-    };
-    expect(sentLine(values)).toBe("The table sales: names, types and 8 sample rows sent");
-  });
-
-  it("says values went to the on-device model and nothing left the computer", () => {
-    const onDevice: Sent = {
-      level: "values",
-      sources: [source(5, 1)],
-      facts: {},
-      calls: ["chat"],
-      on_device: true,
-    };
-    expect(sentLine(onDevice)).toBe(
-      "The table sales: on-device model, nothing left this computer · 1 column kept back",
-    );
-    expect(sentLine({ ...onDevice, on_device: false })).toBe(
-      "The table sales: names, types and 5 sample rows sent · 1 column kept back",
-    );
-  });
-
-  it("names the page items that went, by kind", () => {
-    const item = (name: string, kind: SentSourceSummary["kind"]) => ({
-      name,
-      kind,
-      columns: 0,
-      rows_sampled: 0,
-      columns_kept_back: 0,
+describe("sentPills", () => {
+  it("says a chat given nothing from the page in a few words, with no pill, and names the chat so far", () => {
+    expect(sentPills(sent({ level: "nothing", turns: 2 }))).toEqual({
+      pills: [],
+      words: "Nothing from the page · with the chat so far",
+      looked: "",
     });
-    const page: Sent = {
+  });
+
+  it("draws the open flow as This flow and the selected nodes as one pill", () => {
+    const chat = sent({
       level: "values",
-      sources: [item("Samples.sales_analytics.sales", "table")],
-      facts: {},
-      calls: ["chat"],
-    };
-    expect(sentLine(page)).toBe(
-      "The table Samples.sales_analytics.sales: names, types and values sent",
-    );
-    const several: Sent = {
-      level: "structure",
       sources: [
-        item("sales_analytics", "namespace"),
-        item("sales", "table"),
-        item("customers", "table"),
-        item("Daily FX Sync", "schedule"),
+        source({ name: "Daily sync", kind: "flow", open: true, columns_kept_back: 1 }),
+        source({ name: "Filter data", kind: "node" }),
+        source({ name: "Filter data", kind: "node" }),
       ],
-      facts: {},
-      calls: ["chat"],
-    };
-    expect(sentLine(several)).toBe(
-      "The schema sales_analytics, the tables sales and customers and the schedule Daily FX Sync: " +
-        "names and types sent, no values",
+    });
+    const shown = sentPills(chat);
+    // two nodes of one type are still two nodes, as the chip above the box said
+    expect(shown.pills.map((p) => [p.label, p.title, p.icon])).toEqual([
+      ["This flow", "Daily sync", "fa-diagram-project"],
+      ["2 nodes", "Filter data, Filter data", "fa-circle-nodes"],
+    ]);
+    // no row went: beyond names and types, what is typed into the steps
+    expect(shown.words).toBe("Names, types and settings · 1 column kept back");
+    // a canvas reply about one node, and a registered flow on a catalog page, keep their names
+    expect(labels(sent({ sources: [source({ name: "Filter data", kind: "node" })] }))).toEqual([
+      ["Filter data", "fa-circle-nodes", null],
+    ]);
+    expect(labels(sent({ sources: [source({ name: "Nightly", kind: "flow" })] }))).toEqual([
+      ["Nightly", "fa-diagram-project", null],
+    ]);
+  });
+
+  it("names each page item by kind, says a row count and the items left out", () => {
+    const page = sent({
+      level: "values",
+      left_out: 1,
+      sources: [
+        source({ row_count: true }),
+        source({ name: "cat.sales", kind: "namespace" }),
+        source({ name: "Daily FX", kind: "schedule" }),
+        source({ name: "Revenue board", kind: "dashboard" }),
+        source({ name: "churn", kind: "artifact" }),
+      ],
+    });
+    expect(labels(page)).toEqual([
+      ["orders", "fa-table", null],
+      ["sales", "fa-folder", null],
+      ["Daily FX", "fa-clock", null],
+      ["Revenue board", "fa-chart-column", null],
+      ["churn", "fa-cube", null],
+    ]);
+    expect(sentPills(page).pills[0].title).toBe("cat.sales.orders");
+    expect(sentPills(page).words).toBe("Names, types and row count · 1 item left out");
+  });
+
+  it("follows an answer's table with the columns it used, six at most, and says what went", () => {
+    const used = ["region", "amount", "day", "store", "sku", "qty", "price", "tax"];
+    const answer = sent({
+      level: "values",
+      turns: 1,
+      calls: ["ask"],
+      sources: [source({ rows_sampled: 20, used }), source({ name: "sales.csv", kind: "file" })],
+      facts: { metrics: ["revenue"], descriptions: 2, examples: 2, kept_back: 1 },
+    });
+    const [table, file] = sentPills(answer).pills;
+    expect([table.label, table.columns, table.more]).toEqual(["orders", used.slice(0, 6), 2]);
+    expect([file.label, file.icon, file.columns]).toEqual(["sales.csv", "fa-file-lines", []]);
+    expect(sentPills(answer).words).toBe(
+      "Names, types and 20 sample rows · 3 facts from the catalog · 1 fact kept back · " +
+        "2 checked answers as examples · with the chat so far",
     );
-    // Nothing went, so nothing is named.
-    expect(sentLine({ ...several, level: "nothing" })).toBe("Nothing about your data was sent");
+  });
+
+  it("says how many tables the assistant looked at, where first, and marks the one it chose", () => {
+    const menu = Array.from({ length: 13 }, (_, i) =>
+      source({ name: `cat.sales.t${i}`, offered: true, near: i < 2 }),
+    );
+    const found = sent({
+      calls: ["find", "ask"],
+      sources: [source({ offered: true, chosen: true, used: ["amount"] }), ...menu],
+      looked_first: { kind: "flow", name: "Daily sync" },
+      facts: { descriptions: 4 },
+    });
+    const shown = sentPills(found);
+    expect(shown.looked).toBe("Looked at 14 tables, this flow's first; chose orders.");
+    expect(shown.pills.map((p) => [p.label, p.mark, p.columns])).toEqual([
+      ["orders", "chosen", ["amount"]],
+    ]);
+    expect(shown.words).toBe("Names and types · 4 facts from the catalog");
+    // none chosen: no pill, and the line says so; a follow-up keeps the mark without the line
+    const none = sent({ sources: menu, looked_first: null });
+    expect([sentPills(none).pills, sentPills(none).looked]).toEqual([
+      [],
+      "Looked at 13 tables; chose none.",
+    ]);
+    const followed = sent({ turns: 1, sources: [source({ chosen: true })] });
+    expect([labels(followed), sentPills(followed).looked]).toEqual([
+      [["orders", "fa-table", "chosen"]],
+      "",
+    ]);
+  });
+
+  it("shows a profile's table alone, an agent run's flow with Live's rows, and on-device values", () => {
+    const profile = sent({
+      level: "values",
+      calls: ["profile"],
+      sources: [source({ columns_kept_back: 1 })],
+      facts: { roles: 1 },
+    });
+    expect(sentPills(profile).pills.map((p) => [p.label, p.columns])).toEqual([["orders", []]]);
+    expect(sentPills(profile).words).toBe(
+      "Names, types and values · 1 column kept back · 1 fact from the catalog",
+    );
+
+    const agent = sent({
+      level: "values",
+      calls: ["agent_live"],
+      turns: 4,
+      sources: [source({ name: "Daily sync", kind: "flow", open: true, rows_sampled: 5 })],
+    });
+    expect(labels(agent)).toEqual([["This flow", "fa-diagram-project", null]]);
+    expect(sentPills(agent).words).toBe("Names, types and 5 sample rows · with the chat so far");
+
+    const onDevice = sent({
+      level: "values",
+      on_device: true,
+      sources: [source({ name: "Daily sync", kind: "flow", open: true })],
+    });
+    expect(sentPills(onDevice).words).toBe("Names, types and settings, kept on this computer");
+    expect(sentPills(sent({ level: "nothing", calls: ["code"] })).words).toBe(
+      "Nothing from the page",
+    );
+  });
+
+  it("names the error when an explained failure's error text went whole", () => {
+    const failed = (error?: boolean) =>
+      sent({
+        level: "values",
+        calls: ["explain"],
+        sources: [source({ name: "Filter data", kind: "node", error })],
+      });
+    expect(sentPills(failed(true)).words).toBe("Names, types, settings and the error");
+    expect(sentPills(failed()).words).toBe("Names, types and settings");
+  });
+
+  it("shows the full name where two tables share a short one", () => {
+    const two = sent({
+      sources: [source({ name: "a.sales.orders" }), source({ name: "b.crm.orders" })],
+    });
+    expect(labels(two).map(([label]) => label)).toEqual(["a.sales.orders", "b.crm.orders"]);
   });
 });

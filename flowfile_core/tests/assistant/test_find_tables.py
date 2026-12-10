@@ -2,7 +2,7 @@
 assistant picks a table from a menu of names, types and accepted descriptions, a pick off the menu goes back once, the
 ask reads the table picked and says it was picked; a confidential table and a restricted column are not on the menu;
 when no table fits the ask ends without one; the tables near the page, and those the asker's open flow reads, come
-first on the menu."""
+first on the menu. The record counts the menu's tables, marks the one chosen and names where it looked first."""
 
 import json
 
@@ -56,6 +56,11 @@ def test_a_question_naming_no_table_is_answered_from_the_table_the_assistant_pic
         assert task["tables"] == [{"table_id": world.orders_id, "name": orders}]
         assert task["sentence"] == "Highest total first: West: 25.00, East: 12.00 and North: 3.00."
         assert (task["sent"]["calls"], task["sent"]["level"]) == (["find", "find", "ask"], "structure")
+        on_menu = [line for line in menu.splitlines() if line.startswith("- ")]
+        offered = [s for s in task["sent"]["sources"] if s.get("offered")]
+        assert len(offered) == len(on_menu) and "looked_first" not in task["sent"]
+        [chosen] = [s for s in task["sent"]["sources"] if s.get("chosen")]
+        assert (chosen["name"], chosen["offered"], chosen["used"]) == (orders, True, ["amount", "region"])
 
         say(world.dataset("orders"), "description", "One row per order; the buyer's email is in crm.customers.")
         recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table holds rainfall."})])
@@ -84,11 +89,18 @@ def test_the_tables_near_the_page_come_first_and_a_near_that_is_gone_changes_not
         dashboard_id, unreadable_id = dashboard.id, unreadable.id
     try:
 
+        looked: list = []
+
         def first_on_menu(near: dict | None) -> str:
             recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table holds rainfall."})])
             task = _ask(client, question="How much did it rain last week?", find_tables=True, near=near)
             assert task["reason"] == "no_table_found"
-            return next(line for line in recorder.first_prompt().splitlines() if line.startswith("- "))
+            listed = [line for line in recorder.first_prompt().splitlines() if line.startswith("- ")]
+            # the record counts the whole menu, marks what came from near the page and names where that was
+            assert len([s for s in task["sent"]["sources"] if s.get("offered")]) == len(listed)
+            near_names = [s["name"] for s in task["sent"]["sources"] if s.get("near")]
+            looked.append((task["sent"].get("looked_first"), near_names))
+            return listed[0]
 
         newest_first = first_on_menu(None)
         assert newest_first.startswith(f"- {world.key('customers')}")
@@ -96,6 +108,13 @@ def test_the_tables_near_the_page_come_first_and_a_near_that_is_gone_changes_not
         assert first_on_menu({"dashboard_id": dashboard_id}).startswith(f"- {world.key('orders')}")
         assert first_on_menu({"namespace_id": 10**6, "dashboard_id": 10**6}) == newest_first
         assert first_on_menu({"dashboard_id": unreadable_id}) == newest_first
+        assert looked == [
+            (None, []),
+            ({"kind": "schema", "name": "sales"}, [world.key("orders")]),
+            ({"kind": "dashboard", "name": "Near"}, [world.key("orders")]),
+            (None, []),
+            (None, []),
+        ]
     finally:
         with get_db_context() as db:
             db.query(CatalogDashboard).filter(CatalogDashboard.id.in_([dashboard_id, unreadable_id])).delete()
@@ -114,10 +133,13 @@ def test_the_tables_the_open_flow_reads_come_first_and_another_persons_flow_chan
         flow.add_catalog_reader(input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, **reader))
         return flow_id
 
+    looked: list = []
+
     def first_on_menu(near: dict | None) -> str:
         recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table holds rainfall."})])
         task = _ask(client, question="How much did it rain last week?", find_tables=True, near=near)
         assert task["reason"] == "no_table_found"
+        looked.append((task["sent"].get("looked_first") or {}).get("kind"))
         return next(line for line in recorder.first_prompt().splitlines() if line.startswith("- "))
 
     try:
@@ -128,6 +150,7 @@ def test_the_tables_the_open_flow_reads_come_first_and_another_persons_flow_chan
         assert newest_first.startswith(f"- {world.key('customers')}")
         assert first_on_menu({"flow_id": mine}).startswith(f"- {world.key('orders')}")
         assert first_on_menu({"flow_id": theirs}) == newest_first
+        assert looked == [None, "flow", None]
     finally:
         for flow_id, user_id in flows:
             flow_file_handler.delete_flow(flow_id, user_id)

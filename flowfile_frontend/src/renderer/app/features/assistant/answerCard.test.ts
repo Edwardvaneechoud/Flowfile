@@ -9,6 +9,7 @@ import {
   claimsText,
   notesOf,
   numericColumns,
+  sentOf,
   waitingText,
 } from "./answerCard";
 
@@ -43,7 +44,7 @@ const BY_MONTH = ["month", "total"];
 const DATE_FLOAT = ["Date", "Float64"];
 
 describe("checksLine", () => {
-  it("says what was read and what was sent, and nothing that holds for every answer", () => {
+  it("says the rows read and in the result and the model calls; what went is the pills'", () => {
     const sent: SentSource = {
       name: "sales",
       columns: ["city"],
@@ -65,18 +66,16 @@ describe("checksLine", () => {
           usage: { calls: 2 },
         }),
       ),
-    ).toBe(
-      "Read sales.csv, orders · 3 rows in the result · names, types and 5 sample rows sent · " +
-        "1 column kept back · 2 model calls",
-    );
+    ).toBe("3 rows in the result · 2 model calls");
     expect(
-      checksLine(
-        answer({
-          table: { ...table(["n"], ["Int64"], [[1]]), truncated: true },
-          sent: { sources: [{ ...sent, rows_sampled: 0, columns_kept_back: 0 }] },
-        }),
-      ),
-    ).toBe("First 1 row of the result · names and types sent, no values");
+      checksLine(answer({ table: { ...table(["n"], ["Int64"], [[1]]), truncated: true } })),
+    ).toBe("First 1 row of the result");
+    // an older ask's own shape still becomes the pills' one
+    expect(sentOf(answer({ sent: { sources: [sent] } }))?.sources[0]).toMatchObject({
+      name: "sales",
+      kind: "table",
+      rows_sampled: 5,
+    });
   });
 });
 

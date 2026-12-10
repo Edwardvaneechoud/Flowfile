@@ -172,8 +172,9 @@ test.describe("The assistant asks the data", () => {
     await expect(card.getByTestId("answer-sentence")).toContainText("Qorvath", {
       timeout: 120_000,
     });
-    await expect(card.getByTestId("answer-checks")).toContainText(tableName);
-    await expect(card.getByTestId("answer-picked")).toHaveCount(0);
+    // the table it was given shows as the pill it had above the box, without a chosen mark
+    await expect(card.getByTestId("sent-pill")).toContainText(tableName);
+    await expect(card.getByTestId("sent-looked")).toHaveCount(0);
     expect(seen).toContain("route");
     expect(seen).toContain("ask");
   });
@@ -190,8 +191,8 @@ test.describe("The assistant asks the data", () => {
     await expect(card.getByTestId("answer-sentence")).toContainText("Qorvath", {
       timeout: 120_000,
     });
-    await expect(card.getByTestId("answer-picked")).toContainText("The assistant chose the table");
-    await expect(card.getByTestId("answer-picked")).toContainText(tableName);
+    await expect(card.getByTestId("sent-looked")).toContainText(`chose ${tableName}`);
+    await expect(card.getByTestId("sent-pill")).toContainText("chosen");
     expect(seen).toContain("pick");
   });
 });

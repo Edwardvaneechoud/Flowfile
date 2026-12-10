@@ -44,6 +44,7 @@ from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_requ
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.data_rule import error_for_model, kept_columns, may_send_values, without_names
+from flowfile_core.ai.place_record import node_name
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
@@ -231,7 +232,7 @@ async def explain_run_failure(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
     kept = kept_columns(db, flow)
-    label, messages, ctx = _failure_context(
+    _label, messages, ctx = _failure_context(
         flow, body.node_id, provider.name, error_text, body.samples_mode, send_values=values, kept=kept
     )
     opened = record_request(
@@ -242,7 +243,9 @@ async def explain_run_failure(
         provider=provider,
         flow_id=body.flow_id,
     )
-    sent = flow_sent(ctx, name=label, kind="node", values=values, kept=kept)
+    sent = flow_sent(ctx, name=node_name(node), kind="node", values=values, kept=kept)
+    if error_for_model(error_text, values, kept) == error_text:
+        sent.sources[0]["error"] = True
     return make_streaming_response(
         answer_stream(
             provider,

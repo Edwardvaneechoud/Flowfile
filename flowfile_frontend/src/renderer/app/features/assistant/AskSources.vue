@@ -1,8 +1,10 @@
 <script setup lang="ts">
-// The sources row above the chat's box: the page's chips, the tables and files added, add links.
+// The sources row above the chat's box: the page's chips, the tables and files added, add links, and
+// what a question with none of them reads: a follow-up's tables, or the tables the assistant finds.
 import { computed, ref } from "vue";
 import type { ProfileBody } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useAiStore } from "../../stores/ai-store";
 import {
   ASK_MAX_SOURCES,
   ASK_SUFFIXES,
@@ -10,10 +12,11 @@ import {
   useAssistantAskStore,
   type AskTable,
 } from "../../stores/assistant-ask-store";
+import { iconOf, itemName } from "../ai/frame/sentLine";
 import AskTablePicker from "./AskTablePicker.vue";
 import ContextChip from "./ContextChip.vue";
 import { droppedText } from "./contextCheck";
-import type { PageContextItem } from "./pageContext";
+import { chipKind, type PageContextItem } from "./pageContext";
 
 const props = withDefaults(
   defineProps<{
@@ -36,6 +39,7 @@ const emit = defineEmits<{
 
 const askStore = useAssistantAskStore();
 const settings = useAiSettingsStore();
+const aiStore = useAiStore();
 
 const fileInput = ref<HTMLInputElement | null>(null);
 const picking = ref(false);
@@ -48,14 +52,12 @@ const addedTables = computed(() =>
 const sourceCount = computed(() => tables.value.length + askStore.files.length);
 const shows = computed(() => props.canAdd || props.chips.length > 0 || props.dropped.length > 0);
 
-const isTable = (chip: PageContextItem): boolean => chip.kind === "ref" && chip.refKind === "table";
-
-// The short name on the chip, the full path on hover; the full path where two chips share a name.
-const shortName = (label: string): string => label.split(".").pop() || label;
 const chipName = (table: AskTable): string =>
-  tables.value.filter((t) => shortName(t.label) === shortName(table.label)).length > 1
-    ? table.label
-    : shortName(table.label);
+  itemName(
+    "table",
+    table.label,
+    tables.value.map((t) => t.label),
+  );
 
 // "What's in this table?" profiles the one file or table there.
 const oneSource = computed(() => {
@@ -105,11 +107,31 @@ defineExpose({ addFiles });
       v-for="chip in chips"
       :key="chip.key"
       :label="chip.label"
-      :icon="isTable(chip) ? 'fa-table' : undefined"
+      :icon="iconOf(chipKind(chip))"
       data-testid="assistant-chip"
       @remove="emit('remove-chip', chip.key)"
     />
     <template v-if="canAdd">
+      <!-- dashed: read only if the question calls for it -->
+      <ContextChip
+        v-for="chip in aiStore.followChips"
+        :key="chip.key"
+        :label="chip.label"
+        :title="`${chip.title}\nRead again if you ask a follow-up`"
+        :icon="iconOf(chip.kind)"
+        maybe
+        data-testid="chat-follow-chip"
+        @remove="aiStore.stopFollowing()"
+      />
+      <ContextChip
+        v-if="aiStore.findsTables"
+        label="Tables it finds"
+        title="The assistant looks for a table if your question needs one"
+        icon="fa-magnifying-glass"
+        maybe
+        data-testid="chat-find-chip"
+        @remove="aiStore.stopFinding()"
+      />
       <ContextChip
         v-for="table in addedTables"
         :key="table.key"

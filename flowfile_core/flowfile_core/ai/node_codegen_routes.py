@@ -28,7 +28,7 @@ from flowfile_core.ai.node_codegen import (
     NodeCodeGenerationResponse,
     generate_node_code,
 )
-from flowfile_core.ai.place_record import degraded, source, write_after
+from flowfile_core.ai.place_record import degraded, node_name, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -108,7 +108,7 @@ async def generate_node_code_route(
         provider=provider,
         sent=record.Sent(
             level="values" if send_values else "structure",
-            sources=[source(f"node {body.node_id}", "node")],
+            sources=[source(node_name(node), "node")],
             calls=["node_code"] * usage["calls"],
         ),
         usage=usage,

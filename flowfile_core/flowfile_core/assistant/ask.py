@@ -70,7 +70,12 @@ A question that names no file or table and asks for ``find_tables``, not a follo
 its tables from a menu of the catalog's (:mod:`find_tables`: names, types and accepted descriptions, nothing kept from
 AI), in calls ``sent.calls`` names ``find``. The tables picked are the request's tables from then on, as if the person
 had named them, and the task keeps them as ``picked``; none picked ends with ``no_table_found``. ``sent`` lists the
-menu's tables beside the ones the ask read.
+menu's tables beside the ones the ask read, each marked ``offered`` (``near`` when it came from where the assistant
+looked first, which ``sent.looked_first`` names), and the ones it chose marked ``chosen``, also on a follow-up that asks
+over them. An answer's ``sent`` names, per source, the columns of that source its code read (``used``:
+:func:`_columns_used`, which follows each name to the source it comes from on the step's frame, or the columns an
+approved metric's query names); a column the answer made is no source's. A follow-up's ``sent.turns`` is 1,
+for the earlier answer it sends; the worked examples count as ``facts.examples``.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
@@ -345,19 +350,23 @@ class Near:
 
 @dataclass(frozen=True)
 class Earlier:
-    """The answer a follow-up changes: its question, its assumptions and the model's lines, never its result."""
+    """The answer a follow-up changes: its question, its assumptions and the model's lines, never its result.
+    ``picked``: the tables the assistant chose for it, when the follow-up asks over them."""
 
     task_id: str
     question: str
     assumptions: list[str] = field(default_factory=list)
     lines: str = ""
+    picked: list[dict[str, Any]] = field(default_factory=list)
 
 
-def earlier(found: tasks.Followed) -> Earlier:
+def earlier(found: tasks.Followed, inherited: bool = False) -> Earlier:
     """The earlier answer as a follow-up sends it: its lines are its kept code without the import and the one source
-    line per file or table that :func:`answer` put before them."""
+    line per file or table that :func:`answer` put before them. ``inherited``: the follow-up asks over the earlier
+    answer's own sources, so the tables the assistant chose for it stay marked as chosen."""
     lines = "\n".join(found.code.splitlines()[1 + len(found.tables) :]).strip() if found.code else ""
-    return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines)
+    picked = list(found.picked) if inherited else []
+    return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines, picked)
 
 
 @dataclass
@@ -457,6 +466,7 @@ class Outcome:
     usage: dict[str, int] = field(default_factory=model.new_usage)
     picked: list[dict[str, Any]] | None = None
     offered: record.Sent | None = None
+    metric_facts: dict[str, Any] = field(default_factory=dict)
 
     def abstain(self, reason: str, detail: str | None = None) -> Outcome:
         self.outcome, self.reason, self.detail = "abstain", reason, detail
@@ -493,6 +503,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
     o = outcome or Outcome()
     o.follows = request.follows.task_id if request.follows is not None else None
+    if request.follows is not None:
+        o.sent.turns = 1
+        o.picked = list(request.follows.picked) or None
     if request.find_tables and not request.tables and not request.files and request.follows is None:
         found = await _find_tables(o, provider, request.question, user, request.near)
         if found is None:
@@ -528,7 +541,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         for s in sources
     ]
     o.sent.level = "values" if any(source["rows_sampled"] for source in o.sent.sources) else "structure"
-    o.sent.facts = about.record()
+    # a metric menu sent before this path took over still went
+    o.sent.facts = _add_facts(about.record(), o.metric_facts)
     kept = [name for s in sources for name in s.kept]
     before = None
     if request.follows is not None:
@@ -538,6 +552,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     dated = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower().startswith("date"))
     examples = await asyncio.to_thread(_examples, user.id, request, sources, kept, share, text)
     o.examples_used = len(examples)
+    if examples:
+        o.sent.facts["examples"] = len(examples)
     messages = [
         Message(role="system", content=system_prompt()),
         Message(role="user", content=_user_message(request.question, block, sources, about, share, before, examples)),
@@ -574,6 +590,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             )  # fmt: skip
             if failure is None:
                 o.outcome, o.reason = "answer", None
+                _with_used(o.sent, sources, _columns_used(part, {s.var: {n for n, _ in s.columns} for s in sources}))
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
                 o.notes += await asyncio.to_thread(_code_notes, o.code, user.id, sources, about)
@@ -608,14 +625,14 @@ async def _find_tables(
     model cannot be reached."""
     from flowfile_core.assistant import find_tables
 
-    offered = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near)
-    if not offered:
+    menu = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near)
+    if not menu.offered:
         o.abstain("no_table_found")
         return None
-    o.offered = find_tables.sent_of(offered)
+    o.offered = find_tables.sent_of(menu)
     try:
         picked = await asyncio.wait_for(
-            find_tables.pick(provider, question, offered, user_id=user.id, usage=o.usage, calls=o.sent.calls),
+            find_tables.pick(provider, question, menu.offered, user_id=user.id, usage=o.usage, calls=o.sent.calls),
             find_tables.seconds(provider),
         )
     except TimeoutError:
@@ -633,16 +650,173 @@ async def _find_tables(
 
 
 def _with_offered(sent: record.Sent, offered: record.Sent | None) -> record.Sent:
-    """What was sent, with the tables the menu of tables offered that the ask did not read, and its facts counted."""
+    """What was sent, with the tables the menu of tables offered that the ask did not read, a table it read marked as
+    on the menu too, the menu's facts counted and where the assistant looked first."""
     if offered is None:
         return sent
-    named = {source["name"] for source in sent.sources}
-    sent.sources += [source for source in offered.sources if source["name"] not in named]
-    for key, n in offered.facts.items():
-        sent.facts[key] = sent.facts.get(key, 0) + n
+    read = {source["name"]: source for source in sent.sources}
+    for source in offered.sources:
+        if source["name"] in read:
+            read[source["name"]].update({k: v for k, v in source.items() if k in ("offered", "near")})
+        else:
+            sent.sources.append(source)
+    _add_facts(sent.facts, offered.facts)
+    sent.looked_first = offered.looked_first
     if sent.level == "nothing":
         sent.level = offered.level
     return sent
+
+
+def _with_chosen(sent: record.Sent, picked: list[dict[str, Any]] | None) -> record.Sent:
+    """What was sent, each table the assistant chose marked ``chosen``."""
+    names = {table["name"] for table in picked or []}
+    for source in sent.sources:
+        if source["name"] in names:
+            source["chosen"] = True
+    return sent
+
+
+def _add_facts(into: dict[str, Any], more: dict[str, Any]) -> dict[str, Any]:
+    """``into`` with ``more``'s facts added: counts summed, named lists joined without repeats."""
+    for key, value in more.items():
+        if isinstance(value, list):
+            into[key] = [*into.get(key, []), *(v for v in value if v not in into.get(key, []))]
+        elif value:
+            into[key] = into.get(key, 0) + value
+    return into
+
+
+def _columns_used(part: str, columns: dict[str, set[str]]) -> dict[str, list[str]]:
+    """The column names the model's lines read, per source variable of ``columns`` (each with its listed columns):
+    each ``ff.col(...)``, each column a step names as text (:func:`_items` of a select, a grouping or an aggregate,
+    :func:`_sort_columns`, the arguments :data:`_COLUMN_ARGUMENTS` names, a join's keys). A name counts for the source
+    whose column it is on the frame its step runs on (:func:`_owners`: each variable followed to its value, a join's
+    left side keeping the plain name); a join's key, as text or an ``ff.col`` in an expression, counts for the side
+    its argument reads, ``on`` for both. The name an ``.alias(...)`` or a keyword gives a new column is not read, and
+    a source no step runs on reads none."""
+    body = ast.parse(part).body
+    assigned = _single_assignments(body)
+    used: dict[str, list[str]] = {var: [] for var in columns}
+
+    def add(names: list[str] | None, owners: dict[str, tuple[str, str]]) -> None:
+        for n in names or []:
+            if n in owners:
+                var, name = owners[n]
+                used[var].append(name)
+
+    def key_sides(join: ast.Call, owners: dict[str, tuple[str, str]], at: int) -> dict[str, tuple[dict, ...]]:
+        other = _join_arguments(join).get("other")
+        right = _owners(other, body, at, columns, assigned) if other is not None else {}
+        return {"on": (owners, right), "left_on": (owners,), "right_on": (right,)}
+
+    for index, statement in enumerate(body):
+        value = _followed(statement.value, assigned) if isinstance(statement, ast.Assign) else statement
+        parents = {id(child): node for node in ast.walk(value) for child in ast.iter_child_nodes(node)}
+        for node in ast.walk(value):
+            if (name := _plain_column(node)) is not None:
+                step = _step_owners(node, parents, body, index, columns, assigned)
+                if step is not None and step[0].func.attr == "join":
+                    # a join key counts for the side of the argument that holds it
+                    given = _join_arguments(step[0])
+                    for k, sides in key_sides(step[0], step[1], index).items():
+                        if k in given and any(n is node for n in ast.walk(given[k])):
+                            for side in sides:
+                                add([name], side)
+                elif step is not None:
+                    add([name], step[1])
+                continue
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            owners = _owners(_receiver(node), body, index, columns, assigned)
+            attr = node.func.attr
+            if not owners:
+                continue
+            if attr in ("select", "group_by", "agg", "with_columns"):
+                add([n for n, expr in _items(node, assigned) if expr is None and n], owners)
+            elif attr == "sort":
+                add(_sort_columns(node), owners)
+            elif attr in _COLUMN_ARGUMENTS:
+                given = _by_name(node, _COLUMN_ARGUMENTS[attr])
+                for k in _COLUMN_ARGUMENTS[attr]:
+                    if k in given:
+                        add(_column_names(given[k]), owners)
+            elif attr == "join":
+                given = _join_arguments(node)
+                for k, sides in key_sides(node, owners, index).items():
+                    keys = given.get(k)
+                    for key in keys.elts if isinstance(keys, ast.List | ast.Tuple) else [keys] if keys else []:
+                        for side in sides:
+                            add(_column_names(key), side)
+    return {var: list(dict.fromkeys(names)) for var, names in used.items()}
+
+
+def _receiver(call: ast.Call) -> ast.expr:
+    """The frame a method call runs on; a grouping's ``agg`` runs on the frame it groups."""
+    frame = call.func.value
+    return frame.func.value if call.func.attr == "agg" and _method_call(frame, "group_by") else frame
+
+
+def _step_owners(
+    node: ast.AST,
+    parents: dict[int, ast.AST],
+    body: list[ast.stmt],
+    before: int,
+    columns: dict[str, set[str]],
+    assigned: dict[str, ast.expr],
+) -> tuple[ast.Call, dict[str, tuple[str, str]]] | None:
+    """The nearest method call whose arguments hold ``node`` and whose frame holds a source's columns, with
+    :func:`_owners` of that frame; ``None`` when no step on a source's frame holds it."""
+    child, up = node, parents.get(id(node))
+    while up is not None:
+        if isinstance(up, ast.Call) and isinstance(up.func, ast.Attribute) and child is not up.func:
+            owners = _owners(_receiver(up), body, before, columns, assigned)
+            if owners:
+                return up, owners
+        child, up = up, parents.get(id(up))
+    return None
+
+
+def _owners(
+    frame: ast.expr, body: list[ast.stmt], before: int, columns: dict[str, set[str]], assigned: dict[str, ast.expr]
+) -> dict[str, tuple[str, str]]:
+    """Each column name a frame holds from a source, with that source's variable and its own name for the column,
+    followed back like :func:`_held`: a join keeps its left side's names, a right-side name the left side also has
+    takes the join's ``suffix`` (``_right`` unless given), and a semi or anti join keeps none of the right side's."""
+    left = [4 * len(body) + 8]
+
+    def walk(node: ast.expr, at: int) -> dict[str, tuple[str, str]]:
+        left[0] -= 1
+        calls = _calls(node)
+        base = calls[0].func.value if calls else node
+        owners: dict[str, tuple[str, str]] = {}
+        if left[0] < 0 or not isinstance(base, ast.Name):
+            return owners
+        if base.id in columns:
+            owners = {name: (base.id, name) for name in columns[base.id]}
+        elif (j := _bound_at(body, at, base.id)) is not None:
+            owners = walk(body[j].value, j)
+        for call in calls:
+            other = _join_other(call) if call.func.attr == "join" else None
+            if other is None or _join_how(call, assigned) in ("semi", "anti"):
+                continue
+            suffix = _join_arguments(call).get("suffix")
+            end = suffix.value if isinstance(suffix, ast.Constant) and isinstance(suffix.value, str) else "_right"
+            taken = set(owners)
+            for name, owner in walk(other, at).items():
+                owners.setdefault(name + end if name in taken else name, owner)
+        return owners
+
+    return walk(frame, before)
+
+
+def _with_used(sent: record.Sent, sources: list[_Source], used: dict[str, list[str]]) -> None:
+    """Each source in ``sent`` with the columns ``used`` names for its variable that it lists, as ``used``, in its own
+    order; a name it does not list, such as a column the answer made, is left out."""
+    for entry, s in zip(sent.sources, sources, strict=False):
+        wanted = set(used.get(s.var, ()))
+        names = [name for name, _ in s.columns if name in wanted]
+        if names:
+            entry["used"] = names
 
 
 def _flowframe_code(code: str) -> bool:
@@ -732,6 +906,13 @@ async def _from_metric(
     instructions = told if told and without_kept(told, kept) == told else None
     kept_back += 1 if told and instructions is None else 0
     o.sent.calls.append("metric")
+    o.metric_facts = {
+        "metrics": [item.name for item in items],
+        "descriptions": sum(1 for item in items if item.meaning),
+        "other_names": sum(len(item.synonyms) for item in items),
+        "instructions": 1 if instructions else 0,
+        **({"kept_back": kept_back} if kept_back else {}),
+    }
     try:
         picked = await semantic_ask_service.pick(
             provider, user, namespace_id, items, request.question, instructions=instructions, usage=o.usage,
@@ -767,15 +948,31 @@ async def _from_metric(
         table_source(t.qualified_name or t.name, len(t.columns) - len(kept_by[t.id]), len(kept_by[t.id]))
         for t in tables
     ]
-    o.sent.facts = {
-        "metrics": [item.name for item in items],
-        "descriptions": sum(1 for item in items if item.meaning),
-        "other_names": sum(len(item.synonyms) for item in items),
-        "instructions": 1 if instructions else 0,
-    }
-    if kept_back:
-        o.sent.facts["kept_back"] = kept_back
+    o.sent.facts = dict(o.metric_facts)
+    shown = [_Source("", "", {}, t, [(n, d) for n, d in t.columns if n not in kept_by[t.id]]) for t in tables]
+    item = next((i for i in items if i.metric.name == result.metric.name), None)
+    if item is not None:
+        _metric_used(o.sent, shown, item.metric, query)
     return True
+
+
+def _metric_used(sent: record.Sent, shown: list[_Source], metric: Any, query: Any) -> None:
+    """Each source in ``sent`` with the listed columns the picked metric read as ``used``: those its expression and
+    filter name, its time column under a grain, and the query's dimensions and filter fields, a ``table.column`` only
+    on that table. Never read off the compiled SQL, whose keywords and quoted table name are no columns."""
+    texts = [metric.expression, metric.filter, metric.time_column if query.grain else None]
+    named = _metric_columns([t for t in texts if isinstance(t, str) and t], shown)
+    fields = [*query.dimensions, *(f.field for f in query.filters)]
+    for entry, s in zip(sent.sources, shown, strict=False):
+        names = {n.lower() for n in (s.table.name, s.table.qualified_name) if n} if s.table is not None else set()
+        mine = set(named)
+        for written in fields:
+            table, _, column = written.rpartition(".")
+            if not table or any(n == table.lower() or n.endswith(f".{table.lower()}") for n in names):
+                mine.add(column)
+        used = [name for name, _ in s.columns if name in mine]
+        if used:
+            entry["used"] = used
 
 
 def _metric_menu(
@@ -2103,12 +2300,28 @@ _JOIN_ARGUMENTS = ("other", "on", "how", "left_on", "right_on", "suffix", "valid
 """``FlowFrame.join``'s arguments in their order, so one given by place is read by its name."""
 
 
+_COLUMN_ARGUMENTS: dict[str, tuple[str | None, ...]] = {
+    "pivot": ("on", "index", "values"),
+    "unique": ("subset",),
+    "top_k": (None, "by"),
+    "bottom_k": (None, "by"),
+}
+"""Frame calls that name columns as text, with the arguments that hold them in their order (``None`` for one that
+holds none), so one given by place is read by its name too."""
+
+
+def _by_name(call: ast.Call, names: tuple[str | None, ...]) -> dict[str, ast.expr]:
+    """A call's arguments by name, those given by place named by ``names`` in their order."""
+    given = {k.arg: k.value for k in call.keywords if k.arg}
+    for name, arg in zip(names, call.args, strict=False):
+        if name is not None:
+            given.setdefault(name, arg)
+    return given
+
+
 def _join_arguments(join: ast.Call) -> dict[str, ast.expr]:
     """A join's arguments by name, those given by place included."""
-    given = {k.arg: k.value for k in join.keywords if k.arg}
-    for index, arg in enumerate(join.args[: len(_JOIN_ARGUMENTS)]):
-        given.setdefault(_JOIN_ARGUMENTS[index], arg)
-    return given
+    return _by_name(join, _JOIN_ARGUMENTS)
 
 
 def _join_other(join: ast.Call) -> ast.expr | None:
@@ -2515,10 +2728,10 @@ def _metric_lines(s: _Source, table: Any, sources: list[_Source], kept: list[str
 
 def _metric_columns(texts: list[str], sources: list[_Source]) -> set[str]:
     """The listed columns of the sources that a metric's expression, filter and time column name, read outside the
-    quoted text, as whole words in any case."""
+    quoted text, as whole words in any case; a word called as a function (``SUM(``) is none."""
     plain = " ".join(re.sub(r"'(?:[^']|'')*'", "''", text) for text in texts)
     names = {name for s in sources for name, _ in s.columns}
-    return {name for name in names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", plain, re.IGNORECASE)}
+    return {name for name in names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)(?!\s*\()", plain, re.IGNORECASE)}
 
 
 def _reads_other_table(texts: list[str], sources: list[_Source]) -> bool:
@@ -3077,7 +3290,7 @@ def _keep(task_id: int, o: Outcome) -> None:
         outcome=o.outcome or "abstain",
         state=state,
         result=_result(o.rows, o.truncated, o.detail),
-        sent=_with_offered(o.sent, o.offered),
+        sent=_with_chosen(_with_offered(o.sent, o.offered), o.picked),
         usage=o.usage,
         code=o.code,
         payload=o.payload,

@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import diff
+from flowfile_core.ai import diff, record
 from flowfile_core.ai import generate_routes as generate_routes_module
 from flowfile_core.ai.context.budget import estimate_tokens
 from flowfile_core.ai.local_model import code_build, oneshot
@@ -503,6 +503,10 @@ def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow,
         assert response.status_code == 200, response.text
         assert "ROWCANARY-71" not in "".join(m.content for call in provider.calls for m in call)
         assert code_build.CANVAS_VALUES_OFF in response.json()["warnings"]
+        # no canvas went, so the reply shows no pill, and the record says the same
+        body = response.json()
+        assert body["sent"]["sources"] == [] and body["sent"]["level"] == "nothing"
+        assert body["sent"] == record.read(1, body["record_id"])["sent"]
 
 
 def test_route_code_mode_sends_the_canvas_to_the_on_device_model_with_the_switch_off(
@@ -527,6 +531,10 @@ def test_route_code_mode_sends_the_canvas_to_the_on_device_model_with_the_switch
     assert response.status_code == 200, response.text
     assert "ROWCANARY-71" in "".join(m.content for call in provider.calls for m in call)
     assert code_build.CANVAS_VALUES_OFF not in response.json()["warnings"]
+    # the canvas went, so the reply shows This flow, and the record says the same
+    body = response.json()
+    assert [(s["kind"], s.get("open")) for s in body["sent"]["sources"]] == [("flow", True)]
+    assert body["sent"]["on_device"] is True and body["sent"] == record.read(1, body["record_id"])["sent"]
 
 
 def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch):

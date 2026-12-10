@@ -68,8 +68,16 @@ class Sent:
 
     ``level``: ``nothing`` (only the person's own words), ``structure`` (names, types, flow shape, settings without
     data values) or ``values`` (sample rows, statistics, or settings that carry data). ``sources``: one entry per
-    table, file, flow or node. ``facts``: the semantic facts used, empty when none. ``calls``: one word per model call.
-    ``on_device``: values went to the on-device model, so they never left this computer.
+    table, file, flow, node or other page item (``name``, ``kind``, ``columns``, ``rows_sampled``,
+    ``columns_kept_back``), with, when they hold: ``open`` (the flow open in the Designer), ``chosen`` (a table the
+    assistant chose), ``offered`` (on the assistant's menu of tables), ``near`` (on that menu from where it looked
+    first), ``row_count`` (the item's row count went), ``used`` (the columns an answer used, read from its code) and
+    ``error`` (a failed step's error text went whole, :func:`~flowfile_core.ai.data_rule.error_for_model`).
+    ``facts``: the semantic facts used, empty when none. ``calls``: one word per model call. ``on_device``: values went
+    to the on-device model, so they never left this computer. ``turns``: earlier turns of the conversation sent.
+    ``left_out``: page items left out as not found or not the person's. ``looked_first``: where the assistant looked
+    first for tables (``{kind, name}``), when a table from there made its menu. The last three are left out of
+    :meth:`as_dict` while empty, so a record written before them reads the same.
     """
 
     level: str = "nothing"
@@ -77,6 +85,9 @@ class Sent:
     facts: dict[str, Any] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     on_device: bool = False
+    turns: int = 0
+    left_out: int = 0
+    looked_first: dict[str, Any] | None = None
 
     def for_provider(self, provider: Any) -> Sent:
         """This record, with ``on_device`` set when values went to ``provider`` (a name or a provider) and it is the
@@ -85,7 +96,11 @@ class Sent:
         return self
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        for key in ("turns", "left_out", "looked_first"):
+            if not out[key]:
+                del out[key]
+        return out
 
 
 class Usage(dict):

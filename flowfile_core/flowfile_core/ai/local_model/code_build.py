@@ -751,7 +751,8 @@ async def generate_code_flow(
     """Ask the model for a FlowFrame script and turn it into a registered GraphDiff.
 
     Returns the ``_build_simple_diff`` result plus ``code`` (the accepted script) and ``answer`` (``None``); when the
-    model answered instead of building, the answer result ``oneshot.generate_flow`` documents. A script that fails a
+    model answered instead of building, the answer result ``oneshot.generate_flow`` documents. Either carries
+    ``canvas_sent``: whether the canvas went to the model, for the record. A script that fails a
     gate, or a reply without one, gets one repair round; a second failure raises :class:`CodeBuildError`.
 
     With nodes on the canvas the model sees them as the notebook's rendered code (:func:`canvas_context`) and
@@ -772,6 +773,8 @@ async def generate_code_flow(
         context = await asyncio.to_thread(canvas_context, flow, kept)
         if kept and data_rule.without_names(context.block, kept) != context.block:
             context, left_out = CanvasContext(), CANVAS_KEPT_BACK
+    # the first call goes with the block, also when the clean run then drops it
+    canvas_sent = bool(context.block)
     while True:
         try:
             result = await _generate_with(
@@ -793,6 +796,7 @@ async def generate_code_flow(
             context = CanvasContext()
     if left_out is not None:
         result["warnings"] = [*result.get("warnings", []), left_out]
+    result["canvas_sent"] = canvas_sent
     return result
 
 

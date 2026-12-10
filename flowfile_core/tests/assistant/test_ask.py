@@ -15,7 +15,8 @@ Then each class the second review named: a zero over a value no row has however 
 one name per step, the reader of the empty piece, the earliest empty step, the retry line after any refusal, a count
 with empty values grouped or renamed, a join that repeats either side, a metric's aggregate and filter, the join
 line's sides, Run again counting again, a head the answer is read from, a period relative to today, text of one
-length, a pivot, the rows line, an example's source order and the notes' clock."""
+length, a pivot, the rows line, an example's source order and the notes' clock. The columns an answer used count for
+the sources its steps ran on, those a pivot, a top_k or a unique names as text included."""
 
 import ast
 import functools
@@ -25,6 +26,7 @@ import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 
+from flowfile_core.ai import record
 from flowfile_core.assistant import ask, routes, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
@@ -389,20 +391,22 @@ def test_approved_metrics_other_names_and_roles_reach_the_prompt_and_what_went_i
         assert "card_number" not in recorder.sent and "cards_seen" not in recorder.sent
         assert "CARDVAL" not in recorder.sent and "<kept back>" not in recorder.sent
         assert task["sentence"] == "revenue is 37.00."
+        # the columns the code read, not the "revenue" it made; the declined metric menu's facts still count
         assert task["sent"] == {
             "level": "values",
             "sources": [
-                {"name": world.key(table), "kind": "table", "columns": n, "rows_sampled": rows, "columns_kept_back": kept}
-                for table, n, rows, kept in (("orders", 4, 6, 1), ("customers", 3, 3, 0))
+                {"name": world.key("orders"), "kind": "table", "columns": 4, "rows_sampled": 6, "columns_kept_back": 1,
+                 "used": ["amount", "region"]},
+                {"name": world.key("customers"), "kind": "table", "columns": 3, "rows_sampled": 3, "columns_kept_back": 0},
             ],
             "facts": {
-                "descriptions": 1,
+                "descriptions": 2,
                 "roles": 1,
                 "joins": [["orders", "customers"]],
                 "metrics": ["revenue"],
                 "instructions": 1,
-                "other_names": 4,
-                "kept_back": 3,
+                "other_names": 5,
+                "kept_back": 4,
             },
             "calls": ["metric", "ask"],
             "on_device": False,
@@ -438,6 +442,53 @@ def test_a_value_typed_in_behind_a_variable_is_followed_and_refused():
     refused = ask._TYPED_IN.format(name="total")
     assert ask._checked(totals + wrapped) == (refused, 3)
     assert ask._checked(totals + twice) == (refused, 4)
+
+
+def test_a_used_column_counts_only_for_the_sources_its_step_ran_on():
+    top = (
+        'by_customer = sales.group_by(["customer_id"]).agg(ff.col("amount").sum().alias("total_amount"))\n'
+        'answer = by_customer.sort("total_amount", descending=True).head(10)'
+    )
+    joined = 'answer = sales.join(customers, on="customer_id").group_by("segment").agg(ff.col("amount").sum())'
+    shared = 'answer = sales.join(customers, on="customer_id"{how}).group_by("{by}").agg(ff.col("amount").sum())'
+    cast_key = 'answer = sales.join(customers, left_on=ff.col("cust_id").cast(ff.Int64), right_on="customer_id")'
+    mixed = (
+        'answer = sales.join(customers, left_on=[ff.col("cust_id").cast(ff.Int64), "region"], '
+        'right_on=["customer_id", "region"])'
+    )
+    sources = [
+        ask._Source(
+            "sales",
+            "",
+            {},
+            columns=[("customer_id", "Int64"), ("cust_id", "String"), ("amount", "Float64"), ("region", "String")],
+        ),
+        ask._Source("customers", "", {}, columns=[("customer_id", "Int64"), ("segment", "String"), ("region", "String")]),
+    ]
+    expected = (
+        (top, [["customer_id", "amount"], None]),
+        (joined, [["customer_id", "amount"], ["customer_id", "segment"]]),
+        (shared.format(how="", by="region"), [["customer_id", "amount", "region"], ["customer_id"]]),
+        (shared.format(how=', how="semi"', by="region"), [["customer_id", "amount", "region"], ["customer_id"]]),
+        (shared.format(how=', how="left"', by="region_right"), [["customer_id", "amount"], ["customer_id", "region"]]),
+        (cast_key, [["cust_id"], ["customer_id"]]),
+        (mixed, [["cust_id", "region"], ["customer_id", "region"]]),
+    )
+    for part, used in expected:
+        sent = record.Sent(sources=[{"name": "sales"}, {"name": "customers"}])
+        listed = {s.var: {name for name, _ in s.columns} for s in sources}
+        ask._with_used(sent, sources, ask._columns_used(part, listed))
+        assert [source.get("used") for source in sent.sources] == used
+
+
+def test_columns_named_as_text_in_a_pivot_a_top_k_and_a_unique_are_used():
+    part = (
+        'wide = sales.pivot("region", index="month", values="amount", aggregate_function="sum")\n'
+        'top = sales.top_k(3, by="price")\n'
+        'answer = sales.unique(subset=["city"], keep="first")'
+    )
+    listed = {"sales": {"region", "month", "amount", "price", "city"}}
+    assert ask._columns_used(part, listed) == {"sales": ["region", "month", "amount", "price", "city"]}
 
 
 def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals_masked(client, monkeypatch, tmp_path):

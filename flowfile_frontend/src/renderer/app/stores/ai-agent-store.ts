@@ -343,7 +343,20 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const _appendEvent = (kind: AgentEvent["kind"], payload: Record<string, unknown>): void => {
     const ends = kind === "complete" || kind === "awaiting_user_input";
     const stamped = ends && runPick ? { ...payload, answered_by: runPick } : payload;
-    events.value = [...events.value, { kind, payload: stamped, at: Date.now() }];
+    const at = Date.now();
+    events.value = [...events.value, { kind, payload: stamped, at }];
+    if (ends) _keepEnding(at, stamped);
+  };
+
+  // The run's ending goes into the chat trail too, which outlives this tab's events.
+  const _keepEnding = (at: number, payload: Record<string, unknown>): void => {
+    const flowId = _scopedFlowId(_pinnedFlowStore.flowId);
+    if (flowId === null) return;
+    import("./ai-store")
+      .then(({ useAiStore }) => useAiStore().keepAgentEnding(flowId, at, payload))
+      .catch(() => {
+        /* store unavailable in test contexts */
+      });
   };
 
   // Event-handler factory lives in ai-agent-handlers.ts so the SSE→state

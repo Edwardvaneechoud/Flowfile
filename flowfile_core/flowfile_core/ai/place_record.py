@@ -206,11 +206,18 @@ def source(name: str, kind: str, columns: int = 0) -> dict[str, Any]:
     return {"name": name, "kind": kind, "columns": columns, "rows_sampled": 0, "columns_kept_back": 0}
 
 
+def node_name(node: Any) -> str:
+    """A node as the canvas and its chip above the box name it: its node type's display name ("Filter data"), never
+    an internal name or an id; "This node" when it has none."""
+    return getattr(getattr(node, "node_template", None), "name", None) or "This node"
+
+
 __all__ = [
     "Opened",
     "close_record",
     "degraded",
     "fail_record",
+    "node_name",
     "open_record",
     "source",
     "write_after",

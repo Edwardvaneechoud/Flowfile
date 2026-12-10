@@ -39,6 +39,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -644,6 +645,12 @@ def test_chat_stream_selected_node_ids_reach_render_prompt_context(
     assert response.status_code == 200
     # Second positional arg is pinned_node_ids per's signature.
     assert captured_args["args"][1] == [2]
+    # The record names the open flow and the selected node, so the reply can show both as pills.
+    done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+    kinds = [(s["kind"], s.get("open", False)) for s in done["sent"]["sources"]]
+    assert kinds == [("flow", True), ("node", False)] and "turns" not in done["sent"]
+    # the node by the name its chip shows, never an internal one
+    assert done["sent"]["sources"][1]["name"] == "Filter data"
 
 
 def test_chat_stream_mentions_forwarded_to_render_prompt_context(

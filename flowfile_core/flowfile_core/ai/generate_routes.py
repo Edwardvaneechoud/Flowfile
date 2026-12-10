@@ -62,13 +62,12 @@ class GenerateFlowRequest(BaseModel):
     send_values: bool | None = None
 
 
-def _sent(flow, mode: str, values: bool, usage: record.Usage) -> record.Sent:
-    """What a build sent: in code mode, when values may go, the canvas as code, settings as they are; else only the
-    request."""
-    shown = mode == "code" and values and bool(flow.nodes)
+def _sent(flow, canvas_sent: bool, mode: str, usage: record.Usage) -> record.Sent:
+    """What a build sent: the canvas as code, settings as they are, when code mode sent it; else only the request."""
+    name = flow.flow_settings.name or f"Flow {flow.flow_id}"
     return record.Sent(
-        level="values" if shown else "nothing",
-        sources=[source(flow.flow_settings.name or f"Flow {flow.flow_id}", "flow")] if shown else [],
+        level="values" if canvas_sent else "nothing",
+        sources=[{**source(name, "flow"), "open": True}] if canvas_sent else [],
         calls=[mode] * usage["calls"],
     )
 
@@ -88,7 +87,8 @@ async def generate_flow_route(
     In ``code`` mode ``code`` carries the accepted FlowFrame script.
     Writer / sink nodes are never created — the user attaches the
     destination after inserting. ``record_id`` names the request's AI
-    record, which holds the staged change's ``diff_id``.
+    record, which holds the staged change's ``diff_id``, and ``sent`` is
+    what it says was sent (``record.Sent``).
 
     Errors: 404 unknown provider · 409 ``AI_NOT_SET_UP`` / local model
     not installed · 422 flow not found (not open in the caller's session; the
@@ -149,16 +149,17 @@ async def generate_flow_route(
         await asyncio.to_thread(fail_record, opened, "error", type(exc).__name__)
         raise
     diff_id = result.get("diff_id")
+    sent = _sent(flow, bool(result.pop("canvas_sent", False)), body.mode, usage).for_provider(provider)
     await asyncio.to_thread(
         close_record,
         opened,
         outcome="proposed" if diff_id else "answered",
-        sent=_sent(flow, body.mode, values, usage),
+        sent=sent,
         usage=usage,
         state={"mode": body.mode, "op_count": result.get("op_count", 0)},
         diff_id=diff_id,
     )
-    return {**result, "record_id": opened.uuid if opened is not None else None}
+    return {**result, "record_id": opened.uuid if opened is not None else None, "sent": sent.as_dict()}
 
 
 __all__ = ["router"]

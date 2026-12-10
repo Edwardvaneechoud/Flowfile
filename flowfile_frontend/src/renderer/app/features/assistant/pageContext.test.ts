@@ -33,9 +33,9 @@ describe("the assistant dock's page context", () => {
     expect(pageContext(page({ routeName: "designer", flowId: -1 }))).toEqual([]);
     expect(
       pageContext(page({ routeName: "catalog", query: { tab: "catalog", tableId: "12" } })),
-    ).toEqual([{ kind: "ref", key: TABLE, label: "table 12", refKind: "table", id: "12" }]);
+    ).toEqual([{ kind: "ref", key: TABLE, label: "This table", refKind: "table", id: "12" }]);
     expect(pageContext(page({ routeName: "dashboard-view", params: { id: "7" } }))).toEqual([
-      { kind: "ref", key: DASHBOARD, label: "dashboard 7", refKind: "dashboard", id: "7" },
+      { kind: "ref", key: DASHBOARD, label: "This dashboard", refKind: "dashboard", id: "7" },
     ]);
     expect(pageContext(page({ routeName: "home", flowId: 4 }))).toEqual([]);
   });
@@ -53,7 +53,7 @@ describe("the assistant dock's page context", () => {
     ];
     expect(applyChecks(items, checks, new Set())).toEqual({
       chips: [],
-      dropped: ["table 12", "dashboard 7"],
+      dropped: ["This table", "This dashboard"],
     });
 
     mocks.getTable.mockResolvedValueOnce({ name: "orders" });

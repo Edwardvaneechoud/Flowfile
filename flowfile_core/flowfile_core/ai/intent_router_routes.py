@@ -256,7 +256,9 @@ async def route_message(
         kind="intent",
         request={"message": body.message},
         provider=provider,
-        sent=record.Sent(level="values" if replies else "nothing", calls=["intent"] * usage["calls"]),
+        sent=record.Sent(
+            level="values" if replies else "nothing", calls=["intent"] * usage["calls"], turns=len(history)
+        ),
         usage=usage,
         state={
             "kind": classification.kind,

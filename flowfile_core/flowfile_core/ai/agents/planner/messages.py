@@ -46,6 +46,18 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
     )
+    from flowfile_core.ai.assist_stream import flow_sent
+
+    name = getattr(flow.flow_settings, "name", None) or f"Flow {session.flow_id}"
+    session.context_sources = flow_sent(
+        ctx,
+        name=name,
+        kind="flow",
+        values=session.send_values,
+        kept=session.kept_columns,
+        nodes=session.selected_node_ids,
+        flow=flow,
+    ).sources
     user_text = f"{ctx.user}\n\n## Goal\n\n{session.user_prompt}".strip()
     return [
         Message(role="system", content=ctx.system),

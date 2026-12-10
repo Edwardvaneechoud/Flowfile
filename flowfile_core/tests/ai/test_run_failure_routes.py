@@ -34,6 +34,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -42,7 +43,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import call
+from flowfile_core.ai import call, record
 from flowfile_core.ai import run_failure_routes as run_failure_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import StreamChunk
@@ -235,6 +236,8 @@ def test_explain_run_failure_emits_provider_chunks(
     assert "read-only assist" in user_msg.content
 
     assert patch_get_configured_provider.last_call_kwargs.get("tools") is None
+    done = json.loads(body.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+    assert record.read(1, done["record_id"])["sent"]["sources"][0]["error"] is True
 
 
 # 2. Client-supplied error wins

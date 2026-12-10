@@ -26,7 +26,7 @@ import {
 import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClient";
 import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
-import type { Sent } from "../features/ai/frame/sentLine";
+import { isSent, itemName, type Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
@@ -84,8 +84,6 @@ export interface ChatMessage {
   buildCodeLine?: number | null;
   /** The provider and model asked for this reply, shown under it. */
   answeredBy?: { provider: string | null; model: string | null } | null;
-  /** Whether the reply's request carried the open flow, which sends names, types and node settings. */
-  sentFlow?: boolean;
   /** The reply's AI record, when core keeps one, and what it says was sent. */
   recordId?: string | null;
   sent?: Sent | null;
@@ -97,6 +95,10 @@ export interface ChatMessage {
   /** A card with no question of the chat above it (a profile, My answers, a card carried along): it
    * shows its task's own question. */
   askShowsQuestion?: boolean;
+  /** An agent run's ending, kept in the trail so its pills outlive the run's events: the `at` of the
+   * event that ended it, and its staged change. Such a message holds no content and is never sent. */
+  agentRunAt?: number;
+  agentDiffId?: string | null;
 }
 
 // What a card in the trail says in place of an answer it cannot show.
@@ -158,6 +160,14 @@ export function askTurnText(
   const line = names ? `I showed what ${names} holds.` : PROFILED_DATA;
   const summary = withValues ? task.summary?.text : undefined;
   return summary ? `${line} ${summary}` : line;
+}
+
+/** A chip for a file or table a follow-up would read again. */
+export interface FollowChip {
+  key: string;
+  label: string;
+  title: string;
+  kind: "table" | "file";
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
@@ -270,10 +280,21 @@ export const useAiStore = defineStore("ai", () => {
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
   const chatSources = computed<AskSources>(() => asks.sourcesWith(contextTables.value));
+  const noSources = computed(
+    () => chatSources.value.files.length + chatSources.value.table_ids.length === 0,
+  );
+  // The chips a send may read without a source in the row, each removable: a follow-up's tables, and
+  // the tables the assistant would find itself.
+  const followOff = ref(false);
+  const findOff = ref(false);
   // Files and tables added by hand go when the page changes, as removed chips come back then.
   watch(
     () => route?.fullPath,
-    () => asks.clearAdded(),
+    () => {
+      asks.clearAdded();
+      followOff.value = false;
+      findOff.value = false;
+    },
   );
   // The page a chat or router request names: the route and its chips by kind and id, never a label.
   const page = computed<PageBody>(() => ({
@@ -293,6 +314,50 @@ export const useAiStore = defineStore("ai", () => {
     const near = { namespace_id: idOf("namespace"), dashboard_id: idOf("dashboard") };
     if (contextFlowId.value !== null) return { ...near, flow_id: contextFlowId.value };
     return near.namespace_id === null && near.dashboard_id === null ? null : near;
+  };
+
+  // The trail's last card, when a question could follow it and read its tables again.
+  const followable = computed<AssistantTask | null>(() => {
+    const last = messages.value[messages.value.length - 1];
+    const task = last?.askTaskId ? asks.tasks[last.askTaskId] : undefined;
+    return isAnswer(task) && task.tables.length > 0 ? task : null;
+  });
+  // a new card brings its chips back; the send that follows a card leaves the choice as it was
+  watch(
+    () => followable.value?.id,
+    (id) => {
+      if (id) followOff.value = false;
+    },
+  );
+  // Only Auto-agent and Chat send a question to the data, and only with a model for it.
+  const asksData = computed(
+    () =>
+      (mode.value === "auto" || mode.value === "chat") &&
+      settings.requestFor("assistant_ask").provider !== null,
+  );
+  /** The files and tables a follow-up would read again, as chips while the row holds no source. */
+  const followChips = computed<FollowChip[]>(() => {
+    const task = followable.value;
+    if (!task || followOff.value || !noSources.value || !asksData.value) return [];
+    type Shown = AssistantTask["tables"][number];
+    const kindOf = (t: Shown): FollowChip["kind"] => (t.path ? "file" : "table");
+    const nameOf = (t: Shown): string => t.name ?? t.path ?? "";
+    return task.tables.flatMap((t) => {
+      const name = nameOf(t);
+      if (!name) return [];
+      const kind = kindOf(t);
+      const names = task.tables.filter((o) => kindOf(o) === kind).map(nameOf);
+      const key = t.path ? `follow:file:${t.path}` : `follow:table:${t.table_id}`;
+      return [{ key, label: itemName(kind, name, names), title: name, kind }];
+    });
+  });
+  /** Whether a question with no source in the row has the assistant find its own tables. */
+  const findsTables = computed(() => noSources.value && !findOff.value && asksData.value);
+  const stopFollowing = (): void => {
+    followOff.value = true;
+  };
+  const stopFinding = (): void => {
+    findOff.value = true;
   };
 
   // The line a card shows in place of a task that cannot be shown, by task id; never stored.
@@ -660,7 +725,6 @@ export const useAiStore = defineStore("ai", () => {
       content: "",
       pending: true,
       answeredBy: { provider, model },
-      sentFlow: true,
     };
     messages.value.push(userMessage, assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -795,7 +859,6 @@ export const useAiStore = defineStore("ai", () => {
     // PromptContext (subgraph + schemas). Null outside the Designer or
     // once its chip is removed → backend falls back to the identity-only prompt.
     const activeFlowId = contextFlowId.value;
-    reactivePlaceholder.sentFlow = activeFlowId !== null;
 
     // Forward the user's `@`-mentions and the page's node chip so the
     // backend's `render_prompt_context` pins the right subgraph
@@ -1076,9 +1139,13 @@ export const useAiStore = defineStore("ai", () => {
     const sources = chatSources.value;
     // A source added since the answer makes it a new question, as in the Ask tab.
     const followed =
-      follow && isAnswer(earlier) && followsAnswer(earlier, sources) ? earlier : null;
+      follow && !followOff.value && isAnswer(earlier) && followsAnswer(earlier, sources)
+        ? earlier
+        : null;
     const findTables =
       followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
+    // its chip removed, the chat answers instead
+    if (findTables && findOff.value) return false;
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question: text,
@@ -1146,28 +1213,71 @@ export const useAiStore = defineStore("ai", () => {
     void readAskAgain(taskId);
   };
 
+  /** Adds a message to a flow's trail: the one shown, else where that trail is kept, unless one there
+   * already matches. */
+  const _addToFlowTrail = (
+    flowId: number,
+    make: () => ChatMessage,
+    has: (m: ChatMessage) => boolean,
+  ): void => {
+    if (trailFlowId.value === flowId) {
+      if (!messages.value.some(has)) messages.value.push(make());
+      return;
+    }
+    const kept = loadPersistedAiState(undefined, flowId);
+    if (kept.messages.some(has)) return;
+    const persistedMax = highestPersistedMessageId(kept.messages);
+    if (persistedMax > _messageCounter) _messageCounter = persistedMax;
+    persistAiState(
+      {
+        messages: [...kept.messages, make()],
+        agentModeAccepted: kept.agentModeAccepted ?? null,
+      },
+      undefined,
+      flowId,
+    );
+  };
+
   /**
    * A chat card whose flow opens goes along: the opened flow's trail gets the card, by task id, so
    * the answer stays in view in the Designer. A trail not shown yet is written where it is kept.
    */
   const carryToFlow = (taskId: string, flowId: number): void => {
-    if (trailFlowId.value === flowId) {
-      if (!messages.value.some((m) => m.askTaskId === taskId)) {
-        messages.value.push(_shownCard(taskId));
-      }
-      return;
-    }
-    const kept = loadPersistedAiState(undefined, flowId);
-    if (kept.messages.some((m) => m.askTaskId === taskId)) return;
-    const persistedMax = highestPersistedMessageId(kept.messages);
-    if (persistedMax > _messageCounter) _messageCounter = persistedMax;
-    persistAiState(
-      {
-        messages: [...kept.messages, _shownCard(taskId)],
-        agentModeAccepted: kept.agentModeAccepted ?? null,
-      },
-      undefined,
+    _addToFlowTrail(
       flowId,
+      () => _shownCard(taskId),
+      (m) => m.askTaskId === taskId,
+    );
+  };
+
+  /** An agent run's ending kept in its flow's trail: its record, model, what it was given and its
+   * change, so its pills read the same once the run's events are gone. */
+  const keepAgentEnding = (
+    flowId: number,
+    at: number,
+    end: {
+      record_id?: unknown;
+      sent?: unknown;
+      diff_id?: unknown;
+      answered_by?: { provider?: string | null; model?: string | null } | null;
+    },
+  ): void => {
+    _addToFlowTrail(
+      flowId,
+      () => ({
+        id: nextMessageId(),
+        createdAt: at,
+        role: "assistant",
+        content: "",
+        agentRunAt: at,
+        agentDiffId: typeof end.diff_id === "string" ? end.diff_id : null,
+        recordId: typeof end.record_id === "string" ? end.record_id : null,
+        sent: isSent(end.sent) ? end.sent : null,
+        answeredBy: end.answered_by
+          ? { provider: end.answered_by.provider ?? null, model: end.answered_by.model ?? null }
+          : null,
+      }),
+      (m) => m.agentRunAt === at,
     );
   };
 
@@ -1718,6 +1828,10 @@ export const useAiStore = defineStore("ai", () => {
     contextTables,
     contextTableIds,
     trailFlowId,
+    followChips,
+    findsTables,
+    stopFollowing,
+    stopFinding,
     // actions
     askLineFor,
     forgetAsk,
@@ -1725,6 +1839,7 @@ export const useAiStore = defineStore("ai", () => {
     askFromCard,
     showAnswer,
     carryToFlow,
+    keepAgentEnding,
     generateFlowFromComposer,
     addBuiltFlow,
     openAiDrawer,

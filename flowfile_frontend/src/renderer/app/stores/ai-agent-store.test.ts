@@ -61,6 +61,8 @@ const mockSymbols = vi.hoisted(() => {
     emptyHydrated,
     // The one "AI is off" flag, which the store sets on a 503, and the person's data switch.
     aiSettings: { aiDisabled: false, sendsData: true },
+    // Where a run's ending goes to outlive its events: the chat trail.
+    keepAgentEnding: vi.fn(),
   };
 });
 
@@ -97,6 +99,10 @@ vi.mock("./ai-settings-store", () => ({
   useAiSettingsStore: () => mockSymbols.aiSettings,
 }));
 
+vi.mock("./ai-store", () => ({
+  useAiStore: () => ({ keepAgentEnding: mockSymbols.keepAgentEnding }),
+}));
+
 vi.mock("./ai-agent-store-persistence", () => ({
   loadPersistedAgentState: mockSymbols.loadPersistedAgentState,
   persistAgentState: mockSymbols.persistAgentState,
@@ -108,7 +114,7 @@ type FakeSelectedNodeRef = { id: string; data?: { id?: number | string } };
 type FakeVueFlowInstance = {
   getSelectedNodes: { value: FakeSelectedNodeRef[] };
 };
-const flowStoreState: { vueFlowInstance: FakeVueFlowInstance | null } = {
+const flowStoreState: { vueFlowInstance: FakeVueFlowInstance | null; flowId?: number } = {
   vueFlowInstance: null,
 };
 
@@ -116,6 +122,9 @@ vi.mock("./flow-store", () => ({
   useFlowStore: () => ({
     get vueFlowInstance() {
       return flowStoreState.vueFlowInstance;
+    },
+    get flowId() {
+      return flowStoreState.flowId;
     },
   }),
 }));
@@ -142,6 +151,8 @@ beforeEach(() => {
   // Reset the flow-store mock so a prior test's selection doesn't
   // leak into the next case.
   flowStoreState.vueFlowInstance = null;
+  flowStoreState.flowId = undefined;
+  mockSymbols.keepAgentEnding.mockReset();
 });
 
 afterEach(() => {
@@ -186,6 +197,40 @@ describe("useAiAgentStore - start", () => {
     expect(store.events.length).toBeGreaterThanOrEqual(3); // proposed + staged + complete
     expect(mockSymbols.diffStoreSetCurrentDiff).toHaveBeenCalledWith(fakeDiff);
     expect(mockSymbols.editorStoreOpenAiDrawer).toHaveBeenCalled();
+  });
+
+  it("keeps a run's ending in its flow's chat trail, so what it was given outlives its events", async () => {
+    flowStoreState.flowId = 4;
+    const sent = {
+      level: "structure",
+      sources: [
+        {
+          name: "Daily",
+          kind: "flow",
+          columns: 2,
+          rows_sampled: 0,
+          columns_kept_back: 0,
+          open: true,
+        },
+      ],
+      facts: {},
+      calls: ["agent_complex"],
+    };
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onComplete?.({ session_id: "s-1", diff_id: "d-1", record_id: "r-1", sent });
+    });
+
+    const store = useAiAgentStore();
+    await store.start(startBody());
+    await vi.dynamicImportSettled();
+
+    const ended = store.events.find((e) => e.kind === "complete");
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+      4,
+      ended?.at,
+      expect.objectContaining({ record_id: "r-1", diff_id: "d-1", sent }),
+    );
   });
 
   it("captures drift_detected and freezes status at paused_drift", async () => {

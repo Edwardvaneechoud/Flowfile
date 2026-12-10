@@ -1,7 +1,9 @@
 """The tables on the person's page reach the chat as the catalog shows them: the columns it may see, never a column
 or a table kept from AI, a row count only when values may go, an item that is gone counted, and the reply's ``sent``
-naming what went. A catalog's description or a model's or flow's name that names a kept-back column does not go. A
-registered flow is said to be a flow, with the tables it reads and writes."""
+naming what went, a table's description counted as an approved fact as the assistant's ask counts it, also one the
+semantic model has not accepted. A catalog's description or a model's or flow's
+name that names a kept-back column does not go. The page goes right before the newest message, after the earlier
+turns. A registered flow is said to be a flow, with the tables it reads and writes."""
 
 from __future__ import annotations
 
@@ -16,8 +18,10 @@ from flowfile_core import main
 from flowfile_core.ai import chat_routes
 from flowfile_core.ai.data_rule import KEPT_PLACEHOLDER
 from flowfile_core.ai.providers.base import StreamChunk
+from flowfile_core.assistant import ask
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
+from flowfile_core.catalog.semantic import host, service
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import (
     CatalogNamespace,
@@ -82,6 +86,7 @@ def test_the_chat_reads_the_tables_on_the_page_without_what_is_kept_from_ai(clie
     try:
         say(world.field("orders", "card_number"), "confidentiality", "restricted")
         say(world.dataset("customers"), "confidentiality", "confidential")
+        say(world.dataset("orders"), "description", "One row per order")
         refs = [
             {"kind": "table", "id": world.orders_id},
             {"kind": "table", "id": world.customers_id},
@@ -122,6 +127,7 @@ def test_the_chat_reads_the_tables_on_the_page_without_what_is_kept_from_ai(clie
             (f"Scores by {KEPT_PLACEHOLDER}", "artifact"),
         ]
         assert sent["level"] == "structure"
+        assert "Description: One row per order" in page and sent["facts"] == {"descriptions": 1}
 
         page, sent = chat(True)
 
@@ -132,6 +138,57 @@ def test_the_chat_reads_the_tables_on_the_page_without_what_is_kept_from_ai(clie
             db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == flow_id).delete()
             db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
             db.commit()
+        drop_world(world)
+
+
+def test_a_catalog_description_the_model_has_not_accepted_counts_as_the_ask_counts_it(client, monkeypatch):
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    world = build_world(owner_id=1)
+    try:
+        with get_db_context() as db:
+            db.get(CatalogTable, world.orders_id).description = "Orders as the shop took them"
+            db.commit()
+        service.maybe_sync(force=True)
+        assert "description" not in host.host().gloss.current(world.dataset("orders"))
+        body = {
+            "provider": "openai",
+            "messages": [{"role": "user", "content": "What is this table for?"}],
+            "page": {"name": "catalog", "refs": [{"kind": "table", "id": world.orders_id}]},
+        }
+        response = client.post("/ai/chat/stream", json=body)
+        assert response.status_code == 200, response.text
+        done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+        page = next(m for m in provider.seen if m.startswith("## On the page"))
+        table = ask.TableSource(world.orders_id, "orders", world.key("orders"), world.sales_id)
+        asked = ask._semantic_facts(PydanticUser(id=1, username="local_user"), [ask._Source("o", "", {}, table)])
+
+        assert "Description: Orders as the shop took them" in page
+        assert done["sent"]["facts"] == {"descriptions": 1} and asked.record()["descriptions"] == 1
+    finally:
+        drop_world(world)
+
+
+def test_the_page_goes_right_before_the_newest_message_after_the_earlier_turns(client, monkeypatch):
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    world = build_world(owner_id=1)
+    try:
+        body = {
+            "provider": "openai",
+            "messages": [
+                {"role": "user", "content": "What does the flow do?"},
+                {"role": "assistant", "content": "It sums the amounts per region."},
+                {"role": "user", "content": "What is this?"},
+            ],
+            "page": {"name": "catalog", "refs": [{"kind": "table", "id": world.orders_id}]},
+        }
+        response = client.post("/ai/chat/stream", json=body)
+        assert response.status_code == 200, response.text
+        turns = [m if not m.startswith("## On the page") else "page" for m in provider.seen[1:]]
+
+        assert turns == ["What does the flow do?", "It sums the amounts per region.", "page", "What is this?"]
+    finally:
         drop_world(world)
 
 

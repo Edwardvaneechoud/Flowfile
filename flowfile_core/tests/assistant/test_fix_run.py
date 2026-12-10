@@ -63,7 +63,18 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
     assert agent["selected_node_ids"] == [2] and agent["surface"] == "agent_staged"
     assert task["sent"] == {
         "level": "values",
-        "sources": [{"name": "fix_run_test", "kind": "flow", "columns": 2, "rows_sampled": 0, "columns_kept_back": 0}],
+        "sources": [
+            {"name": "fix_run_test", "kind": "flow", "columns": 2, "rows_sampled": 0, "columns_kept_back": 0, "open": True},
+            # the failed step as the canvas names it, as its chip above the box does, its error's text sent whole
+            {
+                "name": "Filter data",
+                "kind": "node",
+                "columns": 0,
+                "rows_sampled": 0,
+                "columns_kept_back": 0,
+                "error": True,
+            },
+        ],
         "facts": {},
         "calls": ["explain"],
         "on_device": False,

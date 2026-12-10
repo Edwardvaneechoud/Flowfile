@@ -5,7 +5,10 @@ the ones glosslayer's search finds for the question first, then the newest, cut 
 them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
 changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
-read come first too, and a flow that is not open in their session changes nothing.
+read come first too, and a flow that is not open in their session changes nothing. The menu says where it looked
+first (the schema's, catalog's, dashboard's or flow's kind and name) when a table from there made it, and
+:func:`sent_of` marks every entry ``offered`` and those from there ``near``, so the card can say how many tables the
+assistant looked at and where first.
 
 :func:`menu_for` makes the menu, structure only: each table's qualified name, its accepted description and its column
 names with types, never a row count, a value or a statistic. ``read_withheld`` runs once over every candidate before
@@ -67,6 +70,24 @@ class Offered:
     more: int = 0
     kept: int = 0
     description_kept: bool = False
+    near: bool = False
+
+
+@dataclass
+class Menu:
+    """The menu of tables, and where the assistant looked first (``{kind, name}``) when it looked near the page."""
+
+    offered: list[Offered] = field(default_factory=list)
+    looked_first: dict[str, str] | None = None
+
+
+@dataclass
+class Candidates:
+    """The tables a menu is made from, the ids among them near the question and the place those came from."""
+
+    tables: list[ask.TableSource] = field(default_factory=list)
+    near_ids: set[int] = field(default_factory=set)
+    place: dict[str, str] | None = None
 
 
 @dataclass
@@ -87,11 +108,10 @@ def seconds(provider: Any) -> float:
     return LOCAL_PICK_SECONDS if is_on_device(provider) else PICK_SECONDS
 
 
-def candidate_tables(
-    db: Any, user: Any, question: str, *, limit: int, near: ask.Near | None = None
-) -> list[ask.TableSource]:
+def candidate_tables(db: Any, user: Any, question: str, *, limit: int, near: ask.Near | None = None) -> Candidates:
     """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
-    those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``."""
+    those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``; with the ids of
+    those near and where they came from."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -110,44 +130,58 @@ def candidate_tables(
     paths = {ns: catalog.resolve_namespace_full_name(ns) for ns in {row.namespace_id for row in rows}}
     by_key = {format_full_name(paths[row.namespace_id], row.name): row for row in rows}
     found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
-    first = _near_ids(db, user, access, near, rows, parents) if near is not None else set()
+    first, place = _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None)
     keys = sorted(dict.fromkeys([*found, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
-    return [
+    tables = [
         ask.TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
         for k in keys
     ]
+    return Candidates(tables, first, place)
 
 
 def _near_ids(
     db: Any, user: Any, access: Any, near: ask.Near, rows: list[Any], parents: dict[int, int | None]
-) -> set[int]:
+) -> tuple[set[int], dict[str, str] | None]:
     """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
     catalog) when the person may see it, the tables the chart, KPI and table tiles of its dashboard read, each read
     as the person, and the tables their open flow reads; none for what they may not read, what is gone or a stored
-    layout that no longer reads."""
+    layout that no longer reads. With them the first place that gave any, as ``{kind, name}``."""
     from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.database.models import CatalogNamespace
 
     ids: set[int] = set()
+    places: list[dict[str, str]] = []
+
+    def add(found: set[int], kind: str, name: str | None) -> None:
+        if found and name:
+            places.append({"kind": kind, "name": name})
+        ids.update(found)
+
     ns = near.namespace_id
     if ns is not None and ns > 0 and (not access.restricted or ns in access.visible_namespace_ids()):
-        ids |= {r.id for r in rows if r.namespace_id == ns or parents.get(r.namespace_id) == ns}
+        namespace = db.get(CatalogNamespace, ns)
+        found = {r.id for r in rows if r.namespace_id == ns or parents.get(r.namespace_id) == ns}
+        if namespace is not None:
+            add(found, "catalog" if namespace.level == 0 else "schema", namespace.name)
     if near.flow_id is not None:
-        ids |= _flow_ids(db, user, near.flow_id, rows)
-    if near.dashboard_id is None or near.dashboard_id <= 0:
-        return ids
-    user_id = getattr(user, "id", None)
-    service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
-    try:
-        tiles, _refused = dashboard_tiles(service, service.get_dashboard(near.dashboard_id, user_id), user_id)
-    except (CatalogError, ValueError):
-        return ids
-    return ids | {tile.table_id for tile in tiles if tile.table_id is not None}
+        add(*_flow_ids(db, user, near.flow_id, rows))
+    if near.dashboard_id is not None and near.dashboard_id > 0:
+        user_id = getattr(user, "id", None)
+        service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
+        try:
+            dashboard = service.get_dashboard(near.dashboard_id, user_id)
+            tiles, _refused = dashboard_tiles(service, dashboard, user_id)
+        except (CatalogError, ValueError):
+            tiles, dashboard = [], None
+        read = {tile.table_id for tile in tiles if tile.table_id is not None}
+        add(read, "dashboard", getattr(dashboard, "name", None))
+    return ids, (places[0] if places else None)
 
 
-def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> set[int]:
+def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> tuple[set[int], str, str | None]:
     """The ids among ``rows`` the Catalog Reader nodes of the flow open in the person's session read: the table a node
     names by id, else by name as a run resolves it, and the tables its SQL query names; none for a flow that is not
-    open in their session, another person's included."""
+    open in their session, another person's included. With ``"flow"`` and the flow's name."""
     from flowfile_core import flow_file_handler
     from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.text_utils import is_table_reference
@@ -155,7 +189,8 @@ def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> set[int]:
     user_id = getattr(user, "id", None)
     flow = flow_file_handler.get_flow(flow_id, user_id) if user_id is not None else None
     if flow is None:
-        return set()
+        return set(), "flow", None
+    name = getattr(flow.flow_settings, "name", None) or f"Flow {flow_id}"
     service = CatalogService(SQLAlchemyCatalogRepository(db))
     ids: set[int] = set()
     for node in flow.nodes:
@@ -174,7 +209,7 @@ def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> set[int]:
         sql = getattr(settings, "sql_query", None)
         if sql:
             ids |= {r.id for r in rows if r.name and is_table_reference(r.name, sql)}
-    return ids
+    return ids, "flow", name
 
 
 def _searched(db: Any, user: Any, access: Any, question: str, limit: int) -> list[str]:
@@ -199,19 +234,23 @@ def _columns(schema_json: str | None) -> list[tuple[str, str]]:
         return []
 
 
-def menu_for(user: Any, question: str, provider: Any, near: ask.Near | None = None) -> list[Offered]:
-    """The menu for ``question``: the candidates as they may go to ``provider``'s model, those ``near`` first."""
+def menu_for(user: Any, question: str, provider: Any, near: ask.Near | None = None) -> Menu:
+    """The menu for ``question``: the candidates as they may go to ``provider``'s model, those ``near`` first, and
+    where the assistant looked first when a table from there is on it."""
     from flowfile_core.catalog.semantic.service import maybe_sync
     from flowfile_core.database.connection import get_db_context
 
     local = is_on_device(provider)
     maybe_sync()
     with get_db_context() as db:
-        tables = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES, near=near)
-        return _offered(db, user, tables, LOCAL_MAX_COLUMNS if local else MAX_COLUMNS)
+        found = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES, near=near)
+        offered = _offered(db, user, found.tables, LOCAL_MAX_COLUMNS if local else MAX_COLUMNS, found.near_ids)
+    return Menu(offered, found.place if any(o.near for o in offered) else None)
 
 
-def _offered(db: Any, user: Any, tables: list[ask.TableSource], columns: int) -> list[Offered]:
+def _offered(
+    db: Any, user: Any, tables: list[ask.TableSource], columns: int, near_ids: set[int] | frozenset[int] = frozenset()
+) -> list[Offered]:
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
     withheld = read_withheld(db, [t.id for t in tables])
@@ -225,7 +264,8 @@ def _offered(db: Any, user: Any, tables: list[ask.TableSource], columns: int) ->
         text = descriptions.get(t.id)
         named = text is not None and names_any(text, every)
         described = ask.one_line(text, ask.DESCRIPTION_CHARS) if text is not None and not named else None
-        out.append(Offered(t, described, listed[:columns], max(len(listed) - columns, 0), len(kept[t.id]), named))
+        more = max(len(listed) - columns, 0)
+        out.append(Offered(t, described, listed[:columns], more, len(kept[t.id]), named, t.id in near_ids))
     return out
 
 
@@ -263,19 +303,29 @@ def menu_text(offered: list[Offered]) -> str:
     return "\n".join(lines)
 
 
-def sent_of(offered: list[Offered]) -> record.Sent:
-    """What the menu sent: each table's names and types, its description counted as an approved fact, and the
-    descriptions left out for naming a kept-back column."""
+def sent_of(menu: Menu) -> record.Sent:
+    """What the menu sent: each table's names and types, marked ``offered`` (and ``near`` when it came from where
+    the assistant looked first), its description counted as an approved fact, the descriptions left out for naming a
+    kept-back column, and where the assistant looked first."""
     from flowfile_core.ai.chart_routes import table_source
 
     facts = {
-        "descriptions": sum(1 for o in offered if o.description),
-        "kept_back": sum(1 for o in offered if o.description_kept),
+        "descriptions": sum(1 for o in menu.offered if o.description),
+        "kept_back": sum(1 for o in menu.offered if o.description_kept),
     }
+    sources = [
+        {
+            **table_source(o.table.qualified_name or o.table.name, len(o.columns), o.kept),
+            "offered": True,
+            **({"near": True} if o.near else {}),
+        }
+        for o in menu.offered
+    ]
     return record.Sent(
         level="structure",
-        sources=[table_source(o.table.qualified_name or o.table.name, len(o.columns), o.kept) for o in offered],
+        sources=sources,
         facts={key: n for key, n in facts.items() if n},
+        looked_first=menu.looked_first,
     )
 
 

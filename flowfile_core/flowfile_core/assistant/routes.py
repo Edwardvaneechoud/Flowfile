@@ -172,7 +172,8 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     follow-up naming no source takes the followed answer's, in their stored order."""
     found = _followed(user.id, body.follows) if body.follows is not None else None
     table_ids, paths = body.table_ids, body.files
-    if found is not None and not table_ids and not paths:
+    inherited = found is not None and not table_ids and not paths
+    if found is not None and inherited:
         table_ids = [int(t["table_id"]) for t in found.tables if t.get("table_id") is not None]
         paths = [t["path"] for t in found.tables if t.get("path")]
         if not table_ids and not paths:
@@ -187,7 +188,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
             files=files,
             tables=tables,
             send_values=body.send_values,
-            follows=ask.earlier(found) if found is not None else None,
+            follows=ask.earlier(found, inherited) if found is not None else None,
             find_tables=body.find_tables,
             near=(
                 ask.Near(body.near.namespace_id, body.near.dashboard_id, body.near.flow_id)

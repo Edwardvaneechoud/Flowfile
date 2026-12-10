@@ -314,6 +314,6 @@ test.describe("Asking the data in the assistant's one chat", () => {
     await expect(card.getByTestId("answer-sentence")).toContainText("Qorvath", {
       timeout: 120_000,
     });
-    await expect(card.getByTestId("answer-checks")).toContainText(tableName);
+    await expect(card.getByTestId("sent-pill")).toContainText(tableName);
   });
 });

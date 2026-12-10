@@ -16,7 +16,8 @@ from one (:func:`flowfile_core.ai.data_rule.kept_columns`). The readers are foun
 subgraph, which the budget trims. The error's text, which can quote values, goes only when values may go and no
 column is kept back, else only its Polars exception class does, to the model and to the staged agent alike
 (:func:`flowfile_core.ai.data_rule.error_for_model`). The record's ``Sent`` says ``values`` when values may go,
-``structure`` otherwise, the flow as its one source.
+``structure`` otherwise, with the flow and the failed node as its sources, the node marked ``error`` when the error's
+text went whole.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flowfile_core.ai import data_rule, record
+from flowfile_core.ai.assist_stream import node_source
 from flowfile_core.ai.context import render_prompt_context
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
@@ -105,8 +107,12 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | 
         "columns": len(columns),
         "rows_sampled": 0,
         "columns_kept_back": len(kept),
+        "open": True,
     }
-    sent = record.Sent(level="values" if share else "structure", sources=[source], calls=["explain"])
+    failed = [node_source(n, flow) for n in ctx.snapshot.nodes if n.node_id == node_id]
+    if failed and error_sent == error:
+        failed[0]["error"] = True
+    sent = record.Sent(level="values" if share else "structure", sources=[source, *failed], calls=["explain"])
     cloud_share = data_rule.may_send_values(send_values)
     error_agent = data_rule.without_names(data_rule.error_for_model(error, cloud_share, kept), kept)
     return Failure(

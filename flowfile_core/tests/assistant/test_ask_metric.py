@@ -48,7 +48,14 @@ def test_a_whole_pick_of_an_approved_metric_is_the_answer(client, monkeypatch, w
     assert task["sent"] == {
         "level": "structure",
         "sources": [
-            {"name": world.key("orders"), "kind": "table", "columns": 5, "rows_sampled": 0, "columns_kept_back": 0}
+            {
+                "name": world.key("orders"),
+                "kind": "table",
+                "columns": 5,
+                "rows_sampled": 0,
+                "columns_kept_back": 0,
+                "used": ["amount"],
+            }
         ],
         "facts": {"metrics": ["revenue"], "descriptions": 0, "other_names": 0, "instructions": 0},
         "calls": ["metric"],
@@ -146,7 +153,16 @@ def test_a_metric_count_of_nothing_under_a_filter_falls_through_and_counts_0_nam
 
 
 def test_a_metric_by_month_reads_each_period_as_a_month_and_so_does_run_again(client, monkeypatch, world):
-    days = pl.DataFrame({"day": [date(2025, 1, 3), date(2025, 1, 20), date(2025, 2, 4)], "amount": [5.0, 7.5, 12.0]})
+    # "sum", "daily" and "order" are words of the metric and its SQL (a function, the table, a keyword), no column read
+    days = pl.DataFrame(
+        {
+            "day": [date(2025, 1, 3), date(2025, 1, 20), date(2025, 2, 4)],
+            "amount": [5.0, 7.5, 12.0],
+            "sum": [1, 2, 3],
+            "daily": [4, 5, 6],
+            "order": [7, 8, 9],
+        }
+    )
     daily_id = add_table(world, world.sales_id, "daily", days, owner_id=1)
     metric = {"kind": "metric", "table_id": daily_id, "name": "takings", "expression": "SUM(amount)"}
     _proposed(client, world.sales_id, {**metric, "time_column": "day"})
@@ -159,6 +175,8 @@ def test_a_metric_by_month_reads_each_period_as_a_month_and_so_does_run_again(cl
     assert "January 2025" in task["sentence"] and "1 January" not in task["sentence"], task["sentence"]
     assert again.status_code == 200 and again.json()["sentence"] == task["sentence"]
     assert len(recorder.calls) == 1
+    # the metric's own column and its time column under the grain, read off the metric, not the SQL
+    assert task["sent"]["sources"][0]["used"] == ["day", "amount"]
 
 
 def test_a_metric_the_code_does_not_follow_is_the_models_claim_not_a_use(client, monkeypatch, world):

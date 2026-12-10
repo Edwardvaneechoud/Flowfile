@@ -39,7 +39,7 @@ from flowfile_core.ai.autocomplete import (
 )
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import kept_columns
-from flowfile_core.ai.place_record import degraded, source, write_after
+from flowfile_core.ai.place_record import degraded, node_name, source, write_after
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -123,7 +123,7 @@ async def autocomplete_join_keys(
         provider=provider,
         sent=record.Sent(
             level="structure",
-            sources=[source(f"node {body.left_node_id}", "node"), source(f"node {body.right_node_id}", "node")],
+            sources=[source(node_name(flow.get_node(i)), "node") for i in (body.left_node_id, body.right_node_id)],
             calls=["join_keys"] * usage["calls"],
         ),
         usage=usage,

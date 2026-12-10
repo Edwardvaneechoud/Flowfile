@@ -172,6 +172,8 @@ import { useAiSettingsStore } from "./ai-settings-store";
 import { askTurnText, useAiStore, type ChatMessage } from "./ai-store";
 import { useAssistantAskStore } from "./assistant-ask-store";
 import type { AssistantTask } from "../api/assistant.api";
+import { chatTimeline } from "../features/ai/chatTimeline";
+import type { AgentEvent } from "./ai-agent-store";
 
 beforeEach(() => {
   setActivePinia(createPinia());
@@ -671,6 +673,35 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(5);
     expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(4);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows what a question with no source reads as chips, and a removed chip sends none of it", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    mockSymbols.assistantAsk.mockImplementation(async () => ({ id: "t1", status: "queued" }));
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([TABLE_CHIP]);
+    expect([store.followChips, store.findsTables]).toEqual([[], false]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How much did we sell?");
+    store.setPageContext([]);
+    // The card's table, read again by a follow-up, and the finder are both chips now.
+    expect(store.followChips).toEqual([
+      { key: "follow:table:7", label: "orders", title: "shop.sales.orders", kind: "table" },
+    ]);
+    expect(store.findsTables).toBe(true);
+
+    store.stopFollowing();
+    store.stopFinding();
+    expect([store.followChips, store.findsTables]).toEqual([[], false]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("and by region?");
+    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
   });
 
   it("holds a card's sentence back when a source kept a column back, and from the on-device model when the server's switch is off", async () => {
@@ -1462,5 +1493,59 @@ describe("useAiStore - Simple build in code mode", () => {
     const reply = store.messages[store.messages.length - 1];
     expect(reply.error).toBe("Could not generate a flow: nothing parsed");
     expect(reply.buildCode).toBeUndefined();
+  });
+});
+
+describe("useAiStore - an agent run's ending outlives its events", () => {
+  it("keeps the ending in the flow's trail and draws the run from it once its events are gone", () => {
+    const where = reactive({ fullPath: "/main/designer", name: "designer" });
+    const app = createApp({});
+    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = useAiStore();
+    const sent = {
+      level: "structure" as const,
+      sources: [
+        {
+          name: "Daily",
+          kind: "flow" as const,
+          columns: 2,
+          rows_sampled: 0,
+          columns_kept_back: 0,
+          open: true,
+        },
+      ],
+      facts: {},
+      calls: ["agent_complex"],
+    };
+    const ending = {
+      record_id: "r-1",
+      diff_id: "d-1",
+      sent,
+      answered_by: { provider: "openai", model: "m" },
+    };
+    const events: AgentEvent[] = [
+      { kind: "started", payload: {}, at: 100 },
+      { kind: "complete", payload: ending, at: 200 },
+    ];
+
+    store.keepAgentEnding(1, 200, ending);
+    store.keepAgentEnding(1, 200, ending);
+
+    // kept once, in the shown trail, never sent as a turn
+    const kept = store.messages.filter((m) => m.agentRunAt === 200);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ content: "", recordId: "r-1", agentDiffId: "d-1", sent });
+    // while the run's events are here, the run is drawn from them alone
+    const live = chatTimeline(store.messages, events);
+    expect(live.map((i) => [i.kind, i.kind === "agent_run" ? (i.ending ?? null) : null])).toEqual([
+      ["agent_run", null],
+    ]);
+    // once they are gone (a restart, another tab), the kept ending stands in for the run
+    const later = chatTimeline(store.messages, []);
+    expect(later).toHaveLength(1);
+    expect(later[0]).toMatchObject({ kind: "agent_run", events: [], ending: kept[0] });
   });
 });

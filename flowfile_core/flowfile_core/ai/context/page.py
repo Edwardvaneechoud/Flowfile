@@ -13,7 +13,10 @@ replaced by the kept-back mark. The tables an item touches are all of them, also
 stored column names are read only to mask) and those a SQL chart's query names. A row count goes only when ``values``
 (``may_send_values``) says values may go. A registered flow is said to be a flow, with the tables the catalog records
 it reads and writes, each read as the caller. A dashboard is its name, description, tabs and each chart's name with
-the table it reads, never a column of a chart or a filter.
+the table it reads, never a column of a chart or a filter. A table's description that went counts as an approved fact
+(``PageBlock.descriptions``) by the assistant's ask's rule: when it is the table's description in the semantic model's
+accepted snapshot (``SemanticModelService.snapshot(accepted_only=True)``), which glosslayer gives as the accepted
+description, else the catalog's own.
 """
 
 from __future__ import annotations
@@ -65,12 +68,13 @@ class PageContext(BaseModel):
 @dataclass
 class PageBlock:
     """The page as the chat sends it: the text, one ``Sent`` source per item described, whether a row count went,
-    and how many references were left out."""
+    how many descriptions went that count as approved facts and how many references were left out."""
 
     text: str = ""
     sources: list[dict[str, Any]] = field(default_factory=list)
     values: bool = False
     left_out: int = 0
+    descriptions: int = 0
 
     @property
     def described(self) -> bool:
@@ -82,6 +86,7 @@ class _Item:
     text: str
     source: dict[str, Any]
     values: bool = False
+    descriptions: int = 0
 
 
 @dataclass(frozen=True)
@@ -101,10 +106,12 @@ class _Reader:
         from flowfile_core.catalog.access import AccessResolver
 
         self.db = db
+        self.user = user
         self.user_id = getattr(user, "id", None)
         self.access = AccessResolver(db, user)
         self.service = CatalogService(SQLAlchemyCatalogRepository(db), access=self.access)
         self.values = values
+        self._models: dict[int, Any] = {}
 
     def table(self, table_id: int | None) -> Any | None:
         """The table as the catalog shows it to the caller, ``None`` when it is gone or not theirs to read."""
@@ -135,6 +142,25 @@ class _Reader:
 
     def may_see_namespace(self, namespace_id: int) -> bool:
         return not self.access.restricted or namespace_id in self.access.visible_namespace_ids()
+
+    def model_description(self, table: Any) -> str | None:
+        """The table's description as the assistant's ask reads it: the one in its schema's accepted semantic model
+        snapshot (the accepted description, else the catalog's own); ``None`` when that model cannot be read. Only
+        compared, never sent."""
+        from flowfile_core.catalog.semantic.service import SemanticModelService
+
+        if table.namespace_id is None:
+            return None
+        if table.namespace_id not in self._models:
+            try:
+                service = SemanticModelService(self.db, self.user, self.access)
+                self._models[table.namespace_id] = service.snapshot(table.namespace_id, accepted_only=True)[0]
+            except Exception:  # noqa: BLE001
+                logger.warning("the semantic model of namespace %s was not read", table.namespace_id, exc_info=True)
+                self._models[table.namespace_id] = None
+        snap = self._models[table.namespace_id]
+        model = snap.table(table.qualified_name or table.name) if snap is not None else None
+        return model.description if model is not None else None
 
     def table_ids_under(self, namespace_id: int) -> list[int]:
         """Every table id in a namespace and the schemas under it, readable or not; only to check a description
@@ -247,7 +273,8 @@ def _table(r: _Reader, table_id: int) -> _Item | None:
     columns = [c for c in table.schema_columns if c.name not in kept.names]
     kept_back = len(table.schema_columns) - len(columns)
     lines = [f"Table {name}" + (" (a virtual table)" if table.table_type == "virtual" else "")]
-    if description := _description(table.description, kept):
+    description = _description(table.description, kept)
+    if description:
         lines.append(f"Description: {description}")
     shown = columns[:MAX_COLUMNS]
     if shown:
@@ -257,9 +284,13 @@ def _table(r: _Reader, table_id: int) -> _Item | None:
     if kept_back:
         lines.append(f"{_plural(kept_back, 'column')} {KEPT_BACK}.")
     rows = r.values and table.row_count is not None
+    source = _source(name, "table", len(shown), kept_back)
     if rows:
         lines.append(f"Rows: {table.row_count}")
-    return _Item("\n".join(lines), _source(name, "table", len(shown), kept_back), values=rows)
+        source["row_count"] = True
+    # counted as the ask counts it: when what went is the model snapshot's description
+    counted = description is not None and _description(r.model_description(table), kept) == description
+    return _Item("\n".join(lines), source, values=rows, descriptions=int(counted))
 
 
 def _namespace(r: _Reader, namespace_id: int) -> _Item | None:
@@ -498,6 +529,7 @@ def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBloc
         sources=[item.source for item in items],
         values=any(item.values for item in items),
         left_out=left_out,
+        descriptions=sum(item.descriptions for item in items),
     )
 
 

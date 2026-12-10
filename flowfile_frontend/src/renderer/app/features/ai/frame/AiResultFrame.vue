@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// Any AI result: its waiting, error or not-set-up line, the result, what was sent and by whom, the thumbs.
+// Any AI result: its waiting, error or not-set-up line, the result, what it was given (pills) and by
+// whom, the thumbs.
 import { computed } from "vue";
 import type { AiVerdict } from "../../../api/ai.api";
 import AiNotSetUp from "./AiNotSetUp.vue";
+import SentPills from "./SentPills.vue";
 import VerdictThumbs from "./VerdictThumbs.vue";
 import { NOT_SET_UP_TEXT, aiErrorText, aiNotSetUp } from "./aiError";
 import { modelLine } from "./modelLine";
-import { sentLine, type Sent } from "./sentLine";
+import type { Sent } from "./sentLine";
 
 export type AiResultState = "waiting" | "done" | "error" | "not-set-up";
 
@@ -65,7 +67,6 @@ const errorText = computed(() =>
 );
 
 const modelText = computed(() => modelLine(props.model));
-const sentText = computed(() => (props.sent ? sentLine(props.sent) : ""));
 const hasThumbs = computed(() => Boolean(props.recordId || props.change));
 </script>
 
@@ -92,15 +93,13 @@ const hasThumbs = computed(() => Boolean(props.recordId || props.change));
     </p>
     <slot />
     <footer
-      v-if="shown === 'done' && ($slots.meta || modelText || sentText || hasThumbs)"
+      v-if="shown === 'done' && ($slots.meta || modelText || sent || hasThumbs)"
       class="ai-frame__footer"
       data-testid="ai-frame-footer"
     >
-      <div v-if="$slots.meta || modelText || sentText" class="ai-frame__meta">
+      <div v-if="$slots.meta || modelText || sent" class="ai-frame__meta">
+        <SentPills v-if="sent" :sent="sent" />
         <slot name="meta" />
-        <span v-if="sentText" class="ai-frame__sent" data-testid="ai-frame-sent">{{
-          sentText
-        }}</span>
         <span v-if="modelText" class="ai-frame__model" data-testid="ai-frame-model">{{
           modelText
         }}</span>

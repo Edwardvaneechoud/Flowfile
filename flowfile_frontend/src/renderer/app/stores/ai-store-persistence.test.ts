@@ -20,6 +20,7 @@ import {
 } from "./ai-store-persistence";
 import type { PersistedAiSettings } from "./ai-store-persistence";
 import type { ChatMessage } from "./ai-store";
+import { sentPills, type Sent } from "../features/ai/frame/sentLine";
 
 // No-flow callers (the helper's default) write through the
 // `unscoped` bucket. Legacy tests in this file all want the no-flow
@@ -133,6 +134,45 @@ describe("loadPersistedAiState", () => {
       error: null,
       askTaskId: "task-1",
     });
+  });
+
+  it("keeps a reply's pills and an agent run's ending, so they read the same after a reload", () => {
+    const storage = makeStorage();
+    const sent: Sent = {
+      level: "values",
+      sources: [
+        {
+          name: "Daily sync",
+          kind: "flow",
+          columns: 3,
+          rows_sampled: 0,
+          columns_kept_back: 0,
+          open: true,
+        },
+        { name: "Filter data", kind: "node", columns: 2, rows_sampled: 0, columns_kept_back: 0 },
+      ],
+      facts: {},
+      calls: ["chat"],
+      turns: 2,
+    };
+    const reply: ChatMessage = { id: 1, createdAt: 1, role: "assistant", content: "Hi", sent };
+    const ending: ChatMessage = {
+      id: 2,
+      createdAt: 5,
+      role: "assistant",
+      content: "",
+      agentRunAt: 5,
+      agentDiffId: "d1",
+      recordId: "r1",
+      sent: { ...sent, calls: ["agent_staged"], turns: 0 },
+    };
+    persistAiState({ messages: [reply, ending], agentModeAccepted: null }, storage);
+
+    const [again, endedAgain] = loadPersistedAiState(storage).messages;
+    expect(sentPills(again.sent!)).toEqual(sentPills(sent));
+    expect(sentPills(again.sent!).pills.map((p) => p.label)).toEqual(["This flow", "Filter data"]);
+    expect(endedAgain).toMatchObject({ agentRunAt: 5, agentDiffId: "d1", recordId: "r1" });
+    expect(sentPills(endedAgain.sent!)).toEqual(sentPills(ending.sent!));
   });
 
   it("still reads the legacy settings fields older builds wrote into the flow blob", () => {

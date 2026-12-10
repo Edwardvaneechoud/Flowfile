@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -159,7 +159,8 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
 
 @dataclass(frozen=True)
 class Followed:
-    """What a follow-up may take from the earlier task: never its result."""
+    """What a follow-up may take from the earlier task: never its result. ``picked``: the tables the assistant chose
+    for it."""
 
     task_uuid: str
     kind: str
@@ -168,6 +169,7 @@ class Followed:
     assumptions: list[str]
     code: str | None
     tables: list[dict[str, Any]]
+    picked: list[dict[str, Any]] = field(default_factory=list)
 
 
 def followed(owner_id: int, task_uuid: str) -> Followed | None:
@@ -187,6 +189,7 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
             # a metric answer's code is its SQL, no lines for a follow-up to change
             code=flow.code if flow is not None and not state.get("metric_query") else None,
             tables=json.loads(flow.tables_json or "[]") if flow is not None else [],
+            picked=list(state.get("picked") or []),
         )
 
 

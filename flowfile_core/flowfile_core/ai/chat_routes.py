@@ -19,7 +19,8 @@ any other, never a column the semantic model keeps from AI. What is on the
 person's page (``page``: a table, a schema, a registered flow, a schedule, a
 model or a dashboard) is read as the caller by
 :func:`flowfile_core.ai.context.page.describe` and sent as one more message,
-with ``prompts/chat_page.md`` joined onto the system message.
+right before the newest user turn, with ``prompts/chat_page.md`` joined onto
+the system message.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -35,8 +36,9 @@ The SSE wire format: ``event: chunk`` deltas, ``event: done`` finish
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -175,8 +177,18 @@ def _page_messages(page: PageBlock) -> list[Message]:
     return [Message(role="user", content=page.text)] if page.text else []
 
 
+def _turns_with_page(payload: list[ChatMessageInput], page: PageBlock) -> list[Message]:
+    """The conversation with the page's message right before the newest user turn, so "this" in it reads as what is
+    on the page now, whatever the earlier turns were about."""
+    turns = _to_provider_messages(payload)
+    newest = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].role == "user"), len(turns))
+    return [*turns[:newest], *_page_messages(page), *turns[newest:]]
+
+
 def _add_page_sent(sent: Sent, page: PageBlock) -> None:
-    """``sent`` with the page's items named, at ``values`` when a row count went, else at least ``structure``."""
+    """``sent`` with the page's items named, at ``values`` when a row count went, else at least ``structure``, the
+    accepted descriptions that went counted as facts, and how many items were left out."""
+    sent.left_out = page.left_out
     if not page.sources:
         return
     sent.sources = [*sent.sources, *page.sources]
@@ -184,6 +196,18 @@ def _add_page_sent(sent: Sent, page: PageBlock) -> None:
         sent.level = "values"
     elif sent.level == "nothing":
         sent.level = "structure"
+    if page.descriptions:
+        sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + page.descriptions
+
+
+def _named_nodes(body: ChatStreamRequest, ctx: Any) -> list[int | str]:
+    """The nodes a request named, whose snapshot went in place of the whole flow: its selection, else the nodes its
+    mentions resolved to, unless one of them is ``@flow``; none when it named none."""
+    if body.selected_node_ids:
+        return list(body.selected_node_ids)
+    if not body.mentions or any(r.kind == "flow" for r in ctx.resolved_mentions):
+        return []
+    return [node_id for r in ctx.resolved_mentions for node_id in r.node_ids]
 
 
 def _build_chat_messages(
@@ -199,8 +223,9 @@ def _build_chat_messages(
     ``prompts/chat_no_flow.md`` joined on, so callers without a flow keep
     working and are told the chat reads no data. Raises the 422 for a flow that is not open in
     ``current_user``'s session. In both branches the items on the page (``body.page``) the caller may
-    read go as their own message after the context, with ``prompts/chat_page.md`` joined onto the
-    system message in place of ``chat_no_flow.md``.
+    read go as their own message after the context and the earlier turns, right before the newest
+    user turn, with ``prompts/chat_page.md`` joined onto the system message in place of
+    ``chat_no_flow.md``.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
@@ -252,21 +277,19 @@ def _build_chat_messages(
         messages = [
             Message(role="system", content="\n\n".join(part for part in (ctx.system, page_rule) if part)),
             Message(role="user", content=ctx.user),
-            *_page_messages(page),
-            *_to_provider_messages(body.messages),
+            *_turns_with_page(body.messages, page),
         ]
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
-        sent = flow_sent(ctx, name=name, kind="flow", values=values, kept=kept)
+        sent = flow_sent(
+            ctx, name=name, kind="flow", values=values, kept=kept, nodes=_named_nodes(body, ctx), flow=flow
+        )
     else:
         # no flow and no table: say so, never "run the upstream node first"
         parts = (assemble_system_prompt(prompt_surface, local=is_local), page_rule or _load_prompt("chat_no_flow"))
         system_prompt = "\n\n".join(part for part in parts if part)
-        messages = [
-            Message(role="system", content=system_prompt),
-            *_page_messages(page),
-            *_to_provider_messages(body.messages),
-        ]
+        messages = [Message(role="system", content=system_prompt), *_turns_with_page(body.messages, page)]
     _add_page_sent(sent, page)
+    sent.turns = max(len(body.messages) - 1, 0)
 
     footer_override = _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
@@ -312,7 +335,8 @@ async def chat_stream(
     """
     surface = _call_surface(body.surface)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
-    messages, sent = _build_chat_messages(body, current_user, db, provider.name)
+    # the page block reads the catalog and the semantic model: off the event loop
+    messages, sent = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
     opened = record_request(
         db,
         current_user.id,
@@ -382,7 +406,7 @@ async def chat_preview(
     surface = _call_surface(body.surface)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
     prompt_surface = _resolve_prompt_surface(body.surface)
-    messages, _sent = _build_chat_messages(body, current_user, db, provider.name)
+    messages, _sent = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
 
     preview_messages: list[ChatPreviewMessage] = []
     total_chars = 0

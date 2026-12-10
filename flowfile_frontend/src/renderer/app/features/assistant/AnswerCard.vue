@@ -7,7 +7,8 @@
 // questions to ask next. An answer from an approved metric names the metric and has no model text.
 // Text a model wrote is shown as plain text, marked as the model's. An answer to a question the
 // person checked before offers that answer, run again; any finished answer can be forgotten.
-// Until its task ends the card says what is happening; it names the tables the assistant chose.
+// Until its task ends the card says what is happening; once done, the frame's pills show what it was
+// given, the tables the assistant chose and the columns the answer used among them.
 import { computed } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
@@ -21,15 +22,14 @@ import {
   checksLine,
   claimsText,
   emptyText,
-  examplesText,
   failedText,
   labelOf,
   metricText,
   noAnswerText,
   notesOf,
   numericColumns,
-  pickedText,
   rangeText,
+  sentOf,
   SHOWN_ROWS,
   topText,
   usesText,
@@ -73,14 +73,13 @@ const rowsExpired = computed(
   () => props.task.outcome === "answer" && hasFlow.value && props.task.table === null,
 );
 const uses = computed(() => (metric.value ? "" : usesText(props.task.uses)));
-const examples = computed(() => examplesText(props.task.examples_used));
 const assumptions = computed(() => (metric.value ? [] : props.task.assumptions));
 const claims = computed(() => (metric.value ? "" : claimsText(props.task.claims)));
 const notes = computed(() => notesOf(props.task));
 const failed = computed(() => props.task.status === "failed");
 const pending = computed(() => waitingText(props.task));
 const frameState = computed(() => (failed.value ? "error" : pending.value ? "waiting" : "done"));
-const picked = computed(() => pickedText(props.task.picked));
+const sent = computed(() => (props.task.status === "done" ? sentOf(props.task) : null));
 const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
 const checkedBefore = computed(() => checkedBeforeText(props.task.checked_before));
 const hint = computed(() =>
@@ -108,6 +107,7 @@ const knowledge = useAnswerKnowledge(
       :error="failed ? failedText(task) : null"
       :record-id="task.status === 'done' ? task.id : null"
       :model="model"
+      :sent="sent"
       :verdict="task.verdict?.verdict ?? null"
       :note="task.verdict?.note ?? null"
       :judged-before-rerun="task.judged_before_rerun === true"
@@ -115,7 +115,6 @@ const knowledge = useAnswerKnowledge(
       testid="answer"
       @judged="(verdict, note) => emit('judged', verdict, note)"
     >
-      <p v-if="picked" class="answer-card__uses" data-testid="answer-picked">{{ picked }}</p>
       <p v-if="failed" class="answer-card__next" data-testid="answer-next">Ask again.</p>
       <template v-else-if="task.sentence">
         <div class="answer-card__group">
@@ -176,9 +175,6 @@ const knowledge = useAnswerKnowledge(
             </p>
           </div>
           <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
-          <p v-if="examples" class="answer-card__uses" data-testid="answer-examples">
-            {{ examples }}
-          </p>
           <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
             {{ task.changed }}
           </p>

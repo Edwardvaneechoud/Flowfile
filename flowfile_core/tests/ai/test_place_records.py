@@ -119,6 +119,38 @@ def test_an_agent_run_writes_one_record_with_its_usage_and_change_and_accepting_
     assert record.read(_USER.id, complete["record_id"])["change"]["action"] == "accepted"
 
 
+def test_an_agent_runs_closing_event_carries_what_it_was_given_as_its_record_keeps_it(client, flow, monkeypatch):
+    add = ToolCall(
+        id="t1",
+        name="flowfile.graph.add_filter",
+        arguments={"filter_input": {"filter_type": "advanced", "advanced_filter": "[region]=='EU'"}},
+    )
+    monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: _Scripted((None, [add])))
+    prompt = "User: what is in here?\n\nAssistant: Regions.\n\n---\n\nUser's latest message: keep EU"
+
+    started = client.post(
+        "/ai/agent/start",
+        json={
+            "flow_id": _FLOW_ID,
+            "prompt": prompt,
+            "surface": "agent_complex",
+            "provider": "openai",
+            "selected_node_ids": [1],
+        },
+    )
+
+    assert started.status_code == 200, started.text
+    complete = _event(started.text, "complete")
+    sent = complete["sent"]
+    assert sent == record.read(_USER.id, complete["record_id"])["sent"]
+    # the open flow, the node it was started on by the name its chip shows, and the two earlier chat turns
+    assert [(s["name"], s["kind"], s.get("open", False)) for s in sent["sources"]] == [
+        (f"Flow {_FLOW_ID}", "flow", True),
+        ("Manual input", "node", False),
+    ]
+    assert sent["turns"] == 2 and sent["level"] == "structure"
+
+
 def test_a_simple_build_writes_its_record_with_the_change(client, flow, monkeypatch):
     spec = {
         "nodes": [
@@ -139,3 +171,5 @@ def test_a_simple_build_writes_its_record_with_the_change(client, flow, monkeypa
     kept = record.read(_USER.id, body["record_id"])
     assert (kept["kind"], kept["outcome"], kept["diff_id"]) == ("simple_build", "proposed", body["diff_id"])
     assert kept["usage"]["calls"] == 1 and kept["sent"]["level"] == "nothing"
+    # the reply's pills are drawn from what the response says, which is what the record keeps
+    assert body["sent"] == kept["sent"] and body["sent"]["sources"] == []
