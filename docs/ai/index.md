@@ -17,7 +17,7 @@ How a change lands depends on the feature:
 - **Stage-and-review** (the agent's `Staged` and `Single-shot full` variants, Simple build, Paste SQL or Python, Explain and fix) bundles edits into a `GraphDiff`. Nothing touches your flow until you click *Accept*; one accepted diff = one undo point. A staged code node (Polars Code, SQL Query, Python Script) shows its code in the review panel, and a changed one marks the lines that changed.
 - **Live (REPL)** applies transformations, typed-in data and reads of local files at once, runs the affected subgraph, and feeds the runtime observation back to the model. Failed steps are auto-undone. Everything else it may do goes into a change staged for review when the run ends: a code node, a catalog or connection reader, a flow output or API response, a deletion, and a read of a file that is neither on the canvas already nor named in your message.
 - **Inline ✨ actions** skip the diff layer: *Explain* is read-only, *Add description* writes straight to the node's `description` once streaming finishes, and *Regenerate code* shows the new snippet for manual copy-paste.
-- **Read-only features** (Chat, Lineage Q&A, Fix with AI, Generate Documentation, Ask your data) never change your flow.
+- **Read-only features** (Chat, its answers from your data, What's in this table?, Lineage Q&A, Fix with AI, Generate Documentation) never change your flow.
 
 The AI never adds, changes or deletes a writer, and never adds a Python Script node, on any of these paths. There is no hosted Flowfile service: bring your own key (Anthropic, OpenAI, Google, Groq, OpenRouter, or a local Ollama), or run the built-in [on-device model](providers.md#on-device-model-no-key-required) without a key. See [Provider Setup](providers.md).
 
@@ -25,13 +25,13 @@ The AI never adds, changes or deletes a writer, and never adds a Python Script n
 
 ## Feature catalog
 
-The [assistant's own features](assistant.md) (Ask your data, What's in this table?, Paste SQL or Python, Explain and fix, My answers) have a page of their own. Chat, the agent, Simple build and auto routing run in the dock's **Assistant** mode, picked in the mode select beside **Send**.
+The assistant is one chat. [Its page](assistant.md) covers the panel, how a message is sorted, questions about your data, What's in this table?, Paste SQL or Python, Explain and fix and My answers. Chat, the agent and Simple build are below; the mode select beside **Send** picks *Auto-agent*, *Chat*, *Agent* or *Simple build*.
 
 ### Chat (read-only Q&A)
 
 Make sense of a flow without touching it. Ask in plain English — *"What does node 5 do?"*, *"Why is the join producing duplicates?"*, *"Walk me through this pipeline."* The model sees the node graph, settings, and predicted schemas of the focused flow, and grounds answers in those. Chat never edits the graph.
 
-The dock's chips are the context: **This flow**, and the nodes selected on the canvas or open in the settings drawer. Removing a chip keeps it out of the next message. Adding `@flow` to a message pins the whole graph. Each chat call streams tokens over SSE with periodic keepalives so long thinking doesn't look like a hang.
+In the Designer the dock's chips are the context: **This flow**, and the nodes selected on the canvas or open in the settings drawer. On other pages the chat reads what the page's chips name ([What the chat sees of the page](assistant.md#what-the-chat-sees-of-the-page)). Removing a chip keeps it out of the next message. Adding `@flow` to a message pins the whole graph. Each chat call streams tokens over SSE with periodic keepalives so long thinking doesn't look like a hang.
 
 ### Agent (multi-step builder)
 
@@ -72,9 +72,9 @@ Once nodes are on the canvas, Simple build continues from them: the model sees t
 
 Attach the destination (a writer node) after inserting; Simple build never creates one. **Node settings** under **Settings → AI → Assistant**, **Building flows**, **Simple build** switches the model back to writing node settings as JSON, the behaviour of earlier releases.
 
-### Auto routing (chat ↔ agent)
+### Auto routing
 
-With the mode select on *Auto-agent* (default), each message hits a lightweight intent classifier first. Clear *editing* intent (*"add a filter for Q4 orders"*) auto-promotes to the Agent with a banner explaining the switch; pure questions stay in chat. The classifier runs on the **Auto: chat or agent** model under Settings → AI → Assistant, a small fast one by default. Pick *Chat* or *Agent* explicitly to bypass routing.
+With the mode select on *Auto-agent* (default) or *Chat*, a message first goes to a short model call that sorts it as chat, a change to the flow, or a question the data answers, wherever that answer can change what happens ([How a message is answered](assistant.md#how-a-message-is-answered)). In *Auto-agent*, a clear change (*"add a filter for Q4 orders"*) asked while a flow is open in the Designer auto-promotes to the Agent, with a banner explaining the switch. On a single-user install a question the data answers gets an answer card in the chat. Everything else stays chat. The call runs on the **Auto: chat or agent** model under Settings → AI → Assistant, a small fast one by default. Pick *Agent* or *Simple build* to skip it.
 
 ![Send-mode dropdown — Chat / Auto-agent / Agent](../assets/images/ai/send_mode_dropdown.png)
 
@@ -208,7 +208,7 @@ The chat history of each flow and the AI settings (models, the data switch, the 
 
 Where Flowfile runs for several people (`FLOWFILE_MODE=docker` or `server`):
 
-- The assistant's own features (Ask your data, What's in this table?, Paste SQL or Python, Explain and fix, My answers, saving a fact from an answer) are not available; the dock shows chat, Simple build and the agent.
+- The assistant does not answer from your data: a question about data is answered as chat. What's in this table?, Paste SQL or Python, Explain and fix, My answers and saving a fact from an answer are not available. The panel holds the chat, Simple build and the agent, and the chat still reads what is on the page, as you.
 - No AI record is written, so results show no **Right** / **Not right**. The AI audit log of agent tool calls and semantic-model AI calls is kept as before.
 - Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.
 - Each user's provider keys are their own.

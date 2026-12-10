@@ -25,11 +25,11 @@ Above the message box, the sources row shows what the panel takes from the page,
 
 A chip that names something you may not read is dropped, and the panel says so. A removed chip stays removed until the page changes.
 
-Beside the chips, **Add a table** opens a searchable list of the catalog tables you may read, and **Choose a file** (**Add a file** once a source is there) adds a CSV, Excel or Parquet file. A file dropped anywhere on the panel is added too; it is uploaded to your files first. A question about data reads the tables and files in this row, at most six.
+Beside the chips, **Add a table** opens a searchable list of the catalog tables you may read, and **Choose a file** (**Add a file** once a source is there) adds a CSV, Excel or Parquet file. A file dropped anywhere on the panel is added too; it is uploaded to your files first, and **Send** waits until it is. A question about data reads the tables and files in this row, at most six. The tables and files you add belong to the page you added them on: they are cleared when the page changes.
 
 ## How a message is answered
 
-In **Auto-agent** and **Chat** mode each message first goes to one short model call that sorts it:
+In **Auto-agent** and **Chat** mode a message first goes to one short model call that sorts it, where its answer can change what happens: on a single-user install, and on a server in **Auto-agent** with a flow open in the Designer and a model other than the on-device one. Anywhere else the chat answers at once.
 
 | Sorted as | What happens |
 |---|---|
@@ -37,7 +37,7 @@ In **Auto-agent** and **Chat** mode each message first goes to one short model c
 | A change to the flow | In Auto-agent, with a flow open in the Designer, the agent stages the change. Otherwise the chat answers. |
 | A question the data answers | A number, a list or rows worked out from a table or a file. The answer is a card in the chat, under your question. |
 
-That call is told which page you are on, how many things of each kind are in view (tables, schemas, dashboards, selected nodes), whether a flow is open and how many sources the row holds. It is never told a name. So "what is this?" means the table on a table's page and the dashboard on a dashboard, and on a table's page "what's in this table?" starts [What's in this table?](#whats-in-this-table). A message it cannot sort in time goes to the chat. **Agent** mode and **Simple build** skip it. It runs on the **Auto: chat or agent** model in [Settings → AI → Assistant](providers.md#the-assistant-tab).
+That call is told which page you are on, how many things of each kind are in view (tables, schemas, dashboards, selected nodes), whether a flow is open and how many sources the row holds. It is never told a name. So "what is this?" means the table on a table's page and the dashboard on a dashboard. On a table's page that question, "what is this table for?" and "what does the status column mean?" are answered by the chat, which reads the table; "what's in this table?", "describe this table" and "profile it" start [What's in this table?](#whats-in-this-table). While it sorts, the chat shows it is working and takes no second message; **Stop** ends the wait and nothing is answered. A message it cannot sort in time goes to the chat. **Agent** mode and **Simple build** skip it. It runs on the **Auto: chat or agent** model in [Settings → AI → Assistant](providers.md#the-assistant-tab).
 
 ## What the chat sees of the page
 
@@ -47,12 +47,12 @@ The chat reads the items in the page's chips, as you:
 |---|---|
 | Table | Its full name, description and up to 40 columns with their types |
 | Schema | Its path, description and the tables in it you may read (for a catalog, its schemas) |
-| Registered flow | Its name, description, schema and how its last run ended |
+| Registered flow | That it is a flow, not a table; its name, description and schema, the tables it reads and writes, and how its last run ended |
 | Schedule | The flow it runs, when it runs, whether it is on, and how its last run ended |
 | Model | Its name, version, kind and the flow that made it |
 | Dashboard | Its name, description and tabs, and each chart's name with the table it reads |
 
-It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. An item you may not read, or that is gone, is left out. The reply's footer names the items that went. A chat with no flow and nothing on the page says it was given no table, instead of asking you to run a node.
+It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. A kept-back column's name in the name of a flow, schedule, model, dashboard or chart is masked, also when the column is in a table you may not read. An item you may not read, or that is gone, is left out. The reply's footer names the items that went. A chat with no flow and nothing on the page says it was given no table, instead of asking you to run a node.
 
 ## Questions about your data
 
@@ -70,7 +70,7 @@ The question, and the choice of tables, go to the model of **Questions about dat
 
 ### An answer card in the chat
 
-Later messages in the chat send the model the answer's sentence only when data values may go to it (**Send data values** on, or the on-device model); otherwise they send one line naming the tables the answer read. The call that sorts messages is only told that the data answered.
+Later messages in the chat send the model one line naming the tables the answer read. They send the answer's sentence instead only when data values may go to that model and none of those tables had a column kept back from AI. A card from [What's in this table?](#whats-in-this-table) goes the same way: a line naming what it showed, with its summary only under the same rule. Data values may go to the on-device model whatever **Send data values** says, and to any other model when it is on; `FLOWFILE_AI_SEND_DATA=0` on the server stops them for every model. The call that sorts messages is told only that the data answered or was shown, never a name.
 
 **Stop** stops waiting for the answer and the card says so; the answer is still worked out and shows in [My answers](#my-answers). The chat keeps a card as a reference to its answer, not a copy: after a reload the answer is read again, and one that was forgotten or has expired reads "This answer is no longer kept."
 
@@ -119,7 +119,7 @@ When you ask a question again over the same sources, and you marked an earlier a
 
 ## What's in this table?
 
-With one file or table in the sources row, **What's in this table?** (or **What's in this file?**) profiles it, and its card goes into the chat; asking "what's in this table?" does the same. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as **The model wrote** and **Ask next, as the model suggests**; a click on a question asks it over that table or file.
+With one file or table in the sources row, **What's in this table?** (or **What's in this file?**) profiles it, and its card goes into the chat; asking "what's in this table?" or "describe this table" does the same. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as **The model wrote** and **Ask next, as the model suggests**; a click on a question asks it over that table or file.
 
 A column kept back from AI shows in the table with a lock and is not put in the prompt. The counts and values are kept for 24 hours.
 

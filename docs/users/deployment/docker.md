@@ -168,7 +168,7 @@ Flowfile's opt-in usage telemetry is hard-off in the bundled compose: it ships `
 
 ### AI on a server
 
-In Docker every AI feature but the assistant's own runs as on the desktop, with the providers each user sets up. The differences: Ask your data, What's in this table?, Paste SQL or Python and Explain and fix are not available, no record of AI requests is written (so results carry no Right / Not right), and only an administrator sets a provider's address or installs, starts and stops the on-device model. [What is sent, and what is kept](../../ai/index.md#on-a-server-with-several-users) has the details.
+In Docker the AI features run as on the desktop, with the providers each user sets up. The differences: the assistant answers a question about data as chat, not from the data; What's in this table?, Paste SQL or Python, Explain and fix and My answers are not available; no record of AI requests is written, so results carry no Right / Not right; and only an administrator sets a provider's address or installs, starts and stops the on-device model. [What is sent, and what is kept](../../ai/index.md#on-a-server-with-several-users) has the details.
 
 ## .env Example
 
