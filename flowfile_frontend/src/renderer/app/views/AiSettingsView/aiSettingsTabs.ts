@@ -3,7 +3,7 @@
 // Keep this file dependency-free (pure data) so it can be imported from the
 // sidebar without risking an import cycle.
 
-export const AI_SETTINGS_TAB_KEYS = ["providers", "assistant"] as const;
+export const AI_SETTINGS_TAB_KEYS = ["providers", "assistant", "history"] as const;
 
 export type AiSettingsTabKey = (typeof AI_SETTINGS_TAB_KEYS)[number];
 
@@ -31,5 +31,11 @@ export const aiSettingsTabs: AiSettingsTabDef[] = [
     key: "assistant",
     label: "Assistant",
     icon: "fa-solid fa-wand-magic-sparkles",
+  },
+  {
+    // Shown on a desktop only, where core keeps the records it lists.
+    key: "history",
+    label: "History",
+    icon: "fa-solid fa-clock-rotate-left",
   },
 ];

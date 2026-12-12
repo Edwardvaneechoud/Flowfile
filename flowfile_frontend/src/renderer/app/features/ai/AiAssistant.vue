@@ -17,7 +17,6 @@ import type { ProfileBody } from "../../api/assistant.api";
 import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
-import HistoryPanel from "../assistant/HistoryPanel.vue";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -48,12 +47,8 @@ defineSlots<{
 // History shows on a desktop, where core writes the records it lists.
 const assistantRoutes = computed(() => authService.isInDesktopMode());
 
-// History in place of the trail; opening a row there leaves the chat as it was.
-const listing = ref(false);
-
-// "What's in this table?": its card goes into the trail, which shows again.
+// "What's in this table?": its card goes into the trail.
 const profile = (source: ProfileSource): void => {
-  listing.value = false;
   void aiStore.profileFromChat(source);
 };
 
@@ -275,7 +270,6 @@ const handleSend = async (): Promise<void> => {
   if (!canSend.value) return;
   const text = composerText.value;
   composerText.value = "";
-  listing.value = false;
   exitRecallMode();
 
   // Simple build is a universal mode (local or cloud): generate a whole flow
@@ -981,12 +975,10 @@ const showStandaloneThinking = computed<boolean>(() => {
         v-if="assistantRoutes && aiSettings.hasConfiguredProvider && !isDisabledByFlag"
         type="button"
         class="ai-assistant__clear"
-        :class="{ 'is-on': listing }"
-        :aria-pressed="listing"
         aria-label="History"
-        title="History"
+        title="History, on the AI page"
         data-testid="chat-history"
-        @click="listing = !listing"
+        @click="openAiSettings('history')"
       >
         <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
       </button>
@@ -1146,10 +1138,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           </button>
         </div>
       </div>
-      <div v-if="listing" class="ai-assistant__answers">
-        <HistoryPanel @close="listing = false" />
-      </div>
-      <div v-show="!listing" ref="messageContainerRef" class="ai-assistant__messages">
+      <div ref="messageContainerRef" class="ai-assistant__messages">
         <div
           v-if="aiStore.messages.length === 0 && timelineItems.length === 0"
           class="ai-assistant__empty"
@@ -1406,15 +1395,6 @@ const showStandaloneThinking = computed<boolean>(() => {
 .ai-assistant__clear.is-on {
   border-color: var(--color-border-primary, #e2e8f0);
   color: var(--color-text-primary, #1a1a2e);
-}
-
-/* History scrolls its own list and the row it opened, so each keeps its place. */
-.ai-assistant__answers {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  padding: 4px 2px;
 }
 
 .ai-assistant__empty-heading {

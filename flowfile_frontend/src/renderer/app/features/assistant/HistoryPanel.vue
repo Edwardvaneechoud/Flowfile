@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// History: the person's answers, profiles and flow changes, newest first under day headings. A row
-// opens inside History and leaves the chat as it was; only "Continue in the chat" or a new question
-// from a card goes to the chat.
+// History, on the AI page: the person's answers, profiles and flow changes, newest first under day
+// headings. A row opens inside History and leaves the chat as it was; only "Continue in the chat" or
+// a new question from a card goes to the chat.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { listRecords, type AiVerdict, type RecordLine } from "../../api/ai.api";
 import { AssistantApi, type AskBody, type AssistantTask } from "../../api/assistant.api";
@@ -27,7 +27,7 @@ import {
 } from "./history";
 
 const emit = defineEmits<{
-  // Back to the chat, or AI is switched off and there is no list to show.
+  // Something went to the chat, or AI is switched off and there is no list to show.
   (e: "close"): void;
 }>();
 
@@ -70,7 +70,9 @@ const showMore = async (): Promise<void> => {
   }
 };
 
-const listed = computed(() => withoutAskedAgain(lines.value ?? []));
+// An answer forgotten from a card in the chat leaves the list too.
+const kept = computed(() => (lines.value ?? []).filter((l) => !askStore.forgotten.includes(l.id)));
+const listed = computed(() => withoutAskedAgain(kept.value));
 const chosen = ref<HistoryFilter>("all");
 const filters = computed(() => filtersShown(listed.value));
 const filter = computed(() => filterInForce(chosen.value, filters.value));
@@ -81,10 +83,9 @@ const busy = computed(
     aiStore.isStreaming || agentStore.status === "running" || agentStore.status === "paused_drift",
 );
 
-// The row opened in place of the list, which keeps its scroll place for the way back.
+// The row opened in place of the list; the way back shows that row again.
 const opened = ref<RecordLine | null>(null);
 const listEl = ref<HTMLElement | null>(null);
-let listScroll = 0;
 
 const taskLine = ref<string | null>(null);
 const task = computed<AssistantTask | null>(() =>
@@ -119,20 +120,19 @@ const readTask = async (id: string): Promise<void> => {
 };
 
 const openRow = (line: RecordLine): void => {
-  listScroll = listEl.value?.scrollTop ?? 0;
   opened.value = line;
   if (isAnswerKind(line.kind)) void readTask(line.id);
 };
 
-/** Back to the list at the place it was left, with the row that was opened focused. */
+/** Back to the list, with the row that was opened in view and focused. */
 const back = async (): Promise<void> => {
   const id = opened.value?.id;
   reading += 1;
   opened.value = null;
   await nextTick();
-  if (!listEl.value) return;
-  listEl.value.scrollTop = listScroll;
-  listEl.value.querySelector<HTMLElement>(`[data-row-id="${id}"]`)?.focus({ preventScroll: true });
+  const row = listEl.value?.querySelector<HTMLElement>(`[data-row-id="${id}"]`);
+  row?.scrollIntoView?.({ block: "center" });
+  row?.focus({ preventScroll: true });
 };
 
 const setVerdict = (id: string, verdict: RecordLine["verdict"]): void => {
@@ -183,17 +183,6 @@ const continueInChat = (): void => {
 <template>
   <div class="history" data-testid="history">
     <section v-show="!opened" class="history__pane">
-      <header class="history__head">
-        <span class="history__title">History</span>
-        <button
-          type="button"
-          class="history__link"
-          data-testid="history-close"
-          @click="emit('close')"
-        >
-          Back to the chat
-        </button>
-      </header>
       <div ref="listEl" class="history__scroll" data-testid="history-list">
         <p v-if="error" class="assistant-error">{{ error }}</p>
         <p v-else-if="lines === null" class="assistant-status">Loading…</p>
@@ -336,10 +325,6 @@ const continueInChat = (): void => {
   justify-content: space-between;
   color: var(--color-text-secondary);
   font-size: var(--font-size-xs);
-}
-
-.history__title {
-  font-weight: var(--font-weight-medium);
 }
 
 .history__link {

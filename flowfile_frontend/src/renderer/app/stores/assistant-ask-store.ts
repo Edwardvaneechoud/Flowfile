@@ -108,9 +108,13 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     return null;
   };
 
+  /** The answers forgotten in this window, which History leaves out of its list. */
+  const forgotten = ref<string[]>([]);
+
   /** A forgotten answer leaves every card. */
   const forgot = (id: string): void => {
     unfollow(id);
+    if (!forgotten.value.includes(id)) forgotten.value = [...forgotten.value, id];
     const rest = { ...tasks.value };
     delete rest[id];
     tasks.value = rest;
@@ -182,6 +186,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     uploading,
     pickedTables,
     forgot,
+    forgotten,
     upload,
     removeFile,
     addTable,
