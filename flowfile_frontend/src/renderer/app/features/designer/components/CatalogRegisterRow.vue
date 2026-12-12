@@ -53,6 +53,7 @@ import {
 } from "../../../types";
 import type { NamespaceTree } from "../../../types";
 import { useWritableNamespaces } from "../../../composables/useWritableNamespaces";
+import { lastSchema, rememberSchema } from "../savePlaces";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -62,6 +63,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
   (e: "update:namespaceId", value: number | null): void;
+  (e: "picked", value: number): void;
 }>();
 
 const { isWritableNamespace } = useWritableNamespaces();
@@ -82,8 +84,12 @@ const loadTree = async () => {
   try {
     tree.value = filterSelectableNamespaces(await CatalogApi.getNamespaceTree());
     if (props.namespaceId === null) {
-      const defaultNs = findDefaultSaveNamespace(tree.value, isWritableNamespace);
-      if (defaultNs) emit("update:namespaceId", defaultNs.id);
+      const last = lastSchema();
+      const start =
+        last !== null && findNamespacePath(tree.value, last).length
+          ? last
+          : (findDefaultSaveNamespace(tree.value, isWritableNamespace)?.id ?? null);
+      if (start !== null) emit("update:namespaceId", start);
     }
   } catch (err) {
     console.error("Failed to load namespace tree", err);
@@ -102,7 +108,9 @@ const chipLabel = computed(() => {
 });
 
 const handleSelect = (namespaceId: number) => {
+  rememberSchema(namespaceId);
   emit("update:namespaceId", namespaceId);
+  emit("picked", namespaceId);
   popoverRef.value?.hide();
 };
 
