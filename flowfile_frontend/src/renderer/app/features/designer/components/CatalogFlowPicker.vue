@@ -49,7 +49,7 @@
 import { ref, watch, onMounted } from "vue";
 import NamespaceTreeItem from "./NamespaceTreeItem.vue";
 import { CatalogApi } from "../../../api";
-import { filterSelectableNamespaces } from "../../../types";
+import { filterSelectableNamespaces, findNamespacePath } from "../../../types";
 import type { FlowRegistration, NamespaceTree } from "../../../types";
 import { withoutHubRows } from "../../../views/CatalogView/hubRows";
 
@@ -63,7 +63,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "update:modelValue", value: number | null): void;
   (e: "select-flow", payload: { flow: FlowRegistration; namespaceName: string | null }): void;
-  (e: "select-namespace", payload: { namespaceId: number; namespaceName: string | null }): void;
+  (
+    e: "select-namespace",
+    payload: { namespaceId: number; namespaceName: string | null; namespacePath: string | null },
+  ): void;
   (e: "flows-loaded", flows: FlowRegistration[]): void;
 }>();
 
@@ -149,9 +152,11 @@ const handleSelectNamespace = (namespaceId: number) => {
   if (props.modelValue !== null) {
     emit("update:modelValue", null);
   }
+  const path = findNamespacePath(tree.value, namespaceId);
   emit("select-namespace", {
     namespaceId,
     namespaceName: findNamespaceName(tree.value, namespaceId),
+    namespacePath: path.length ? path.join(".") : null,
   });
   loadFlows(namespaceId);
 };
@@ -185,7 +190,14 @@ const refresh = async () => {
   }
 };
 
-defineExpose({ reload: loadTree, refresh });
+/** Select a schema the tree offers, as a click on it does; false when the tree does not hold it. */
+const selectNamespace = (namespaceId: number): boolean => {
+  if (!findNamespacePath(tree.value, namespaceId).length) return false;
+  handleSelectNamespace(namespaceId);
+  return true;
+};
+
+defineExpose({ reload: loadTree, refresh, selectNamespace });
 </script>
 
 <style scoped>

@@ -2,7 +2,7 @@
 // A flow of a remote catalog (a hub row) has the page a local registered flow has: its run history, its schedules
 // with enable, disable and delete, and Favourite, each through core's own catalog route by the id its row carries.
 // It also has Run, Add schedule, a schedule's Run now and Cancel; left out for it: what needs the flow's file here.
-import { h, type FunctionalComponent } from "vue";
+import { defineComponent, h, inject, provide, type FunctionalComponent } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { flow, ns } from "../../__fixtures__/catalogTree";
@@ -71,7 +71,46 @@ vi.mock("../../components/common", () => ({
 import FlowDetailPanel from "./FlowDetailPanel.vue";
 import { useCatalogStore } from "../../stores/catalog-store";
 
+/* eslint-disable vue/one-component-per-file */
+// A select whose options are buttons: a click on one that is not disabled changes it.
+const elSelect = defineComponent({
+  inheritAttrs: false,
+  props: { modelValue: { type: Number, default: null } },
+  emits: ["change"],
+  setup(props, { attrs, slots, emit }) {
+    provide("pick", (value: number) => emit("change", value));
+    return () =>
+      h(
+        "div",
+        { "data-testid": attrs["data-testid"], "data-value": props.modelValue },
+        slots.default?.(),
+      );
+  },
+});
+const elOption = defineComponent({
+  props: {
+    label: { type: String, default: "" },
+    value: { type: Number, default: null },
+    disabled: Boolean,
+  },
+  setup(props) {
+    const pick = inject<(value: number) => void>("pick");
+    return () =>
+      h(
+        "button",
+        {
+          class: "schema-option",
+          disabled: props.disabled,
+          onClick: () => !props.disabled && pick?.(props.value as number),
+        },
+        props.label,
+      );
+  },
+});
+
 const stubs: Record<string, FunctionalComponent> = {
+  "el-select": elSelect as unknown as FunctionalComponent,
+  "el-option": elOption as unknown as FunctionalComponent,
   "el-button": element("button"),
   "el-dropdown": (_, { slots }) => h("span", slots.default?.()),
   "el-dropdown-menu": () => null,
@@ -224,6 +263,75 @@ describe("FlowDetailPanel", () => {
     expect(own).not.toHaveBeenCalled();
     (host.querySelector(".produced-item") as HTMLElement).click();
     expect(own).toHaveBeenCalledWith(31);
+  });
+
+  it("moves a local flow to another schema the person may write, and not to the one it is in", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useCatalogStore();
+    store.tree = [
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 2, name: "default", parent_id: 1, level: 1 })],
+      }),
+      ns({
+        id: 10,
+        name: "Finance",
+        children: [ns({ id: 11, name: "reports", parent_id: 10, level: 1 })],
+      }),
+    ];
+    const moved = vi.fn();
+    const host = await mountIn(FlowDetailPanel, {
+      props: { flow: flow({ id: 4, namespace_id: 2 }), artifacts: [], onMoveFlow: moved },
+      pinia,
+      stubs,
+    });
+
+    const select = host.querySelector("[data-testid='flow-schema-select']");
+    expect(select?.getAttribute("data-value")).toBe("2");
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>(".schema-option"));
+    expect(options.map((o) => text(o))).toEqual(["General / default", "Finance / reports"]);
+    options[0].click();
+    expect(moved).not.toHaveBeenCalled();
+    options[1].click();
+    expect(moved).toHaveBeenCalledWith(4, 11);
+  });
+
+  it("shows a schema the flow sits in but the person may not write as the current one, not as a target", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useCatalogStore();
+    store.tree = [
+      ns({
+        id: 1,
+        name: "General",
+        children: [ns({ id: 2, name: "default", parent_id: 1, level: 1 })],
+      }),
+      ns({
+        id: 20,
+        name: "Shared",
+        can_write: false,
+        children: [ns({ id: 21, name: "readonly", parent_id: 20, level: 1, can_write: false })],
+      }),
+    ];
+    const host = await mountIn(FlowDetailPanel, {
+      props: { flow: flow({ namespace_id: 21 }), artifacts: [] },
+      pinia,
+      stubs,
+    });
+
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>(".schema-option"));
+    expect(options.map((o) => [text(o), o.disabled])).toEqual([
+      ["Shared / readonly", true],
+      ["General / default", false],
+    ]);
+  });
+
+  it("offers a hub flow no schema to move to", async () => {
+    const { host } = await mount(hubFlow);
+
+    expect(host.querySelector("[data-testid='flow-schema']")).toBeNull();
   });
 
   it("holds the schedules and artifacts sections while they still hold another flow's", async () => {

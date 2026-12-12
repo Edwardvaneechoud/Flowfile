@@ -165,6 +165,24 @@
         <span class="meta-label">Status</span>
         <span class="meta-value" :class="statusClass">{{ statusText }}</span>
       </div>
+      <div v-if="movable" class="meta-card meta-card--wide" data-testid="flow-schema">
+        <span class="meta-label">Schema</span>
+        <el-select
+          :model-value="flow.namespace_id"
+          size="small"
+          class="schema-select"
+          data-testid="flow-schema-select"
+          @change="moveTo"
+        >
+          <el-option
+            v-for="option in schemaOptions"
+            :key="option.id"
+            :label="option.label"
+            :value="option.id"
+            :disabled="option.disabled"
+          />
+        </el-select>
+      </div>
       <div class="meta-card meta-card--wide">
         <span class="meta-label">Path</span>
         <span class="meta-value mono">{{ flow.flow_path }}</span>
@@ -394,6 +412,8 @@ import ApiEndpointPanel from "./ApiEndpointPanel.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import SharedBadge from "../../components/sharing/SharedBadge.vue";
 import { useResourceSharing } from "../../composables/useResourceSharing";
+import { useWritableNamespaces } from "../../composables/useWritableNamespaces";
+import { findNamespacePath } from "../../types";
 import { isHubRow } from "./hubRows";
 import { outsideTableTarget } from "./externalCatalog";
 
@@ -419,6 +439,7 @@ const emit = defineEmits([
   "selectExternalTable",
   "deleteFlow",
   "renameFlow",
+  "moveFlow",
   "addSchedule",
   "runFlow",
   "cancelFlowRun",
@@ -491,6 +512,28 @@ const artifactsPending = computed(() => catalogStore.flowArtifactsFlowId !== pro
 const latestSnapshotRunId = computed((): number | null =>
   catalogStore.flowRunsPageFor(props.flow.id) ? catalogStore.flowLatestSnapshotRunId : null,
 );
+
+// A flow of this machine moves between the schemas the person may write; it stays the same flow.
+const { writableSchemaNamespaces } = useWritableNamespaces();
+const movable = computed(() => !remote.value && canManage(props.flow));
+const schemaOptions = computed(() => {
+  const options = writableSchemaNamespaces.value.map((o) => ({ ...o, disabled: false }));
+  const current = props.flow.namespace_id;
+  if (current != null && !options.some((o) => o.id === current)) {
+    const path = findNamespacePath(catalogStore.tree, current);
+    options.unshift({
+      id: current,
+      label: path.length ? path.join(" / ") : `Namespace ${current}`,
+      disabled: true,
+    });
+  }
+  return options;
+});
+
+function moveTo(namespaceId: number | null | undefined) {
+  if (namespaceId == null || namespaceId === props.flow.namespace_id) return;
+  emit("moveFlow", props.flow.id, namespaceId);
+}
 
 const isEditing = ref(false);
 const editName = ref("");
@@ -715,6 +758,11 @@ async function handleDeleteSchedule(id: number) {
 
 .meta-card--wide {
   grid-column: span 2;
+}
+
+.schema-select {
+  width: 100%;
+  max-width: 320px;
 }
 
 /* Below two 180px columns a span of 2 would add a column and scroll the page sideways. */

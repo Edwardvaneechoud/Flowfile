@@ -65,6 +65,7 @@ from flowfile_core.flowfile.catalog_helpers import (
     FlowNameNamespaceCollision,
     FlowPathNamespaceCollision,
     auto_register_flow,
+    filed_outside_scratch_schemas,
     find_registration_by_name,
     find_registration_by_path,
     find_registration_by_registration_id,
@@ -543,9 +544,13 @@ def _discard_relocated_scratch_file(previous_path: str | None, new_path: str) ->
     Saving a real catalog flow under a new name is a copy, so its original file and
     registration must survive. A scratch file is not worth keeping, but its
     auto-created registration is: it stays behind reporting ``file_exists=False``,
-    which is how stale references to the old path are recognised.
+    which is how stale references to the old path are recognised. A scratch file
+    whose registration was moved into a schema of its own is a filed flow's file
+    and is kept.
     """
     if not previous_path or previous_path == new_path or not _is_scratch_flow_path(previous_path):
+        return
+    if filed_outside_scratch_schemas(previous_path):
         return
     try:
         os.unlink(previous_path)
