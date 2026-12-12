@@ -41,9 +41,14 @@ export interface NamespaceOption {
   /**
    * Whether the access the listing answers lets this person write here: owner or manage, or for a local schema no
    * access at all (unrestricted). A hub schema the hub stamped nothing on is not counted: the hub decides at run.
+   * A schema the catalog marks ``can_write: false`` is never writable, whatever its access says.
    */
   writable: boolean;
-  /** Whether the listing says this person may read here and not write: a ``use`` grant. */
+  /**
+   * Whether the listing says this person may read a hub's schema here and not write: a ``use`` grant, or
+   * ``can_write: false``. A schema of this machine's own is never read only: core decides each write, and a person
+   * who manages a table may write it in a schema they may only use.
+   */
   readOnly: boolean;
   /** Whether another catalog keeps this schema (an Iceberg REST catalog): its tables are listed live, by name. */
   keptElsewhere: boolean;
@@ -118,8 +123,9 @@ export function namespaceOptions(
         hubId: hub ? -schema.id : null,
         place: catalog.place ?? null,
         unavailableReason: unavailableReason(schema) ?? unavailableReason(catalog),
-        writable: writableBy(schema.access ?? catalog.access, hub),
-        readOnly: hub && readOnlyBy(schema.access ?? catalog.access),
+        writable: schema.can_write !== false && writableBy(schema.access ?? catalog.access, hub),
+        readOnly:
+          hub && (readOnlyBy(schema.access ?? catalog.access) || schema.can_write === false),
         keptElsewhere: !hub && !!(catalog.kept_elsewhere || schema.kept_elsewhere),
       });
     }

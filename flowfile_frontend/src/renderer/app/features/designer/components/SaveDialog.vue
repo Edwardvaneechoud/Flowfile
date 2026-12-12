@@ -93,7 +93,9 @@
             </div>
             <div v-if="!selectedRegistrationId" class="catalog-new-section">
               <div class="section-divider">
-                <span class="divider-label">Or save as new</span>
+                <span class="divider-label">{{
+                  movesFlow ? "Or move it here" : "Or save as new"
+                }}</span>
               </div>
               <div class="form-group">
                 <label>Flow name</label>
@@ -102,7 +104,25 @@
                   placeholder="my_flow"
                   @input="clearOverwriteSelection"
                 />
-                <span v-if="nameCollisionFlow" class="form-hint collision-hint">
+                <span
+                  v-if="movesFlow"
+                  class="form-hint move-hint"
+                  data-testid="save-dialog-move-hint"
+                >
+                  Moves this flow to <strong>{{ selectedNamespaceLabel }}</strong
+                  >. It stays the same flow, with its runs, schedules and file. Save a copy makes a
+                  new flow there instead.
+                </span>
+                <span
+                  v-else-if="renamesInMove"
+                  class="form-hint"
+                  data-testid="save-dialog-rename-hint"
+                >
+                  Saving under another name makes a new flow. To move this flow, keep its name
+                  <code>{{ ownRegistrationName }}</code
+                  >.
+                </span>
+                <span v-else-if="nameCollisionFlow" class="form-hint collision-hint">
                   A flow named <code>{{ nameCollisionFlow.name }}</code> already exists here.
                   <el-button text type="primary" size="small" @click="selectCollisionForOverwrite">
                     Overwrite it instead
@@ -122,8 +142,16 @@
       <div class="dialog-footer">
         <el-button @click="isVisible = false">Cancel</el-button>
         <el-button
+          v-if="shownMode === 'catalog' && movesFlow"
+          data-testid="save-dialog-copy"
+          @click="handleCatalogCopy"
+        >
+          Save a copy
+        </el-button>
+        <el-button
           v-if="shownMode === 'catalog'"
           type="primary"
+          data-testid="save-dialog-catalog-save"
           :disabled="!canSaveToCatalog"
           @click="handleCatalogSave"
         >
@@ -141,17 +169,19 @@ import FileBrowser from "../../../components/common/FileBrowser/fileBrowser.vue"
 import { FileInfo } from "../../../components/common/FileBrowser/types";
 import {
   saveFlow,
+  saveFlowSilent,
   saveFlowToCatalog,
   overwriteFlowInCatalog,
   isInternalFlowfilePath,
 } from "../../../components/layout/Header/utils";
 import { getCatalogFlowsDirectory } from "../../../api/file.api";
+import { CatalogApi } from "../../../api/catalog.api";
 import { getFlowSettings } from "../../../components/nodes/nodeLogic";
 import { ALLOWED_SAVE_EXTENSIONS } from "../../../components/common/FileBrowser/constants";
 import CatalogRegisterRow from "./CatalogRegisterRow.vue";
 import CatalogFlowPicker from "./CatalogFlowPicker.vue";
 import { useTutorialStore } from "../../../stores/tutorial-store";
-import type { FlowRegistration } from "../../../types";
+import type { FlowRegistration, FlowRegistrationUpdate } from "../../../types";
 import { catalogSaveErrorMessage } from "../../../composables/saveError";
 import { useOwnCatalog } from "../../../composables/useOwnCatalog";
 import { OWN_CATALOG_NOT_OFFERED } from "../../../views/CatalogView/hubRows";
@@ -161,8 +191,10 @@ import {
   WORKSPACE_FILE_NOTE,
 } from "../../../components/common/FileBrowser/workspaceRoots";
 import { useMultiUser } from "../../../composables/useMultiUser";
+import { useResourceSharing } from "../../../composables/useResourceSharing";
 
 const { isMultiUser } = useMultiUser();
+const { canManage } = useResourceSharing();
 
 const props = defineProps({
   visible: {
@@ -215,6 +247,7 @@ const publishInstead = () => {
 const registerInCatalog = ref(true);
 const selectedNamespaceId = ref<number | null>(null);
 const selectedNamespaceName = ref<string | null>(null);
+const selectedNamespacePath = ref<string | null>(null);
 const catalogFlowName = ref("");
 
 // Prefill for the file browser's "Create New File" input. Machine-generated
@@ -232,6 +265,9 @@ const overwriteTargetHint = ref<string>("");
 // The flow's own registration — excluded from the name-collision check so a
 // re-save under its existing name isn't reported as colliding with itself.
 const ownRegistrationId = ref<number | null>(null);
+// The schema and name of that registration, when it is filed in a schema the picker offers.
+const ownNamespaceId = ref<number | null>(null);
+const ownRegistrationName = ref<string | null>(null);
 // Flows in the currently-selected namespace — used to detect name collisions
 // before the user hits save so we can offer the overwrite shortcut.
 const namespaceFlows = ref<FlowRegistration[]>([]);
@@ -249,7 +285,10 @@ const fileBrowserRef = ref<{
   selectedFile: FileInfo | null;
 } | null>(null);
 
-const catalogPickerRef = ref<{ refresh: () => Promise<void> } | null>(null);
+const catalogPickerRef = ref<{
+  refresh: () => Promise<void>;
+  selectNamespace: (namespaceId: number) => boolean;
+} | null>(null);
 
 watch(
   () => props.visible,
@@ -283,6 +322,8 @@ const updateInitialPath = async () => {
   selectedRegistrationId.value = null;
   overwriteTargetHint.value = "";
   ownRegistrationId.value = null;
+  ownNamespaceId.value = null;
+  ownRegistrationName.value = null;
   await refreshOwnCatalog();
 
   // Re-fetch the catalog listing every open — the dialog content persists
@@ -302,6 +343,7 @@ const updateInitialPath = async () => {
   try {
     const settings = await getFlowSettings(props.flowId);
     ownRegistrationId.value = settings?.source_registration_id ?? null;
+    await selectOwnSchema();
     if (settings?.path) {
       const fileName = settings.path.split(/[/\\]/).pop() ?? "";
       let stem = fileName.replace(/\.(yaml|yml|json)$/i, "");
@@ -332,6 +374,25 @@ const updateInitialPath = async () => {
     }
   } catch (error) {
     console.error("Error getting flow settings:", error);
+  }
+};
+
+/**
+ * Start the Catalog tab on the schema the flow is filed in, so picking another one is a move. Only someone who may
+ * manage the flow can move it: for anyone else the dialog saves a new flow, as it always did.
+ */
+const selectOwnSchema = async () => {
+  const id = ownRegistrationId.value;
+  if (id === null) return;
+  try {
+    const registration = await CatalogApi.getFlow(id);
+    if (!canManage(registration)) return;
+    const namespaceId = registration.namespace_id;
+    if (namespaceId == null || !catalogPickerRef.value?.selectNamespace(namespaceId)) return;
+    ownNamespaceId.value = namespaceId;
+    ownRegistrationName.value = registration.name;
+  } catch (error) {
+    console.error("Error reading the flow's catalog registration:", error);
   }
 };
 
@@ -410,7 +471,34 @@ const canSaveToCatalog = computed(() => {
   return catalogFlowName.value.trim().length > 0 && selectedNamespaceId.value !== null;
 });
 
+const selectedNamespaceLabel = computed(
+  () => selectedNamespacePath.value || selectedNamespaceName.value || "the selected schema",
+);
+
+// A flow filed in one schema, saved into another that does not hold its name, under the same name.
+const intoOtherSchema = computed(
+  () =>
+    ownRegistrationId.value !== null &&
+    ownNamespaceId.value !== null &&
+    selectedRegistrationId.value === null &&
+    selectedNamespaceId.value !== null &&
+    selectedNamespaceId.value !== ownNamespaceId.value &&
+    nameCollisionFlow.value === null &&
+    normalizedCatalogName.value.length > 0,
+);
+
+// A move changes only the schema: the PUT carries no name and the file keeps its stem, so another name saves a new flow.
+const movesFlow = computed(
+  () => intoOtherSchema.value && normalizedCatalogName.value === ownRegistrationName.value,
+);
+
+// Another schema under another name saves a new flow, so the dialog says how to move this one instead.
+const renamesInMove = computed(() => intoOtherSchema.value && !movesFlow.value);
+
 const catalogPrimaryLabel = computed(() => {
+  if (movesFlow.value) {
+    return `Move to ${selectedNamespaceLabel.value}`;
+  }
   if (selectedRegistrationId.value !== null && overwriteTargetHint.value) {
     return `Overwrite "${overwriteTargetHint.value}"`;
   }
@@ -431,9 +519,11 @@ const handleOverwriteTargetSelected = (payload: {
 const handleNamespaceSelected = (payload: {
   namespaceId: number;
   namespaceName: string | null;
+  namespacePath?: string | null;
 }) => {
   selectedNamespaceId.value = payload.namespaceId;
   selectedNamespaceName.value = payload.namespaceName;
+  selectedNamespacePath.value = payload.namespacePath ?? null;
 };
 
 const clearOverwriteSelection = () => {
@@ -455,8 +545,57 @@ const selectCollisionForOverwrite = () => {
   overwriteTargetHint.value = `${prefix}${target.name}`;
 };
 
+const failSave = (error: any, fallback: string) => {
+  console.error("Error saving flow to catalog:", error);
+  ElMessage.error({ message: catalogSaveErrorMessage(error, fallback), duration: 5000 });
+};
+
+const handleMove = async () => {
+  const registrationId = ownRegistrationId.value as number;
+  const target = selectedNamespaceLabel.value;
+  const body: FlowRegistrationUpdate = { namespace_id: selectedNamespaceId.value };
+  try {
+    await CatalogApi.updateFlow(registrationId, body);
+  } catch (error: any) {
+    failSave(error, "Failed to move flow");
+    return;
+  }
+  ownNamespaceId.value = selectedNamespaceId.value;
+  try {
+    const savedFlowId = await saveFlowSilent(props.flowId);
+    ElMessage.success(`Flow moved to ${target}`);
+    isVisible.value = false;
+    emit("save-complete", savedFlowId || props.flowId);
+  } catch (error: any) {
+    console.error("Error saving moved flow:", error);
+    ElMessage.error({
+      message: `Flow moved to ${target}, but it was not saved. ${catalogSaveErrorMessage(error, "No reason was given.")}`,
+      duration: 5000,
+    });
+  }
+};
+
+const handleCatalogCopy = async () => {
+  try {
+    const newFlowId = await saveFlowToCatalog(
+      props.flowId,
+      catalogFlowName.value.trim(),
+      selectedNamespaceId.value as number,
+    );
+    ElMessage.success("Copy saved and registered in catalog");
+    isVisible.value = false;
+    emit("save-complete", newFlowId || props.flowId);
+  } catch (error: any) {
+    failSave(error, "Failed to save flow");
+  }
+};
+
 const handleCatalogSave = async () => {
   if (!canSaveToCatalog.value) return;
+  if (movesFlow.value) {
+    await handleMove();
+    return;
+  }
   try {
     let newFlowId: number;
     if (selectedRegistrationId.value !== null) {
@@ -573,6 +712,10 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
+}
+
+.move-hint {
+  color: var(--color-accent, #1976d2);
 }
 
 .collision-hint {
