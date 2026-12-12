@@ -26,6 +26,7 @@ import {
   checkedBeforeText,
   checksLine,
   claimsText,
+  decidedByReply,
   emptyText,
   failedText,
   labelOf,
@@ -100,7 +101,10 @@ const failed = computed(() => props.task.status === "failed");
 const pending = computed(() => waitingText(props.task));
 const frameState = computed(() => (failed.value ? "error" : pending.value ? "waiting" : "done"));
 const sent = computed(() => (props.task.status === "done" ? sentOf(props.task) : null));
-const model = computed(() => ({ provider: props.task.provider, model: props.task.model }));
+const decided = computed(() => decidedByReply(props.task));
+const model = computed(() =>
+  decided.value ? { provider: props.task.provider, model: props.task.model } : null,
+);
 const checkedBefore = computed(() => checkedBeforeText(props.task.checked_before));
 const hint = computed(() =>
   props.task.kind === "ask" && props.task.outcome === "answer" ? VERDICT_HINT : null,
@@ -155,7 +159,7 @@ const pickTable = async (table: AskTable): Promise<void> => {
       :state="frameState"
       :waiting-text="pending"
       :error="failed ? failedText(task) : null"
-      :record-id="task.status === 'done' ? task.id : null"
+      :record-id="task.status === 'done' && decided ? task.id : null"
       :model="model"
       :sent="sent"
       :verdict="task.verdict?.verdict ?? null"

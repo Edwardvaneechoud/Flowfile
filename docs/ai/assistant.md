@@ -82,7 +82,7 @@ It reads no values, so it goes whatever **Send data values** says: no rows, no r
 
 The reply names the tables that fit with a line on what each holds and their metrics; for a question about all the data it goes by catalogs and schemas. Under it, each table the reply names by its full name (at most six) shows its short name (the full name on hover), **Open**, which opens the table's page, and, on a single-user install, **Add to next question**, which adds the table to the sources row for your next question. It then reads **Added**; while the row holds six tables and files it is greyed out. The pills say how many tables the chat looked at, where it looked first and which the reply named ("Looked at 12 tables, this schema's first; chose sales and sales_by_region.", or "Looked at 12 tables." when it named none), and the words after the pills count the descriptions and metric names that went as facts from the catalog.
 
-The chat also knows what Flowfile has and where: asked whether Flowfile can build a dashboard, schedule a flow or run SQL, or where database connections are kept, it names the place in the side menu (such as **Catalog → Dashboards**, **Operate → Schedules** or **Settings → Connections**) instead of another tool.
+The chat also knows what Flowfile has and where: asked whether Flowfile can build a dashboard, schedule a flow or run SQL, or where database connections are kept, it names the place in the side menu (such as **Catalog → Dashboards**, **Operate → Schedules** or **Settings → Connections**) instead of another tool. Asked how to run a flow every day or how another system can call a flow, it gives the steps in the screen's words, starting with saving the flow in the catalog.
 
 ## Build a dashboard from the chat
 
@@ -98,7 +98,7 @@ A question the data answers reads the tables and files in the sources row. With 
 
 Every table on that list counts in that line, since its name and columns went to the model.
 
-The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next. It does the same when the first script grouped or summed and failed, and the second try only lists columns as they are, sorted or not: those rows no longer answer the question, so the card says why the first try could not, instead of showing them.
+The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next. It does the same when the first script grouped or summed and failed, and the second try only lists columns as they are, sorted or not: those rows no longer answer the question, so the card says why the first try could not, instead of showing them. When Flowfile's worker, which reads the data, cannot be reached, the card says so and asks you to check that it is running, with the worker's own message in the box below.
 
 ### When the tables do not hold the answer
 
@@ -108,7 +108,7 @@ The question, and the choice of tables, go to the model of **Questions about dat
 
 ### An answer card in the chat
 
-Later messages in the chat send the model one line naming the tables the answer read. They send the answer's sentence instead only when data values may go to that model and none of those tables had a column kept back from AI. A card from [What's in this table?](#whats-in-this-table) goes the same way: a line naming what it showed, with its summary only under the same rule. Data values may go to the on-device model whatever **Send data values** says, and to any other model when it is on; `FLOWFILE_AI_SEND_DATA=0` on the server stops them for every model. The call that sorts messages is told only that the data answered or was shown, never a name.
+Later messages in the chat send the model one line naming the tables the answer read. They send the answer's sentence instead only when data values may go to that model and none of those tables had a column kept back from AI. A card from [What's in this table?](#whats-in-this-table) goes the same way: a line naming what it showed, with its summary only under the same rule. Data values may go to the on-device model whatever **Send data values** says, and to any other model when it is on; `FLOWFILE_AI_SEND_DATA=0` on the server stops them for every model. The call that sorts messages is told only that the data answered or was shown, never a name. For a card that ended without an answer, or whose wait you stopped, later messages and that call get one line saying the data could not answer the question (or show what it holds), with no name and no reason.
 
 **Stop** stops waiting for the answer and the card says so; the answer is still worked out and shows in [History](#history). The chat keeps a card as a reference to its answer, not a copy: after a reload the answer is read again, and one that was forgotten or has expired reads "This answer is no longer kept."
 
@@ -159,6 +159,8 @@ After the pills a few words say what of them went: "Names and types", "Names, ty
 
 Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources, shown as chips above the box until you send; tables the assistant chose for the first answer stay marked **chosen**. While the sources row holds a table or file that answer did not read, or once you remove one of those chips, the message is a new question; a table it did read, such as the one on the page, keeps it a follow-up.
 
+Right after a card that could not answer, or whose wait you stopped, a message that asks for that question again ("Can you try again?") or only makes sense with it asks the card's question again with your message added, as a new card. It reads the sources a new question would; the chat shows what you typed.
+
 ### Answers from an approved metric
 
 A new question over catalog tables alone (not a follow-up) first tries the approved metrics of their [semantic model](../users/visual-editor/catalog/semantic-models.md): the model picks one metric, its groupings and filters, as the semantic model's **Ask** tab does. When that pick runs whole, it is the answer: the card says **From the approved metric** with its name, shows how the question was read ("Read as: …"), and holds no model-written code. **Open the flow** gives catalog readers feeding one SQL Query node. A pick that is not whole falls through to the code path, as if it had not been tried.
@@ -195,7 +197,7 @@ A line under the list says how long things are kept: 30 days, and an answer, pro
 
 ## Right and Not right
 
-Every AI result in Flowfile ends in the same footer: the pills of what it was given, which model answered, and **Right** / **Not right**. On an answer card:
+Every AI result in Flowfile ends in the same footer: the pills of what it was given, which model answered, and **Right** / **Not right**. A card that stopped before a model's reply could decide it (the data could not be read, the worker could not be reached, a table is kept from AI, the model could not be reached, it took too long, or there was no table to choose from) shows neither, since there is no reply to judge. On an answer card:
 
 - **Right** keeps the answer, with the flow behind it, for a year from the verdict, and makes it available as a worked example for later questions over the same sources. Up to three such answers go into a prompt.
 - **Not right** asks what was wrong (optional) and offers to save that reason as a fact. It keeps the answer a year from the verdict too.

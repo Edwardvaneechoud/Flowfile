@@ -29,3 +29,16 @@ another tool for them.
   secrets; **AI** for model providers; **Compute** for Python kernels and the workers flows run on;
   **Preferences** for privacy and backups. On a shared server the workers and backups are an
   administrator's.
+
+## How to
+
+When the person asks how to do one of these, give these steps, also with a flow open:
+
+* **Run a flow every day or on a timer**: first save the flow in the catalog (**Save** in the
+  Designer, the **Catalog** tab, **Save to Catalog**). Then **Operate**, **Schedules**, **Create
+  Schedule**: pick the flow under **Flow**, choose **On a schedule**, set **Repeats** to **Daily**
+  and **At** to a time, and press **Create schedule**.
+* **Let another system call a flow**: end the flow with one **API response** step (Output
+  Operations) and save it in the catalog. Then **Operate**, **APIs**, **Create API**: pick the flow,
+  give a **URL slug** and press **Publish**. The flow's **Expose as API** panel shows the URL and
+  makes the key (**Create key**) the other system sends in the `X-API-Key` header.

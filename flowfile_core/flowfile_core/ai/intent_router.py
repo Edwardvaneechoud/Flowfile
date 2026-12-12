@@ -148,7 +148,8 @@ class IntentClassification:
     one-sentence rationale that ends up in the frontend promotion banner
     ("Switched to Agent mode — *<reason>*. Click here to keep this as
     chat instead.") so users can see *why* their message was routed.
-    ``follow`` is true only for a ``data`` message that changes the data answer just given.
+    ``follow`` is true only for a ``data`` message that changes the data answer just given, or that asks again, or
+    only makes sense with, a data question the app could not answer.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
@@ -264,6 +265,12 @@ _LLM_SYSTEM_PROMPT = (
     "as 'and by region?', 'only for 2024' or 'now per month'. A question that "
     "stands on its own is \"follow\": false, also right after a data "
     "answer.\n\n"
+    "\"follow\" is also true with 'data' right after the app's line that the data question before it could not "
+    "be answered ('I could not answer that from the data.' or 'I could not show what the data holds.'), when the "
+    "message asks for that question again or only makes sense together with it: that question is then asked "
+    "again, with the message. A new question that stands on its own is still "
+    '"follow": false there, and a '
+    "'how do I' question is still 'chat'.\n\n"
     "A context line may come at the very end of these instructions. It says "
     "whether a flow is open and how many tables are in the chat's context. It "
     "never names a table or a column.\n\n"
@@ -295,6 +302,11 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"how many customers do we have?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
     "   \"reason\": \"a new question for the data, not a change to the last answer\"}\n\n"
+    'user: "Which product sold best in May?"\n'
+    'A: "I could not answer that from the data."\n'
+    'user: "could you have another go?"\n'
+    '→ {"kind": "data", "confidence": 0.85, "follow": true,\n'
+    '   "reason": "asks for the data question before it again, which could not be answered"}\n\n'
     "The full reply shape is: "
     '{"kind": "build" | "chat" | "ambiguous" | "data", '
     '"confidence": <float in [0, 1]>, '

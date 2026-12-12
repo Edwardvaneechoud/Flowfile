@@ -7,7 +7,7 @@
    compute backend. It holds the row count and, per column, how many rows are empty, how many different values there
    are, the range of a number or date column, the commonest values seen more than once, and for a text column how
    many values match each of :data:`DATE_LAYOUTS`. Core collects nothing. A read the sandbox's clock stops abstains
-   with ``timeout``.
+   with ``timeout``, one the compute backend could not be reached for with ``worker_unreachable``.
 3. :func:`flags` says by rule what looks off: a column empty in at least half the rows, one holding one value only,
    dates written in more than one layout, a likely key whose values repeat. A table whose semantic model names a key
    (its primary key, else its columns with the role key) has those as its likely keys; otherwise they are guessed
@@ -161,7 +161,8 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     planned = _Plan()
     result = await asyncio.to_thread(sandbox.run, f"{ask.IMPORT}\n{source.line}\n", user.id, rows=1, plan=planned)
     if result.rows is None or result.rows.height != 1 or planned.schema is None:
-        return p.abstain("timeout" if result.stopped else "source_unreadable", result.refusal or result.error)
+        unread = "worker_unreachable" if result.unreachable else "source_unreadable"
+        return p.abstain("timeout" if result.stopped else unread, result.refusal or result.error)
     row = result.rows.row(0, named=True)
     withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables])
     kept = set(withheld.names(request.table.id, planned.schema.names())) if request.table is not None else set()

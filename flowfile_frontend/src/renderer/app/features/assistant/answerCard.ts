@@ -186,6 +186,26 @@ export function pickerOrder<T extends { name: string; schemaId: number | null }>
   return [...rows].sort((a, b) => leads(a) - leads(b) || a.name.localeCompare(b.name));
 }
 
+/** Endings no model reply decided, so there is no reply to judge. */
+const NOT_DECIDED_BY_A_REPLY = new Set([
+  "worker_unreachable",
+  "source_unreadable",
+  "kept_from_ai",
+  "model_unavailable",
+  "timeout",
+]);
+
+/**
+ * Whether a model's reply decided how the card ended: an answer, or a reason the reply gave. A card
+ * that ended for any other reason, a profile whose summary never came included, says neither who
+ * answered nor "Was this right?". No table found is the model's empty pick only when a model call was
+ * made; with none the finder had no table to offer it.
+ */
+export const decidedByReply = (task: Pick<AssistantTask, "reason" | "usage">): boolean => {
+  if (task.reason === "no_table_found") return (task.usage?.calls ?? 0) > 0;
+  return !task.reason || !NOT_DECIDED_BY_A_REPLY.has(task.reason);
+};
+
 /** Why there is no answer, in one sentence: core's own, else one for a time-out. */
 export const noAnswerText = (task: AssistantTask): string =>
   task.message ??

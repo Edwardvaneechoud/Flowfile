@@ -9,6 +9,7 @@ import {
   checkedBeforeText,
   checksLine,
   claimsText,
+  decidedByReply,
   notesOf,
   numericColumns,
   pickerOrder,
@@ -207,6 +208,36 @@ describe("askBack", () => {
       answer({ outcome: "abstain", reason: "model_cannot", sentence: null, tables: more });
     expect(askBack(read(tables), 6)).not.toBeNull();
     expect(askBack(read([...tables, { path: "/data/sales.csv" }]), 6)).toBeNull();
+  });
+});
+
+describe("decidedByReply", () => {
+  it("names no model and asks no verdict for an ending no model reply decided", () => {
+    const ended = (reason: string) => answer({ outcome: "abstain", reason, sentence: null });
+    for (const reason of [
+      "worker_unreachable",
+      "source_unreadable",
+      "kept_from_ai",
+      "model_unavailable",
+      "timeout",
+    ]) {
+      expect(decidedByReply(ended(reason)), reason).toBe(false);
+    }
+    for (const reason of ["model_cannot", "no_code", "not_built", "run_failed"]) {
+      expect(decidedByReply(ended(reason)), reason).toBe(true);
+    }
+    expect(decidedByReply(answer({ outcome: "refused", reason: "sandbox_refused" }))).toBe(true);
+    expect(decidedByReply(answer({ reason: null }))).toBe(true);
+    // a profile keeps code's columns, but no model reply wrote its missing summary
+    for (const reason of ["timeout", "kept_from_ai", "model_unavailable"]) {
+      expect(decidedByReply(answer({ kind: "profile", reason })), reason).toBe(false);
+    }
+    expect(decidedByReply(answer({ kind: "profile", reason: "no_summary" }))).toBe(true);
+    // no table found is the model's pick only when the model was asked; an empty menu asks none
+    const notFound = (calls: number) =>
+      answer({ outcome: "abstain", reason: "no_table_found", usage: { calls } });
+    expect(decidedByReply(notFound(1))).toBe(true);
+    expect(decidedByReply(notFound(0))).toBe(false);
   });
 });
 

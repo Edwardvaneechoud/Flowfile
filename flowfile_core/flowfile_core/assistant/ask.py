@@ -7,7 +7,8 @@
 2. Each source is read once in the sandbox, for its column types and, when ``may_send_values`` allows it (the person's
    switch, left out meaning no, and ``send_data_allowed()``; the on-device model needs no yes from the person), up to
    :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters). A source the sandbox
-   cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``.
+   cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
+   because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -48,8 +49,9 @@
    reading that piece makes counts, 0 is the answer and an ``empty`` note names the step; anything else is
    ``no_rows_match``. A ``count()`` of the last aggregate over a column empty in some of the rows it reads skips empty
    values (``count_skips_empty``, one repair round), unless the question names that column: then it runs with a
-   ``rows`` note saying what it counted. A run the sandbox's clock stopped ends with ``timeout``, also without a
-   repair round. :func:`rerun` judges a run the same way (:func:`_judge`).
+   ``rows`` note saying what it counted. A run the sandbox's clock stopped ends with ``timeout``, and one the compute
+   backend could not be reached for with ``worker_unreachable``, both also without a repair round. :func:`rerun`
+   judges a run the same way (:func:`_judge`).
 7. :func:`render.render` writes the sentence from the result rows, after the last model call, and code writes its own
    ``notes`` beside it (:func:`_code_notes`, kinds in ``contract.NOTE_KINDS``), also when the rows are kept without a
    sentence: the sheet read of a workbook with more than one, rows cut before an aggregate, how many rows a sorted
@@ -155,6 +157,10 @@ REASONS: dict[str, tuple[str, str]] = {
     "source_unreadable": (
         "A file or table could not be read.",
         "Check that the file opens in Flowfile, or ask about another.",
+    ),
+    "worker_unreachable": (
+        "Flowfile's worker, which reads the data, could not be reached.",
+        "Check that it is running, then ask again.",
     ),
     "kept_from_ai": (
         "A table is kept from AI by its confidentiality.",
@@ -504,7 +510,8 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
-            return o.abstain("timeout" if probe.stopped else "source_unreadable", probe.refusal or probe.error)
+            unread = "worker_unreachable" if probe.unreachable else "source_unreadable"
+            return o.abstain("timeout" if probe.stopped else unread, probe.refusal or probe.error)
         _list_columns(s, probe.rows, withheld, share)
     about = await asyncio.to_thread(_semantic_facts, user, sources)
     header = "\n".join([IMPORT, *(s.line for s in sources)])
@@ -586,7 +593,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
                 if _period_unsaid(request.question, part):
                     o.notes.append(_note("period", _period_line(part, dated)))
                 return o
-            if failure in ("no_rows_match", "timeout"):
+            if failure in ("no_rows_match", "timeout", "worker_unreachable"):
                 # the code ran as asked; a repair could only change the question or run as long again
                 return o.abstain(failure, o.detail)
             first = (part, failure, o.detail)
@@ -1155,6 +1162,8 @@ def _judge(
     (:meth:`_Lineage.left_empty`), so either runs with a ``rows`` note saying what it counted."""
     if result.stopped:
         return "timeout", result.refusal, None, []
+    if result.unreachable:
+        return "worker_unreachable", result.error, None, []
     if result.refusal:
         return "sandbox_refused", result.refusal, None, []
     if result.error:

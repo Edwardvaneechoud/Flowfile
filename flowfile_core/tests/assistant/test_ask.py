@@ -31,8 +31,9 @@ from flowfile_core.ai import record
 from flowfile_core.assistant import ask, routes, sandbox
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
+from flowfile_core.flowfile.execution import registry
 from tests.ai.fake_providers import LitellmRecorder, ScriptedProvider, fake_litellm
-from tests.conftest import _client_as
+from tests.conftest import _client_as, closed_url
 from tests.semantic.world import build_world, drop_world, say
 
 SALES = pl.DataFrame(
@@ -308,6 +309,34 @@ def test_a_run_the_sandbox_clock_stops_is_a_timeout_with_no_repair_round(client,
 
     assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "timeout", None)
     assert "was stopped" in task["detail"] and len(recorder.calls) == 1
+
+
+def test_a_worker_that_cannot_be_reached_ends_an_ask_and_a_profile_with_a_reason_of_its_own(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    recorder = fake_litellm(monkeypatch, [GOOD, GOOD])
+    worker, run = registry.backend(registry.WORKER_BACKEND_ID), sandbox.run
+
+    def worker_gone_once_the_model_writes(code, user_id, **kwargs):
+        if "answer =" in code:
+            monkeypatch.setattr(worker, "url", closed_url())
+        return run(code, user_id, **kwargs)
+
+    monkeypatch.setattr(sandbox, "run", worker_gone_once_the_model_writes)
+    headline = "Flowfile's worker, which reads the data, could not be reached."
+
+    # the first ask's model flow meets the closed worker, the second ask's source read before any model call
+    asked = [_ask(client, question="Which city sold the most?", files=[str(path)]) for _ in range(2)]
+    started = client.post("/ai/assistant/profile", json={"provider": "openai", "file": str(path)})
+    profiled = client.get(f"/ai/assistant/tasks/{started.json()['id']}").json()
+
+    for task in [*asked, profiled]:
+        assert (task["outcome"], task["reason"], task["sentence"]) == ("abstain", "worker_unreachable", None)
+        assert (task["message"], task["next_step"]) == (headline, "Check that it is running, then ask again.")
+        assert "Could not reach the worker" in task["detail"]
+    assert len(recorder.calls) == 1
 
 
 def test_run_again_writes_the_sentence_from_todays_rows_without_a_model_call(client, monkeypatch, tmp_path, new_user):

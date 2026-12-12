@@ -37,6 +37,7 @@ from flowfile_core.ai import node_policy
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.auth import sharing
 from flowfile_core.flowfile.execution import registry
+from flowfile_core.flowfile.execution.errors import ComputeUnavailable
 from flowfile_core.flowfile.execution.protocol import ComputeBackend, JobHandle
 from flowfile_core.flowfile.flow_data_engine.bounded import capped_rows
 from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -80,9 +81,10 @@ class SandboxResult:
     ``rows`` holds at most the rows asked for and ``truncated`` says the result had more. ``refusal`` says why the
     code was not run or was stopped (a refused call, node type, file or table, too many nodes, the wall clock),
     ``error`` why it did not build or failed while it ran; ``line`` is the line of the code either names, when known.
-    ``stopped`` is set with the refusal when the wall clock stopped the run or the read. ``flowfile_data`` is the
-    built payload, set once it passed the payload check (also when the run then failed), and ``node_id`` the node the
-    rows were read from.
+    ``stopped`` is set with the refusal when the wall clock stopped the run or the read. ``unreachable`` is set with
+    the error when the run or the read failed because the compute backend could not be reached (a node's
+    ``compute_error`` or the read's error is ``ComputeUnavailable``). ``flowfile_data`` is the built payload, set once
+    it passed the payload check (also when the run then failed), and ``node_id`` the node the rows were read from.
     """
 
     rows: pl.DataFrame | None = None
@@ -93,6 +95,7 @@ class SandboxResult:
     node_id: int | None = None
     flowfile_data: dict[str, Any] | None = None
     stopped: bool = False
+    unreachable: bool = False
 
 
 def run(
@@ -242,7 +245,10 @@ def _run_graph(
                         return stopped
                     failed = next((step for step in outcome.node_step_result if step.success is False), None)
                     if failed is not None or not outcome.success:
-                        return SandboxResult(error=failed.error if failed is not None else "The run did not finish")
+                        return SandboxResult(
+                            error=failed.error if failed is not None else "The run did not finish",
+                            unreachable=failed is not None and failed.compute_error == ComputeUnavailable.__name__,
+                        )
                     node = graph.get_node(node_id)
                     engine = node.get_resulting_data()
                     ref = node.results.result_ref
@@ -261,5 +267,5 @@ def _run_graph(
     except Exception as exc:
         if clock is not None and clock.fired:
             return stopped
-        return SandboxResult(error=str(exc) or type(exc).__name__)
+        return SandboxResult(error=str(exc) or type(exc).__name__, unreachable=isinstance(exc, ComputeUnavailable))
     return SandboxResult(rows=pl.from_arrow(table), truncated=truncated)

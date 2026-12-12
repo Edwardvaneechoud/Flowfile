@@ -727,6 +727,103 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
   });
 
+  // Every ask ends without an answer, its task holding the question as it was asked.
+  const askNeverAnswered = (): void => {
+    const asked: Record<string, string> = {};
+    let started = 0;
+    mockSymbols.assistantAsk.mockImplementation(async (body: { question: string }) => {
+      const id = `t${++started}`;
+      asked[id] = body.question;
+      return { id, status: "queued" };
+    });
+    mockSymbols.assistantTask.mockImplementation(
+      async (id: string) =>
+        ({
+          ...answered(id),
+          outcome: "abstain",
+          sentence: null,
+          question: asked[id],
+        }) as AssistantTask,
+    );
+  };
+
+  it("asks the earlier question again when the router says a message follows a card that ended without an answer", async () => {
+    mockSymbols.desktop.on = true;
+    askNeverAnswered();
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("What region has done the most sales?");
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("Can you try again?");
+    expect(JSON.stringify(mockSymbols.routeMessage.mock.calls[1][0].history)).toContain(
+      "I could not answer that from the data.",
+    );
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "What region has done the most sales?\nCan you try again?",
+      files: [],
+      table_ids: [],
+      follows: null,
+      find_tables: true,
+    });
+    expect(store.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+      "What region has done the most sales?",
+      "Can you try again?",
+    ]);
+
+    // the retried card ends without an answer too: the next retry asks that card's question again
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("Can you try again?");
+    expect(mockSymbols.assistantAsk.mock.calls[2][0].question).toBe(
+      "What region has done the most sales?\nCan you try again?\nCan you try again?",
+    );
+  });
+
+  it("asks a card's own question again after a card that shows its question ended without an answer", async () => {
+    mockSymbols.desktop.on = true;
+    askNeverAnswered();
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "What region has done the most sales?" },
+    ];
+    // asked again with a picked table: the person's message above is not this card's question
+    await store.askFromCard({
+      question: "Which region sold the most?",
+      files: [],
+      table_ids: [8],
+      send_values: false,
+      provider: "openai",
+      model: null,
+    } as never);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("try again");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "Which region sold the most?\ntry again",
+      follows: null,
+      find_tables: true,
+    });
+  });
+
+  it("sends a message the router does not mark follow on its own after a card that ended without an answer", async () => {
+    mockSymbols.desktop.on = true;
+    askNeverAnswered();
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("What region has done the most sales?");
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Can you try again?");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "Can you try again?",
+      follows: null,
+      find_tables: true,
+    });
+  });
+
   it("shows what a question with no source reads as chips, and a removed chip sends none of it", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {

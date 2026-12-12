@@ -128,6 +128,9 @@ const ANSWER_READING = "Reading the answer…";
 // What the router reads for an answer or a profile: never a table, a column or a value.
 const ANSWERED_FROM_DATA = "I answered that from the data.";
 const PROFILED_DATA = "I showed what the data holds.";
+// What later requests and the router read for a card that ended without an answer: no name, no reason.
+const NOT_ANSWERED = "I could not answer that from the data.";
+const NOT_PROFILED = "I could not show what the data holds.";
 // What the agent is told after the person's words when a question about the data adds steps instead.
 export const DATA_QUESTION_NOTE =
   "The user asked a question about the data. Add the steps to this flow that work out the answer, " +
@@ -240,18 +243,33 @@ const keptNoColumnBack = (task: AssistantTask): boolean => {
 };
 
 /**
+ * Whether a card's ask or profile ended without an answer: it failed, abstained or was refused, or the
+ * person stopped the wait (`stopped`); not one still running.
+ */
+const endedWithoutAnswer = (task: AssistantTask, stopped: boolean): boolean =>
+  (task.kind === "ask" || task.kind === "profile") &&
+  !(task.status === "done" && task.outcome === "answer") &&
+  (taskEnded(task) || stopped);
+
+/**
  * What a later request sends for a card: one value-free line naming the tables it read, and the
  * answer's sentence or the profile's summary instead of it only when values may go to that model and
- * no source kept a column back; to the router a line with no name. Nothing for a card without one.
+ * no source kept a column back; to the router a line with no name. A card that ended without an
+ * answer (`endedWithoutAnswer`) leaves one line with no name, no reason and no error, for both.
+ * Nothing for a card still running or without a task.
  */
 export function askTurnText(
   task: AssistantTask | undefined,
   mayCarryValues: boolean,
   forRouter: boolean,
+  stopped = false,
 ): string {
-  if (!task || task.status !== "done" || task.outcome !== "answer") return "";
-  if (task.kind !== "ask" && task.kind !== "profile") return "";
+  if (!task || (task.kind !== "ask" && task.kind !== "profile")) return "";
   const answer = task.kind === "ask";
+  if (task.status !== "done" || task.outcome !== "answer") {
+    if (!endedWithoutAnswer(task, stopped)) return "";
+    return answer ? NOT_ANSWERED : NOT_PROFILED;
+  }
   if (forRouter) return answer ? ANSWERED_FROM_DATA : PROFILED_DATA;
   const withValues = mayCarryValues && keptNoColumnBack(task);
   const names = task.tables.flatMap((t) => (t.name ? [t.name] : [])).join(", ");
@@ -966,7 +984,12 @@ export const useAiStore = defineStore("ai", () => {
         continue;
       }
       const content = isCard
-        ? askTurnText(m.askTaskId ? asks.tasks[m.askTaskId] : undefined, mayCarryValues, forRouter)
+        ? askTurnText(
+            m.askTaskId ? asks.tasks[m.askTaskId] : undefined,
+            mayCarryValues,
+            forRouter,
+            _waitStopped(m),
+          )
         : _wireText(m);
       if (content.trim().length > 0) turns.push({ role: m.role, content });
     }
@@ -975,6 +998,17 @@ export const useAiStore = defineStore("ai", () => {
 
   /** What a request sends for a turn: the app's short text where it showed more. */
   const _wireText = (m: ChatMessage): string => m.wireContent ?? m.content;
+
+  /** Whether the person stopped waiting for a card's task. */
+  const _waitStopped = (m: ChatMessage): boolean =>
+    !!m.askTaskId && askLines.value[m.askTaskId] === ANSWER_STOPPED;
+
+  /** Whether a message is a card whose task ended without an answer. */
+  const _cardUnanswered = (m: ChatMessage | undefined): boolean => {
+    if (!m?.askTaskId) return false;
+    const task = asks.tasks[m.askTaskId];
+    return !!task && endedWithoutAnswer(task, _waitStopped(m));
+  };
 
   // Open a chat stream for the *current* tail of `messages` (no extra
   // user message push). Used by both ``sendMessage`` (after pushing
@@ -1325,8 +1359,11 @@ export const useAiStore = defineStore("ai", () => {
    * follows the card before it (`_followedCard`), else reads the files and tables in the sources, else,
    * with the flow chip in the row, the tables the flow's Read from Catalog steps read, else lets the
    * assistant find a table, first near the page's schema, dashboard or open flow. A
-   * follow-up names no source: core takes the followed answer's. False when there is no model for
-   * the ask, or when "Any table" was removed outside a flow, so the chat answers instead.
+   * follow-up names no source: core takes the followed answer's. A follow right after a card that
+   * ended without an answer asks that card's question again, as it was asked, with this message
+   * (`_withEarlierQuestion`), since the ask reads no chat; for a card with no question of its own, the
+   * person's message above it, unless no bubble above shows its question. False when there is no
+   * model for the ask, or when "Any table" was removed outside a flow, so the chat answers instead.
    */
   const _askFromChat = async (
     text: string,
@@ -1337,6 +1374,14 @@ export const useAiStore = defineStore("ai", () => {
     if (provider === null) return false;
     const sources = chatSources.value;
     const followed = _followedCard(follow, previous);
+    const retried = follow && followed === null && _cardUnanswered(previous);
+    const question = retried
+      ? _withEarlierQuestion(
+          text,
+          previous?.askShowsQuestion ? -1 : messages.value.findIndex((m) => m.id === previous?.id),
+          previous?.askTaskId ? asks.tasks[previous.askTaskId]?.question : null,
+        )
+      : text;
     const noneNamed =
       followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
     // its chip removed, the chat answers instead; the flow chip stands for the tables the flow reads
@@ -1346,7 +1391,7 @@ export const useAiStore = defineStore("ai", () => {
     const findTables = noneNamed && flowTables.length === 0;
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
-      question: text,
+      question,
       ...(followed ? { files: [], table_ids: [] } : sources),
       ...(flowTables.length > 0 ? { files: [], table_ids: flowTables } : {}),
       send_values,
@@ -1425,23 +1470,32 @@ export const useAiStore = defineStore("ai", () => {
     });
   };
 
+  /** The person's words in a message, without a mode's mark. */
+  const _personWords = (m: ChatMessage): string => _wireText(m).replace(MODE_MARK, "").trim();
+
   /**
-   * The question a run for a question about the data worked on, for an ask, which reads no chat: the
-   * person's words after their message before them, which the run was given too, so a follow-up such
-   * as "But I mean in the input?" still says what it is about. The app's accept and reject lines are
-   * not the person's. The words alone when nothing comes before them, when that says the same, or
-   * when the two do not fit in one question.
+   * A question for an ask, which reads no chat: `asked` (a card's own question, as it was asked), else
+   * the person's message before position `at` in the trail (none for a negative `at`), then
+   * `question`, so a follow-up such as "But I mean in the input?" or "Can you try again?" still says
+   * what it is about. The app's accept and reject lines are not the person's. The words alone when
+   * nothing comes before them, when that says the same, or when the two do not fit in one question.
    */
-  const _tablesQuestion = (messageId: number): string => {
-    const at = messages.value.findIndex((m) => m.id === messageId);
-    if (at < 0) return "";
-    const words = (m: ChatMessage): string => _wireText(m).replace(MODE_MARK, "").trim();
-    const question = words(messages.value[at]);
-    const before = messages.value
-      .slice(0, at)
-      .reverse()
-      .find((m) => m.role === "user" && words(m) !== "" && !DECISION_LINE.test(words(m)));
-    const earlier = before ? words(before) : "";
+  const _withEarlierQuestion = (
+    question: string,
+    at: number,
+    asked: string | null = null,
+  ): string => {
+    const before =
+      at < 0
+        ? undefined
+        : messages.value
+            .slice(0, at)
+            .reverse()
+            .find(
+              (m) =>
+                m.role === "user" && _personWords(m) !== "" && !DECISION_LINE.test(_personWords(m)),
+            );
+    const earlier = asked?.trim() || (before ? _personWords(before) : "");
     if (
       !earlier ||
       earlier.toLowerCase() === question.toLowerCase() ||
@@ -1450,6 +1504,14 @@ export const useAiStore = defineStore("ai", () => {
       return question;
     }
     return `${earlier}\n${question}`;
+  };
+
+  /** The question a run for a question about the data worked on: its message's words after the
+   * person's message before them (`_withEarlierQuestion`), which the run was given too. */
+  const _tablesQuestion = (messageId: number): string => {
+    const at = messages.value.findIndex((m) => m.id === messageId);
+    if (at < 0) return "";
+    return _withEarlierQuestion(_personWords(messages.value[at]), at);
   };
 
   /**
