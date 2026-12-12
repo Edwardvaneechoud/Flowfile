@@ -49,6 +49,7 @@ RESOURCE_REGISTRY: dict[str, ResourceSpec] = {
     "database_connection": ResourceSpec(db_models.DatabaseConnection, "user_id", "database connection"),
     "cloud_connection": ResourceSpec(db_models.CloudStorageConnection, "user_id", "cloud storage connection"),
     "ga_connection": ResourceSpec(db_models.GoogleAnalyticsConnection, "user_id", "Google Analytics connection"),
+    "sharepoint_connection": ResourceSpec(db_models.SharePointConnection, "user_id", "SharePoint connection"),
     "kafka_connection": ResourceSpec(db_models.KafkaConnection, "user_id", "Kafka connection"),
     "catalog_namespace": ResourceSpec(db_models.CatalogNamespace, "owner_id", "namespace"),
     "catalog_table": ResourceSpec(db_models.CatalogTable, "owner_id", "table"),
@@ -103,6 +104,8 @@ PERSONAL_CONNECTION_MESSAGE = (
 
 def is_personal_connection(db: Session, resource_type: str, resource_id: int) -> bool:
     """Whether a resource may never be shared: a database connection signed in through the browser."""
+    if resource_type == "sharepoint_connection":
+        return db.query(db_models.SharePointConnection.auth_method).filter_by(id=resource_id).scalar() == "delegated"
     if resource_type != "database_connection":
         return False
     method = (
@@ -482,9 +485,7 @@ def _register_grant_cleanup_backstop() -> None:
 
         def _on_delete(mapper, connection, target, _resource_type=resource_type):
             connection.execute(
-                grants.delete()
-                .where(grants.c.resource_type == _resource_type)
-                .where(grants.c.resource_id == target.id)
+                grants.delete().where(grants.c.resource_type == _resource_type).where(grants.c.resource_id == target.id)
             )
 
         event.listen(spec.model, "after_delete", _on_delete)

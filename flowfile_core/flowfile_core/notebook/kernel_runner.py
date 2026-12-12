@@ -454,6 +454,12 @@ def _run_lineage(flow, node, kernel_id: str) -> None:
     from flowfile_core.routes.routes import _resolve_node_kernel_id
 
     lineage = {node.node_id, *flow._get_upstream_node_ids(node.node_id)}
+    if any(
+        (upstream := flow.get_node(node_id)) is not None
+        and upstream.node_type in {"sharepoint_reader", "sharepoint_writer"}
+        for node_id in lineage
+    ):
+        raise HTTPException(409, "Run the SharePoint nodes on the canvas before collecting their results in a cell.")
     running = "The flow is running on the canvas; run the cell again when it has finished"
     if flow.flow_settings.is_running:
         raise HTTPException(409, running)

@@ -1,6 +1,7 @@
 """Connection-backed sources and sinks fetched on the worker: database, Kafka, Google Analytics, REST."""
 
 import threading
+from dataclasses import replace
 
 from fastapi.exceptions import HTTPException
 
@@ -22,6 +23,8 @@ from flowfile_core.flowfile.execution.payloads import (
     GoogleAnalyticsReadPayload,
     KafkaReadPayload,
     RestApiReadPayload,
+    SharePointReadPayload,
+    SharePointWritePayload,
     op_payload,
 )
 from flowfile_core.flowfile.execution.protocol import ComputeBackend, OperationKind, ResultRef
@@ -34,6 +37,7 @@ from flowfile_core.flowfile.flow_graph._root import root
 from flowfile_core.flowfile.flow_graph.history import with_history_capture
 from flowfile_core.flowfile.flow_node.flow_node import (
     FlowNode,
+    run_operation,
 )
 from flowfile_core.flowfile.sources.external_sources.google_analytics_source import derive_schema
 from flowfile_core.flowfile.sources.external_sources.rest_api_source import (
@@ -171,6 +175,33 @@ def _kafka_consumer_config(kafka_settings, user_id: int) -> dict:
 
 
 class ConnectorBuildersMixin(GraphMixinBase):
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_sharepoint_writer(self, settings: input_schema.NodeSharePointWriter) -> None:
+        from flowfile_core.routes.sharepoint_connections import build_write_settings
+
+        def upload(df: FlowDataEngine) -> FlowDataEngine:
+            df.lazy = True
+            with get_db_context() as db:
+                wire = build_write_settings(db, settings)
+            job = SharePointWritePayload(flow_id=settings.flow_id, node_id=settings.node_id,
+                                         settings=wire, plan=df.data_frame)
+            node.run_op(
+                current_context(self).backend, OperationKind.sharepoint_write, op_payload(job), job_id=job.job_id,
+            )
+            return df
+
+        def schema_callback():
+            return node.node_inputs.main_inputs[0].schema
+
+        node = self.add_node_step(
+            node_id=settings.node_id,
+            function=upload,
+            node_type="sharepoint_writer",
+            setting_input=settings,
+            schema_callback=schema_callback,
+            input_node_ids=[settings.depending_on_id],
+        )
+
     @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
     def add_database_writer(self, node_database_writer: input_schema.NodeDatabaseWriter):
         """Adds a node to write data to a database.
@@ -563,6 +594,60 @@ class ConnectorBuildersMixin(GraphMixinBase):
             self._node_db[node_ga_reader.node_id] = node
             self.add_node_to_starting_list(node)
             self._node_ids.append(node_ga_reader.node_id)
+        self._notify_node_observers(node, is_new=is_new)
+
+    @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
+    def add_sharepoint_reader(self, settings: input_schema.NodeSharePointReader) -> None:
+        """Read document library files on the worker using a saved connection."""
+        from flowfile_core.routes.sharepoint_connections import build_read_settings
+
+        node_type = "sharepoint_reader"
+
+        def fetch():
+            if settings.user_id is None:
+                raise ValueError("A SharePoint reader requires a connection owner.")
+            with get_db_context() as db:
+                wire = build_read_settings(
+                    db, settings.user_id, settings.sharepoint_connection_name, settings.drive_id, settings.file_path,
+                    sheet_name=settings.sheet_name, list_source=settings.list_source,
+                )
+            wire.csv_delimiter = settings.csv_delimiter
+            backend = current_context(self).backend
+            read = SharePointReadPayload(flow_id=settings.flow_id, node_id=settings.node_id, settings=wire)
+            result = node.run_op(backend, OperationKind.sharepoint_read, op_payload(read), job_id=read.job_id)
+            return backend, result
+
+        def read_file() -> FlowDataEngine:
+            backend, result = fetch()
+            return engine_from_read(backend, result.refs["result"])
+
+        def schema_after_run() -> list:
+            # Do not submit a SharePoint read from the automatically generated schema callback.
+            return node.node_schema.result_schema or []
+
+        node = self.get_node(settings.node_id)
+        is_new = node is None
+        if node is None:
+            node = FlowNode(
+                settings.node_id,
+                function=read_file,
+                setting_input=settings,
+                name=node_type,
+                node_type=node_type,
+                parent_uuid=self.uuid,
+                schema_callback=schema_after_run,
+            )
+            self._node_db[settings.node_id] = node
+            self._node_ids.append(settings.node_id)
+        else:
+            node.function = read_file
+            node.setting_input = settings
+            node.user_provided_schema_callback = schema_after_run
+            node.schema_callback = schema_after_run
+            node.node_type = node.name = node_type
+            node.node_settings.cache_results = settings.cache_results
+        node.placed_deferred = node.deferred_until_run = True
+        self.add_node_to_starting_list(node)
         self._notify_node_observers(node, is_new=is_new)
 
     @with_history_capture(HistoryActionType.UPDATE_SETTINGS)
