@@ -19,7 +19,7 @@ from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.constants import ROOT_CATALOG, SYSTEM_SCHEMA_NAMES
 from flowfile_core.database.models import CatalogNamespace
 from flowfile_core.project import project_sync
-from flowfile_core.project.manifest import read_manifest
+from flowfile_core.project.manifest import tracks_general_flows
 from flowfile_core.project.models import ActiveProject
 from flowfile_core.schemas.catalog_schema import SavePlace
 from shared import server_extension
@@ -64,7 +64,7 @@ def schemas(db: Session, access: AccessResolver | None, project: ActiveProject |
         for row in db.query(CatalogNamespace).filter(CatalogNamespace.level == 0, CatalogNamespace.parent_id.is_(None))
     }
     writable = access.writable_namespace_ids() if access is not None and access.restricted else None
-    tracks_general = True if project is None else _tracks_general_flows(project)
+    tracks_general = True if project is None else tracks_general_flows(project.root)
     rows = []
     for ns in db.query(CatalogNamespace).filter(CatalogNamespace.level == 1).order_by(CatalogNamespace.name):
         catalog = catalogs.get(ns.parent_id)
@@ -81,15 +81,6 @@ def schemas(db: Session, access: AccessResolver | None, project: ActiveProject |
     return rows
 
 
-def _tracks_general_flows(project: ActiveProject) -> bool:
-    """Whether the project's folder tracks General's flows, read as ``routes/project._tracks_general_flows`` does."""
-    try:
-        manifest = read_manifest(project.root)
-    except ValueError:
-        return True
-    return manifest is None or manifest.track_general_flows
-
-
 def _own_places(rows: list[dict], project: ActiveProject | None) -> list[SavePlace]:
     if project is None:
         return []
@@ -100,10 +91,15 @@ def _own_places(rows: list[dict], project: ActiveProject | None) -> list[SavePla
 def _merge(own: list[SavePlace], answered: list[dict] | None, ids: list[int]) -> list[SavePlace]:
     """``own`` with each of the extension's entries in place of core's for the same schema, in ``ids`` order.
 
-    An entry for a schema not in ``ids``, or one that is no place, is dropped; keys a place does not have are ignored.
+    An entry replaces core's whole: its fields are not merged with core's. An entry for a schema not in ``ids``, or
+    one that is no place, is dropped; keys a place does not have are ignored. An answer that is no list is left out
+    whole, so the route answers core's own.
     """
     places = {place.namespace_id: place for place in own}
     known = set(ids)
+    if answered is not None and not isinstance(answered, list):
+        logger.warning("The server extension's %s answered no list (%s); it is left out", HOOK, type(answered).__name__)
+        answered = None
     for entry in answered or []:
         try:
             place = SavePlace.model_validate(entry)
