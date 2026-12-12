@@ -310,6 +310,8 @@ There is no core-side interrupt route. Cancellation is a kernel-runtime concern:
 
 Kernel configurations (id, name, packages, CPU, memory, GPU) are persisted to the SQLAlchemy database. Runtime state (container ID, port, process state) is ephemeral and reconstructed at startup by reclaiming running containers.
 
+A kernel's container is named `flowfile-kernel-<kernel id>` and its derived image `flowfile-kernel-derived-<kernel id>:latest` (`kernel/names.py`). A kernel's id is unique within one install only, so core takes a container it finds under a kernel's name as that kernel's only when the container's `flowfile_core_instance` label is this install's; another install's container is left as it is, and a start that finds one under the name fails with a sentence that names the setting below. Two installs on one Docker daemon that hold kernels of the same id (two cores opened on one project, whose `kernels.yaml` names the ids) each set `FLOWFILE_KERNEL_NAME_PART` to a short name of their own: the container is then `flowfile-kernel-<part>-<kernel id>` and the image `flowfile-kernel-derived-<kernel id>:<part>`.
+
 ### Data Models
 
 **Location:** `flowfile_core/flowfile_core/kernel/models.py`
