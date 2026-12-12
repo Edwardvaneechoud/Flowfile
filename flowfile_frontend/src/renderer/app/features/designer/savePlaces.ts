@@ -8,17 +8,6 @@ export function byNamespace(places: SavePlace[]): PlaceMap {
   return new Map(places.map((place) => [place.namespace_id, place]));
 }
 
-/** A schema written as `catalog.schema`, the catalog's name and the schema's joined by a dot; null when not in the tree. */
-export function placePath(tree: NamespaceTree[], id: number | null): string | null {
-  if (id === null) return null;
-  const path = findNamespacePath(tree, id);
-  return path.length ? path.join(".") : null;
-}
-
-export function isRefused(places: PlaceMap, id: number | null): boolean {
-  return id !== null && Boolean(places.get(id)?.refusal);
-}
-
 /** What a save dialog says under a schema the person may not write, as a greyed save row says it. */
 export const CANNOT_WRITE = "You cannot save in this schema. Pick another one.";
 

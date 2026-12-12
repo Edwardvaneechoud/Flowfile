@@ -229,16 +229,6 @@ button {
   border-color: var(--color-accent-hover) !important;
 }
 
-/* A disabled primary button keeps its fill, faded, and does not darken on hover or focus. */
-.el-button--primary.is-disabled:not(.is-text):not(.is-link),
-.el-button--primary.is-disabled:not(.is-text):not(.is-link):hover,
-.el-button--primary.is-disabled:not(.is-text):not(.is-link):focus {
-  background-color: var(--color-accent) !important;
-  border-color: var(--color-accent) !important;
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* Default button - subtle styling */
 .el-button--default {
   --el-button-bg-color: var(--color-background-primary);

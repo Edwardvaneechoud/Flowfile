@@ -1,12 +1,10 @@
-// Where a save dialog starts, and how a schema's place is named.
+// Where a save dialog starts, and what refuses a schema.
 import { describe, expect, it } from "vitest";
 import { ns } from "../../__fixtures__/catalogTree";
 import {
   CANNOT_WRITE,
   byNamespace,
-  isRefused,
   lastSchema,
-  placePath,
   preferredSchema,
   refusalOf,
   rememberSchema,
@@ -30,23 +28,10 @@ const tree = [
   }),
 ];
 
-describe("byNamespace and placePath", () => {
-  it("keys places by schema and writes a schema as catalog.schema", () => {
+describe("byNamespace", () => {
+  it("keys places by schema", () => {
     const places = byNamespace([{ namespace_id: 22, label: "Project home" }]);
     expect(places.get(22)?.label).toBe("Project home");
-    expect(placePath(tree, 22)).toBe("ledger.ledger_flows");
-    expect(placePath(tree, 99)).toBeNull();
-    expect(placePath(tree, null)).toBeNull();
-  });
-
-  it("tells a refused schema", () => {
-    const places = byNamespace([
-      { namespace_id: 21, refusal: "No." },
-      { namespace_id: 22, note: "Yes." },
-    ]);
-    expect(isRefused(places, 21)).toBe(true);
-    expect(isRefused(places, 22)).toBe(false);
-    expect(isRefused(places, null)).toBe(false);
   });
 });
 

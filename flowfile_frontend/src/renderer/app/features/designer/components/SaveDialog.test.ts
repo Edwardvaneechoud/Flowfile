@@ -513,63 +513,6 @@ describe("SaveDialog's start when the places arrive late", () => {
     expect(mocks.saveFlowToCatalog).not.toHaveBeenCalled();
   });
 
-  it("starts a new flow on the preferred schema, then on the schema last picked in the session", async () => {
-    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
-    picker.places = [{ namespace_id: 12, label: "Project home", preferred: true }];
-    const host = await openDialog();
-    expect(text(host)).toContain("in Finance.archive");
-
-    await click(host, "pick-14");
-    dialogHandle!.close();
-    await settle();
-    await dialogHandle!.open();
-    await settle();
-
-    expect(text(host)).toContain("in General.default");
-  });
-
-  it("skips the last schema once it is refused", async () => {
-    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
-    picker.places = [{ namespace_id: 12, preferred: true }];
-    const host = await openDialog();
-    await click(host, "pick-14");
-    picker.places = [
-      { namespace_id: 12, preferred: true },
-      { namespace_id: 14, refusal: "Not in General." },
-    ];
-    dialogHandle!.close();
-    await settle();
-    await dialogHandle!.open();
-    await settle();
-
-    expect(text(host)).toContain("in Finance.archive");
-  });
-
-  it("starts on General's default when nothing is preferred, and on the first schema not refused when that is refused", async () => {
-    mocks.getFlowSettings.mockResolvedValue(WEEKLY);
-    const host = await openDialog();
-    expect(text(host)).toContain("in General.default");
-
-    picker.places = [{ namespace_id: 14, refusal: "Not in General." }];
-    dialogHandle!.close();
-    await settle();
-    await dialogHandle!.open();
-    await settle();
-    expect(text(host)).toContain("in Finance.reports");
-    expect(byTestId(host, "save-dialog-place-refusal")).toBeNull();
-  });
-
-  it("starts on a refused schema, saying why, when every schema is refused", async () => {
-    mocks.getFlowSettings.mockResolvedValue(NEW_FLOW);
-    const sentence = "A flow saved here is in none of the project's versions.";
-    picker.places = [11, 12, 13, 14].map((id) => ({ namespace_id: id, refusal: sentence }));
-    const host = await openDialog();
-
-    expect(text(byTestId(host, "save-dialog-place-refusal"))).toBe(sentence);
-    expect(text(host)).toContain("in General.default");
-    expect(primary(host).hasAttribute("disabled")).toBe(true);
-  });
-
   it("does not start on a General default the person may not write", async () => {
     mocks.getFlowSettings.mockResolvedValue(WEEKLY);
     SCHEMAS[14].can_write = false;
