@@ -72,3 +72,7 @@ def can_open_sealed():
 def open_sealed(sealed, required):
     _called("open_sealed", tuple(sorted(sealed)))
     return {"kind": "secret", "name": "toy", "value": "opened by the toy"}
+
+
+def save_places(user, schemas):
+    return _called("save_places", getattr(user, "id", None), [dict(row) for row in schemas])
