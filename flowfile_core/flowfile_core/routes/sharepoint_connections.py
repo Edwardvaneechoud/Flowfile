@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
-from flowfile_core.database.models import SharePointConnection
+from flowfile_core.database.models import Secret, SharePointConnection
 from flowfile_core.routes._connection_sharing import authorize_connection_mutation
 from flowfile_core.schemas.input_schema import NodeSharePointWriter
 from flowfile_core.secret_manager.secret_manager import decrypt_secret, encrypt_secret
 from shared.sharepoint import (
+    DELEGATED_SCOPE,
     SharePointListId,
     SharePointListSource,
     SharePointReadError,
@@ -31,7 +32,6 @@ from shared.sharepoint import (
     SharePointWriteSettings,
     acquire_token,
     check_status,
-    DELEGATED_SCOPE,
     graph_listing,
     is_file_glob,
     request,
@@ -133,6 +133,11 @@ def _save_connection(db, user_id, connection, auth_method, credential):
     default_site_url = (connection.default_site_url or "").strip() or None
     if default_site_url:
         _parse_site_url(default_site_url)
+    secret = Secret(
+        name=f"SharePoint: {name}", encrypted_value=encrypt_secret(credential, user_id), iv="", user_id=user_id
+    )
+    db.add(secret)
+    db.flush()
     saved = SharePointConnection(
         connection_name=name,
         tenant_id=str(connection.tenant_id),
@@ -140,7 +145,7 @@ def _save_connection(db, user_id, connection, auth_method, credential):
         default_site_url=default_site_url,
         auth_method=auth_method,
         user_id=user_id,
-        credential_encrypted=encrypt_secret(credential, user_id),
+        credential_secret_id=secret.id,
     )
     db.add(saved)
     db.flush()
@@ -194,8 +199,12 @@ def delete_sharepoint_connection(
     db: Session = Depends(get_db),
 ) -> None:
     connection = _manageable_connection(db, current_user, connection_id)
+    secret = _credential_secret(db, connection)
     # The resource registry removes the connection's grants on ORM delete.
     db.delete(connection)
+    db.flush()
+    if secret is not None:
+        db.delete(secret)
     db.commit()
 
 
@@ -388,7 +397,10 @@ def save_device_sign_in(flow_id: str, current_user=Depends(get_current_active_us
     connection = _owned_delegated_connection(db, current_user.id, flow.connection_id)
     if (connection.tenant_id, connection.client_id) != (str(flow.target.tenant_id), str(flow.target.client_id)):
         raise HTTPException(409, "Connection settings changed. Start reconnect again.")
-    connection.credential_encrypted = encrypt_secret(flow.refresh_token, current_user.id)
+    secret = _credential_secret(db, connection)
+    if secret is None:
+        raise HTTPException(422, "SharePoint connection credentials are unavailable.")
+    secret.encrypted_value = encrypt_secret(flow.refresh_token, current_user.id)
     result = SharePointConnectionMetadata.model_validate(connection)
     db.commit()
     return result
@@ -403,6 +415,10 @@ def _http_client() -> httpx.Client:
     return httpx.Client(timeout=15)
 
 
+def _credential_secret(db: Session, connection: SharePointConnection) -> Secret | None:
+    return db.query(Secret).filter_by(id=connection.credential_secret_id, user_id=connection.user_id).one_or_none()
+
+
 def _resolve_connection(db: Session, user_id: int, connection_id: int) -> tuple[SharePointConnection, str]:
     connection = db.query(SharePointConnection).filter_by(id=connection_id, user_id=user_id).one_or_none()
     if connection is None and connection_id in sharing.granted_resource_ids(db, user_id, "sharepoint_connection"):
@@ -413,12 +429,12 @@ def _resolve_connection(db: Session, user_id: int, connection_id: int) -> tuple[
         connection.user_id != user_id or not sharing.browser_sign_in_allowed()
     ):
         raise HTTPException(404, "SharePoint connection not found.")
-    if (
-        connection.auth_method not in {"client_secret", "certificate", "delegated"}
-        or not connection.credential_encrypted
+    secret = _credential_secret(db, connection)
+    if connection.auth_method not in {"client_secret", "certificate", "delegated"} or not (
+        secret and secret.encrypted_value
     ):
         raise HTTPException(422, "SharePoint connection credentials are unavailable.")
-    return connection, connection.credential_encrypted
+    return connection, secret.encrypted_value
 
 
 def resolve_connection_name(db: Session, user_id: int, name: str | None) -> tuple[SharePointConnection, str]:

@@ -916,7 +916,7 @@ class SharePointConnection(Base):
     client_id = Column(String, nullable=False)
     default_site_url = Column(String, nullable=True)
     auth_method = Column(String, nullable=False)
-    credential_encrypted = Column(Text, nullable=False)
+    credential_secret_id = Column(Integer, ForeignKey("secrets.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
 
 

@@ -335,7 +335,7 @@ def test_sharepoint_group_grant_allows_use_but_not_credential_access(users, clie
 
         with get_db_context() as db:
             stored = db.get(db_models.SharePointConnection, connection_id)
-            ciphertext = stored.credential_encrypted
+            ciphertext = db.get(db_models.Secret, stored.credential_secret_id).encrypted_value
             for name in ("bob", "carol"):
                 user_id = users[name].id
                 writer = NodeSharePointWriter(
@@ -360,7 +360,8 @@ def test_sharepoint_group_grant_allows_use_but_not_credential_access(users, clie
 
         secrets = alice.get("/secrets/secrets")
         assert secrets.status_code == 200
-        assert f"SharePoint: {target['connection_name']}" not in secrets.text
+        assert f"SharePoint: {target['connection_name']}" in secrets.text
+        assert f"SharePoint: {target['connection_name']}" not in bob.get("/secrets/secrets").text
         for body in (invalid.text, created.text, listed.text, json.dumps(grant), secrets.text):
             assert secret not in body and ciphertext not in body, "Credential material reached an API response"
 
@@ -377,9 +378,12 @@ def test_sharepoint_saved_delegated_connection_is_unavailable_in_docker(users, c
     alice = client_for("alice")
     target = _sharepoint_target()
     # Model a personal connection previously saved on desktop; Docker cannot create one.
+    secret_id = resource_factory(
+        db_models.Secret, name="SharePoint test", user_id=users["alice"].id, encrypted_value="unused",
+    )
     connection_id = resource_factory(
         db_models.SharePointConnection, **target, auth_method="delegated",
-        user_id=users["alice"].id, credential_encrypted="unused",
+        user_id=users["alice"].id, credential_secret_id=secret_id,
     )
     assert alice.post("/sharepoint_connections/device/start", json=target).status_code == 404
     assert alice.post(f"/sharepoint_connections/{connection_id}/reconnect").status_code == 404

@@ -310,10 +310,6 @@ def seed_from_predicted_schema(node: FlowNode, declared: Mapping[str, list[Flowf
     if _in_sync():
         seed_deferred_node(node, sync_seed_schemas(node, _handles(node), declared))
         return
-    if node.node_type == "sharepoint_reader" and current() is not None:
-        # Even a schema probe can contact SharePoint. Only use a canvas snapshot here.
-        seed_deferred_node(node, resolved_seed(node, {DEFAULT_OUTPUT_HANDLE: []}))
-        return
     if node.node_type == "polars_code" and (node.all_inputs or _in_kernel_session(current())):
         seed_deferred_node(node, {DEFAULT_OUTPUT_HANDLE: _placeholder_schema(node)})
         return

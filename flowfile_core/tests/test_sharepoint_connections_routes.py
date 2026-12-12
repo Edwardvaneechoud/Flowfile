@@ -16,7 +16,12 @@ from sqlalchemy.pool import StaticPool
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 from flowfile_core.database.models import (
-    ResourceGrant, Secret, SharePointConnection, User, UserGroup, UserGroupMembership,
+    ResourceGrant,
+    Secret,
+    SharePointConnection,
+    User,
+    UserGroup,
+    UserGroupMembership,
 )
 from flowfile_core.main import app
 from flowfile_core.secret_manager.secret_manager import decrypt_secret
@@ -65,9 +70,11 @@ def saved_connection(monkeypatch):
         assert response.json()["connection_name"] == "test SharePoint"
         with Session(engine) as db:
             connection = db.get(SharePointConnection, response.json()["id"])
-            assert connection.credential_encrypted.startswith("$ffsec$1$1$")
-            assert decrypt_secret(connection.credential_encrypted).get_secret_value() == secret_value
-            assert connection.credential_encrypted not in response.text
+            secret = db.get(Secret, connection.credential_secret_id)
+            assert secret.user_id == 1
+            assert secret.encrypted_value.startswith("$ffsec$1$1$")
+            assert decrypt_secret(secret.encrypted_value).get_secret_value() == secret_value
+            assert secret.encrypted_value not in response.text
         assert secret_value not in response.text
         yield response.json()["id"]
     finally:
@@ -83,7 +90,7 @@ def test_sqlite_sharepoint_migration_creates_tables_and_does_not_reuse_ids(tmp_p
         "client_id": "client",
         "default_site_url": "https://example.sharepoint.com/sites/Finance",
         "auth_method": "client_secret",
-        "credential_encrypted": "opaque-fixture",
+        "credential_secret_id": 11,
         "user_id": 7,
     }
     try:
@@ -172,13 +179,16 @@ def test_group_grant_allows_using_saved_sharepoint_connection(saved_connection, 
         wire = build_read_settings(db, 2, "test SharePoint", "drive", "file.csv")
         assert decrypt_secret(wire.client_secret_encrypted, 1).get_secret_value() == "fixture-client-secret"
         shared_connection = db.get(SharePointConnection, saved_connection)
+        duplicate_secret = Secret(user_id=2, name="Duplicate connection", encrypted_value="unused")
+        db.add(duplicate_secret)
+        db.flush()
         duplicate = SharePointConnection(
             user_id=2,
             connection_name=shared_connection.connection_name,
             tenant_id=shared_connection.tenant_id,
             client_id=shared_connection.client_id,
             auth_method=shared_connection.auth_method,
-            credential_encrypted=shared_connection.credential_encrypted,
+            credential_secret_id=duplicate_secret.id,
         )
         db.add(duplicate)
         db.commit()
@@ -186,6 +196,7 @@ def test_group_grant_allows_using_saved_sharepoint_connection(saved_connection, 
             build_read_settings(db, 2, "test SharePoint", "drive", "file.csv")
         assert ambiguous.value.status_code == 409
         db.delete(duplicate)
+        db.delete(duplicate_secret)
         db.commit()
         with pytest.raises(HTTPException) as denied:
             build_read_settings(db, 3, "test SharePoint", "drive", "file.csv")
@@ -215,7 +226,8 @@ def test_group_grant_allows_using_saved_sharepoint_connection(saved_connection, 
         assert edited.json()["connection_name"] == "Updated"
         assert edited.json()["default_site_url"] == "https://example.sharepoint.com/sites/Finance"
         db.expire_all()
-        assert db.get(SharePointConnection, saved_connection).credential_encrypted == wire.client_secret_encrypted
+        secret_id = db.get(SharePointConnection, saved_connection).credential_secret_id
+        assert db.get(Secret, secret_id).encrypted_value == wire.client_secret_encrypted
 
         assert client.delete(path).status_code == 204
         db.expire_all()
@@ -477,16 +489,18 @@ def test_notebook_reads_completed_sharepoint_canvas_result(saved_connection, mon
     assert len(calls) == before
 
 
-def test_sharepoint_credential_is_not_a_generic_secret(saved_connection):
-    from flowfile_core.database.models import Secret, SharePointConnection
-
+def test_sharepoint_credential_is_listed_and_deleted_with_connection(saved_connection):
     with next(app.dependency_overrides[get_db]()) as db:
-        connection = db.get(SharePointConnection, saved_connection)
-        name = f"SharePoint: {connection.connection_name}"
+        secret_id = db.get(SharePointConnection, saved_connection).credential_secret_id
+        name = db.get(Secret, secret_id).name
     client = TestClient(app)
-    assert client.get(f"/secrets/secrets/{name}").status_code == 404
-    assert name not in {row["name"] for row in client.get("/secrets/secrets").json()}
-    assert client.delete(f"/secrets/secrets/{name}").status_code == 404
+    response = client.get("/secrets/secrets")
+    assert response.is_success, response.text
+    assert name in {row["name"] for row in response.json()}
+    assert client.delete(f"/sharepoint_connections/{saved_connection}").status_code == 204
+    with next(app.dependency_overrides[get_db]()) as db:
+        assert db.get(SharePointConnection, saved_connection) is None
+        assert db.get(Secret, secret_id) is None
 
 
 def test_delegated_sign_in_keeps_tokens_server_side(saved_connection, monkeypatch):
@@ -563,6 +577,8 @@ def test_delegated_sign_in_keeps_tokens_server_side(saved_connection, monkeypatc
     assert saved.is_success, saved.text
     connection = saved.json()
     assert connection["auth_method"] == "delegated"
+    with next(app.dependency_overrides[get_db]()) as db:
+        credential_secret_id = db.get(SharePointConnection, connection["id"]).credential_secret_id
     assert client.post(poll).status_code == 404
     with monkeypatch.context() as other:
         other.setitem(app.dependency_overrides, get_current_active_user, lambda: SimpleNamespace(id=2))
@@ -619,6 +635,7 @@ def test_delegated_sign_in_keeps_tokens_server_side(saved_connection, monkeypatc
             other.setitem(app.dependency_overrides, get_current_active_user, lambda: SimpleNamespace(id=2))
             assert client.post(f"{attempt}/save").status_code == 404
         assert client.post(f"{attempt}/save").json() == connection
+        assert db.get(SharePointConnection, connection["id"]).credential_secret_id == credential_secret_id
         assert (
             sharepoint_connections.build_read_settings(
                 db, 1, connection["connection_name"], "drive", "file.csv"
