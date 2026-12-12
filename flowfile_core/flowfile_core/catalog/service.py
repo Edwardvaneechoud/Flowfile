@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import os
 import threading
 from contextlib import nullcontext
 from datetime import datetime
@@ -178,6 +179,9 @@ def _one_location_at_a_time(method):
 viz_logger = logger.getChild("viz")
 
 _OWNER_ACCESS = AccessInfo(is_owner=True, access_level="owner")
+
+FLOW_NEEDS_A_SCHEMA = "{catalog} is a catalog. A flow goes into one of its schemas."
+"""The refusal of a catalog as a flow's new place: a flow is always filed in a schema."""
 
 
 # polars-gw workflow that returns rows un-aggregated (raw select-all).
@@ -737,16 +741,55 @@ class CatalogService:
         description: str | None = None,
         namespace_id: int | None = None,
     ) -> FlowRegistrationOut:
-        """Update a flow registration."""
+        """Update a flow registration.
+
+        A new ``namespace_id`` must be a schema that exists (404 for none, 422 for a catalog). A move onto the name
+        of a registration whose file is gone takes that name over, as a save does (``_reclaim_ghost_name``); any
+        other taken name is refused with ``FlowExistsError``.
+        """
         self._require_manage("flow", registration_id)
         if namespace_id is not None:
             self._require_namespace_writable(namespace_id)
+            target = self.repo.get_namespace(namespace_id)
+            if target is None:
+                raise NamespaceNotFoundError(namespace_id=namespace_id)
+            if target.parent_id is None:
+                raise ValueError(FLOW_NEEDS_A_SCHEMA.format(catalog=target.name))
+        self._reclaim_ghost_name(registration_id, name, namespace_id)
         return self._flows.update_flow(registration_id, requesting_user_id, name, description, namespace_id)
+
+    def _reclaim_ghost_name(self, registration_id: int, name: str | None, namespace_id: int | None) -> None:
+        """Delete the registration that holds the name a flow is moved under in another schema, when its file is gone.
+
+        The Save dialog's move picks a schema from a list that leaves such registrations out, so the move takes the
+        name over by the rule ``save_flow_to_catalog`` follows: the delete goes through ``delete_flow``, so only
+        someone who may manage that registration takes its name. When it is refused, or the file is there, nothing
+        happens and the update's own check answers 409. A rename within one schema reclaims nothing.
+        """
+        flow = self.repo.get_flow(registration_id)
+        if flow is None or namespace_id is None or namespace_id == flow.namespace_id:
+            return
+        clash = self.repo.get_flow_by_name(name if name is not None else flow.name, namespace_id)
+        if clash is None or clash.id == registration_id or os.path.exists(clash.flow_path):
+            return
+        try:
+            self.delete_flow(clash.id, delete_file=False)
+        except (NotAuthorizedError, FlowHasArtifactsError, FlowNotFoundError):
+            return
 
     def delete_flow(self, registration_id: int, delete_file: bool = False) -> None:
         """Delete a flow and its related favourites/follows (optionally its file)."""
         self._require_manage("flow", registration_id)
         self._flows.delete_flow(registration_id, delete_file)
+
+    def is_scratch_schema(self, namespace_id: int | None) -> bool:
+        """Whether ``namespace_id`` is one of the app-managed scratch schemas, ``General > Unnamed Flows`` or
+        ``General > Python Editor``. A missing namespace, or none, is not."""
+        ns = self.repo.get_namespace(namespace_id) if namespace_id is not None else None
+        if ns is None or ns.name not in (UNNAMED_FLOWS.name, PYTHON_EDITOR_FLOWS.name):
+            return False
+        parent = self.repo.get_namespace(ns.parent_id) if ns.parent_id is not None else None
+        return parent is not None and parent.parent_id is None and parent.name == ROOT_CATALOG.name
 
     def cleanup_scratch_namespace(self, namespace_id: int) -> tuple[int, int]:
         """Bulk-delete the auto-accreted flow registrations in a scratch schema.
@@ -771,14 +814,7 @@ class CatalogService:
         ns = self.repo.get_namespace(namespace_id)
         if ns is None:
             raise NamespaceNotFoundError(namespace_id=namespace_id)
-        parent = self.repo.get_namespace(ns.parent_id) if ns.parent_id is not None else None
-        is_scratch_schema = (
-            ns.name in (UNNAMED_FLOWS.name, PYTHON_EDITOR_FLOWS.name)
-            and parent is not None
-            and parent.parent_id is None
-            and parent.name == ROOT_CATALOG.name
-        )
-        if not is_scratch_schema:
+        if not self.is_scratch_schema(namespace_id):
             raise NotAuthorizedError(
                 self._access_user_id(),
                 f"bulk-clean flows outside the '{UNNAMED_FLOWS.name}' and "

@@ -451,7 +451,11 @@ def hub_flow_versions(flow_uuid: str, current_user=Depends(get_current_active_us
 
 @router.get("/publish_check", summary="Local paths a flow would carry to the hub")
 def publish_check(flow_id: int, current_user=Depends(get_current_active_user)) -> list[LocalPathUse]:
-    """Nodes whose settings name a local path: a warning for the publisher, never a refusal."""
+    """Nodes whose settings name a local path: a warning for the publisher, never a refusal.
+
+    A server's extension may answer 403 here with one sentence in ``detail``; the Publish dialog then
+    shows only that sentence and a Close button.
+    """
     flow = get_flow_or_404(flow_id, current_user)
     uses = []
     for node in flow.nodes:

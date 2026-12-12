@@ -293,13 +293,16 @@ class TestFlowRegistration:
         assert resp.status_code == 200
         assert resp.json()["name"] == "same"
 
-    def test_update_flow_namespace_move_with_name_clash_rejected(self):
+    def test_update_flow_namespace_move_with_name_clash_rejected(self, tmp_path):
         ns_a = self._make_namespace()
         cat_b = client.post("/catalog/namespaces", json={"name": "FC2"}).json()
         ns_b = client.post("/catalog/namespaces", json={"name": "FS2", "parent_id": cat_b["id"]}).json()["id"]
+        # The flow holding the name has its file: one whose file is gone gives its name up to a move.
+        clash_b = tmp_path / "clash_b.yaml"
+        clash_b.write_text("flow: {}")
         client.post(
             "/catalog/flows",
-            json={"name": "clash", "flow_path": "/tmp/clash_b.yaml", "namespace_id": ns_b},
+            json={"name": "clash", "flow_path": str(clash_b), "namespace_id": ns_b},
         )
         moving = client.post(
             "/catalog/flows",

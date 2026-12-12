@@ -289,6 +289,22 @@ class NamespaceTree(NamespaceOut):
     notebooks: list["NotebookSummaryOut"] = Field(default_factory=list)
 
 
+class SavePlace(BaseModel):
+    """What one of this machine's schemas means for a flow saved into it, as the Save and Create dialogs show it.
+
+    ``GET /catalog/save-places`` answers a sparse list of these: a schema with nothing to say is not in it.
+    ``label`` is a few words shown beside the schema's name, ``note`` one sentence shown while the schema is picked,
+    ``refusal`` one sentence saying a new flow saved there is not kept (the dialog disables Save), and ``preferred``
+    marks where a new flow's Save starts.
+    """
+
+    namespace_id: int
+    label: str | None = None
+    note: str | None = None
+    refusal: str | None = None
+    preferred: bool = False
+
+
 # ==================== Flow Registration Schemas ====================
 
 

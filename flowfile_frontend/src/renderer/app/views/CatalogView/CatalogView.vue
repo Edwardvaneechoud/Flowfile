@@ -385,6 +385,7 @@
           @select-external-table="selectExternalTable($event)"
           @delete-flow="handleDeleteFlow($event)"
           @rename-flow="handleRenameFlow"
+          @move-flow="handleMoveFlow"
           @add-schedule="handleAddFlowSchedule"
           @run-flow="handleRunFlow"
           @cancel-flow-run="handleCancelFlowRun"
@@ -712,6 +713,7 @@ import { detailOf } from "../../utils/apiDetail";
 import { tableChoice } from "../../components/nodes/node-types/elements/catalogPick";
 import { useFlowOpener } from "../../composables/useFlowOpener";
 import { useRecentFlows } from "../../composables/useRecentFlows";
+import { catalogSaveErrorMessage } from "../../composables/saveError";
 import { countMatches, normalizeQuery, shownNamespaces } from "./catalogTreeFilter";
 import { apiErrorMessage, artifactRef, pageAfterDelete } from "./artifactVersions";
 import { useCatalogTreeExpansion } from "./useCatalogTreeExpansion";
@@ -1827,6 +1829,22 @@ async function handleRenameFlow(flowId: number, newName: string) {
     ]);
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail ?? "Failed to rename flow");
+  }
+}
+
+/** Move a flow to another schema: its registration changes schema, its file, id and history stay. */
+async function handleMoveFlow(flowId: number, namespaceId: number) {
+  try {
+    await CatalogApi.updateFlow(flowId, { namespace_id: namespaceId });
+    void reconcileWithCatalog();
+    await Promise.all([
+      catalogStore.loadTree(),
+      catalogStore.loadAllFlows(),
+      catalogStore.loadFavorites(),
+      catalogStore.loadFollowing(),
+    ]);
+  } catch (e: any) {
+    ElMessage.error(catalogSaveErrorMessage(e, "Failed to move flow"));
   }
 }
 

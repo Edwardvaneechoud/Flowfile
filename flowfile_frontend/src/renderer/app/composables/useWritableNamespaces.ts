@@ -39,10 +39,12 @@ const withInheritedAccess = (schema: HasAccess, parent: HasAccess): HasAccess =>
 });
 
 /**
- * Whether the person may save into a namespace: core's `can_write` for this machine's rows, and for a hub's (whose
- * rows carry no such answer) or a tree without it, its access as `canManage` reads it.
+ * Whether the person may save into a namespace. A row the catalog marks `can_write: false` is never offered, this
+ * machine's or a hub's. Otherwise core's `can_write` decides for this machine's rows, and for a hub's (where a hub
+ * that says nothing leaves core's default `true`) or a tree without it, its access as `canManage` reads it.
  */
 export function writableBy(node: HasAccess, canManage: (node: HasAccess) => boolean): boolean {
+  if (node.can_write === false) return false;
   if (!isHubRow(node) && node.can_write !== undefined) return node.can_write;
   return canManage(node);
 }

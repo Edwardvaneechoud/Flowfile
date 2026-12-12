@@ -55,6 +55,7 @@ import type {
   PromotedArtifactVersion,
   QueryVirtualTableCreate,
   QueryVirtualTableUpdate,
+  SavePlace,
   SchedulerStatus,
   SqlQueryResult,
   SubflowInterface,
@@ -97,6 +98,17 @@ export class CatalogApi {
   static async getNamespaceTree(): Promise<NamespaceTree[]> {
     const response = await axios.get<NamespaceTree[]>("/catalog/namespaces/tree");
     return response.data;
+  }
+
+  /** What each schema means for a flow saved into it; none on any failure, so a dialog never waits on it to work. */
+  static async getSavePlaces(): Promise<SavePlace[]> {
+    try {
+      const response = await axios.get<SavePlace[]>("/catalog/save-places");
+      return Array.isArray(response.data) ? response.data : [];
+    } catch (err) {
+      console.warn("Could not read what each schema means for a saved flow", err);
+      return [];
+    }
   }
 
   static async createNamespace(body: NamespaceCreate): Promise<CatalogNamespace> {
