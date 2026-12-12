@@ -2,6 +2,7 @@
 // A session the server refuses ends in one place: the tokens go, the tab changes only the hash of its address to
 // the sign-in page and reloads. A renewal the server did not answer keeps the session.
 import axios, { AxiosError } from "axios";
+import { signInRoute } from "./sessionEnded";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeStorage } from "../__fixtures__/mount";
 import {
@@ -210,6 +211,41 @@ describe("the sign-in page's address", () => {
     expect(left.pathname).toBe(path);
     expect(left.hash).toBe("#/login?redirect=%2Fmain%2Fcatalog%3Ftab%3Druns");
     expect(redirectOf(left.hash)).toBe("/main/catalog?tab=runs");
+  });
+});
+
+describe("a session that ends on the sign-in page", () => {
+  it("keeps a hub's link, so the sign-in through the hub starts again and returns to its page", async () => {
+    const link =
+      "/ui/#/login?hub_signin=1&redirect=/main/catalog%3Ftab%3Dcatalog%26flowId%3D-32%26version%3D1";
+    openAt(link);
+    storeSession(3_600_000, { hub: true });
+    await loadSession(serverAnswering(refused).adapter);
+
+    await within(axios.get("/auth/users/me")).catch(() => undefined);
+
+    expect(reloads.reloads).toHaveLength(1);
+    const [left] = reloads.reloads;
+    expect(left.pathname).toBe("/ui/");
+    expect(left.hash).toBe(
+      "#/login?hub_signin=1&redirect=/main/catalog%3Ftab%3Dcatalog%26flowId%3D-32%26version%3D1",
+    );
+    expect(redirectOf(left.hash)).toBe("/main/catalog?tab=catalog&flowId=-32&version=1");
+  });
+
+  it.each([
+    ["the bare sign-in page", "#/login", "/login"],
+    ["the sign-in page with an empty query", "#/login?", "/login"],
+    [
+      "the sign-in page with a redirect",
+      "#/login?redirect=%2Fmain%2Fcatalog",
+      "/login?redirect=%2Fmain%2Fcatalog",
+    ],
+    ["the app's root", "#/", "/login"],
+    ["no route", "", "/login"],
+    ["a page", "#/main/catalog?tab=runs", "/login?redirect=%2Fmain%2Fcatalog%3Ftab%3Druns"],
+  ])("sends %s to its sign-in route", (_case, hash, route) => {
+    expect(signInRoute(hash)).toBe(route);
   });
 });
 
