@@ -35,9 +35,10 @@ filtering and future model tuning treat the two as independent.
 Each request writes one AI record (``ai/record.py``, kind ``intent``) once
 the answer has gone, as the cron route does, and answers its id as
 ``record_id``. Unless ``send_values`` and the server allow data values
-(``data_rule.may_send_values``), only the person's own earlier turns go;
-the record's level is ``values`` when an earlier reply went, else
-``nothing``.
+(``data_rule.may_send_values``), only the person's own earlier turns go,
+with the app's own fixed lines for a card (:data:`APP_LINES`, which carry
+no value); the record's level is ``values`` when an earlier reply other
+than those lines went, else ``nothing``.
 
 Failure modes:
 
@@ -105,6 +106,16 @@ _AUDIT_TOOL_NAME = "internal.intent_classification"
 # audit-log queries filterable by tool_name *or* prefix.
 _AUDIT_SESSION_PREFIX = "intent_router"
 
+APP_LINES: tuple[str, ...] = (
+    "I answered that from the data.",
+    "I showed what the data holds.",
+    "I could not answer that from the data.",
+    "I could not show what the data holds.",
+    "I answered that from the names and types.",
+)
+"""The browser's own fixed lines for an answer card, which name nothing and carry no value: an earlier assistant turn
+that is exactly one of them goes also when values may not, so the router can tell a retry and a follow-up."""
+
 
 class ChatHistoryEntry(BaseModel):
     """One prior turn the classifier sees as conversation context.
@@ -119,7 +130,8 @@ class ChatHistoryEntry(BaseModel):
 
 
 class RouteRequest(BaseModel):
-    """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent."""
+    """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent
+    but the app's own fixed lines (:data:`APP_LINES`)."""
 
     message: str = Field(min_length=1, max_length=10_000)
     provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
@@ -225,9 +237,9 @@ async def route_message(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
-    # an earlier reply can quote the values its chat was given
+    # an earlier reply can quote the values its chat was given; the app's own lines cannot
     values = may_send_values(body.send_values, provider)
-    turns = [h for h in body.history or [] if values or h.role == "user"]
+    turns = [h for h in body.history or [] if values or h.role == "user" or h.content in APP_LINES]
     history_messages: list[Message] | None = None
     if turns:
         history_messages = [Message(role=h.role, content=h.content) for h in turns]
@@ -269,6 +281,7 @@ async def route_message(
     )
     history = turns[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
     replies = sum(1 for turn in history if turn.role == "assistant")
+    valued = any(turn.role == "assistant" and turn.content not in APP_LINES for turn in history)
     record_id = write_after(
         background,
         owner_id=current_user.id,
@@ -276,7 +289,7 @@ async def route_message(
         request={"message": body.message},
         provider=provider,
         sent=record.Sent(
-            level="values" if replies else "nothing", calls=["intent"] * usage["calls"], turns=len(history)
+            level="values" if valued else "nothing", calls=["intent"] * usage["calls"], turns=len(history)
         ),
         usage=usage,
         state={

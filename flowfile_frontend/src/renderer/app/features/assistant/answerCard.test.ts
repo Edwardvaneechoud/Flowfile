@@ -1,8 +1,46 @@
+// @vitest-environment happy-dom
 // The answer card's words: the checks line, the waiting line, the chart an answer's rows draw and
-// the question it asks back with its picker's order.
+// the question it asks back with its picker's order; and the card of an ask answered from the names.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { h } from "vue";
+import { mountIn, text } from "../../__fixtures__/mount";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
+
+vi.mock("../../api/ai.api", () => ({
+  judgeRecord: vi.fn(),
+  AiDisabledError: class AiDisabledError extends Error {},
+}));
+vi.mock("../../stores/ai-settings-store", () => ({
+  useAiSettingsStore: () => ({
+    aiDisabled: false,
+    canSetupLocal: false,
+    loadProviders: vi.fn(),
+    resolveSurface: () => ({ provider: null, model: null }),
+  }),
+}));
+vi.mock("../../stores/catalog-store", () => ({ useCatalogStore: () => ({ allTables: [] }) }));
+vi.mock("../../stores/assistant-ask-store", () => ({ ASK_MAX_SOURCES: 6 }));
+vi.mock("../../components/ai/LocalModelSetupCard.vue", () => ({
+  default: { render: () => h("div") },
+}));
+vi.mock("../../views/AiSettingsView/localModelApi", () => ({
+  LOCAL_PROVIDER_ID: "local",
+  LOCAL_PROVIDER_LABEL: "On-device AI",
+}));
+vi.mock("./answerKnowledge", () => ({
+  useAnswerKnowledge: () => ({
+    canSave: false,
+    confirmAssumption: vi.fn(),
+    denyAssumption: vi.fn(),
+  }),
+}));
+vi.mock("./AnswerKnowledge.vue", () => ({ default: { render: () => h("div") } }));
+vi.mock("./AskTablePicker.vue", () => ({
+  default: { render: () => h("div", { "data-testid": "ask-table-picker" }) },
+}));
+
+import AnswerCard from "./AnswerCard.vue";
 import {
   askBack,
   chartOf,
@@ -10,6 +48,7 @@ import {
   checksLine,
   claimsText,
   decidedByReply,
+  namesLine,
   notesOf,
   numericColumns,
   pickerOrder,
@@ -271,5 +310,76 @@ describe("the card's table picker order", () => {
       "main.crm.customers",
       "main.sales.orders",
     ]);
+  });
+});
+
+describe("an ask answered from the names and types", () => {
+  it("shows the app's line and the model's words apart, with no failure, no pick, no table and no flow", async () => {
+    const said = "The sales table has order_id, region and amount.";
+    const task = answer({
+      outcome: "explanation",
+      reason: null,
+      message: null,
+      next_step: null,
+      sentence: null,
+      code: null,
+      table: null,
+      model_said: { text: said, model_written: true },
+      tables: [{ table_id: 7, name: "shop.sales" }],
+      provider: "openai",
+      model: "gpt-6-luna",
+      usage: { calls: 1 },
+      verdict: null,
+      sent: {
+        level: "structure",
+        sources: [{ name: "shop.sales", kind: "table", columns: 3 }],
+        facts: {},
+        calls: ["ask"],
+      } as unknown as AssistantTask["sent"],
+    });
+
+    const card = await mountIn(AnswerCard, {
+      props: { task, canAskAgain: true, last: true, answering: false },
+    });
+
+    const line = card.querySelector("[data-testid='answer-names']");
+    expect(text(line)).toBe("Read from the names and types. No rows were read.");
+    expect(line?.closest(".answer-card__model")).toBeNull();
+    const words = card.querySelector("[data-testid='answer-names-said']");
+    expect(words?.classList.contains("answer-card__model")).toBe(true);
+    expect(text(words)).toBe(`The model wrote ${said}`);
+    for (const gone of [
+      "answer-message",
+      "answer-ask-back",
+      "answer-pick-table",
+      "ask-table-picker",
+      "answer-table",
+      "answer-open-flow",
+      "answer-hint",
+    ]) {
+      expect(card.querySelector(`[data-testid='${gone}']`), gone).toBeNull();
+    }
+    expect(text(card)).not.toContain("cannot answer");
+    for (const kept of ["ai-frame-model", "answer-right", "answer-not-right", "answer-forget"]) {
+      expect(card.querySelector(`[data-testid='${kept}']`), kept).not.toBeNull();
+    }
+    expect(text(card.querySelector("[data-testid='ai-frame-footer']"))).toContain(
+      "Names and types",
+    );
+  });
+
+  it("says no rows were read only when no sample row went to the model", () => {
+    const sent = (rows: number) =>
+      ({
+        level: rows ? "values" : "structure",
+        sources: [{ name: "shop.sales", kind: "table", columns: 3, rows_sampled: rows }],
+        facts: {},
+        calls: ["ask"],
+      }) as unknown as AssistantTask["sent"];
+    const named = (rows: number) =>
+      answer({ outcome: "explanation", reason: null, table: null, sent: sent(rows) });
+
+    expect(namesLine(named(0))).toBe("Read from the names and types. No rows were read.");
+    expect(namesLine(named(20))).toBe("Read from the names and types. No flow was run.");
   });
 });

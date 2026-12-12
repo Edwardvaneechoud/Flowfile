@@ -119,6 +119,22 @@ export function waitingText(task: Pick<AssistantTask, "kind" | "status">): strin
   return task.kind === "profile" ? "Profiling every column…" : "Writing a flow and running it…";
 }
 
+/** Whether an ask was answered in words from the names and types of its sources, with no flow run. */
+export const answeredFromNames = (task: {
+  kind: string;
+  status: string;
+  outcome: string | null;
+}): boolean => task.kind === "ask" && task.status === "done" && task.outcome === "explanation";
+
+/** The app's line over such an answer, kept apart from the model's words under it. */
+export const NAMES_LINE = "Read from the names and types. No rows were read.";
+// The same when sample rows went to the model, which the footer then says.
+const NAMES_LINE_SAMPLED = "Read from the names and types. No flow was run.";
+
+/** The app's line over an answer from the names and types: no rows read only when none went. */
+export const namesLine = (task: AssistantTask): string =>
+  sentOf(task)?.level === "values" ? NAMES_LINE_SAMPLED : NAMES_LINE;
+
 /** The files and catalog tables a task read, as an ask sends them. */
 export const sourcesOf = (task: AssistantTask): { files: string[]; table_ids: number[] } => ({
   files: task.tables.flatMap((t) => (t.path ? [t.path] : [])),

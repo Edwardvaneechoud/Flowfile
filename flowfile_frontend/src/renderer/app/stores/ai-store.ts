@@ -28,6 +28,7 @@ import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import { isSent, itemName, type Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
+import { answeredFromNames } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
   generateFlow,
@@ -128,6 +129,8 @@ const ANSWER_READING = "Reading the answer…";
 // What the router reads for an answer or a profile: never a table, a column or a value.
 const ANSWERED_FROM_DATA = "I answered that from the data.";
 const PROFILED_DATA = "I showed what the data holds.";
+// What later requests and the router read for an ask answered from the names and types alone.
+const ANSWERED_FROM_NAMES = "I answered that from the names and types.";
 // What later requests and the router read for a card that ended without an answer: no name, no reason.
 const NOT_ANSWERED = "I could not answer that from the data.";
 const NOT_PROFILED = "I could not show what the data holds.";
@@ -244,19 +247,22 @@ const keptNoColumnBack = (task: AssistantTask): boolean => {
 
 /**
  * Whether a card's ask or profile ended without an answer: it failed, abstained or was refused, or the
- * person stopped the wait (`stopped`); not one still running.
+ * person stopped the wait (`stopped`); not one still running, nor an ask answered from the names and
+ * types alone.
  */
 const endedWithoutAnswer = (task: AssistantTask, stopped: boolean): boolean =>
   (task.kind === "ask" || task.kind === "profile") &&
   !(task.status === "done" && task.outcome === "answer") &&
+  !answeredFromNames(task) &&
   (taskEnded(task) || stopped);
 
 /**
  * What a later request sends for a card: one value-free line naming the tables it read, and the
  * answer's sentence or the profile's summary instead of it only when values may go to that model and
- * no source kept a column back; to the router a line with no name. A card that ended without an
- * answer (`endedWithoutAnswer`) leaves one line with no name, no reason and no error, for both.
- * Nothing for a card still running or without a task.
+ * no source kept a column back; to the router a line with no name. An ask answered from the names
+ * and types alone leaves a line saying so, naming its tables but to the router, never its words. A
+ * card that ended without an answer (`endedWithoutAnswer`) leaves one line with no name, no reason and
+ * no error, for both. Nothing for a card still running or without a task.
  */
 export function askTurnText(
   task: AssistantTask | undefined,
@@ -266,13 +272,19 @@ export function askTurnText(
 ): string {
   if (!task || (task.kind !== "ask" && task.kind !== "profile")) return "";
   const answer = task.kind === "ask";
+  const tableNames = (): string =>
+    (task.tables ?? []).flatMap((t) => (t.name ? [t.name] : [])).join(", ");
+  if (answeredFromNames(task)) {
+    const read = forRouter ? "" : tableNames();
+    return read ? `I answered that from the names and types of ${read}.` : ANSWERED_FROM_NAMES;
+  }
   if (task.status !== "done" || task.outcome !== "answer") {
     if (!endedWithoutAnswer(task, stopped)) return "";
     return answer ? NOT_ANSWERED : NOT_PROFILED;
   }
   if (forRouter) return answer ? ANSWERED_FROM_DATA : PROFILED_DATA;
   const withValues = mayCarryValues && keptNoColumnBack(task);
-  const names = task.tables.flatMap((t) => (t.name ? [t.name] : [])).join(", ");
+  const names = tableNames();
   if (answer) {
     if (withValues && task.sentence) return task.sentence;
     return names ? `I answered that from ${names}.` : ANSWERED_FROM_DATA;
@@ -416,7 +428,7 @@ export const useAiStore = defineStore("ai", () => {
       findOff.value = false;
     },
   );
-  // The page a chat or router request names: the route and its chips by kind and id, never a label.
+  // The page a router request names: the route and its chips by kind and id, never a label.
   const page = computed<PageBody>(() => ({
     name: typeof route?.name === "string" ? route.name : null,
     refs: pageContext.value
@@ -427,6 +439,17 @@ export const useAiStore = defineStore("ai", () => {
       )
       .slice(0, MAX_PAGE_REFS),
   }));
+  // What a written reply reads: the page, then the catalog tables added to the row by hand, at most eight.
+  const chatPage = computed<PageBody>(() => {
+    const refs = [...page.value.refs];
+    for (const table of asks.pickedTables) {
+      const taken = refs.some((r) => r.kind === "table" && r.id === table.id);
+      if (!taken && Number.isInteger(table.id) && table.id > 0) {
+        refs.push({ kind: "table", id: table.id });
+      }
+    }
+    return { ...page.value, refs: refs.slice(0, MAX_PAGE_REFS) };
+  });
   // Where an ask that finds its own tables looks first: the page's schema, dashboard or open flow.
   const nearOnPage = (): NonNullable<AskBody["near"]> | null => {
     const idOf = (kind: PageRefKind): number | null =>
@@ -1086,7 +1109,7 @@ export const useAiStore = defineStore("ai", () => {
           selected_node_ids: selectedNodeIds.length > 0 ? selectedNodeIds : null,
           mentions: parsedMentions.length > 0 ? parsedMentions : null,
           chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
-          page: page.value,
+          page: chatPage.value,
           ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
         },
         {

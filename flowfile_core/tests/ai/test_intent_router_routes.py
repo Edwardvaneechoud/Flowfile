@@ -581,6 +581,42 @@ def test_an_earlier_reply_goes_only_with_values_and_the_record_says_which(
     assert levels == ["nothing", "nothing", "values"]
 
 
+def test_with_values_off_the_apps_own_card_lines_still_go_and_any_other_reply_does_not(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[list[tuple[str, str]]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        sent.append([(m.role, m.content) for m in history or []])
+        return IntentClassification(kind="data", confidence=0.9, reason="asks again")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    app_lines = (
+        "I answered that from the data.",
+        "I showed what the data holds.",
+        "I could not answer that from the data.",
+        "I could not show what the data holds.",
+        "I answered that from the names and types.",
+    )
+    history = [{"role": "user", "content": "what columns do I have?"}]
+    history += [{"role": "assistant", "content": line} for line in app_lines]
+    history += [
+        {"role": "assistant", "content": "I could not answer that from the data. Total was 5,817.25."},
+        {"role": "assistant", "content": " I answered that from the data."},
+        {"role": "assistant", "content": "I answered that from the names and types of shop.sales."},
+    ]
+    response = authed_client.post(
+        "/ai/route", json={"message": "try again", "provider": "anthropic", "history": history, "send_values": False}
+    )
+    assert response.status_code == 200, response.text
+
+    assert sent == [[("user", "what columns do I have?"), *(("assistant", line) for line in app_lines)]]
+    assert record.read(1, response.json()["record_id"])["sent"]["level"] == "nothing"
+
+
 def test_route_audit_failure_does_not_break_response(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,

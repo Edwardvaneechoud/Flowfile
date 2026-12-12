@@ -7,7 +7,8 @@ from __future__ import annotations
 TASK_KINDS: frozenset[str] = frozenset({"ask", "profile", "fix_run", "paste_flow"})
 
 OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused", "explanation", "proposed"})
-"""``proposed``: a change staged for a person to accept or reject."""
+"""``proposed``: a change staged for a person to accept or reject. ``explanation``: words with no rows, such as a
+failed run explained, or an ask the names and types of its sources answered, with no code run."""
 
 SHAPES: frozenset[str] = frozenset({"value", "row", "ranking", "grouping", "trend", "names", "table"})
 """How the renderer states a result: one value, one row, a ranking of up to 6, a larger grouping summarised, a trend,
@@ -25,7 +26,7 @@ REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
         "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match", "count_skips_empty",
-        "no_table_found", "worker_unreachable",
+        "no_table_found", "worker_unreachable", "names_not_shown",
     }
 )  # fmt: skip
 """Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
@@ -34,7 +35,8 @@ number without saying so. ``no_rows_match``: the last aggregate, not a count, re
 no answer (a count's 0 is). ``count_skips_empty``: a total count of a column that is empty in some of the rows it
 counts, so it is not the number of rows. ``no_table_found``: a question that named no table, for which the assistant
 found no table that fits. ``worker_unreachable``: a source could not be read, or the model's flow not run, because
-the compute backend could not be reached."""
+the compute backend could not be reached. ``names_not_shown``: a reply in words from the names and types whose text
+held a number they do not, so none of it is shown."""
 
 NOTE_KINDS: frozenset[str] = frozenset(
     {"rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading", "empty", "assumption", "shown"}

@@ -20,6 +20,7 @@ import AnswerChart from "./AnswerChart.vue";
 import AnswerKnowledge from "./AnswerKnowledge.vue";
 import AskTablePicker from "./AskTablePicker.vue";
 import {
+  answeredFromNames,
   askBack,
   cellText,
   chartOf,
@@ -31,6 +32,7 @@ import {
   failedText,
   labelOf,
   metricText,
+  namesLine,
   noAnswerText,
   notesOf,
   numericColumns,
@@ -98,6 +100,8 @@ const assumptions = computed(() => (metric.value ? [] : props.task.assumptions))
 const claims = computed(() => (metric.value ? "" : claimsText(props.task.claims)));
 const notes = computed(() => notesOf(props.task));
 const failed = computed(() => props.task.status === "failed");
+// Answered in words from the names and types alone: no rows, no flow, nothing to pick.
+const fromNames = computed(() => answeredFromNames(props.task));
 const pending = computed(() => waitingText(props.task));
 const frameState = computed(() => (failed.value ? "error" : pending.value ? "waiting" : "done"));
 const sent = computed(() => (props.task.status === "done" ? sentOf(props.task) : null));
@@ -212,11 +216,11 @@ const pickTable = async (table: AskTable): Promise<void> => {
                   v-if="knowledge.canSave"
                   type="button"
                   class="assistant-link"
-                  title="Save this assumption as a fact about the data"
+                  title="Save what the model assumed as a note for the AI"
                   data-testid="answer-assumption-right"
                   @click="knowledge.confirmAssumption(assumption.text)"
                 >
-                  Keep as a fact
+                  Keep this assumption
                 </button>
                 <button
                   type="button"
@@ -236,6 +240,13 @@ const pickTable = async (table: AskTable): Promise<void> => {
           </p>
         </div>
         <AnswerChart v-if="chart" :chart="chart" />
+      </template>
+      <template v-else-if="fromNames">
+        <p class="answer-card__names" data-testid="answer-names">{{ namesLine(task) }}</p>
+        <p v-if="task.model_said" class="answer-card__model" data-testid="answer-names-said">
+          <span class="answer-card__model-tag">The model wrote</span>
+          {{ task.model_said.text }}
+        </p>
       </template>
       <template v-else-if="!pending">
         <p class="answer-card__message" data-testid="answer-message">
@@ -463,6 +474,7 @@ const pickTable = async (table: AskTable): Promise<void> => {
 }
 
 .answer-card__question,
+.answer-card__names,
 .answer-card__changed,
 .answer-card__uses,
 .answer-card__next,

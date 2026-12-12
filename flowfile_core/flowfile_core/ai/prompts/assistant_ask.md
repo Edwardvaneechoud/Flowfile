@@ -59,6 +59,16 @@ When no column in `## Data` can answer the question, or the question asks to cha
 {"answer": "<what is missing>"}
 ```
 
+## When the question asks only about the names
+
+When the question asks only about what `## Data` lists, such as which files, tables or columns there are, what type a column has or which table holds a column, do NOT write a script: the names and types in `## Data` answer it. Reply with this block instead, holding one to four plain sentences that name tables, files, columns and types from `## Data` and nothing else, with no value from the rows:
+
+```json
+{"names": "<the tables, files, columns and types from ## Data that answer the question>"}
+```
+
+A question that asks for a number, a list of values or rows still gets a script, also when it names a column: "Which regions are there?" asks for the values of a column, and "How many orders are there?" for a number. A question no column can answer still gets the `{"answer": ...}` block.
+
 ## Examples
 
 ## Data
@@ -170,4 +180,17 @@ joined = shipped.join(customers, left_on="cust_ref", right_on="acct", how="inner
 enterprise = joined.filter(ff.col("seg") == "K")
 # Uses: revenue
 answer = enterprise.group_by([]).agg(ff.col("amt_net").sum().alias("enterprise_revenue"))
+```
+
+## Data
+```python
+import flowfile as ff
+orders = ff.read_csv("/data/orders.csv")  # columns: order_id (Int64), city (String), amount (Float64), ordered_on (Date)
+customers = ff.read_csv("/data/customers.csv")  # columns: customer_id (Int64), country (String)
+```
+## Question
+What columns do I have, and where is the country?
+
+```json
+{"names": "orders.csv has order_id (Int64), city (String), amount (Float64) and ordered_on (Date). customers.csv has customer_id (Int64) and country (String), so the country is in customers.csv."}
 ```

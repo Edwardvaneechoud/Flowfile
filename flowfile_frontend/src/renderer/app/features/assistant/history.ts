@@ -2,6 +2,10 @@
 // when each shows, a question asked again with no answer listed once, and a flow change's facts.
 import type { RecordDetail, RecordLine, RecordSteps } from "../../api/ai.api";
 import { asUtc } from "../../utils/catalogCdc";
+import { answeredFromNames } from "./answerCard";
+
+// The second line of an ask answered in words from the names and types, with no flow run.
+const NAMES_SECOND_LINE = "Answered from the names and types.";
 
 export type HistoryFilter = "all" | "answers" | "changes" | "right" | "not-right";
 
@@ -82,8 +86,8 @@ export function withoutAskedAgain<T extends Listed>(rows: T[]): T[] {
     const question = row.kind === "ask" ? row.question?.trim().toLowerCase() : undefined;
     if (!question) return true;
     const ended = row.status === "done" || row.status === "failed";
-    const superseded =
-      askedLater.has(question) && ended && row.outcome !== "answer" && !row.verdict;
+    const answered = row.outcome === "answer" || answeredFromNames(row);
+    const superseded = askedLater.has(question) && ended && !answered && !row.verdict;
     askedLater.add(question);
     return !superseded;
   });
@@ -126,6 +130,7 @@ const ended = (line: Pick<RecordLine, "status">): boolean =>
 
 /** The second line of a row: what came of the question or the order. */
 export function secondLine(line: RecordLine): string {
+  if (answeredFromNames(line)) return NAMES_SECOND_LINE;
   if (ANSWER_KINDS.has(line.kind)) {
     return (
       line.sentence ?? line.message ?? (line.status === "done" ? "No answer." : "Not finished.")

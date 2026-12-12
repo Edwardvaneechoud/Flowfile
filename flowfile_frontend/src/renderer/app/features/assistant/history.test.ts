@@ -69,6 +69,13 @@ describe("History's second line", () => {
     expect(secondLine(change({ status: "failed", op_count: null }))).toContain("Stopped");
     expect(secondLine(change({ status: "running", op_count: null }))).toContain("Still working");
   });
+
+  it("says an ask answered from the names and types was, and lists it once asked again", () => {
+    const named = line({ id: "n", outcome: "explanation", question: "What columns do I have?" });
+    expect(secondLine(named)).toBe("Answered from the names and types.");
+    const asked = line({ id: "later", question: "what columns do I have?" });
+    expect(withoutAskedAgain([asked, named]).map((l) => l.id)).toEqual(["later", "n"]);
+  });
 });
 
 describe("History's days", () => {

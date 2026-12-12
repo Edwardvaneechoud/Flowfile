@@ -60,6 +60,15 @@
    whose code gave no answer, why and what the second try changed. Its counts have a clock of their own and a budget
    in all, so the answer is kept when they run out. The message holds today's date, for periods relative to it.
 
+The model writes no code for a question only the names and types in ``## Data`` answer (which files, tables or
+columns there are, a column's type, the table that holds a column): its ``{"names": "..."}`` block ends the ask with
+the outcome ``explanation``, no reason, no code, no flow and no rows, and no repair round. Its text is kept as the
+model's (``model_said``) under the check the ``{"answer": "..."}`` block's text gets, the column counts aside (how
+many columns each source lists, in all, and how many sources there are): a text holding any other number the
+question and the column list do not hold is not shown, and the ask then abstains with ``names_not_shown`` instead,
+since no words of the model's are left to stand as the answer. Such a task is never a worked example nor a checked
+answer, since neither is read from a task without a flow.
+
 Before step 2, a question over catalog tables alone, not a follow-up, first takes the semantic ask's pick when one
 schema holds approved metrics on the tables asked about (:func:`_from_metric`): one call, no repair round, with no
 value and no kept-back column sent. Whole (it ran, nothing was dropped, no error, a sentence written) it is the
@@ -120,6 +129,7 @@ import polars as pl
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
 from flowfile_core.ai.context.catalog import DESCRIPTION_CHARS, NAME_CHARS, Near, TableSource, one_line
 from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values
+from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.semantic_answer import decide_intent
@@ -194,6 +204,10 @@ REASONS: dict[str, tuple[str, str]] = {
         "Ask again, naming a column that is never empty.",
     ),
     "no_table_found": ("No table fits the question.", "Pick the table to use, or name it in your question."),
+    "names_not_shown": (
+        "The model's reply held a number that is not in the names and types, so it is not shown.",
+        "Ask again; for a count or a total, ask for it on its own.",
+    ),
 }
 """Each reason's message and next step, as the person reads them."""
 
@@ -560,12 +574,18 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
         o.claims, o.notes = [], []
         code = code_build.extract_code(content)
         if code is None:
+            named = _names_said(content)
+            if named:
+                widths = [len(s.columns) for s in sources]
+                o.model_said = _shown_said(named, request.question, block, [*widths, sum(widths), len(sources)])
+                if o.model_said is None:
+                    return o.abstain("names_not_shown")
+                o.outcome, o.reason = "explanation", None
+                return o
             # only an answer object ends the ask; extract_answer returns plain prose as it is
             said = oneshot.extract_answer(content) if "{" in content else None
             if said:
-                # a number the question and the column list do not hold may be worked out of sample rows
-                given = _numbers_in(f"{request.question}\n{block}")
-                o.model_said = said[:MODEL_TEXT_CHARS] if _numbers_in(said) <= given else None
+                o.model_said = _shown_said(said, request.question, block)
                 return o.abstain("model_cannot")
             failure, feedback = "no_code", _REPAIR["no_code"]
         else:
@@ -3164,6 +3184,23 @@ def _literal_numbers(code: str) -> set[float]:
 
 def _numbers_in(text: str) -> set[float]:
     return {_number(token) for token in _NUMBER.findall(text)}
+
+
+def _names_said(content: str) -> str | None:
+    """The text of the model's ``{"names": "..."}`` block, its reply to a question only the names and types in
+    ``## Data`` answer; ``None`` when the reply holds no such block."""
+    payload, _error = parse_json_payload(content, extract_object=True)
+    named = payload.get("names") if isinstance(payload, dict) else None
+    return named.strip() if isinstance(named, str) and named.strip() else None
+
+
+def _shown_said(said: str, question: str, block: str, counts: list[int] | None = None) -> str | None:
+    """The model's words as the card shows them, cut to :data:`MODEL_TEXT_CHARS`; ``None`` when they hold a number
+    the question and the column list do not, which may have been worked out of sample rows. ``counts`` are numbers
+    the column list gives without holding them as text: how many columns a source lists, in all, and how many
+    sources there are."""
+    given = _numbers_in(f"{question}\n{block}") | {float(n) for n in counts or []}
+    return said[:MODEL_TEXT_CHARS] if _numbers_in(said) <= given else None
 
 
 def json_cell(value: Any) -> Any:

@@ -9,7 +9,8 @@ import type { SentFacts } from "../features/ai/frame/sentLine";
 import { AiDisabledError, isAiDisabledError, type AiVerdict } from "./ai.api";
 
 export type TaskStatus = "queued" | "running" | "done" | "failed";
-export type TaskOutcome = "answer" | "abstain" | "refused";
+// "explanation": words with no rows, such as an ask the names and types of its sources answered.
+export type TaskOutcome = "answer" | "abstain" | "refused" | "explanation";
 export type Verdict = AiVerdict;
 
 export interface AnswerFact {

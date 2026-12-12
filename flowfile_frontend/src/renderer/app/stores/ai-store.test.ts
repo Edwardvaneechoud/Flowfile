@@ -780,6 +780,52 @@ describe("useAiStore - a data question asks the data", () => {
     );
   });
 
+  it("gives a card answered from the names a line of its own and never asks its question again", async () => {
+    mockSymbols.desktop.on = true;
+    const named = (id: string): AssistantTask =>
+      ({
+        ...answered(id),
+        outcome: "explanation",
+        sentence: null,
+        question: "What columns do I have?",
+        model_said: { text: "MODELCANARY order_id", model_written: true },
+        tables: [
+          { table_id: 7, name: "shop.sales" },
+          { table_id: 8, name: "shop.sales_by_region" },
+        ],
+      }) as unknown as AssistantTask;
+    expect(askTurnText(named("t1"), true, false)).toBe(
+      "I answered that from the names and types of shop.sales, shop.sales_by_region.",
+    );
+    expect(askTurnText(named("t1"), false, false, true)).toBe(
+      "I answered that from the names and types of shop.sales, shop.sales_by_region.",
+    );
+    expect(askTurnText(named("t1"), true, true)).toBe("I answered that from the names and types.");
+
+    let started = 0;
+    mockSymbols.assistantAsk.mockImplementation(async () => ({
+      id: `t${++started}`,
+      status: "queued",
+    }));
+    mockSymbols.assistantTask.mockImplementation(async (id: string) =>
+      id === "t1" ? named(id) : answered(id),
+    );
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("What columns do I have?");
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("Which region sold the most?");
+    const history = JSON.stringify(mockSymbols.routeMessage.mock.calls[1][0].history);
+    expect(history).toContain("I answered that from the names and types.");
+    expect(history).not.toMatch(/could not answer|MODELCANARY/);
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "Which region sold the most?",
+      follows: null,
+    });
+  });
+
   it("asks a card's own question again after a card that shows its question ended without an answer", async () => {
     mockSymbols.desktop.on = true;
     askNeverAnswered();
@@ -1029,6 +1075,36 @@ describe("useAiStore - a data question asks the data", () => {
       find_tables: true,
       near: { namespace_id: 3, dashboard_id: 4 },
     });
+  });
+
+  it("names the tables added by hand to a written reply, after the page's own and within eight, and not to the router", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    const asks = useAssistantAskStore();
+    store.setPageContext([
+      { kind: "ref", key: "ref:table:7", label: "sales", refKind: "table", id: "7" },
+      { kind: "ref", key: "ref:dashboard:4", label: "Sales", refKind: "dashboard", id: "4" },
+    ]);
+    for (const id of [7, -5, 9, 11, 12, 13, 14, 15, 16]) {
+      asks.addTable({ key: `picked:table:${id}`, id, label: `TABLECANARY${id}` });
+    }
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("chat"));
+    await store.sendMessage("what columns does each table have?");
+
+    const own = [
+      { kind: "table", id: 7 },
+      { kind: "dashboard", id: 4 },
+    ];
+    expect(mockSymbols.routeMessage.mock.calls[0][0].page).toEqual({ name: null, refs: own });
+    expect(mockSymbols.streamChat.mock.calls[0][0].page).toEqual({
+      name: null,
+      refs: [...own, ...[9, 11, 12, 13, 14, 15].map((id) => ({ kind: "table", id }))],
+    });
+    expect(JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].page)).not.toMatch(/CANARY/);
   });
 
   it("in Chat mode tells the router how many nodes are selected and the finder which flow is open, never from a removed chip", async () => {

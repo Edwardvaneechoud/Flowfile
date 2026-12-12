@@ -793,6 +793,54 @@ def test_an_answer_in_words_holding_a_number_the_data_block_does_not_hold_is_not
     assert (task["outcome"], task["reason"], task["model_said"]) == ("abstain", "model_cannot", None)
 
 
+def test_a_question_only_the_names_answer_ends_in_words_with_no_flow_and_is_never_an_example(
+    monkeypatch, tmp_path, new_user
+):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    named = "sales.csv has city (String) and amount (Float64)."
+    signed_in = _signed_in(new_user)
+    client = next(signed_in)
+    try:
+        recorder = fake_litellm(monkeypatch, [f'```json\n{{"names": "{named}"}}\n```', GOOD])
+        task = _ask(client, question="What columns do I have?", files=[str(path)], send_values=True)
+
+        assert (task["status"], task["outcome"], task["reason"], task["message"]) == ("done", "explanation", None, None)
+        assert task["model_said"] == {"text": named, "model_written": True}
+        assert (task["code"], task["table"], task["sentence"], task["notes"]) == (None, None, None, [])
+        assert len(recorder.calls) == 1 and task["sent"]["calls"] == ["ask"]
+        assert client.post(f"/ai/assistant/tasks/{task['id']}/open").status_code == 404
+        assert client.post(f"/ai/assistant/tasks/{task['id']}/rerun").status_code == 404
+        listed = client.get("/ai/records").json()["records"]
+        assert [(r["outcome"], r["sentence"], r["message"]) for r in listed if r["id"] == task["id"]] == [
+            ("explanation", None, None)
+        ]
+        _judged_right(client, task)
+
+        again = _ask(client, question="What columns do I have?", files=[str(path)], send_values=True)
+
+        assert (again["checked_before"], again["examples_used"]) == (None, 0)
+        assert "## Worked examples" not in recorder.calls[1][-1]["content"]
+    finally:
+        signed_in.close()
+
+
+def test_a_names_reply_may_count_the_columns_and_one_holding_another_number_is_no_answer(client, monkeypatch, tmp_path):
+    taken = ask._numbers_in(str(tmp_path))
+    width = next(n for n in range(3, 26) if n not in taken)
+    path = tmp_path / "wide.csv"
+    pl.DataFrame({f"col_{chr(97 + i)}": [1] for i in range(width)}).write_csv(path)
+    counted = f"wide.csv has {width} columns, col_a to col_{chr(96 + width)}, each Int64."
+    fake_litellm(monkeypatch, [f'{{"names": "{counted}"}}', '{"names": "col_a holds values up to 9876.5."}'])
+
+    shown = _ask(client, question="How many columns are there?", files=[str(path)])
+    held = _ask(client, question="How many columns are there?", files=[str(path)])
+
+    assert (shown["outcome"], shown["reason"], shown["model_said"]["text"]) == ("explanation", None, counted)
+    assert (held["outcome"], held["reason"], held["model_said"]) == ("abstain", "names_not_shown", None)
+    assert held["message"] == ask.REASONS["names_not_shown"][0]
+
+
 def test_a_frame_assigned_after_answer_is_refused():
     totals = 'x = sales.group_by([]).agg(ff.col("amount").sum().alias("s"))\n'
 
