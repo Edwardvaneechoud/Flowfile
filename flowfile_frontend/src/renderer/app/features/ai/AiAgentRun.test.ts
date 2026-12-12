@@ -148,6 +148,35 @@ describe("AiAgentRun's closing line", () => {
   });
 });
 
+describe("AiAgentRun's tool steps", () => {
+  it("shows a look at a step's columns as a look, not as a staged step", async () => {
+    const step = (name: string, opKind: string, at: number): AgentEvent => ({
+      kind: "tool_call_staged",
+      payload: { name, op_kind: opKind, node_id: 3, arguments: { node_id: 3 } },
+      at,
+    });
+    const el = await mountIn(AiAgentRun, {
+      props: {
+        events: [
+          step("flowfile.schema.read_node_schema", "schema", 100),
+          step("flowfile.graph.add_join", "graph", 200),
+        ],
+      },
+      pinia: createPinia(),
+    });
+    const bars = Array.from(el.querySelectorAll(".ai-agent-event--tool_call_staged"));
+    const [look, join] = bars.map((bar) => text(bar.querySelector(".ai-agent-event__rationale")));
+
+    expect(look).toBe("Looked at a step's columns");
+    expect(text(el)).not.toContain("Staged read_node_schema");
+    expect(join).toBe("Staged join");
+    expect(bars.map((bar) => bar.classList.contains("ai-agent-event--look"))).toEqual([
+      true,
+      false,
+    ]);
+  });
+});
+
 describe("AiAgentRun after a script that changed nothing", () => {
   it("says the app's own sentence, not the model's comment about a change", async () => {
     const el = await mountIn(AiAgentRun, {

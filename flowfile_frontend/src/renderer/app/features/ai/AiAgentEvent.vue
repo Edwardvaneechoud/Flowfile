@@ -101,8 +101,16 @@ const isHidden = computed<boolean>(
 // <reason>`). Falls back to `arg_summary` (server-generated from
 // settings) when the model skipped the preamble, then to a generic
 // short-tool-name label when neither is populated.
+// A read-only schema tool (read_node_schema) comes through the staged events but stages nothing.
+const looksOnly = computed<boolean>(
+  () =>
+    (props.event.kind === "tool_call_staged" || props.event.kind === "tool_call_warned") &&
+    _str(props.event.payload ?? {}, "op_kind") === "schema",
+);
+
 const toolStepHeadline = computed<string>(() => {
   const name = _shortToolName(_str(props.event.payload ?? {}, "name"));
+  if (looksOnly.value) return "Looked at a step's columns";
   if (props.event.kind === "tool_call_proposed") {
     if (rationale.value.trim()) return rationale.value.trim();
     if (argSummary.value.trim()) return argSummary.value.trim();
@@ -335,7 +343,10 @@ const shows = computed<boolean>(
 <template>
   <div
     v-if="!isHidden && shows"
-    :class="[`ai-agent-event ai-agent-event--${event.kind}`, { 'ai-agent-event--words': speaks }]"
+    :class="[
+      `ai-agent-event ai-agent-event--${event.kind}`,
+      { 'ai-agent-event--words': speaks, 'ai-agent-event--look': looksOnly },
+    ]"
   >
     <!-- Rationale-primary tool_step rendering. -->
     <template v-if="isToolStep">
@@ -428,6 +439,12 @@ const shows = computed<boolean>(
 
 .ai-agent-event--tool_call_warned {
   border-left-color: var(--color-warning, #d4a72c);
+}
+
+/* after the staged rules so a read-only look never shows the staged colours */
+.ai-agent-event--look {
+  color: var(--color-text-muted, #6a737d);
+  border-left-color: var(--color-border-primary, #d0d7de);
 }
 
 /* agent_live applies show with the same accent colour as the
