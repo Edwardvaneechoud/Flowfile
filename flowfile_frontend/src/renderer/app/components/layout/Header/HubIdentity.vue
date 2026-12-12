@@ -1,6 +1,19 @@
 <template>
   <div v-if="identity" class="hub-identity-wrap">
     <span class="hub-identity__sep" aria-hidden="true"></span>
+    <span
+      v-if="pill"
+      class="hub-editing"
+      :class="`hub-editing--${pill.kind}`"
+      data-testid="hub-editing"
+      :title="pill.title"
+    >
+      <i
+        :class="pill.kind === 'branch' ? 'fa-solid fa-code-branch' : 'fa-solid fa-circle'"
+        aria-hidden="true"
+      ></i>
+      <span class="hub-editing__label">{{ pill.label }}</span>
+    </span>
     <button
       type="button"
       class="hub-identity"
@@ -20,11 +33,12 @@
 import { computed, onMounted } from "vue";
 import { desktop } from "../../../../lib/desktop";
 import { useHubConnectionStore } from "../../../stores/hub-connection-store";
-import { hubIdentity, hubIdentityInitial, hubIdentityTitle } from "./hubIdentity";
+import { editingPill, hubIdentity, hubIdentityInitial, hubIdentityTitle } from "./hubIdentity";
 
 const hub = useHubConnectionStore();
 const identity = computed(() => hubIdentity(hub.connection));
 const title = computed(() => (identity.value ? hubIdentityTitle(identity.value) : ""));
+const pill = computed(() => editingPill(hub.connection));
 const initial = computed(() => (identity.value ? hubIdentityInitial(identity.value) : ""));
 
 onMounted(() => void hub.load());
@@ -47,6 +61,46 @@ const openHub = () => {
   height: 18px;
   margin: 0 var(--spacing-1-5);
   background: var(--color-border-primary);
+}
+
+.hub-editing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  max-width: 180px;
+  height: 22px;
+  margin-right: var(--spacing-1-5);
+  padding: 0 var(--spacing-2);
+  border-radius: var(--border-radius-full);
+  font-family: var(--font-family-base);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  cursor: default;
+}
+
+.hub-editing i {
+  font-size: 10px;
+}
+
+.hub-editing--live i {
+  font-size: 6px;
+}
+
+.hub-editing__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-editing--branch {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-dark);
+}
+
+.hub-editing--live {
+  background: var(--color-warning-light);
+  color: var(--color-warning-dark);
 }
 
 .hub-identity {

@@ -15,6 +15,7 @@ import threading
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -45,6 +46,8 @@ from flowfile_core.flowfile.manage.io_flowfile import is_working_copy, working_c
 from flowfile_core.flowfile.utils import create_unique_id
 from flowfile_core.hub_client import browser_sign_in, client, node_addresses, session
 from flowfile_core.hub_client.client import HubRefused, HubUnreachable, HubVersionRefused
+from flowfile_core.project import git_ops
+from flowfile_core.project.service import project_sync
 from flowfile_core.routes import compute_backends
 from flowfile_core.routes.flow_merge import refuse_open_conflicts
 from flowfile_core.routes.routes import flow_file_handler, get_flow_or_404
@@ -78,6 +81,12 @@ class HubConnection(BaseModel):
     server_name: str | None = None
     organisation_storage: str | None = None
     browser_sign_in: bool = False
+    editing: str | None = None
+    editing_kind: Literal["branch", "live"] | None = None
+
+
+EDITING_LIVE = "Live"
+"""What the editor calls the flows of a joined server's own catalog; a server extension names it ``editing_live``."""
 
 
 class _HubAddress(BaseModel):
@@ -126,6 +135,16 @@ def _account(stored: dict | None, current_user) -> str | None:
     return session.account(stored)
 
 
+def _editing(user_id: int) -> tuple[str | None, str | None]:
+    """What this person's flows on a joined server are: the branch of the project they have open, else the hub's own
+    flows, named by the server extension's word. A project on no branch says nothing."""
+    project = project_sync.get_active_project(user_id)
+    if project is None:
+        return server_extension.word("editing_live", EDITING_LIVE), "live"
+    branch = git_ops.current_branch(project.root)
+    return (branch, "branch") if branch else (None, None)
+
+
 def _connection(
     stored: dict | None, info: dict | None = None, error: str | None = None, account: str | None = None
 ) -> HubConnection:
@@ -162,6 +181,7 @@ def get_connection(current_user=Depends(get_current_active_user)) -> HubConnecti
     if node is not None:
         connection.hub_url, connection.joined, connection.server_name = hub_url, True, node.name
         connection.organisation_storage = info.get("organisation_storage") if info else None
+        connection.editing, connection.editing_kind = _editing(current_user.id)
     return connection
 
 
