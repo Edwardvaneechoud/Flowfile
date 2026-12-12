@@ -743,18 +743,22 @@ class CatalogService:
     ) -> FlowRegistrationOut:
         """Update a flow registration.
 
-        A new ``namespace_id`` must be a schema that exists (404 for none, 422 for a catalog). A move onto the name
-        of a registration whose file is gone takes that name over, as a save does (``_reclaim_ghost_name``); any
-        other taken name is refused with ``FlowExistsError``.
+        A new ``namespace_id`` must be a schema that exists (404 for none, 422 for a catalog); the flow's own
+        ``namespace_id`` sent again, as a rename may send it, is no move and is not checked, so a flow left on a
+        catalog by an older release can still be renamed. A move onto the name of a registration whose file is gone
+        takes that name over, as a save does (``_reclaim_ghost_name``); any other taken name is refused with
+        ``FlowExistsError``.
         """
         self._require_manage("flow", registration_id)
         if namespace_id is not None:
             self._require_namespace_writable(namespace_id)
-            target = self.repo.get_namespace(namespace_id)
-            if target is None:
-                raise NamespaceNotFoundError(namespace_id=namespace_id)
-            if target.parent_id is None:
-                raise ValueError(FLOW_NEEDS_A_SCHEMA.format(catalog=target.name))
+            current = self.repo.get_flow(registration_id)
+            if current is None or current.namespace_id != namespace_id:
+                target = self.repo.get_namespace(namespace_id)
+                if target is None:
+                    raise NamespaceNotFoundError(namespace_id=namespace_id)
+                if target.parent_id is None:
+                    raise ValueError(FLOW_NEEDS_A_SCHEMA.format(catalog=target.name))
         self._reclaim_ghost_name(registration_id, name, namespace_id)
         return self._flows.update_flow(registration_id, requesting_user_id, name, description, namespace_id)
 
