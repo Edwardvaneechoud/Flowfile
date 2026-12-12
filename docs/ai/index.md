@@ -25,7 +25,7 @@ The AI never adds, changes or deletes a writer, and never adds a Python Script n
 
 ## Feature catalog
 
-The assistant is one chat. [Its page](assistant.md) covers the panel, how a message is sorted, questions about your data, What's in this table?, Paste SQL or Python, Explain and fix and My answers. Chat, the agent and Simple build are below; the mode select beside **Send** picks *Auto-agent*, *Chat*, *Agent* or *Simple build*.
+The assistant is one chat. [Its page](assistant.md) covers the panel, how a message is sorted, questions about your data, What's in this table?, Paste SQL or Python, Explain and fix and History. Chat, the agent and Simple build are below; the mode select beside **Send** picks *Auto-agent*, *Chat*, *Agent* or *Simple build*.
 
 ### Chat (read-only Q&A)
 
@@ -51,7 +51,7 @@ The **Verify plan completion** checkbox adds one extra LLM round after the agent
 
 ![Agent variant picker and Verify-plan-completion checkbox](../assets/images/ai/agent_variants_settings.png)
 
-Every variant shows its progress and supports follow-up messages after completion. A run that stages nothing ends with "Nothing to stage.", followed by the model's words, formatted as a reply is, when the run has not shown them already; when a script written in one step changed nothing, Flowfile's own sentence follows instead (such as "The model wrote the flow back as it stands."), and when the model sent the flow back exactly as it stands and said why, its reason follows under that sentence, after "The model says:". When a run going step by step answers in words instead of adding a step, or ends by asking you something, that sentence shows once, formatted the same way. Internals: [AI Integration Architecture](../for-developers/ai-architecture.md#the-planner-state-machine).
+Every variant shows its progress and supports follow-up messages after completion. A run that stages nothing ends with "Nothing to stage.", followed by the model's words, formatted as a reply is, when the run has not shown them already; when a script written in one step changed nothing, Flowfile's own sentence follows instead (such as "The model wrote the flow back as it stands."), and when the model sent the flow back exactly as it stands and said why, its reason follows under that sentence, after "The model says:". When a run going step by step answers in words instead of adding a step, or ends by asking you something, that sentence shows once, formatted the same way. On a single-user install, a run the chat started for a question about the data that stages nothing and asks nothing back offers **Answer from the tables instead**, which answers the question with an answer card ([The Assistant](assistant.md#how-a-message-is-answered)). Internals: [AI Integration Architecture](../for-developers/ai-architecture.md#the-planner-state-machine).
 
 ### Simple build (one message, one flow)
 
@@ -197,11 +197,11 @@ On a single-user install (the desktop app, `flowfile run ui`), every AI request 
 
 | What | Kept for |
 |---|---|
-| Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict | 30 days from the request |
+| Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict; for a flow change, the flow's name and the steps it added as Flowfile names them | 30 days from the request |
 | The result rows, a reply's text, a profile's counts | 24 hours |
-| An answer in the dock marked **Right**, with the flow behind it | A year from the verdict |
+| An answer, profile, pasted flow or fixed run in the dock marked **Right** or **Not right**, with the flow behind it | A year from the verdict |
 
-Taking a verdict back puts the record on the 30-day clock again; **Forget this** deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.
+[History](assistant.md#history) in the assistant panel lists your own answers, profiles and flow changes from these records. Taking a verdict back puts the record on the 30-day clock again; **Forget this** deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.
 
 The chat history of each flow and the AI settings (models, the data switch, the agent variant) are kept in the browser or the desktop app, not on the server. The prompt log, which writes every prompt in full, is off unless an operator sets `FLOWFILE_AI_LOG_PROMPTS` (see [AI Integration Architecture](../for-developers/ai-architecture.md#prompt-logging-debug)).
 
@@ -209,7 +209,7 @@ The chat history of each flow and the AI settings (models, the data switch, the 
 
 Where Flowfile runs for several people (`FLOWFILE_MODE=docker` or `server`):
 
-- The assistant does not answer from your data: a question about data is answered as chat, or in *Auto-agent* with a flow open in the Designer by the agent staging the steps that work it out. What's in this table?, Paste SQL or Python, Explain and fix, My answers and saving a fact from an answer are not available. The panel holds the chat, Simple build and the agent, and the chat still reads what is on the page and the catalog you may read, as you.
+- The assistant does not answer from your data: a question about data is answered as chat, or in *Auto-agent* with a flow open in the Designer by the agent staging the steps that work it out. What's in this table?, Paste SQL or Python, Explain and fix, History and saving a fact from an answer are not available. The panel holds the chat, Simple build and the agent, and the chat still reads what is on the page and the catalog you may read, as you.
 - No AI record is written, so results show no **Right** / **Not right**. The AI audit log of agent tool calls and semantic-model AI calls is kept as before.
 - Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.
 - Each user's provider keys are their own.

@@ -12,6 +12,8 @@ no AI place writes a record: :func:`create` answers ``None``. Every reader treat
 :func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
 :func:`close_interrupted` closes the rows a stopped process left queued or running, once they are older than every
 clock (:data:`STALE_AFTER`), so a second core on the same database leaves the first one's requests alone.
+:func:`listed` is the one way of listing an owner's rows, each as :func:`line_of` reads it unless the caller shapes
+it; :func:`read` answers one row.
 
 ``ai`` never imports ``assistant``; the assistant's ``tasks`` module writes through this one.
 """
@@ -22,7 +24,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -53,6 +55,10 @@ VERDICTS = ("right", "not_right")
 VERDICT_KEEPS: frozenset[str] = frozenset({"ask", "profile", "fix_run", "paste_flow"})
 """The assistant's own kinds (its contract's task kinds): a verdict on one keeps the row and its flow a year."""
 CHANGE_ACTIONS = ("accepted", "rejected")
+ANSWER_KINDS: frozenset[str] = frozenset({"ask", "profile"})
+"""The kinds whose line carries the answer's sentence, or the message of one with no answer."""
+STAGING_KINDS: frozenset[str] = frozenset({"agent", "simple_build", "paste_flow"})
+"""The kinds whose line says how many operations they staged."""
 RESULT_HOURS = 24
 KEPT_DAYS = 365
 SWEEP_EVERY_SECONDS = 3600
@@ -340,30 +346,100 @@ def note_change(diff_id: str, action: str) -> None:
         logger.exception("Could not note the %s change on its AI record", action)
 
 
+def status_of(row: AssistantTask, after: timedelta = STALE_AFTER) -> tuple[str, str | None, str | None]:
+    """The row's status, error code and message as they are read: queued or running for longer than ``after`` means
+    the process running it stopped."""
+    if row.status in ("queued", "running") and row.created_at is not None and row.created_at < _now() - after:
+        return "failed", "interrupted", INTERRUPTED
+    return row.status, row.error_code, row.error_message
+
+
+def _loaded(text: str | None) -> dict[str, Any]:
+    value = json.loads(text or "{}")
+    return value if isinstance(value, dict) else {}
+
+
+def _question(request: Mapping[str, Any]) -> str | None:
+    """The person's words as their place kept them: an answer's, a profile's, a paste's or a fix's ``question`` (an
+    agent run's own words since it keeps them), Simple build's ``user_request``, else an agent run's ``prompt``."""
+    for key in ("question", "user_request", "prompt"):
+        value = request.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def line_of(row: AssistantTask) -> dict[str, Any]:
+    """The row as a list shows it, each part read from where its place keeps it; a row written before a part was kept
+    reads ``None`` there. ``op_count`` is 0 for a staging kind that staged nothing (a paste keeps it as ``nodes``),
+    ``None`` for the other kinds."""
+    request, state = _loaded(row.request_json), _loaded(row.state_json)
+    answer = row.kind in ANSWER_KINDS
+    op_count = int(state.get("op_count") or state.get("nodes") or 0) if row.kind in STAGING_KINDS else None
+    return {
+        "id": row.task_uuid,
+        "kind": row.kind,
+        "status": status_of(row)[0],
+        "outcome": row.outcome,
+        "question": _question(request),
+        "sentence": state.get("sentence") if answer else None,
+        "message": state.get("message") if answer else None,
+        "flow_id": row.flow_id if row.flow_id is not None else state.get("flow_id"),
+        "flow_name": state.get("flow_name") or request.get("flow_name"),
+        "op_count": op_count,
+        "steps": state.get("steps"),
+        "change": state.get("change"),
+        "verdict": verdict_of(row),
+        "provider": row.provider,
+        "model": row.model,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+def listed(
+    owner_id: int,
+    kinds: Collection[str],
+    *,
+    limit: int = LISTED,
+    before: str | None = None,
+    shape: Callable[[AssistantTask], dict[str, Any]] = line_of,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The owner's unexpired rows of ``kinds``, newest first, at most ``limit``, each as ``shape`` reads it, and whether
+    older ones exist. With ``before`` (a row's uuid) only the rows older than that row; a row that is not the owner's
+    lists nothing. Every list of records reads through here."""
+    with get_db_context() as db:
+        query = db.query(AssistantTask).filter(
+            AssistantTask.owner_id == owner_id,
+            AssistantTask.kind.in_(list(kinds)),
+            AssistantTask.expires_at > _now(),
+        )
+        if before is not None:
+            anchor = own_row(db, owner_id, before)
+            if anchor is None:
+                return [], False
+            same_time_older = (AssistantTask.created_at == anchor.created_at) & (AssistantTask.id < anchor.id)
+            query = query.filter((AssistantTask.created_at < anchor.created_at) | same_time_older)
+        rows = query.order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc()).limit(limit + 1).all()
+        return [shape(row) for row in rows[:limit]], len(rows) > limit
+
+
 def read(owner_id: int, record_uuid: str) -> dict[str, Any] | None:
-    """The owner's row, the part every place has; a place adds its own keys. ``None`` for another person's."""
+    """The owner's row as they read it: its line, the request, what was sent, the usage, the staged change and how it
+    ended. ``None`` for another person's."""
     with get_db_context() as db:
         row = own_row(db, owner_id, record_uuid)
         if row is None:
             return None
-        state = json.loads(row.state_json or "{}")
+        state = _loaded(row.state_json)
+        _, error_code, error_message = status_of(row)
         return {
-            "id": row.task_uuid,
-            "kind": row.kind,
-            "status": row.status,
-            "outcome": row.outcome,
-            "request": json.loads(row.request_json or "{}"),
-            "provider": row.provider,
-            "model": row.model,
+            **line_of(row),
+            "request": _loaded(row.request_json),
             "sent": state.get("sent"),
             "usage": state.get("usage"),
-            "flow_id": row.flow_id,
             "diff_id": row.diff_id,
-            "change": state.get("change"),
-            "verdict": verdict_of(row),
-            "error_code": row.error_code,
-            "error_message": row.error_message,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "error_code": error_code,
+            "error_message": error_message,
             "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         }
 

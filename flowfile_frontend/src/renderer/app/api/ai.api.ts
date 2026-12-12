@@ -146,6 +146,75 @@ export const forgetRecord = async (recordId: string): Promise<void> => {
   }
 };
 
+/** The steps a flow change added, by their node type's name, and how many it changed and removed. */
+export interface RecordSteps {
+  added: string[];
+  changed: number;
+  removed: number;
+}
+
+/** One of the caller's records as History lists it (core's `GET /ai/records`). */
+export interface RecordLine {
+  id: string;
+  kind: string;
+  status: "queued" | "running" | "done" | "failed";
+  outcome: string | null;
+  /** The person's own words. */
+  question: string | null;
+  /** An answer's sentence, or why it gave none; null for other kinds. */
+  sentence: string | null;
+  message: string | null;
+  flow_id: number | null;
+  flow_name: string | null;
+  /** How many operations a flow change staged; null where it does not apply. */
+  op_count: number | null;
+  steps: RecordSteps | null;
+  change: { action: "accepted" | "rejected"; at: string } | null;
+  verdict: { verdict: AiVerdict; note: string | null; at: string } | null;
+  provider: string | null;
+  model: string | null;
+  created_at: string | null;
+}
+
+/** One record as its owner reads it (core's `GET /ai/records/{id}`). */
+export interface RecordDetail extends RecordLine {
+  sent: Sent | null;
+  usage: Record<string, number> | null;
+  diff_id: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  finished_at: string | null;
+}
+
+/** The caller's records newest first, older than `before` when given, and whether older ones exist. */
+export const listRecords = async (
+  opts: { limit?: number; before?: string | null } = {},
+): Promise<{ records: RecordLine[]; more: boolean }> => {
+  const params: Record<string, string | number> = {};
+  if (opts.limit !== undefined) params.limit = opts.limit;
+  if (opts.before) params.before = opts.before;
+  try {
+    const { data } = await axios.get<{ records?: RecordLine[]; more?: boolean }>("/ai/records", {
+      params,
+    });
+    return { records: Array.isArray(data?.records) ? data.records : [], more: data?.more === true };
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
+};
+
+/** One record of the caller's; 404 for a missing one or another person's. */
+export const readRecord = async (recordId: string): Promise<RecordDetail> => {
+  try {
+    const { data } = await axios.get<RecordDetail>(`/ai/records/${encodeURIComponent(recordId)}`);
+    return { ...data, sent: isSent(data.sent) ? data.sent : null };
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
+};
+
 export const fetchJoinKeySuggestions = async (
   body: JoinKeyAutocompleteRequest,
   signal?: AbortSignal,

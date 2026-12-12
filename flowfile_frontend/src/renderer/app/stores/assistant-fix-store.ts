@@ -65,10 +65,8 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       return;
     }
     run.explained = true;
-    aiStore.appendMessages({
-      role: "user",
-      content: `Explain and fix the failed run of ${nodeLabel}.`,
-    });
+    const asked = `Explain and fix the failed run of ${nodeLabel}.`;
+    aiStore.appendMessages({ role: "user", content: asked });
     const explanation = result.task.model_said?.text;
     if (explanation) {
       aiStore.appendMessages({
@@ -82,6 +80,7 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     const agentStore = useAiAgentStore();
     await agentStore.start({
       ...result.agent,
+      asked,
       flow_id: flowId,
       provider,
       model,

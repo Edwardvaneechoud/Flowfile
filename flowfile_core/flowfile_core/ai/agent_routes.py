@@ -64,7 +64,15 @@ from flowfile_core.ai.agents.planner import (
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
-from flowfile_core.ai.place_record import Opened, close_record, fail_record, node_name, open_record, source
+from flowfile_core.ai.place_record import (
+    Opened,
+    close_record,
+    fail_record,
+    node_name,
+    open_record,
+    source,
+    staged_steps,
+)
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
 from flowfile_core.ai.providers.strength import strength_of
@@ -105,6 +113,8 @@ class AgentStartRequest(BaseModel):
     verify_plan_completion: bool = False
     # A question about the data: the run adds the steps that work it out and keeps every step there is.
     adds_only: bool = False
+    # The person's own words, without what the app added after them: the record's question; the model gets ``prompt``.
+    asked: str | None = Field(default=None, max_length=5_000)
 
 
 class AgentResumeRequest(BaseModel):
@@ -307,9 +317,12 @@ async def _open_run(
     provider: Provider,
     action: str,
     prompt: str | None,
+    flow,
     send_values: bool | None = None,
+    asked: str | None = None,
 ) -> Opened | None:
-    """Open the run's record; its request keeps the person's last message, never the chat turns it was asked after."""
+    """Open the run's record; its request keeps the person's last message, never the chat turns it was asked after,
+    the person's own words as its ``question`` when the start sent them (``asked``), and the flow's name."""
     request = {
         "prompt": _latest_message(prompt) if prompt else prompt,
         "action": action,
@@ -318,8 +331,16 @@ async def _open_run(
         "session_id": session.session_id,
         "send_values": send_values,
     }
+    if asked and asked.strip():
+        request["question"] = asked.strip()
     return await asyncio.to_thread(
-        open_record, owner_id=user_id, kind="agent", request=request, provider=provider, flow_id=session.flow_id
+        open_record,
+        owner_id=user_id,
+        kind="agent",
+        request=request,
+        provider=provider,
+        flow_id=session.flow_id,
+        flow=flow,
     )
 
 
@@ -378,6 +399,8 @@ async def _end_run(
             state["path"] = run.path or "staged"
             if run.reason is not None:
                 state["fallback_reason"] = run.reason
+        if diff_id and (steps := staged_steps(payload.get("diff_payload"))) is not None:
+            state["steps"] = steps
         sent = _run_sent(flow, session, had_nodes, usage, run).for_provider(session.provider_name)
         await asyncio.to_thread(
             close_record,
@@ -585,7 +608,9 @@ async def agent_start(
         provider.name,
         getattr(provider, "model", None),
     )
-    opened = await _open_run(current_user.id, session, provider, "start", body.prompt, body.send_values)
+    opened = await _open_run(
+        current_user.id, session, provider, "start", body.prompt, flow, body.send_values, asked=body.asked
+    )
     usage = record.Usage()
     run = _Run()
     events = _agent_events(
@@ -658,7 +683,7 @@ async def agent_resume(
     last_event_id = request.headers.get("last-event-id")
 
     await _take_data_rule(db, session, flow, body.send_values, provider)
-    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, body.send_values)
+    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, flow, body.send_values)
     usage = record.Usage()
     events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
     sse = planner_events_sse(
@@ -759,7 +784,7 @@ async def agent_followup(
 
     last_event_id = request.headers.get("last-event-id")
 
-    opened = await _open_run(current_user.id, session, provider, body.action, body.message, body.send_values)
+    opened = await _open_run(current_user.id, session, provider, body.action, body.message, flow, body.send_values)
     usage = record.Usage()
     run = _Run()
     events = _agent_events(

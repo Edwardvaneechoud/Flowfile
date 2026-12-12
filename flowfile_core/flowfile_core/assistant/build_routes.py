@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import place_record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.assistant import fix_run, paste_flow, tasks
@@ -59,6 +60,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
         request = {
             "question": f"Why did {failure.label} fail, and what fixes it?",
             "flow_id": body.flow_id,
+            "flow_name": place_record.flow_name(flow),
             "node_id": node_id,
             "send_values": body.send_values,
             "provider": body.provider,

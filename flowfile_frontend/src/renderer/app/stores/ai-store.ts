@@ -96,8 +96,8 @@ export interface ChatMessage {
   /** A question the data answered: the ask's task, read by id and never kept on the message; null
    * until the ask has started. Such a message holds no content. */
   askTaskId?: string | null;
-  /** A card with no question of the chat above it (a profile, My answers, a card carried along): it
-   * shows its task's own question. */
+  /** A card with no question of the chat above it (a profile, a card from History, a card carried
+   * along): it shows its task's own question. */
   askShowsQuestion?: boolean;
   /** An agent run's ending, kept in the trail so its pills outlive the run's events: the `at` of the
    * event that ended it, and its staged change. Such a message shows no content; later requests get its
@@ -166,8 +166,19 @@ const PROMOTED_VARIANT_NAMES: Record<string, string> = {
 };
 // The marks some modes put before the person's words in the trail.
 const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
+// The lines the app writes in the person's place when a staged change is accepted or rejected.
+const DECISION_LINE = /^\[(Accepted|Rejected)\]/;
+
+/** Whether a message is the app's own line for an accepted or rejected change. */
+export const isDecisionLine = (message: Pick<ChatMessage, "role" | "content">): boolean =>
+  message.role === "user" && DECISION_LINE.test(message.content);
+
+// The longest question an ask takes (core's `AskIn.question`).
+const ASK_QUESTION_MAX = 2_000;
 // How much of an agent run's own words a later request carries.
 const ENDING_WORDS_CAP = 600;
+// How the line of a run that asked a question back begins.
+const ASKED_BACK = "I asked:";
 
 /**
  * What an agent run's ending says to later requests: what it did, in the app's words, then the run's
@@ -181,7 +192,7 @@ export function agentEndingLine(end: Record<string, unknown>): string {
       ? `${words.slice(0, ENDING_WORDS_CAP - 3).trimEnd()}...`
       : words;
   const question = text(end.question);
-  if (question) return `I asked: ${cap(question)}`;
+  if (question) return `${ASKED_BACK} ${cap(question)}`;
   const ops = typeof end.op_count === "number" ? end.op_count : 0;
   const applied = Array.isArray(end.applied) ? end.applied.length : 0;
   const did =
@@ -195,6 +206,10 @@ export function agentEndingLine(end: Record<string, unknown>): string {
   const words = cap(note && said ? `${note} The model says: ${said}` : said || note);
   return words ? `${did} ${words}` : did;
 }
+
+/** Whether a run's ending kept in the trail is one that asked the person a question back. */
+export const endingAskedBack = (ending: ChatMessage): boolean =>
+  ending.wireContent?.startsWith(ASKED_BACK) === true;
 
 // What a page may name, as core reads it: these kinds, a positive id, at most eight.
 const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
@@ -1169,6 +1184,7 @@ export const useAiStore = defineStore("ai", () => {
     await agentStore.start({
       flow_id: flowId,
       prompt: enrichedPrompt,
+      asked: text,
       surface,
       ...agentPick(),
       skip_plan: skipPlan,
@@ -1409,6 +1425,62 @@ export const useAiStore = defineStore("ai", () => {
     });
   };
 
+  /**
+   * The question a run for a question about the data worked on, for an ask, which reads no chat: the
+   * person's words after their message before them, which the run was given too, so a follow-up such
+   * as "But I mean in the input?" still says what it is about. The app's accept and reject lines are
+   * not the person's. The words alone when nothing comes before them, when that says the same, or
+   * when the two do not fit in one question.
+   */
+  const _tablesQuestion = (messageId: number): string => {
+    const at = messages.value.findIndex((m) => m.id === messageId);
+    if (at < 0) return "";
+    const words = (m: ChatMessage): string => _wireText(m).replace(MODE_MARK, "").trim();
+    const question = words(messages.value[at]);
+    const before = messages.value
+      .slice(0, at)
+      .reverse()
+      .find((m) => m.role === "user" && words(m) !== "" && !DECISION_LINE.test(words(m)));
+    const earlier = before ? words(before) : "";
+    if (
+      !earlier ||
+      earlier.toLowerCase() === question.toLowerCase() ||
+      earlier.length + question.length + 1 > ASK_QUESTION_MAX
+    ) {
+      return question;
+    }
+    return `${earlier}\n${question}`;
+  };
+
+  /**
+   * "Answer from the tables instead" under a run for a question about the data that staged nothing: the
+   * answer card for the question the run worked on (`_tablesQuestion` of the person's message), the
+   * assistant finding its own tables, the flow's first, without the router.
+   */
+  const answerFromTables = async (messageId: number, flowId: number | null): Promise<void> => {
+    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
+    const { provider, model, send_values } = settings.requestFor("assistant_ask");
+    const question = _tablesQuestion(messageId);
+    if (provider === null || !question) return;
+    const near = {
+      ...(nearOnPage() ?? { namespace_id: null, dashboard_id: null }),
+      ...(flowId !== null ? { flow_id: flowId } : {}),
+    };
+    const body: AskBody = {
+      question,
+      files: [],
+      table_ids: [],
+      send_values,
+      provider,
+      model,
+      find_tables: true,
+      near,
+    };
+    await _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
+      showsQuestion: true,
+    });
+  };
+
   const _shownCard = (taskId: string): ChatMessage => ({
     id: nextMessageId(),
     createdAt: Date.now(),
@@ -1418,7 +1490,7 @@ export const useAiStore = defineStore("ai", () => {
     askShowsQuestion: true,
   });
 
-  /** An earlier answer chosen in My answers, put in the trail as its card and read by id. */
+  /** An earlier answer from History, put in the trail as its last message and read by id. */
   const showAnswer = (taskId: string): void => {
     if (!authService.isInDesktopMode()) return;
     messages.value.push(_shownCard(taskId));
@@ -2157,6 +2229,7 @@ export const useAiStore = defineStore("ai", () => {
     forgetAsk,
     profileFromChat,
     askFromCard,
+    answerFromTables,
     showAnswer,
     carryToFlow,
     keepAgentEnding,

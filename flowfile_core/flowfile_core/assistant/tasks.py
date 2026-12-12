@@ -111,10 +111,7 @@ def _own(db: Session, owner_id: int, task_uuid: str) -> AssistantTask | None:
 def _status(task: AssistantTask) -> tuple[str, str | None, str | None]:
     """The task's status, error code and message as they are read: still queued or running past the longest clock
     means the process running it stopped."""
-    if task.status in ("queued", "running") and task.created_at is not None:
-        if task.created_at < _now() - STOPPED_AFTER:
-            return "failed", "interrupted", INTERRUPTED
-    return task.status, task.error_code, task.error_message
+    return record.status_of(task, STOPPED_AFTER)
 
 
 def _scratch(db: Session, task_id: int) -> AssistantScratchFlow | None:
@@ -232,38 +229,25 @@ def set_verdict(owner_id: int, task_uuid: str, verdict: str, note: str | None) -
     return record.set_verdict(owner_id, task_uuid, verdict, note)
 
 
+def _line(task: AssistantTask) -> dict[str, Any]:
+    state = json.loads(task.state_json or "{}")
+    return {
+        "id": task.task_uuid,
+        "kind": task.kind,
+        "status": _status(task)[0],
+        "outcome": task.outcome,
+        "question": json.loads(task.request_json or "{}").get("question"),
+        "sentence": state.get("sentence"),
+        "message": state.get("message"),
+        "verdict": record.verdict_of(task),
+        "created_at": task.created_at.isoformat() if task.created_at else None,
+    }
+
+
 def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
-    """The owner's tasks of the assistant's own kinds, newest first, as one line each; other AI places' rows are not
-    listed."""
-    with get_db_context() as db:
-        rows = (
-            db.query(AssistantTask)
-            .filter(
-                AssistantTask.owner_id == owner_id,
-                AssistantTask.kind.in_(contract.TASK_KINDS),
-                AssistantTask.expires_at > _now(),
-            )
-            .order_by(AssistantTask.created_at.desc(), AssistantTask.id.desc())
-            .limit(limit)
-            .all()
-        )
-        out = []
-        for task in rows:
-            state = json.loads(task.state_json or "{}")
-            out.append(
-                {
-                    "id": task.task_uuid,
-                    "kind": task.kind,
-                    "status": _status(task)[0],
-                    "outcome": task.outcome,
-                    "question": json.loads(task.request_json or "{}").get("question"),
-                    "sentence": state.get("sentence"),
-                    "message": state.get("message"),
-                    "verdict": record.verdict_of(task),
-                    "created_at": task.created_at.isoformat() if task.created_at else None,
-                }
-            )
-        return out
+    """The owner's tasks of the assistant's own kinds, newest first, as one line each, through the record's one
+    listing (:func:`record.listed`); other AI places' rows are not listed."""
+    return record.listed(owner_id, contract.TASK_KINDS, limit=limit, shape=_line)[0]
 
 
 LISTS = ("facts", "assumptions", "tables", "uses", "questions", "flags", "not_translated")

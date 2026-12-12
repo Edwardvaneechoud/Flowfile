@@ -1,6 +1,6 @@
 // The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
-// about files and catalog tables, profile one, read a task, list one's own, open the flow behind an
-// answer, run it again; keep what an answer taught as a fact or a join (knowledge_routes.py);
+// about files and catalog tables, profile one, read a task, open the flow behind an answer, run it
+// again; keep what an answer taught as a fact or a join (knowledge_routes.py);
 // explain and fix a failed run; turn a paste into a staged flow.
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
@@ -206,18 +206,6 @@ export interface AssistantTask {
   flags?: ProfileFlag[];
 }
 
-export interface TaskSummary {
-  id: string;
-  kind: string;
-  status: TaskStatus;
-  outcome: TaskOutcome | null;
-  question: string | null;
-  sentence: string | null;
-  message: string | null;
-  verdict: TaskVerdict | null;
-  created_at: string | null;
-}
-
 export interface AskBody {
   question: string;
   files: string[];
@@ -305,10 +293,6 @@ export class AssistantApi {
 
   static task(id: string): Promise<AssistantTask> {
     return call(() => axios.get<AssistantTask>(taskUrl(id)));
-  }
-
-  static tasks(): Promise<TaskSummary[]> {
-    return call(() => axios.get<TaskSummary[]>(`${BASE}/tasks`));
   }
 
   static async openFlow(id: string): Promise<number> {

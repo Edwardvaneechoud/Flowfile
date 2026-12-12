@@ -35,7 +35,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from flowfile_core.ai import record, safety, semantic_draft
+from flowfile_core.ai import place_record, record, safety, semantic_draft
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.assistant import ask, model, tasks
@@ -126,7 +126,7 @@ async def run(task_id: int, provider: Any, text: str, *, flow: Any, user_id: int
         await asyncio.wait_for(work, model.wall_seconds(provider))
     except TimeoutError:
         staged.built, staged.reason, staged.detail = None, "timeout", None
-    await asyncio.to_thread(_keep, task_id, staged, flow.flow_id)
+    await asyncio.to_thread(_keep, task_id, staged, flow)
     return staged
 
 
@@ -287,13 +287,14 @@ def _listed(code: str, built: dict[str, Any]) -> list[str]:
     return lines[:MAX_LISTED]
 
 
-def _keep(task_id: int, staged: Staged, flow_id: int) -> None:
-    state: dict[str, Any] = {"flow_id": flow_id, "code": staged.code}
+def _keep(task_id: int, staged: Staged, flow: Any) -> None:
+    state: dict[str, Any] = {"flow_id": flow.flow_id, "flow_name": place_record.flow_name(flow), "code": staged.code}
     if staged.built is not None:
         count = int(staged.built.get("op_count") or 0)
         state.update(
             diff_id=staged.built.get("diff_id"),
             nodes=count,
+            steps=place_record.staged_steps(staged.built.get("diff_payload")),
             message=f"Staged {count} node{'s' if count != 1 else ''} for review.",
             next_step=NEXT_STEP,
             not_translated=staged.not_translated,

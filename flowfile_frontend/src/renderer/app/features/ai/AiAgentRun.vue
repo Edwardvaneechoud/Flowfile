@@ -13,7 +13,7 @@
 import { computed } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
-import type { ChatMessage } from "../../stores/ai-store";
+import { endingAskedBack, type ChatMessage } from "../../stores/ai-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
@@ -32,7 +32,8 @@ import { isSent } from "./frame/sentLine";
 // the run adds the steps that work out a question about the data.
 // `withdrawn`: "Keep this as chat instead" took the run's change back.
 // `designerFlowId`: the flow the Designer shows; `flowRunning`: a run of it is going.
-// `kept`: the run's ending as the chat keeps it while its events are here too.
+// `kept`: the run's ending as the chat keeps it while its events are here too. `canAskTables`: the
+// chat could answer the run's question from the tables now (a desktop, the chat's last item, idle).
 const props = defineProps<{
   events: AgentEvent[];
   isRunning?: boolean;
@@ -42,8 +43,12 @@ const props = defineProps<{
   withdrawn?: boolean;
   designerFlowId?: number | null;
   flowRunning?: boolean;
+  canAskTables?: boolean;
 }>();
-const emit = defineEmits<{ (e: "show-answer", nodeId: number): void }>();
+const emit = defineEmits<{
+  (e: "show-answer", nodeId: number): void;
+  (e: "ask-tables"): void;
+}>();
 
 const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"]);
 // What the chat keeps of the run's ending, whether or not its events are here.
@@ -177,6 +182,26 @@ const showAnswer = (): void => {
   if (answerStepId.value !== null && !props.flowRunning) emit("show-answer", answerStepId.value);
 };
 
+/** Whether the run ended having staged nothing and asked nothing back, from its events or its kept
+ * ending. */
+const stagedNothing = computed<boolean>(() => {
+  if (props.isRunning || withdrawn.value) return false;
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const { kind, payload } = props.events[i];
+    if (kind === "awaiting_user_input") return false;
+    if (kind !== "complete") continue;
+    const ops = typeof payload.op_count === "number" ? payload.op_count : 0;
+    const applied = Array.isArray(payload.applied) ? payload.applied.length : 0;
+    return ops === 0 && applied === 0 && typeof payload.diff_id !== "string";
+  }
+  const kept = props.ending;
+  return !!kept && !kept.agentDiffId && !endingAskedBack(kept);
+});
+// A question about the data whose run found no steps to add can still be answered from the tables.
+const offersTables = computed(
+  () => props.answersQuestion === true && props.canAskTables === true && stagedNothing.value,
+);
+
 const startedAtTooltip = computed<string>(() => {
   try {
     return new Date(startedAt.value).toLocaleString();
@@ -256,6 +281,16 @@ const startedAtTooltip = computed<string>(() => {
         @click="showAnswer"
       >
         Show the answer
+      </button>
+      <button
+        v-if="offersTables"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-ask-tables"
+        title="Finds the tables that answer this question, this flow's first, and answers it in the chat."
+        @click="emit('ask-tables')"
+      >
+        Answer from the tables instead
       </button>
     </AiResultFrame>
   </details>

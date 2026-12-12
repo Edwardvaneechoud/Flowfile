@@ -37,7 +37,7 @@ from flowfile_core.ai import record
 from flowfile_core.ai.call import ModelUnavailable, resolve
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.local_model import code_build, manager, oneshot
-from flowfile_core.ai.place_record import close_record, fail_record, open_record, source
+from flowfile_core.ai.place_record import close_record, fail_record, open_record, source, staged_steps
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -113,6 +113,7 @@ async def generate_flow_route(
         request=request,
         provider=provider,
         flow_id=body.flow_id,
+        flow=flow,
     )
     usage = record.Usage()
     try:
@@ -150,13 +151,16 @@ async def generate_flow_route(
         raise
     diff_id = result.get("diff_id")
     sent = _sent(flow, bool(result.pop("canvas_sent", False)), body.mode, usage).for_provider(provider)
+    state = {"mode": body.mode, "op_count": result.get("op_count", 0)}
+    if diff_id and (steps := staged_steps(result.get("diff_payload"))) is not None:
+        state["steps"] = steps
     await asyncio.to_thread(
         close_record,
         opened,
         outcome="proposed" if diff_id else "answered",
         sent=sent,
         usage=usage,
-        state={"mode": body.mode, "op_count": result.get("op_count", 0)},
+        state=state,
         diff_id=diff_id,
     )
     return {**result, "record_id": opened.uuid if opened is not None else None, "sent": sent.as_dict()}

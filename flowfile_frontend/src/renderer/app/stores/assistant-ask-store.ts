@@ -101,7 +101,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       }
       if (Date.now() - startedAt > GIVE_UP_MS) {
         unfollow(id);
-        return "The answer is taking longer than expected. Open My answers later to see it.";
+        return "The answer is taking longer than expected. Open History later to see it.";
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }

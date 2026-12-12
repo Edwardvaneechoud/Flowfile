@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -67,11 +68,19 @@ def write_record(
 
 
 def open_record(
-    *, owner_id: int, kind: str, request: dict[str, Any], provider: Provider, flow_id: int | None = None
+    *,
+    owner_id: int,
+    kind: str,
+    request: dict[str, Any],
+    provider: Provider,
+    flow_id: int | None = None,
+    flow: Any = None,
 ) -> Opened | None:
-    """A running record of ``kind``, on a session of its own; ``None`` where sharing is on or when it could not be
-    written."""
+    """A running record of ``kind``, on a session of its own; with ``flow``, its request keeps the flow's name as the
+    Designer's tab shows it (:func:`flow_name`). ``None`` where sharing is on or when it could not be written."""
     try:
+        if flow is not None:
+            request = {**request, "flow_name": flow_name(flow)}
         with get_db_context() as db:
             opened = write_record(db, owner_id=owner_id, kind=kind, request=request, provider=provider, flow_id=flow_id)
         if opened is not None:
@@ -212,14 +221,52 @@ def node_name(node: Any) -> str:
     return getattr(getattr(node, "node_template", None), "name", None) or "This node"
 
 
+def type_name(node_type: str | None) -> str:
+    """A node type by the display name :func:`node_name` reads, its template's in the node store; "This node" when
+    it has none."""
+    from flowfile_core.configs import node_store
+
+    return getattr(node_store.node_dict.get(node_type or ""), "name", None) or "This node"
+
+
+MAX_NAMED_STEPS = 12
+
+
+def staged_steps(diff: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A staged change (a ``GraphDiff`` as its closing event or build result carries it) as a record keeps it: the
+    steps it adds by node type name, in order, at most :data:`MAX_NAMED_STEPS`, and how many it changes and removes.
+    Names and counts only: no setting, column or value. ``None`` without a change."""
+    if not diff:
+        return None
+    added = [type_name(addition.get("node_type")) for addition in diff.get("additions") or []]
+    return {
+        "added": added[:MAX_NAMED_STEPS],
+        "changed": len(diff.get("modifications") or []),
+        "removed": len(diff.get("deletions") or []),
+    }
+
+
+def flow_name(flow: Any) -> str | None:
+    """The flow's name as the Designer's tab shows it: the name its catalog registration gives it, else its own;
+    ``None`` when it has neither."""
+    from flowfile_core.flowfile.catalog_helpers import resolve_display_name
+
+    settings = flow.flow_settings
+    return resolve_display_name(settings.path or settings.save_location) or settings.name or None
+
+
 __all__ = [
+    "MAX_NAMED_STEPS",
     "Opened",
     "close_record",
     "degraded",
     "fail_record",
+    "flow_name",
     "node_name",
     "open_record",
     "source",
+    "staged_steps",
+    "type_name",
     "write_after",
     "write_record",
 ]

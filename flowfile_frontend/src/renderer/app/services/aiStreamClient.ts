@@ -401,6 +401,8 @@ export interface AgentStartRequest {
   /** A question about the data: the run adds the steps that work out the answer and keeps every
    * step already in the flow. */
   adds_only?: boolean;
+  /** The person's own words, without anything the app added after them; kept as the record's question. */
+  asked?: string;
   /** The person's data switch. */
   send_values?: boolean;
 }

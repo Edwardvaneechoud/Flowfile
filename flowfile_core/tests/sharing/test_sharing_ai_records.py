@@ -1,4 +1,7 @@
-"""Where sharing is on no AI place writes a record: a chat answer leaves no row and carries no record id."""
+"""Where sharing is on no AI place writes a record: a chat answer leaves no row and carries no record id, and the
+list of records is empty, even over a row written before."""
+
+import json
 
 from flowfile_core.ai import chat_routes
 from flowfile_core.ai.providers.base import StreamChunk
@@ -31,3 +34,12 @@ def test_a_chat_answer_on_a_shared_server_writes_no_record(client_for, users, ai
     assert "record_id" not in answer.text
     with get_db_context() as db:
         assert db.query(AssistantTask).filter_by(owner_id=users["alice"].id).count() == 0
+
+
+def test_the_list_of_records_on_a_shared_server_is_empty(client_for, users, ai_enabled, resource_factory):
+    resource_factory(AssistantTask, kind="ask", status="done", owner_id=users["alice"].id, request_json=json.dumps({}))
+
+    listed = client_for("alice").get("/ai/records")
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"records": [], "more": False}

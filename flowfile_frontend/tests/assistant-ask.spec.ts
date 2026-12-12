@@ -171,7 +171,7 @@ test.describe("Asking the data in the assistant's one chat", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  test("a dropped file, a question, a verdict, the flow behind it, My answers and Forget", async ({
+  test("a dropped file, a question, a verdict, the flow behind it, History and Forget", async ({
     page,
     request,
   }) => {
@@ -261,21 +261,39 @@ test.describe("Asking the data in the assistant's one chat", () => {
     );
     await expect(dock.getByTestId("answer-sentence")).toHaveText(SENTENCE);
 
-    // My answers lists it; choosing it puts its card in the chat again.
-    const answerRow = dock.getByTestId("chat-answer-row").filter({ hasText: QUESTION });
-    await dock.getByTestId("chat-my-answers").click();
+    // History lists it; opened there, its card shows inside History and the chat stays as it was.
+    const chatCards = dock.locator(".ai-assistant__messages [data-testid='chat-answer']");
+    const chatMessages = dock.locator(".ai-assistant__messages .ai-message");
+    const messagesBefore = await chatMessages.count();
+    await expect(chatCards).toHaveCount(1);
+    const answerRow = dock.getByTestId("history-row").filter({ hasText: QUESTION });
+    await dock.getByTestId("chat-history").click();
     await expect(answerRow).toHaveCount(1);
+    await expect(answerRow).toContainText(SENTENCE);
     await answerRow.click();
-    await expect(dock.getByTestId("answer-card")).toHaveCount(2);
+    const detail = dock.getByTestId("history-detail");
+    await expect(detail.getByTestId("answer-sentence")).toHaveText(SENTENCE);
+    await expect(chatMessages).toHaveCount(messagesBefore);
+    await expect(chatCards).toHaveCount(1);
+    await detail.getByTestId("history-back").click();
+    await expect(answerRow).toBeVisible();
+    await expect(chatMessages).toHaveCount(messagesBefore);
 
-    // Forget this: every card of the answer says so, and its row leaves My answers.
+    // Continue in the chat puts that card in the chat as its last message, and History closes.
+    await answerRow.click();
+    await detail.getByTestId("history-continue").click();
+    await expect(dock.getByTestId("history")).toHaveCount(0);
+    await expect(chatMessages).toHaveCount(messagesBefore + 1);
+    await expect(chatCards).toHaveCount(2);
+
+    // Forget this: every card of the answer says so, and its row leaves History.
     await dock.getByTestId("answer-forget").first().click();
     await expect(dock.getByTestId("answer-card")).toHaveCount(0);
     await expect(dock.getByTestId("chat-answer-line").first()).toHaveText(
       "This answer is no longer kept.",
     );
-    await dock.getByTestId("chat-my-answers").click();
-    await expect(dock.getByTestId("chat-answers")).not.toContainText("Loading…");
+    await dock.getByTestId("chat-history").click();
+    await expect(dock.getByTestId("history-list")).not.toContainText("Loading…");
     await expect(answerRow).toHaveCount(0);
   });
 

@@ -1708,6 +1708,91 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     expect(mockSymbols.streamChat.mock.calls[0][0]).toMatchObject({ chat_mode: "auto_agent" });
   });
 
+  it("gives the agent the person's own words apart from the note, also for a reply handed over", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.agentStoreStart.mockResolvedValue(undefined);
+    const store = _withProvider();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute());
+    await store.sendMessage("  How many currencies are there?  ");
+    const started = mockSymbols.agentStoreStart.mock.calls[0][0];
+    expect(started.prompt).toContain(DATA_QUESTION_NOTE);
+    expect(started.asked).toBe("How many currencies are there?");
+
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "[Agent] Keep the USD rows" },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: "A Filter on currency.",
+        typedReply: true,
+      },
+    ];
+    await store.handToAgent(2);
+    expect(mockSymbols.agentStoreStart.mock.calls[1][0].asked).toBe("Keep the USD rows");
+  });
+
+  it("answers a question its run found no steps for from the tables, the flow's first, without the router", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t9", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.messages = [
+      {
+        id: 1,
+        createdAt: 1,
+        role: "user",
+        content: "How much revenue is in the sales data?",
+        dataQuestion: true,
+      },
+    ];
+    const before = store.messages.length;
+
+    await store.answerFromTables(1, 1);
+
+    expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      question: "How much revenue is in the sales data?",
+      files: [],
+      table_ids: [],
+      find_tables: true,
+      near: { flow_id: 1 },
+    });
+    expect(store.messages).toHaveLength(before + 1);
+    expect(store.messages.at(-1)).toMatchObject({ askTaskId: "t9", askShowsQuestion: true });
+
+    // on a server no ask is answered
+    mockSymbols.desktop.on = false;
+    await store.answerFromTables(1, 1);
+    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks a follow-up from the tables after the person's message before it", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t9", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "How many currencies are there?" },
+      { id: 2, createdAt: 2, role: "user", content: "[Accepted] 1 step added." },
+      {
+        id: 3,
+        createdAt: 3,
+        role: "user",
+        content: "But I mean in the input?",
+        dataQuestion: true,
+      },
+    ];
+
+    await store.answerFromTables(3, 1);
+
+    expect(mockSymbols.assistantAsk.mock.calls[0][0].question).toBe(
+      "How many currencies are there?\nBut I mean in the input?",
+    );
+  });
+
   it("follows the answer card just above, and asks over a file added to the row", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t2", status: "queued" });

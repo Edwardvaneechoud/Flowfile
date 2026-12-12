@@ -1,5 +1,6 @@
 """The record every AI place writes: a verdict on an answer keeps it a year, a verdict elsewhere keeps nothing longer,
-a verdict can be taken back and a record forgotten, only its owner judges or forgets it, an accepted or rejected
+a verdict can be taken back and a record forgotten, only its owner reads, judges or forgets it, the list holds the
+caller's answers and flow changes newest first a page at a time, an accepted or rejected
 change is noted on it, expired rows are swept at most once an hour as rows are written, and a row left running for
 longer than every clock is closed at startup, while a younger one, maybe another core's, is not."""
 
@@ -14,6 +15,7 @@ from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import record
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask, User
+from tests.conftest import _client_as
 
 
 def _now() -> datetime:
@@ -88,11 +90,34 @@ def test_a_verdict_taken_back_keeps_the_answer_no_longer_and_a_forgotten_record_
 
 def test_another_persons_record_answers_404_on_every_route(admin_client, other_user):
     _, theirs = _record(other_user)
+    _, mine = _record(1)
 
+    assert admin_client.get(f"/ai/records/{mine}").json()["id"] == mine
+    assert admin_client.get(f"/ai/records/{theirs}").status_code == 404
     assert admin_client.post(f"/ai/records/{theirs}/verdict", json={"verdict": "right"}).status_code == 404
     assert admin_client.delete(f"/ai/records/{theirs}").status_code == 404
     assert admin_client.delete(f"/ai/records/{uuid.uuid4()}").status_code == 404
     assert record.read(other_user, theirs)["verdict"] is None
+
+
+def test_the_list_holds_the_callers_answers_and_flow_changes_newest_first_a_page_at_a_time(other_user):
+    oldest_answer = _record(other_user)[1]
+    _record(other_user, kind="chat")
+    flow_change = _record(other_user, kind="agent")[1]
+    profile = _record(other_user, kind="profile")[1]
+    someone_elses = _record(1)[1]
+    signed_in = _client_as(other_user, f"lister_{other_user}", is_admin=False)
+    client = next(signed_in)
+    try:
+        first = client.get("/ai/records", params={"limit": 2}).json()
+        rest = client.get("/ai/records", params={"limit": 2, "before": flow_change}).json()
+        not_theirs = client.get("/ai/records", params={"before": someone_elses}).json()
+    finally:
+        signed_in.close()
+
+    assert ([line["id"] for line in first["records"]], first["more"]) == ([profile, flow_change], True)
+    assert ([line["id"] for line in rest["records"]], rest["more"]) == ([oldest_answer], False)
+    assert not_theirs == {"records": [], "more": False}
 
 
 def test_rejecting_a_staged_change_is_noted_on_the_record_that_holds_it(admin_client):

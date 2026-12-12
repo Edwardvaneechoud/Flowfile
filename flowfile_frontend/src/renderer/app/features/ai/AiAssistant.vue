@@ -6,7 +6,7 @@ import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
-import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
+import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useEditorStore } from "../../stores/editor-store";
@@ -17,7 +17,7 @@ import type { ProfileBody } from "../../api/assistant.api";
 import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
-import AskAnswersList from "../assistant/AskAnswersList.vue";
+import HistoryPanel from "../assistant/HistoryPanel.vue";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
@@ -45,15 +45,11 @@ defineSlots<{
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
 }>();
 
-// My answers shows on a desktop, where core answers its routes.
+// History shows on a desktop, where core writes the records it lists.
 const assistantRoutes = computed(() => authService.isInDesktopMode());
 
-// My answers: the list of earlier answers in place of the trail; one chosen goes into the trail.
+// History in place of the trail; opening a row there leaves the chat as it was.
 const listing = ref(false);
-const showAnswer = (id: string): void => {
-  listing.value = false;
-  aiStore.showAnswer(id);
-};
 
 // "What's in this table?": its card goes into the trail, which shows again.
 const profile = (source: ProfileSource): void => {
@@ -233,6 +229,8 @@ watch(
 );
 
 onMounted(async () => {
+  // A kept trail opens at its end, where the last answer and its buttons are.
+  scrollToBottom();
   // Another part of the page may already be loading them.
   if (!aiSettings.providersLoading) await aiSettings.loadProviders();
   // Outside-click + Esc dismiss for the settings popover. The handlers
@@ -342,6 +340,7 @@ const handleSend = async (): Promise<void> => {
     await agentStore.start({
       flow_id: flowId,
       prompt: promptWithHistory,
+      asked: text.trim(),
       // Surface is user-selectable under Settings → AI → Assistant.
       // Default is ``agent_staged`` (multi-stage planner with batched diff).
       // ``agent_live`` (REPL-style; applies each step live) and
@@ -710,6 +709,27 @@ const followsDataQuestion = (idx: number): boolean => {
   return before?.kind === "message" && before.data.dataQuestion === true;
 };
 
+// Nothing after the item but the app's own accept and reject lines.
+const isLastTurn = (idx: number): boolean =>
+  timelineItems.value
+    .slice(idx + 1)
+    .every((item) => item.kind === "message" && isDecisionLine(item.data));
+
+// "Answer from the tables instead" under such a run: on a desktop, as the chat's last turn, while idle.
+const canAskTables = (idx: number): boolean =>
+  assistantRoutes.value &&
+  isLastTurn(idx) &&
+  !aiStore.isStreaming &&
+  !isAgentRunning.value &&
+  aiSettings.requestFor("assistant_ask").provider !== null;
+
+// The question the run worked on, answered from the tables, the run's flow's first; the run stays.
+const askTables = (idx: number): void => {
+  const asked = timelineItems.value[idx - 1];
+  if (asked?.kind !== "message" || asked.data.dataQuestion !== true) return;
+  void aiStore.answerFromTables(asked.data.id, aiStore.trailFlowId);
+};
+
 // A run's ending as the chat keeps it while its events are here too, by the `at` of its last ending.
 const keptEnding = (item: TimelineItem): ChatMessage | null => {
   if (item.kind !== "agent_run" || item.ending) return null;
@@ -963,9 +983,9 @@ const showStandaloneThinking = computed<boolean>(() => {
         class="ai-assistant__clear"
         :class="{ 'is-on': listing }"
         :aria-pressed="listing"
-        aria-label="My answers"
-        title="My answers"
-        data-testid="chat-my-answers"
+        aria-label="History"
+        title="History"
+        data-testid="chat-history"
         @click="listing = !listing"
       >
         <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
@@ -1127,18 +1147,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         </div>
       </div>
       <div v-if="listing" class="ai-assistant__answers">
-        <div class="ai-assistant__answers-head">
-          <span>My answers</span>
-          <button
-            type="button"
-            class="ai-assistant__answers-back"
-            data-testid="chat-answers-back"
-            @click="listing = false"
-          >
-            Back to the chat
-          </button>
-        </div>
-        <AskAnswersList @show="showAnswer" @forgot="aiStore.forgetAsk" @close="listing = false" />
+        <HistoryPanel @close="listing = false" />
       </div>
       <div v-show="!listing" ref="messageContainerRef" class="ai-assistant__messages">
         <div
@@ -1187,7 +1196,9 @@ const showStandaloneThinking = computed<boolean>(() => {
             :withdrawn="runWithdrawn(item)"
             :designer-flow-id="aiStore.trailFlowId"
             :flow-running="editorStore.isRunning"
+            :can-ask-tables="canAskTables(idx)"
             @show-answer="showAnswerStep"
+            @ask-tables="askTables(idx)"
           />
         </template>
         <!-- Standalone thinking bubble — shown only while the agent is
@@ -1397,37 +1408,13 @@ const showStandaloneThinking = computed<boolean>(() => {
   color: var(--color-text-primary, #1a1a2e);
 }
 
+/* History scrolls its own list and the row it opened, so each keeps its place. */
 .ai-assistant__answers {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   min-height: 0;
   padding: 4px 2px;
-  overflow-y: auto;
-}
-
-.ai-assistant__answers-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-}
-
-.ai-assistant__answers-back {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--color-accent);
-  font: inherit;
-  cursor: pointer;
-}
-
-.ai-assistant__answers-back:hover,
-.ai-assistant__answers-back:focus-visible {
-  text-decoration: underline;
-  outline: none;
 }
 
 .ai-assistant__empty-heading {

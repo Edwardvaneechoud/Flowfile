@@ -356,6 +356,58 @@ describe("AiAgentRun for a question about the data", () => {
     }
   });
 
+  it("offers to answer from the tables only after a run that staged nothing and asked nothing back", async () => {
+    const tables = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-testid="agent-run-ask-tables"]');
+    const nothing = (more: Record<string, unknown> = {}) =>
+      mountIn(AiAgentRun, {
+        props: {
+          events: [ended("The flow reads FX rates, not sales.")],
+          answersQuestion: true,
+          canAskTables: true,
+          ...more,
+        },
+        pinia: createPinia(),
+      });
+    const asked = vi.fn();
+    const offered = await nothing({ onAskTables: asked });
+    const notNow = await nothing({ canAskTables: false });
+    const notAData = await nothing({ answersQuestion: false });
+    const takenBack = await nothing({ withdrawn: true });
+    const running = await nothing({ isRunning: true });
+    const stagedOne = await run("d-1", joined, { canAskTables: true });
+    const askedBack = await mountIn(AiAgentRun, {
+      props: {
+        events: [{ kind: "awaiting_user_input", payload: { question: "Which table?" }, at: 300 }],
+        answersQuestion: true,
+        canAskTables: true,
+      },
+      pinia: createPinia(),
+    });
+    // after a restart the run shows from its kept ending
+    const keptNothing = keptEnding({
+      agentDiffId: null,
+      wireContent: "I staged no change to the flow.",
+    });
+    const restarted = await mountIn(AiAgentRun, {
+      props: { events: [], ending: keptNothing, answersQuestion: true, canAskTables: true },
+      pinia: createPinia(),
+    });
+    const keptQuestion = keptEnding({ agentDiffId: null, wireContent: "I asked: Which table?" });
+    const restartedAsked = await mountIn(AiAgentRun, {
+      props: { events: [], ending: keptQuestion, answersQuestion: true, canAskTables: true },
+      pinia: createPinia(),
+    });
+
+    expect(text(tables(offered))).toBe("Answer from the tables instead");
+    tables(offered)?.click();
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(tables(restarted)).not.toBeNull();
+    for (const el of [notNow, notAData, takenBack, running, stagedOne, askedBack, restartedAsked]) {
+      expect(tables(el)).toBeNull();
+    }
+  });
+
   it("says in one line that Keep this as chat took it back, with no answer line or button", async () => {
     const el = await run("d-1", joined, { withdrawn: true });
 

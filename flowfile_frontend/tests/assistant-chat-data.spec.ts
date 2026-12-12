@@ -3,7 +3,7 @@ import { createServer, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { API_URL, BASE_URL, authHeaders, closeFlow, createFlow, getAuthToken } from "./helpers/api";
 import { dismissTutorial, login, openFlow } from "./helpers/canvas";
 import { postEditor } from "./helpers/flows";
@@ -24,6 +24,8 @@ const QUESTION = "Which city sold the most?";
 const UNPLACED = "Which place sold the most?";
 // The router reads this one as asking which data there is, which the chat answers from the catalog.
 const WHICH_DATA = "What data do we have on sales?";
+// In a flow the agent finds no step to add for this one, so its run stages nothing.
+const NO_STEP = "Which city sold the most, in the sales table?";
 
 type ChatBody = { messages: { role?: string; content?: unknown }[]; stream?: boolean };
 
@@ -111,7 +113,9 @@ function scriptedModel(tableName: string, seen: string[]): Server {
         const flow = /## Current flow\n```python\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? "";
         const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
         const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
-        content = "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
+        content = prompt.includes(NO_STEP)
+          ? "```python\n# This flow reads no sales table.\n" + flow + "\n```"
+          : "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
       } else {
         seen.push("ask");
         const source = /^(\w+) = ff\.read_catalog_table\(/m.exec(prompt)?.[1] ?? "sales";
@@ -334,16 +338,12 @@ test.describe("The assistant asks the data", () => {
     expect(seen).toContain("chat");
   });
 
-  test("in a flow the question adds a step, and Show the answer opens that step's rows", async ({
-    page,
-    request,
-  }) => {
-    test.setTimeout(240_000);
-    const headers = authHeaders(token);
-    // a model name the agent counts as strong, so it sends the flow back as one script
+  /** A flow holding the sales as typed rows, with a model name the agent counts as strong, so it
+   * sends the flow back as one script. */
+  async function salesFlow(request: APIRequestContext, flowName: string): Promise<number> {
     const port = (model!.address() as AddressInfo).port;
     const strong = await request.post(`${API_URL}/ai/providers/openai`, {
-      headers,
+      headers: authHeaders(token),
       data: {
         api_key: "sk-scripted",
         api_base: `http://127.0.0.1:${port}/v1`,
@@ -351,37 +351,45 @@ test.describe("The assistant asks the data", () => {
       },
     });
     expect(strong.ok(), await strong.text()).toBe(true);
-
-    const flowName = `chat_data_flow_${Date.now()}`;
     const flowId = await createFlow(request, token, flowName);
-    try {
-      await postEditor(request, token, "/editor/add_node/", {
+    await postEditor(request, token, "/editor/add_node/", {
+      flow_id: flowId,
+      node_id: 1,
+      node_type: "manual_input",
+      pos_x: 100,
+      pos_y: 200,
+    });
+    await postEditor(
+      request,
+      token,
+      "/update_settings/",
+      { node_type: "manual_input" },
+      {
         flow_id: flowId,
         node_id: 1,
-        node_type: "manual_input",
-        pos_x: 100,
-        pos_y: 200,
-      });
-      await postEditor(
-        request,
-        token,
-        "/update_settings/",
-        { node_type: "manual_input" },
-        {
-          flow_id: flowId,
-          node_id: 1,
-          raw_data_format: {
-            columns: [
-              { name: "city", data_type: "String" },
-              { name: "amount", data_type: "Float64" },
-            ],
-            data: [
-              ["Qorvath", "Lindmere", "Qorvath", "Tessaly", "Lindmere"],
-              [4817.25, 1296.5, 1000, 312.75, 7.5],
-            ],
-          },
+        raw_data_format: {
+          columns: [
+            { name: "city", data_type: "String" },
+            { name: "amount", data_type: "Float64" },
+          ],
+          data: [
+            ["Qorvath", "Lindmere", "Qorvath", "Tessaly", "Lindmere"],
+            [4817.25, 1296.5, 1000, 312.75, 7.5],
+          ],
         },
-      );
+      },
+    );
+    return flowId;
+  }
+
+  test("in a flow the question adds a step, and Show the answer opens that step's rows", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    const flowName = `chat_data_flow_${Date.now()}`;
+    const flowId = await salesFlow(request, flowName);
+    try {
       await dismissTutorial(page);
       await openFlow(page, token, flowId, flowName);
 
@@ -440,6 +448,55 @@ test.describe("The assistant asks the data", () => {
         timeout: 120_000,
       });
       await expect(data).toContainText("5817.25");
+    } finally {
+      await closeFlow(request, token, flowId);
+    }
+  });
+
+  test("in a flow a question no step can answer is answered from the tables instead", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    const flowName = `chat_data_no_step_${Date.now()}`;
+    const flowId = await salesFlow(request, flowName);
+    try {
+      await dismissTutorial(page);
+      await openFlow(page, token, flowId, flowName);
+      await page.getByTestId("topbar-assistant").click();
+      const dock = page.getByTestId("assistant-dock");
+      await expect(dock).toBeVisible();
+      await dock.locator(".ai-assistant__textarea").fill(NO_STEP);
+      const send = dock.getByRole("button", { name: "Send", exact: true });
+      await expect(send).toBeEnabled({ timeout: 30_000 });
+      await send.click();
+
+      // the run adds no step, says so, and offers the tables
+      const offer = dock.getByTestId("agent-run-ask-tables");
+      await expect(offer).toBeVisible({ timeout: 120_000 });
+      await expect(dock.locator(".ai-agent-run")).toContainText("Nothing to stage.");
+      await expect(dock.getByTestId("ai-diff-panel")).toHaveCount(0);
+      const routed = seen.filter((s) => s === "route").length;
+
+      const asked = askSent(page);
+      await offer.click();
+      const body = (await asked).postDataJSON() as Record<string, unknown>;
+      expect(body).toMatchObject({
+        question: NO_STEP,
+        files: [],
+        table_ids: [],
+        find_tables: true,
+        near: { flow_id: flowId },
+      });
+      await expect(offer).toHaveCount(0);
+      const card = dock.getByTestId("chat-answer").last();
+      await expect(card.getByTestId("answer-sentence")).toContainText("Qorvath", {
+        timeout: 120_000,
+      });
+      await expect(card.getByTestId("sent-looked")).toContainText(`chose ${tableName}`);
+      // the run's own lines stay, and the router was not asked again
+      await expect(dock.locator(".ai-agent-run")).toContainText("Nothing to stage.");
+      expect(seen.filter((s) => s === "route").length).toBe(routed);
     } finally {
       await closeFlow(request, token, flowId);
     }

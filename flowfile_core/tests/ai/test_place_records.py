@@ -1,8 +1,10 @@
-"""The agent and Simple build each write one AI record, which holds the staged change they made."""
+"""The agent and Simple build each write one AI record, which holds the staged change they made; an agent run's also
+keeps the person's own words, the flow's name and the steps it added by name, and no setting or column."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -149,6 +151,37 @@ def test_an_agent_runs_closing_event_carries_what_it_was_given_as_its_record_kee
         ("Manual input", "node", False),
     ]
     assert sent["turns"] == 2 and sent["level"] == "structure"
+
+
+def test_an_agent_runs_record_keeps_the_persons_words_the_flows_name_and_the_added_steps_by_name(
+    client, flow, monkeypatch
+):
+    add = ToolCall(
+        id="t1",
+        name="flowfile.graph.add_filter",
+        arguments={"filter_input": {"filter_type": "advanced", "advanced_filter": "[region]=='EU'"}},
+    )
+    monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: _Scripted((None, [add])))
+    flow.flow_settings.name = "Sales clean-up"
+    asked = "keep the European rows"
+
+    started = client.post(
+        "/ai/agent/start",
+        json={
+            "flow_id": _FLOW_ID,
+            "prompt": f"{asked}\n\nThe user asked a question about the data. Add the steps to this flow.",
+            "asked": asked,
+            "surface": "agent_complex",
+            "provider": "openai",
+        },
+    )
+
+    assert started.status_code == 200, started.text
+    record_id = _event(started.text, "complete")["record_id"]
+    [line] = [line for line in client.get("/ai/records").json()["records"] if line["id"] == record_id]
+    assert (line["question"], line["flow_name"], line["op_count"]) == (asked, "Sales clean-up", 1)
+    assert line["steps"] == {"added": ["Filter data"], "changed": 0, "removed": 0}
+    assert not {"region", "EU", "advanced"} & set(re.findall(r"\w+", json.dumps(line)))
 
 
 def test_a_simple_build_writes_its_record_with_the_change(client, flow, monkeypatch):
