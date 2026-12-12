@@ -5,7 +5,9 @@ sharing is on, for a signed-in person. No trailing slashes, and never a 401 of t
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
 ``follows`` it changes the caller's earlier answer (:func:`ask.earlier`), over that answer's sources when it names
 none; with ``find_tables`` and no source the assistant picks the tables (:mod:`find_tables`), the tables of the schema
-or dashboard ``near`` names, or that the caller's open flow ``near`` names reads, first. ``GET /tasks``
+or dashboard ``near`` names, or that the caller's open flow ``near`` names reads, first. With ``turns``, the chat's
+turns before the question, the model reads the chat so far; they reach the run with the request in memory and are
+never written with the task. ``GET /tasks``
 lists the caller's own. The flow behind an answer opens as an unregistered draft (``POST /tasks/{id}/open``) and runs
 again with no model call (``POST /tasks/{id}/rerun``); ``POST /tasks/{id}/verdict`` keeps the person's verdict.
 ``POST /profile`` starts a profile of one file or table the same way (:func:`profile.run_task`).
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -121,11 +123,20 @@ class NearIn(BaseModel):
     flow_id: int | None = None
 
 
+class TurnIn(BaseModel):
+    """One settled turn of the chat before the question: who said it and what."""
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
     answer this question changes; with no file and no table it asks over that answer's own. ``find_tables``: with no
-    file and no table, the assistant picks the tables (:mod:`find_tables`), those ``near`` first."""
+    file and no table, the assistant picks the tables (:mod:`find_tables`), those ``near`` first. ``turns``: the chat's
+    settled turns before the question, oldest first; the last :data:`ask.TURNS` are kept, each cut to
+    :data:`ask.TURN_CHARS` characters and an empty one dropped, never refused for their number or length."""
 
     question: str = Field(min_length=1, max_length=2000)
     files: list[str] = Field(default_factory=list)
@@ -136,6 +147,13 @@ class AskIn(BaseModel):
     follows: str | None = Field(default=None, min_length=1, max_length=64)
     find_tables: bool = False
     near: NearIn | None = None
+    turns: list[TurnIn] = Field(default_factory=list)
+
+    @field_validator("turns")
+    @classmethod
+    def _last_turns(cls, turns: list[TurnIn]) -> list[TurnIn]:
+        kept = [TurnIn(role=t.role, content=t.content[: ask.TURN_CHARS]) for t in turns if t.content.strip()]
+        return kept[-ask.TURNS :]
 
 
 _NO_SOURCE = "Name a file or a catalog table to ask about."
@@ -182,7 +200,9 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
         tables = [_table_source(db, user, table_id) for table_id in table_ids]
         files = [_checked_file(path, user.id) for path in paths]
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=ask.SURFACE)
-        task = tasks.create_for(db, owner_id=user.id, kind="ask", request=body.model_dump(), provider=provider)
+        # the turns' text is never kept with the task
+        request_kept = body.model_dump(exclude={"turns"})
+        task = tasks.create_for(db, owner_id=user.id, kind="ask", request=request_kept, provider=provider)
         request = ask.AskRequest(
             question=body.question,
             files=files,
@@ -195,6 +215,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
                 if body.near is not None
                 else None
             ),
+            turns=[ask.Turn(t.role, t.content) for t in body.turns],
         )
         return task.id, task.task_uuid, provider, request
 

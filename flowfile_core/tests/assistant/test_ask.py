@@ -1361,3 +1361,50 @@ def test_a_head_straight_on_a_source_runs_with_a_line_saying_these_are_the_first
     notes = ask._code_notes(_script(paths, "answer = orders.head(5)"), 1, [], None)
 
     assert notes == [{"kind": "shown", "text": "The first 5 of 6 rows, in file order."}]
+
+
+def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns_and_the_apps_lines(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    reply = "Group the rows by city and add up the amount."
+    turns = [
+        {"role": "user", "content": "Hello there"},
+        {"role": "user", "content": "y" * 3000},
+        {"role": "user", "content": "How do I total the sales per city?"},
+        {"role": "assistant", "content": reply},
+        {"role": "assistant", "content": "I answered that from the data."},
+        {"role": "user", "content": "Thanks"},
+        {"role": "assistant", "content": "You are welcome."},
+    ]
+
+    def asked(**said) -> tuple[str, dict]:
+        recorder = fake_litellm(monkeypatch, [GOOD])
+        task = _ask(client, question="Which city sold the most?", files=[str(path)], turns=turns, **said)
+        assert task["sentence"] == REFERENCE
+        return recorder.first_prompt(), task
+
+    prompt, task = asked(send_values=True)
+
+    chat = prompt.split("## The chat so far\n", 1)[1].split("\nToday: ", 1)[0].splitlines()
+    assert chat == [
+        f"- The person: {'y' * 1000}",
+        "- The person: How do I total the sales per city?",
+        f"- The assistant: {reply}",
+        "- The assistant: I answered that from the data.",
+        "- The person: Thanks",
+        "- The assistant: You are welcome.",
+    ]
+    assert prompt.index("## The chat so far") < prompt.index("## Question") and "Hello there" not in prompt
+    assert task["sent"]["turns"] == 6
+    with get_db_context() as db:
+        row = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one()
+        assert "turns" not in row.request_json and "How do I total" not in f"{row.request_json}{row.state_json}"
+
+    prompt, task = asked()
+
+    assert "- The person: How do I total the sales per city?" in prompt
+    assert "- The assistant: I answered that from the data." in prompt
+    assert reply not in prompt and "You are welcome." not in prompt
+    assert task["sent"]["turns"] == 4

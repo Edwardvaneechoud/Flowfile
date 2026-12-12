@@ -850,7 +850,8 @@ export interface RouteResponseBody {
   /** End-to-end classifier latency in ms. Surfaced for telemetry; the
    * banner doesn't render it. */
   latencyMs: number;
-  /** With "ask": the message changes the data answer just given. */
+  /** With "ask": the message changes the data answer just given, or only makes sense with the
+   * conversation before it; with kind "build", it asks to build what the conversation described. */
   follow: boolean;
   /** With "ask": the message asks what a table or file in view holds as a whole. */
   profile: boolean;

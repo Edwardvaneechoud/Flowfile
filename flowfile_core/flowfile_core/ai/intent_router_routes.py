@@ -9,9 +9,14 @@ dispatching to ``/ai/chat/stream`` whenever the manual Agent toggle
 is off and auto-promote is on. The verdict in the response
 (``"chat"``, ``"agent"`` or ``"ask"``) tells the frontend which backend surface
 to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
-``"agent"`` is never answered when the request says no flow is open, and
-``"ask"`` (a question the data answers, ``follow`` when it changes the data
-answer just given) is answered as ``"chat"`` where sharing is on. The model is
+``"agent"`` is never answered when the request says no flow is open: a sure
+``build`` there is ``"ask"`` (``kind`` stays ``build``), so the browser builds
+it as a new flow from an answer card, with ``follow`` when the model read it as
+building what the conversation described (always for the regex fast path's bare
+confirmation), and ``"chat"`` where sharing is on. ``"ask"``
+(a question the data answers, ``follow`` when it changes the data answer just
+given or only makes sense with the conversation just before it) is answered as
+``"chat"`` where sharing is on. The model is
 told whether a flow is open and how many tables are in context and, when the
 request says (``steps_addable``), whether steps can be added to that flow there,
 nothing else.
@@ -36,8 +41,9 @@ Each request writes one AI record (``ai/record.py``, kind ``intent``) once
 the answer has gone, as the cron route does, and answers its id as
 ``record_id``. Unless ``send_values`` and the server allow data values
 (``data_rule.may_send_values``), only the person's own earlier turns go,
-with the app's own fixed lines for a card (:data:`APP_LINES`, which carry
-no value); the record's level is ``values`` when an earlier reply other
+with the app's own fixed lines for a card (``data_rule.APP_LINES``, which carry
+no value; ``data_rule.turns_that_may_go``, the rule the assistant's ask applies
+to its turns too); the record's level is ``values`` when an earlier reply other
 than those lines went, else ``nothing``.
 
 Failure modes:
@@ -68,7 +74,7 @@ from sqlalchemy.orm import Session
 from flowfile_core.ai import audit, record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context.page import PageContext
-from flowfile_core.ai.data_rule import may_send_values
+from flowfile_core.ai.data_rule import APP_LINES, may_send_values, turns_that_may_go
 from flowfile_core.ai.intent_router import (
     DEFAULT_HISTORY_TURNS,
     SURFACE,
@@ -105,16 +111,6 @@ _AUDIT_TOOL_NAME = "internal.intent_classification"
 # session yet). Using ``intent_router/`` as a static prefix keeps
 # audit-log queries filterable by tool_name *or* prefix.
 _AUDIT_SESSION_PREFIX = "intent_router"
-
-APP_LINES: tuple[str, ...] = (
-    "I answered that from the data.",
-    "I showed what the data holds.",
-    "I could not answer that from the data.",
-    "I could not show what the data holds.",
-    "I answered that from the names and types.",
-)
-"""The browser's own fixed lines for an answer card, which name nothing and carry no value: an earlier assistant turn
-that is exactly one of them goes also when values may not, so the router can tell a retry and a follow-up."""
 
 
 class ChatHistoryEntry(BaseModel):
@@ -154,7 +150,10 @@ class RouteResponse(BaseModel):
     telemetry and the optional banner copy; ``reason`` is the
     one-sentence rationale shown in the *"Switched to Agent mode —
     \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
-    ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given.
+    ``verdict="ask"`` with ``kind="build"`` is a request to build while no flow is open.
+    ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given, or only makes
+    sense with the conversation just before it; with ``kind="build"``, when it asks to build what the conversation
+    described rather than what it says itself.
     ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
     ``data_question`` says the model read the message as a question the data answers, sure enough to act on, also
     where no ask is answered (a server), so the browser can hand it to the agent in a flow.
@@ -239,7 +238,7 @@ async def route_message(
 
     # an earlier reply can quote the values its chat was given; the app's own lines cannot
     values = may_send_values(body.send_values, provider)
-    turns = [h for h in body.history or [] if values or h.role == "user" or h.content in APP_LINES]
+    turns = turns_that_may_go(body.history or [], values)
     history_messages: list[Message] | None = None
     if turns:
         history_messages = [Message(role=h.role, content=h.content) for h in turns]

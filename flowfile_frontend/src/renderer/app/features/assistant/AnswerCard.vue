@@ -30,6 +30,7 @@ import {
   decidedByReply,
   emptyText,
   failedText,
+  keptFlow,
   labelOf,
   metricText,
   namesLine,
@@ -90,8 +91,7 @@ const moreRows = computed(() => {
   return table.truncated ? "The result has more rows than were read." : "";
 });
 const metric = computed(() => metricText(props.task.metric));
-// The flow behind an answer: the model's code, or the approved metric's query.
-const hasFlow = computed(() => props.task.code !== null || metric.value !== "");
+const hasFlow = computed(() => keptFlow(props.task));
 const rowsExpired = computed(
   () => props.task.outcome === "answer" && hasFlow.value && props.task.table === null,
 );

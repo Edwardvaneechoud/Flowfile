@@ -157,7 +157,7 @@ def test_route_returns_chat_verdict_for_question(
     assert payload["kind"] == "chat"
 
 
-def test_a_data_question_is_chat_on_a_server_and_a_build_is_chat_without_a_flow(
+def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_an_ask_on_a_desktop(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
     patch_classify: dict[str, Any],
@@ -174,13 +174,19 @@ def test_a_data_question_is_chat_on_a_server_and_a_build_is_chat_without_a_flow(
     built_without_flow = _post("build", has_flow=False)
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
     asked_on_server = _post("data", has_flow=False, sources_in_context=1)
+    built_on_server = _post("build", has_flow=False)
 
     assert (asked["verdict"], asked["follow"]) == ("ask", True)
     assert patch_classify["calls"][0]["kwargs"]["has_flow"] is False
     assert patch_classify["calls"][0]["kwargs"]["sources_in_context"] == 1
     assert (built_with_flow["verdict"], built_with_flow["follow"]) == ("agent", False)
-    assert built_without_flow["verdict"] == "chat"
+    assert (built_without_flow["verdict"], built_without_flow["kind"], built_without_flow["follow"]) == (
+        "ask",
+        "build",
+        True,
+    )
     assert (asked_on_server["verdict"], asked_on_server["follow"]) == ("chat", False)
+    assert (built_on_server["verdict"], built_on_server["kind"], built_on_server["follow"]) == ("chat", "build", False)
 
 
 def test_a_data_question_says_so_also_on_a_server_where_it_is_no_ask(
@@ -688,6 +694,40 @@ def test_an_earlier_reply_goes_to_the_on_device_model_with_the_switch_off_and_th
 
 def _said(kind: str, **extra: Any) -> str:
     return json.dumps({"kind": kind, "confidence": 0.9, "follow": False, "reason": "-", **extra})
+
+
+def test_a_build_with_no_flow_open_follows_the_chat_as_the_model_says_and_a_bare_confirmation_always_does(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("build", follow=True), _said("build", follow=False), _said("build", follow=True)])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    offered = [
+        {"role": "user", "content": "How do I join sales to the regions?"},
+        {"role": "assistant", "content": 'Join them on region_id. Say "do it" and I\'ll build this as a new flow.'},
+    ]
+
+    def _post(message: str, has_flow: bool) -> tuple[str, str, bool]:
+        body = {"message": message, "send_values": True, "history": offered, "has_flow": has_flow}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        answer = response.json()
+        return answer["verdict"], answer["kind"], answer["follow"]
+
+    answers = [
+        _post("Implement it in a flow", has_flow=False),
+        _post("Build a flow that counts customers per country from the customers table", has_flow=False),
+        _post("Implement it in a flow", has_flow=True),
+        _post("do it", has_flow=False),
+    ]
+
+    assert answers == [
+        ("ask", "build", True),
+        ("ask", "build", False),
+        ("agent", "build", False),
+        ("ask", "build", True),
+    ]
+    assert len(model.calls) == 3
 
 
 def test_the_router_is_told_the_page_as_kinds_and_counts_never_a_name_or_an_id(

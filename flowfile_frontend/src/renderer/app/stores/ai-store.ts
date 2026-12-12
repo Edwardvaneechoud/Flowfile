@@ -2,7 +2,7 @@
 
 import { defineStore } from "pinia";
 import { computed, hasInjectionContext, inject, ref, watch } from "vue";
-import { routeLocationKey } from "vue-router";
+import { routeLocationKey, routerKey } from "vue-router";
 
 import {
   AiStreamHttpError,
@@ -28,7 +28,7 @@ import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import { isSent, itemName, type Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
-import { answeredFromNames } from "../features/assistant/answerCard";
+import { answeredFromNames, keptFlow } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
   generateFlow,
@@ -147,6 +147,11 @@ interface RoutedAsk {
   follow: boolean;
   profile: boolean;
   previous?: ChatMessage;
+  /** The tables of the reply above, shown as chips when the message was sent; a follow-up reads them. */
+  replyTables?: number[];
+  /** A request to build, with no flow open: the page it was sent from, where its flow opens once
+   * answered. It reads the chat's tables only with `follow`, else it is asked as a new question is. */
+  build?: { from: string | undefined };
 }
 /** The banner over a run the router or "Do this in the flow" started from the chat. */
 interface PromotionBanner {
@@ -181,6 +186,10 @@ export const isDecisionLine = (message: Pick<ChatMessage, "role" | "content">): 
 
 // The longest question an ask takes (core's `AskIn.question`).
 const ASK_QUESTION_MAX = 2_000;
+// How many earlier turns an ask reads (core keeps the last six).
+const ASK_TURNS = 6;
+// How far back in the trail a written reply's tables stay at hand.
+const REPLY_TABLES_WITHIN = 6;
 // How much of an agent run's own words a later request carries.
 const ENDING_WORDS_CAP = 600;
 // How the line of a run that asked a question back begins.
@@ -294,6 +303,12 @@ export function askTurnText(
   return summary ? `${line} ${summary}` : line;
 }
 
+/** A catalog table a written reply chose or read, by id and full name. */
+interface ReplyTable {
+  id: number;
+  name: string;
+}
+
 /** A chip for a file or table a follow-up would read again. */
 export interface FollowChip {
   key: string;
@@ -374,6 +389,7 @@ export const useAiStore = defineStore("ai", () => {
   const flowStore = useFlowStore();
   // The page the app shows; none without a router (unit tests).
   const route = hasInjectionContext() ? inject(routeLocationKey, null) : null;
+  const router = hasInjectionContext() ? inject(routerKey, null) : null;
 
   // Device-wide settings (providers, model picks, the one `aiDisabled` flag).
   const settings = useAiSettingsStore();
@@ -478,10 +494,65 @@ export const useAiStore = defineStore("ai", () => {
       (mode.value === "auto" || mode.value === "chat") &&
       settings.requestFor("assistant_ask").provider !== null,
   );
-  /** The files and tables a follow-up would read again, as chips while the row holds no source. */
+  /** The latest written reply among the trail's last messages that names tables of its own: those it
+   * chose or read, never the menu it only looked through; each once, at most six. A card after it, a
+   * failed one included, ends its hold. */
+  const latestReply = computed<{ id: number; tables: ReplyTable[] } | null>(() => {
+    for (const m of messages.value.slice(-REPLY_TABLES_WITHIN).reverse()) {
+      if (m.askTaskId !== undefined) return null;
+      if (m.role !== "assistant" || m.pending || m.agentRunAt !== undefined) continue;
+      const tables: ReplyTable[] = [];
+      for (const s of m.sent?.sources ?? []) {
+        const id = s.id;
+        if (s.kind !== "table" || typeof id !== "number" || !Number.isInteger(id)) continue;
+        if (id <= 0 || (s.offered && !s.chosen)) continue;
+        if (!tables.some((t) => t.id === id)) tables.push({ id, name: s.name });
+      }
+      if (tables.length > 0) return { id: m.id, tables: tables.slice(0, ASK_MAX_SOURCES) };
+    }
+    return null;
+  });
+  // The page's table chips removed by hand on this page (the dock's), never offered again as a reply's.
+  const removedPageTables = ref<number[]>([]);
+  const setRemovedPageTables = (ids: number[]): void => {
+    removedPageTables.value = ids;
+  };
+  /** The latest reply's tables while they show as chips: no card to follow, no source and no flow chip
+   * in the row; a table whose page chip was removed stays out. */
+  const replyFollowTables = computed<ReplyTable[]>(() =>
+    followable.value === null &&
+    !followOff.value &&
+    noSources.value &&
+    asksData.value &&
+    contextFlowId.value === null
+      ? (latestReply.value?.tables ?? []).filter((t) => !removedPageTables.value.includes(t.id))
+      : [],
+  );
+  // a new reply naming tables brings its chips back, as a new card does
+  let replySeen: number | null = null;
+  watch(
+    () => latestReply.value?.id ?? null,
+    (id) => {
+      if (id === null || id === replySeen) return;
+      replySeen = id;
+      followOff.value = false;
+    },
+  );
+  /** The files and tables a follow-up would read again, as chips while the row holds no source: the
+   * last card's, else the latest reply's. */
   const followChips = computed<FollowChip[]>(() => {
     const task = followable.value;
-    if (!task || followOff.value || !noSources.value || !asksData.value) return [];
+    if (!task) {
+      const tables = replyFollowTables.value;
+      const names = tables.map((t) => t.name);
+      return tables.map((t) => ({
+        key: `follow:table:${t.id}`,
+        label: itemName("table", t.name, names),
+        title: t.name,
+        kind: "table",
+      }));
+    }
+    if (followOff.value || !noSources.value || !asksData.value) return [];
     type Shown = AssistantTask["tables"][number];
     const kindOf = (t: Shown): FollowChip["kind"] => (t.path ? "file" : "table");
     const nameOf = (t: Shown): string => t.name ?? t.path ?? "";
@@ -494,6 +565,12 @@ export const useAiStore = defineStore("ai", () => {
       return [{ key, label: itemName(kind, name, names), title: name, kind }];
     });
   });
+  /** What a follow chip's hover says under its name. */
+  const followHint = computed(() =>
+    followable.value
+      ? "Read again if you ask a follow-up"
+      : "Read again if your question is about them",
+  );
   /** Whether a question with no source in the row has the assistant find its own tables; the flow chip
    * stands for its own tables, so not while it is in the row. */
   const findsTables = computed(
@@ -987,20 +1064,22 @@ export const useAiStore = defineStore("ai", () => {
    * before replies carried a record has none, so it stays out. */
   const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
 
-  /** The earlier turns a request may carry, as it sends them: settled, non-empty ones; of the replies,
-   * one written with values only when values may go to that model (core's `may_send_values`: the
-   * server allows them, and the switch is on or the model is the on-device one); any other reply only
-   * if written with no values. A card goes as `askTurnText` says, and to the router (`forRouter`)
-   * without a name. */
+  /** The earlier turns a request may carry, as it sends them, of the trail before position `end`:
+   * settled, non-empty ones; of the replies, one written with values only when values may go to that
+   * model (core's `may_send_values`: the server allows them, and the switch is on or the model is the
+   * on-device one); any other reply only if written with no values. A card goes as `askTurnText` says,
+   * and to the router (`forRouter`) without a name. */
+  const _mayCarryValues = (sendValues: boolean, provider: string | null): boolean =>
+    settings.sendDataAllowed && (sendValues || provider === LOCAL_PROVIDER_ID);
   const _trailFor = (
     sendValues: boolean,
     provider: string | null,
     forRouter = false,
+    end = messages.value.length,
   ): { role: ChatRole; content: string }[] => {
-    const mayCarryValues =
-      settings.sendDataAllowed && (sendValues || provider === LOCAL_PROVIDER_ID);
+    const mayCarryValues = _mayCarryValues(sendValues, provider);
     const turns: { role: ChatRole; content: string }[] = [];
-    for (const m of messages.value) {
+    for (const m of messages.value.slice(0, end)) {
       if (m.pending) continue;
       const isCard = m.askTaskId !== undefined;
       if (!isCard && !mayCarryValues && m.role === "assistant" && !_writtenWithoutValues(m)) {
@@ -1018,6 +1097,16 @@ export const useAiStore = defineStore("ai", () => {
     }
     return turns;
   };
+
+  /** What an ask reads of the chat: the last turns the chat would send that model, before position
+   * `end`, so never the message it asks. Where values may not go a card goes as the router's line,
+   * the only card line core lets through then. */
+  const _askTurns = (
+    end: number,
+    sendValues: boolean,
+    provider: string,
+  ): { role: ChatRole; content: string }[] =>
+    _trailFor(sendValues, provider, !_mayCarryValues(sendValues, provider), end).slice(-ASK_TURNS);
 
   /** What a request sends for a turn: the app's short text where it showed more. */
   const _wireText = (m: ChatMessage): string => m.wireContent ?? m.content;
@@ -1199,10 +1288,10 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
-    const promptWithHistory = _buildPromotedAgentPrompt(text);
-    const enrichedPrompt = opts.dataQuestion
-      ? `${promptWithHistory}\n\n${DATA_QUESTION_NOTE}`
-      : promptWithHistory;
+    const enrichedPrompt = _buildPromotedAgentPrompt(
+      text,
+      opts.dataQuestion ? DATA_QUESTION_NOTE : undefined,
+    );
     // Auto-promotion always stages; Live runs only from the explicit Agent mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"
@@ -1273,7 +1362,17 @@ export const useAiStore = defineStore("ai", () => {
 
   const _PROMOTED_AGENT_TURN_CAP = 2_000;
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
-  const _buildPromotedAgentPrompt = (text: string): string => {
+  // Core refuses a longer prompt (AgentStartRequest.prompt).
+  const _AGENT_PROMPT_CAP = 5_000;
+  // A turn cut shorter than this says too little to keep.
+  const _PROMOTED_AGENT_MIN_CUT = 100;
+  const _cutTurn = (turn: string, room: number): string =>
+    turn.length > room ? turn.slice(0, room - 3).trimEnd() + "..." : turn;
+  /** The agent's prompt: the chat's last turns, the person's latest message and the app's `note`,
+   * within core's cap. The oldest turns go first, then the oldest left is cut; the message and the
+   * note stay whole. */
+  const _buildPromotedAgentPrompt = (text: string, note?: string): string => {
+    const ending = note ? `\n\n${note}` : "";
     const { provider, send_values } = agentPick();
     const visible = _trailFor(send_values, provider);
     const trailing = visible[visible.length - 1];
@@ -1282,41 +1381,82 @@ export const useAiStore = defineStore("ai", () => {
         ? visible.slice(0, -1)
         : visible;
     const recent = transcriptSource.slice(-_PROMOTED_AGENT_HISTORY_TURNS);
-    if (recent.length === 0) return text;
-    const transcript = recent
-      .map((m) => {
-        const content = m.content;
-        const trimmed =
-          content.length > _PROMOTED_AGENT_TURN_CAP
-            ? content.slice(0, _PROMOTED_AGENT_TURN_CAP - 3).trimEnd() + "..."
-            : content;
-        const label = m.role === "user" ? "User" : "Assistant";
-        return `${label}: ${trimmed}`;
-      })
-      .join("\n\n");
-    return [
-      "The user previously had this chat conversation in the AI drawer (the chat",
-      "assistant operates read-only and only suggests; you are the agent that",
-      "actually applies changes):",
-      "",
-      transcript,
-      "",
-      "---",
-      "",
-      `User's latest message: ${text}`,
-      "",
-      "Use the conversation above as the context for what to build.",
-    ].join("\n");
+    const turns = recent.map(
+      (m) =>
+        `${m.role === "user" ? "User" : "Assistant"}: ${_cutTurn(m.content, _PROMOTED_AGENT_TURN_CAP)}`,
+    );
+    const framed = (kept: string[]): string =>
+      kept.length === 0
+        ? text + ending
+        : [
+            "The user previously had this chat conversation in the AI drawer (the chat",
+            "assistant operates read-only and only suggests; you are the agent that",
+            "actually applies changes):",
+            "",
+            kept.join("\n\n"),
+            "",
+            "---",
+            "",
+            `User's latest message: ${text}`,
+            "",
+            "Use the conversation above as the context for what to build.",
+          ].join("\n") + ending;
+    let kept = turns;
+    while (kept.length > 1 && framed(kept.slice(1)).length > _AGENT_PROMPT_CAP) {
+      kept = kept.slice(1);
+    }
+    const over = framed(kept).length - _AGENT_PROMPT_CAP;
+    if (over > 0 && kept.length > 0) {
+      const room = kept[0].length - over;
+      kept =
+        room >= _PROMOTED_AGENT_MIN_CUT
+          ? [_cutTurn(kept[0], room), ...kept.slice(1)]
+          : kept.slice(1);
+    }
+    return framed(kept);
+  };
+
+  // The tasks whose flow the store is opening; their card holds its buttons meanwhile. Memory only.
+  const openingFlows = ref<string[]>([]);
+  const isOpeningFlow = (taskId: string): boolean => openingFlows.value.includes(taskId);
+
+  /**
+   * Opens a build's flow in the Designer as the card's Open the flow does, the card going along, once
+   * its task ended as an answer with a flow, while the card is the trail's last message and the person
+   * is on the page they asked from. Otherwise the card keeps its button.
+   */
+  const _openBuiltFlow = async (
+    card: ChatMessage,
+    taskId: string,
+    from: string | undefined,
+  ): Promise<void> => {
+    const stillHere = (): boolean =>
+      messages.value[messages.value.length - 1]?.id === card.id && route?.fullPath === from;
+    const task = asks.tasks[taskId];
+    if (router === null || !isAnswer(task) || !keptFlow(task) || !stillHere()) return;
+    if (isOpeningFlow(taskId)) return;
+    openingFlows.value = [...openingFlows.value, taskId];
+    try {
+      const flowId = await AssistantApi.openFlow(taskId);
+      if (!stillHere()) return;
+      carryToFlow(taskId, flowId);
+      flowStore.setFlowId(flowId);
+      await router.push({ name: "designer" });
+    } catch (err) {
+      console.warn("ai-store: the built flow could not be opened", err);
+    } finally {
+      openingFlows.value = openingFlows.value.filter((id) => id !== taskId);
+    }
   };
 
   /**
    * Puts a card in the trail and follows the task `start` begins until it ends. A call that fails,
-   * a 404 included, shows its sentence on the card.
+   * a 404 included, shows its sentence on the card. A build's card opens its flow once answered.
    */
   const _cardFrom = async (
     start: () => Promise<{ id: string }>,
     failure: string,
-    opts: { showsQuestion?: boolean } = {},
+    opts: { showsQuestion?: boolean; build?: RoutedAsk["build"] } = {},
   ): Promise<boolean> => {
     messages.value.push({
       id: nextMessageId(),
@@ -1358,6 +1498,7 @@ export const useAiStore = defineStore("ai", () => {
     card.pending = false;
     if (failed) setAskLine(started.id, failed);
     streamingState.value = "idle";
+    if (opts.build && !failed) await _openBuiltFlow(card, started.id, opts.build.from);
     return true;
   };
 
@@ -1378,23 +1519,24 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /**
-   * Asks the data for the message just sent, as a card in the trail whose task is followed by id. It
-   * follows the card before it (`_followedCard`), else reads the files and tables in the sources, else,
-   * with the flow chip in the row, the tables the flow's Read from Catalog steps read, else lets the
-   * assistant find a table, first near the page's schema, dashboard or open flow. A
-   * follow-up names no source: core takes the followed answer's. A follow right after a card that
-   * ended without an answer asks that card's question again, as it was asked, with this message
-   * (`_withEarlierQuestion`), since the ask reads no chat; for a card with no question of its own, the
-   * person's message above it, unless no bubble above shows its question. False when there is no
-   * model for the ask, or when "Any table" was removed outside a flow, so the chat answers instead.
+   * Asks the data for the message just sent, as a card in the trail whose task is followed by id, with
+   * the chat before that message as its turns (`_askTurns`). It follows the card before it
+   * (`_followedCard`), else reads the files and tables in the sources, else, with the flow chip in the
+   * row, the tables the flow's Read from Catalog steps read, else, for a follow-up, the tables of the
+   * reply above shown as chips, else lets the assistant find a table, first near the page's schema,
+   * dashboard or open flow. A follow-up of a card names no source: core takes the followed answer's. A
+   * follow right after a card that ended without an answer asks that card's question again, as it was
+   * asked, with this message (`_withEarlierQuestion`), so the question itself says what it is about;
+   * for a card with no question of its own, the person's message above it, unless no bubble above
+   * shows its question. False when there is no model for the ask, or when "Any table" was removed
+   * outside a flow with no reply's tables to read, so the chat answers instead.
    */
-  const _askFromChat = async (
-    text: string,
-    follow: boolean,
-    previous: ChatMessage | undefined,
-  ): Promise<boolean> => {
+  const _askFromChat = async (text: string, ask: RoutedAsk): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     if (provider === null) return false;
+    const { follow, previous } = ask;
+    const end = previous ? messages.value.findIndex((m) => m.id === previous.id) + 1 : 0;
+    const turns = _askTurns(end, send_values, provider);
     const sources = chatSources.value;
     const followed = _followedCard(follow, previous);
     const retried = follow && followed === null && _cardUnanswered(previous);
@@ -1407,24 +1549,30 @@ export const useAiStore = defineStore("ai", () => {
       : text;
     const noneNamed =
       followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
+    const flowChip = contextFlowId.value;
+    // a follow-up about the reply above reads the tables its chips show
+    const replyTables = noneNamed && flowChip === null && follow ? (ask.replyTables ?? []) : [];
     // its chip removed, the chat answers instead; the flow chip stands for the tables the flow reads
-    if (noneNamed && findOff.value && contextFlowId.value === null) return false;
-    const flowTables =
-      noneNamed && contextFlowId.value !== null ? await _flowTables(contextFlowId.value) : [];
-    const findTables = noneNamed && flowTables.length === 0;
+    if (noneNamed && findOff.value && flowChip === null && replyTables.length === 0) return false;
+    const flowTables = noneNamed && flowChip !== null ? await _flowTables(flowChip) : [];
+    const tables = flowTables.length > 0 ? flowTables : replyTables;
+    const findTables = noneNamed && tables.length === 0;
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question,
       ...(followed ? { files: [], table_ids: [] } : sources),
-      ...(flowTables.length > 0 ? { files: [], table_ids: flowTables } : {}),
+      ...(tables.length > 0 ? { files: [], table_ids: tables } : {}),
       send_values,
       provider,
       model,
       follows: followed?.id ?? null,
       find_tables: findTables,
       ...(near ? { near } : {}),
+      ...(turns.length > 0 ? { turns } : {}),
     };
-    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.");
+    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
+      build: ask.build,
+    });
   };
 
   /** The catalog tables the flow's Read from Catalog steps read by id, at most six; none when they
@@ -1476,7 +1624,7 @@ export const useAiStore = defineStore("ai", () => {
    * profile, else the ask. False when there is no model for it, so the chat answers instead. */
   const _routedCard = async (text: string, ask: RoutedAsk): Promise<boolean> => {
     const one = ask.profile ? _oneSource() : null;
-    return one ? _profileCard(one) : _askFromChat(text, ask.follow, ask.previous);
+    return one ? _profileCard(one) : _askFromChat(text, ask);
   };
 
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
@@ -1497,11 +1645,11 @@ export const useAiStore = defineStore("ai", () => {
   const _personWords = (m: ChatMessage): string => _wireText(m).replace(MODE_MARK, "").trim();
 
   /**
-   * A question for an ask, which reads no chat: `asked` (a card's own question, as it was asked), else
-   * the person's message before position `at` in the trail (none for a negative `at`), then
-   * `question`, so a follow-up such as "But I mean in the input?" or "Can you try again?" still says
-   * what it is about. The app's accept and reject lines are not the person's. The words alone when
-   * nothing comes before them, when that says the same, or when the two do not fit in one question.
+   * A question for an ask: `asked` (a card's own question, as it was asked), else the person's message
+   * before position `at` in the trail (none for a negative `at`), then `question`, so a follow-up such
+   * as "But I mean in the input?" or "Can you try again?" still says what it is about. The app's
+   * accept and reject lines are not the person's. The words alone when nothing comes before them, when
+   * that says the same, or when the two do not fit in one question.
    */
   const _withEarlierQuestion = (
     question: string,
@@ -1539,14 +1687,20 @@ export const useAiStore = defineStore("ai", () => {
 
   /**
    * "Answer from the tables instead" under a run for a question about the data that staged nothing: the
-   * answer card for the question the run worked on (`_tablesQuestion` of the person's message), the
-   * assistant finding its own tables, the flow's first, without the router.
+   * answer card for the question the run worked on (`_tablesQuestion` of the person's message), with
+   * the chat before that message as its turns, the assistant finding its own tables, the flow's first,
+   * without the router.
    */
   const answerFromTables = async (messageId: number, flowId: number | null): Promise<void> => {
     if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     const question = _tablesQuestion(messageId);
     if (provider === null || !question) return;
+    const turns = _askTurns(
+      messages.value.findIndex((m) => m.id === messageId),
+      send_values,
+      provider,
+    );
     const near = {
       ...(nearOnPage() ?? { namespace_id: null, dashboard_id: null }),
       ...(flowId !== null ? { flow_id: flowId } : {}),
@@ -1560,6 +1714,7 @@ export const useAiStore = defineStore("ai", () => {
       model,
       find_tables: true,
       near,
+      ...(turns.length > 0 ? { turns } : {}),
     };
     await _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
       showsQuestion: true,
@@ -1731,6 +1886,11 @@ export const useAiStore = defineStore("ai", () => {
       : [];
     // The trail's last item before this message: a card a follow-up changes.
     const previous = messages.value[messages.value.length - 1];
+    // The reply's tables shown as chips, and the page, as they were when the message was sent.
+    const replyTables = replyFollowTables.value.map((t) => t.id);
+    const sentFrom = route?.fullPath;
+    // a flow open in the Designer, its chip removed or not, is never swapped for a built one
+    const designerFlowOpen = trailFlowId.value !== null;
 
     const userMessage: ChatMessage = {
       id: nextMessageId(),
@@ -1810,10 +1970,14 @@ export const useAiStore = defineStore("ai", () => {
       }
       // Core answers asks on a desktop only.
       if (result?.verdict === "ask" && authService.isInDesktopMode()) {
+        // with no flow open a build opens as a flow; it follows the chat only when the router says so
+        const build = result.kind === "build";
         const answered = await _routedCard(text, {
           follow: result.follow,
-          profile: result.profile,
+          profile: result.profile && !build,
           previous,
+          replyTables,
+          ...(build && !designerFlowOpen ? { build: { from: sentFrom } } : {}),
         });
         if (answered) return;
       }
@@ -2306,9 +2470,11 @@ export const useAiStore = defineStore("ai", () => {
     chatSources,
     trailFlowId,
     followChips,
+    followHint,
     findsTables,
     stopFollowing,
     stopFinding,
+    isOpeningFlow,
     // actions
     askLineFor,
     forgetAsk,
@@ -2326,6 +2492,7 @@ export const useAiStore = defineStore("ai", () => {
     appendMessages,
     keepVerdict,
     setPageContext,
+    setRemovedPageTables,
     // Exposed so ai-agent-store's status watcher can flip it to
     // "agent" when a run terminates.
     lastInteractionKind,

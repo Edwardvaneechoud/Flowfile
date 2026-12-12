@@ -30,9 +30,10 @@ own proposal counts at once; with team review it waits. AI only drafts the words
 for the AI before stay as they are.
 
 :func:`examples_for` and :func:`same_question` find the person's own answers judged right over the same sources,
-leaving out one whose question or kept code depends on today's date and one whose kept code a later answer of theirs,
-judged not right, ran too; :func:`examples_for` also leaves out one code wrote a warning beside, which is still offered
-as the person's own checked answer. Every ``glosslayer`` import stays inside a function.
+leaving out one whose question or kept code depends on today's date, one whose kept code a later answer of theirs,
+judged not right, ran too, and one asked with the chat so far, whose words may lean on turns kept nowhere;
+:func:`examples_for` also leaves out one code wrote a warning beside, which is still offered as the person's own
+checked answer. Every ``glosslayer`` import stays inside a function.
 """
 
 from __future__ import annotations
@@ -905,10 +906,19 @@ def _sources(entries: Iterable[dict[str, Any]]) -> tuple[frozenset[int], frozens
     return tables, files
 
 
+def _asked_with_chat(state: dict[str, Any]) -> bool:
+    """Whether the chat's turns went with an ask, by its ``sent.turns`` past the 1 a follow-up counts for the answer
+    it changes: its question may lean on turns kept nowhere ("do it", "show this")."""
+    sent = state.get("sent")
+    turns = sent.get("turns") if isinstance(sent, dict) else None
+    return isinstance(turns, int) and turns > (1 if state.get("follows") else 0)
+
+
 def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]) -> list[RightAnswer]:
     """The owner's answers judged right over exactly these tables and files, newest first. Left out: one whose
-    question or kept code depends on today's date (:func:`_depends_on_today`), and one whose kept code an answer of
-    theirs judged not right after it ran too (Run again of it, or the same code asked again)."""
+    question or kept code depends on today's date (:func:`_depends_on_today`), one whose kept code an answer of
+    theirs judged not right after it ran too (Run again of it, or the same code asked again), and one asked with the
+    chat so far (:func:`_asked_with_chat`), whose words alone may not say the question."""
     wanted = (frozenset(int(t) for t in table_ids), frozenset(str(f) for f in files))
     now = _now()
     with get_db_context() as db:
@@ -949,7 +959,10 @@ def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]
                 continue
             if rejected.get(flow.code, datetime.min) > (row.verdict_at or datetime.min):
                 continue
-            notes = json.loads(row.state_json or "{}").get("notes") or []
+            state = json.loads(row.state_json or "{}")
+            if _asked_with_chat(state):
+                continue
+            notes = state.get("notes") or []
             warned = any(isinstance(n, dict) and n.get("kind") in _WARNING_NOTES for n in notes)
             out.append(RightAnswer(row.task_uuid, question, flow.code, row.verdict_at, warned))
         return out

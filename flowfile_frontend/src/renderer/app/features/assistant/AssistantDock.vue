@@ -115,6 +115,21 @@ const removeChip = (key: string): void => {
   removed.value = new Set([...removed.value, key]);
 };
 
+// A table chip removed by hand is not offered back as the tables of a reply on this page.
+watch(
+  () =>
+    items.value.flatMap((item) =>
+      item.kind === "ref" &&
+      item.refKind === "table" &&
+      removed.value.has(item.key) &&
+      /^\d+$/.test(item.id)
+        ? [Number(item.id)]
+        : [],
+    ),
+  (ids) => aiStore.setRemovedPageTables(ids),
+  { immediate: true },
+);
+
 // The chat's sources row; a file dropped on the panel is added there.
 const sources = ref<InstanceType<typeof AskSources> | null>(null);
 

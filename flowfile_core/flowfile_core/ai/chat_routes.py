@@ -24,10 +24,12 @@ the system message. When the chat reads the catalog (``catalog`` true, or not
 said and the chat has no flow and nothing described on the page) the tables the
 person may read that fit the question go as one more message after that, written
 by :func:`flowfile_core.ai.context.catalog.describe`, with
-``prompts/chat_catalog.md`` joined last onto the system message; the tables the
+``prompts/chat_catalog.md`` joined onto the system message; the tables the
 reply names by their full names are marked ``chosen`` in what was sent. Every
 reply's system message also gets ``prompts/chat_product.md``: what Flowfile has
-and where.
+and where. A chat with no flow ends its system message with how a reply ends
+there, never with agent mode: where sharing is off and on a model other than the
+on-device one, an offer to build what the reply describes as a new flow.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -69,6 +71,7 @@ from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
@@ -287,12 +290,17 @@ def _build_chat_messages(
     user turn, with ``prompts/chat_page.md`` joined onto the system message in place of
     ``chat_no_flow.md``. A flow chat in Auto-agent mode on a model other than the on-device one, where
     the agent can run, also gets ``prompts/chat_in_flow.md``: a question that needs the data's values
-    is answered with the step that would work it out instead of only "I can't tell". A chat that
-    gets ``chat_no_flow.md`` gets no Chat-mode footer override: with no flow there is no agent mode to
-    point at, and that file says how such a reply ends. Every reply's system message gets
-    ``prompts/chat_product.md``. When the chat reads the catalog (:func:`_reads_catalog`) its block goes
-    as its own message after the page's, ``prompts/chat_catalog.md`` is joined last onto the system
-    message, and the block is answered too, so the stream can mark the tables the reply names.
+    is answered with the step that would work it out instead of only "I can't tell". A chat without a
+    flow gets no Chat-mode footer override: with no flow there is no agent mode to point at. Its
+    system message ends with how such a reply ends (:func:`_no_flow_ending`): where an ask can be made
+    here and the model is not the on-device one, ``prompts/chat_no_flow_build.md`` (a reply that
+    describes steps over tables offers to build them as a new flow, in the words the router's fast path
+    reads); else, with a page item, ``prompts/chat_no_flow_ending.md``, ``chat_no_flow.md``'s own
+    ending. Every reply's system message gets ``prompts/chat_product.md``. When the chat reads the
+    catalog (:func:`_reads_catalog`) its block goes as its own message after the page's,
+    ``prompts/chat_catalog.md`` is joined onto the system message, last in a flow chat and before the
+    ending without one, and the block is answered too, so the stream can mark the tables the reply
+    names.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
@@ -363,6 +371,7 @@ def _build_chat_messages(
             page_rule or _load_prompt("chat_no_flow"),
             product,
             catalog_rule,
+            _no_flow_ending(page_rule, is_local),
         )
         system_prompt = "\n\n".join(part for part in parts if part)
         messages = [Message(role="system", content=system_prompt), *_turns_with_page(body.messages, page, catalog)]
@@ -370,12 +379,20 @@ def _build_chat_messages(
     _add_catalog_sent(sent, catalog)
     sent.turns = max(len(body.messages) - 1, 0)
 
-    # chat_no_flow.md says how a reply ends where there is no flow and nothing on the page
-    told_no_flow = body.flow_id is None and not page_rule
-    footer_override = None if told_no_flow else _chat_mode_footer_override(body.chat_mode, provider_name)
+    # with no flow there is no agent mode to point at; the joined ending says how a reply ends
+    footer_override = None if body.flow_id is None else _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
         messages.append(Message(role="system", content=footer_override))
     return messages, sent, catalog
+
+
+def _no_flow_ending(page_rule: str, is_local: bool) -> str:
+    """How a reply ends in a chat with no flow, joined last: where an ask can be made (sharing off, read per call) and
+    the model is not the on-device one, an offer to build what it describes as a new flow; else, when ``chat_page.md``
+    stands in for ``chat_no_flow.md``, that file's own ending; else nothing, as ``chat_no_flow.md`` says it."""
+    if not sharing_enabled() and not is_local:
+        return _load_prompt("chat_no_flow_build")
+    return _load_prompt("chat_no_flow_ending") if page_rule else ""
 
 
 def _chat_request(body: ChatStreamRequest) -> dict:

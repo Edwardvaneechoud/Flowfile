@@ -3,8 +3,16 @@ import { createServer, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
-import { API_URL, BASE_URL, authHeaders, closeFlow, createFlow, getAuthToken } from "./helpers/api";
+import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
+import {
+  API_URL,
+  BASE_URL,
+  authHeaders,
+  closeFlow,
+  createFlow,
+  getAuthToken,
+  nodeIdsByType,
+} from "./helpers/api";
 import { dismissTutorial, login, openFlow } from "./helpers/canvas";
 import { postEditor } from "./helpers/flows";
 
@@ -14,11 +22,16 @@ import { postEditor } from "./helpers/flows";
 // seeded here (none for a question that names no city), the ask's call gets code that totals
 // the amounts per city, and the agent's one-call script sends the open flow back with a step
 // that does the same. A question about which data there is is answered "catalog" and the chat
-// streams a reply naming the table the catalog lists. No real model is called. A core that already
-// holds an openai provider is left alone: the spec skips.
+// streams a reply naming the table the catalog lists. With no flow open, a question on joining the
+// sales to a second table seeded here gets a written reply that ends as the chat's last ending rule
+// says; asked to build it, the ask joins the two tables, and a count that follows the reply joins
+// them too. No real model is called. A core that already holds an openai provider is left alone:
+// the spec skips.
 
 const SALES =
   "city,amount\nQorvath,4817.25\nLindmere,1296.5\nQorvath,1000\nTessaly,312.75\nLindmere,7.5\n";
+// Tessaly has no region, so four sales join.
+const REGIONS = "city,region\nQorvath,North\nLindmere,South\n";
 const QUESTION = "Which city sold the most?";
 // The table pick finds no table for this one.
 const UNPLACED = "Which place sold the most?";
@@ -26,8 +39,27 @@ const UNPLACED = "Which place sold the most?";
 const WHICH_DATA = "What data do we have on sales?";
 // In a flow the agent finds no step to add for this one, so its run stages nothing.
 const NO_STEP = "Which city sold the most, in the sales table?";
+// The router reads this one as chat: the reply says how, in words.
+const JOIN_QUESTION = "How do I join sales to the regions?";
+// With no flow open the router reads this one as a request to build what the reply described.
+const BUILD_IT = "Implement it in a flow";
+// The router reads this one as a data question that only makes sense with the reply above.
+const HOW_MANY_JOIN = "How many records join";
+const JOIN_REPLY =
+  "Read sales and regions with two **Read from Catalog** steps, then join them with a **Join** step on city.";
+// The ending the no-flow chat asks for, and the agent-mode footer it replaces.
+const BUILD_OFFER = `Say "do it" and I'll build this as a new flow.`;
+const AGENT_FOOTER = `Say "do it" or "implement" to auto-switch to agent mode and stage this for you.`;
 
 type ChatBody = { messages: { role?: string; content?: unknown }[]; stream?: boolean };
+/** The parts of an ask's body the cases read. */
+type AskSentBody = {
+  table_ids: number[];
+  follows?: string | null;
+  turns?: { role: string; content: string }[];
+};
+/** One call the scripted model answered: which, its system messages and its user messages. */
+type Heard = { kind: string; system: string; prompt: string };
 
 const textOf = (content: unknown): string => (typeof content === "string" ? content : "");
 
@@ -49,21 +81,42 @@ function streamReply(response: ServerResponse, content: string) {
   response.end("data: [DONE]\n\n");
 }
 
-/** Answers the router, the table pick, the ask and the chat, each told apart by its system prompt. */
-function scriptedModel(tableName: string, seen: string[]): Server {
+/** Answers the router, the table pick, the ask and the chat, each told apart by its system prompt;
+ * every call is kept in `heard`. */
+function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Server {
   return createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
       const chat = JSON.parse(body || "{}") as ChatBody;
       const system = textOf((chat.messages ?? []).find((m) => m.role === "system")?.content);
+      const rules = (chat.messages ?? [])
+        .filter((m) => m.role === "system")
+        .map((m) => textOf(m.content))
+        .join("\n");
       const prompt = (chat.messages ?? [])
         .filter((m) => m.role === "user")
         .map((m) => textOf(m.content))
         .join("\n");
+      const latest = textOf((chat.messages ?? []).filter((m) => m.role === "user").pop()?.content);
+      const hear = (kind: string) => {
+        seen.push(kind);
+        heard.push({ kind, system: rules, prompt });
+      };
       if (chat.stream) {
+        hear("chat");
+        if (latest.includes(JOIN_QUESTION)) {
+          // the reply ends as the last ending rule it was given says
+          const offersBuild =
+            rules.lastIndexOf(BUILD_OFFER) >
+            Math.max(
+              rules.lastIndexOf("auto-switch to agent mode"),
+              rules.lastIndexOf("MODE OVERRIDE"),
+            );
+          streamReply(response, `${JOIN_REPLY} ${offersBuild ? BUILD_OFFER : AGENT_FOOTER}`);
+          return;
+        }
         // the chat names the table the catalog lists, by its full name
-        seen.push("chat");
         const escaped = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const full = new RegExp(`^- (\\S*${escaped})\\b`, "m").exec(prompt)?.[1];
         streamReply(
@@ -76,10 +129,7 @@ function scriptedModel(tableName: string, seen: string[]): Server {
       }
       let content: string;
       if (system.startsWith("You are an intent classifier")) {
-        seen.push("route");
-        const latest = textOf(
-          (chat.messages ?? []).filter((m) => m.role === "user").pop()?.content,
-        );
+        hear("route");
         content = JSON.stringify(
           latest.includes(WHICH_DATA)
             ? {
@@ -89,15 +139,36 @@ function scriptedModel(tableName: string, seen: string[]): Server {
                 profile: false,
                 reason: "asks which data there is about sales",
               }
-            : {
-                kind: "data",
-                confidence: 0.95,
-                follow: false,
-                reason: "asks for rows worked out from a table",
-              },
+            : latest.includes(JOIN_QUESTION)
+              ? {
+                  kind: "chat",
+                  confidence: 0.9,
+                  follow: false,
+                  reason: "asks how to join two tables",
+                }
+              : latest.includes(BUILD_IT)
+                ? {
+                    kind: "build",
+                    confidence: 0.95,
+                    follow: true,
+                    reason: "asks to build what the reply described",
+                  }
+                : latest.includes(HOW_MANY_JOIN)
+                  ? {
+                      kind: "data",
+                      confidence: 0.95,
+                      follow: true,
+                      reason: "a count that only makes sense with the reply on joining the tables",
+                    }
+                  : {
+                      kind: "data",
+                      confidence: 0.95,
+                      follow: false,
+                      reason: "asks for rows worked out from a table",
+                    },
         );
       } else if (system.startsWith("You choose the catalog tables")) {
-        seen.push("pick");
+        hear("pick");
         const name = prompt.includes(UNPLACED)
           ? undefined
           : prompt
@@ -109,7 +180,7 @@ function scriptedModel(tableName: string, seen: string[]): Server {
         );
       } else if (system.startsWith("You are Flowfile's flow editor")) {
         // the flow as it is, then a step that totals the amounts per city
-        seen.push("agent");
+        hear("agent");
         const flow = /## Current flow\n```python\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? "";
         const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
         const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
@@ -117,11 +188,21 @@ function scriptedModel(tableName: string, seen: string[]): Server {
           ? "```python\n# This flow reads no sales table.\n" + flow + "\n```"
           : "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
       } else {
-        seen.push("ask");
-        const source = /^(\w+) = ff\.read_catalog_table\(/m.exec(prompt)?.[1] ?? "sales";
+        hear("ask");
+        const question = /^## Question\n(.*)$/m.exec(prompt)?.[1] ?? "";
+        const frames = [...prompt.matchAll(/^(\w+) = ff\.read_catalog_table\(/gm)].map((m) => m[1]);
+        const source = frames[0] ?? "sales";
+        const sales = frames.find((v) => !v.endsWith("_regions")) ?? source;
+        const regions = frames.find((v) => v.endsWith("_regions"));
+        // the two tables joined, or the joined sales counted; else the amounts totalled per city
         const code =
-          `answer = ${source}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))` +
-          `.sort(["total"], descending=[True])`;
+          regions && question.includes(BUILD_IT)
+            ? `answer = ${sales}.join(${regions}, on="city", how="left")`
+            : regions && question.includes(HOW_MANY_JOIN)
+              ? `answer = ${sales}.join(${regions}, on="city", how="inner")` +
+                `.group_by([]).agg(ff.col("city").count().alias("records"))`
+              : `answer = ${source}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))` +
+                `.sort(["total"], descending=[True])`;
         content = "```python\n" + code + "\n```";
       }
       response.writeHead(200, { "Content-Type": "application/json" });
@@ -145,6 +226,23 @@ const askSent = (page: Page) =>
     (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/assistant/ask"),
   );
 
+/** The answer to the next "open the flow behind this answer" the browser asks for. */
+const taskOpened = (page: Page) =>
+  page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
+    { timeout: 180_000 },
+  );
+
+/** Sends a message from the open dock's chat. */
+async function sendInDock(dock: Locator, text: string) {
+  await dock.locator(".ai-assistant__textarea").fill(text);
+  const send = dock.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeEnabled({ timeout: 30_000 });
+  await send.click();
+}
+
 /** Opens the dock and sends the question from its chat. */
 async function askInChat(page: Page, question = QUESTION) {
   await page.getByTestId("topbar-assistant").click();
@@ -160,12 +258,16 @@ async function askInChat(page: Page, question = QUESTION) {
 
 test.describe("The assistant asks the data", () => {
   const seen: string[] = [];
+  const heard: Heard[] = [];
   let model: Server | null = null;
   let savedProvider = false;
   let token: string;
   let dir: string | null = null;
   let tableId: number | null = null;
-  const tableName = `chat_data_${Date.now()}_sales`;
+  let regionsId: number | null = null;
+  const stamp = Date.now();
+  const tableName = `chat_data_${stamp}_sales`;
+  const regionsName = `chat_data_${stamp}_regions`;
 
   test.beforeAll(async ({ request }) => {
     token = await getAuthToken(request);
@@ -185,17 +287,22 @@ test.describe("The assistant asks the data", () => {
     );
 
     dir = mkdtempSync(join(tmpdir(), "flowfile-e2e-chat-data-"));
-    const csvPath = join(dir, "sales.csv");
-    writeFileSync(csvPath, SALES);
     const ns = await request.get(`${API_URL}/catalog/default-namespace-id`, { headers });
-    const table = await request.post(`${API_URL}/catalog/tables`, {
-      headers,
-      data: { name: tableName, file_path: csvPath, namespace_id: ns.ok() ? await ns.json() : null },
-    });
-    expect(table.ok(), await table.text()).toBe(true);
-    tableId = ((await table.json()) as { id: number }).id;
+    const namespaceId = ns.ok() ? await ns.json() : null;
+    const register = async (name: string, file: string, rows: string): Promise<number> => {
+      const csvPath = join(dir!, file);
+      writeFileSync(csvPath, rows);
+      const table = await request.post(`${API_URL}/catalog/tables`, {
+        headers,
+        data: { name, file_path: csvPath, namespace_id: namespaceId },
+      });
+      expect(table.ok(), await table.text()).toBe(true);
+      return ((await table.json()) as { id: number }).id;
+    };
+    tableId = await register(tableName, "sales.csv", SALES);
+    regionsId = await register(regionsName, "regions.csv", REGIONS);
 
-    model = scriptedModel(tableName, seen);
+    model = scriptedModel(tableName, seen, heard);
     await new Promise<void>((resolve) => model!.listen(0, "127.0.0.1", resolve));
     const port = (model.address() as AddressInfo).port;
     const saved = await request.post(`${API_URL}/ai/providers/openai`, {
@@ -214,6 +321,9 @@ test.describe("The assistant asks the data", () => {
     const headers = authHeaders(token);
     if (savedProvider) await request.delete(`${API_URL}/ai/providers/openai`, { headers });
     if (tableId !== null) await request.delete(`${API_URL}/catalog/tables/${tableId}`, { headers });
+    if (regionsId !== null) {
+      await request.delete(`${API_URL}/catalog/tables/${regionsId}`, { headers });
+    }
     if (model) await new Promise<void>((resolve) => model!.close(() => resolve()));
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
@@ -336,6 +446,153 @@ test.describe("The assistant asks the data", () => {
     await expect(add).toHaveText("Added");
     await expect(add).toBeDisabled();
     expect(seen).toContain("chat");
+  });
+
+  /** On the sales table's page, with the regions added to the row, the join question gets a written
+   * reply naming both tables. */
+  async function joinReply(page: Page) {
+    await dismissTutorial(page);
+    const hash = `#/main/catalog?tab=catalog&tableId=${tableId}`;
+    await login(page, token, hash);
+    await page.goto(`${BASE_URL}/${hash}`);
+    await page.waitForLoadState("load");
+    await expect(page.locator(".catalog-detail")).toContainText(tableName);
+
+    await page.getByTestId("topbar-assistant").click();
+    const dock = page.getByTestId("assistant-dock");
+    await expect(dock).toBeVisible();
+    await expect(dock.getByTestId("assistant-chip")).toHaveCount(1);
+    await dock.getByTestId("chat-pick-table").click();
+    const picker = dock.getByTestId("ask-table-picker");
+    await picker.getByTestId("ask-table-search").fill(regionsName);
+    await picker.getByTestId("ask-table-option").filter({ hasText: regionsName }).click();
+    await picker.getByTestId("ask-table-done").click();
+    await expect(dock.getByTestId("chat-source").filter({ hasText: regionsName })).toHaveCount(1);
+
+    const streamed = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/chat/stream"),
+    );
+    await sendInDock(dock, JOIN_QUESTION);
+    const refs = ((await streamed).postDataJSON() as { page?: { refs?: unknown[] } }).page?.refs;
+    expect(refs).toEqual(
+      expect.arrayContaining([
+        { kind: "table", id: tableId },
+        { kind: "table", id: regionsId },
+      ]),
+    );
+    const reply = dock
+      .locator(".ai-message.is-assistant")
+      .filter({ has: page.locator(".ai-message__markdown") })
+      .last();
+    await expect(reply).toContainText(JOIN_REPLY.replace(/\*\*/g, ""), { timeout: 120_000 });
+    await expect(reply.getByTestId("sent-pill").filter({ hasText: tableName })).toHaveCount(1);
+    await expect(reply.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
+    await expect(dock.getByTestId("chat-answer")).toHaveCount(0);
+    return { dock, reply };
+  }
+
+  /** The ask's prompt for a question, as the scripted model received it. */
+  const askPromptFor = (question: string): string =>
+    heard.filter((h) => h.kind === "ask" && h.prompt.includes(`## Question\n${question}`)).pop()
+      ?.prompt ?? "";
+
+  test("with no flow open, asked to implement what the reply described, the assistant builds it and opens the flow", async ({
+    page,
+    request,
+  }) => {
+    test.setTimeout(240_000);
+    const { dock, reply } = await joinReply(page);
+    // no flow is open, so the reply offers to build the steps instead of pointing at agent mode
+    await expect(reply).toContainText(BUILD_OFFER);
+    await expect(reply).not.toContainText("agent mode");
+    const chat = heard.filter((h) => h.kind === "chat" && h.prompt.includes(JOIN_QUESTION)).pop();
+    expect(chat?.system).toContain(BUILD_OFFER);
+    expect(chat?.system).not.toContain("MODE OVERRIDE");
+
+    const routed = page.waitForResponse(
+      (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/route"),
+    );
+    const asked = askSent(page);
+    const opened = taskOpened(page);
+    await sendInDock(dock, BUILD_IT);
+    expect(await (await routed).json()).toMatchObject({
+      verdict: "ask",
+      kind: "build",
+      follow: true,
+    });
+    const body = (await asked).postDataJSON() as AskSentBody;
+    expect(body).toMatchObject({ question: BUILD_IT, files: [], find_tables: false });
+    expect([...body.table_ids].sort()).toEqual([tableId, regionsId].sort());
+    expect(body.turns?.[0]).toEqual({ role: "user", content: JOIN_QUESTION });
+    expect(body.turns?.some((t) => t.role === "assistant" && t.content.includes(BUILD_OFFER))).toBe(
+      true,
+    );
+    await expect(dock.getByTestId("chat-answer")).toHaveCount(1);
+
+    // the answer kept a flow, so it opens in the Designer by itself, with the card in its chat
+    const flowId = ((await (await opened).json()) as { flow_id: number }).flow_id;
+    try {
+      await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 30_000 });
+      await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
+      const types = await nodeIdsByType(request, token, flowId);
+      expect(Object.keys(types).sort()).toEqual(["catalog_reader", "join"]);
+      expect(types.catalog_reader).toHaveLength(2);
+      const card = dock.getByTestId("chat-answer");
+      await expect(card).toHaveCount(1);
+      await expect(card.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
+      // the flow's own chat: the card alone, not the conversation it came from
+      await expect(dock.locator(".ai-message.is-user")).toHaveCount(0);
+
+      const prompt = askPromptFor(BUILD_IT);
+      expect(prompt).toContain("## The chat so far");
+      expect(prompt).toContain(`The person: ${JOIN_QUESTION}`);
+    } finally {
+      await closeFlow(request, token, flowId);
+    }
+  });
+
+  test("after a reply about two tables, a question that follows it asks over those tables with the chat so far", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const { dock } = await joinReply(page);
+
+    // another selection: the page's table and the one added leave the row
+    await page.evaluate(() => {
+      window.location.hash = "#/main/catalog?tab=catalog";
+    });
+    await expect(dock.getByTestId("assistant-chip")).toHaveCount(0);
+    await expect(dock.getByTestId("chat-source")).toHaveCount(0);
+    // the reply's tables stay at hand as dashed chips
+    const chips = dock.getByTestId("chat-follow-chip");
+    await expect(chips).toHaveCount(2);
+    await expect(chips.filter({ hasText: tableName })).toHaveCount(1);
+    await expect(chips.filter({ hasText: regionsName })).toHaveCount(1);
+    await expect(chips.first().locator(".context-chip__label")).toHaveAttribute(
+      "title",
+      /Read again if your question is about them/,
+    );
+
+    const picks = seen.filter((s) => s === "pick").length;
+    const asked = askSent(page);
+    await sendInDock(dock, HOW_MANY_JOIN);
+    const body = (await asked).postDataJSON() as AskSentBody;
+    expect(body).toMatchObject({ question: HOW_MANY_JOIN, files: [], find_tables: false });
+    expect(body.follows ?? null).toBeNull();
+    expect([...body.table_ids].sort()).toEqual([tableId, regionsId].sort());
+    expect(body.turns?.[0]).toEqual({ role: "user", content: JOIN_QUESTION });
+
+    const card = dock.getByTestId("chat-answer").last();
+    await expect(card.getByTestId("answer-sentence")).toContainText("4", { timeout: 120_000 });
+    await expect(card.getByTestId("sent-pill").filter({ hasText: tableName })).toHaveCount(1);
+    await expect(card.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
+    expect(seen.filter((s) => s === "pick").length).toBe(picks);
+
+    // the ask's model read the chat so far, the reply included, right before the question
+    const prompt = askPromptFor(HOW_MANY_JOIN);
+    expect(prompt).toContain(`## The chat so far\n- The person: ${JOIN_QUESTION}`);
+    expect(prompt).toContain("- The assistant: Read sales and regions");
+    expect(prompt.indexOf("## The chat so far")).toBeLessThan(prompt.indexOf("## Question"));
   });
 
   /** A flow holding the sales as typed rows, with a model name the agent counts as strong, so it

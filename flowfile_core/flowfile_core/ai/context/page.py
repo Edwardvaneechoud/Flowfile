@@ -16,7 +16,8 @@ it reads and writes, each read as the caller. A dashboard is its name, descripti
 the table it reads, never a column of a chart or a filter. A table's description that went counts as an approved fact
 (``PageBlock.descriptions``) by the assistant's ask's rule: when it is the table's description in the semantic model's
 accepted snapshot (``SemanticModelService.snapshot(accepted_only=True)``), which glosslayer gives as the accepted
-description, else the catalog's own.
+description, else the catalog's own. A table described carries its catalog ``id`` in its ``Sent`` source, as the
+catalog block's do, so the browser can ask about it again; a table kept back whole carries none.
 """
 
 from __future__ import annotations
@@ -284,7 +285,7 @@ def _table(r: _Reader, table_id: int) -> _Item | None:
     if kept_back:
         lines.append(f"{_plural(kept_back, 'column')} {KEPT_BACK}.")
     rows = r.values and table.row_count is not None
-    source = _source(name, "table", len(shown), kept_back)
+    source = {**_source(name, "table", len(shown), kept_back), "id": table.id}
     if rows:
         lines.append(f"Rows: {table.row_count}")
         source["row_count"] = True

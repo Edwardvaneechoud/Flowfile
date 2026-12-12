@@ -121,7 +121,7 @@ defineExpose({ addFiles });
         v-for="chip in aiStore.followChips"
         :key="chip.key"
         :label="chip.label"
-        :title="`${chip.title}\nRead again if you ask a follow-up`"
+        :title="`${chip.title}\n${aiStore.followHint}`"
         :icon="iconOf(chip.kind)"
         maybe
         data-testid="chat-follow-chip"

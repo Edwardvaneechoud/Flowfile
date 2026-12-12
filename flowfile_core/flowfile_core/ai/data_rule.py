@@ -14,6 +14,10 @@ flow derives from one of them (:func:`with_derived`), and :func:`without_names` 
 text. :func:`error_for_model` is a run's error as a model may read it: the whole text only when values may go and
 nothing is kept back, as it can quote cells. :func:`is_mark` tells the marks these leave in a value's place, and
 :func:`holds_mark` a text with one inside.
+
+For a conversation: :func:`turns_that_may_go` is the earlier turns a model may read, all of them where values may go,
+else the person's own and the app's fixed card lines (:data:`APP_LINES`), since an earlier reply can quote the values
+its chat was given.
 """
 
 from __future__ import annotations
@@ -127,6 +131,24 @@ def may_send_values(request_allows: bool | None, provider: Any = None) -> bool:
     if not send_data_allowed():
         return False
     return is_on_device(provider) or request_allows is True
+
+
+APP_LINES: tuple[str, ...] = (
+    "I answered that from the data.",
+    "I showed what the data holds.",
+    "I could not answer that from the data.",
+    "I could not show what the data holds.",
+    "I answered that from the names and types.",
+)
+"""The browser's own fixed lines for an answer card, which name nothing and carry no value: an earlier assistant turn
+that is exactly one of them goes also when values may not, so a model can tell a retry and a follow-up."""
+
+
+def turns_that_may_go(turns: Iterable[Any], values: bool) -> list[Any]:
+    """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
+    ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
+    one of :data:`APP_LINES`."""
+    return [t for t in turns if values or t.role == "user" or t.content in APP_LINES]
 
 
 def is_mark(value: Any) -> bool:
@@ -438,6 +460,7 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
 
 
 __all__ = [
+    "APP_LINES",
     "KEPT_PLACEHOLDER",
     "LEFT_OUT",
     "LEFT_OUT_MARK",
@@ -454,6 +477,7 @@ __all__ = [
     "names_any",
     "query_tables",
     "settings_without_values",
+    "turns_that_may_go",
     "with_derived",
     "withheld_for",
     "without_names",

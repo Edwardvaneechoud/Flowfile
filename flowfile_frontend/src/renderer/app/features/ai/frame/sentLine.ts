@@ -34,7 +34,7 @@ export interface SentSourceSummary {
   used?: string[];
   /** A failed step's error text went whole. */
   error?: boolean;
-  /** A catalog table's id, on a table the chat listed from the catalog. */
+  /** A catalog table's id, on a table the chat listed from the catalog or read from the page. */
   id?: number;
 }
 

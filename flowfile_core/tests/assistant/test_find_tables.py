@@ -2,18 +2,21 @@
 assistant picks a table from a menu of names, types and accepted descriptions, a pick off the menu goes back once, the
 ask reads the table picked and says it was picked; a confidential table and a restricted column are not on the menu;
 when no table fits the ask ends without one; the tables near the page, and those the asker's open flow reads, come
-first on the menu. The record counts the menu's tables, marks the one chosen and names where it looked first."""
+first on the menu, and a table the person named in an earlier message reaches it. The record counts the menu's tables,
+marks the one chosen and names where it looked first."""
 
 import json
 
+import polars as pl
 import pytest
 
 from flowfile_core import flow_file_handler
+from flowfile_core.assistant import find_tables
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogDashboard
 from flowfile_core.schemas import input_schema
 from tests.ai.fake_providers import fake_litellm
-from tests.semantic.world import build_world, drop_world, say
+from tests.semantic.world import add_table, build_world, drop_world, say
 
 
 @pytest.fixture(autouse=True)
@@ -154,4 +157,53 @@ def test_the_tables_the_open_flow_reads_come_first_and_another_persons_flow_chan
     finally:
         for flow_id, user_id in flows:
             flow_file_handler.delete_flow(flow_id, user_id)
+        drop_world(world)
+
+
+def test_the_finder_reads_the_chat_so_far_without_a_reply_naming_a_column_kept_from_ai(client, monkeypatch):
+    world = build_world(owner_id=1)
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        turns = [
+            {"role": "user", "content": "How do I join the orders to the customers?"},
+            {"role": "assistant", "content": "Join them on customer_id."},
+            {"role": "assistant", "content": "Or join them on card_number."},
+        ]
+        recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table fits."})])
+
+        task = _ask(client, question="how many records join", find_tables=True, send_values=True, turns=turns)
+
+        message = recorder.first_prompt()
+        chat = message.split("## The chat so far\n", 1)[1].split("\n## Question\n", 1)
+        assert chat[0].splitlines() == [
+            "- The person: How do I join the orders to the customers?",
+            "- The assistant: Join them on customer_id.",
+        ]
+        assert chat[1] == "how many records join" and "card_number" not in recorder.sent
+        assert (task["reason"], task["sent"]["turns"]) == ("no_table_found", 2)
+    finally:
+        drop_world(world)
+
+
+def test_a_table_the_person_named_earlier_reaches_the_menu_and_an_assistant_turn_naming_one_does_not(
+    client, monkeypatch
+):
+    world = build_world(owner_id=1)
+    try:
+        # a newer table, so with two places on the menu the orders table is not among the newest
+        add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1], "page": ["home"]}), owner_id=1)
+        monkeypatch.setattr(find_tables, "MAX_TABLES", 2)
+        orders = world.key("orders")
+
+        def menu(turns: list[dict]) -> list[str]:
+            recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table fits."})])
+            task = _ask(client, question="how many records join", find_tables=True, send_values=True, turns=turns)
+            assert task["reason"] == "no_table_found"
+            listed = recorder.first_prompt().split("\n## The chat so far", 1)[0]
+            return [line[2:].split(": ")[0] for line in listed.splitlines() if line.startswith("- ")]
+
+        assert orders not in menu([])
+        assert orders in menu([{"role": "user", "content": f"What is in {orders}?"}])
+        assert orders not in menu([{"role": "assistant", "content": f"What is in {orders}?"}])
+    finally:
         drop_world(world)

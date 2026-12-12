@@ -99,10 +99,12 @@ def _regex_fast_path_classify(
         return None
     if not any(p.search(last_assistant) for p in _BUILD_SHAPE_PATTERNS):
         return None
+    # a bare confirmation has no subject of its own: it builds what the reply offered
     return IntentClassification(
         kind="build",
         confidence=0.95,
         reason=f"regex fast-path: imperative {normalized!r} after build-shaped assistant turn",
+        follow=True,
     )
 
 
@@ -148,8 +150,12 @@ class IntentClassification:
     one-sentence rationale that ends up in the frontend promotion banner
     ("Switched to Agent mode — *<reason>*. Click here to keep this as
     chat instead.") so users can see *why* their message was routed.
-    ``follow`` is true only for a ``data`` message that changes the data answer just given, or that asks again, or
-    only makes sense with, a data question the app could not answer.
+    ``follow`` is true for a ``data`` message that changes the data answer just given, or that asks again, or
+    only makes sense with, a data question the app could not answer, or that, right after a written reply about
+    particular tables, asks to see what that reply described or only makes sense with that conversation; and, with
+    no flow open, for a ``build`` request to build what the conversation described rather than something it says
+    itself. The regex fast path's ``build`` always has it, since a bare confirmation has no subject of its own; the
+    route keeps it only with an ``ask`` verdict.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
@@ -661,6 +667,56 @@ _LLM_SYSTEM_PROMPT = (
     "| \"catalog\" | \"dashboard\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, \"profile\": <true "
     "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
     "No prose outside the JSON."
+    "\n\n"
+    "CONVERSATION RULE. The earlier turns come before the message. A written reply of the assistant may be left "
+    "out; the person's earlier messages then say what the conversation was about. These lines are for the message "
+    "right after a written reply (not one of the app's lines) that described what to do with particular tables, "
+    "such as how to join, filter or add them up:\n"
+    "  (a) With no flow open, a short message that asks to see, show, run or try what that reply described doing "
+    "with the data ('can you show this?', 'run it for me', 'show me') is 'data' with \"follow\": true: the tables "
+    "of that reply are read again. It wins over the PAGE LINE's reading of 'this' as what is in view.\n"
+    "  (b) \"follow\" is also true with 'data' when the message is a question for a number, a list or rows that "
+    "only makes sense with that conversation ('how many records join' after a reply on joining two tables). A new "
+    "question that stands on its own stays \"follow\": false there.\n"
+    "  (c) With no flow open, a request to build, implement or do what the reply described ('implement it in a "
+    "flow', 'you do it', 'do it', 'build it') is 'build' with \"follow\": true, also when the reply was left out: "
+    "the app then builds it as a new flow from the tables of that conversation. It wins over the BARE CONFIRMATION "
+    "line that the same words with no build-shaped suggestion are ambiguous, and over the line that \"follow\" is "
+    "true only with 'data'. A build request that says itself what to build and from which tables ('build a flow "
+    "that counts customers per country from the customers table') is 'build' with \"follow\": false, also right "
+    "after a reply about other tables: the app builds it from the tables it names.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions with two Read from Catalog steps, then join them with a Join step on "
+    "region_id.\"\n"
+    "user: \"can you show this?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to see the join the reply just described\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "user: \"how many records join\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"a count that only makes sense with the join the chat was about\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
+    "user: \"how many customers do we have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a new question that stands on its own\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "user: \"Implement it in a flow\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to build what the chat described; the app builds it as a new flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
+    "user: \"Build a flow that counts customers per country from the customers table\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a build request that names its own table, not the ones the chat was about\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON."
 )
 
 
@@ -765,10 +821,11 @@ def _coerce_confidence(raw: object) -> float | None:
     return None
 
 
-def _read_payload(payload: dict[str, Any]) -> IntentClassification | None:
+def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> IntentClassification | None:
     """The classification in the model's JSON object, or ``None`` when it breaks the contract.
 
-    ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx.
+    ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx. The model's
+    ``follow`` is kept with ``data``, and with ``build`` only when ``has_flow`` says no flow is open.
     """
     kind = _coerce_kind(payload.get("kind"))
     if kind is None:
@@ -786,7 +843,8 @@ def _read_payload(payload: dict[str, Any]) -> IntentClassification | None:
     # Keep reasons short — they end up in a UI banner.
     if len(reason) > 200:
         reason = reason[:197].rstrip() + "..."
-    follow = kind == "data" and payload.get("follow") is True
+    follows = kind == "data" or (kind == "build" and has_flow is False)
+    follow = follows and payload.get("follow") is True
     profile = kind == "data" and payload.get("profile") is True
     return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)
 
@@ -890,7 +948,7 @@ async def classify_intent(
         payload = None
     _answered.add(provider.name)
 
-    parsed = _read_payload(payload) if payload is not None else None
+    parsed = _read_payload(payload, has_flow) if payload is not None else None
     if parsed is None:
         logger.info("intent classifier returned malformed JSON; defaulting to chat")
         return IntentClassification(
@@ -907,13 +965,17 @@ def verdict_for(
     """Map a classification to the route verdict the frontend dispatches on.
 
     Only ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
-    promotes to agent, and never when ``has_flow`` is false. ``kind="data"`` at
-    the same threshold is ``ask`` while ``may_ask``. Everything else (``chat``,
-    ``ambiguous``, ``catalog``, ``dashboard``, or low confidence) stays as chat — the safe default.
+    promotes to agent, and never when ``has_flow`` is false: there a sure build is
+    ``ask`` while ``may_ask``, which the browser builds as a new flow, else chat.
+    ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
+    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, or low confidence)
+    stays as chat — the safe default.
     """
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
-    if classification.kind == "build" and sure and has_flow is not False:
-        return "agent"
+    if classification.kind == "build" and sure:
+        if has_flow is not False:
+            return "agent"
+        return "ask" if may_ask else "chat"
     if is_data_question(classification) and may_ask:
         return "ask"
     return "chat"

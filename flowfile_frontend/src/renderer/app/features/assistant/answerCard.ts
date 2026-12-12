@@ -106,6 +106,10 @@ export function checkedBeforeText(checked: AssistantTask["checked_before"]): str
 export const metricText = (metric: AssistantTask["metric"]): string =>
   metric?.name ? `From the approved metric ${metric.name}` : "";
 
+/** Whether an answer has a flow behind it to open: the model's code, or the approved metric's query. */
+export const keptFlow = (task: Pick<AssistantTask, "code" | "metric">): boolean =>
+  task.code !== null || metricText(task.metric) !== "";
+
 /** A failed task in one sentence: stopped by Flowfile, or something went wrong. */
 export const failedText = (task: AssistantTask): string =>
   task.error_code === "interrupted"

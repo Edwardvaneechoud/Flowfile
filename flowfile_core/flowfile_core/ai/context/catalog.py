@@ -1,7 +1,8 @@
 """The catalog as AI reads it: the tables a question may be about, for the assistant's table finder and for the chat.
 
 :func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
-the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
+the ones glosslayer's search finds for the question first, then, for the table finder, those it finds for the
+person's own earlier messages in the chat, then the newest, cut at the limit. The search only orders
 them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
 changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
@@ -27,6 +28,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -104,10 +106,13 @@ class Candidates:
     counts: dict[int, int] = field(default_factory=dict)
 
 
-def candidate_tables(db: Any, user: Any, question: str, *, limit: int, near: Near | None = None) -> Candidates:
+def candidate_tables(
+    db: Any, user: Any, question: str, *, limit: int, near: Near | None = None, earlier: Sequence[str] = ()
+) -> Candidates:
     """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
-    those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``; with the ids of
-    those near, where they came from, and the readable tables per namespace id."""
+    those the ledger's search finds for ``question``, then those it finds for each of ``earlier`` (the person's own
+    earlier messages, newest first), then by most recent update, cut at ``limit``; with the ids of those near, where
+    they came from, and the readable tables per namespace id."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -126,8 +131,9 @@ def candidate_tables(db: Any, user: Any, question: str, *, limit: int, near: Nea
     paths = {ns: catalog.resolve_namespace_full_name(ns) for ns in {row.namespace_id for row in rows}}
     by_key = {format_full_name(paths[row.namespace_id], row.name): row for row in rows}
     found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
+    said = [key for text in earlier for key in _searched(db, user, access, text, 3 * limit) if key in by_key]
     first, place = _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None)
-    keys = sorted(dict.fromkeys([*found, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
+    keys = sorted(dict.fromkeys([*found, *said, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
     tables = [
         TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
         for k in keys
@@ -234,11 +240,17 @@ def _columns(schema_json: str | None) -> list[tuple[str, str]]:
 
 
 def _offered(
-    db: Any, user: Any, tables: list[TableSource], columns: int, near_ids: set[int] | frozenset[int] = frozenset()
+    db: Any,
+    user: Any,
+    tables: list[TableSource],
+    columns: int,
+    near_ids: set[int] | frozenset[int] = frozenset(),
+    withheld: Any = None,
 ) -> list[Offered]:
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
-    withheld = read_withheld(db, [t.id for t in tables])
+    if withheld is None:
+        withheld = read_withheld(db, [t.id for t in tables])
     shown = [t for t in tables if not withheld.whole_table(t.id)]
     kept = {t.id: withheld.names(t.id, [n for n, _ in t.columns]) for t in tables}
     every = list(dict.fromkeys(name for names in kept.values() for name in names))

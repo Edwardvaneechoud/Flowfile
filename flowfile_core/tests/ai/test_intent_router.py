@@ -449,6 +449,34 @@ def test_verdict_for_promotes_only_high_confidence_build() -> None:
     assert verdict_for(ambiguous) == "chat"
 
 
+def test_a_sure_build_with_no_flow_open_is_an_ask_where_asks_can_be_made() -> None:
+    build = IntentClassification(kind="build", confidence=0.85, reason="asks to build what the chat described")
+    unsure = IntentClassification(kind="build", confidence=PROMOTION_CONFIDENCE_THRESHOLD - 0.1, reason="…")
+
+    assert verdict_for(build, has_flow=False) == "ask"
+    assert verdict_for(build, has_flow=False, may_ask=False) == "chat"
+    assert verdict_for(build, has_flow=True) == "agent"
+    assert verdict_for(build) == "agent"
+    assert verdict_for(unsure, has_flow=False) == "chat"
+
+
+@pytest.mark.asyncio
+async def test_a_build_keeps_the_models_follow_only_with_no_flow_open_and_a_bare_confirmation_always_follows() -> None:
+    async def _read(follow: bool, has_flow: bool | None) -> IntentClassification:
+        reply = json.dumps({"kind": "build", "confidence": 0.9, "follow": follow, "reason": "-"})
+        return await classify_intent("Implement it in a flow", provider=_FakeProvider(content=reply), has_flow=has_flow)
+
+    offered = [
+        Message(role="user", content="How do I join sales to the regions?"),
+        Message(role="assistant", content='Join them on region_id. Say "do it" and I\'ll build this as a new flow.'),
+    ]
+    confirmed = await classify_intent("do it", history=offered, provider=None, has_flow=False)
+
+    assert [(await _read(True, False)).follow, (await _read(False, False)).follow] == [True, False]
+    assert [(await _read(True, True)).follow, (await _read(True, None)).follow] == [False, False]
+    assert (confirmed.kind, confirmed.follow, verdict_for(confirmed, has_flow=False)) == ("build", True, "ask")
+
+
 @pytest.mark.asyncio
 async def test_a_data_reply_is_an_ask_and_follow_is_read_only_with_it() -> None:
     reply = json.dumps({"kind": "data", "confidence": 0.85, "follow": True, "reason": "splits the last answer"})

@@ -1,7 +1,7 @@
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, reactive } from "vue";
-import { routeLocationKey, type RouteLocationNormalizedLoaded } from "vue-router";
+import { routeLocationKey, routerKey, type RouteLocationNormalizedLoaded } from "vue-router";
 import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 
 const mockSymbols = vi.hoisted(() => {
@@ -42,7 +42,11 @@ const mockSymbols = vi.hoisted(() => {
     rejectDiff: vi.fn(async () => ({})),
     flowData: vi.fn(async () => ({ node_inputs: [] as { id: number; item: string }[] })),
     nodeData: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
-    flowStoreState: { flowId: 1 as number | null, vueFlowInstance: null as unknown },
+    flowStoreState: {
+      flowId: 1 as number | null,
+      vueFlowInstance: null as unknown,
+      setFlowId: vi.fn(),
+    },
     editorStoreState: {
       isAiOpen: false,
       openAiDrawer: vi.fn(),
@@ -64,6 +68,7 @@ const mockSymbols = vi.hoisted(() => {
     assistantAsk: vi.fn(),
     assistantTask: vi.fn(),
     assistantProfile: vi.fn(),
+    assistantOpenFlow: vi.fn(),
   };
 });
 
@@ -196,6 +201,7 @@ vi.mock("../api/assistant.api", () => ({
     ask: mockSymbols.assistantAsk,
     task: mockSymbols.assistantTask,
     profile: mockSymbols.assistantProfile,
+    openFlow: mockSymbols.assistantOpenFlow,
   },
 }));
 
@@ -1142,6 +1148,132 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.routeMessage.mock.calls[1][0].selected_nodes).toBe(0);
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({ find_tables: true });
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).not.toHaveProperty("near");
+  });
+
+  // A written reply about the page's tables 7 and 9, which also looked through a menu holding 11.
+  const replyAboutTables = (): ChatMessage[] => {
+    const table = (id: number, name: string) => ({
+      name,
+      kind: "table" as const,
+      columns: 3,
+      rows_sampled: 0,
+      columns_kept_back: 0,
+      id,
+    });
+    return [
+      { id: 1, createdAt: 1, role: "user", content: "How do I join sales to the regions?" },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: "Join shop.sales to shop.regions on region_id.",
+        sent: {
+          level: "structure",
+          sources: [
+            table(7, "shop.sales"),
+            table(9, "shop.regions"),
+            { ...table(11, "shop.menu"), offered: true },
+          ],
+          facts: {},
+          calls: [],
+        },
+      },
+    ];
+  };
+
+  it("sends the chat so far with an ask as its turns, never the message it asks", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("How many records join?");
+    const body = mockSymbols.assistantAsk.mock.calls[0][0];
+    expect(body.question).toBe("How many records join?");
+    expect(body.turns).toEqual([
+      { role: "user", content: "How do I join sales to the regions?" },
+      { role: "assistant", content: "Join shop.sales to shop.regions on region_id." },
+    ]);
+  });
+
+  it("reads the tables of the reply above for a follow-up, and finds tables for a new question", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:7", "follow:table:9"]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("How many records join?");
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      files: [],
+      table_ids: [7, 9],
+      follows: null,
+      find_tables: false,
+    });
+
+    store.messages = replyAboutTables();
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Which customers ordered the most?");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      table_ids: [],
+      follows: null,
+      find_tables: true,
+    });
+  });
+
+  it("asks a request to build what the chat described over the reply's tables", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask", true), kind: "build" });
+    await store.sendMessage("Implement it in a flow");
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      question: "Implement it in a flow",
+      table_ids: [7, 9],
+      find_tables: false,
+    });
+  });
+
+  it("asks a build request that names its own tables as a new question, and still opens its flow", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    mockSymbols.assistantOpenFlow.mockResolvedValue(42);
+    const push = vi.fn(async () => undefined);
+    const app = createApp({});
+    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask"), kind: "build" });
+    await store.sendMessage(
+      "Build a flow that counts customers per country from the customers table",
+    );
+    const body = mockSymbols.assistantAsk.mock.calls[0][0];
+    expect(body).toMatchObject({ table_ids: [], follows: null, find_tables: true });
+    expect(body.turns?.[0]).toEqual({
+      role: "user",
+      content: "How do I join sales to the regions?",
+    });
+    expect(mockSymbols.assistantOpenFlow).toHaveBeenCalledWith("t1");
+    expect(push).toHaveBeenCalledWith({ name: "designer" });
   });
 });
 
@@ -2115,6 +2247,37 @@ describe("useAiStore - Continue as agent and Keep this as chat act on one messag
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(2);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(2);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("useAiStore - the agent's prompt fits core's cap", () => {
+  it("drops the oldest turns, then cuts the oldest left, keeping the message and the note whole", () => {
+    const store = _withProvider();
+    const said = ["FIRST", "SECOND", "THIRD", "FOURTH"].map(
+      (word) => `${word} ${"x".repeat(1_990)}`,
+    );
+    store.messages = said.map((content, i) => ({
+      id: i + 1,
+      createdAt: i + 1,
+      role: "user" as const,
+      content,
+    }));
+    const asked = "Which city sold the most?";
+
+    const prompt = store.buildAgentPromptWithHistory(asked, DATA_QUESTION_NOTE);
+
+    expect(prompt.length).toBeLessThanOrEqual(5_000);
+    expect(prompt).not.toContain("FIRST");
+    expect(prompt).toMatch(/User: SECOND x+\.\.\.\n/);
+    expect(prompt).not.toContain(said[1]);
+    expect(prompt).toContain(`User: ${said[2]}`);
+    expect(prompt).toContain(`User: ${said[3]}`);
+    expect(prompt).toContain(`User's latest message: ${asked}\n`);
+    expect(prompt.endsWith(`\n\n${DATA_QUESTION_NOTE}`)).toBe(true);
+
+    store.messages = [];
+    const long = "y".repeat(5_001);
+    expect(store.buildAgentPromptWithHistory(long)).toBe(long);
   });
 });
 

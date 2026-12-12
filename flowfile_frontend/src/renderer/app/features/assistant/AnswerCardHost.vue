@@ -62,7 +62,11 @@ const pageSchemaId = computed<number | null>(() => {
 const opening = ref(false);
 const rerunning = ref(false);
 const forgetting = ref(false);
-const busy = computed(() => opening.value || rerunning.value || forgetting.value);
+// a build's flow the chat is opening by itself counts as opening here too
+const busy = computed(
+  () =>
+    opening.value || rerunning.value || forgetting.value || aiStore.isOpeningFlow(props.task.id),
+);
 const error = ref<string | null>(null);
 
 watch(

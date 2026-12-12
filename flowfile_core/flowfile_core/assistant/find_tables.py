@@ -2,8 +2,9 @@
 
 The candidates and how they are read for a model live in :mod:`flowfile_core.ai.context.catalog`, which the chat reads
 too. :func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
-the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
-them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
+the ones glosslayer's search finds for the question first, then those it finds for the person's own earlier messages
+among the chat's turns that may go (never an assistant's words), then the newest, cut at the limit. The search only
+orders them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
 changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
 read come first too, and a flow that is not open in their session changes nothing. The menu says where it looked
@@ -19,12 +20,16 @@ naming a kept-back column of any candidate is left out. The on-device model gets
 :func:`pick` has the model name up to :data:`MAX_PICKED` tables of the menu, or say why none fits, in one JSON-mode call
 through :func:`call.ask_json`; code checks only that every name is on the menu and that there are at most
 :data:`MAX_PICKED`, with ``ask_json``'s one repair round. The ask runs it under a clock of its own (:func:`seconds`).
+The chat's turns before the question go with it as ``## The chat so far`` (:func:`ask.chat_so_far`), by the ask's rule
+(:func:`ask.turns_to_send`) with the columns kept from AI in any candidate (``Menu.kept``), so the model reads which
+tables the question is about.
 A table's name is the catalog's (its namespace path and :func:`format_full_name`), which the ledger's keys equal.
 """
 
 from __future__ import annotations
 
 import functools
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,10 +60,12 @@ _REWRITE = (
 
 @dataclass
 class Menu:
-    """The menu of tables, and where the assistant looked first (``{kind, name}``) when it looked near the page."""
+    """The menu of tables, where the assistant looked first (``{kind, name}``) when it looked near the page, and the
+    columns kept from AI in any candidate table (``kept``), those of a table kept back whole included."""
 
     offered: list[Offered] = field(default_factory=list)
     looked_first: dict[str, str] | None = None
+    kept: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -79,18 +86,26 @@ def seconds(provider: Any) -> float:
     return LOCAL_PICK_SECONDS if is_on_device(provider) else PICK_SECONDS
 
 
-def menu_for(user: Any, question: str, provider: Any, near: ask.Near | None = None) -> Menu:
+def menu_for(
+    user: Any, question: str, provider: Any, near: ask.Near | None = None, earlier: Sequence[str] = ()
+) -> Menu:
     """The menu for ``question``: the candidates as they may go to ``provider``'s model, those ``near`` first, and
-    where the assistant looked first when a table from there is on it."""
+    where the assistant looked first when a table from there is on it. ``earlier``, the person's own earlier messages
+    newest first, puts the tables the search finds for them after those it finds for the question."""
+    from flowfile_core.catalog.semantic.confidentiality import read_withheld
     from flowfile_core.catalog.semantic.service import maybe_sync
     from flowfile_core.database.connection import get_db_context
 
     local = is_on_device(provider)
     maybe_sync()
     with get_db_context() as db:
-        found = candidate_tables(db, user, question, limit=LOCAL_MAX_TABLES if local else MAX_TABLES, near=near)
-        offered = _offered(db, user, found.tables, LOCAL_MAX_COLUMNS if local else MAX_COLUMNS, found.near_ids)
-    return Menu(offered, found.place if any(o.near for o in offered) else None)
+        limit = LOCAL_MAX_TABLES if local else MAX_TABLES
+        found = candidate_tables(db, user, question, limit=limit, near=near, earlier=earlier)
+        withheld = read_withheld(db, [t.id for t in found.tables])
+        width = LOCAL_MAX_COLUMNS if local else MAX_COLUMNS
+        offered = _offered(db, user, found.tables, width, found.near_ids, withheld)
+    kept = list(dict.fromkeys(n for t in found.tables for n in withheld.names(t.id, [c for c, _ in t.columns])))
+    return Menu(offered, found.place if any(o.near for o in offered) else None, kept)
 
 
 def menu_text(offered: list[Offered]) -> str:
@@ -166,14 +181,23 @@ def _read_names(payload: dict[str, Any], offered: list[Offered]) -> tuple[Picked
 
 
 async def pick(
-    provider: Any, question: str, offered: list[Offered], *, user_id: int, usage: dict[str, int], calls: list[str]
+    provider: Any,
+    question: str,
+    offered: list[Offered],
+    *,
+    user_id: int,
+    usage: dict[str, int],
+    calls: list[str],
+    turns: Sequence[ask.Turn] = (),
 ) -> Picked:
     """The model's pick of the menu's tables for ``question``, through :func:`call.ask_json` with its one repair round;
-    nothing picked when the answer taken still does not pass. Each call is named ``find`` in ``calls`` and counted in
-    ``usage``."""
+    nothing picked when the answer taken still does not pass. ``turns``, the chat's turns that may go
+    (:func:`ask.turns_to_send`), go before the question as ``## The chat so far``. Each call is named ``find`` in
+    ``calls`` and counted in ``usage``."""
+    parts = (menu_text(offered), ask.chat_so_far(turns), f"## Question\n{question}")
     messages = [
         Message(role="system", content=system_prompt()),
-        Message(role="user", content=f"{menu_text(offered)}\n## Question\n{question}"),
+        Message(role="user", content="\n".join(part for part in parts if part)),
     ]
 
     def repair(content: str) -> str | None:

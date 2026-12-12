@@ -267,6 +267,8 @@ export interface AskBody {
   find_tables?: boolean;
   // Where it looks first: the schema or the dashboard on the page, or the flow open in the Designer.
   near?: { namespace_id: number | null; dashboard_id: number | null; flow_id?: number | null };
+  // The chat's earlier turns, oldest first, as the chat would send that model; never the question.
+  turns?: { role: "user" | "assistant"; content: string }[];
 }
 
 /** One file or one catalog table to profile. */

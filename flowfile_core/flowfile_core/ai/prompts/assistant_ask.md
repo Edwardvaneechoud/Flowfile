@@ -69,6 +69,14 @@ When the question asks only about what `## Data` lists, such as which files, tab
 
 A question that asks for a number, a list of values or rows still gets a script, also when it names a column: "Which regions are there?" asks for the values of a column, and "How many orders are there?" for a number. A question no column can answer still gets the `{"answer": ...}` block.
 
+## The chat so far
+
+`## The chat so far` (when present, just before `Today:`) holds the last turns of the chat the question was asked in, oldest first, one line each: what the person wrote and what the assistant replied. A reply may be left out. Read it to understand the question, and only for that:
+
+- It tells what "this", "it", "they" and "that" in the question mean, such as the tables, the join or the filter the chat was about, and what the assistant just proposed.
+- Answer only the `## Question`. Do not answer an earlier question of the chat again, and never take a number or a value from the chat as a result: your script computes it.
+- When the question asks to do, build, implement, show or run what the chat described, such as "implement it in a flow", "you do it", "can you show this?" or "run it", write the script that does it over the data in `## Data`: Flowfile shows its result and can open it as a flow. Never reply with the `{"answer": ...}` block for such a question when the columns in `## Data` can do it.
+
 ## Examples
 
 ## Data
@@ -193,4 +201,23 @@ What columns do I have, and where is the country?
 
 ```json
 {"names": "orders.csv has order_id (Int64), city (String), amount (Float64) and ordered_on (Date). customers.csv has customer_id (Int64) and country (String), so the country is in customers.csv."}
+```
+
+## Data
+```python
+import flowfile as ff
+sales = ff.read_catalog_table('sales', namespace_full_name='shop.retail')  # columns: sale_id (Int64), region_id (Int64), amount (Float64)
+regions = ff.read_catalog_table('regions', namespace_full_name='shop.retail')  # columns: region_id (Int64), region_name (String)
+```
+## The chat so far
+- The person: How do I join sales to the regions?
+- The assistant: Read both tables, then join sales to regions on region_id with a Join step, keeping every sale.
+Today: 2025-06-02
+## Question
+Implement it in a flow
+
+```python
+joined = sales.join(regions, left_on="region_id", right_on="region_id", how="left")
+# Assumes: every sale is kept, with its region's name where one matches
+answer = joined.select(["sale_id", "region_name", "amount"])
 ```

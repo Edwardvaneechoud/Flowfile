@@ -223,3 +223,40 @@ def test_a_registered_flow_is_described_as_a_flow_with_the_tables_it_reads_and_w
             db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
             db.commit()
         drop_world(world)
+
+
+def test_a_chat_with_no_flow_offers_to_build_a_new_flow_and_never_points_at_agent_mode(client, monkeypatch):
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    world = build_world(owner_id=1)
+    offer = "Say \"do it\" and I'll build this as a new flow."
+    try:
+
+        def chat(chat_mode: str) -> dict[str, Any]:
+            body = {
+                "provider": provider.name,
+                "chat_mode": chat_mode,
+                "messages": [{"role": "user", "content": "How do I join this to the customers?"}],
+                "page": {"name": "catalog", "refs": [{"kind": "table", "id": world.orders_id}]},
+            }
+            response = client.post("/ai/chat/stream", json=body)
+            assert response.status_code == 200, response.text
+            return json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+
+        for chat_mode in ("auto_agent", "chat"):
+            done = chat(chat_mode)
+
+            ending = provider.seen[0].rsplit("# How a reply in this chat ends", 1)[1]
+            assert offer in ending and "never mention agent mode or the Agent toggle" in ending
+            assert provider.seen[-1] == "How do I join this to the customers?"
+            assert not [m for m in provider.seen[1:] if "agent" in m.lower()]
+            [table] = [s for s in done["sent"]["sources"] if s["kind"] == "table"]
+            assert (table["name"], table["id"]) == (world.key("orders"), world.orders_id)
+
+        provider.name = "local"
+        chat("auto_agent")
+
+        assert offer not in provider.seen[0] and "which they can open in the Designer" in provider.seen[0]
+        assert provider.seen[-1] == "How do I join this to the customers?"
+    finally:
+        drop_world(world)

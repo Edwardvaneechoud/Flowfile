@@ -87,8 +87,22 @@ menu's tables beside the ones the ask read, each marked ``offered`` (``near`` wh
 looked first, which ``sent.looked_first`` names), and the ones it chose marked ``chosen``, also on a follow-up that asks
 over them. An answer's ``sent`` names, per source, the columns of that source its code read (``used``:
 :func:`_columns_used`, which follows each name to the source it comes from on the step's frame, or the columns an
-approved metric's query names); a column the answer made is no source's. A follow-up's ``sent.turns`` is 1,
-for the earlier answer it sends; the worked examples count as ``facts.examples``.
+approved metric's query names); a column the answer made is no source's. A follow-up's ``sent.turns`` counts 1
+for the earlier answer it sends, plus the chat's turns that went with it; the worked examples count as
+``facts.examples``.
+
+The chat's settled turns before the question (``AskRequest.turns``, the last :data:`TURNS` the route kept, each cut to
+:data:`TURN_CHARS`) go to the ask's model as ``## The chat so far`` just before ``Today:`` and the question, and to the
+table finder before its question, one line each (:func:`chat_so_far`), so the model reads what "this" and "it" mean and
+what was just proposed. Which go is :func:`turns_to_send`: all of them where ``may_send_values`` holds for the provider,
+else the person's own and the app's fixed card lines (``data_rule.turns_that_may_go``, the router's rule), and for
+every model no assistant turn naming a column kept from AI in a source (for the finder, in any candidate, and so for
+the ask that follows it too). The finder also searches the catalog for the person's own turns among those, after the
+question, so a table they named earlier reaches its menu. ``sent.turns`` counts the most that reached one model; the
+turns' text is kept nowhere,
+neither in the task's request nor in its state. An answer asked with them is never matched as the same question nor
+shown as a worked example (:func:`knowledge.same_question`, :func:`knowledge.examples_for`), since its words may
+lean on turns no one kept.
 
 A follow-up (``AskRequest.follows``) also sends the earlier question, its assumptions and the model's earlier lines,
 never the earlier result, and the model writes its lines again; :func:`changes` then says, by code, which steps changed.
@@ -129,7 +143,7 @@ import polars as pl
 
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
 from flowfile_core.ai.context.catalog import DESCRIPTION_CHARS, NAME_CHARS, Near, TableSource, one_line
-from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values
+from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values, names_any, turns_that_may_go
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
@@ -153,6 +167,8 @@ INSTRUCTION_CHARS = NOTE_CHARS * 5
 OTHER_NAMES = 10
 FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
+TURNS = 6
+TURN_CHARS = 1000
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
 IMPORT = "import flowfile as ff"
@@ -371,11 +387,19 @@ def earlier(found: tasks.Followed, inherited: bool = False) -> Earlier:
     return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines, picked)
 
 
+@dataclass(frozen=True)
+class Turn:
+    """One settled turn of the chat the question was asked in: ``user`` or ``assistant``, and what it said."""
+
+    role: str
+    content: str
+
+
 @dataclass
 class AskRequest:
     """One question over checked file paths and readable tables; ``follows`` when it changes an earlier answer.
     ``send_values`` left out means no values. ``find_tables``: with no file or table, the assistant picks the tables,
-    those ``near`` first."""
+    those ``near`` first. ``turns``: the chat's turns before the question, oldest first, never kept on the task."""
 
     question: str
     files: list[str] = field(default_factory=list)
@@ -384,6 +408,7 @@ class AskRequest:
     follows: Earlier | None = None
     find_tables: bool = False
     near: Near | None = None
+    turns: list[Turn] = field(default_factory=list)
 
 
 @dataclass
@@ -517,11 +542,14 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     if request.follows is not None:
         o.sent.turns = 1
         o.picked = list(request.follows.picked) or None
+    share = may_send_values(request.send_values, provider)
+    # what the finder kept from the chat for any candidate, the ask keeps from it too
+    menu_kept: list[str] = []
     if request.find_tables and not request.tables and not request.files and request.follows is None:
-        found = await _find_tables(o, provider, request.question, user, request.near)
+        found = await _find_tables(o, provider, request.question, user, request.near, request.turns, share)
         if found is None:
             return o
-        request.tables = found
+        request.tables, menu_kept = found
     sources = sources_of(request)
     o.tables = [s.shown for s in sources]
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
@@ -532,7 +560,6 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
-    share = may_send_values(request.send_values, provider)
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
@@ -566,10 +593,11 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     o.examples_used = len(examples)
     if examples:
         o.sent.facts["examples"] = len(examples)
-    messages = [
-        Message(role="system", content=system_prompt()),
-        Message(role="user", content=_user_message(request.question, block, sources, about, share, before, examples)),
-    ]
+    turns = turns_to_send(request.turns, share, [*kept, *menu_kept])
+    o.sent.turns = max(o.sent.turns, (1 if request.follows is not None else 0) + len(turns))
+    chat = chat_so_far(turns)
+    message = _user_message(request.question, block, sources, about, share, before, examples, chat)
+    messages = [Message(role="system", content=system_prompt()), Message(role="user", content=message)]
     defs = about.metric_defs
     metrics = {name: (columns, *defs.get(name, ("", None))) for name, columns in about.metric_columns.items()}
     failure = "no_code"
@@ -642,21 +670,34 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
 
 
 async def _find_tables(
-    o: Outcome, provider: Any, question: str, user: Any, near: Near | None = None
-) -> list[TableSource] | None:
+    o: Outcome,
+    provider: Any,
+    question: str,
+    user: Any,
+    near: Near | None = None,
+    turns: Sequence[Turn] = (),
+    values: bool = False,
+) -> tuple[list[TableSource], list[str]] | None:
     """The tables the assistant picks for a question that names none (:mod:`find_tables`), those ``near`` first on the
-    menu, kept as ``picked``; ``None``, with ``o`` abstained, when no table fits, the pick's own clock stops or the
-    model cannot be reached."""
+    menu, kept as ``picked``, with the names of the columns kept from AI in any candidate; ``None``, with ``o``
+    abstained, when no table fits, the pick's own clock stops or the model cannot be reached. The chat's ``turns`` go
+    with the question by :func:`turns_to_send`, ``values`` and those kept names; the person's own among those that may
+    go are searched too, so the tables they named earlier reach the menu."""
     from flowfile_core.assistant import find_tables
 
-    menu = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near)
+    earlier = [t.content for t in reversed(turns_to_send(turns, values, ())) if t.role == "user"]
+    menu = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near, earlier)
     if not menu.offered:
         o.abstain("no_table_found")
         return None
     o.offered = find_tables.sent_of(menu)
+    sent = turns_to_send(turns, values, menu.kept)
+    o.sent.turns = max(o.sent.turns, len(sent))
     try:
         picked = await asyncio.wait_for(
-            find_tables.pick(provider, question, menu.offered, user_id=user.id, usage=o.usage, calls=o.sent.calls),
+            find_tables.pick(
+                provider, question, menu.offered, user_id=user.id, usage=o.usage, calls=o.sent.calls, turns=sent
+            ),
             find_tables.seconds(provider),
         )
     except TimeoutError:
@@ -670,7 +711,7 @@ async def _find_tables(
         o.abstain("no_table_found")
         return None
     o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
-    return picked.tables
+    return picked.tables, list(menu.kept)
 
 
 def _with_offered(sent: record.Sent, offered: record.Sent | None) -> record.Sent:
@@ -2949,6 +2990,7 @@ def _user_message(
     share: bool,
     before: str | None = None,
     examples: list[tuple[str, str]] | None = None,
+    chat: str = "",
 ) -> str:
     parts = [f"## Data\n```python\n{block}\n```"]
     lines = [
@@ -2968,9 +3010,31 @@ def _user_message(
         parts.append("## Worked examples\n" + "\n".join(shown))
     if before:
         parts.append(before)
+    if chat:
+        parts.append(chat)
     parts.append(f"Today: {date.today().isoformat()}")
     parts.append(f"## Question\n{question}")
     return "\n".join(parts)
+
+
+_SPEAKERS = {"user": "The person", "assistant": "The assistant"}
+
+
+def turns_to_send(turns: Sequence[Turn], values: bool, kept: Sequence[str]) -> list[Turn]:
+    """The chat's turns a model may read, at most the last :data:`TURNS`: those :func:`data_rule.turns_that_may_go`
+    lets go for ``values``, less, whatever the model, an assistant turn that names a column of ``kept`` (kept from
+    AI)."""
+    shown = [t for t in turns_that_may_go(turns, values) if t.role == "user" or not names_any(t.content, kept)]
+    return shown[-TURNS:]
+
+
+def chat_so_far(turns: Sequence[Turn]) -> str:
+    """The ``## The chat so far`` section, one line per turn, oldest first, each cut to :data:`TURN_CHARS`; empty with
+    no turn."""
+    if not turns:
+        return ""
+    lines = [f"- {_SPEAKERS.get(t.role, t.role)}: {one_line(t.content, TURN_CHARS)}" for t in turns]
+    return "## The chat so far\n" + "\n".join(lines)
 
 
 def _earlier_text(e: Earlier, share: bool, kept: list[str]) -> str:
