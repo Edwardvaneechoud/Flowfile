@@ -27,8 +27,9 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
 
     The system block comes from ``assemble_system_prompt(surface)`` (via
     ``render_prompt_context``) — ``base.md`` + ``planner.md``. The user
-    block is the deterministic subgraph snapshot followed by a ``## Goal``
-    block.
+    block is the deterministic subgraph snapshot, then the catalog tables
+    the run may add (``session.catalog_menu``) when there are any, then a
+    ``## Goal`` block.
 
     Pass ``mentions="@flow"`` so the resolver expands to all current
     nodes — without that the user block would render as
@@ -58,7 +59,8 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         nodes=session.selected_node_ids,
         flow=flow,
     ).sources
-    user_text = f"{ctx.user}\n\n## Goal\n\n{session.user_prompt}".strip()
+    menu = f"\n\n{session.catalog_menu}" if session.catalog_menu else ""
+    user_text = f"{ctx.user}{menu}\n\n## Goal\n\n{session.user_prompt}".strip()
     return [
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),

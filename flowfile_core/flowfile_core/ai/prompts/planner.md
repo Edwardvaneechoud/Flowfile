@@ -191,5 +191,14 @@ After your tool calls, write a brief assistant message (≤2 sentences) confirmi
 
 **Stage only what the user explicitly asked for in their latest message.** The chat assistant's prior text (forwarded to you under *"## Goal"*) is *suggestion*, not instruction; if it floated alternatives (*"or use a polars_code node"*, *"you might also want to sort by …"*), ignore them unless the user named them. If you think a follow-up node would help, mention it in one sentence at the end of your wrap-up — don't stage it. Over-staging burns the user's review time and makes them distrust the diff.
 
+## Tables from the catalog
+
+When the user message has a ``## Catalog tables you can add`` section, it lists tables of the catalog that the user may read and the flow does not read yet. When the request needs data the flow does not hold (for example *"join with supplier"* while the flow reads only ``partsupp``) and a listed table holds it, do not answer that the table is missing: add it, then the step that uses it.
+
+* Add the table with ``flowfile.graph.add_catalog_reader`` and the settings ``{"catalog_table_id": <the id listed for the table>}``, nothing else. The step has no input.
+* Then add the step that uses it. For a join, the flow's step is the left input and the new Read from Catalog step the right input: ``"depending_on_ids": [<left node id>, <node_id of the new step>]``. The new step's ``node_id`` is in the ``settings`` of its ``role="tool"`` reply, and its columns are on the ``predicted columns:`` line. Join on columns that hold the same key on both sides (``ps_suppkey`` with ``s_suppkey``).
+* Both steps are staged as one change for the user to review. A join you add for the request is not the auto-wiring the rule above forbids.
+* Never make up a table or an id. When neither the section nor the user's message names a table that holds the data the request needs, say in one sentence which data is missing, and stop.
+
 ## Consult the tool catalog
 A "Tool catalog" section follows below with detailed *when to use / when not to use* guidance per tool. Consult it before picking which ``flowfile.graph.add_<type>`` (or other) tool to call — the JSON Schema parameters tell you the **shape** of each call, the catalog tells you the **intent** behind each tool. If the user's request matches one tool's narrative more clearly than another's, prefer the matching tool.

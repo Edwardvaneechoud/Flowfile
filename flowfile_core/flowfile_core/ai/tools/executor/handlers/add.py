@@ -327,6 +327,10 @@ def _handle_add_node(
             refusal_detail=f"node_id {settings.node_id} is already on the canvas; leave node_id out of a new node.",
         )
 
+    # A reader added by its table's id alone gets the table's names; nothing is refused here.
+    if node_type == "catalog_reader":
+        settings = node_policy.named_catalog_read(settings, user_id)
+
     # --- Refusal stage 1.5: upstream sink validation ---
     # The Tier-6 resolver fallback already filters sinks (see agents/planner/insertion.py).
     # This guard catches the explicit case where the LLM named a sink in

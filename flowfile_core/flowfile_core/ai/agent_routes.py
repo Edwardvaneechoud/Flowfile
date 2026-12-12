@@ -63,6 +63,7 @@ from flowfile_core.ai.agents.planner import (
 )
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.context.catalog import agent_menu
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.place_record import (
     Opened,
@@ -211,12 +212,13 @@ _RUN_ENDS = frozenset({"complete", "awaiting_user_input", "error", "abort", "pau
 
 @dataclass
 class _Run:
-    """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, and
-    that path's model calls before it did."""
+    """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, that
+    path's model calls before it did, and whether its message listed the catalog tables the run may read."""
 
     path: str | None = None
     reason: str | None = None
     one_call_calls: int = 0
+    one_call_menu: bool = False
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
@@ -246,6 +248,7 @@ async def _agent_events(
         try:
             prepared = await asyncio.to_thread(one_call.prepare, flow, session)
             run.path = session.path = "one_call"
+            run.one_call_menu = bool(prepared.menu)
             async for event in one_call.run(
                 session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
             ):
@@ -268,10 +271,18 @@ async def _agent_events(
         yield event
 
 
-def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage, run: _Run) -> record.Sent:
+def _run_sent(
+    flow,
+    session: sessions.AgentSession,
+    had_nodes: bool,
+    usage: record.Usage,
+    run: _Run,
+    diff_payload: dict[str, Any] | None = None,
+) -> record.Sent:
     """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
     it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
-    with their data only when values may go, and the earlier chat turns its prompt carried."""
+    with their data only when values may go, the earlier chat turns its prompt carried, and the catalog tables its
+    message listed (:func:`_add_catalog_tables`)."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
     values = shown and session.send_values
@@ -284,12 +295,64 @@ def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: reco
         if run.path == "one_call":
             picked = set(session.selected_node_ids)
             sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
-    return record.Sent(
+    sent = record.Sent(
         level="values" if values else "structure" if shown else "nothing",
         sources=sources,
         calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
         turns=_earlier_turns(session.user_prompt),
     )
+    _add_catalog_tables(sent, session, run, diff_payload)
+    return sent
+
+
+def _add_catalog_tables(
+    sent: record.Sent, session: sessions.AgentSession, run: _Run, diff_payload: dict[str, Any] | None
+) -> None:
+    """``sent`` with each catalog table the run's message listed, ``offered`` with its catalog ``id``, at least
+    ``structure`` and its accepted descriptions counted; the table a staged Read from Catalog step reads is marked
+    ``chosen``, and one the message did not list is a chosen source of its own."""
+    from flowfile_core.ai.chart_routes import table_source
+
+    went = run.one_call_menu if run.path == "one_call" else bool(session.catalog_menu)
+    offered = session.catalog_offered if went else []
+    read = {
+        a["settings"].get("catalog_table_id"): a["settings"]
+        for a in (diff_payload or {}).get("additions") or []
+        if a.get("node_type") == "catalog_reader" and isinstance(a.get("settings"), dict)
+    }
+    for table in offered:
+        entry = {**table_source(table["qualified_name"], len(table["columns"]), 0), "offered": True, "id": table["id"]}
+        sent.sources.append({**entry, "chosen": True} if table["id"] in read else entry)
+    listed = {table["id"] for table in offered}
+    for table_id, settings in read.items():
+        if table_id is not None and table_id not in listed and settings.get("catalog_full_table_name"):
+            chosen = table_source(settings["catalog_full_table_name"], 0, 0)
+            sent.sources.append({**chosen, "chosen": True, "id": table_id})
+    if not offered:
+        return
+    if sent.level == "nothing":
+        sent.level = "structure"
+    if described := sum(1 for table in offered if table.get("description")):
+        sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + described
+
+
+async def _take_catalog_menu(db: Session, session: sessions.AgentSession, user: Any, question: str | None) -> None:
+    """The catalog tables a run may add for ``question`` (the person's own words) on the session, built where sharing
+    is off (read per call) and never where it is on; one that fails to build is logged and the run goes on without."""
+    from flowfile_core.auth import sharing
+
+    session.catalog_menu, session.catalog_offered = None, []
+    if sharing.sharing_enabled() or not (question or "").strip():
+        return
+    try:
+        menu = await asyncio.to_thread(
+            agent_menu, db, user, question, flow_id=session.flow_id, kept=list(session.kept_columns)
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("agent: no catalog tables were listed for session %s", session.session_id[:8], exc_info=True)
+        return
+    session.catalog_menu = menu.text or None
+    session.catalog_offered = menu.tables
 
 
 _LATEST_MESSAGE = "User's latest message: "
@@ -401,7 +464,9 @@ async def _end_run(
                 state["fallback_reason"] = run.reason
         if diff_id and (steps := staged_steps(payload.get("diff_payload"))) is not None:
             state["steps"] = steps
-        sent = _run_sent(flow, session, had_nodes, usage, run).for_provider(session.provider_name)
+        sent = _run_sent(flow, session, had_nodes, usage, run, payload.get("diff_payload")).for_provider(
+            session.provider_name
+        )
         await asyncio.to_thread(
             close_record,
             opened,
@@ -438,9 +503,13 @@ async def _take_data_rule(
     send_values: bool | None,
     provider: Provider,
     added: Message | None = None,
+    *,
+    user: Any = None,
+    question: str | None = None,
 ) -> None:
     """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
-    message it already holds, before a follow-up or a resume runs.
+    message it already holds, before a follow-up or a resume runs. With ``question`` (a typed follow-up) the catalog
+    tables the run may add are listed again for it, as ``user`` may read them.
 
     ``session.send_values`` is the answer of :func:`may_send_values` for the model that answers. When values went
     before and may not now, whatever the reason (the switch, the server, the model), the session starts over: its
@@ -450,6 +519,8 @@ async def _take_data_rule(
     allowed_before = session.send_values
     session.send_values = may_send_values(send_values, provider)
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    if question is not None:
+        await _take_catalog_menu(db, session, user, question)
     if allowed_before and not session.send_values:
         session.user_prompt = _latest_message(session.user_prompt)
         if session.messages:
@@ -592,6 +663,7 @@ async def agent_start(
     if body.verify_plan_completion:
         session_kwargs["verify_plan_completion"] = True
     session = sessions.AgentSession(**session_kwargs)
+    await _take_catalog_menu(db, session, current_user, body.asked or _latest_message(body.prompt))
     sessions.register_session(session)
 
     # One structured INFO line per session start. Pairs with the
@@ -772,7 +844,8 @@ async def agent_followup(
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    await _take_data_rule(db, session, flow, body.send_values, provider, added)
+    question = body.message if body.action == "user_message" else None
+    await _take_data_rule(db, session, flow, body.send_values, provider, added, user=current_user, question=question)
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is

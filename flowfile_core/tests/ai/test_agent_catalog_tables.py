@@ -1,0 +1,202 @@
+"""The canvas agent is told the few catalog tables a request may need, adds a Read from Catalog step for one of them,
+and records what it offered and chose; the executor refuses no reader for its table."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from typing import Any
+
+import polars as pl
+import pytest
+from fastapi.testclient import TestClient
+
+from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import agent_routes, diff, sessions
+from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
+from flowfile_core.ai.tools import InsertionContext, execute_tool_call
+from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.models import User as PydanticUser
+from flowfile_core.database.connection import get_db_context
+from flowfile_core.flowfile.flow_graph import FlowGraph
+from flowfile_core.schemas import input_schema, schemas
+from tests.semantic.world import add_table, build_world, drop_world, say
+
+_FLOW_ID = 9861
+_USER = PydanticUser(id=1, username="local_user")
+_HEADING = "## Catalog tables you can add"
+
+
+class _Scripted:
+    """A tool-calling provider whose replies are scripted; it keeps every call's messages."""
+
+    name = "openai"
+    model = "gpt-6-luna"
+    supports_tools = True
+    supports_streaming = False
+
+    def __init__(self, replies: list[Any]) -> None:
+        self.replies = list(replies)
+        self.calls: list[list[Any]] = []
+
+    async def chat(self, messages, tools=None, **_kw) -> ChatResponse:  # type: ignore[no-untyped-def]
+        self.calls.append(list(messages))
+        reply = self.replies.pop(0) if self.replies else "Done."
+        calls = reply if isinstance(reply, list) else []
+        return ChatResponse(
+            model=self.model,
+            content=None if calls else reply,
+            tool_calls=calls,
+            finish_reason="tool_calls" if calls else "stop",
+            usage=Usage(),
+        )
+
+
+@pytest.fixture
+def world() -> Iterator[Any]:
+    built = build_world(owner_id=_USER.id)
+    try:
+        yield built
+    finally:
+        drop_world(built)
+
+
+def _customers_flow(world: Any) -> FlowGraph:
+    settings = schemas.FlowSettings(
+        flow_id=_FLOW_ID, execution_mode="Performance", execution_location="local", path="/tmp/test_agent_tables"
+    )
+    graph = FlowGraph(flow_settings=settings, name="customers")
+    graph.add_catalog_reader(
+        input_schema.NodeCatalogReader(
+            flow_id=_FLOW_ID,
+            node_id=1,
+            catalog_table_id=world.customers_id,
+            catalog_table_name="customers",
+            catalog_namespace_id=world.crm_id,
+        )
+    )
+    return graph
+
+
+@pytest.fixture
+def opened(world: Any) -> Iterator[FlowGraph]:
+    sessions.clear_for_tests()
+    diff.clear_for_tests()
+    flow = _customers_flow(world)
+    flow_file_handler._flows[_FLOW_ID] = flow
+    flow_file_handler._register_user_session(_USER.id, _FLOW_ID)
+    main.app.dependency_overrides[get_current_active_user] = lambda: _USER
+    try:
+        yield flow
+    finally:
+        main.app.dependency_overrides.pop(get_current_active_user, None)
+        flow_file_handler._flows.pop(_FLOW_ID, None)
+        flow_file_handler._unregister_user_session(_USER.id, _FLOW_ID)
+        sessions.clear_for_tests()
+        diff.clear_for_tests()
+
+
+def _events(text: str) -> list[tuple[str, dict[str, Any]]]:
+    events = []
+    for block in text.split("\n\n"):
+        lines = block.splitlines()
+        names = [line[len("event: ") :] for line in lines if line.startswith("event: ")]
+        data = "".join(line[len("data: ") :] for line in lines if line.startswith("data: "))
+        if names and data:
+            events.append((names[0], json.loads(data)))
+    return events
+
+
+def _join(left: int, right: int) -> ToolCall:
+    return ToolCall(
+        id="j",
+        name="flowfile.graph.add_join",
+        arguments={
+            "depending_on_ids": [left, right],
+            "join_input": {
+                "join_mapping": [{"left_col": "customer_id", "right_col": "customer_id"}],
+                "left_select": {"renames": [{"old_name": "customer_id"}, {"old_name": "segment"}]},
+                "right_select": {"renames": [{"old_name": "customer_id"}, {"old_name": "plan"}]},
+                "how": "left",
+            },
+        },
+    )
+
+
+def test_single_shot_full_is_told_the_tables_it_may_add_and_stages_a_read_and_a_join_on_one(
+    opened, world, monkeypatch
+):
+    accounts = add_table(
+        world, world.crm_id, "accounts", pl.DataFrame({"customer_id": [10, 11], "plan": ["a", "b"]}), _USER.id
+    )
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    reader = ToolCall(id="r", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": accounts})
+    provider = _Scripted([[reader], [_join(1, 2)], "Joined the accounts."])
+    monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
+
+    response = TestClient(main.app).post(
+        "/ai/agent/start",
+        json={"flow_id": _FLOW_ID, "prompt": "join with orders and accounts", "surface": "agent_complex"},
+    )
+
+    assert response.status_code == 200, response.text
+    events = _events(response.text)
+    first = provider.calls[0][1].content
+    menu = first[first.index(_HEADING) : first.index("## Goal")]
+    assert f"{world.catalog}.crm.accounts (catalog_table_id {accounts})" in menu
+    assert "orders" not in menu and "customers" not in menu
+    assert not [m for call in provider.calls for m in call if "card_number" in str(m.content or "")]
+    assert not [payload for name, payload in events if name == "tool_call_rejected"], events
+    [complete] = [payload for name, payload in events if name == "complete"]
+    additions = {a["node_type"]: a for a in complete["diff_payload"]["additions"]}
+    assert additions["catalog_reader"]["settings"]["catalog_table_id"] == accounts
+    assert additions["catalog_reader"]["settings"]["catalog_full_table_name"] == f"{world.catalog}.crm.accounts"
+    assert additions["join"]["insertion_context"]["right_input_node_id"] == additions["catalog_reader"]["settings"][
+        "node_id"
+    ]
+    [offered] = [s for s in complete["sent"]["sources"] if s.get("offered")]
+    assert offered["id"] == accounts and offered["chosen"] is True
+
+
+def _add_reader(flow: FlowGraph, **settings: Any):
+    return execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_catalog_reader",
+        tool_args={"flow_id": flow.flow_id, "node_id": 7, **settings},
+        insertion_context=InsertionContext(upstream_node_ids=[]),
+        session_id="catalog-tables",
+        user_id=_USER.id,
+        mode="stage",
+        flow=flow,
+    )
+
+
+def test_the_executor_names_the_table_of_a_reader_added_by_id_and_refuses_none(opened, world):
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+
+    kept = _add_reader(opened, catalog_table_id=world.orders_id)
+    by_id = _add_reader(opened, catalog_table_id=world.customers_id)
+
+    assert kept.status == "staged", kept.refusal_detail
+    assert kept.staged_node_payload["settings"]["catalog_full_table_name"] is None
+    assert by_id.status == "staged", by_id.refusal_detail
+    settings = by_id.staged_node_payload["settings"]
+    assert settings["catalog_full_table_name"] == f"{world.catalog}.crm.customers"
+    assert settings["catalog_namespace_id"] == world.crm_id
+
+
+def test_where_sharing_is_on_no_catalog_tables_are_listed(opened, world, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID,
+        user_id=_USER.id,
+        user_prompt="join with orders",
+        provider_name="openai",
+        snapshot=sessions.capture_graph_snapshot(opened),
+    )
+
+    with get_db_context() as db:
+        asyncio.run(agent_routes._take_catalog_menu(db, session, _USER, "join with orders"))
+
+    assert session.catalog_menu is None and session.catalog_offered == []

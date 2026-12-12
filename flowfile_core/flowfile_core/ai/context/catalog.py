@@ -31,6 +31,10 @@ names comes right after those near it: the more words of its name split at under
 a whole name before a part of one on a tie (glosslayer's own content words of at least three letters, a plural folded
 on both sides: a rule on names, never a list of words). A table only named on a ``tables:`` line that a reply names in
 full gets a source of its own from :meth:`CatalogBlock.mark_named`.
+
+:func:`agent_menu` gives the canvas agent the few tables a run's request may need that its flow does not read yet,
+those named by the request, found by the search or beside the flow's own, each with its catalog id, and none of which
+anything is kept from AI.
 """
 
 from __future__ import annotations
@@ -130,6 +134,8 @@ class Candidates:
     named: dict[int, list[TableSource]] = field(default_factory=dict)
     by_name: set[int] = field(default_factory=set)
     beside: set[int] = field(default_factory=set)
+    # The ids among the tables the search found for the question or for an earlier message.
+    searched: set[int] = field(default_factory=set)
 
 
 def candidate_tables(
@@ -179,6 +185,7 @@ def candidate_tables(
     keys = sorted(keys, key=rank)[:limit]
     by_name = {by_key[k].id for k in keys if held[k][0] and by_key[k].id not in first}
     nearby = {by_key[k].id for k in keys if by_key[k].id in beside and not held[k][0]}
+    hits = {by_key[k].id for k in keys if k in found or k in said}
     tables = [
         TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
         for k in keys
@@ -189,7 +196,7 @@ def candidate_tables(
         counts[row.namespace_id] = counts.get(row.namespace_id, 0) + 1
         key = format_full_name(paths[row.namespace_id], row.name)
         named.setdefault(row.namespace_id, []).append(TableSource(row.id, row.name, key, row.namespace_id))
-    return Candidates(tables, first, place, counts, named, by_name, nearby)
+    return Candidates(tables, first, place, counts, named, by_name, nearby, hits)
 
 
 def _folded(word: str) -> str:
@@ -702,14 +709,88 @@ def describe(
     )
 
 
+AGENT_MAX_TABLES = 6
+AGENT_CANDIDATES = 24
+AGENT_MENU_HEADING = "## Catalog tables you can add"
+_AGENT_MENU_INTRO = (
+    "These tables of the catalog are not read by this flow yet and may fit the request. Names and column types only; "
+    "no rows were read. To use one, add a Read from Catalog step: call flowfile.graph.add_catalog_reader with the "
+    'settings {"catalog_table_id": <its id>} and nothing else. The step has no input; to combine it with the flow, '
+    "add a join that takes it as the right input."
+)
+
+
+@dataclass
+class AgentMenu:
+    """The catalog tables an agent run may add: the planner's section (``text``, empty when none fits) and each table
+    as the one-call path and the record read it (``id``, ``name``, ``qualified_name``, ``schema`` (its schema's full
+    name), ``columns`` as ``[name, type]`` pairs, ``more`` (columns not listed) and ``description``)."""
+
+    text: str = ""
+    tables: list[dict[str, Any]] = field(default_factory=list)
+
+
+def agent_menu(db: Any, user: Any, question: str, *, flow_id: int, kept: Sequence[str] = ()) -> AgentMenu:
+    """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
+    session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' physical tables kept here that the person may
+    read, only those a word of the question names, the search finds, or that sit in a schema of a table the flow
+    reads, never the newest tables that fill the rest. Left out: the tables the flow reads already, every table of
+    which the semantic model keeps anything from AI (``read_withheld``, failing closed), and every table holding a
+    column named like one of ``kept`` (the flow's own kept-back names); a description naming one of those is left out.
+    Structure only, whatever values may go: names, column types and accepted descriptions."""
+    from flowfile_core.catalog.semantic.service import maybe_sync
+
+    maybe_sync()
+    found = candidate_tables(db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id))
+    fitting = found.by_name | found.beside | found.searched
+    tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
+    withheld = withheld_for(db, [t.id for t in tables])
+    kept_names = set(kept)
+    tables = [
+        t
+        for t in tables
+        if not withheld.whole_table(t.id)
+        and not withheld.columns.get(t.id)
+        and not kept_names & {name for name, _ in t.columns}
+    ]
+    offered = _offered(db, user, tables[:AGENT_MAX_TABLES], MAX_COLUMNS, withheld=withheld)
+    if not offered:
+        return AgentMenu()
+    lines = [AGENT_MENU_HEADING, "", _AGENT_MENU_INTRO, ""]
+    entries: list[dict[str, Any]] = []
+    for o in offered:
+        name = o.table.qualified_name or o.table.name
+        description = o.description if o.description and not names_any(o.description, list(kept_names)) else None
+        head = f"- {name} (catalog_table_id {o.table.id})"
+        lines.append(f"{head}: {description}" if description else head)
+        shown = ", ".join(f"{one_line(n, NAME_CHARS)} ({d})" for n, d in o.columns)
+        more = f", … ({o.more} more)" if o.more else ""
+        lines.append(f"  columns: {shown}{more}" if shown else "  columns: none listed")
+        entries.append(
+            {
+                "id": o.table.id,
+                "name": o.table.name,
+                "qualified_name": name,
+                "schema": name.rpartition(".")[0],
+                "columns": [[n, d] for n, d in o.columns],
+                "more": o.more,
+                "description": description,
+            }
+        )
+    return AgentMenu(text="\n".join(lines), tables=entries)
+
+
 __all__ = [
+    "AGENT_MENU_HEADING",
     "DESCRIPTION_CHARS",
     "NAME_CHARS",
+    "AgentMenu",
     "CatalogBlock",
     "Candidates",
     "Near",
     "Offered",
     "TableSource",
+    "agent_menu",
     "candidate_tables",
     "describe",
     "one_line",

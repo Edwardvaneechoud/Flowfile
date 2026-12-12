@@ -30,17 +30,23 @@ groups, which a proposed change cannot carry) before the notebook's exec-free in
 policy's one-call rule, :func:`~flowfile_core.ai.node_policy.refused_by_one_call`) or a cell the pre-scan refuses;
 the caller then takes the staged agent instead and says why. Where sharing is on, no cell that reaches the runner
 holds a catalog lookup, as in Simple build. Where sharing is off, the cells may hold the canvas's own catalog reads
-(below) and the runner makes their lookups, which that catalog, having no grants, checks none of. This path, like
-``POST /ai/generate``, runs outside the notebook's ``require_notebook_sync`` gate. The pre-scan lets file reads
-through: the interpreter opens a file the script names to learn its columns only when the person may read it, by the
-workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
+and the offered ones (below) and the runner makes their lookups, which that catalog, having no grants, checks none
+of. This path, like ``POST /ai/generate``, runs outside the notebook's ``require_notebook_sync`` gate. The pre-scan
+lets file reads through: the interpreter opens a file the script names to learn its columns only when the person may
+read it, by the workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
 
 Where sharing is off (read at the time of the call) a canvas may hold Read from Catalog steps: that catalog has no
 grants, so the lookup a reader cell makes skips none. Such a canvas is taken only when every table its readers read is
 a physical table of this catalog of which the semantic model keeps nothing from AI, and that can be told
 (:func:`_catalog_reads_refusal`); a masked name in the prompt could otherwise come back into a node through the
-rewritten script. The reply may carry a catalog read only as the canvas has it, argument for argument
-(:func:`check_catalog_reads`), and a staged change never adds or changes a Read from Catalog step (:func:`stage`).
+rewritten script. The reply may carry a catalog read only as the canvas has it or as one of the calls the message
+offers, argument for argument (:func:`check_catalog_reads`). The offered calls are the session's catalog tables
+(``session.catalog_offered``, built where sharing is off, none of which keeps anything from AI), each a plain
+``ff.read_catalog_table(<name>, namespace_full_name=<schema>)`` under ``## Catalog tables you may read``
+(:func:`offered_reads`), left out when the canvas and the list together pass the length budget. A staged change never
+changes a Read from Catalog step of the canvas, and adds one only for an offered table, read plainly (no version,
+history view or change feed), that passes the node policy's rule for an AI's catalog read, and pinned to that table
+(:func:`_admitted_read`, :func:`stage`).
 
 A run that only adds steps (``session.adds_only``: a question about the data, answered by the steps that work it
 out) keeps every canvas cell as it is, whatever the reply leaves out, reuses the name of or names on its removes
@@ -56,6 +62,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import functools
+import json
 import logging
 import re
 from collections import defaultdict
@@ -91,6 +98,15 @@ CATALOG_READS: frozenset[str] = frozenset({"read_catalog_table", "read_catalog_s
 CATALOG_READ_REASON = (
     "is not available for a new or changed read; keep each catalog read of the current flow exactly as it is and "
     "build on its name"
+)
+OFFERED_HEADING = "## Catalog tables you may read"
+OFFERED_READ_REASON = (
+    f"is available for a new read only as a call listed under `{OFFERED_HEADING}`, written exactly as listed; keep "
+    "each catalog read of the current flow exactly as it is"
+)
+_OFFERED_INTRO = (
+    "These tables of the catalog are not read by this flow yet and may fit the request. Names and column types only; "
+    "no rows were read. To read one, write its call exactly as listed, as a new statement with a new name."
 )
 _WITH_CANVAS_READS: dict[str, str] = {k: v for k, v in REFUSED_FF.items() if k not in CATALOG_READS}
 
@@ -147,7 +163,9 @@ class _Cell:
 @dataclass
 class Prepared:
     """The canvas as the one-call path sees it: the rendering's fingerprint, its imports and node cells, the cells'
-    canvas nodes, the live save-format nodes and the prompt block (empty on an empty canvas)."""
+    canvas nodes, the live save-format nodes and the prompt block (empty on an empty canvas). ``menu`` is the
+    message's section of the catalog tables the run may read and ``offered`` each listed call's statement key with its
+    table's id; both empty where sharing is on or nothing was offered."""
 
     fingerprint: str
     imports: str
@@ -157,9 +175,27 @@ class Prepared:
     block: str = ""
     catalog_reads: set[str] = field(default_factory=set)
     selected: str = ""
+    menu: str = ""
+    offered: dict[str, int] = field(default_factory=dict)
 
     def cell(self, cell_id: str) -> _Cell:
         return next(c for c in self.cells if c.cell_id == cell_id)
+
+
+def offered_reads(tables: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
+    """The message's section listing the catalog tables the session offers (``context.catalog.agent_menu``'s entries),
+    one exact ``ff.read_catalog_table`` call per table, and each call's statement key with its table's id."""
+    lines = [OFFERED_HEADING, _OFFERED_INTRO]
+    offered: dict[str, int] = {}
+    for table in tables:
+        if not table.get("schema"):
+            continue
+        call = f"ff.read_catalog_table({json.dumps(table['name'])}, namespace_full_name={json.dumps(table['schema'])})"
+        offered[code_build._statement_key(ast.parse(call, mode="eval").body)] = int(table["id"])
+        lines.append(f"- `{call}`: {table['description']}" if table.get("description") else f"- `{call}`")
+        more = f", … ({table['more']} more)" if table.get("more") else ""
+        lines.append(f"  columns: {', '.join(f'{name} ({dtype})' for name, dtype in table['columns'])}{more}")
+    return ("\n".join(lines), offered) if offered else ("", {})
 
 
 def selected_steps(prepared: Prepared, node_ids: list[int], flow: Any) -> str:
@@ -197,18 +233,18 @@ def _catalog_read_calls(tree: ast.AST) -> list[ast.Call]:
 
 def check_catalog_reads(script: str, prepared: Prepared) -> None:
     """Refuse, with :class:`~flowfile_core.ai.local_model.code_build.CodeBuildRefusal`, any catalog read in the reply
-    that is not one of the canvas's own, argument for argument; the name of a catalog read anywhere else (on another
-    receiver, outside a call) is refused too."""
+    that is not one of the canvas's own or one of the calls the message offered, argument for argument; the name of a
+    catalog read anywhere else (on another receiver, outside a call) is refused too."""
     try:
         tree = ast.parse(script)
     except SyntaxError:
         return
-    allowed = {
-        id(call.func) for call in _catalog_read_calls(tree) if code_build._statement_key(call) in prepared.catalog_reads
-    }
+    keys = prepared.catalog_reads | prepared.offered.keys()
+    allowed = {id(call.func) for call in _catalog_read_calls(tree) if code_build._statement_key(call) in keys}
+    reason = OFFERED_READ_REASON if prepared.offered else CATALOG_READ_REASON
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in CATALOG_READS and id(node) not in allowed:
-            raise code_build.CodeBuildRefusal(f"`ff.{node.attr}` {CATALOG_READ_REASON}", getattr(node, "lineno", None))
+            raise code_build.CodeBuildRefusal(f"`ff.{node.attr}` {reason}", getattr(node, "lineno", None))
 
 
 def _catalog_reads_refusal(readers: list[Any]) -> str | None:
@@ -352,6 +388,11 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     if len(prepared.block) > code_build.CONTEXT_CHAR_BUDGET:
         raise FallBack(TOO_LONG)
     prepared.selected = selected_steps(prepared, session.selected_node_ids, flow)
+    # the offered tables go only where sharing is off, and only while the canvas still fits the budget with them
+    if session.catalog_offered and not node_policy.refused_by_one_call("catalog_reader"):
+        menu, offered = offered_reads(session.catalog_offered)
+        if len(prepared.block) + len(menu) <= code_build.CONTEXT_CHAR_BUDGET:
+            prepared.menu, prepared.offered = menu, offered
     return prepared
 
 
@@ -526,6 +567,25 @@ def _keeps_catalog_read(node: Any, settings: dict[str, Any]) -> bool:
     return all(getattr(live, name, None) == getattr(new, name, None) for name in _READ_FIELDS)
 
 
+def _admitted_read(settings: dict[str, Any], prepared: Prepared, session: sessions.AgentSession) -> dict[str, Any]:
+    """A new Read from Catalog step's settings, pinned to its table, when it is a plain read (no version, history view
+    or change feed) of a table the message offered that the node policy's rule lets an AI add; else a refusal for the
+    repair round."""
+    from flowfile_core.schemas.input_schema import NodeCatalogReader
+
+    refusal = code_build.CodeBuildRefusal(f"`ff.read_catalog_table` {OFFERED_READ_REASON}")
+    try:
+        reader = NodeCatalogReader.model_validate({**settings, "user_id": session.user_id})
+    except ValidationError:
+        raise refusal from None
+    if not node_policy.one_call_adds_catalog_read(reader):
+        raise refusal
+    pinned = node_policy.catalog_read_check(reader, session.user_id)
+    if pinned is None or pinned.catalog_table_id not in set(prepared.offered.values()):
+        raise refusal
+    return pinned.model_dump(mode="json")
+
+
 def _refuse_node(node_type: str, settings: dict[str, Any]) -> None:
     if code_build.refused_node_type(node_type, settings) or settings.get("is_user_defined"):
         label = settings.get("description") or node_type
@@ -594,7 +654,11 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
             deletions.append(diff_module.StagedDeletion(delete_node_id=op.node_id, settings_digest=digest))
         elif op.op == "update_settings" and int(op.settings["node_id"]) in added:
             node_id = int(op.settings["node_id"])
-            _refuse_node(op.node_type, op.settings)
+            if op.node_type == "catalog_reader":
+                given = _admitted_read(op.settings, prepared, session)
+            else:
+                _refuse_node(op.node_type, op.settings)
+                given = op.settings
             add = added[node_id]
             upstream, right = [], None
             for connection in connects.pop(node_id, []):
@@ -610,7 +674,7 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
                         diff_module.StagedConnection(connection=connection.model_dump(mode="json"))
                     )
             settings = {
-                **op.settings,
+                **given,
                 "flow_id": flow.flow_id,
                 "pos_x": add.pos_x,
                 "pos_y": add.pos_y,
@@ -741,11 +805,12 @@ def _read_reply(
         raise code_build.CodeBuildRefusal(code_build.NO_BLOCK)
     if finish_reason == "length" or content.count("```") % 2 == 1:
         raise code_build.CodeBuildRefusal(CUT_OFF)
-    if prepared.catalog_reads:
+    reads = bool(prepared.catalog_reads or prepared.offered)
+    if reads:
         if node_policy.refused_by_one_call("catalog_reader"):
             raise FallBack(_cannot_edit("catalog_reader"))
         check_catalog_reads(script, prepared)
-    code_build.prescan(script, _WITH_CANVAS_READS if prepared.catalog_reads else REFUSED_FF, REFUSED_METHODS)
+    code_build.prescan(script, _WITH_CANVAS_READS if reads else REFUSED_FF, REFUSED_METHODS)
     removes = None if session.adds_only else named_removals(script)
     matched = match(prepared, script, adds_only=session.adds_only, removes=removes)
     plan = _plan(flow, session, prepared, matched)
@@ -784,6 +849,8 @@ async def run(
     asked = code_build.user_message(session.user_prompt, code_build.CanvasContext(block=prepared.block))
     if prepared.selected:
         asked = f"{asked}\n## Selected on the canvas\n{prepared.selected}"
+    if prepared.menu:
+        asked = f"{asked}\n{prepared.menu}"
     messages = [Message(role="system", content=system_prompt()), Message(role="user", content=asked)]
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
         try:

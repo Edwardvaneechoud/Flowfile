@@ -368,6 +368,43 @@ def test_a_catalog_read_is_taken_only_as_the_canvas_has_it():
             one_call.check_catalog_reads(f"import flowfile as ff\n{canvas}\n{line}", prepared)
 
 
+def test_a_listed_catalog_table_is_read_and_joined_in_one_call(client, opened, monkeypatch, world):
+    flow = opened(_reader_canvas(world))
+    call = f'ff.read_catalog_table("customers", namespace_full_name="{world.catalog}.crm")'
+    join = 'with_customers = orders.join(customers, left_on="customer_id", right_on="customer_id", how="left")'
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\ncustomers = {call}\n{join}"))
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True, prompt="join with customers"))
+
+    assert len(provider.calls) == 1 and f"`{call}`" in provider.calls[0][0][-1].content
+    additions = {a["node_type"]: a for a in staged["additions"]}
+    assert sorted(additions) == ["catalog_reader", "join"]
+    reader = additions["catalog_reader"]["settings"]
+    assert reader["catalog_table_id"] == world.customers_id and reader["cdc_mode"] == "off"
+    assert reader["delta_version"] is None and reader["sql_query"] is None
+    assert additions["join"]["insertion_context"]["right_input_node_id"] == reader["node_id"]
+    assert not (staged["modifications"] or staged["deletions"])
+    accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+    assert accepted.status_code == 200, accepted.text
+    assert sorted(n.node_type for n in flow.nodes) == ["catalog_reader", "catalog_reader", "filter", "join"]
+
+
+def test_a_new_catalog_read_is_taken_only_as_the_listed_call():
+    listed = 'ff.read_catalog_table("customers", namespace_full_name="shop.crm")'
+    key = code_build._statement_key(ast.parse(listed, mode="eval").body)
+    prepared = one_call.Prepared(fingerprint="", imports="", offered={key: 5})
+    one_call.check_catalog_reads(f"import flowfile as ff\ncustomers = {listed}", prepared)
+
+    for line in (
+        'customers = ff.read_catalog_table("customers", namespace_full_name="shop.crm", delta_version=1)',
+        'customers = ff.read_catalog_table("customers", namespace_id=6)',
+        'customers = ff.read_catalog_table("orders", namespace_full_name="shop.crm")',
+        'customers = ff.read_catalog_sql("SELECT * FROM customers")',
+    ):
+        with pytest.raises(code_build.CodeBuildRefusal, match="listed"):
+            one_call.check_catalog_reads(f"import flowfile as ff\n{line}", prepared)
+
+
 def test_a_small_model_takes_the_stages(client, opened, monkeypatch):
     opened(_plain_canvas())
     provider = _Scripted("openai/gpt-4o-mini", lambda _messages: "Nothing to add.")

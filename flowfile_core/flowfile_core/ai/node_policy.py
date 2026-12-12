@@ -13,10 +13,12 @@ the session ends with, and keys refuse them. Simple build places none of them (:
 code mode places no reader of a stored resource either (:func:`refused_by_code_build`), and a pasted query or script
 may place a Polars Code or SQL Query node (:func:`refused_by_paste`). The canvas agent's one-call path reads code
 mode's rule, except that where sharing is off it keeps a Read from Catalog step of the canvas as it stands
-(:func:`refused_by_one_call`). A ``read`` whose path has a scheme
-(``https://``, ``s3://``, ...) or starts with two slashes or backslashes (a network share) is a URL reader; otherwise
-it reads a local file, which Live applies at once only when its path is read on the canvas already or is in the
-person's words for the run.
+(:func:`refused_by_one_call`) and adds a plain one for a table its message offered (:func:`one_call_adds_catalog_read`).
+The table such an added step reads passes :func:`catalog_read_check`. The executor refuses no Read from Catalog step
+for its table; one added by id alone gets its table's names (:func:`named_catalog_read`). A ``read`` whose path has a
+scheme (``https://``, ``s3://``, ...) or starts with two slashes or backslashes (a network share) is a URL reader;
+otherwise it reads a local file, which Live applies at once only when its path is read on the canvas already or is in
+the person's words for the run.
 
 Decisions: ``propose`` (staged; one click), ``person`` (staged; a person applies it), ``apply`` (Live applies it at
 once) and ``refuse``. In Live, ``propose`` and ``person`` put the step into the change the session ends with.
@@ -28,11 +30,14 @@ A type with no row is refused, and a test checks that every registered node type
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from pathlib import PurePath
 from typing import Any, Literal
 from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 Surface = Literal["staged", "live", "key"]
 Operation = Literal["add", "update", "delete"]
@@ -214,6 +219,91 @@ def refused_by_one_call(node_type: str, settings: Any = None) -> bool:
     if node_type == "catalog_reader" and local and not sharing.sharing_enabled():
         return refused_by_simple_build(node_type, settings)
     return refused_by_code_build(node_type, settings)
+
+
+_READ_PINS = ("catalog_table_id", "catalog_namespace_id", "catalog_table_name", "catalog_full_table_name")
+
+
+def _catalog_row(db: Any, catalog: Any, settings: Any) -> Any:
+    """The catalog row a reader's settings name, as a run resolves them: by id, else by name; ``None`` when none."""
+    from flowfile_core.database.models import CatalogTable
+
+    if settings.catalog_table_id is not None:
+        return db.get(CatalogTable, int(settings.catalog_table_id))
+    reference = settings.catalog_full_table_name or settings.catalog_table_name
+    if not reference:
+        return None
+    try:
+        return catalog.resolve_table(reference, default_namespace_id=settings.catalog_namespace_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def catalog_read_check(settings: Any, user_id: int | None) -> Any | None:
+    """``settings`` (a ``NodeCatalogReader``) pinned to its table, when it reads one physical table of this catalog
+    plainly (source local, no SQL) that ``user_id`` may use and of which the semantic model keeps nothing from AI
+    (``read_withheld``, which fails closed); else ``None``, also when the catalog cannot be read.
+
+    The table resolves as a run resolves it, by id, else by name under the namespace. Pinned means its id, namespace,
+    name and full name are written in. The one-call path asks it before it adds a Read from Catalog step, which that
+    path could not add at all before; no other surface is refused by it."""
+    from flowfile_core.ai import data_rule
+    from flowfile_core.auth import sharing
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.constants import KEPT_ELSEWHERE_FORMAT
+    from flowfile_core.catalog.validators import format_full_name
+    from flowfile_core.database.connection import get_db_context
+
+    if settings.source != "local" or settings.sql_query or _field(settings, "is_user_defined") is True:
+        return None
+    try:
+        with get_db_context() as db:
+            catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+            row = _catalog_row(db, catalog, settings)
+            if row is None or not sharing.user_id_can_use(db, user_id, "catalog_table", row.id):
+                return None
+            if row.table_type != "physical" or row.storage_format == KEPT_ELSEWHERE_FORMAT:
+                return None
+            if data_rule.withheld_for(db, [row.id]):
+                return None
+            full_name = format_full_name(catalog.resolve_namespace_full_name(row.namespace_id), row.name)
+            pins = dict(zip(_READ_PINS, (row.id, row.namespace_id, row.name, full_name), strict=True))
+    except Exception:  # noqa: BLE001
+        logger.warning("node policy: a catalog read could not be checked", exc_info=True)
+        return None
+    return settings.model_copy(update=pins)
+
+
+def named_catalog_read(settings: Any, user_id: int | None) -> Any:
+    """``settings`` (a ``NodeCatalogReader``) with the id, namespace, name and full name of its table filled in where
+    they are missing, when :func:`catalog_read_check` can name the table; else ``settings`` as given.
+
+    It refuses nothing and overwrites nothing: the executor's add handler calls it so a step an AI adds by the table's
+    id alone names its table as a step a person adds does."""
+    pinned = catalog_read_check(settings, user_id)
+    if pinned is None:
+        return settings
+    missing = {name: getattr(pinned, name) for name in _READ_PINS if getattr(settings, name) is None}
+    return settings.model_copy(update=missing) if missing else settings
+
+
+def one_call_adds_catalog_read(settings: Any) -> bool:
+    """Whether the one-call path may add this Read from Catalog step: where sharing is off (read at the time of the
+    call), a plain read of the table as it is now: source local, no SQL, no version, history view or change feed, not
+    user defined. Which table it reads is :func:`catalog_read_check`'s to judge."""
+    from flowfile_core.auth import sharing
+
+    if sharing.sharing_enabled():
+        return False
+    unset = ("delta_version", "scd2_view", "scd2_as_of", "cdc_consumer_name", "cdc_from_version")
+    return (
+        _field(settings, "source") in (None, "local")
+        and not _field(settings, "sql_query")
+        and _field(settings, "is_user_defined") is not True
+        and _field(settings, "cdc_mode") in (None, "off")
+        and not _field(settings, "cdc_from_timestamp")
+        and all(_field(settings, name) is None for name in unset)
+    )
 
 
 def refused_by_paste(node_type: str, settings: Any = None) -> bool:
