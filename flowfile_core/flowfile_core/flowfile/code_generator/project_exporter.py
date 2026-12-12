@@ -28,7 +28,7 @@ from flowfile_core.flowfile.code_generator.custom_node_handlers import CustomNod
 from flowfile_core.flowfile.code_generator.param_codegen import (
     SENTINEL_PREFIX,
     codegen_parameters,
-    parameter_default_repr,
+    param_arg,
     restore_sentinels_to_refs,
 )
 from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -47,19 +47,8 @@ _PARAM_TYPE_TO_FF_EXPR = {
     "boolean": "ff.Boolean",
 }
 
-# ParamType -> Python annotation for generated function signatures.
-_PARAM_TYPE_TO_ANNOTATION = {
-    "string": "str",
-    "enum": "str",
-    "integer": "int",
-    "float": "float",
-    "boolean": "bool",
-}
-
-
 def _param_arg(parameter: FlowParameter) -> str:
-    annotation = _PARAM_TYPE_TO_ANNOTATION.get(parameter.type, "str")
-    return f"{parameter.name}: {annotation} = {parameter_default_repr(parameter)}"
+    return param_arg(parameter)
 
 
 # flowfile_ctx APIs that talk to a running Flowfile server; the exported shim
