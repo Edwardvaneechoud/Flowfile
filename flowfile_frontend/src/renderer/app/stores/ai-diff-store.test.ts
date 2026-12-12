@@ -90,12 +90,16 @@ vi.mock("./ai-agent-store", () => ({
 // so tests can assert push-shape without dragging the real ai-store
 // import chain (which transitively reaches ``auth.service`` and
 // touches ``window``).
-const mockAiStoreMessages = vi.hoisted(() => ({ messages: [] as Array<Record<string, unknown>> }));
+const mockAiStoreMessages = vi.hoisted(() => ({
+  messages: [] as Array<Record<string, unknown>>,
+  noteRunChange: vi.fn(),
+}));
 vi.mock("./ai-store", () => ({
   useAiStore: () => ({
     messages: mockAiStoreMessages.messages,
     appendMessages: (...turns: Array<Record<string, unknown>>) =>
       mockAiStoreMessages.messages.push(...turns),
+    noteRunChange: mockAiStoreMessages.noteRunChange,
   }),
 }));
 
@@ -272,6 +276,39 @@ describe("ai-diff-store — accept", () => {
 
     expect(store.lastApplyResult).toBeNull();
     expect(store.appliedNodeIds).toEqual({ "diff-1": [12] });
+  });
+
+  it("marks the run that staged the change with what became of it, and the step whose rows answer", async () => {
+    const add = (id: number, upstream: number[]) => ({
+      node_type: "filter",
+      settings: { node_id: id },
+      insertion_context: { upstream_node_ids: upstream, right_input_node_id: null },
+    });
+    const change = (diffId: string) => ({
+      diff_id: diffId,
+      session_id: "s-1",
+      flow_id: 5,
+      rationale: null,
+      additions: [add(7, [1]), add(8, [7])],
+      modifications: [],
+      connections_added: [],
+      deletions: [],
+      connections_removed: [],
+    });
+    // the second step reads the first, so it answers; core moved it from 8 to 12
+    mockAccept.mockResolvedValue({ ...acceptOk("d-1"), applied_node_ids: [7, 12] });
+    mockReject.mockResolvedValue(rejectOk("d-2"));
+
+    const store = useAiDiffStore();
+    store.setCurrentDiff(change("d-1") as never);
+    await store.accept();
+    store.setCurrentDiff(change("d-2") as never);
+    await store.reject();
+
+    expect(mockAiStoreMessages.noteRunChange.mock.calls).toEqual([
+      [5, "d-1", "accepted", 12],
+      [5, "d-2", "rejected", null],
+    ]);
   });
 
   it("calls flowStore.requestReload() on accept-success so the canvas refreshes", async () => {

@@ -37,6 +37,7 @@ vi.mock("../../stores/ai-diff-store", () => ({
 }));
 
 import AiAgentRun from "./AiAgentRun.vue";
+import { agentEndingLine } from "../../stores/ai-store";
 
 const WORDS = "Here is the **code**: `df = flowfile_ctx.read_input()`.";
 const closing = (el: HTMLElement) => text(el.querySelector(".ai-agent-event--complete"));
@@ -170,6 +171,31 @@ describe("AiAgentRun after a script that changed nothing", () => {
     expect(closing(el)).toBe("Nothing to stage. The model wrote the flow back as it stands.");
     expect(text(el)).not.toContain("The model says");
   });
+
+  it("shows the model's reason under the app's sentence, once, and later requests get both in that order", async () => {
+    const NOTE = "The model wrote the flow back as it stands.";
+    const REASON = "The count step `currency_count` already reads the input.";
+    const unchanged: AgentEvent = {
+      kind: "complete",
+      payload: { op_count: 0, note: NOTE, rationale: REASON, applied: [], stopped_early: false },
+      at: 300,
+    };
+    const el = await mountIn(AiAgentRun, { props: { events: [unchanged] }, pinia: createPinia() });
+    const saidFirst = await mountIn(AiAgentRun, {
+      props: { events: [{ kind: "thinking", payload: { text: REASON }, at: 200 }, unchanged] },
+      pinia: createPinia(),
+    });
+
+    expect(closing(el)).toBe(
+      `Nothing to stage. ${NOTE}The model says:The count step currency_count already reads the input.`,
+    );
+    expect(el.querySelector(".ai-agent-event--complete code")?.textContent).toBe("currency_count");
+    expect(closing(saidFirst)).toBe(`Nothing to stage. ${NOTE}`);
+    expect(text(saidFirst).split("already reads the input").length - 1).toBe(1);
+    expect(agentEndingLine(unchanged.payload)).toBe(
+      `I staged no change to the flow. ${NOTE} The model says: ${REASON}`,
+    );
+  });
 });
 
 describe("AiAgentRun for a question about the data", () => {
@@ -252,6 +278,82 @@ describe("AiAgentRun for a question about the data", () => {
     expect(hint(elsewhere)).toBe(untoldLine);
     expect(notAnswering.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
     expect(button(notAnswering)).toBeNull();
+  });
+
+  // the run's ending as the chat stores it, with what became of its change
+  const keptEnding = (marks: Record<string, unknown>) => ({
+    id: 9,
+    role: "assistant",
+    content: "",
+    createdAt: 300,
+    agentRunAt: 300,
+    agentDiffId: "d-1",
+    ...marks,
+  });
+
+  it("still offers Show the answer after a reload and after a restart, from the ending the chat kept", async () => {
+    // a reload keeps the run's events and loses what this session knew of the accept
+    const reloaded = vi.fn();
+    const afterReload = await run("d-1", joined, {
+      kept: keptEnding({ agentChange: "accepted", agentAnswerStep: 12 }),
+      onShowAnswer: reloaded,
+    });
+    // a restart loses the events too, so the run shows from its kept ending
+    const restarted = vi.fn();
+    const afterRestart = await mountIn(AiAgentRun, {
+      props: {
+        events: [],
+        ending: keptEnding({ agentChange: "accepted", agentAnswerStep: 12 }),
+        answersQuestion: true,
+        designerFlowId: 1,
+        onShowAnswer: restarted,
+      },
+      pinia: createPinia(),
+    });
+    // an ending stored before its change was marked says nothing of an answer, as before
+    const older = await mountIn(AiAgentRun, {
+      props: { events: [], ending: keptEnding({}), answersQuestion: true, designerFlowId: 1 },
+      pinia: createPinia(),
+    });
+
+    button(afterReload)?.click();
+    button(afterRestart)?.click();
+    expect(reloaded).toHaveBeenCalledWith(12);
+    expect(restarted).toHaveBeenCalledWith(12);
+    expect(text(afterRestart)).toContain("Accepted");
+    expect(button(older)).toBeNull();
+    expect(older.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+  });
+
+  it("says nothing about seeing an answer once its change was rejected", async () => {
+    const rejected = keptEnding({ agentChange: "rejected" });
+    const afterReload = await run("d-1", joined, { kept: rejected });
+    const afterRestart = await mountIn(AiAgentRun, {
+      props: { events: [], ending: rejected, answersQuestion: true, designerFlowId: 1 },
+      pinia: createPinia(),
+    });
+
+    for (const el of [afterReload, afterRestart]) {
+      expect(el.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+      expect(button(el)).toBeNull();
+    }
+  });
+
+  it("still reads taken back after a reload and after a restart, from the ending the chat kept", async () => {
+    const takenBack = keptEnding({ agentWithdrawn: true });
+    const afterReload = await run("d-1", joined, { kept: takenBack });
+    const afterRestart = await mountIn(AiAgentRun, {
+      props: { events: [], ending: takenBack, answersQuestion: true, designerFlowId: 1 },
+      pinia: createPinia(),
+    });
+
+    for (const el of [afterReload, afterRestart]) {
+      expect(text(el.querySelector('[data-testid="agent-run-withdrawn"]'))).toBe(
+        "Taken back: answered in the chat instead.",
+      );
+      expect(text(el)).not.toContain("staged for review");
+      expect(el.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+    }
   });
 
   it("says in one line that Keep this as chat took it back, with no answer line or button", async () => {

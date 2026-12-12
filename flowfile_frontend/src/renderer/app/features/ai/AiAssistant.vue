@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
-import { useAiStore, type AiMode } from "../../stores/ai-store";
+import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useEditorStore } from "../../stores/editor-store";
@@ -696,6 +696,18 @@ const followsDataQuestion = (idx: number): boolean => {
   return before?.kind === "message" && before.data.dataQuestion === true;
 };
 
+// A run's ending as the chat keeps it while its events are here too, by the `at` of its last ending.
+const keptEnding = (item: TimelineItem): ChatMessage | null => {
+  if (item.kind !== "agent_run" || item.ending) return null;
+  for (let i = item.events.length - 1; i >= 0; i -= 1) {
+    const { kind, at } = item.events[i];
+    if (kind === "complete" || kind === "awaiting_user_input") {
+      return aiStore.messages.find((m) => m.agentRunAt === at) ?? null;
+    }
+  }
+  return null;
+};
+
 // A run "Keep this as chat instead" took back, told by when it started.
 const runWithdrawn = (item: TimelineItem): boolean => {
   if (item.kind !== "agent_run") return false;
@@ -1156,6 +1168,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             v-else
             :events="item.events"
             :ending="item.ending ?? null"
+            :kept="keptEnding(item)"
             :is-running="!item.ending && isAgentRunning && idx === timelineItems.length - 1"
             :answers-question="followsDataQuestion(idx)"
             :withdrawn="runWithdrawn(item)"

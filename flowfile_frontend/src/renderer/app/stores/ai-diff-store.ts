@@ -35,6 +35,7 @@ import {
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
+import { answerStep } from "../features/ai/answerStep";
 import { appliedText } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
@@ -183,6 +184,20 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     }
   };
 
+  // What became of the change goes on the ending of the run that staged it, which the chat stores.
+  const _noteRunChange = (
+    diff: GraphDiffPayload,
+    change: "accepted" | "rejected",
+    applied: number[] | null,
+  ): void => {
+    try {
+      const step = applied === null ? null : answerStep(diff, applied);
+      useAiStore().noteRunChange(diff.flow_id, diff.diff_id, change, step);
+    } catch (err) {
+      console.warn("ai-diff-store: useAiStore unavailable to mark the run's change", err);
+    }
+  };
+
   const _cancelStaleTimer = (): void => {
     if (staleTimer !== null) {
       clearTimeout(staleTimer);
@@ -309,6 +324,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
         [diff.diff_id]: response.applied_node_ids ?? [],
       };
       currentDiff.value = null;
+      _noteRunChange(diff, "accepted", response.applied_node_ids ?? []);
       // Mirror the accept decision in the chat trail, with what the apply changed.
       _pushDecisionMessage(`[Accepted] ${appliedText(applied)}.`);
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
@@ -369,6 +385,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       const rejectedDiffId = diff.diff_id;
       currentDiff.value = null;
       lastApplyResult.value = null;
+      _noteRunChange(diff, "rejected", null);
       // Mirror the reject decision in the chat trail. The note is
       // load-bearing: it's the same string forwarded to the planner as
       // the synthetic followup user-turn, so showing it in the trail

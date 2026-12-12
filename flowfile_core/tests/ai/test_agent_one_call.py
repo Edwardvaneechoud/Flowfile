@@ -578,15 +578,35 @@ def test_an_added_step_never_takes_the_name_of_a_step_that_stays(client, opened,
     assert names.count("answer") == 1 and flow.get_node(3).setting_input.node_reference == "answer"
 
 
-def test_a_script_that_changes_nothing_says_so_in_the_apps_words(client, opened, monkeypatch):
+def test_a_script_that_changes_nothing_ends_with_the_apps_note_and_the_models_own_line(client, opened, monkeypatch):
     opened(_plain_canvas())
+    reason = "The filter already keeps amounts above 1, so the flow stays as it is."
 
     def unchanged(messages: list[Any]) -> str:
         block = _BLOCK.search(messages[-1].content).group(1)
-        return f"```python\n# Removed the unused amount column.\n{block}\n```"
+        return f"```python\n# {reason}\n{block}\n```"
 
     complete = _closing(_start(client, monkeypatch, _Scripted(_STRONG, unchanged), send_values=True))
 
     assert complete["path"] == "one_call" and complete["diff_id"] is None and complete["op_count"] == 0
-    assert complete["note"] == one_call.UNCHANGED and complete["rationale"] is None
-    assert "amount column" not in json.dumps(complete)
+    assert complete["note"] == one_call.UNCHANGED and complete["rationale"] == reason
+    told = sessions.get_session(complete["session_id"]).rationale
+    assert told.startswith(one_call.UNCHANGED) and told.endswith(reason)
+
+
+def test_a_run_that_only_adds_steps_with_a_step_selected_takes_one_call_and_names_the_selected_statement(
+    client, opened, monkeypatch
+):
+    opened(_named_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\nrows = kept.head(1)"))
+
+    events = _start(client, monkeypatch, provider, send_values=True, adds_only=True, selected_node_ids=[2])
+    staged = _staged(events)
+
+    assert len(provider.calls) == 1 and _uses_one_call(provider)
+    selected = provider.calls[0][0][-1].content.partition("## Selected on the canvas\n")[2]
+    assert "`kept`" in selected and "`answer`" not in selected
+    assert [s["kind"] for s in _closing(events)["sent"]["sources"]] == ["flow", "node"]
+    [addition] = staged["additions"]
+    assert addition["insertion_context"]["upstream_node_ids"] == [2]
+    assert not (staged["deletions"] or staged["modifications"] or staged["connections_removed"])

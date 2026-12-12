@@ -282,6 +282,14 @@ const closingWordsHtml = computed<string>(() => {
   return words ? renderSafeMarkdown(words) : "";
 });
 const speaks = computed(() => !!closingWordsHtml.value && props.event.kind !== "complete");
+// Under the app's sentence of a run that staged nothing, the model's reason is marked as the model's.
+const wordsLabel = computed<string>(() =>
+  props.event.kind === "complete" &&
+  closingWordsHtml.value &&
+  _str(props.event.payload ?? {}, "note")
+    ? "The model says:"
+    : "",
+);
 
 // The plan stage emits a ``stage_advanced`` event with
 // ``op_kind_meta="plan"`` carrying the LLM's structured markdown
@@ -374,6 +382,7 @@ const shows = computed<boolean>(
     />
     <template v-else-if="closingWordsHtml">
       <span v-if="summary" class="ai-agent-event__summary">{{ summary }}</span>
+      <span v-if="wordsLabel" class="ai-agent-event__words-label">{{ wordsLabel }}</span>
       <!-- eslint-disable-next-line vue/no-v-html -->
       <div class="ai-agent-event__markdown" v-html="closingWordsHtml" />
     </template>
@@ -526,6 +535,12 @@ const shows = computed<boolean>(
 .ai-agent-event__summary {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-agent-event__words-label {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted, #6a737d);
 }
 
 /* Rationale-primary tool_step rendering. */

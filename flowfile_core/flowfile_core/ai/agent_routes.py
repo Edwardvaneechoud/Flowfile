@@ -64,7 +64,7 @@ from flowfile_core.ai.agents.planner import (
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
-from flowfile_core.ai.place_record import Opened, close_record, fail_record, open_record, source
+from flowfile_core.ai.place_record import Opened, close_record, fail_record, node_name, open_record, source
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
 from flowfile_core.ai.providers.strength import strength_of
@@ -210,11 +210,12 @@ class _Run:
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
-    """A staged run with a strong model and no picked steps tries the one-call path first."""
+    """A staged run with a strong model tries the one-call path first when no step is picked, or when it only adds
+    steps (a question about the data), where the model is told which statements hold the picked steps."""
     return (
         session.surface == "agent_staged"
         and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
-        and not session.selected_node_ids
+        and (session.adds_only or not session.selected_node_ids)
     )
 
 
@@ -259,8 +260,8 @@ async def _agent_events(
 
 def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: record.Usage, run: _Run) -> record.Sent:
     """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
-    it was started on), Live's rows after each step it applied, all with their data only when values may go, and the
-    earlier chat turns its prompt carried."""
+    it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
+    with their data only when values may go, and the earlier chat turns its prompt carried."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
     values = shown and session.send_values
@@ -270,6 +271,9 @@ def _run_sent(flow, session: sessions.AgentSession, had_nodes: bool, usage: reco
         flow_entry = {**source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow"), "open": True}
         sources = [dict(s) for s in session.context_sources or [flow_entry]]
         sources[0]["rows_sampled"] = sources[0].get("rows_sampled", 0) + session.rows_observed
+        if run.path == "one_call":
+            picked = set(session.selected_node_ids)
+            sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
     return record.Sent(
         level="values" if values else "structure" if shown else "nothing",
         sources=sources,

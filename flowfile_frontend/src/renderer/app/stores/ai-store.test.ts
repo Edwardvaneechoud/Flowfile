@@ -2032,6 +2032,8 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     expect(store.wasWithdrawn(ranAt)).toBe(true);
     expect(store.wasWithdrawn(before - 1)).toBe(false);
     expect(store.wasWithdrawn(Date.now() + 1000)).toBe(false);
+    // and its ending, which the chat stores, says so after a reload or a restart
+    expect(store.messages.find((m) => m.agentRunAt === ranAt)?.agentWithdrawn).toBe(true);
     expect(mockSymbols.rejectDiff).toHaveBeenCalledWith("d-1");
     expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
     expect(mockSymbols.clearDiffPayload).toHaveBeenCalledTimes(1);
@@ -2047,6 +2049,29 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     await store.undoPromotion();
     expect(mockSymbols.rejectDiff).toHaveBeenCalledTimes(1);
     expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks what became of a run's change on its ending, in the trail shown or where another flow's is kept", async () => {
+    const store = onDesigner();
+    store.keepAgentEnding(1, 300, staged);
+    const elsewhere = { id: 4, role: "assistant", content: "", createdAt: 400, agentRunAt: 400 };
+    mockSymbols.loadPersistedAiState.mockImplementation((() => ({
+      messages: [{ ...elsewhere, agentDiffId: "d-7", agentAnswerStep: 3 }],
+      agentModeAccepted: null,
+    })) as never);
+
+    store.noteRunChange(1, "d-1", "accepted", 12);
+    store.noteRunChange(2, "d-7", "rejected", null);
+    store.noteRunChange(1, "d-unknown", "accepted", 5);
+
+    const ending = store.messages.find((m) => m.agentRunAt === 300);
+    expect(ending).toMatchObject({ agentChange: "accepted", agentAnswerStep: 12 });
+    expect(store.messages.filter((m) => m.agentChange !== undefined)).toHaveLength(1);
+    const written = mockSymbols.persistAiState.mock.calls.filter(([, , flowId]) => flowId === 2);
+    expect(written).toHaveLength(1);
+    expect(written[0][0].messages).toEqual([
+      { ...elsewhere, agentDiffId: "d-7", agentChange: "rejected" },
+    ]);
   });
 
   it("asks over the tables the flow reads while the flow chip is in the row, and finds them when they cannot be read", async () => {

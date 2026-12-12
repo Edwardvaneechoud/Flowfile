@@ -189,6 +189,38 @@ describe("loadPersistedAiState", () => {
     expect(loadPersistedAiState(storage).messages[0].dataQuestion).toBe(true);
   });
 
+  it("keeps what became of a run's change, its answer's step and whether it was taken back", () => {
+    const storage = makeStorage();
+    const ending = (id: number, marks: Partial<ChatMessage>): ChatMessage => ({
+      id,
+      createdAt: id,
+      role: "assistant",
+      content: "",
+      agentRunAt: id,
+      agentDiffId: `d-${id}`,
+      ...marks,
+    });
+    persistAiState(
+      {
+        messages: [
+          ending(1, { agentChange: "accepted", agentAnswerStep: 12 }),
+          ending(2, { agentChange: "rejected", agentWithdrawn: true }),
+          ending(3, {}),
+        ],
+        agentModeAccepted: null,
+      },
+      storage,
+    );
+
+    const [accepted, takenBack, older] = loadPersistedAiState(storage).messages;
+    expect(accepted).toMatchObject({ agentChange: "accepted", agentAnswerStep: 12 });
+    expect(takenBack).toMatchObject({ agentChange: "rejected", agentWithdrawn: true });
+    // an ending stored before these marks reads as it did
+    expect(older).not.toHaveProperty("agentChange");
+    expect(older).not.toHaveProperty("agentAnswerStep");
+    expect(older).not.toHaveProperty("agentWithdrawn");
+  });
+
   it("still reads the legacy settings fields older builds wrote into the flow blob", () => {
     const storage = makeStorage();
     storage.setItem(

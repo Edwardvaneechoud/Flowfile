@@ -326,6 +326,22 @@ test.describe("The assistant asks the data", () => {
       await expect(data).toContainText("Qorvath");
       await expect(data).toContainText("5817.25");
       expect(seen).toContain("agent");
+
+      // after a reload the run still knows its change was accepted and which step answers
+      await page.reload();
+      await page.waitForLoadState("load");
+      await page.locator(".flow-tab", { hasText: flowName }).first().click();
+      await expect(page.locator(".flow-tab.active")).toContainText(flowName);
+      await page.locator(".vue-flow").waitFor();
+      await page.getByTestId("topbar-assistant").click();
+      const again = page.getByTestId("assistant-dock").getByTestId("agent-run-show-answer");
+      await expect(again).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("agent-run-answer-hint")).toHaveCount(0);
+      await again.click();
+      await expect(data.locator(".dp-status-bar")).toContainText("showing 3 of 3 rows", {
+        timeout: 120_000,
+      });
+      await expect(data).toContainText("5817.25");
     } finally {
       await closeFlow(request, token, flowId);
     }

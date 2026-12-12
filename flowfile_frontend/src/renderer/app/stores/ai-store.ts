@@ -104,6 +104,12 @@ export interface ChatMessage {
    * `wireContent`, a line of what the run did. */
   agentRunAt?: number;
   agentDiffId?: string | null;
+  /** On a run's ending: what became of its change, the canvas id of the step whose rows answer a
+   * question about the data, and whether "Keep this as chat instead" took the run back. Stored, so the
+   * run reads the same after a reload or a restart; nothing about the data. */
+  agentChange?: "accepted" | "rejected";
+  agentAnswerStep?: number;
+  agentWithdrawn?: boolean;
   /** A question about the data that went to the agent, which adds the steps that work out the answer.
    * Stored, so its run still says where the answer shows after a reload or a flow switch. */
   dataQuestion?: boolean;
@@ -160,7 +166,11 @@ const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
 // How much of an agent run's own words a later request carries.
 const ENDING_WORDS_CAP = 600;
 
-/** What an agent run's ending says to later requests: what it did, in the app's words, then the run's own. */
+/**
+ * What an agent run's ending says to later requests: what it did, in the app's words, then the run's
+ * own. A run that staged nothing gives the app's sentence (`note`) first and then the model's reason,
+ * marked as the model's.
+ */
 export function agentEndingLine(end: Record<string, unknown>): string {
   const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
   const cap = (words: string): string =>
@@ -177,7 +187,9 @@ export function agentEndingLine(end: Record<string, unknown>): string {
       : applied > 0
         ? "I changed the flow."
         : "I staged no change to the flow.";
-  const words = cap(text(end.rationale) || text(end.note));
+  const said = text(end.rationale);
+  const note = text(end.note);
+  const words = cap(note && said ? `${note} The model says: ${said}` : said || note);
   return words ? `${did} ${words}` : did;
 }
 
@@ -428,7 +440,7 @@ export const useAiStore = defineStore("ai", () => {
   const findsTables = computed(
     () => noSources.value && !findOff.value && asksData.value && contextFlowId.value === null,
   );
-  // removing the flow chip brings "Tables it finds" back
+  // removing the flow chip brings "Any table" back
   watch(
     contextFlowId,
     (now, before) => {
@@ -1290,7 +1302,7 @@ export const useAiStore = defineStore("ai", () => {
    * with the flow chip in the row, the tables the flow's Read from Catalog steps read, else lets the
    * assistant find a table, first near the page's schema, dashboard or open flow. A
    * follow-up names no source: core takes the followed answer's. False when there is no model for
-   * the ask, or when "Tables it finds" was removed outside a flow, so the chat answers instead.
+   * the ask, or when "Any table" was removed outside a flow, so the chat answers instead.
    */
   const _askFromChat = async (
     text: string,
@@ -1491,6 +1503,36 @@ export const useAiStore = defineStore("ai", () => {
     );
   };
 
+  /** Marks what became of a run's change on its ending in the flow's trail (the one shown, else where
+   * it is kept), with the step whose rows answer when the accept told it, so the run reads the same
+   * after a reload or a restart. A change no run of the trail staged marks nothing. */
+  const noteRunChange = (
+    flowId: number,
+    diffId: string,
+    change: "accepted" | "rejected",
+    step: number | null,
+  ): void => {
+    const mark = (trail: ChatMessage[]): boolean => {
+      const ending = trail.find((m) => m.agentRunAt !== undefined && m.agentDiffId === diffId);
+      if (!ending) return false;
+      ending.agentChange = change;
+      if (step !== null) ending.agentAnswerStep = step;
+      else delete ending.agentAnswerStep;
+      return true;
+    };
+    if (trailFlowId.value === flowId) {
+      mark(messages.value);
+      return;
+    }
+    const kept = loadPersistedAiState(undefined, flowId);
+    if (!mark(kept.messages)) return;
+    persistAiState(
+      { messages: kept.messages, agentModeAccepted: kept.agentModeAccepted ?? null },
+      undefined,
+      flowId,
+    );
+  };
+
   const sendMessage = async (rawText: string): Promise<void> => {
     const text = rawText.trim();
     if (!text) return;
@@ -1623,14 +1665,17 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** Takes back what a run "Keep this as chat" stopped had left: the change it staged, rejected so
-   * nothing stays pinned to accept, and its ending's line, which later requests no longer carry. */
+   * nothing stays pinned to accept, and its ending's line, which later requests no longer carry; the
+   * ending is marked taken back, so the run still says so after a reload or a restart. */
   const _withdrawRun = async (
     sessionId: string | null,
     since: number | undefined,
   ): Promise<void> => {
     if (since !== undefined) {
       for (const m of messages.value) {
-        if (m.agentRunAt !== undefined && m.agentRunAt >= since) delete m.wireContent;
+        if (m.agentRunAt === undefined || m.agentRunAt < since) continue;
+        delete m.wireContent;
+        m.agentWithdrawn = true;
       }
     }
     if (sessionId === null) return;
@@ -2094,6 +2139,7 @@ export const useAiStore = defineStore("ai", () => {
     showAnswer,
     carryToFlow,
     keepAgentEnding,
+    noteRunChange,
     generateFlowFromComposer,
     addBuiltFlow,
     openAiDrawer,

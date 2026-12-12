@@ -20,6 +20,7 @@ import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import type { GraphDiffPayload } from "./aiDiffTypes";
 import { agentWords } from "./agentWords";
+import { answerStep } from "./answerStep";
 import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { isSent } from "./frame/sentLine";
@@ -31,10 +32,12 @@ import { isSent } from "./frame/sentLine";
 // the run adds the steps that work out a question about the data.
 // `withdrawn`: "Keep this as chat instead" took the run's change back.
 // `designerFlowId`: the flow the Designer shows; `flowRunning`: a run of it is going.
+// `kept`: the run's ending as the chat keeps it while its events are here too.
 const props = defineProps<{
   events: AgentEvent[];
   isRunning?: boolean;
   ending?: ChatMessage | null;
+  kept?: ChatMessage | null;
   answersQuestion?: boolean;
   withdrawn?: boolean;
   designerFlowId?: number | null;
@@ -43,11 +46,14 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: "show-answer", nodeId: number): void }>();
 
 const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"]);
+// What the chat keeps of the run's ending, whether or not its events are here.
+const keptEnd = computed(() => props.ending ?? props.kept ?? null);
+const withdrawn = computed(() => props.withdrawn || keptEnd.value?.agentWithdrawn === true);
 // `started` only opens the card; the path it names shows in the working line below. A run taken
 // back says so in its own line instead of its ending.
 const shownEvents = computed(() =>
   props.events.filter(
-    (event) => event.kind !== "started" && !(props.withdrawn && RUN_ENDS.has(event.kind)),
+    (event) => event.kind !== "started" && !(withdrawn.value && RUN_ENDS.has(event.kind)),
   ),
 );
 const progress = computed(() => runProgress(props.events));
@@ -93,45 +99,21 @@ const completed = computed(() => {
   }
   return null;
 });
+// What became of the run's change: the mark the chat keeps with its ending, else an accept this session.
+const changeOf = (diffId: string | null): "accepted" | "rejected" | null => {
+  if (!diffId) return null;
+  const kept = keptEnd.value;
+  if (kept?.agentDiffId === diffId && kept.agentChange) return kept.agentChange;
+  return diffStore.acceptedDiffIds.includes(diffId) ? "accepted" : null;
+};
 const accepted = (diffId: string | null) =>
-  diffId && diffStore.acceptedDiffIds.includes(diffId) ? ("accepted" as const) : null;
+  changeOf(diffId) === "accepted" ? ("accepted" as const) : null;
 // Where the answer to a question about the data shows: before the change is in the flow, and when
-// the step it ends on cannot be told (a run kept from before a reload, a change rejected).
+// the step it ends on cannot be told (a run kept from before its change was marked).
 const ANSWER_PENDING = "Accept the change to see the answer.";
 const ANSWER_UNTOLD =
   "If you accepted the change, right-click the last step it added, choose View Data and press Fetch Data.";
 const WITHDRAWN = "Taken back: answered in the chat instead.";
-
-/**
- * The step whose rows answer the question: of the steps the change added, the one no other added step
- * reads from, the last added when several are. Its id is the one the accept answered with, which keeps
- * the order of the additions (core moves an addition whose id was taken since staging). Null when the
- * change or the accept's answer does not tell.
- */
-const answerStep = (diff: unknown, applied: number[] | undefined): number | null => {
-  if (!diff || typeof diff !== "object" || !applied) return null;
-  const { additions, connections_added } = diff as Partial<GraphDiffPayload>;
-  if (!Array.isArray(additions) || !additions.length || additions.length !== applied.length) {
-    return null;
-  }
-  const added = additions.map((add) => Number(add.settings?.node_id));
-  if (!added.every(Number.isFinite)) return null;
-  const addedIds = new Set(added);
-  const read = new Set<number>();
-  for (const add of additions) {
-    const context = add.insertion_context;
-    for (const id of [...(context?.upstream_node_ids ?? []), context?.right_input_node_id]) {
-      if (typeof id === "number") read.add(id);
-    }
-  }
-  for (const { connection } of connections_added ?? []) {
-    const from = connection?.output_connection?.node_id;
-    const into = connection?.input_connection?.node_id;
-    if (typeof from === "number" && typeof into === "number" && addedIds.has(into)) read.add(from);
-  }
-  for (let i = added.length - 1; i >= 0; i -= 1) if (!read.has(added[i])) return applied[i];
-  return null;
-};
 
 const frame = computed(() => {
   const kept = props.ending;
@@ -154,19 +136,35 @@ const frame = computed(() => {
   };
 });
 
-// A question about the data whose steps the run staged: a line until its change is in the flow, then
-// the step that holds the answer, which the Designer on that flow opens.
+/**
+ * A question about the data whose steps the run staged: a line until its change is in the flow, then
+ * the step that holds the answer, which the Designer on that flow opens; nothing once the change was
+ * rejected. With its events gone the run reads its change and step from its kept ending, and a run
+ * kept from before those were stored says nothing, as it did.
+ */
 const answer = computed<{ line: string } | { step: number } | null>(() => {
+  if (!props.answersQuestion || withdrawn.value) return null;
   const end = completed.value;
-  const ops = end && typeof end.op_count === "number" ? end.op_count : 0;
-  const diffId = end && typeof end.diff_id === "string" ? end.diff_id : null;
-  if (!props.answersQuestion || props.withdrawn || ops === 0 || diffId === null) return null;
+  const kept = keptEnd.value;
+  const diffId = end
+    ? typeof end.diff_id === "string"
+      ? end.diff_id
+      : null
+    : (kept?.agentDiffId ?? null);
+  const staged = end ? typeof end.op_count === "number" && end.op_count > 0 : diffId !== null;
+  if (!staged || diffId === null) return null;
   if (diffStore.currentDiff?.diff_id === diffId) return { line: ANSWER_PENDING };
+  const change = changeOf(diffId);
+  if (change === "rejected" || (!end && change === null)) return null;
   const diff = end?.diff_payload as Partial<GraphDiffPayload> | null | undefined;
-  const step = accepted(diffId) ? answerStep(diff, diffStore.appliedNodeIds?.[diffId]) : null;
-  if (step !== null && props.designerFlowId != null && diff?.flow_id === props.designerFlowId) {
-    return { step };
-  }
+  const keptStep = kept?.agentDiffId === diffId ? kept.agentAnswerStep : undefined;
+  const step =
+    change === "accepted"
+      ? (keptStep ?? answerStep(diff, diffStore.appliedNodeIds?.[diffId]))
+      : null;
+  const onDesigner =
+    props.designerFlowId != null && (!end || diff?.flow_id === props.designerFlowId);
+  if (step !== null && onDesigner) return { step };
   return { line: ANSWER_UNTOLD };
 });
 const answerLine = computed(() =>
@@ -238,7 +236,7 @@ const startedAtTooltip = computed<string>(() => {
       >
         {{ progress.fallback }}
       </p>
-      <p v-if="props.withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
+      <p v-if="withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
         {{ WITHDRAWN }}
       </p>
       <p v-if="answerLine" class="ai-agent-run__hint" data-testid="agent-run-answer-hint">

@@ -16,6 +16,10 @@ without the name. Whether a rewrite deletes a node is the reconcile's answer, so
 cell and plans the push again until no unnamed cell loses a node; the change then says, in the app's words, how many
 steps stayed. A change to a step's own settings deletes nothing and stays a change.
 
+A script that changes nothing at all ends with the app's note and, beside it, the script's first comment line as the
+model's own reason, so the person sees why nothing changed; when steps stayed against the script's will only the app's
+sentence goes, since the comment may claim a removal that did not happen.
+
 :func:`~flowfile_core.notebook.push.plan_push` gives the editor operations a push would apply, and nothing is
 applied: they become one :class:`~flowfile_core.ai.diff.GraphDiff` for the review panel, which the person accepts
 or rejects like the staged agent's change.
@@ -42,7 +46,9 @@ A run that only adds steps (``session.adds_only``: a question about the data, an
 out) keeps every canvas cell as it is, whatever the reply leaves out, reuses the name of or names on its removes
 line, and refuses a change that would still remove or alter one; when the reply left a step out or reused its name,
 the change says in the app's words that every step stays, since the script's comment may describe the removal. A step
-the change adds never takes the name of a step that stays.
+the change adds never takes the name of a step that stays. Such a run comes here also when steps are picked on the
+canvas (any other run with a pick takes the stages): the message then names, in the app's words, the statements that
+hold the picked steps (:func:`selected_steps`), so "this step" and "the input" can be read.
 """
 
 from __future__ import annotations
@@ -150,9 +156,30 @@ class Prepared:
     live_nodes: dict[int, dict[str, Any]] = field(default_factory=dict)
     block: str = ""
     catalog_reads: set[str] = field(default_factory=set)
+    selected: str = ""
 
     def cell(self, cell_id: str) -> _Cell:
         return next(c for c in self.cells if c.cell_id == cell_id)
+
+
+def selected_steps(prepared: Prepared, node_ids: list[int], flow: Any) -> str:
+    """The app's sentence naming the steps picked on the canvas by the statements of the script that hold them, or
+    ``""`` when none of them is in the script."""
+    picked = set(node_ids)
+    parts: list[str] = []
+    for cell in prepared.cells:
+        name = min(cell.defines) if cell.defines else None
+        for index, node_id in enumerate(cell.node_ids):
+            if node_id not in picked or name is None:
+                continue
+            shown = _shown_name(flow.get_node(node_id).node_type)
+            if len(cell.node_ids) == 1:
+                parts.append(f"the {shown} step `{name}`")
+            else:
+                parts.append(f"the {shown} step, step {index + 1} of {len(cell.node_ids)} in the chain `{name}`")
+    if not parts:
+        return ""
+    return f"The person has selected on the canvas: {'; '.join(parts)}."
 
 
 def _catalog_read_calls(tree: ast.AST) -> list[ast.Call]:
@@ -324,6 +351,7 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
         prepared.block = "\n".join(hinted)
     if len(prepared.block) > code_build.CONTEXT_CHAR_BUDGET:
         raise FallBack(TOO_LONG)
+    prepared.selected = selected_steps(prepared, session.selected_node_ids, flow)
     return prepared
 
 
@@ -663,12 +691,22 @@ def _leading_comment(script: str) -> str | None:
 
 @dataclass
 class _Outcome:
-    """A staged change, else the model's answer (``rationale``) or, for a script that changes nothing, ``note``: the
-    app's sentence, since the script's own comment says what it meant to change."""
+    """A staged change, else the model's answer (``rationale``) or, for a script that stages nothing, ``note``: the
+    app's sentence, which says what happened. Beside the note, ``rationale`` is the script's first comment line, the
+    model's own reason, only when the script changed nothing at all.
+
+    ``told_later`` is what the session keeps for later requests: the app's sentence first, then the model's reason
+    marked as the model's."""
 
     graph_diff: diff_module.GraphDiff | None = None
     rationale: str | None = None
     note: str | None = None
+
+    @property
+    def told_later(self) -> str | None:
+        if self.note and self.rationale:
+            return f"{self.note} The model says: {self.rationale}"[:RATIONALE_MAX_LEN]
+        return self.rationale or self.note
 
 
 def _keep_unnamed(
@@ -725,7 +763,9 @@ def _read_reply(
     graph_diff = stage(flow, session, prepared, plan, rationale)
     if graph_diff is not None:
         return _Outcome(graph_diff=graph_diff, rationale=graph_diff.rationale)
-    return _Outcome(note=kept_steps(len(stayed)) if stayed else UNCHANGED)
+    if stayed:
+        return _Outcome(note=kept_steps(len(stayed)))
+    return _Outcome(note=UNCHANGED, rationale=None if matched.kept_aside else _leading_comment(script))
 
 
 async def run(
@@ -741,13 +781,10 @@ async def run(
     ``error`` when the model gives no answer or ``abort``; raises :class:`FallBack` when the script still fails after
     its one repair round or the canvas moved meanwhile."""
     yield _event("started", {"path": "one_call", "session_id": session.session_id})
-    messages = [
-        Message(role="system", content=system_prompt()),
-        Message(
-            role="user",
-            content=code_build.user_message(session.user_prompt, code_build.CanvasContext(block=prepared.block)),
-        ),
-    ]
+    asked = code_build.user_message(session.user_prompt, code_build.CanvasContext(block=prepared.block))
+    if prepared.selected:
+        asked = f"{asked}\n## Selected on the canvas\n{prepared.selected}"
+    messages = [Message(role="system", content=system_prompt()), Message(role="user", content=asked)]
     for attempt in range(code_build.REPAIR_ROUNDS + 1):
         try:
             response = await ask_model(
@@ -794,7 +831,7 @@ async def run(
             raise FallBack(DID_NOT_BUILD) from None
         graph_diff = outcome.graph_diff
         session.diff_id = graph_diff.diff_id if graph_diff is not None else None
-        session.rationale = outcome.rationale or outcome.note
+        session.rationale = outcome.told_later
         session.status = "completed"
         session.touch()
         yield _event(

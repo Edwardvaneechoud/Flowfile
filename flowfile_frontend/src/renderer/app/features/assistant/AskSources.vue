@@ -78,7 +78,7 @@ const profile = (): void => {
 
 const accept = ASK_SUFFIXES.join(",");
 
-// The flow chip stands for its tables too; "Tables it finds" shows once it is removed.
+// The flow chip stands for its tables too; "Any table" shows once it is removed.
 const FLOW_CHIP_TITLE = "This flow, and the tables it reads when you ask about the data";
 
 const pickFile = (): void => fileInput.value?.click();
@@ -129,8 +129,8 @@ defineExpose({ addFiles });
       />
       <ContextChip
         v-if="aiStore.findsTables"
-        label="Tables it finds"
-        title="The assistant looks for a table if your question needs one"
+        label="Any table"
+        title="No table picked: the assistant looks for the ones your question needs"
         icon="fa-magnifying-glass"
         maybe
         data-testid="chat-find-chip"
