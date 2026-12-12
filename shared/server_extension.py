@@ -32,8 +32,10 @@ The module defines the hooks it needs and no others (``HOOKS``):
   ``preferred``), or ``None`` for core's own. ``schemas`` holds one ``{"namespace_id", "catalog", "schema",
   "in_project"}`` per schema of this machine ``user`` may write, ``in_project`` ``None`` with no project open,
   ``False`` for General's schemas while the project leaves General out, else ``True``. An entry replaces core's own
-  for the same schema, one for a schema not in ``schemas`` is dropped, and unknown keys are ignored. Core does not
-  catch what it raises; it answers ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
+  for the same schema whole (its fields are not merged with core's, so an entry that should keep core's note
+  repeats it), one for a schema not in ``schemas`` is dropped, and unknown keys are ignored. An answer that is
+  neither ``None`` nor a list is left out. Core does not catch what it raises; it answers
+  ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
 
 and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by.
 

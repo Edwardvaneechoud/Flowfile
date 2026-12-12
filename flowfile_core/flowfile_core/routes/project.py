@@ -27,7 +27,7 @@ from flowfile_core.flowfile.community_nodes.github_client import (
 from flowfile_core.project import git_ops, project_sync
 from flowfile_core.project.git_ops import _SHA_RE
 from flowfile_core.project.importer import ImportTooLargeError
-from flowfile_core.project.manifest import read_manifest
+from flowfile_core.project.manifest import tracks_general_flows
 from flowfile_core.project.models import ActiveProject, NoActiveProjectError
 from flowfile_core.project.service import project_root_base
 from flowfile_core.routes.community_github import _api_http, _auth_http, _not_configured
@@ -219,21 +219,13 @@ def _display_folder_path(project: ActiveProject) -> str:
         return project.root.name
 
 
-def _tracks_general_flows(project: ActiveProject) -> bool:
-    try:
-        m = read_manifest(project.root)
-    except ValueError:
-        return True
-    return m is None or m.track_general_flows
-
-
 def _payload(project: ActiveProject) -> ProjectPayload:
     return ProjectPayload(
         id=project.id,
         name=project.name,
         folder_path=_display_folder_path(project),
         track_data_artifacts=project.track_data_artifacts,
-        track_general_flows=_tracks_general_flows(project),
+        track_general_flows=tracks_general_flows(project.root),
     )
 
 

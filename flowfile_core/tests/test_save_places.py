@@ -187,6 +187,18 @@ def test_an_extension_that_answers_none_leaves_core_s_own(client, the_toy, proje
     assert answer[0]["note"].startswith("Flows saved in General are not part of the project Ledger.")
 
 
+@pytest.mark.parametrize("answer", [7, {"namespace_id": 1, "refusal": "Not here."}, "no"])
+def test_an_answer_that_is_no_list_leaves_core_s_own(client, the_toy, project, answer):
+    project(track_general=False)
+    the_toy.answers["save_places"] = answer
+
+    reply = client.get("/catalog/save-places")
+
+    assert reply.status_code == 200
+    assert [place["namespace_id"] for place in reply.json()] == [_general_default_id()]
+    assert reply.json()[0]["refusal"] is None
+
+
 def test_nothing_is_said_while_this_machine_s_catalog_is_not_offered(client, the_toy, project, monkeypatch):
     project(track_general=False)
     monkeypatch.setattr(table_sources, "local_catalog_offered", lambda: False)
