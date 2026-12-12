@@ -2,12 +2,14 @@
 
 The candidates and how they are read for a model live in :mod:`flowfile_core.ai.context.catalog`, which the chat reads
 too. :func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
-the ones glosslayer's search finds for the question first, then those it finds for the person's own earlier messages
-among the chat's turns that may go (never an assistant's words), then the newest, cut at the limit. The search only
-orders them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
-schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
-changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
-read come first too, and a flow that is not open in their session changes nothing. The menu says where it looked
+those whose names hold words of the question first, then the ones glosslayer's search finds for the question, then
+those it finds for the person's own earlier messages among the chat's turns that may go (never an assistant's words),
+the search's taking turns with the other tables of the schemas an open flow's Catalog Readers read, then the newest,
+cut at the limit. The search only orders them; every entry is a catalog row. With ``near`` (the schema or the
+dashboard the question was asked from) that schema's tables, or the tables the dashboard's tiles read, come first; a
+schema or dashboard the person may not read changes nothing. ``near.flow_id`` names the flow open in the person's
+session: the tables its Catalog Reader nodes read come first too, and a flow that is not open in their session changes
+nothing. The menu says where it looked
 first (the schema's, catalog's, dashboard's or flow's kind and name) when a table from there made it, and
 :func:`sent_of` marks every entry ``offered`` and those from there ``near``, so the card can say how many tables the
 assistant looked at and where first.

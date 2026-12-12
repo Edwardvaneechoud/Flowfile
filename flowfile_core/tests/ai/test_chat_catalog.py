@@ -5,7 +5,11 @@ chosen in what was sent. Every reply the chat writes is told what Flowfile has a
 about go right before the newest question, one source each also when the catalog lists them (then counted among those
 it looked through), else given as a page's tables are, never as tables the chat looked through or chose, and marked
 named only when the reply names them in full, alone or before one of their columns.
-A table the person named in an earlier message reaches the catalog's list; one a reply named does not."""
+A table the person named in an earlier message reaches the catalog's list; one a reply named does not. Every table the
+person may read is named under its schema, one kept back whole left out; a table the question names is listed with its
+columns however old; a table only named there that a reply names in full becomes a chosen source.
+The names keep to their caps; a name holding more words of the question comes first; with a flow open the other tables
+of its schemas take turns with the search's hits."""
 
 from __future__ import annotations
 
@@ -301,6 +305,116 @@ def test_a_table_the_person_named_earlier_reaches_the_catalog_list_and_one_a_rep
 
     assert orders not in listed({"role": "assistant", "content": f"What is in {orders}?"})
     assert orders in listed({"role": "user", "content": f"What is in {orders}?"})
+
+
+def _section(block: str, catalog: str) -> str:
+    """The overview lines of one catalog, after its own line."""
+    return block.split(f"Catalog {catalog}", 1)[1].split("\n\n", 1)[0].split("\nCatalog ", 1)[0]
+
+
+def test_the_block_names_every_table_the_person_may_read_beside_those_it_details(client, world, monkeypatch):
+    add_table(world, world.sales_id, "returns", pl.DataFrame({"return_id": [1]}), owner_id=1)
+    add_table(world, world.sales_id, "secret_ledger", pl.DataFrame({"entry": [1]}), owner_id=1)
+    add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1]}), owner_id=1)
+    say(f"dataset:{world.catalog}.sales.secret_ledger", "confidentiality", "restricted")
+    # one table detailed; every schema of the test database listed
+    for cap, value in (("MAX_TABLES", 1), ("MAX_SCHEMAS", 10_000), ("MAX_NAME_CHARS", 10_000)):
+        monkeypatch.setattr(catalog_context, cap, value)
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+
+    block = _block(_messages(client, "Which tables are there?", catalog=True))
+
+    section = _section(block, world.catalog)
+    assert "\n- sales (3 tables)\n  tables: orders, returns\n" in section
+    assert section.endswith("\n- crm (2 tables)\n  tables: customers, visits")
+    assert "secret_ledger" not in block and "kept back from AI and not listed." in block
+
+
+def test_the_names_keep_to_a_cap_per_schema_and_one_of_characters_in_all_and_say_how_many_more(
+    client, world, monkeypatch
+):
+    add_table(world, world.sales_id, "returns", pl.DataFrame({"return_id": [1]}), owner_id=1)
+    add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1]}), owner_id=1)
+    monkeypatch.setattr(catalog_context, "MAX_SCHEMAS", 10_000)
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+
+    def section(per_schema: int, chars: int) -> str:
+        monkeypatch.setattr(catalog_context, "MAX_NAMES_PER_SCHEMA", per_schema)
+        monkeypatch.setattr(catalog_context, "MAX_NAME_CHARS", chars)
+        return _section(_block(_messages(client, "Which tables are there?", catalog=True)), world.catalog)
+
+    assert section(1, 10_000).endswith(
+        "\n- crm (2 tables)\n  tables: customers, … (1 more)\n- sales (2 tables)\n  tables: orders, … (1 more)"
+    )
+    assert section(10_000, 0).endswith(
+        "\n- crm (2 tables)\n  tables: … (2 more)\n- sales (2 tables)\n  tables: … (2 more)"
+    )
+
+
+def test_with_more_tables_than_the_list_holds_an_old_table_the_question_names_is_listed_with_its_columns(
+    client, world, monkeypatch
+):
+    add_table(world, world.sales_id, "part", pl.DataFrame({"p_partkey": [1], "p_name": ["bolt"]}), owner_id=1)
+    add_table(world, world.sales_id, "partsupp", pl.DataFrame({"ps_partkey": [1], "ps_availqty": [5]}), owner_id=1)
+    monkeypatch.setattr(catalog_context, "MAX_TABLES", 1)
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+
+    block = _block(_messages(client, "What parts are available?", catalog=True))
+
+    assert _listed(block) == [f"- {world.catalog}.sales.part"]
+    assert "p_partkey (Int64), p_name (String)" in block
+
+
+def test_a_reply_naming_a_table_named_only_on_a_tables_line_in_full_gets_it_as_a_chosen_source(
+    client, world, monkeypatch
+):
+    add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1]}), owner_id=1)
+    for cap, value in (("MAX_TABLES", 1), ("MAX_SCHEMAS", 10_000), ("MAX_NAME_CHARS", 10_000)):
+        monkeypatch.setattr(catalog_context, cap, value)
+    reply = f"Orders are in `{world.key('orders')}`; visits in `{world.catalog}.crm.visits`."
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+
+    done = _chat(client, "What visits are there?", catalog=True)
+
+    sources = {s["name"]: s for s in done["sent"]["sources"]}
+    assert sources[f"{world.catalog}.crm.visits"]["chosen"] is True
+    orders = sources[world.key("orders")]
+    assert orders["id"] == world.orders_id and orders["chosen"] is True and orders["offered"] is True
+    assert orders["columns"] == 0 and world.key("customers") not in sources
+
+
+def test_a_table_whose_name_holds_more_words_of_the_question_comes_first_and_a_plural_is_folded():
+    words = catalog_context._question_words("Which categories are in sales_by_region?")
+    names = ["orders", "region_codes", "sales", "category", "sales_by_region", "region"]
+
+    ranked = sorted(names, key=lambda name: catalog_context._name_rank(name, words))
+
+    assert ranked == ["sales_by_region", "sales", "category", "region", "region_codes", "orders"]
+
+
+def test_with_a_flow_open_the_other_tables_of_its_schemas_take_turns_with_the_search_hits(client, world, monkeypatch):
+    add_table(world, world.sales_id, "returns", pl.DataFrame({"return_id": [1]}), owner_id=1)
+    add_table(world, world.sales_id, "refunds", pl.DataFrame({"refund_id": [1]}), owner_id=1)
+    # the newest table, which neither the flow's schema nor the search gives
+    add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1]}), owner_id=1)
+    monkeypatch.setattr(catalog_context, "MAX_TABLES", 3)
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    flow_id = flow_file_handler.add_flow(user_id=1, persist=False)
+    try:
+        flow = flow_file_handler.get_flow(flow_id, 1)
+        reader = input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, catalog_full_table_name=world.key("orders"))
+        flow.add_catalog_reader(reader)
+
+        done = _chat(client, "Which segments are there?", catalog=True, flow_id=flow_id)
+    finally:
+        flow_file_handler.delete_flow(flow_id, 1)
+
+    offered = [s["name"] for s in done["sent"]["sources"] if s.get("offered")]
+    assert offered == [world.key("orders"), world.key("customers"), f"{world.catalog}.sales.refunds"]
+    assert [s["name"] for s in done["sent"]["sources"] if s.get("near")] == [world.key("orders")]
+    block = _block([{"content": text} for text in provider.seen])
+    assert "the open flow reads take turns with those the search finds" in block
 
 
 def test_every_reply_the_chat_writes_is_told_what_flowfile_has_and_where(client, open_flow, monkeypatch):

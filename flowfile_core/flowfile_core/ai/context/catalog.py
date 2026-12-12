@@ -1,8 +1,9 @@
 """The catalog as AI reads it: the tables a question may be about, for the assistant's table finder and for the chat.
 
 :func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
-the ones glosslayer's search finds for the question first, then, for the table finder, those it finds for the
-person's own earlier messages in the chat, then the newest, cut at the limit. The search only orders
+those whose names hold words of the question first, then the ones glosslayer's search finds for the question and then
+those it finds for the person's own earlier messages in the chat, taking turns with the other tables of the schemas an
+open flow's Catalog Readers read, then the newest, cut at the limit. The search only orders
 them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
 changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
@@ -22,6 +23,14 @@ the person may read it and its name, expression, filter and time column name no 
 only when it names none. :meth:`CatalogBlock.mark_named` marks ``chosen`` each listed table a reply names by its
 qualified name; a listed table the request already sent as a table the chat was just about shares that source, so it
 is one source, marked ``offered`` too. The on-device model gets smaller caps.
+
+Every readable table is at least visible by name: under each schema line a ``tables:`` line names the tables in it the
+person may read, sorted by name and written as the list of tables writes a name, a table kept back whole left out and
+counted, within a per-schema cap of names and an overall cap of characters. Among the candidates a table the question
+names comes right after those near it: the more words of its name split at underscores the question holds the earlier,
+a whole name before a part of one on a tie (glosslayer's own content words of at least three letters, a plural folded
+on both sides: a rule on names, never a list of words). A table only named on a ``tables:`` line that a reply names in
+full gets a source of its own from :meth:`CatalogBlock.mark_named`.
 """
 
 from __future__ import annotations
@@ -32,8 +41,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from flowfile_core.ai.context.page import _description, _name, _Reader, dashboard_tiles, mark_named_sources
-from flowfile_core.ai.data_rule import names_any
+from flowfile_core.ai.context.page import (
+    _description,
+    _name,
+    _Reader,
+    dashboard_tiles,
+    mark_named_sources,
+    names_whole,
+)
+from flowfile_core.ai.data_rule import names_any, withheld_for
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +64,11 @@ LOCAL_MAX_TABLES = 6
 LOCAL_MAX_COLUMNS = 6
 LOCAL_MAX_METRICS = 3
 LOCAL_MAX_SCHEMAS = 12
+MAX_NAMES_PER_SCHEMA = 40
+MAX_NAME_CHARS = 3_000
+LOCAL_MAX_NAMES_PER_SCHEMA = 12
+LOCAL_MAX_NAME_CHARS = 700
+MIN_NAME_WORD = 3
 KEPT_BACK = "kept back from AI"
 _SEARCHED = ["dataset", "field", "metric"]
 _METRIC_PARTS = ["description", "expression", "filter", "time_column"]
@@ -97,22 +118,29 @@ class Offered:
 
 @dataclass
 class Candidates:
-    """The tables a menu is made from, the ids among them near the question, the place those came from, and how many
-    readable tables each namespace holds."""
+    """The tables a menu is made from, the ids among them near the question, the place those came from, how many
+    readable tables each namespace holds, and those readable tables themselves by namespace id (columns not read).
+    ``by_name`` and ``beside``: the ids among the tables placed for a name the question holds, and as another table of
+    an open flow's schemas."""
 
     tables: list[TableSource] = field(default_factory=list)
     near_ids: set[int] = field(default_factory=set)
     place: dict[str, str] | None = None
     counts: dict[int, int] = field(default_factory=dict)
+    named: dict[int, list[TableSource]] = field(default_factory=dict)
+    by_name: set[int] = field(default_factory=set)
+    beside: set[int] = field(default_factory=set)
 
 
 def candidate_tables(
     db: Any, user: Any, question: str, *, limit: int, near: Near | None = None, earlier: Sequence[str] = ()
 ) -> Candidates:
     """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
-    those the ledger's search finds for ``question``, then those it finds for each of ``earlier`` (the person's own
-    earlier messages, newest first), then by most recent update, cut at ``limit``; with the ids of those near, where
-    they came from, and the readable tables per namespace id."""
+    those ``question`` names (:func:`_name_rank`), then those the ledger's search finds for ``question`` and then
+    for each of ``earlier`` (the person's own earlier messages, newest first), taking turns with the other tables of
+    the schemas the open flow's Catalog Readers read, so neither crowds the other out, then by most recent update, cut
+    at ``limit``; with the ids of those near (the first tier only), where they came from, and the readable tables per
+    namespace id, counted and listed."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -132,29 +160,77 @@ def candidate_tables(
     by_key = {format_full_name(paths[row.namespace_id], row.name): row for row in rows}
     found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
     said = [key for text in earlier for key in _searched(db, user, access, text, 3 * limit) if key in by_key]
-    first, place = _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None)
-    keys = sorted(dict.fromkeys([*found, *said, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
+    first, place, beside = (
+        _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None, set())
+    )
+    words = _question_words(question)
+    held = {key: _name_rank(row.name, words) for key, row in by_key.items()}
+    keys = list(dict.fromkeys([*found, *said, *by_key]))
+    turn = {key: 2 * i for i, key in enumerate(dict.fromkeys([*found, *said]))}
+    turn |= {key: 2 * i + 1 for i, key in enumerate(k for k in keys if by_key[k].id in beside)}
+
+    def rank(key: str) -> tuple[int, int, bool]:
+        if by_key[key].id in first:
+            return (0, 0, False)
+        if held[key][0]:
+            return (1, *held[key])
+        return (2, turn[key], False) if key in turn else (3, 0, False)
+
+    keys = sorted(keys, key=rank)[:limit]
+    by_name = {by_key[k].id for k in keys if held[k][0] and by_key[k].id not in first}
+    nearby = {by_key[k].id for k in keys if by_key[k].id in beside and not held[k][0]}
     tables = [
         TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
         for k in keys
     ]
     counts: dict[int, int] = {}
+    named: dict[int, list[TableSource]] = {}
     for row in rows:
         counts[row.namespace_id] = counts.get(row.namespace_id, 0) + 1
-    return Candidates(tables, first, place, counts)
+        key = format_full_name(paths[row.namespace_id], row.name)
+        named.setdefault(row.namespace_id, []).append(TableSource(row.id, row.name, key, row.namespace_id))
+    return Candidates(tables, first, place, counts, named, by_name, nearby)
+
+
+def _folded(word: str) -> str:
+    """A word as the name rule compares it: in lower case, a plural folded ("ies" to "y", else one trailing "s")."""
+    word = word.lower()
+    if len(word) > 3 and word.endswith("ies"):
+        return word[:-3] + "y"
+    return word[:-1] if word.endswith("s") else word
+
+
+def _question_words(question: str) -> set[str]:
+    """The question's words as the name rule reads them: glosslayer's own content words, folded, each at least
+    ``MIN_NAME_WORD`` letters."""
+    from glosslayer.search_index import content_tokens
+
+    return {word for word in map(_folded, content_tokens(question)) if len(word) >= MIN_NAME_WORD}
+
+
+def _name_rank(name: str, words: set[str]) -> tuple[int, bool]:
+    """How the question's ``words`` name a table, as a sort key: minus how many words of the name, split at
+    underscores and folded as the question's are (each at least ``MIN_NAME_WORD`` letters), are among them, so a name
+    holding more of the question comes first, then whether some word of the name is not, so on a tie a whole name
+    comes before a part of one. The first is 0 when the question holds no word of the name."""
+    parts = {part for part in map(_folded, name.split("_")) if len(part) >= MIN_NAME_WORD}
+    held = len(parts & words)
+    return (-held, held < len(parts))
 
 
 def _near_ids(
     db: Any, user: Any, access: Any, near: Near, rows: list[Any], parents: dict[int, int | None]
-) -> tuple[set[int], dict[str, str] | None]:
+) -> tuple[set[int], dict[str, str] | None, set[int]]:
     """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
     catalog) when the person may see it, the tables the chart, KPI and table tiles of its dashboard read, each read
     as the person, and the tables their open flow reads; none for what they may not read, what is gone or a stored
-    layout that no longer reads. With them the first place that gave any, as ``{kind, name}``."""
+    layout that no longer reads. With them the first place that gave any, as ``{kind, name}``, and the ids among
+    ``rows`` of the other tables in the schemas of the tables the open flow reads, the second tier."""
     from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.database.models import CatalogNamespace
 
     ids: set[int] = set()
+    beside: set[int] = set()
     places: list[dict[str, str]] = []
 
     def add(found: set[int], kind: str, name: str | None) -> None:
@@ -169,7 +245,10 @@ def _near_ids(
         if namespace is not None:
             add(found, "catalog" if namespace.level == 0 else "schema", namespace.name)
     if near.flow_id is not None:
-        add(*_flow_ids(db, user, near.flow_id, rows))
+        flow_read, kind, name = _flow_ids(db, user, near.flow_id, rows)
+        add(flow_read, kind, name)
+        schemas = {r.namespace_id for r in rows if r.id in flow_read}
+        beside = {r.id for r in rows if r.namespace_id in schemas}
     if near.dashboard_id is not None and near.dashboard_id > 0:
         user_id = getattr(user, "id", None)
         service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
@@ -180,7 +259,7 @@ def _near_ids(
             tiles, dashboard = [], None
         read = {tile.table_id for tile in tiles if tile.table_id is not None}
         add(read, "dashboard", getattr(dashboard, "name", None))
-    return ids, (places[0] if places else None)
+    return ids, (places[0] if places else None), beside - ids
 
 
 def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> tuple[set[int], str, str | None]:
@@ -291,17 +370,31 @@ def _descriptions(db: Any, user: Any, tables: list[TableSource]) -> dict[int, st
 @dataclass
 class CatalogBlock:
     """The ``## The catalog`` message and what it sent: one ``Sent`` source per listed table, the facts counted
-    (``descriptions``, ``metrics`` by name, ``kept_back``) and where it looked first for tables."""
+    (``descriptions``, ``metrics`` by name, ``kept_back``) and where it looked first for tables. ``names_only``: the
+    tables named on a ``tables:`` line and not listed with their columns, none the request already sent."""
 
     text: str
     sources: list[dict[str, Any]] = field(default_factory=list)
     facts: dict[str, Any] = field(default_factory=dict)
     looked_first: dict[str, str] | None = None
+    names_only: list[TableSource] = field(default_factory=list)
 
-    def mark_named(self, text: str) -> None:
+    def mark_named(self, text: str) -> list[dict[str, Any]]:
         """Mark ``chosen`` each listed table ``text`` names by its qualified name as a whole name, never as the start
-        of a longer one: ``shop.sales.orders`` is not named by ``shop.sales.orders_by_day``."""
+        of a longer one: ``shop.sales.orders`` is not named by ``shop.sales.orders_by_day``. Each table of
+        ``names_only`` it names so gets a source of its own, ``offered`` and ``chosen`` with its catalog ``id`` and no
+        column sent; those are added to ``sources`` and answered, for the caller to add to what was sent."""
+        from flowfile_core.ai.chart_routes import table_source
+
         mark_named_sources(self.sources, text, "chosen")
+        named = [t for t in self.names_only if t.qualified_name and names_whole(t.qualified_name, text)]
+        self.names_only = [t for t in self.names_only if t not in named]
+        added = [
+            {**table_source(t.qualified_name or t.name, 0, 0), "offered": True, "chosen": True, "id": t.id}
+            for t in named
+        ]
+        self.sources += added
+        return added
 
 
 @dataclass
@@ -311,6 +404,7 @@ class _Overview:
     catalogs: int
     schemas: int
     kept_back: int
+    named: list[TableSource] = field(default_factory=list)
 
 
 @dataclass
@@ -333,13 +427,24 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def _overview(reader: _Reader, counts: dict[int, int], cap: int) -> _Overview:
+def _overview(
+    reader: _Reader,
+    counts: dict[int, int],
+    cap: int,
+    named: Mapping[int, list[TableSource]],
+    withheld: Any,
+    names_cap: tuple[int, int],
+) -> _Overview:
     """Each catalog the person may see, reads a table in or sees a schema of (as the catalog tree keeps it), those
     holding readable tables first: a line for the catalog, one per schema holding readable tables with how many (most
     first), and one naming the schemas they may see that hold none, at most ``cap`` schemas in all. Catalogs kept
     elsewhere and their schemas are left out. A description goes only for a namespace the person may see, when it
     names no kept-back column of any table under the catalogs shown, those they may not read included
-    (:meth:`_Reader.kept`, one ``withheld_for`` call); a metric is checked against the same names."""
+    (:meth:`_Reader.kept`, one ``withheld_for`` call); a metric is checked against the same names.
+
+    Under the line of a namespace holding readable tables (``named``) a ``tables:`` line names them, sorted by name,
+    each as the list of tables writes a table's name, those ``withheld`` keeps back whole left out, at most
+    ``names_cap[0]`` per namespace and ``names_cap[1]`` characters in all, then how many more."""
     from flowfile_core.database.models import CatalogNamespace, CatalogTable
 
     db = reader.db
@@ -381,10 +486,31 @@ def _overview(reader: _Reader, counts: dict[int, int], cap: int) -> _Overview:
             return ""
         return f": {text}"
 
+    per_namespace, room = names_cap
+    written: list[TableSource] = []
+
+    def names(ns: Any) -> list[str]:
+        nonlocal room
+        tables = sorted(
+            (t for t in named.get(ns.id, []) if not withheld.whole_table(t.id)), key=lambda t: t.name.casefold()
+        )
+        if not tables:
+            return []
+        said: list[TableSource] = []
+        for t in tables[:per_namespace]:
+            if len(t.name) + 2 > room:
+                break
+            room -= len(t.name) + 2
+            said.append(t)
+        written.extend(said)
+        more = [f"… ({len(tables) - len(said)} more)"] if len(tables) > len(said) else []
+        return ["  tables: " + ", ".join([*(t.name for t in said), *more])]
+
     lines: list[str] = []
     listed = hidden = 0
     for cat, schemas, _total in shown:
         lines.append(f"Catalog {cat.name}{described(cat)}")
+        lines += names(cat)
         empty: list[str] = []
         for schema in sorted(schemas, key=lambda s: (-held(s), s.name.casefold())):
             if listed >= cap:
@@ -393,6 +519,7 @@ def _overview(reader: _Reader, counts: dict[int, int], cap: int) -> _Overview:
             listed += 1
             if held(schema):
                 lines.append(f"- {schema.name} ({_plural(held(schema), 'table')}){described(schema)}")
+                lines += names(schema)
             else:
                 empty.append(schema.name)
         if empty:
@@ -400,7 +527,7 @@ def _overview(reader: _Reader, counts: dict[int, int], cap: int) -> _Overview:
     if hidden:
         lines.append(f"{_plural(hidden, 'more schema')} not listed.")
     holding = sum(1 for _cat, schemas, _total in shown for schema in schemas if held(schema))
-    return _Overview(lines, kept, sum(1 for entry in shown if entry[2]), holding, left_out)
+    return _Overview(lines, kept, sum(1 for entry in shown if entry[2]), holding, left_out, written)
 
 
 def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int) -> _Metrics:
@@ -496,7 +623,9 @@ def describe(
     messages, newest first), with the on-device caps when ``local``. ``sent_tables``: the sources of the tables the
     chat was just about that this request already sent, by catalog id; a listed table among them shares that entry,
     marked ``offered`` (and ``near``) as every listed table is, so the reply's marks land on one source and the tables
-    looked through count it, and its description is not counted again."""
+    looked through count it, and its description is not counted again. What is kept from AI is read once for every
+    readable table, for the tables listed and the ``tables:`` lines; every readable table kept back whole is counted
+    in the line that says so."""
     from flowfile_core.ai.chart_routes import table_source
     from flowfile_core.catalog.semantic.service import maybe_sync
 
@@ -506,11 +635,14 @@ def describe(
         if local
         else (MAX_TABLES, MAX_COLUMNS, MAX_METRICS, MAX_SCHEMAS)
     )
+    names_cap = (LOCAL_MAX_NAMES_PER_SCHEMA, LOCAL_MAX_NAME_CHARS) if local else (MAX_NAMES_PER_SCHEMA, MAX_NAME_CHARS)
     maybe_sync()
     found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier)
-    offered = _offered(db, user, found.tables, columns, found.near_ids)
+    readable = [t.id for listed_here in found.named.values() for t in listed_here]
+    withheld = withheld_for(db, readable)
+    offered = _offered(db, user, found.tables, columns, found.near_ids, withheld)
     reader = _Reader(db, user, values=False)
-    overview = _overview(reader, found.counts, schemas)
+    overview = _overview(reader, found.counts, schemas, found.named, withheld, names_cap)
     listed = _listed_metrics(reader, offered, overview.kept, metrics)
     total = sum(found.counts.values())
     place = found.place if any(o.near for o in offered) else None
@@ -529,6 +661,10 @@ def describe(
         lines += ["", *overview.lines]
     if offered:
         how = _how_chosen(place, overview.kept)
+        if any(o.table.id in found.by_name for o in offered):
+            how += "; a table whose name holds words of the question comes before those the search finds"
+        if any(o.table.id in found.beside for o in offered):
+            how += "; the other tables of the schemas the open flow reads take turns with those the search finds"
         lines += ["", f"Tables that may fit the question ({len(offered)} of {total}: {how}):"]
     sources = []
     for o in offered:
@@ -548,7 +684,7 @@ def describe(
             sources.append(sent_tables[o.table.id])
             continue
         sources.append({**table_source(name, len(o.columns), o.kept), **marks, "id": o.table.id})
-    whole = len(found.tables) - len(offered)
+    whole = sum(1 for table_id in readable if withheld.whole_table(table_id))
     if whole:
         lines.append(f"{_plural(whole, 'more table')} {'is' if whole == 1 else 'are'} {KEPT_BACK} and not listed.")
     facts = {
@@ -556,11 +692,13 @@ def describe(
         "metrics": listed.names,
         "kept_back": sum(1 for o in offered if o.description_kept) + overview.kept_back + listed.kept_back,
     }
+    detailed = {o.table.id for o in offered}
     return CatalogBlock(
         text="\n".join(lines).strip(),
         sources=sources,
         facts={key: value for key, value in facts.items() if value},
         looked_first=place,
+        names_only=[t for t in overview.named if t.id not in detailed and t.id not in sent_tables],
     )
 
 

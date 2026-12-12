@@ -292,6 +292,16 @@ def test_the_prompt_sends_flow_statements_to_build_value_questions_to_data_and_c
     assert "Reply with the full reply shape, with profile. No prose outside the JSON." in prompt
 
 
+def test_the_catalog_rule_sends_a_question_for_the_data_a_table_goes_with_to_the_catalog_and_keeps_its_lines() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    rule = prompt[prompt.index("CATALOG RULE") : prompt.index("DASHBOARD RULE")]
+    assert "a question for the other tables or data that a table of the open flow, a selected step" in rule
+    assert 'user: "what else could this be combined with?"' in rule
+    # the lines it wins over and stays beside are still there
+    assert "  - a question about the open flow, its steps or the tables it reads is 'chat'.\n" in rule
+    assert "is not 'catalog' on any page, also when it asks how they relate, join or differ" in rule
+
+
 # Failure modes
 
 

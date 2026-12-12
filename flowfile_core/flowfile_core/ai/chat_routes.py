@@ -301,13 +301,14 @@ def _add_catalog_sent(sent: Sent, catalog: CatalogBlock | None) -> None:
 def _marks_named(sent: Sent, catalog: CatalogBlock | None) -> Callable[[str], None]:
     """The stream's ``on_text``: in one pass over the whole reply, ``named`` on each table the chat was about
     (``followed``) that the reply names by its full name as a whole name, and ``chosen`` on each table the catalog
-    listed that it names (:meth:`CatalogBlock.mark_named`); a source the two blocks share gets both."""
+    listed that it names (:meth:`CatalogBlock.mark_named`); a source the two blocks share gets both. A table the
+    catalog only named on a ``tables:`` line that the reply names so is added to ``sent`` as a chosen source."""
     followed = [s for s in sent.sources if s.get("followed")]
 
     def mark(text: str) -> None:
         mark_named_sources(followed, text, "named")
         if catalog is not None:
-            catalog.mark_named(text)
+            sent.sources = [*sent.sources, *catalog.mark_named(text)]
 
     return mark
 
