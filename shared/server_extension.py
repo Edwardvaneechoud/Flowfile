@@ -12,7 +12,7 @@ The module defines the hooks it needs and no others (``HOOKS``):
 - ``before_serving(service, host, port, app)``: the last step before the server takes requests; it answers the
   socket to serve on when it bound one, else ``None``, and closes that socket itself when it stops the start.
 - ``serving(service, port, app)``: starts what runs while serving and answers a callable that stops it, or ``None``.
-- ``routers(service)``: ``(router, prefix)`` pairs to mount.
+- ``routers(service)``: ``(router, prefix)`` pairs to mount, asked by core and by a worker that serves alone.
 - ``identity()``: this server as a controller knows it, an ``Identity``, or ``None``.
 - ``sign_in_method()``: how people sign in here, as ``GET /auth/sign_in_method`` answers it.
 - ``password_refusal()``: the sentence that refuses a password sign-in, or ``None``.
