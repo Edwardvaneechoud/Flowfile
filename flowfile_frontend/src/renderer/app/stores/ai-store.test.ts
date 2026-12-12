@@ -161,7 +161,10 @@ vi.mock("./flow-store", () => ({
   useFlowStore: () => mockSymbols.flowStoreState,
 }));
 
-vi.mock("./ai-store-persistence", () => ({
+vi.mock("./ai-store-persistence", async () => ({
+  storedMessages: (
+    await vi.importActual<typeof import("./ai-store-persistence")>("./ai-store-persistence")
+  ).storedMessages,
   highestPersistedMessageId: () => 0,
   loadPersistedAiState: mockSymbols.loadPersistedAiState,
   persistAiState: mockSymbols.persistAiState,
@@ -733,22 +736,26 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
   });
 
-  // Every ask ends without an answer, its task holding the question as it was asked.
+  // Every ask ends without an answer, its task holding the question and the tables as it was asked;
+  // one that had to find its tables found none.
   const askNeverAnswered = (): void => {
-    const asked: Record<string, string> = {};
+    const asked: Record<string, { question: string; table_ids: number[] }> = {};
     let started = 0;
-    mockSymbols.assistantAsk.mockImplementation(async (body: { question: string }) => {
-      const id = `t${++started}`;
-      asked[id] = body.question;
-      return { id, status: "queued" };
-    });
+    mockSymbols.assistantAsk.mockImplementation(
+      async (body: { question: string; table_ids: number[] }) => {
+        const id = `t${++started}`;
+        asked[id] = body;
+        return { id, status: "queued" };
+      },
+    );
     mockSymbols.assistantTask.mockImplementation(
       async (id: string) =>
         ({
           ...answered(id),
           outcome: "abstain",
           sentence: null,
-          question: asked[id],
+          question: asked[id].question,
+          tables: asked[id].table_ids.map((table_id) => ({ table_id, name: `shop.t${table_id}` })),
         }) as AssistantTask,
     );
   };
@@ -854,7 +861,53 @@ describe("useAiStore - a data question asks the data", () => {
     await store.sendMessage("try again");
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
       question: "Which region sold the most?\ntry again",
+      table_ids: [8],
       follows: null,
+      find_tables: false,
+    });
+  });
+
+  it("asks a follow-up over the tables a card that ended without an answer was asked over, shown as chips", async () => {
+    mockSymbols.desktop.on = true;
+    askNeverAnswered();
+    const store = _withProvider();
+    store.setPageContext([TABLE_CHIP, { ...TABLE_CHIP, key: "ref:table:9", id: "9" }]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Who is our best customer?");
+    store.setPageContext([]);
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:7", "follow:table:9"]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("by revenue");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "Who is our best customer?\nby revenue",
+      files: [],
+      table_ids: [7, 9],
+      follows: null,
+      find_tables: false,
+    });
+  });
+
+  it("finds the tables again for a follow-up of a card its own tables could not answer", async () => {
+    mockSymbols.desktop.on = true;
+    askNeverAnswered();
+    const never = mockSymbols.assistantTask.getMockImplementation()!;
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => ({
+      ...(await never(id)),
+      reason: "model_cannot",
+    }));
+    const store = _withProvider();
+    store.setPageContext([TABLE_CHIP]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
+    await store.sendMessage("Who is our best customer?");
+    store.setPageContext([]);
+    expect(store.followChips).toEqual([]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("use the customers table for the names");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
+      question: "Who is our best customer?\nuse the customers table for the names",
+      table_ids: [],
       find_tables: true,
     });
   });
@@ -1928,6 +1981,142 @@ describe("useAiStore - an agent run's ending outlives its events", () => {
   });
 });
 
+describe("useAiStore - opening a card's flow takes the conversation along", () => {
+  // The catalog page, so the unscoped trail is shown.
+  const onCatalog = () => {
+    mockSymbols.persistAiState.mockClear();
+    const where = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    const app = createApp({});
+    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    return { store, where };
+  };
+  const conversation = (): ChatMessage[] => [
+    { id: 1, createdAt: 1, role: "user", content: "Which tables hold sales?" },
+    {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "shop.sales.orders holds them.",
+      typedReply: true,
+      sent: { level: "structure", sources: [], facts: {}, calls: [] },
+    },
+    { id: 3, createdAt: 3, role: "user", content: "What were the sales last year?" },
+    { id: 4, createdAt: 4, role: "assistant", content: "", askTaskId: "t1" },
+  ];
+  const writtenFor = (flowId: number) =>
+    mockSymbols.persistAiState.mock.calls.filter(([, , id]) => id === flowId);
+
+  it("gives a flow with no trail yet the conversation, once, and later requests there carry it", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const { store, where } = onCatalog();
+    useAssistantAskStore().putTask({
+      id: "t1",
+      kind: "ask",
+      status: "done",
+      outcome: "answer",
+      question: "What were the sales last year?",
+      sentence: "Sales were 5,817.25.",
+      tables: [{ table_id: 7, name: "shop.sales.orders" }],
+    } as unknown as AssistantTask);
+    store.messages = conversation();
+
+    store.carryToFlow("t1", 42);
+    const written = writtenFor(42);
+    expect(written).toHaveLength(1);
+    const carried = written[0][0].messages as ChatMessage[];
+    expect(carried.map((m) => [m.role, m.content, m.askTaskId])).toEqual([
+      ["user", "Which tables hold sales?", undefined],
+      ["assistant", "shop.sales.orders holds them.", undefined],
+      ["user", "What were the sales last year?", undefined],
+      ["assistant", "", "t1"],
+    ]);
+    // stored as a trail stores them, the card showing no question twice; the catalog keeps its own
+    expect(carried[1]).not.toHaveProperty("typedReply");
+    expect(carried[1].sent).toEqual(conversation()[1].sent);
+    expect(carried[3]).not.toHaveProperty("askShowsQuestion");
+    expect(new Set(carried.map((m) => m.id)).size).toBe(4);
+    expect(store.messages).toEqual(conversation());
+
+    mockSymbols.loadPersistedAiState.mockImplementation(((_storage: unknown, flowId: number) =>
+      flowId === 42 ? { messages: carried, agentModeAccepted: null } : { messages: [] }) as never);
+    store.carryToFlow("t1", 42);
+    expect(writtenFor(42)).toHaveLength(1);
+
+    // in the Designer the flow's trail is the conversation, and a request there carries it
+    mockSymbols.flowStoreState.flowId = 42;
+    where.name = "designer";
+    expect(store.messages.map((m) => m.content)).toEqual(carried.map((m) => m.content));
+    useAiSettingsStore().setShareData(false);
+    await store.sendMessage("And the year before?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].messages).toEqual([
+      { role: "user", content: "Which tables hold sales?" },
+      { role: "assistant", content: "shop.sales.orders holds them." },
+      { role: "user", content: "What were the sales last year?" },
+      { role: "assistant", content: "I answered that from shop.sales.orders." },
+      { role: "user", content: "And the year before?" },
+    ]);
+  });
+
+  it("adds only the card to a flow whose trail already holds a message", () => {
+    const { store } = onCatalog();
+    const before = { id: 9, createdAt: 9, role: "user", content: "Add a filter" };
+    mockSymbols.loadPersistedAiState.mockImplementation(((_storage: unknown, flowId: number) =>
+      flowId === 42 ? { messages: [before], agentModeAccepted: null } : { messages: [] }) as never);
+    store.messages = conversation();
+
+    store.carryToFlow("t1", 42);
+    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
+    expect(carried).toHaveLength(2);
+    expect(carried[0]).toEqual(before);
+    expect(carried[1]).toMatchObject({ askTaskId: "t1", askShowsQuestion: true });
+  });
+
+  it("leaves a question still being answered, with its pending answer, behind", () => {
+    const { store } = onCatalog();
+    store.messages = [
+      ...conversation(),
+      { id: 5, createdAt: 5, role: "user", content: "And per region?" },
+      { id: 6, createdAt: 6, role: "assistant", content: "", pending: true, askTaskId: null },
+    ];
+
+    store.carryToFlow("t1", 42);
+    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
+    expect(carried.map((m) => m.content)).toEqual(conversation().map((m) => m.content));
+  });
+
+  it("carries the conversation for a checked answer opened under a card, that answer last", () => {
+    const { store } = onCatalog();
+    store.messages = conversation();
+
+    store.carryToFlow("t9", 42, "t1");
+    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
+    expect(carried.map((m) => m.askTaskId)).toEqual([undefined, undefined, undefined, "t1", "t9"]);
+    expect(carried[4]).toMatchObject({ askShowsQuestion: true });
+  });
+
+  it("carries a reply without its record or verdict, which stay where it was written", () => {
+    const { store } = onCatalog();
+    const judged = conversation();
+    judged[1] = { ...judged[1], recordId: "r-2", verdict: "right", verdictNote: "spot on" };
+    store.messages = judged;
+
+    store.carryToFlow("t1", 42);
+    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
+    expect(carried[1].content).toBe("shop.sales.orders holds them.");
+    expect(carried[1]).not.toHaveProperty("recordId");
+    expect(carried[1]).not.toHaveProperty("verdict");
+    expect(carried[1]).not.toHaveProperty("verdictNote");
+    expect(store.messages[1]).toMatchObject({ recordId: "r-2", verdict: "right" });
+  });
+});
+
 describe("useAiStore - in a flow a question about the data adds the steps", () => {
   const dataRoute = (opts: { verdict?: "ask" | "chat"; follow?: boolean } = {}) => ({
     verdict: opts.verdict ?? "ask",
@@ -2119,6 +2308,31 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
     expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
       files: ["/data/rates.csv"],
+      find_tables: false,
+    });
+  });
+
+  it("asks a follow-up of a card that ended without an answer over the tables its chips show", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t2", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    useAssistantAskStore().putTask({
+      ...answered("t1"),
+      status: "failed",
+      outcome: null,
+      sentence: null,
+      reason: "worker_unreachable",
+    } as unknown as AssistantTask);
+    store.messages = [{ id: 1, createdAt: 1, role: "assistant", content: "", askTaskId: "t1" }];
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:29"]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ follow: true }));
+    await store.sendMessage("try again for 2024");
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [29],
+      follows: null,
       find_tables: false,
     });
   });
@@ -2662,6 +2876,225 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
 
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(4);
     expect(catalogSent()).toEqual([true, false, "left out", false, "left out"]);
+  });
+
+  it("keeps the chat to the tables the reply above chose, until their chips are removed", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const table = (id: number, name: string, chosen: boolean) => ({
+      name,
+      kind: "table" as const,
+      columns: 3,
+      rows_sampled: 0,
+      columns_kept_back: 0,
+      id,
+      offered: true,
+      chosen,
+    });
+    const trail = (): ChatMessage[] => [
+      { id: 1, createdAt: 1, role: "user", content: "What data is there about sales?" },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: "Samples.sales_analytics.sales and Samples.sales_analytics.sales_by_region.",
+        sent: {
+          level: "structure",
+          sources: [
+            table(4, "Samples.sales_analytics.sales", true),
+            table(5, "Samples.sales_analytics.sales_by_region", true),
+            table(6, "Samples.fx.rates", false),
+          ],
+          facts: {},
+          calls: [],
+        },
+      },
+    ];
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = trail();
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("How do those sources align?");
+    expect(mockSymbols.streamChat.mock.calls[0][0]).toMatchObject({
+      follow_tables: [4, 5],
+      catalog: false,
+    });
+
+    store.messages = trail();
+    store.stopFollowing();
+    await store.sendMessage("How do those sources align?");
+    expect(mockSymbols.streamChat.mock.calls[1][0]).not.toHaveProperty("follow_tables");
+  });
+
+  const source = (id: number, marks: Record<string, boolean>) => ({
+    name: `Samples.tpch.t${id}`,
+    kind: "table" as const,
+    columns: 3,
+    rows_sampled: 0,
+    columns_kept_back: 0,
+    id,
+    ...marks,
+  });
+  const reply = (id: number, sources: ReturnType<typeof source>[]): ChatMessage => ({
+    id,
+    createdAt: id,
+    role: "assistant",
+    content: "A reply.",
+    sent: { level: "structure", sources, facts: {}, calls: [] },
+  });
+
+  it("keeps of the tables a reply was given only those it named, beside the catalog tables it chose", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "What parts are available?" },
+      reply(2, [
+        source(4, { followed: true, named: true }),
+        source(5, { followed: true }),
+        source(8, { offered: true, chosen: true }),
+        source(9, { offered: true }),
+      ]),
+    ];
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("How many parts are there?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].follow_tables).toEqual([4, 8]);
+  });
+
+  it("reads the tables of the reply before one that named none of the tables it was given", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "What data is there about sales?" },
+      reply(2, [
+        source(4, { offered: true, chosen: true }),
+        source(5, { offered: true, chosen: true }),
+      ]),
+      { id: 3, createdAt: 3, role: "user", content: "Thanks, what else can you do?" },
+      reply(4, [source(6, { followed: true }), source(7, { followed: true })]),
+    ];
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("How do those sources align?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].follow_tables).toEqual([4, 5]);
+  });
+
+  it("keeps the chat to the card's tables when no reply names any, but not those the page names, nor in a flow", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    useAssistantAskStore().putTask({
+      id: "t1",
+      kind: "ask",
+      status: "done",
+      outcome: "answer",
+      question: "Who is our best customer?",
+      sentence: "Customer 12 is.",
+      tables: [
+        { table_id: 7, name: "shop.sales" },
+        { table_id: 9, name: "shop.customers" },
+      ],
+    } as unknown as AssistantTask);
+    const trail = (): ChatMessage[] => [
+      { id: 1, createdAt: 1, role: "assistant", content: "", askTaskId: "t1" },
+      { id: 2, createdAt: 2, role: "user", content: "What does that mean?" },
+      { id: 3, createdAt: 3, role: "assistant", content: "It ranks customers by revenue." },
+    ];
+    store.setPageContext([
+      { kind: "ref", key: "ref:table:9", label: "customers", refKind: "table", id: "9" },
+    ]);
+    store.messages = trail();
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("How do those tables align?");
+    expect(mockSymbols.streamChat.mock.calls[0][0].follow_tables).toEqual([7]);
+
+    // with the flow chip the chat is about the flow
+    store.setPageContext(FLOW_CONTEXT);
+    store.messages = trail();
+    await store.sendMessage("What does the group_by step do?");
+    expect(mockSymbols.streamChat.mock.calls[1][0]).not.toHaveProperty("follow_tables");
+  });
+
+  it("holds a card's tables under a reply that named none of them, as chips a follow-up reads and a removal ends", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const card = {
+      id: "t1",
+      kind: "ask",
+      status: "done",
+      outcome: "answer",
+      question: "Who is our best customer?",
+      sentence: "Customer 12 is.",
+      tables: [
+        { table_id: 7, name: "shop.sales" },
+        { table_id: 9, name: "shop.customers" },
+      ],
+    } as unknown as AssistantTask;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t2", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => ({ ...card, id }));
+    const store = _withProvider();
+    useAssistantAskStore().putTask(card);
+    store.setPageContext([]);
+    const trail = (): ChatMessage[] => [
+      { id: 1, createdAt: 1, role: "assistant", content: "", askTaskId: "t1" },
+      { id: 2, createdAt: 2, role: "user", content: "What does that mean?" },
+      reply(3, [source(7, { followed: true }), source(9, { followed: true })]),
+    ];
+    store.messages = trail();
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:7", "follow:table:9"]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(
+      routed({ verdict: "ask", kind: "data", follow: true, dataQuestion: true }),
+    );
+    await store.sendMessage("and how much last year?");
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [7, 9],
+      follows: null,
+      find_tables: false,
+    });
+
+    store.messages = trail();
+    store.stopFollowing();
+    expect(store.followChips).toEqual([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce(routed());
+    await store.sendMessage("What does that mean for sales?");
+    expect(mockSymbols.streamChat.mock.calls[0][0]).not.toHaveProperty("follow_tables");
+  });
+
+  it("shows the tables the chat is about as chips wherever they are sent, also beside a table in the row", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    store.setPageContext([
+      { kind: "ref", key: "ref:table:9", label: "customers", refKind: "table", id: "9" },
+    ]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "What data is there about sales?" },
+      reply(2, [
+        source(4, { offered: true, chosen: true }),
+        source(5, { offered: true, chosen: true }),
+      ]),
+    ];
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:4", "follow:table:5"]);
+
+    store.stopFollowing();
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("How do those sources align?");
+    expect(mockSymbols.streamChat.mock.calls[0][0]).not.toHaveProperty("follow_tables");
   });
 
   it("marks the reply to a message asking for a dashboard, and no other, and knows the words it answered", async () => {

@@ -76,7 +76,8 @@ class TaskLine(BaseModel):
 class TaskOut(TaskLine):
     """A task as the dock reads it: these keys, and any other its feature keeps in its state. ``sent`` is
     ``record.Sent``'s shape and ``usage`` ``record.Usage``'s; a task written before they were one shape keeps its
-    own."""
+    own. ``options``: other readings of the question the model offered, as requests the person can ask instead; the
+    model's text, like ``model_said``, empty when there are none."""
 
     model_config = ConfigDict(extra="allow", protected_namespaces=())
 
@@ -92,6 +93,7 @@ class TaskOut(TaskLine):
     reason: str | None = None
     next_step: str | None = None
     model_said: dict[str, Any] | None = None
+    options: list[str] = Field(default_factory=list)
     detail: str | None = None
     provider: str | None = None
     model: str | None = None

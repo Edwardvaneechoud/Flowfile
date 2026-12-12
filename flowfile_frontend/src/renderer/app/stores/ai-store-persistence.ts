@@ -383,6 +383,13 @@ export const persistAiSettings = (
   }
 };
 
+/** Messages as a trail stores them and reads them back, each a copy of its own: a card as its task
+ * id, a pending one settled, nothing kept in memory only. */
+export const storedMessages = (messages: ChatMessage[]): ChatMessage[] =>
+  messages
+    .map((m) => sanitizeMessage(JSON.parse(JSON.stringify(m))))
+    .filter((m): m is ChatMessage => m !== null);
+
 export const highestPersistedMessageId = (messages: ChatMessage[]): number => {
   let max = 0;
   for (const m of messages) {

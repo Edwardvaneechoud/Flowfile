@@ -1408,3 +1408,97 @@ def test_an_ask_reads_the_chat_so_far_and_with_values_off_only_the_persons_turns
     assert "- The assistant: I answered that from the data." in prompt
     assert reply not in prompt and "You are welcome." not in prompt
     assert task["sent"]["turns"] == 4
+
+
+CUSTOMER_SALES = pl.DataFrame(
+    {"order_id": [1, 2, 3, 4], "customer_id": [7, 8, 7, 9], "amount": [10.0, 50.0, 30.0, 5.0]}
+)
+CANNOT_SAY = "Best could mean the highest total amount or the most orders."
+
+
+def test_or_lines_are_the_answers_options_kept_on_a_rerun_and_sent_to_no_model_again(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    CUSTOMER_SALES.write_csv(path)
+    best = _py(
+        'by_customer = sales.group_by(["customer_id"]).agg(ff.col("amount").sum().alias("total_amount"))\n'
+        'best = by_customer.sort(["total_amount"], descending=[True]).head(1)\n'
+        "# Assumes: the best customer is the one with the highest total amount\n"
+        "# Or: list customers by how often they ordered\n"
+        "# Or:   list customers by their   biggest single order\n"
+        'answer = best.with_columns(ff.col("customer_id").cast(ff.String).alias("customer_id"))'
+    )
+    options = ["list customers by how often they ordered", "list customers by their biggest single order"]
+    recorder = fake_litellm(monkeypatch, [best, best, best])
+
+    task = _ask(client, question="Who is our best customer?", files=[str(path)], send_values=True)
+
+    assert (task["outcome"], task["reason"], task["options"]) == ("answer", None, options)
+    assert task["sentence"] and [a["text"] for a in task["assumptions"]] == [
+        "the best customer is the one with the highest total amount"
+    ]
+    assert client.post(f"/ai/assistant/tasks/{task['id']}/rerun").json()["options"] == options
+
+    _ask(client, question="and the second best?", files=[str(path)], follows=task["id"], send_values=True)
+    _judged_right(client, task)
+    _ask(client, question="Which customer spent the most?", files=[str(path)], send_values=True)
+
+    follow_up, example = (next(m["content"] for m in call if m["role"] == "user") for call in recorder.calls[1:])
+    assert "Earlier lines:" in follow_up and "by_customer" in follow_up
+    assert "## Worked examples\nQuestion: Who is our best customer?" in example and "by_customer" in example
+    for prompt in (follow_up, example):
+        assert "# Or:" not in prompt and not [o for o in options if o in prompt]
+
+
+def test_a_cannot_answer_block_with_options_abstains_and_lists_them(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    CUSTOMER_SALES.write_csv(path)
+    options = ["Rank customers by total amount", "Rank customers by number of orders"]
+    block = f'{{"answer": "{CANNOT_SAY}", "options": ["{options[0]}", "{options[1]}"]}}'
+    fake_litellm(monkeypatch, [f"```json\n{block}\n```"])
+
+    task = _ask(client, question="Who is our best customer?", files=[str(path)])
+
+    assert (task["outcome"], task["reason"], task["options"]) == ("abstain", "model_cannot", options)
+    assert task["model_said"] == {"text": CANNOT_SAY, "model_written": True}
+
+
+def test_malformed_options_are_dropped_without_failing_the_ask(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    CUSTOMER_SALES.write_csv(path)
+    taken = ask._numbers_in(f"{tmp_path} Int64 Float64")
+    worked_out = next(n for n in range(3, 99) if n not in taken)
+    too_long = "Rank customers " + "by amount " * 12
+    listed = [
+        "42", "null", '"Rank customers by total amount"', '"rank customers  by TOTAL amount."', f'"{too_long}"',
+        f'"Rank the {worked_out} biggest customers"', '"Who is our best customer"',
+    ]  # fmt: skip
+    fake_litellm(
+        monkeypatch,
+        [
+            f'{{"answer": "{CANNOT_SAY}", "options": "Rank customers by total amount"}}',
+            f'{{"answer": "{CANNOT_SAY}", "options": [{", ".join(listed)}]}}',
+        ],
+    )
+
+    not_a_list = _ask(client, question="Who is our best customer?", files=[str(path)])
+    mixed = _ask(client, question="Who is our best customer?", files=[str(path)])
+
+    assert (not_a_list["status"], not_a_list["reason"], not_a_list["options"]) == ("done", "model_cannot", [])
+    assert (mixed["status"], mixed["reason"], mixed["options"]) == (
+        "done",
+        "model_cannot",
+        ["Rank customers by total amount"],
+    )
+
+
+def test_an_option_holding_a_value_of_the_sample_rows_is_dropped(client, monkeypatch, tmp_path):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    kept = "Rank cities by number of sales"
+    block = f'{{"answer": "{CANNOT_SAY}", "options": ["Rank Qorvath against the other cities", "{kept}"]}}'
+    recorder = fake_litellm(monkeypatch, [block])
+
+    task = _ask(client, question="Which city is best?", files=[str(path)], send_values=True)
+
+    assert "Qorvath" in recorder.first_prompt()
+    assert (task["reason"], task["options"]) == ("model_cannot", [kept])

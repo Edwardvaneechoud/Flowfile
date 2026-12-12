@@ -25,7 +25,14 @@ said and the chat has no flow and nothing described on the page) the tables the
 person may read that fit the question go as one more message after that, written
 by :func:`flowfile_core.ai.context.catalog.describe`, with
 ``prompts/chat_catalog.md`` joined onto the system message; the tables the
-reply names by their full names are marked ``chosen`` in what was sent. Every
+reply names by their full names are marked ``chosen`` in what was sent. The
+tables the chat was just about (``follow_tables``, catalog ids the browser sends)
+go as one more message after that, read as a table on the page is by
+:func:`flowfile_core.ai.context.page.describe_tables`, with
+``prompts/chat_follow_tables.md`` joined on, so "those" in the newest question
+reads as them; one the catalog also lists is one source. Their sources are
+marked ``followed``, and those the reply names by their full names ``named``
+too, in the same pass that marks the catalog's. Every
 reply's system message also gets ``prompts/chat_product.md``: what Flowfile has
 and where. A chat with no flow ends its system message with how a reply ends
 there, never with agent mode: where sharing is off and on a model other than the
@@ -47,10 +54,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
@@ -65,7 +73,7 @@ from flowfile_core.ai.context import (
 from flowfile_core.ai.context.builder import _load_prompt
 from flowfile_core.ai.context.catalog import CatalogBlock, Near
 from flowfile_core.ai.context.catalog import describe as describe_catalog
-from flowfile_core.ai.context.page import PageBlock, PageContext, describe
+from flowfile_core.ai.context.page import PageBlock, PageContext, describe, describe_tables, mark_named_sources
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
@@ -79,6 +87,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 KIND = "chat"
+MAX_FOLLOW_TABLES = 6
+EARLIER_SEARCHED = 3
 
 
 _ALLOWED_ROLES: tuple[str, ...] = ("system", "user", "assistant")
@@ -131,6 +141,18 @@ class ChatStreamRequest(BaseModel):
     page: PageContext | None = None
     # None: read the catalog only with no flow and nothing described on the page
     catalog: bool | None = None
+    # catalog table ids of this install the chat was just about
+    follow_tables: list[int] | None = None
+
+    @field_validator("follow_tables", mode="before")
+    @classmethod
+    def _follow_tables(cls, ids: Any) -> list[int] | None:
+        """Positive integer ids, each once, at most :data:`MAX_FOLLOW_TABLES`; anything else is dropped, never a
+        422."""
+        if not isinstance(ids, list):
+            return None
+        kept = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
+        return list(dict.fromkeys(kept))[:MAX_FOLLOW_TABLES]
 
 
 def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
@@ -192,14 +214,19 @@ def _page_messages(page: PageBlock) -> list[Message]:
 
 
 def _turns_with_page(
-    payload: list[ChatMessageInput], page: PageBlock, catalog: CatalogBlock | None = None
+    payload: list[ChatMessageInput],
+    page: PageBlock,
+    catalog: CatalogBlock | None = None,
+    follow: PageBlock | None = None,
 ) -> list[Message]:
-    """The conversation with the page's message, then the catalog's, right before the newest user turn, so "this" in
-    it reads as what is on the page now, whatever the earlier turns were about."""
+    """The conversation with the page's message, then the catalog's, then the tables the chat was just about, right
+    before the newest user turn, so "this" in it reads as what is on the page now and "those" as the tables just
+    named, whatever the earlier turns were about."""
     turns = _to_provider_messages(payload)
     newest = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].role == "user"), len(turns))
     read = [Message(role="user", content=catalog.text)] if catalog is not None else []
-    return [*turns[:newest], *_page_messages(page), *read, *turns[newest:]]
+    followed = _page_messages(follow) if follow is not None else []
+    return [*turns[:newest], *_page_messages(page), *read, *followed, *turns[newest:]]
 
 
 def _reads_catalog(body: ChatStreamRequest, page: PageBlock) -> bool:
@@ -210,11 +237,12 @@ def _reads_catalog(body: ChatStreamRequest, page: PageBlock) -> bool:
 
 
 def _catalog_block(
-    body: ChatStreamRequest, current_user: Any, db: Session, page: PageBlock, local: bool
+    body: ChatStreamRequest, current_user: Any, db: Session, page: PageBlock, local: bool, follow: PageBlock
 ) -> CatalogBlock | None:
     """The catalog as the chat reads it for the newest question, those tables near the page's first schema or
-    dashboard and the open flow first; ``None`` when the chat does not read it, or could not (logged), so the chat
-    still answers."""
+    dashboard and the open flow first, then those the search finds for the question and for the person's own earlier
+    messages, a table the follow block sent sharing that source; ``None`` when the chat does not read it,
+    or could not (logged), so the chat still answers."""
     if not _reads_catalog(body, page):
         return None
     refs = body.page.refs if body.page else []
@@ -223,9 +251,14 @@ def _catalog_block(
         dashboard_id=next((r.id for r in refs if r.kind == "dashboard"), None),
         flow_id=body.flow_id,
     )
-    question = next((m.content for m in reversed(body.messages) if m.role == "user"), "")
+    said = [m.content for m in body.messages if m.role == "user"]
+    question = said[-1] if said else ""
+    earlier = said[-2::-1][:EARLIER_SEARCHED]
+    sent_tables = {s["id"]: s for s in follow.sources if "id" in s}
     try:
-        return describe_catalog(db, current_user, question, near=near, local=local)
+        return describe_catalog(
+            db, current_user, question, near=near, local=local, earlier=earlier, sent_tables=sent_tables
+        )
     except Exception:  # noqa: BLE001
         logger.warning("the catalog was not read for the chat", exc_info=True)
         return None
@@ -233,8 +266,9 @@ def _catalog_block(
 
 def _add_page_sent(sent: Sent, page: PageBlock) -> None:
     """``sent`` with the page's items named, at ``values`` when a row count went, else at least ``structure``, the
-    accepted descriptions that went counted as facts, and how many items were left out."""
-    sent.left_out = page.left_out
+    accepted descriptions that went counted as facts, and how many items were left out. Also for the tables the chat
+    was just about, which ``describe_tables`` reads the same way."""
+    sent.left_out += page.left_out
     if not page.sources:
         return
     sent.sources = [*sent.sources, *page.sources]
@@ -247,11 +281,12 @@ def _add_page_sent(sent: Sent, page: PageBlock) -> None:
 
 
 def _add_catalog_sent(sent: Sent, catalog: CatalogBlock | None) -> None:
-    """``sent`` with the catalog's listed tables (the same entries the reply's marks land on), its facts counted, where
-    it looked first, and at least ``structure``."""
+    """``sent`` with the catalog's listed tables (the same entries the reply's marks land on), each once: one the follow
+    block sent is that entry already. Its facts counted, where it looked first, and at least ``structure``."""
     if catalog is None:
         return
-    sent.sources = [*sent.sources, *catalog.sources]
+    present = {id(s) for s in sent.sources}
+    sent.sources = [*sent.sources, *(s for s in catalog.sources if id(s) not in present)]
     if sent.level == "nothing":
         sent.level = "structure"
     for key, value in catalog.facts.items():
@@ -261,6 +296,20 @@ def _add_catalog_sent(sent: Sent, catalog: CatalogBlock | None) -> None:
             sent.facts[key] = sent.facts.get(key, 0) + value
     if catalog.looked_first is not None:
         sent.looked_first = catalog.looked_first
+
+
+def _marks_named(sent: Sent, catalog: CatalogBlock | None) -> Callable[[str], None]:
+    """The stream's ``on_text``: in one pass over the whole reply, ``named`` on each table the chat was about
+    (``followed``) that the reply names by its full name as a whole name, and ``chosen`` on each table the catalog
+    listed that it names (:meth:`CatalogBlock.mark_named`); a source the two blocks share gets both."""
+    followed = [s for s in sent.sources if s.get("followed")]
+
+    def mark(text: str) -> None:
+        mark_named_sources(followed, text, "named")
+        if catalog is not None:
+            catalog.mark_named(text)
+
+    return mark
 
 
 def _named_nodes(body: ChatStreamRequest, ctx: Any) -> list[int | str]:
@@ -300,7 +349,10 @@ def _build_chat_messages(
     catalog (:func:`_reads_catalog`) its block goes as its own message after the page's,
     ``prompts/chat_catalog.md`` is joined onto the system message, last in a flow chat and before the
     ending without one, and the block is answered too, so the stream can mark the tables the reply
-    names.
+    names. The tables the chat was just about (``body.follow_tables``) the caller may read, those on the
+    page left out, go as one more message after the catalog's, right before the newest user turn, read
+    as a table on the page is, with ``prompts/chat_follow_tables.md`` joined after ``chat_catalog.md``'s
+    place when one was described; each one's source is a given one, as a page table's, marked ``followed``.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
@@ -308,9 +360,12 @@ def _build_chat_messages(
     values = may_send_values(body.send_values, provider_name)
     page = describe(db, current_user, body.page, values=values) if body.page and body.page.refs else PageBlock()
     page_rule = _load_prompt("chat_page") if page.described else ""
-    catalog = _catalog_block(body, current_user, db, page, is_local)
+    on_page = [r.id for r in body.page.refs if r.kind == "table"] if body.page else []
+    follow = describe_tables(db, current_user, body.follow_tables or [], values=values, skip=on_page)
+    catalog = _catalog_block(body, current_user, db, page, is_local, follow)
     product = _load_prompt("chat_product")
     catalog_rule = _load_prompt("chat_catalog") if catalog is not None else ""
+    follow_rule = _load_prompt("chat_follow_tables") if follow.described else ""
 
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
@@ -354,11 +409,11 @@ def _build_chat_messages(
         )
         # where the agent can run, a question needing the data's values names the step that works it out
         flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""
-        parts = (ctx.system, page_rule, flow_rule, product, catalog_rule)
+        parts = (ctx.system, page_rule, flow_rule, product, catalog_rule, follow_rule)
         messages = [
             Message(role="system", content="\n\n".join(part for part in parts if part)),
             Message(role="user", content=ctx.user),
-            *_turns_with_page(body.messages, page, catalog),
+            *_turns_with_page(body.messages, page, catalog, follow),
         ]
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
         sent = flow_sent(
@@ -371,11 +426,16 @@ def _build_chat_messages(
             page_rule or _load_prompt("chat_no_flow"),
             product,
             catalog_rule,
+            follow_rule,
             _no_flow_ending(page_rule, is_local),
         )
         system_prompt = "\n\n".join(part for part in parts if part)
-        messages = [Message(role="system", content=system_prompt), *_turns_with_page(body.messages, page, catalog)]
+        messages = [
+            Message(role="system", content=system_prompt),
+            *_turns_with_page(body.messages, page, catalog, follow),
+        ]
     _add_page_sent(sent, page)
+    _add_page_sent(sent, follow)
     _add_catalog_sent(sent, catalog)
     sent.turns = max(len(body.messages) - 1, 0)
 
@@ -454,7 +514,7 @@ async def chat_stream(
             max_tokens=body.max_tokens,
             opened=opened,
             sent=sent,
-            on_text=catalog.mark_named if catalog is not None else None,
+            on_text=_marks_named(sent, catalog),
         )
     )
 

@@ -243,6 +243,8 @@ export interface AssistantTask {
   metric?: AnswerMetric | null;
   // An answer to the same question the person checked before, offered to run again.
   checked_before?: CheckedBefore | null;
+  // Readings of the question the model offered, in its words; absent or empty when it offered none.
+  options?: string[];
   // How many of the person's checked answers went to the model as examples.
   examples_used?: number;
   // The catalog tables the assistant chose for the question; absent when the person named the sources.

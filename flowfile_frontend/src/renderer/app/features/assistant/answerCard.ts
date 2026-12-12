@@ -1,6 +1,9 @@
 // The words an answer card shows, made from the task alone.
-import type { AssistantTask, ProfileColumn, Verdict } from "../../api/assistant.api";
-import { isSent, type Sent } from "../ai/frame/sentLine";
+import type { AskBody, AssistantTask, ProfileColumn, Verdict } from "../../api/assistant.api";
+import type { AskTable } from "../../stores/assistant-ask-store";
+import type { CatalogTable } from "../../types";
+import { isHubRow } from "../../views/CatalogView/hubRows";
+import { isSent, itemName, type Sent } from "../ai/frame/sentLine";
 import { formatCellValue } from "../../utils/cellFormat";
 import { isNumericDtype } from "../../utils/dtype";
 import { plural } from "../../utils/text";
@@ -206,6 +209,144 @@ export function pickerOrder<T extends { name: string; schemaId: number | null }>
   return [...rows].sort((a, b) => leads(a) - leads(b) || a.name.localeCompare(b.name));
 }
 
+/** A catalog table in a table list, by its full name. */
+export interface ListedTable {
+  table: CatalogTable;
+  name: string;
+  schemaId: number | null;
+}
+
+/**
+ * The rows of a table list, in `pickerOrder`: the catalog tables named catalog.schema.table, leaving
+ * out a hub's, which that hub reads, so the ask on this machine cannot take them.
+ */
+export const listedTables = (tables: CatalogTable[], first: number[]): ListedTable[] =>
+  pickerOrder(
+    tables
+      .filter((table) => !isHubRow(table))
+      .map((table) => ({
+        table,
+        name: table.qualified_name ?? table.full_table_name ?? table.name,
+        schemaId: table.namespace_id,
+      })),
+    first,
+  );
+
+/** A virtual table: a list shows it, but the assistant does not read it. */
+export const isVirtual = (table: Pick<CatalogTable, "table_type">): boolean =>
+  table.table_type === "virtual";
+
+/** A listed table as a pick sends it. */
+export const tablePick = ({ table, name }: ListedTable): AskTable => ({
+  key: `picked:table:${table.id}`,
+  id: table.id,
+  label: name,
+});
+
+// How many tables a card's shrunk table list suggests.
+const SUGGESTED_TABLES = 4;
+
+/** A table a card suggests: the pick, its short name and its full name for the hover. */
+export interface SuggestedTable {
+  pick: AskTable;
+  short: string;
+  name: string;
+}
+
+/** The tables the assistant looked through for a card, by full name, in the order it listed them. */
+export const lookedAt = (task: AssistantTask): string[] =>
+  (sentOf(task)?.sources ?? []).filter((s) => s.kind === "table" && s.offered).map((s) => s.name);
+
+/**
+ * The first tables of a card's list that the card does not hold yet and the assistant reads, those
+ * the assistant looked through for the question (`looked`, by full name) first, in its order.
+ */
+export function suggestedTables(
+  listed: ListedTable[],
+  takenIds: number[],
+  looked: string[] = [],
+): SuggestedTable[] {
+  const rank = (name: string): number => {
+    const at = looked.indexOf(name);
+    return at < 0 ? looked.length : at;
+  };
+  const first = listed
+    .filter(({ table }) => !isVirtual(table) && !takenIds.includes(table.id))
+    .sort((a, b) => rank(a.name) - rank(b.name))
+    .slice(0, SUGGESTED_TABLES);
+  const names = first.map(({ name }) => name);
+  return first.map((row) => ({
+    pick: tablePick(row),
+    short: itemName("table", row.name, names),
+    name: row.name,
+  }));
+}
+
+/**
+ * The model's readings of a question, in its words: on an ask it could not answer because the
+ * question reads more than one way, the ones to choose from (`which`); on an answer, other ways to
+ * read it (`another`). Each with the line the card puts over them.
+ */
+export interface Readings {
+  kind: "which" | "another";
+  label: string;
+  options: string[];
+}
+
+/** The readings a finished ask offers, or null when the model offered none. */
+export function readingsOf(task: AssistantTask): Readings | null {
+  if (task.kind !== "ask" || task.status !== "done") return null;
+  const options = (task.options ?? []).filter((o) => typeof o === "string" && o.trim() !== "");
+  if (options.length === 0) return null;
+  if (task.outcome === "answer") {
+    return { kind: "another", label: "Another way to read it:", options };
+  }
+  if (task.outcome === "abstain" && task.reason === "model_cannot") {
+    return { kind: "which", label: "Which do you mean?", options };
+  }
+  return null;
+}
+
+// The longest question an ask takes (core's `AskIn.question`).
+const ASK_QUESTION_MAX = 2_000;
+
+/**
+ * What a click on a reading asks. A card without an answer asks again over its own files and tables,
+ * with the table picked on it if one was, its question with the reading under it, or the reading
+ * alone when the two pass an ask's length; an answer asks the reading as its follow-up, whose sources
+ * core takes from that answer.
+ */
+export function readingAsk(
+  task: AssistantTask,
+  option: string,
+  pickedTableId: number | null = null,
+): Pick<AskBody, "question" | "files" | "table_ids" | "follows"> {
+  if (task.outcome === "answer") {
+    return { question: option, files: [], table_ids: [], follows: task.id };
+  }
+  const asked = task.question?.trim() ?? "";
+  const fits = asked !== "" && asked.length + 1 + option.length <= ASK_QUESTION_MAX;
+  const { files, table_ids } = sourcesOf(task);
+  return {
+    question: fits ? `${asked}\n${option}` : option,
+    files,
+    table_ids: pickedTableId === null ? table_ids : [...table_ids, pickedTableId],
+  };
+}
+
+/**
+ * Whether a card's readings may be offered: they are the model's words, so when that model saw values,
+ * or what it saw is not known, only where values may go to the model asked now (`valuesMayGo`).
+ */
+export const readingsMayGo = (task: AssistantTask, valuesMayGo: boolean): boolean =>
+  valuesMayGo || (sentOf(task)?.level ?? "values") !== "values";
+
+/** The line that takes the readings' place once one was asked. */
+export function readingAskedLine(kind: Readings["kind"], option: string): string {
+  const said = /[.?!]$/.test(option) ? option : `${option}.`;
+  return kind === "which" ? `Asked again: ${said}` : `Asked: ${said}`;
+}
+
 /** Endings no model reply decided, so there is no reply to judge. */
 const NOT_DECIDED_BY_A_REPLY = new Set([
   "worker_unreachable",
@@ -226,10 +367,15 @@ export const decidedByReply = (task: Pick<AssistantTask, "reason" | "usage">): b
   return !task.reason || !NOT_DECIDED_BY_A_REPLY.has(task.reason);
 };
 
-/** Why there is no answer, in one sentence: core's own, else one for a time-out. */
+/**
+ * Why there is no answer, in one sentence: that the question reads more than one way when the model
+ * asks which, else core's own, else one for a time-out.
+ */
 export const noAnswerText = (task: AssistantTask): string =>
-  task.message ??
-  (task.reason === "timeout" ? "The answer took too long." : "No answer to this question.");
+  readingsOf(task)?.kind === "which"
+    ? "The question can be read in more than one way."
+    : (task.message ??
+      (task.reason === "timeout" ? "The answer took too long." : "No answer to this question."));
 
 /** How many rows of a profiled column are empty, with the share. */
 export function emptyText(column: ProfileColumn, rows: number): string {

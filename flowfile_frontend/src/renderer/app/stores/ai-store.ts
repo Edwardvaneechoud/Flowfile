@@ -28,7 +28,7 @@ import authService from "../services/auth.service";
 import { aiErrorText } from "../features/ai/frame/aiError";
 import { isSent, itemName, type Sent } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
-import { answeredFromNames, keptFlow } from "../features/assistant/answerCard";
+import { answeredFromNames, keptFlow, sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import {
   generateFlow,
@@ -45,6 +45,7 @@ import {
   highestPersistedMessageId,
   loadPersistedAiState,
   persistAiState,
+  storedMessages,
 } from "./ai-store-persistence";
 import {
   ASK_MAX_SOURCES,
@@ -240,6 +241,9 @@ const MAX_PAGE_REFS = 8;
 
 const taskEnded = (task: AssistantTask): boolean =>
   task.status === "done" || task.status === "failed";
+
+// Endings that say a card's own sources could not answer its question.
+const SOURCES_COULD_NOT_ANSWER = new Set(["model_cannot", "source_unreadable", "kept_from_ai"]);
 
 const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
   !!task && task.kind === "ask" && task.status === "done" && task.outcome === "answer";
@@ -494,21 +498,40 @@ export const useAiStore = defineStore("ai", () => {
       (mode.value === "auto" || mode.value === "chat") &&
       settings.requestFor("assistant_ask").provider !== null,
   );
+  /** The catalog tables a card holds for the chat: those it read or was asked over, each with a name;
+   * none when its own sources could not answer it, since a follow-up finds its tables again. */
+  const cardTables = (m: ChatMessage): ReplyTable[] => {
+    const task = m.askTaskId ? asks.tasks[m.askTaskId] : undefined;
+    if (!task?.tables || SOURCES_COULD_NOT_ANSWER.has(task.reason ?? "")) return [];
+    return task.tables.flatMap((t) =>
+      typeof t.table_id === "number" && t.name ? [{ id: t.table_id, name: t.name }] : [],
+    );
+  };
   /** The latest written reply among the trail's last messages that names tables of its own: those it
-   * chose or read, never the menu it only looked through; each once, at most six. A card after it, a
-   * failed one included, ends its hold. */
-  const latestReply = computed<{ id: number; tables: ReplyTable[] } | null>(() => {
-    for (const m of messages.value.slice(-REPLY_TABLES_WITHIN).reverse()) {
-      if (m.askTaskId !== undefined) return null;
+   * chose or read, never the menu it only looked through nor a table it was given as one the chat was
+   * about and did not name; each once, at most six. A card after it, a failed one included, ends its
+   * hold; a card with a message after it holds its own tables (`card`), so a reply that named none of
+   * them reads as that card. */
+  const latestReply = computed<{ id: number; tables: ReplyTable[]; card: boolean } | null>(() => {
+    const recent = messages.value.slice(-REPLY_TABLES_WITHIN).reverse();
+    for (const [at, m] of recent.entries()) {
+      if (m.askTaskId !== undefined) {
+        // the trail's last card shows its own chips
+        const tables = at > 0 ? cardTables(m) : [];
+        return tables.length > 0
+          ? { id: m.id, tables: tables.slice(0, ASK_MAX_SOURCES), card: true }
+          : null;
+      }
       if (m.role !== "assistant" || m.pending || m.agentRunAt !== undefined) continue;
       const tables: ReplyTable[] = [];
       for (const s of m.sent?.sources ?? []) {
         const id = s.id;
         if (s.kind !== "table" || typeof id !== "number" || !Number.isInteger(id)) continue;
-        if (id <= 0 || (s.offered && !s.chosen)) continue;
+        if (id <= 0 || (s.offered && !s.chosen) || (s.followed && !s.named && !s.chosen)) continue;
         if (!tables.some((t) => t.id === id)) tables.push({ id, name: s.name });
       }
-      if (tables.length > 0) return { id: m.id, tables: tables.slice(0, ASK_MAX_SOURCES) };
+      if (tables.length > 0)
+        return { id: m.id, tables: tables.slice(0, ASK_MAX_SOURCES), card: false };
     }
     return null;
   });
@@ -517,8 +540,8 @@ export const useAiStore = defineStore("ai", () => {
   const setRemovedPageTables = (ids: number[]): void => {
     removedPageTables.value = ids;
   };
-  /** The latest reply's tables while they show as chips: no card to follow, no source and no flow chip
-   * in the row; a table whose page chip was removed stays out. */
+  /** The tables of `latestReply` a follow-up ask reads, as its chips show them: no card to follow, no
+   * source and no flow chip in the row; a table whose page chip was removed stays out. */
   const replyFollowTables = computed<ReplyTable[]>(() =>
     followable.value === null &&
     !followOff.value &&
@@ -528,22 +551,47 @@ export const useAiStore = defineStore("ai", () => {
       ? (latestReply.value?.tables ?? []).filter((t) => !removedPageTables.value.includes(t.id))
       : [],
   );
-  // a new reply naming tables brings its chips back, as a new card does
+  /**
+   * The catalog tables the chat was just about, which a written reply reads, wherever it is written:
+   * the latest reply's tables (`latestReply`), else those of the trail's last card. None once the
+   * follow chips were removed, nor while the flow chip is in the row, whose chat is about the flow; a
+   * table whose page chip was removed stays out, as does one the page or the row names already. At
+   * most six, and each shows as a follow chip, the one way to stop it.
+   */
+  const aboutTables = computed<ReplyTable[]>(() => {
+    if (followOff.value || contextFlowId.value !== null) return [];
+    const last = messages.value[messages.value.length - 1];
+    const tables = latestReply.value?.tables ?? (last?.askTaskId ? cardTables(last) : []);
+    const named = chatPage.value.refs.flatMap((r) => (r.kind === "table" ? [r.id] : []));
+    return tables
+      .filter(
+        (t, at) =>
+          Number.isInteger(t.id) &&
+          t.id > 0 &&
+          tables.findIndex((o) => o.id === t.id) === at &&
+          !removedPageTables.value.includes(t.id) &&
+          !named.includes(t.id),
+      )
+      .slice(0, ASK_MAX_SOURCES);
+  });
+  const followTables = computed<number[]>(() => aboutTables.value.map((t) => t.id));
+  // a new reply naming tables brings its chips back, as a new card does; a card held again does not
   let replySeen: number | null = null;
   watch(
-    () => latestReply.value?.id ?? null,
+    () => (latestReply.value?.card ? null : (latestReply.value?.id ?? null)),
     (id) => {
       if (id === null || id === replySeen) return;
       replySeen = id;
       followOff.value = false;
     },
   );
-  /** The files and tables a follow-up would read again, as chips while the row holds no source: the
-   * last card's, else the latest reply's. */
+  /** The files and tables a follow-up would read again, as chips: while the row holds no source, the
+   * last card's, answered or asked over them without an answer; else the tables the chat is about
+   * (`aboutTables`), wherever they go. */
   const followChips = computed<FollowChip[]>(() => {
-    const task = followable.value;
-    if (!task) {
-      const tables = replyFollowTables.value;
+    const task = followable.value ?? retryable.value;
+    if (!task || followOff.value || !noSources.value || !asksData.value) {
+      const tables = aboutTables.value;
       const names = tables.map((t) => t.name);
       return tables.map((t) => ({
         key: `follow:table:${t.id}`,
@@ -552,7 +600,6 @@ export const useAiStore = defineStore("ai", () => {
         kind: "table",
       }));
     }
-    if (followOff.value || !noSources.value || !asksData.value) return [];
     type Shown = AssistantTask["tables"][number];
     const kindOf = (t: Shown): FollowChip["kind"] => (t.path ? "file" : "table");
     const nameOf = (t: Shown): string => t.name ?? t.path ?? "";
@@ -567,7 +614,7 @@ export const useAiStore = defineStore("ai", () => {
   });
   /** What a follow chip's hover says under its name. */
   const followHint = computed(() =>
-    followable.value
+    followable.value || retryable.value
       ? "Read again if you ask a follow-up"
       : "Read again if your question is about them",
   );
@@ -1122,13 +1169,39 @@ export const useAiStore = defineStore("ai", () => {
     return !!task && endedWithoutAnswer(task, _waitStopped(m));
   };
 
+  /** The files and tables a card was asked over; null for a message that is no card, for a card asked
+   * over none, such as one that found no table, and for one its own sources could not answer
+   * (`SOURCES_COULD_NOT_ANSWER`), whose follow-up has the assistant find its tables again. */
+  const _askedOver = (m: ChatMessage | undefined): AskSources | null => {
+    const task = m?.askTaskId ? asks.tasks[m.askTaskId] : undefined;
+    if (!task?.tables || SOURCES_COULD_NOT_ANSWER.has(task.reason ?? "")) return null;
+    const own = sourcesOf(task);
+    return own.files.length + own.table_ids.length > 0 ? own : null;
+  };
+
+  /** The trail's last card when it ended without an answer over sources of its own, which a follow-up
+   * asks over again. Unlike `followable`, no ask follows it: the question is asked again. */
+  const retryable = computed<AssistantTask | null>(() => {
+    const last = messages.value[messages.value.length - 1];
+    const task = last?.askTaskId ? asks.tasks[last.askTaskId] : undefined;
+    return task && _cardUnanswered(last) && _askedOver(last) ? task : null;
+  });
+  // such a card brings its chips back too
+  watch(
+    () => retryable.value?.id,
+    (id) => {
+      if (id) followOff.value = false;
+    },
+  );
+
   // Open a chat stream for the *current* tail of `messages` (no extra
   // user message push). Used by both ``sendMessage`` (after pushing
   // the user message itself) and ``undoPromotion`` (where the user
   // message is already in history from the original promoted send).
   // `catalog` left out lets core decide whether the chat reads the catalog.
+  // `followTables` as they were when the message was sent, else as they are now.
   const _openChatStream = async (
-    opts: { catalog?: boolean; dashboard?: boolean } = {},
+    opts: { catalog?: boolean; dashboard?: boolean; followTables?: number[] } = {},
   ): Promise<void> => {
     const { provider, model, send_values } = settings.requestFor("chat");
     if (provider === null) {
@@ -1136,6 +1209,7 @@ export const useAiStore = defineStore("ai", () => {
       streamingState.value = "error";
       return;
     }
+    const aboutTables = opts.followTables ?? followTables.value;
     const assistantPlaceholder: ChatMessage = {
       id: nextMessageId(),
       createdAt: Date.now(),
@@ -1200,6 +1274,7 @@ export const useAiStore = defineStore("ai", () => {
           chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
           page: chatPage.value,
           ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
+          ...(aboutTables.length > 0 ? { follow_tables: aboutTables } : {}),
         },
         {
           onChunk: (delta) => {
@@ -1518,6 +1593,17 @@ export const useAiStore = defineStore("ai", () => {
       : null;
   };
 
+  /** What a follow right after a card that ended without an answer reads again with no source in the
+   * row while its chips stay: that card's own sources (`_askedOver`); null otherwise. */
+  const _retriedOver = (follow: boolean, previous: ChatMessage | undefined): AskSources | null =>
+    follow &&
+    _followedCard(follow, previous) === null &&
+    _cardUnanswered(previous) &&
+    noSources.value &&
+    !followOff.value
+      ? _askedOver(previous)
+      : null;
+
   /**
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id, with
    * the chat before that message as its turns (`_askTurns`). It follows the card before it
@@ -1528,8 +1614,9 @@ export const useAiStore = defineStore("ai", () => {
    * follow right after a card that ended without an answer asks that card's question again, as it was
    * asked, with this message (`_withEarlierQuestion`), so the question itself says what it is about;
    * for a card with no question of its own, the person's message above it, unless no bubble above
-   * shows its question. False when there is no model for the ask, or when "Any table" was removed
-   * outside a flow with no reply's tables to read, so the chat answers instead.
+   * shows its question. With no source in the row such a retry reads what that card was asked over
+   * (`_askedOver`), while its chips stay. False when there is no model for the ask, or when "Any
+   * table" was removed outside a flow with no reply's tables to read, so the chat answers instead.
    */
   const _askFromChat = async (text: string, ask: RoutedAsk): Promise<boolean> => {
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
@@ -1547,8 +1634,13 @@ export const useAiStore = defineStore("ai", () => {
           previous?.askTaskId ? asks.tasks[previous.askTaskId]?.question : null,
         )
       : text;
+    // a retry with nothing in the row asks over what that card was asked over
+    const askedOver = _retriedOver(follow, previous);
     const noneNamed =
-      followed === null && sources.files.length === 0 && sources.table_ids.length === 0;
+      followed === null &&
+      askedOver === null &&
+      sources.files.length === 0 &&
+      sources.table_ids.length === 0;
     const flowChip = contextFlowId.value;
     // a follow-up about the reply above reads the tables its chips show
     const replyTables = noneNamed && flowChip === null && follow ? (ask.replyTables ?? []) : [];
@@ -1560,7 +1652,7 @@ export const useAiStore = defineStore("ai", () => {
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question,
-      ...(followed ? { files: [], table_ids: [] } : sources),
+      ...(followed ? { files: [], table_ids: [] } : (askedOver ?? sources)),
       ...(tables.length > 0 ? { files: [], table_ids: tables } : {}),
       send_values,
       provider,
@@ -1738,11 +1830,12 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** Adds a message to a flow's trail: the one shown, else where that trail is kept, unless one there
-   * already matches. */
+   * already matches. A kept trail with no message yet starts with `startWith` instead, if given. */
   const _addToFlowTrail = (
     flowId: number,
     make: () => ChatMessage,
     has: (m: ChatMessage) => boolean,
+    startWith?: () => ChatMessage[],
   ): void => {
     if (trailFlowId.value === flowId) {
       if (!messages.value.some(has)) messages.value.push(make());
@@ -1752,9 +1845,10 @@ export const useAiStore = defineStore("ai", () => {
     if (kept.messages.some(has)) return;
     const persistedMax = highestPersistedMessageId(kept.messages);
     if (persistedMax > _messageCounter) _messageCounter = persistedMax;
+    const added = startWith && kept.messages.length === 0 ? startWith() : [make()];
     persistAiState(
       {
-        messages: [...kept.messages, make()],
+        messages: [...kept.messages, ...added],
         agentModeAccepted: kept.agentModeAccepted ?? null,
       },
       undefined,
@@ -1762,16 +1856,40 @@ export const useAiStore = defineStore("ai", () => {
     );
   };
 
+  /** The trail shown as it is stored, for another trail to start with: up to the first message still
+   * pending, without the person's question left above it unanswered, each message a copy under an id
+   * of its own, so the trail shown keeps its own. A reply goes without its record and verdict, which
+   * stay with the trail it was written in. */
+  const _storedTrail = (): ChatMessage[] => {
+    const pendingAt = messages.value.findIndex((m) => m.pending);
+    const settled = pendingAt < 0 ? messages.value : messages.value.slice(0, pendingAt);
+    let end = settled.length;
+    while (end > 0 && settled[end - 1].role === "user") end -= 1;
+    return storedMessages(settled.slice(0, end)).map((m) => {
+      delete m.recordId;
+      delete m.verdict;
+      delete m.verdictNote;
+      return { ...m, id: nextMessageId() };
+    });
+  };
+
   /**
    * A chat card whose flow opens goes along: the opened flow's trail gets the card, by task id, so
    * the answer stays in view in the Designer. A trail not shown yet is written where it is kept.
+   * Opened from the unscoped trail into a flow whose trail holds nothing yet, the conversation goes
+   * with it, the card where it stands, or after it when it is shown under the card `shownWith` (an
+   * answer checked before, run again); a card from another flow's trail goes alone, since that trail
+   * holds that flow's runs.
    */
-  const carryToFlow = (taskId: string, flowId: number): void => {
-    _addToFlowTrail(
-      flowId,
-      () => _shownCard(taskId),
-      (m) => m.askTaskId === taskId,
-    );
+  const carryToFlow = (taskId: string, flowId: number, shownWith: string = taskId): void => {
+    const has = (m: ChatMessage): boolean => m.askTaskId === taskId;
+    const fromUnscoped =
+      trailFlowId.value === null && messages.value.some((m) => m.askTaskId === shownWith);
+    const conversation = (): ChatMessage[] => {
+      const trail = _storedTrail();
+      return trail.some(has) ? trail : [...trail, _shownCard(taskId)];
+    };
+    _addToFlowTrail(flowId, () => _shownCard(taskId), has, fromUnscoped ? conversation : undefined);
   };
 
   /** An agent run's ending kept in its flow's trail: its record, model, what it was given and its
@@ -1886,8 +2004,10 @@ export const useAiStore = defineStore("ai", () => {
       : [];
     // The trail's last item before this message: a card a follow-up changes.
     const previous = messages.value[messages.value.length - 1];
-    // The reply's tables shown as chips, and the page, as they were when the message was sent.
+    // The reply's tables shown as chips, the tables the chat was about, and the page, as they were
+    // when the message was sent.
     const replyTables = replyFollowTables.value.map((t) => t.id);
+    const aboutTables = followTables.value;
     const sentFrom = route?.fullPath;
     // a flow open in the Designer, its chip removed or not, is never swapped for a built one
     const designerFlowOpen = trailFlowId.value !== null;
@@ -1951,12 +2071,13 @@ export const useAiStore = defineStore("ai", () => {
         await _dispatchPromotedAgent(text, result.reason);
         return;
       }
-      // in a flow a data question adds the steps that answer it, unless it follows a card or names a source
+      // in a flow a data question adds steps, unless it follows or retries a card or names a source
       if (
         result?.dataQuestion &&
         agentNow &&
         noSources.value &&
-        _followedCard(result.follow, previous) === null
+        _followedCard(result.follow, previous) === null &&
+        _retriedOver(result.follow, previous) === null
       ) {
         // kept so "Keep this as chat" can still answer it from the data
         const ask =
@@ -1983,10 +2104,16 @@ export const useAiStore = defineStore("ai", () => {
       }
     }
 
-    // With no flow and nothing on the page core reads the catalog by default, so no false goes there.
-    const bare = contextFlowId.value === null && page.value.refs.length === 0;
+    // With no flow and nothing on the page core reads the catalog by default, so no false goes there;
+    // tables the chat was just about make it more than that.
+    const bare =
+      contextFlowId.value === null && page.value.refs.length === 0 && aboutTables.length === 0;
     const catalog = routed === null ? undefined : routed.catalog ? true : bare ? undefined : false;
-    await _openChatStream({ catalog, dashboard: routed?.dashboard === true });
+    await _openChatStream({
+      catalog,
+      dashboard: routed?.dashboard === true,
+      followTables: aboutTables,
+    });
   };
 
   const setMode = (value: AiMode): void => {

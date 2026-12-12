@@ -6,8 +6,7 @@ import { computed, onMounted, ref } from "vue";
 import type { AskTable } from "../../stores/assistant-ask-store";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
-import { isHubRow } from "../../views/CatalogView/hubRows";
-import { pickerOrder } from "./answerCard";
+import { isVirtual, listedTables, tablePick, type ListedTable } from "./answerCard";
 
 const props = withDefaults(
   defineProps<{
@@ -56,18 +55,7 @@ onMounted(async () => {
   }
 });
 
-const nameOf = (table: CatalogTable): string =>
-  table.qualified_name ?? table.full_table_name ?? table.name;
-
-// A hub's rows are read by that hub, so the ask on this machine cannot take them.
-const tables = computed(() =>
-  pickerOrder(
-    catalogStore.allTables
-      .filter((table) => !isHubRow(table))
-      .map((table) => ({ table, name: nameOf(table), schemaId: table.namespace_id })),
-    props.firstSchemaIds,
-  ),
-);
+const tables = computed(() => listedTables(catalogStore.allTables, props.firstSchemaIds));
 
 const matching = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -76,14 +64,12 @@ const matching = computed(() => {
 const shown = computed(() => matching.value.slice(0, SHOWN));
 const hidden = computed(() => matching.value.length - shown.value.length);
 
-const virtual = (table: CatalogTable): boolean => table.table_type === "virtual";
-
 const unpickable = (table: CatalogTable): boolean =>
-  props.disabled || props.full || virtual(table) || props.takenIds.includes(table.id);
+  props.disabled || props.full || isVirtual(table) || props.takenIds.includes(table.id);
 
-const pick = (table: CatalogTable, name: string): void => {
-  if (unpickable(table)) return;
-  emit("pick", { key: `picked:table:${table.id}`, id: table.id, label: name });
+const pick = (row: ListedTable): void => {
+  if (unpickable(row.table)) return;
+  emit("pick", tablePick(row));
 };
 
 const onKeydown = (event: KeyboardEvent): void => {
@@ -121,18 +107,18 @@ const onKeydown = (event: KeyboardEvent): void => {
     <p v-else-if="tables.length === 0" class="assistant-status">No tables you can read.</p>
     <p v-else-if="matching.length === 0" class="assistant-status">No table matches.</p>
     <ul v-else class="ask-table-picker__list">
-      <li v-for="{ table, name } in shown" :key="table.id">
+      <li v-for="row in shown" :key="row.table.id">
         <button
           type="button"
           class="ask-table-picker__row"
-          :disabled="unpickable(table)"
-          :title="virtual(table) ? 'The assistant does not read virtual tables.' : name"
+          :disabled="unpickable(row.table)"
+          :title="isVirtual(row.table) ? 'The assistant does not read virtual tables.' : row.name"
           data-testid="ask-table-option"
-          @click="pick(table, name)"
+          @click="pick(row)"
         >
           <i class="fa-solid fa-table" aria-hidden="true"></i>
-          <span class="ask-table-picker__name">{{ name }}</span>
-          <span v-if="takenIds.includes(table.id)" class="ask-table-picker__added">Added</span>
+          <span class="ask-table-picker__name">{{ row.name }}</span>
+          <span v-if="takenIds.includes(row.table.id)" class="ask-table-picker__added">Added</span>
         </button>
       </li>
     </ul>

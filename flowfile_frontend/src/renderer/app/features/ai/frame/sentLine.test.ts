@@ -123,6 +123,30 @@ describe("sentPills", () => {
     ]);
   });
 
+  it("draws a table the chat was given as a pill, and counts it when the catalog listed it too", () => {
+    const listed = sent({
+      sources: [
+        source({
+          name: "cat.sales.sales",
+          followed: true,
+          named: true,
+          offered: true,
+          chosen: true,
+        }),
+        source({ name: "cat.sales.sales_by_region", followed: true, offered: true }),
+        source({ name: "cat.parts.partsupp", offered: true, chosen: true }),
+        source({ name: "cat.parts.part", offered: true }),
+      ],
+    });
+    const shown = sentPills(listed);
+    expect(shown.looked).toBe("Looked at 4 tables; chose sales and partsupp.");
+    expect(shown.pills.map((p) => [p.label, p.mark])).toEqual([
+      ["sales", "chosen"],
+      ["sales_by_region", null],
+      ["partsupp", "chosen"],
+    ]);
+  });
+
   it("shows a profile's table alone, an agent run's flow with Live's rows, and on-device values", () => {
     const profile = sent({
       level: "values",

@@ -1,7 +1,11 @@
 """The chat reads the catalog when the request says so, and when it says nothing only with no flow and nothing on the
 page: the tables the person may read that fit the question, with their accepted descriptions and accepted metrics,
 never a column kept from AI by name, description or metric, within its caps, and the reply's full table names marked
-chosen in what was sent. Every reply the chat writes is told what Flowfile has and where."""
+chosen in what was sent. Every reply the chat writes is told what Flowfile has and where. The tables the chat was just
+about go right before the newest question, one source each also when the catalog lists them (then counted among those
+it looked through), else given as a page's tables are, never as tables the chat looked through or chose, and marked
+named only when the reply names them in full, alone or before one of their columns.
+A table the person named in an earlier message reaches the catalog's list; one a reply named does not."""
 
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import chat_routes
+from flowfile_core.ai.context import catalog as catalog_context
 from flowfile_core.ai.providers.base import StreamChunk
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
@@ -209,6 +214,93 @@ def test_only_the_tables_a_reply_names_in_full_are_marked_chosen_and_the_record_
         row = db.query(AssistantTask).filter(AssistantTask.task_uuid == done["record_id"]).one()
         kept = json.loads(row.state_json)["sent"]["sources"]
     assert [s["name"] for s in kept if s.get("chosen")] == [world.key("orders")]
+
+
+def test_the_tables_the_chat_was_about_go_right_before_the_newest_question_and_are_one_source(
+    client, world, monkeypatch
+):
+    provider = _Recording()
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
+    body = {
+        "provider": "openai",
+        "messages": [
+            {"role": "user", "content": f"What data is there about {world.catalog} orders?"},
+            {"role": "assistant", "content": f"`{world.key('orders')}` holds one row per order."},
+            {"role": "user", "content": "How do those sources align?"},
+        ],
+        "follow_tables": [world.orders_id],
+    }
+
+    response = client.post("/ai/chat/stream", json=body)
+    assert response.status_code == 200, response.text
+    done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+
+    *_, catalog, follow, newest = provider.seen
+    assert newest == "How do those sources align?"
+    assert follow.startswith("## The tables this chat is about")
+    assert f"Table {world.key('orders')}" in follow and "region (String)" in follow
+    assert catalog.startswith("## The catalog") and f"- {world.key('orders')}" in catalog
+    assert "# The tables this chat is about" in provider.seen[0]
+    orders = [s for s in done["sent"]["sources"] if s.get("id") == world.orders_id]
+    assert len(orders) == 1 and orders[0]["kind"] == "table"
+    # listed by the catalog too, so counted among the tables it looked through
+    assert orders[0]["followed"] is True and orders[0]["offered"] is True
+
+
+def test_the_tables_the_chat_was_about_go_as_given_never_as_looked_through_or_chosen(client, world, monkeypatch):
+    reply = f"`{world.key('orders')}` has one row per order, with a `customers` count per region."
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+
+    done = _chat(client, "How do those align?", catalog=False, follow_tables=[world.orders_id, world.customers_id])
+
+    sources = done["sent"]["sources"]
+    assert {s["id"] for s in sources} == {world.orders_id, world.customers_id}
+    assert not any(s.get("offered") or s.get("chosen") for s in sources)
+
+
+def test_of_the_tables_the_chat_was_about_only_the_one_a_reply_names_in_full_is_marked_named(
+    client, world, monkeypatch
+):
+    reply = f"`{world.key('orders')}` has one row per order; the customers table has none."
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+
+    follow = [world.orders_id, world.customers_id]
+    done = _chat(client, "How many orders are there?", catalog=True, follow_tables=follow)
+
+    followed ={s["id"]: s for s in done["sent"]["sources"] if s.get("followed")}
+    assert set(followed) == {world.orders_id, world.customers_id}
+    assert followed[world.orders_id].get("named") is True
+    assert "named" not in followed[world.customers_id]
+
+
+def test_a_reply_that_writes_a_column_of_a_table_in_full_names_the_table(client, world, monkeypatch):
+    reply = f"They join on `{world.key('orders')}.customer_id` = `{world.key('customers')}.customer_id`."
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+
+    follow = [world.orders_id, world.customers_id]
+    done = _chat(client, "How do those align?", catalog=False, follow_tables=follow)
+
+    named = {s["id"] for s in done["sent"]["sources"] if s.get("followed") and s.get("named")}
+    assert named == {world.orders_id, world.customers_id}
+
+
+def test_a_table_the_person_named_earlier_reaches_the_catalog_list_and_one_a_reply_named_does_not(
+    client, world, monkeypatch
+):
+    # a newer table, so with two places on the list the orders table is not among the newest
+    add_table(world, world.crm_id, "visits", pl.DataFrame({"visit_id": [1], "page": ["home"]}), owner_id=1)
+    monkeypatch.setattr(catalog_context, "MAX_TABLES", 2)
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+    orders = world.key("orders")
+
+    def listed(earlier: dict[str, str]) -> list[str]:
+        messages = [earlier, {"role": "user", "content": "how many records join"}]
+        response = client.post("/ai/chat/preview", json={"provider": "openai", "catalog": True, "messages": messages})
+        assert response.status_code == 200, response.text
+        return [line[2:].split(": ")[0] for line in _listed(_block(response.json()["messages"]))]
+
+    assert orders not in listed({"role": "assistant", "content": f"What is in {orders}?"})
+    assert orders in listed({"role": "user", "content": f"What is in {orders}?"})
 
 
 def test_every_reply_the_chat_writes_is_told_what_flowfile_has_and_where(client, open_flow, monkeypatch):

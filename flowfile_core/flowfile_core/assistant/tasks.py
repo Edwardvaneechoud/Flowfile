@@ -250,7 +250,7 @@ def list_own(owner_id: int, limit: int = LISTED) -> list[dict[str, Any]]:
     return record.listed(owner_id, contract.TASK_KINDS, limit=limit, shape=_line)[0]
 
 
-LISTS = ("facts", "assumptions", "tables", "uses", "questions", "flags", "not_translated")
+LISTS = ("facts", "assumptions", "tables", "uses", "questions", "flags", "not_translated", "options")
 """The state keys a task reads as a list, empty when its feature kept none."""
 
 

@@ -20,19 +20,19 @@ elsewhere or a hub's row. A catalog's or schema's description goes only for one 
 no kept-back column of any table under the catalogs shown, those they may not read included; a metric goes only when
 the person may read it and its name, expression, filter and time column name no such column, and its description
 only when it names none. :meth:`CatalogBlock.mark_named` marks ``chosen`` each listed table a reply names by its
-qualified name. The on-device model gets smaller caps.
+qualified name; a listed table the request already sent as a table the chat was just about shares that source, so it
+is one source, marked ``offered`` too. The on-device model gets smaller caps.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from flowfile_core.ai.context.page import _description, _name, _Reader, dashboard_tiles
+from flowfile_core.ai.context.page import _description, _name, _Reader, dashboard_tiles, mark_named_sources
 from flowfile_core.ai.data_rule import names_any
 
 logger = logging.getLogger(__name__)
@@ -301,9 +301,7 @@ class CatalogBlock:
     def mark_named(self, text: str) -> None:
         """Mark ``chosen`` each listed table ``text`` names by its qualified name as a whole name, never as the start
         of a longer one: ``shop.sales.orders`` is not named by ``shop.sales.orders_by_day``."""
-        for source in self.sources:
-            if re.search(rf"(?<![\w.]){re.escape(source['name'])}(?!\w|\.\w)", text):
-                source["chosen"] = True
+        mark_named_sources(self.sources, text, "chosen")
 
 
 @dataclass
@@ -483,19 +481,33 @@ def _how_chosen(place: dict[str, str] | None, kept: Any) -> str:
     return f"{first} first, then {rest}"
 
 
-def describe(db: Any, user: Any, question: str, *, near: Near | None, local: bool) -> CatalogBlock:
+def describe(
+    db: Any,
+    user: Any,
+    question: str,
+    *,
+    near: Near | None,
+    local: bool,
+    earlier: Sequence[str] = (),
+    sent_tables: Mapping[int, dict[str, Any]] | None = None,
+) -> CatalogBlock:
     """The ``## The catalog`` message for ``question`` (the newest user turn), read as ``user`` on ``db``, the tables
-    ``near`` first, with the on-device caps when ``local``."""
+    ``near`` first, then those the search finds for the question and for ``earlier`` (the person's own earlier
+    messages, newest first), with the on-device caps when ``local``. ``sent_tables``: the sources of the tables the
+    chat was just about that this request already sent, by catalog id; a listed table among them shares that entry,
+    marked ``offered`` (and ``near``) as every listed table is, so the reply's marks land on one source and the tables
+    looked through count it, and its description is not counted again."""
     from flowfile_core.ai.chart_routes import table_source
     from flowfile_core.catalog.semantic.service import maybe_sync
 
+    sent_tables = sent_tables or {}
     tables, columns, metrics, schemas = (
         (LOCAL_MAX_TABLES, LOCAL_MAX_COLUMNS, LOCAL_MAX_METRICS, LOCAL_MAX_SCHEMAS)
         if local
         else (MAX_TABLES, MAX_COLUMNS, MAX_METRICS, MAX_SCHEMAS)
     )
     maybe_sync()
-    found = candidate_tables(db, user, question, limit=tables, near=near)
+    found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier)
     offered = _offered(db, user, found.tables, columns, found.near_ids)
     reader = _Reader(db, user, values=False)
     overview = _overview(reader, found.counts, schemas)
@@ -530,13 +542,17 @@ def describe(db: Any, user: Any, question: str, *, near: Near | None, local: boo
         said, more_metrics = listed.by_table.get(o.table.id, ([], 0))
         if said:
             lines.append("  metrics: " + "; ".join(said) + (f"; … ({more_metrics} more)" if more_metrics else ""))
-        source = {**table_source(name, len(o.columns), o.kept), "offered": True, "id": o.table.id}
-        sources.append({**source, "near": True} if o.near else source)
+        marks = {"offered": True, "near": True} if o.near else {"offered": True}
+        if o.table.id in sent_tables:
+            sent_tables[o.table.id].update(marks)
+            sources.append(sent_tables[o.table.id])
+            continue
+        sources.append({**table_source(name, len(o.columns), o.kept), **marks, "id": o.table.id})
     whole = len(found.tables) - len(offered)
     if whole:
         lines.append(f"{_plural(whole, 'more table')} {'is' if whole == 1 else 'are'} {KEPT_BACK} and not listed.")
     facts = {
-        "descriptions": sum(1 for o in offered if o.description),
+        "descriptions": sum(1 for o in offered if o.description and o.table.id not in sent_tables),
         "metrics": listed.names,
         "kept_back": sum(1 for o in offered if o.description_kept) + overview.kept_back + listed.kept_back,
     }

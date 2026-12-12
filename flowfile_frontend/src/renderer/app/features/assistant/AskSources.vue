@@ -50,7 +50,13 @@ const addedTables = computed(() =>
   tables.value.filter((t) => !props.tables.some((p) => p.key === t.key)),
 );
 const sourceCount = computed(() => tables.value.length + askStore.files.length);
-const shows = computed(() => props.canAdd || props.chips.length > 0 || props.dropped.length > 0);
+const shows = computed(
+  () =>
+    props.canAdd ||
+    props.chips.length > 0 ||
+    props.dropped.length > 0 ||
+    aiStore.followChips.length > 0,
+);
 
 const chipName = (table: AskTable): string =>
   itemName(
@@ -115,18 +121,18 @@ defineExpose({ addFiles });
       data-testid="assistant-chip"
       @remove="emit('remove-chip', chip.key)"
     />
+    <!-- dashed: read only if the question calls for it; shown wherever they are sent -->
+    <ContextChip
+      v-for="chip in aiStore.followChips"
+      :key="chip.key"
+      :label="chip.label"
+      :title="`${chip.title}\n${aiStore.followHint}`"
+      :icon="iconOf(chip.kind)"
+      maybe
+      data-testid="chat-follow-chip"
+      @remove="aiStore.stopFollowing()"
+    />
     <template v-if="canAdd">
-      <!-- dashed: read only if the question calls for it -->
-      <ContextChip
-        v-for="chip in aiStore.followChips"
-        :key="chip.key"
-        :label="chip.label"
-        :title="`${chip.title}\n${aiStore.followHint}`"
-        :icon="iconOf(chip.kind)"
-        maybe
-        data-testid="chat-follow-chip"
-        @remove="aiStore.stopFollowing()"
-      />
       <ContextChip
         v-if="aiStore.findsTables"
         label="Any table"

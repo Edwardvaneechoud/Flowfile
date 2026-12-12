@@ -70,6 +70,14 @@ question and the column list do not hold is not shown, and the ask then abstains
 since no words of the model's are left to stand as the answer. Such a task is never a worked example nor a checked
 answer, since neither is read from a task without a flow.
 
+The model may offer other readings of the question as requests the person can click: an answer's ``# Or:`` comment
+lines (at most :data:`SCRIPT_OPTIONS`) and the ``{"answer": "..."}`` block's ``options`` list (at most
+:data:`MAX_OPTIONS`), kept on the task as ``options`` (:func:`_options`). They are the model's text, under the number
+check its block's text gets and holding no cell of the sample rows that went, since a click asks one as the person's
+question wherever values may go or not, and change neither the outcome nor the reason; none goes to a model again
+as the model's, since a follow-up's earlier lines and a worked example leave the ``# Or:`` lines out
+(:func:`_without_options`).
+
 Before step 2, a question over catalog tables alone, not a follow-up, first takes the semantic ask's pick when one
 schema holds approved metrics on the tables asked about (:func:`_from_metric`): one call, no repair round, with no
 value and no kept-back column sent. Whole (it ran, nothing was dropped, no error, a sentence written) it is the
@@ -245,6 +253,10 @@ _REWRITE = (
     "Output only one ```python block, or the ```json answer block when the data cannot answer."
 )
 _ASSUMES = re.compile(r"^\s*#\s*Assumes:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_OR = re.compile(r"^\s*#\s*Or:\s*(.*)$", re.IGNORECASE | re.MULTILINE)
+OPTION_CHARS = 120
+MAX_OPTIONS = 4
+SCRIPT_OPTIONS = 2
 _NUMBER = re.compile(r"\d(?:[\d,]*\d)?(?:\.\d+)?")
 _EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
 _NOT_FOUND = re.compile(r"""column ['"]([^'"]+)['"] not found|unable to find column ['"]([^'"]+)['"]""")
@@ -382,7 +394,7 @@ def earlier(found: tasks.Followed, inherited: bool = False) -> Earlier:
     """The earlier answer as a follow-up sends it: its lines are its kept code without the import and the one source
     line per file or table that :func:`answer` put before them. ``inherited``: the follow-up asks over the earlier
     answer's own sources, so the tables the assistant chose for it stay marked as chosen."""
-    lines = "\n".join(found.code.splitlines()[1 + len(found.tables) :]).strip() if found.code else ""
+    lines = _without_options("\n".join(found.code.splitlines()[1 + len(found.tables) :])).strip() if found.code else ""
     picked = list(found.picked) if inherited else []
     return Earlier(found.task_uuid, found.question or "", list(found.assumptions), lines, picked)
 
@@ -486,6 +498,7 @@ class Outcome:
     claims: list[str] = field(default_factory=list)
     notes: list[dict[str, str]] = field(default_factory=list)
     model_said: str | None = None
+    options: list[str] = field(default_factory=list)
     rows: pl.DataFrame | None = None
     truncated: bool = False
     detail: str | None = None
@@ -626,6 +639,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             said = oneshot.extract_answer(content) if "{" in content else None
             if said:
                 o.model_said = _shown_said(said, request.question, block)
+                o.options = _options(
+                    _block_options(content), request.question, block, MAX_OPTIONS, values=_sample_values(sources)
+                )
                 return o.abstain("model_cannot")
             failure, feedback = "no_code", _REPAIR["no_code"]
         else:
@@ -642,6 +658,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
                 return o
             if failure is None:
                 o.outcome, o.reason = "answer", None
+                o.options = _options(
+                    _or_lines(part), request.question, block, SCRIPT_OPTIONS, o.assumptions, _sample_values(sources)
+                )
                 _with_used(o.sent, sources, _columns_used(part, {s.var: {n for n, _ in s.columns} for s in sources}))
                 if request.follows is not None and request.follows.lines:
                     o.changed = changes(request.follows.lines, part)
@@ -928,7 +947,7 @@ def _examples(
         written = right.code.splitlines()
         if written[1 : 1 + len(sources)] != wanted:
             continue
-        lines = "\n".join(written[1 + len(sources) :]).strip()
+        lines = _without_options("\n".join(written[1 + len(sources) :])).strip()
         named = f"{right.question}\n{lines}"
         if not lines or without_kept(named, kept) != named or not _passes_checks(lines, text):
             continue
@@ -3272,6 +3291,81 @@ def _unshown(part: str) -> int | None:
     return next((line for _text, line, shown in _stated(part) if not shown), None)
 
 
+def _or_lines(part: str) -> list[str]:
+    """The text of each ``# Or:`` comment line of the code: another reading of the question the person can ask for.
+    Comments only, so the check before the run, the sandbox and the renderer never read them."""
+    return [match.group(1) for match in _OR.finditer(part)]
+
+
+def _without_options(lines: str) -> str:
+    """Kept lines without their ``# Or:`` lines, as a later model reads them: an answer's options go to no model."""
+    return "\n".join(line for line in lines.splitlines() if not _OR.match(line))
+
+
+def _block_options(content: str) -> list[Any]:
+    """The ``options`` list of the model's ``{"answer": ...}`` block as written; empty when it holds no list."""
+    payload, _error = parse_json_payload(content, extract_object=True)
+    options = payload.get("options") if isinstance(payload, dict) else None
+    return options if isinstance(options, list) else []
+
+
+def _option_key(text: str) -> str:
+    return " ".join(text.casefold().split()).rstrip(" .?!")
+
+
+def _sample_values(sources: Sequence[_Source]) -> list[str]:
+    """Each cell of the sample rows that went to the model, as it went (:func:`masked`), that holds a letter; numbers
+    are :func:`_shown_said`'s to judge."""
+    cells = [
+        masked(value, SAMPLE_CHARS)
+        for s in sources
+        if s.sample is not None
+        for row in s.sample.iter_rows()
+        for value in row
+        if value is not None
+    ]
+    return [cell for cell in dict.fromkeys(cells) if re.search(r"[^\W\d_]", cell)]
+
+
+def _holds(text: str, value: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(value)}(?!\w)", text, re.IGNORECASE) is not None
+
+
+def _options(
+    written: Sequence[Any],
+    question: str,
+    block: str,
+    most: int,
+    assumptions: Sequence[str] = (),
+    values: Sequence[str] = (),
+) -> list[str]:
+    """The model's other readings of the question as the card offers them, in the model's order, at most ``most``:
+    text only, whitespace collapsed, at most :data:`OPTION_CHARS` characters (a longer one is dropped, not cut), none
+    twice without regard to case, none that repeats the question or an assumption, none holding a number the
+    question and the column list do not (:func:`_shown_said`, the check the model's own words get), and none holding
+    one of ``values`` (the sample cells that went, :func:`_sample_values`) the question and the column list do not: a
+    click asks an option as the person's question, which goes to a model whatever the data rule says then. Anything
+    else is dropped, never raised."""
+    taken = {_option_key(question), *(_option_key(a) for a in assumptions)}
+    shown = f"{question}\n{block}"
+    unshown = [value for value in values if not _holds(shown, value)]
+    out: list[str] = []
+    for text in written:
+        if len(out) == most:
+            break
+        if not isinstance(text, str):
+            continue
+        line = " ".join(text.split())
+        key = _option_key(line)
+        if not key or len(line) > OPTION_CHARS or key in taken or _shown_said(line, question, block) is None:
+            continue
+        if any(_holds(line, value) for value in unshown):
+            continue
+        taken.add(key)
+        out.append(line)
+    return out
+
+
 def _number(token: str) -> float:
     return float(token.replace(",", ""))
 
@@ -3432,6 +3526,7 @@ def _keep(task_id: int, o: Outcome) -> None:
         "claims": o.claims,
         "notes": o.notes if answered or o.rows is not None else [],
         "model_said": {"text": o.model_said, "model_written": True} if o.model_said else None,
+        **({"options": o.options} if o.options else {}),
         **tasks.reason_fields(REASONS, o.reason),
         "tables": o.tables,
         "follows": o.follows,

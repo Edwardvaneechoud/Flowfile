@@ -51,6 +51,8 @@ export interface ChatStreamRequest {
   page?: PageBody;
   /** Whether the chat reads the catalog; left out, core reads it only with no flow and nothing on the page. */
   catalog?: boolean;
+  /** The catalog tables of this install the chat was just about, by id; left out when there are none. */
+  follow_tables?: number[];
 }
 
 /** What a stream's last event says about the answer: its record, and what was sent, when core keeps them. */

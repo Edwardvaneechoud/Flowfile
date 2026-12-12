@@ -1,8 +1,10 @@
 <script lang="ts">
 import { reactive } from "vue";
 
-// The short name of the table each card was asked again with, for the rest of the session.
-const askedAgain = reactive<Record<string, string>>({});
+// The table each card was asked again with, by id and short name, for the rest of the session.
+const askedAgain = reactive<Record<string, { id: number; name: string }>>({});
+// The reading of its question each card asked, for the rest of the session.
+const askedReading = reactive<Record<string, string>>({});
 </script>
 
 <script setup lang="ts">
@@ -23,7 +25,7 @@ import { failureLine } from "../../stores/assistant-requests";
 import { useFlowStore } from "../../stores/flow-store";
 import { itemName } from "../ai/frame/sentLine";
 import AnswerCard from "./AnswerCard.vue";
-import { sourcesOf, withVerdict } from "./answerCard";
+import { readingAsk, sourcesOf, withVerdict } from "./answerCard";
 
 const props = defineProps<{
   task: AssistantTask;
@@ -39,8 +41,10 @@ const emit = defineEmits<{
   (e: "changed", task: AssistantTask): void;
   (e: "forgot", id: string): void;
   // The task's flow is made and about to open: the last moment a chat card is still mounted.
-  (e: "opening", taskId: string, flowId: number): void;
-  // A question a profile suggests, or the card's own asked again with a picked table.
+  // `shownWith` is this card's own task, which a checked card is shown under.
+  (e: "opening", taskId: string, flowId: number, shownWith: string): void;
+  // A question a profile suggests, the card's own asked again with a picked table or a reading of
+  // it, or another reading of an answer's question as its follow-up.
   (e: "ask", body: AskBody): void;
 }>();
 
@@ -82,7 +86,7 @@ const open = async (task: AssistantTask): Promise<void> => {
   error.value = null;
   try {
     const flowId = await AssistantApi.openFlow(task.id);
-    emit("opening", task.id, flowId);
+    emit("opening", task.id, flowId, props.task.id);
     flowStore.setFlowId(flowId);
     await router.push({ name: "designer" });
   } catch (err) {
@@ -149,13 +153,15 @@ const askNext = (question: string): void => {
   emit("ask", { question, ...sourcesOf(props.task), send_values, provider, model });
 };
 
-/** The card's question asked again at once, over its own files and tables plus the one picked. */
+/** The card's question asked again at once, as the reading asked from it if one was, over its own
+ * files and tables plus the one picked. */
 const askWith = (table: AskTable): void => {
-  const question = props.task.question;
+  const reading = askedReading[props.task.id];
+  const question = reading ? readingAsk(props.task, reading).question : props.task.question;
   const { provider, model, send_values } = settings.requestFor("assistant_ask");
   if (!question || !provider || props.answering) return;
   const { files, table_ids } = sourcesOf(props.task);
-  askedAgain[props.task.id] = itemName("table", table.label);
+  askedAgain[props.task.id] = { id: table.id, name: itemName("table", table.label) };
   emit("ask", {
     question,
     files,
@@ -164,6 +170,16 @@ const askWith = (table: AskTable): void => {
     provider,
     model,
   });
+};
+
+/** One of the model's readings of the card's question, asked at once (`readingAsk`), with the table
+ * picked on the card if one was. */
+const askReading = (option: string): void => {
+  const { provider, model, send_values } = settings.requestFor("assistant_ask");
+  if (!provider || props.answering) return;
+  askedReading[props.task.id] = option;
+  const picked = askedAgain[props.task.id]?.id ?? null;
+  emit("ask", { ...readingAsk(props.task, option, picked), send_values, provider, model });
 };
 </script>
 
@@ -174,15 +190,16 @@ const askWith = (table: AskTable): void => {
       :busy="busy"
       :hide-question="hideQuestion"
       can-ask-again
-      :last="last"
       :answering="answering"
       :page-schema-id="pageSchemaId"
-      :asked-again-with="askedAgain[task.id] ?? null"
+      :asked-again-with="askedAgain[task.id]?.name ?? null"
+      :asked-reading="askedReading[task.id] ?? null"
       @open="open(task)"
       @rerun="rerun"
       @judged="judged"
       @ask="askNext"
       @ask-with="askWith"
+      @ask-reading="askReading"
       @rerun-checked="rerunChecked"
       @forget="forget(task.id)"
     />

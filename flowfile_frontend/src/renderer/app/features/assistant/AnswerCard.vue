@@ -9,12 +9,14 @@
 // person checked before offers that answer, run again; any finished answer can be forgotten.
 // Until its task ends the card says what is happening; once done, the frame's pills show what it was
 // given, the tables the assistant chose and the columns the answer used among them. An ask the data
-// at hand cannot answer asks which table to use, with the table picker under the question.
-import { computed, nextTick, ref } from "vue";
+// at hand cannot answer asks which table to use, with a few tables suggested and the whole list behind
+// a toggle. Readings of the question the model offers are buttons that ask again.
+import { computed, nextTick, ref, watch } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { ASK_MAX_SOURCES, type AskTable } from "../../stores/assistant-ask-store";
 import { useCatalogStore } from "../../stores/catalog-store";
+import { LOCAL_PROVIDER_ID } from "../../views/AiSettingsView/localModelApi";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 import AnswerChart from "./AnswerChart.vue";
 import AnswerKnowledge from "./AnswerKnowledge.vue";
@@ -32,16 +34,22 @@ import {
   failedText,
   keptFlow,
   labelOf,
+  listedTables,
+  lookedAt,
   metricText,
   namesLine,
   noAnswerText,
   notesOf,
   numericColumns,
   rangeText,
+  readingAskedLine,
+  readingsMayGo,
+  readingsOf,
   schemasFirst,
   sentOf,
   sourcesOf,
   SHOWN_ROWS,
+  suggestedTables,
   topText,
   usesText,
   VERDICT_HINT,
@@ -54,14 +62,15 @@ const props = defineProps<{
   busy?: boolean;
   // Where the question is shown already, as in a chat's bubble.
   hideQuestion?: boolean;
-  // Someone takes the question asked again with a picked table.
+  // Someone takes the question asked again with a picked table or one of the model's readings.
   canAskAgain?: boolean;
-  // The trail's last message, and whether anything in the chat is being answered.
-  last?: boolean;
+  // Whether anything in the chat is being answered.
   answering?: boolean;
   pageSchemaId?: number | null;
   // The short name of the table this card was asked again with.
   askedAgainWith?: string | null;
+  // The reading of the question this card asked.
+  askedReading?: string | null;
 }>();
 const emit = defineEmits<{
   (e: "open"): void;
@@ -69,6 +78,7 @@ const emit = defineEmits<{
   (e: "judged", verdict: Verdict | null, note: string | null): void;
   (e: "ask", question: string): void;
   (e: "ask-with", table: AskTable): void;
+  (e: "ask-reading", option: string): void;
   (e: "rerun-checked", taskId: string): void;
   (e: "forget"): void;
 }>();
@@ -123,13 +133,10 @@ const knowledge = useAnswerKnowledge(
 // Where each assumption is kept already, shown in place of its Keep button.
 const keptLines = computed(() => assumptions.value.map((a) => knowledge.keptLine(a.text)));
 
-// Open by itself on the last card while nothing is answered, unless the person opened or closed it.
+// The table list starts shrunk to a few suggestions; the toggle shows the whole list.
 const asked = computed(() => (props.canAskAgain ? askBack(props.task, ASK_MAX_SOURCES) : null));
-const pickerShown = ref<boolean | null>(null);
-const pickerOpen = computed(
-  () => !props.askedAgainWith && (pickerShown.value ?? (props.last === true && !props.answering)),
-);
-const pickLink = ref<HTMLButtonElement | null>(null);
+const tablesOpen = ref(false);
+const tablesToggle = ref<HTMLButtonElement | null>(null);
 const askBackBox = ref<HTMLElement | null>(null);
 const askedAgainLine = ref<HTMLElement | null>(null);
 const catalogStore = useCatalogStore();
@@ -137,20 +144,62 @@ const cardSources = computed(() => sourcesOf(props.task));
 const firstSchemaIds = computed(() =>
   schemasFirst(cardSources.value.table_ids, catalogStore.allTables, props.pageSchemaId ?? null),
 );
+const suggestions = computed(() =>
+  suggestedTables(
+    listedTables(catalogStore.allTables, firstSchemaIds.value),
+    cardSources.value.table_ids,
+    lookedAt(props.task),
+  ),
+);
 const sourcesFull = computed(
   () => cardSources.value.files.length + cardSources.value.table_ids.length >= ASK_MAX_SOURCES,
 );
-const closePicker = async (): Promise<void> => {
-  pickerShown.value = false;
+watch(
+  () => asked.value !== null,
+  (asks) => {
+    if (asks && catalogStore.allTables.length === 0) void catalogStore.loadAllTables();
+  },
+  { immediate: true },
+);
+const shrinkTables = async (): Promise<void> => {
+  tablesOpen.value = false;
   await nextTick();
-  pickLink.value?.focus();
+  tablesToggle.value?.focus();
 };
-// The pick replaces the picker with its line, so focus picked up in the picker goes to that line.
+const onTablesEscape = (event: KeyboardEvent): void => {
+  if (!tablesOpen.value) return;
+  event.stopPropagation();
+  void shrinkTables();
+};
+// The pick replaces the list with its line, so focus picked up in the list goes to that line.
 const pickTable = async (table: AskTable): Promise<void> => {
   const hadFocus = askBackBox.value?.contains(document.activeElement) ?? false;
   emit("ask-with", table);
   await nextTick();
   if (hadFocus) askedAgainLine.value?.focus();
+};
+
+const readings = computed(() => {
+  const offered = props.canAskAgain ? readingsOf(props.task) : null;
+  if (!offered) return null;
+  const pick = settings.requestFor("assistant_ask");
+  const valuesMayGo =
+    settings.sendDataAllowed && (pick.send_values || pick.provider === LOCAL_PROVIDER_ID);
+  return readingsMayGo(props.task, valuesMayGo) ? offered : null;
+});
+const readingAsked = computed(() =>
+  readings.value && props.askedReading
+    ? readingAskedLine(readings.value.kind, props.askedReading)
+    : "",
+);
+const readingsBox = ref<HTMLElement | null>(null);
+const readingLine = ref<HTMLElement | null>(null);
+// As with a picked table: focus on the buttons goes to the line that takes their place.
+const pickReading = async (option: string): Promise<void> => {
+  const hadFocus = readingsBox.value?.contains(document.activeElement) ?? false;
+  emit("ask-reading", option);
+  await nextTick();
+  if (hadFocus) readingLine.value?.focus();
 };
 </script>
 
@@ -242,6 +291,33 @@ const pickTable = async (table: AskTable): Promise<void> => {
               </span>
             </p>
           </div>
+          <template v-if="readings?.kind === 'another'">
+            <p
+              v-if="readingAsked"
+              ref="readingLine"
+              class="answer-card__next"
+              tabindex="-1"
+              data-testid="answer-option-asked"
+            >
+              {{ readingAsked }}
+            </p>
+            <div v-else ref="readingsBox" class="answer-card__readings">
+              <p class="answer-card__ask-question">{{ readings.label }}</p>
+              <div class="answer-card__asks answer-card__options">
+                <button
+                  v-for="(option, i) in readings.options"
+                  :key="i"
+                  type="button"
+                  class="answer-card__ask"
+                  :disabled="answering || busy"
+                  data-testid="answer-option"
+                  @click="pickReading(option)"
+                >
+                  {{ option }}
+                </button>
+              </div>
+            </div>
+          </template>
           <p v-if="uses" class="answer-card__uses" data-testid="answer-uses">{{ uses }}</p>
           <p v-if="task.changed" class="answer-card__changed" data-testid="answer-changed">
             {{ task.changed }}
@@ -264,7 +340,39 @@ const pickTable = async (table: AskTable): Promise<void> => {
           <span class="answer-card__model-tag">The model wrote</span>
           {{ task.model_said.text }}
         </p>
-        <div v-if="asked" ref="askBackBox" class="answer-card__ask-back">
+        <template v-if="readings?.kind === 'which'">
+          <p
+            v-if="readingAsked"
+            ref="readingLine"
+            class="answer-card__next"
+            tabindex="-1"
+            data-testid="answer-option-asked"
+          >
+            {{ readingAsked }}
+          </p>
+          <div v-else ref="readingsBox" class="answer-card__readings">
+            <p class="answer-card__ask-question">{{ readings.label }}</p>
+            <div class="answer-card__asks answer-card__options">
+              <button
+                v-for="(option, i) in readings.options"
+                :key="i"
+                type="button"
+                class="answer-card__ask"
+                :disabled="answering || busy"
+                data-testid="answer-option"
+                @click="pickReading(option)"
+              >
+                {{ option }}
+              </button>
+            </div>
+          </div>
+        </template>
+        <div
+          v-if="asked"
+          ref="askBackBox"
+          class="answer-card__ask-back"
+          @keydown.esc="onTablesEscape"
+        >
           <p class="answer-card__ask-question" data-testid="answer-ask-back">{{ asked.text }}</p>
           <p
             v-if="askedAgainWith"
@@ -275,29 +383,45 @@ const pickTable = async (table: AskTable): Promise<void> => {
           >
             Asked again with {{ askedAgainWith }}.
           </p>
-          <AskTablePicker
-            v-else-if="pickerOpen"
-            :taken-ids="cardSources.table_ids"
-            :full="sourcesFull"
-            :max-sources="ASK_MAX_SOURCES"
-            :show-done="false"
-            :autofocus="pickerShown === true"
-            :disabled="answering || busy"
-            :first-schema-ids="firstSchemaIds"
-            label="Find a table for this question"
-            @pick="pickTable"
-            @close="closePicker"
-          />
-          <button
-            v-else
-            ref="pickLink"
-            type="button"
-            class="assistant-link"
-            data-testid="answer-pick-table"
-            @click="pickerShown = true"
-          >
-            Pick a table
-          </button>
+          <template v-else>
+            <div v-if="!tablesOpen && suggestions.length > 0" class="answer-card__suggestions">
+              <button
+                v-for="table in suggestions"
+                :key="table.pick.id"
+                type="button"
+                class="answer-card__suggestion"
+                :title="table.name"
+                :disabled="answering || busy"
+                data-testid="answer-table-suggestion"
+                @click="pickTable(table.pick)"
+              >
+                <i class="fa-solid fa-table" aria-hidden="true"></i>
+                <span class="answer-card__suggestion-name">{{ table.short }}</span>
+              </button>
+            </div>
+            <button
+              ref="tablesToggle"
+              type="button"
+              class="assistant-link"
+              :aria-expanded="tablesOpen"
+              data-testid="answer-tables-toggle"
+              @click="tablesOpen = !tablesOpen"
+            >
+              {{ tablesOpen ? "Fewer tables" : "More tables" }}
+            </button>
+            <AskTablePicker
+              v-if="tablesOpen"
+              :taken-ids="cardSources.table_ids"
+              :full="sourcesFull"
+              :max-sources="ASK_MAX_SOURCES"
+              :show-done="false"
+              :disabled="answering || busy"
+              :first-schema-ids="firstSchemaIds"
+              label="Find a table for this question"
+              @pick="pickTable"
+              @close="shrinkTables"
+            />
+          </template>
           <p
             v-if="asked.otherwise && !askedAgainWith"
             class="answer-card__next"
@@ -582,6 +706,63 @@ const pickTable = async (table: AskTable): Promise<void> => {
 
 .answer-card__ask-back > .ask-table-picker {
   align-self: stretch;
+}
+
+.answer-card__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1);
+  max-width: 100%;
+}
+
+.answer-card__suggestion {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  max-width: 100%;
+  height: 24px;
+  padding: 0 var(--spacing-2);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-background-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.answer-card__suggestion i {
+  color: var(--color-text-tertiary);
+}
+
+.answer-card__suggestion-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.answer-card__suggestion:hover:not(:disabled),
+.answer-card__suggestion:focus-visible {
+  background: var(--color-background-soft);
+  outline: none;
+}
+
+.answer-card__suggestion:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.answer-card__readings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+}
+
+/* The readings are the model's words, marked as its text is. */
+.answer-card__options {
+  padding-left: var(--spacing-2);
+  border-left: 2px solid var(--color-border-primary);
 }
 
 .answer-card__ask-question {

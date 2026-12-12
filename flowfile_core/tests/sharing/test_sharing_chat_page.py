@@ -90,6 +90,43 @@ def test_the_chat_leaves_out_what_is_on_the_page_that_the_person_may_not_read(
     assert "page_chat_flow" not in text and "page_chat_dashboard" not in text
 
 
+def test_a_table_the_chat_was_about_that_the_person_may_not_read_is_left_out(
+    users, client_for, resource_factory, group_factory, grant_factory, ai_enabled, monkeypatch
+):
+    monkeypatch.setattr(chat_routes, "resolve", lambda *args, **kwargs: _Provider())
+    alice = users["alice"].id
+    catalog = resource_factory(
+        db_models.CatalogNamespace, name="FollowChatCat", parent_id=None, level=0, owner_id=alice
+    )
+    schema = resource_factory(
+        db_models.CatalogNamespace, name="follow_chat_schema", parent_id=catalog, level=1, owner_id=alice
+    )
+    table = resource_factory(db_models.CatalogTable, name="follow_chat_table", namespace_id=schema, owner_id=alice)
+    bob = client_for("bob")
+
+    def sent_to_model() -> list[str]:
+        body = {
+            "messages": [{"role": "user", "content": "How do those align?"}],
+            "follow_tables": [table],
+            "catalog": False,
+        }
+        response = bob.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return [m["content"] for m in response.json()["messages"]]
+
+    messages = sent_to_model()
+
+    assert "follow_chat_table" not in "\n".join(messages)
+    assert "1 more table left out: not found, or not yours to read." in messages[-2]
+    assert "# The tables this chat is about" not in messages[0]
+
+    team = group_factory("follow-chat-team", users["admin"].id, {alice: "owner", users["bob"].id: "member"})
+    grant_factory("catalog_table", table, team, granted_by=alice)
+    messages = sent_to_model()
+
+    assert "follow_chat_table" in messages[-2] and "# The tables this chat is about" in messages[0]
+
+
 def test_names_are_masked_against_a_table_kept_back_whole_that_the_person_may_not_read(
     users, client_for, group_factory, grant_factory, ai_enabled, monkeypatch
 ):

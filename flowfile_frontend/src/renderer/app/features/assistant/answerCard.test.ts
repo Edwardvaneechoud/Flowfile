@@ -4,12 +4,19 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { h } from "vue";
-import { mountIn, text } from "../../__fixtures__/mount";
+import { mountIn, settle, text } from "../../__fixtures__/mount";
 import type { AssistantTask, SentSource } from "../../api/assistant.api";
 
 vi.mock("../../api/ai.api", () => ({
   judgeRecord: vi.fn(),
+  forgetRecord: vi.fn(),
   AiDisabledError: class AiDisabledError extends Error {},
+}));
+vi.mock("../../api/assistant.api", () => ({ AssistantApi: {} }));
+// The ask's model as picked now, and whether the server lets values go to a model.
+const aiSettings = vi.hoisted(() => ({
+  pick: { provider: "openai", model: "m", send_values: true },
+  sendDataAllowed: true,
 }));
 vi.mock("../../stores/ai-settings-store", () => ({
   useAiSettingsStore: () => ({
@@ -17,9 +24,20 @@ vi.mock("../../stores/ai-settings-store", () => ({
     canSetupLocal: false,
     loadProviders: vi.fn(),
     resolveSurface: () => ({ provider: null, model: null }),
+    requestFor: () => aiSettings.pick,
+    sendDataAllowed: aiSettings.sendDataAllowed,
   }),
 }));
-vi.mock("../../stores/catalog-store", () => ({ useCatalogStore: () => ({ allTables: [] }) }));
+vi.mock("../../stores/ai-store", () => ({
+  useAiStore: () => ({ pageContext: [], isOpeningFlow: () => false }),
+}));
+vi.mock("../../stores/flow-store", () => ({ useFlowStore: () => ({ setFlowId: vi.fn() }) }));
+vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const catalog = vi.hoisted(() => ({
+  allTables: [] as object[],
+  loadAllTables: vi.fn(),
+}));
+vi.mock("../../stores/catalog-store", () => ({ useCatalogStore: () => catalog }));
 vi.mock("../../stores/assistant-ask-store", () => ({ ASK_MAX_SOURCES: 6 }));
 vi.mock("../../components/ai/LocalModelSetupCard.vue", () => ({
   default: { render: () => h("div") },
@@ -41,6 +59,8 @@ vi.mock("./AskTablePicker.vue", () => ({
 }));
 
 import AnswerCard from "./AnswerCard.vue";
+import AnswerCardHost from "./AnswerCardHost.vue";
+import type { CatalogTable } from "../../types";
 import {
   askBack,
   chartOf,
@@ -48,12 +68,18 @@ import {
   checksLine,
   claimsText,
   decidedByReply,
+  listedTables,
+  lookedAt,
   namesLine,
+  noAnswerText,
   notesOf,
   numericColumns,
   pickerOrder,
+  readingAsk,
+  readingsOf,
   schemasFirst,
   sentOf,
+  suggestedTables,
   waitingText,
 } from "./answerCard";
 
@@ -313,6 +339,221 @@ describe("the card's table picker order", () => {
   });
 });
 
+const catalogTable = (id: number, qualified: string, schema: number | null, over = {}) =>
+  ({
+    id,
+    name: qualified.split(".").pop(),
+    qualified_name: qualified,
+    full_table_name: null,
+    namespace_id: schema,
+    table_type: "physical",
+    ...over,
+  }) as unknown as CatalogTable;
+
+describe("the tables a card suggests", () => {
+  it("are the first of the list it can still take, by short name, at most four", () => {
+    const tables = [
+      catalogTable(1, "main.crm.accounts", 20),
+      catalogTable(2, "main.crm.customers", 20),
+      catalogTable(3, "main.crm.leads", 20, { table_type: "virtual" }),
+      catalogTable(4, "main.crm.notes", 20, { source: "hub" }),
+      catalogTable(5, "main.ads.clicks", 10),
+      catalogTable(6, "main.ads.customers", 10),
+      catalogTable(7, "main.sales.orders", 30),
+    ];
+    const suggested = suggestedTables(listedTables(tables, [20]), [1]);
+    expect(suggested.map((s) => s.pick.id)).toEqual([2, 5, 6, 7]);
+    // two short names alike show in full; the full name is the hover either way
+    expect(suggested.map((s) => s.short)).toEqual([
+      "main.crm.customers",
+      "clicks",
+      "main.ads.customers",
+      "orders",
+    ]);
+    expect(suggested[1]).toMatchObject({
+      name: "main.ads.clicks",
+      pick: { key: "picked:table:5", id: 5, label: "main.ads.clicks" },
+    });
+  });
+
+  it("lead with the tables the assistant looked through for the question, in its order", () => {
+    const tables = [
+      catalogTable(1, "main.ads.clicks", 10),
+      catalogTable(2, "main.crm.accounts", 20),
+      catalogTable(3, "main.crm.customers", 20),
+      catalogTable(4, "main.crm.leads", 20),
+      catalogTable(5, "main.sales.orders", 30),
+    ];
+    const menu = (name: string) => ({
+      name,
+      kind: "table",
+      columns: 3,
+      rows_sampled: 0,
+      offered: true,
+    });
+    const looked = lookedAt(
+      answer({
+        outcome: "abstain",
+        reason: "no_table_found",
+        sent: {
+          level: "structure",
+          sources: [menu("main.sales.orders"), menu("main.crm.leads")],
+          facts: {},
+          calls: ["find"],
+        } as unknown as AssistantTask["sent"],
+      }),
+    );
+    expect(looked).toEqual(["main.sales.orders", "main.crm.leads"]);
+    const suggested = suggestedTables(listedTables(tables, []), [], looked);
+    expect(suggested.map((s) => s.pick.id)).toEqual([5, 4, 1, 2]);
+  });
+});
+
+describe("the card's table list", () => {
+  const ended = answer({ outcome: "abstain", reason: "model_cannot", sentence: null, code: null });
+
+  it("starts shrunk to the suggestions, and its toggle shows and hides the whole list", async () => {
+    catalog.allTables = [];
+    catalog.loadAllTables.mockClear();
+    const empty = await mountIn(AnswerCard, { props: { task: ended, canAskAgain: true } });
+    // the catalog's tables are read once a card asks back; no suggestion until they are there
+    expect(catalog.loadAllTables).toHaveBeenCalledTimes(1);
+    expect(empty.querySelector("[data-testid='answer-table-suggestion']")).toBeNull();
+
+    catalog.allTables = [catalogTable(5, "main.ads.clicks", 10)];
+    const picked = vi.fn();
+    const card = await mountIn(AnswerCard, {
+      props: { task: ended, canAskAgain: true, onAskWith: picked },
+    });
+    const toggle = card.querySelector<HTMLButtonElement>("[data-testid='answer-tables-toggle']")!;
+    const picker = () => card.querySelector("[data-testid='ask-table-picker']");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(picker()).toBeNull();
+
+    card.querySelector<HTMLButtonElement>("[data-testid='answer-table-suggestion']")!.click();
+    expect(picked).toHaveBeenCalledWith({ key: "picked:table:5", id: 5, label: "main.ads.clicks" });
+
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(picker()).not.toBeNull();
+    expect(card.querySelector("[data-testid='answer-table-suggestion']")).toBeNull();
+
+    toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(picker()).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+  });
+});
+
+describe("the model's readings of a question", () => {
+  const cannot = (over: Partial<AssistantTask> = {}) =>
+    answer({
+      outcome: "abstain",
+      reason: "model_cannot",
+      sentence: null,
+      message: "The model says the data cannot answer this.",
+      question: "Who is the best customer?",
+      tables: [{ table_id: 7, name: "shop.sales" }, { path: "/data/regions.csv" }],
+      ...over,
+    });
+  const readings = ["Highest revenue", "Most orders"];
+
+  it("on an ask the model could not answer, ask which is meant again over the card's own sources", () => {
+    const task = cannot({ options: readings });
+    expect(readingsOf(task)).toMatchObject({ kind: "which", options: readings });
+    expect(noAnswerText(task)).not.toBe(task.message);
+    expect(readingAsk(task, "Highest revenue")).toEqual({
+      question: "Who is the best customer?\nHighest revenue",
+      files: ["/data/regions.csv"],
+      table_ids: [7],
+    });
+    // with the table picked on the card before
+    expect(readingAsk(task, "Highest revenue", 5).table_ids).toEqual([7, 5]);
+    // the reading alone when the two would pass the longest question an ask takes
+    const long = cannot({ options: readings, question: "x".repeat(1990) });
+    expect(readingAsk(long, "Highest revenue").question).toBe("Highest revenue");
+
+    expect(readingsOf(cannot())).toBeNull();
+    expect(noAnswerText(cannot({ options: [] }))).toBe(task.message);
+    expect(readingsOf(cannot({ options: readings, reason: "no_table_found" }))).toBeNull();
+    expect(readingsOf(cannot({ options: readings, status: "running" }))).toBeNull();
+  });
+
+  it("on an answer, ask another reading as its follow-up", () => {
+    const task = answer({ id: "t9", options: ["Revenue per customer"] });
+    expect(readingsOf(task)).toMatchObject({ kind: "another" });
+    expect(readingAsk(task, "Revenue per customer")).toEqual({
+      question: "Revenue per customer",
+      files: [],
+      table_ids: [],
+      follows: "t9",
+    });
+  });
+
+  it("are buttons that ask on the ask's model, and a table picked after one keeps that reading", async () => {
+    catalog.allTables = [catalogTable(5, "main.crm.customers", 10)];
+    const asked = vi.fn();
+    const card = await mountIn(AnswerCardHost, {
+      props: { task: cannot({ id: "t-which", options: readings }), onAsk: asked },
+    });
+    const options = () => card.querySelectorAll<HTMLButtonElement>("[data-testid='answer-option']");
+    expect(Array.from(options()).map(text)).toEqual(readings);
+
+    options()[0].click();
+    await settle();
+    expect(asked).toHaveBeenLastCalledWith({
+      question: "Who is the best customer?\nHighest revenue",
+      files: ["/data/regions.csv"],
+      table_ids: [7],
+      send_values: true,
+      provider: "openai",
+      model: "m",
+    });
+    expect(options()).toHaveLength(0);
+    expect(text(card.querySelector("[data-testid='answer-option-asked']"))).toBe(
+      "Asked again: Highest revenue.",
+    );
+
+    card.querySelector<HTMLButtonElement>("[data-testid='answer-table-suggestion']")!.click();
+    expect(asked).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        question: "Who is the best customer?\nHighest revenue",
+        table_ids: [7, 5],
+      }),
+    );
+
+    // an answer's readings, while something is answered
+    const busy = await mountIn(AnswerCardHost, {
+      props: {
+        task: answer({ id: "t-another", options: ["Revenue per customer"] }),
+        answering: true,
+      },
+    });
+    const another = busy.querySelector<HTMLButtonElement>("[data-testid='answer-option']")!;
+    expect(text(another)).toBe("Revenue per customer");
+    expect(another.disabled).toBe(true);
+  });
+
+  it("are offered only where values may go when the model that wrote them saw values", async () => {
+    const sent = (level: string) => ({ level, sources: [], facts: {}, calls: [] });
+    const shown = async (task: AssistantTask) =>
+      (await mountIn(AnswerCard, { props: { task, canAskAgain: true } })).querySelectorAll(
+        "[data-testid='answer-option']",
+      ).length;
+    aiSettings.pick = { provider: "openai", model: "m", send_values: false };
+    try {
+      expect(await shown(cannot({ options: readings, sent: sent("values") }))).toBe(0);
+      expect(await shown(cannot({ options: readings, sent: sent("structure") }))).toBe(2);
+      aiSettings.pick = { provider: "local", model: "m", send_values: false };
+      expect(await shown(cannot({ options: readings, sent: sent("values") }))).toBe(2);
+    } finally {
+      aiSettings.pick = { provider: "openai", model: "m", send_values: true };
+    }
+  });
+});
+
 describe("an ask answered from the names and types", () => {
   it("shows the app's line and the model's words apart, with no failure, no pick, no table and no flow", async () => {
     const said = "The sales table has order_id, region and amount.";
@@ -339,7 +580,7 @@ describe("an ask answered from the names and types", () => {
     });
 
     const card = await mountIn(AnswerCard, {
-      props: { task, canAskAgain: true, last: true, answering: false },
+      props: { task, canAskAgain: true, answering: false },
     });
 
     const line = card.querySelector("[data-testid='answer-names']");
@@ -351,7 +592,8 @@ describe("an ask answered from the names and types", () => {
     for (const gone of [
       "answer-message",
       "answer-ask-back",
-      "answer-pick-table",
+      "answer-tables-toggle",
+      "answer-option",
       "ask-table-picker",
       "answer-table",
       "answer-open-flow",

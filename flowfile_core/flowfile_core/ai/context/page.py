@@ -18,12 +18,16 @@ the table it reads, never a column of a chart or a filter. A table's description
 accepted snapshot (``SemanticModelService.snapshot(accepted_only=True)``), which glosslayer gives as the accepted
 description, else the catalog's own. A table described carries its catalog ``id`` in its ``Sent`` source, as the
 catalog block's do, so the browser can ask about it again; a table kept back whole carries none.
+:func:`describe_tables` reads the tables the chat was just about (``follow_tables``) the same way, as a message of
+their own, each source marked ``followed``; :func:`mark_named_sources` is the one rule for which sources a reply
+names.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,6 +40,7 @@ from flowfile_core.ai.data_rule import KEPT_PLACEHOLDER, names_any, query_tables
 logger = logging.getLogger(__name__)
 
 MAX_REFS = 8
+FOLLOW_HEADING = "## The tables this chat is about"
 MAX_COLUMNS = 40
 MAX_LISTED = 40
 MAX_DESCRIPTION = 400
@@ -500,22 +505,27 @@ def _read(r: _Reader, ref: PageRef) -> _Item | None:
         return None
 
 
-def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBlock:
-    """What ``page`` shows, read as ``user`` on ``db``: the block's text, its ``Sent`` sources, and how many
-    references were left out. ``values`` says whether a row count may go."""
-    reader = _Reader(db, user, values)
+def _read_all(r: _Reader, refs: Iterable[PageRef]) -> tuple[list[_Item], int]:
+    """Each of ``refs`` read once, and how many were left out as gone or not the caller's to read."""
     items: list[_Item] = []
     left_out = 0
     seen: set[tuple[str, int]] = set()
-    for ref in page.refs:
+    for ref in refs:
         if (ref.kind, ref.id) in seen:
             continue
         seen.add((ref.kind, ref.id))
-        item = _read(reader, ref)
+        item = _read(r, ref)
         if item is None:
             left_out += 1
         else:
             items.append(item)
+    return items, left_out
+
+
+def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBlock:
+    """What ``page`` shows, read as ``user`` on ``db``: the block's text, its ``Sent`` sources, and how many
+    references were left out. ``values`` says whether a row count may go."""
+    items, left_out = _read_all(_Reader(db, user, values), page.refs)
     if not items and not left_out:
         return PageBlock()
     lines = ["## On the page", ""]
@@ -534,4 +544,61 @@ def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBloc
     )
 
 
-__all__ = ["MAX_REFS", "PAGE_WORDS", "PageBlock", "PageContext", "PageRef", "Tile", "dashboard_tiles", "describe"]
+def describe_tables(
+    db: Any, user: Any, table_ids: Iterable[int], *, values: bool, skip: Iterable[int] = ()
+) -> PageBlock:
+    """The tables the chat was just about (``follow_tables``) as the message headed :data:`FOLLOW_HEADING`, each read
+    as ``user`` exactly as a table on the page is; one in ``skip`` (described on the page already) is not read again,
+    one that is gone or not the caller's to read is left out and counted. Each table's ``Sent`` source is a page
+    table's marked ``followed``, not ``offered`` (the catalog block marks one it also lists): the chat was handed it,
+    it did not look it up, and it counts as the reply's own table only once the reply names it (``named``, set by the
+    chat stream)."""
+    skipped = set(skip)
+    ids = [i for i in dict.fromkeys(table_ids) if i not in skipped]
+    if not ids:
+        return PageBlock()
+    items, left_out = _read_all(_Reader(db, user, values), [PageRef(kind="table", id=i) for i in ids])
+    lines = [FOLLOW_HEADING, ""]
+    for item in items:
+        lines += [item.text, ""]
+    if left_out:
+        lines.append(f"{_plural(left_out, 'more table')} left out: not found, or not yours to read.")
+    return PageBlock(
+        text="\n".join(lines).strip(),
+        sources=[{**item.source, "followed": True} for item in items],
+        values=any(item.values for item in items),
+        left_out=left_out,
+        descriptions=sum(item.descriptions for item in items),
+    )
+
+
+def names_whole(name: str, text: str) -> bool:
+    """Whether ``text`` names ``name`` as a whole name, never as the start of a longer one: ``shop.sales.orders`` is
+    not named by ``shop.sales.orders_by_day``. A qualified name is also named by one of its columns written in full,
+    ``shop.sales.orders.amount``; a bare name is not, as ``shop`` would then be named by ``shop.sales``."""
+    column = r"(?:\.\w+)?" if "." in name else ""
+    return re.search(rf"(?<![\w.]){re.escape(name)}{column}(?!\w|\.\w)", text) is not None
+
+
+def mark_named_sources(sources: Iterable[dict[str, Any]], text: str, mark: str) -> None:
+    """Set ``mark`` on each of ``sources`` whose ``name`` ``text`` names as a whole name (:func:`names_whole`): the
+    one rule for which ``Sent`` sources a reply names."""
+    for source in sources:
+        if names_whole(source["name"], text):
+            source[mark] = True
+
+
+__all__ = [
+    "FOLLOW_HEADING",
+    "MAX_REFS",
+    "PAGE_WORDS",
+    "PageBlock",
+    "PageContext",
+    "PageRef",
+    "Tile",
+    "dashboard_tiles",
+    "describe",
+    "describe_tables",
+    "mark_named_sources",
+    "names_whole",
+]

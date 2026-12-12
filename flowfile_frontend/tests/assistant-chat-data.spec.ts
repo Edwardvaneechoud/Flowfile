@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { createServer, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import { tmpdir } from "os";
@@ -25,8 +25,10 @@ import { postEditor } from "./helpers/flows";
 // streams a reply naming the table the catalog lists. With no flow open, a question on joining the
 // sales to a second table seeded here gets a written reply that ends as the chat's last ending rule
 // says; asked to build it, the ask joins the two tables, and a count that follows the reply joins
-// them too. No real model is called. A core that already holds an openai provider is left alone:
-// the spec skips.
+// them too. A catalog reply naming both tables is followed by a question about "those sources", which
+// the chat answers from the two tables rather than the catalog; a question that reads two ways gets
+// the model's readings as buttons. No real model is called. A core that already holds an openai
+// provider is left alone: the spec skips. ASSISTANT_SCREENS=<dir> saves pictures of the panel there.
 
 const SALES =
   "city,amount\nQorvath,4817.25\nLindmere,1296.5\nQorvath,1000\nTessaly,312.75\nLindmere,7.5\n";
@@ -50,6 +52,28 @@ const JOIN_REPLY =
 // The ending the no-flow chat asks for, and the agent-mode footer it replaces.
 const BUILD_OFFER = `Say "do it" and I'll build this as a new flow.`;
 const AGENT_FOOTER = `Say "do it" or "implement" to auto-switch to agent mode and stage this for you.`;
+// The router reads this one as asking which data there is; the reply names both tables.
+const WHICH_BOTH = "What data do we have on sales and regions?";
+// The router reads this one as chat about the tables the reply above named.
+const ALIGN = "How do those sources align?";
+const FOLLOW_HEADING = "## The tables this chat is about";
+// The ask's model finds two readings of this one as likely, and asks which.
+const BEST = "Which city is the best?";
+const BY_TOTAL = "Rank cities by total amount";
+const BY_COUNT = "Rank cities by number of sales";
+
+const SCREENS = process.env.ASSISTANT_SCREENS;
+
+/** A picture of the panel, when ASSISTANT_SCREENS names a folder, with `top` scrolled to its top. */
+async function shoot(page: Page, name: string, top?: Locator) {
+  if (!SCREENS) return;
+  mkdirSync(SCREENS, { recursive: true });
+  await top?.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(400, 600);
+  await expect(page.locator(".el-popper.is-dark:visible")).toHaveCount(0);
+  await page.getByTestId("assistant-dock").screenshot({ path: join(SCREENS, `${name}.png`) });
+}
 
 type ChatBody = { messages: { role?: string; content?: unknown }[]; stream?: boolean };
 /** The parts of an ask's body the cases read. */
@@ -83,7 +107,12 @@ function streamReply(response: ServerResponse, content: string) {
 
 /** Answers the router, the table pick, the ask and the chat, each told apart by its system prompt;
  * every call is kept in `heard`. */
-function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Server {
+function scriptedModel(
+  tableName: string,
+  regionsName: string,
+  seen: string[],
+  heard: Heard[],
+): Server {
   return createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
@@ -116,9 +145,28 @@ function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Serve
           streamReply(response, `${JOIN_REPLY} ${offersBuild ? BUILD_OFFER : AGENT_FOOTER}`);
           return;
         }
+        // a table's full name, as the prompt's line starting with `lead` writes it
+        const fullName = (lead: string, name: string): string | undefined =>
+          new RegExp(`^${lead}(\\S*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})\\b`, "m").exec(
+            prompt,
+          )?.[1];
+        if (latest.includes(WHICH_BOTH) || latest.includes(ALIGN)) {
+          // both tables, by the names the catalog lists, or the tables the chat is about
+          const [sales, regions] = [tableName, regionsName].map((n) =>
+            fullName(latest.includes(ALIGN) ? "Table " : "- ", n),
+          );
+          streamReply(
+            response,
+            !sales || !regions
+              ? "I see no such tables."
+              : latest.includes(ALIGN)
+                ? `\`${sales}\` and \`${regions}\` share the city column, which could join them.`
+                : `Sales are in \`${sales}\` and regions in \`${regions}\`.`,
+          );
+          return;
+        }
         // the chat names the table the catalog lists, by its full name
-        const escaped = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const full = new RegExp(`^- (\\S*${escaped})\\b`, "m").exec(prompt)?.[1];
+        const full = fullName("- ", tableName);
         streamReply(
           response,
           full
@@ -131,7 +179,7 @@ function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Serve
       if (system.startsWith("You are an intent classifier")) {
         hear("route");
         content = JSON.stringify(
-          latest.includes(WHICH_DATA)
+          latest.includes(WHICH_DATA) || latest.includes(WHICH_BOTH)
             ? {
                 kind: "catalog",
                 confidence: 0.9,
@@ -139,7 +187,7 @@ function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Serve
                 profile: false,
                 reason: "asks which data there is about sales",
               }
-            : latest.includes(JOIN_QUESTION)
+            : latest.includes(JOIN_QUESTION) || latest.includes(ALIGN)
               ? {
                   kind: "chat",
                   confidence: 0.9,
@@ -203,7 +251,16 @@ function scriptedModel(tableName: string, seen: string[], heard: Heard[]): Serve
                 `.group_by([]).agg(ff.col("city").count().alias("records"))`
               : `answer = ${source}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))` +
                 `.sort(["total"], descending=[True])`;
-        content = "```python\n" + code + "\n```";
+        // a question read two ways asks which; a reading picked on the card offers the other one
+        const unclear = {
+          answer: "Best could mean the highest total or the most sales.",
+          options: [BY_TOTAL, BY_COUNT],
+        };
+        content = prompt.includes(BY_TOTAL)
+          ? "```python\n# Or: " + BY_COUNT + "\n" + code + "\n```"
+          : question === BEST
+            ? "```json\n" + JSON.stringify(unclear) + "\n```"
+            : "```python\n" + code + "\n```";
       }
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(
@@ -302,7 +359,7 @@ test.describe("The assistant asks the data", () => {
     tableId = await register(tableName, "sales.csv", SALES);
     regionsId = await register(regionsName, "regions.csv", REGIONS);
 
-    model = scriptedModel(tableName, seen, heard);
+    model = scriptedModel(tableName, regionsName, seen, heard);
     await new Promise<void>((resolve) => model!.listen(0, "127.0.0.1", resolve));
     const port = (model.address() as AddressInfo).port;
     const saved = await request.post(`${API_URL}/ai/providers/openai`, {
@@ -387,14 +444,31 @@ test.describe("The assistant asks the data", () => {
     });
     // the question takes the place of the next step
     await expect(first.getByTestId("answer-next")).toHaveCount(0);
+    // the table list starts shrunk to a few suggestions; its toggle shows the whole list with the
+    // search field focused, and shrinks it again
     const picker = first.getByTestId("ask-table-picker");
+    const toggle = first.getByTestId("answer-tables-toggle");
+    const suggested = first.getByTestId("answer-table-suggestion");
+    await expect(picker).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(suggested.filter({ hasText: tableName })).toHaveCount(1);
+    await shoot(page, "card-shrunk");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(picker).toBeVisible();
+    await expect(picker.getByTestId("ask-table-search")).toBeFocused();
     await expect(picker.getByTestId("ask-table-done")).toHaveCount(0);
-    await picker.getByTestId("ask-table-search").fill(tableName);
-    const option = picker.getByTestId("ask-table-option").filter({ hasText: tableName });
+    await expect(
+      picker.getByTestId("ask-table-option").filter({ hasText: tableName }),
+    ).toBeVisible();
+    await expect(suggested).toHaveCount(0);
+    await shoot(page, "card-expanded");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(picker).toHaveCount(0);
 
     const asked = askSent(page);
-    await option.click();
+    await suggested.filter({ hasText: tableName }).click();
     const again = (await asked).postDataJSON() as Record<string, unknown>;
     expect(again).toMatchObject({ question: UNPLACED, files: [], table_ids: [tableId] });
     expect(again.find_tables ?? false).toBe(false);
@@ -404,11 +478,47 @@ test.describe("The assistant asks the data", () => {
       `Asked again with ${tableName}.`,
     );
     await expect(first.getByTestId("ask-table-picker")).toHaveCount(0);
+    await expect(first.getByTestId("answer-tables-toggle")).toHaveCount(0);
     const second = dock.getByTestId("chat-answer").nth(1);
     await expect(second.getByTestId("answer-sentence")).toContainText("Qorvath", {
       timeout: 120_000,
     });
     await expect(second.getByTestId("sent-pill").first()).toContainText(tableName);
+  });
+
+  test("a question that reads two ways offers the model's readings, and one asks again", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+
+    const { dock } = await askInChat(page, BEST);
+    const first = dock.getByTestId("chat-answer").first();
+    await expect(first.getByTestId("answer-message")).toHaveText(
+      "The question can be read in more than one way.",
+      { timeout: 120_000 },
+    );
+    await expect(first).toContainText("Which do you mean?");
+    await expect(first.getByTestId("answer-option")).toHaveText([BY_TOTAL, BY_COUNT]);
+    await shoot(page, "card-options", first.getByTestId("answer-message"));
+
+    const asked = askSent(page);
+    await first.getByTestId("answer-option").first().click();
+    const body = (await asked).postDataJSON() as AskSentBody;
+    expect(body).toMatchObject({ question: `${BEST}\n${BY_TOTAL}`, table_ids: [tableId] });
+    await expect(first.getByTestId("answer-option-asked")).toHaveText(`Asked again: ${BY_TOTAL}.`);
+
+    // the new card shows the question it asked, and offers the reading the model gave besides
+    const second = dock.getByTestId("chat-answer").nth(1);
+    await expect(second.locator(".answer-card__question")).toContainText(BEST);
+    await expect(second.locator(".answer-card__question")).toContainText(BY_TOTAL);
+    await expect(second.getByTestId("answer-sentence")).toContainText("Qorvath", {
+      timeout: 120_000,
+    });
+    await expect(second).toContainText("Another way to read it:");
+    await expect(second.getByTestId("answer-option")).toHaveText([BY_COUNT]);
+    await shoot(page, "answer-other-reading", second.locator(".answer-card__question"));
   });
 
   test("a question about which data there is gets a written reply from the catalog, and its table joins the next question", async ({
@@ -446,6 +556,46 @@ test.describe("The assistant asks the data", () => {
     await expect(add).toHaveText("Added");
     await expect(add).toBeDisabled();
     expect(seen).toContain("chat");
+  });
+
+  test("after a catalog reply names two tables, a question about those sources reads them instead of the catalog", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+    await page.getByTestId("topbar-assistant").click();
+    const dock = page.getByTestId("assistant-dock");
+    await expect(dock).toBeVisible();
+    const replies = dock
+      .locator(".ai-message.is-assistant")
+      .filter({ has: page.locator(".ai-message__markdown") });
+
+    await sendInDock(dock, WHICH_BOTH);
+    const named = replies.last().getByTestId("chat-catalog-tables");
+    await expect(named).toContainText(regionsName, { timeout: 120_000 });
+    await expect(named).toContainText(tableName);
+
+    const streamed = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/chat/stream"),
+    );
+    await sendInDock(dock, ALIGN);
+    const body = (await streamed).postDataJSON() as { catalog?: boolean; follow_tables?: number[] };
+    expect(body.catalog).toBe(false);
+    expect([...(body.follow_tables ?? [])].sort()).toEqual([tableId, regionsId].sort());
+
+    const reply = replies.last();
+    await expect(reply).toContainText("share the city column", { timeout: 120_000 });
+    await expect(reply.getByTestId("sent-pill").filter({ hasText: tableName })).toHaveCount(1);
+    await expect(reply.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
+    // the model read both tables under their own heading, and no catalog
+    const prompt = heard.filter((h) => h.kind === "chat" && h.prompt.includes(ALIGN)).pop()?.prompt;
+    const about = prompt?.slice(prompt.indexOf(FOLLOW_HEADING)) ?? "";
+    expect(about.startsWith(FOLLOW_HEADING)).toBe(true);
+    expect(about).toMatch(new RegExp(`^Table \\S*${tableName}$`, "m"));
+    expect(about).toMatch(new RegExp(`^Table \\S*${regionsName}$`, "m"));
+    expect(prompt).not.toContain("## The catalog");
+    await shoot(page, "follow-up-reply");
   });
 
   /** On the sales table's page, with the regions added to the row, the join question gets a written
@@ -540,8 +690,11 @@ test.describe("The assistant asks the data", () => {
       const card = dock.getByTestId("chat-answer");
       await expect(card).toHaveCount(1);
       await expect(card.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
-      // the flow's own chat: the card alone, not the conversation it came from
-      await expect(dock.locator(".ai-message.is-user")).toHaveCount(0);
+      // the flow's own chat starts with the conversation the card came from
+      const said = dock.locator(".ai-message.is-user");
+      await expect(said.filter({ hasText: JOIN_QUESTION })).toHaveCount(1);
+      await expect(said.filter({ hasText: BUILD_IT })).toHaveCount(1);
+      await shoot(page, "flow-chat-carried", said.first());
 
       const prompt = askPromptFor(BUILD_IT);
       expect(prompt).toContain("## The chat so far");

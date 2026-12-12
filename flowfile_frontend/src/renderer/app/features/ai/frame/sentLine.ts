@@ -36,6 +36,11 @@ export interface SentSourceSummary {
   error?: boolean;
   /** A catalog table's id, on a table the chat listed from the catalog or read from the page. */
   id?: number;
+  /** A table the chat was given as one it was about, drawn as a pill also when the catalog listed it
+   * (`offered`); a reply's own only when `named` or `chosen`. */
+  followed?: boolean;
+  /** A `followed` table the reply names by its full name. */
+  named?: boolean;
 }
 
 /** The facts about the data a request used: a table's description and what its semantic model holds. */
@@ -142,9 +147,9 @@ export function itemName(kind: string, name: string, names: string[] = []): stri
 
 const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-// A table the menu only offered is counted in the looked line, not drawn.
+// A table the menu only offered is counted in the looked line, not drawn; one the chat was given is drawn.
 const given = (sent: Sent): SentSourceSummary[] =>
-  sent.sources.filter((s) => !(s.offered && !s.chosen));
+  sent.sources.filter((s) => !(s.offered && !s.chosen && !s.followed));
 
 const factCount = (facts: SentFacts): number =>
   (facts.descriptions ?? 0) +
