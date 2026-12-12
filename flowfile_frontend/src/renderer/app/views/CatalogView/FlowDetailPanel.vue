@@ -180,6 +180,7 @@
             :label="option.label"
             :value="option.id"
             :disabled="option.disabled"
+            :title="option.refusal ?? undefined"
           />
         </el-select>
       </div>
@@ -415,6 +416,7 @@ import { useResourceSharing } from "../../composables/useResourceSharing";
 import { useWritableNamespaces } from "../../composables/useWritableNamespaces";
 import { findNamespacePath } from "../../types";
 import { isHubRow } from "./hubRows";
+import { byNamespace, type PlaceMap } from "../../features/designer/savePlaces";
 import { outsideTableTarget } from "./externalCatalog";
 
 const catalogStore = useCatalogStore();
@@ -516,15 +518,30 @@ const latestSnapshotRunId = computed((): number | null =>
 // A flow of this machine moves between the schemas the person may write; it stays the same flow.
 const { writableSchemaNamespaces } = useWritableNamespaces();
 const movable = computed(() => !remote.value && canManage(props.flow));
+// What each schema means for a saved flow: a refused one is offered as no target, its refusal as the option's title.
+const places = ref<PlaceMap>(new Map());
+watch(
+  () => [props.flow.id, movable.value] as const,
+  async ([flowId, canMove]) => {
+    if (!canMove) return;
+    const read = byNamespace(await CatalogApi.getSavePlaces());
+    if (flowId === props.flow.id) places.value = read;
+  },
+  { immediate: true },
+);
 const schemaOptions = computed(() => {
-  const options = writableSchemaNamespaces.value.map((o) => ({ ...o, disabled: false }));
   const current = props.flow.namespace_id;
+  const options = writableSchemaNamespaces.value.map((o) => {
+    const refusal = places.value.get(o.id)?.refusal ?? null;
+    return { ...o, disabled: Boolean(refusal) && o.id !== current, refusal };
+  });
   if (current != null && !options.some((o) => o.id === current)) {
     const path = findNamespacePath(catalogStore.tree, current);
     options.unshift({
       id: current,
       label: path.length ? path.join(" / ") : `Namespace ${current}`,
       disabled: true,
+      refusal: null,
     });
   }
   return options;

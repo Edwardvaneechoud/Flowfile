@@ -201,6 +201,19 @@ export function findDefaultSaveNamespace(
   return null;
 }
 
+/**
+ * What one of this machine's schemas means for a flow saved into it (`GET /catalog/save-places`, sparse): a label
+ * beside its name, a note shown while it is picked, a refusal that disables saving a new flow there, and whether a
+ * new flow's Save starts there.
+ */
+export interface SavePlace {
+  namespace_id: number;
+  label?: string | null;
+  note?: string | null;
+  refusal?: string | null;
+  preferred?: boolean;
+}
+
 export interface NamespaceCreate {
   name: string;
   parent_id?: number | null;

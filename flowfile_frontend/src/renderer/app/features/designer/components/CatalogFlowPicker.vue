@@ -11,7 +11,8 @@
           :node="node"
           :selected-id="selectedNamespaceId"
           :initially-expanded="true"
-          @select="handleSelectNamespace"
+          :save-places="savePlaces ? places : undefined"
+          @select="handlePersonSelect"
         />
       </div>
     </div>
@@ -50,14 +51,24 @@ import { ref, watch, onMounted } from "vue";
 import NamespaceTreeItem from "./NamespaceTreeItem.vue";
 import { CatalogApi } from "../../../api";
 import { filterSelectableNamespaces, findNamespacePath } from "../../../types";
-import type { FlowRegistration, NamespaceTree } from "../../../types";
+import type { FlowRegistration, NamespaceTree, SavePlace } from "../../../types";
 import { withoutHubRows } from "../../../views/CatalogView/hubRows";
+import {
+  byNamespace,
+  findSchema,
+  lastSchema,
+  rememberSchema,
+  startSchema,
+  type PlaceMap,
+} from "../savePlaces";
 
 const props = defineProps<{
   modelValue: number | null;
   // When true, hide system-managed schemas so only "default" + user-created
   // namespaces are offered as a store target.
   hideSystemNamespaces?: boolean;
+  // Read what each schema means for a saved flow (GET /catalog/save-places); the dialog then decides where to start.
+  savePlaces?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -65,9 +76,17 @@ const emit = defineEmits<{
   (e: "select-flow", payload: { flow: FlowRegistration; namespaceName: string | null }): void;
   (
     e: "select-namespace",
-    payload: { namespaceId: number; namespaceName: string | null; namespacePath: string | null },
+    payload: {
+      namespaceId: number | null;
+      namespaceName: string | null;
+      namespacePath: string | null;
+      place: SavePlace | null;
+      // The schema's `can_write`: false where the person may not write it, absent where core does not say.
+      canWrite?: boolean;
+    },
   ): void;
   (e: "flows-loaded", flows: FlowRegistration[]): void;
+  (e: "places-loaded", places: PlaceMap): void;
 }>();
 
 const tree = ref<NamespaceTree[]>([]);
@@ -78,6 +97,14 @@ const selectedNamespaceId = ref<number | null>(null);
 const flows = ref<FlowRegistration[]>([]);
 const flowsLoading = ref(false);
 const flowsError = ref<string | null>(null);
+
+const places = ref<PlaceMap>(new Map());
+// Set by a person's click in the tree, so the dialog's start never overrides it; cleared by each refresh.
+const touched = ref(false);
+let treeLoad: Promise<void> = Promise.resolve();
+let placesLoad: Promise<void> = Promise.resolve();
+// Counts the loads, so only the latest one writes the tree and the places.
+let loadSeq = 0;
 
 const findNamespaceName = (nodes: NamespaceTree[], targetId: number): string | null => {
   for (const node of nodes) {
@@ -107,24 +134,47 @@ const findDefaultNamespace = (nodes: NamespaceTree[]): NamespaceTree | null => {
   return null;
 };
 
-const loadTree = async () => {
+const loadTree = async (seq: number) => {
   treeLoading.value = true;
   treeError.value = null;
   try {
     const fetched = withoutHubRows(await CatalogApi.getNamespaceTree());
+    if (seq !== loadSeq) return;
     tree.value = props.hideSystemNamespaces ? filterSelectableNamespaces(fetched) : fetched;
-    if (selectedNamespaceId.value === null) {
+    if (!props.savePlaces && selectedNamespaceId.value === null) {
       const defaultNs = findDefaultNamespace(tree.value);
       if (defaultNs) {
         handleSelectNamespace(defaultNs.id);
       }
     }
   } catch (err: unknown) {
+    if (seq !== loadSeq) return;
     console.error("Failed to load namespace tree", err);
     treeError.value = "Failed to load namespaces";
   } finally {
-    treeLoading.value = false;
+    if (seq === loadSeq) treeLoading.value = false;
   }
+};
+
+const loadPlaces = async (seq: number) => {
+  if (!props.savePlaces) return;
+  let answer: PlaceMap;
+  try {
+    answer = byNamespace(await CatalogApi.getSavePlaces());
+  } catch {
+    answer = new Map();
+  }
+  if (seq !== loadSeq) return;
+  places.value = answer;
+  emit("places-loaded", places.value);
+};
+
+// The tree is drawn as soon as it arrives; the places load beside it and never hold it.
+const startLoads = () => {
+  const seq = ++loadSeq;
+  treeLoad = loadTree(seq);
+  placesLoad = loadPlaces(seq);
+  return treeLoad;
 };
 
 const loadFlows = async (namespaceId: number) => {
@@ -157,8 +207,29 @@ const handleSelectNamespace = (namespaceId: number) => {
     namespaceId,
     namespaceName: findNamespaceName(tree.value, namespaceId),
     namespacePath: path.length ? path.join(".") : null,
+    place: places.value.get(namespaceId) ?? null,
+    canWrite: findSchema(tree.value, namespaceId)?.can_write,
   });
   loadFlows(namespaceId);
+};
+
+const handlePersonSelect = (namespaceId: number) => {
+  touched.value = true;
+  rememberSchema(namespaceId);
+  handleSelectNamespace(namespaceId);
+};
+
+const clearSelection = () => {
+  selectedNamespaceId.value = null;
+  flows.value = [];
+  if (props.modelValue !== null) emit("update:modelValue", null);
+  emit("select-namespace", {
+    namespaceId: null,
+    namespaceName: null,
+    namespacePath: null,
+    place: null,
+  });
+  emit("flows-loaded", []);
 };
 
 const handleSelectFlow = (flow: FlowRegistration) => {
@@ -178,16 +249,49 @@ watch(
   },
 );
 
-onMounted(loadTree);
+onMounted(startLoads);
 
-// Reload the namespace tree AND re-fetch the currently-selected namespace's
-// flows. ``loadTree`` alone only refreshes flows when no namespace is selected
-// yet, so callers re-opening the picker need this to escape a stale list.
+// Reload the namespace tree and the places, and re-fetch the selected namespace's flows; waits for the tree only.
 const refresh = async () => {
-  await loadTree();
+  touched.value = false;
+  await startLoads();
   if (selectedNamespaceId.value !== null) {
     await loadFlows(selectedNamespaceId.value);
   }
+};
+
+/** Resolves once the latest tree load has settled, whether it worked or not; the places may still be out. */
+const treeReady = async (): Promise<void> => {
+  await Promise.allSettled([treeLoad]);
+};
+
+/** Resolves once the latest tree and places loads have settled, whether they worked or not. */
+const ready = async (): Promise<void> => {
+  await Promise.allSettled([treeLoad, placesLoad]);
+};
+
+const holds = (namespaceId: number): boolean =>
+  findNamespacePath(tree.value, namespaceId).length > 0;
+
+/**
+ * Select where the dialog starts (`startSchema`): the flow's own schema `own`, else the last schema used in the
+ * session, else the preferred one, else General's default when not refused, else the first schema, refused or not, so
+ * its refusal shows. `usable` leaves out schemas the person may not write. A schema the person picked themselves
+ * stays. Answers the schema selected.
+ */
+const startAt = (own: number | null, usable?: (node: NamespaceTree) => boolean): number | null => {
+  if (touched.value) return selectedNamespaceId.value;
+  const id = startSchema({
+    own,
+    places: places.value,
+    tree: tree.value,
+    touched: false,
+    last: lastSchema(),
+    usable,
+  });
+  if (id === null) clearSelection();
+  else handleSelectNamespace(id);
+  return id;
 };
 
 /** Select a schema the tree offers, as a click on it does; false when the tree does not hold it. */
@@ -197,7 +301,19 @@ const selectNamespace = (namespaceId: number): boolean => {
   return true;
 };
 
-defineExpose({ reload: loadTree, refresh, selectNamespace });
+const placeOf = (namespaceId: number | null): SavePlace | null =>
+  namespaceId === null ? null : (places.value.get(namespaceId) ?? null);
+
+defineExpose({
+  reload: startLoads,
+  refresh,
+  selectNamespace,
+  treeReady,
+  ready,
+  holds,
+  startAt,
+  placeOf,
+});
 </script>
 
 <style scoped>
