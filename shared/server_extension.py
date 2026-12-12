@@ -27,6 +27,15 @@ The module defines the hooks it needs and no others (``HOOKS``):
 - ``can_open_sealed()`` and ``open_sealed(sealed, required)``: the claims of this server's entry of a sealed map.
 - ``task_time_limit()``: the seconds a task may run here, the worker's limit and core's wait for one, or ``None``;
   ``FLOWFILE_WORKER_TASK_TIMEOUT`` and ``FLOWFILE_WORKER_POLL_TIMEOUT`` win when set.
+- ``save_places(user, schemas)``: what this server says about saving a flow in each schema, as dicts of
+  ``flowfile_core.schemas.catalog_schema.SavePlace`` (``namespace_id`` and any of ``label``, ``note``, ``refusal``,
+  ``preferred``), or ``None`` for core's own. ``schemas`` holds one ``{"namespace_id", "catalog", "schema",
+  "in_project"}`` per schema of this machine ``user`` may write, ``in_project`` ``None`` with no project open,
+  ``False`` for General's schemas while the project leaves General out, else ``True``. An entry replaces core's own
+  for the same schema whole (its fields are not merged with core's, so an entry that should keep core's note
+  repeats it), one for a schema not in ``schemas`` is dropped, and unknown keys are ignored. An answer that is
+  neither ``None`` nor a list is left out. Core does not catch what it raises; it answers
+  ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
 
 and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by.
 
@@ -68,6 +77,7 @@ HOOKS = frozenset(
         "can_open_sealed",
         "open_sealed",
         "task_time_limit",
+        "save_places",
     }
 )
 
