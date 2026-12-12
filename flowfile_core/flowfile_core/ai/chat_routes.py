@@ -20,7 +20,14 @@ person's page (``page``: a table, a schema, a registered flow, a schedule, a
 model or a dashboard) is read as the caller by
 :func:`flowfile_core.ai.context.page.describe` and sent as one more message,
 right before the newest user turn, with ``prompts/chat_page.md`` joined onto
-the system message.
+the system message. When the chat reads the catalog (``catalog`` true, or not
+said and the chat has no flow and nothing described on the page) the tables the
+person may read that fit the question go as one more message after that, written
+by :func:`flowfile_core.ai.context.catalog.describe`, with
+``prompts/chat_catalog.md`` joined last onto the system message; the tables the
+reply names by their full names are marked ``chosen`` in what was sent. Every
+reply's system message also gets ``prompts/chat_product.md``: what Flowfile has
+and where.
 
 Every request prepends a server-issued ``system`` message built from
 ``body.surface`` (defaulting to ``"explain"`` → the ``assist`` level
@@ -54,6 +61,8 @@ from flowfile_core.ai.context import (
     render_prompt_context,
 )
 from flowfile_core.ai.context.builder import _load_prompt
+from flowfile_core.ai.context.catalog import CatalogBlock, Near
+from flowfile_core.ai.context.catalog import describe as describe_catalog
 from flowfile_core.ai.context.page import PageBlock, PageContext, describe
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
@@ -117,6 +126,8 @@ class ChatStreamRequest(BaseModel):
     chat_mode: Literal["chat", "auto_agent"] | None = None
     send_values: bool | None = None
     page: PageContext | None = None
+    # None: read the catalog only with no flow and nothing described on the page
+    catalog: bool | None = None
 
 
 def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
@@ -177,12 +188,44 @@ def _page_messages(page: PageBlock) -> list[Message]:
     return [Message(role="user", content=page.text)] if page.text else []
 
 
-def _turns_with_page(payload: list[ChatMessageInput], page: PageBlock) -> list[Message]:
-    """The conversation with the page's message right before the newest user turn, so "this" in it reads as what is
-    on the page now, whatever the earlier turns were about."""
+def _turns_with_page(
+    payload: list[ChatMessageInput], page: PageBlock, catalog: CatalogBlock | None = None
+) -> list[Message]:
+    """The conversation with the page's message, then the catalog's, right before the newest user turn, so "this" in
+    it reads as what is on the page now, whatever the earlier turns were about."""
     turns = _to_provider_messages(payload)
     newest = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].role == "user"), len(turns))
-    return [*turns[:newest], *_page_messages(page), *turns[newest:]]
+    read = [Message(role="user", content=catalog.text)] if catalog is not None else []
+    return [*turns[:newest], *_page_messages(page), *read, *turns[newest:]]
+
+
+def _reads_catalog(body: ChatStreamRequest, page: PageBlock) -> bool:
+    """``catalog`` as the request says it; not said, only for a chat with no flow and nothing described on the page."""
+    if body.catalog is not None:
+        return body.catalog
+    return body.flow_id is None and not page.described
+
+
+def _catalog_block(
+    body: ChatStreamRequest, current_user: Any, db: Session, page: PageBlock, local: bool
+) -> CatalogBlock | None:
+    """The catalog as the chat reads it for the newest question, those tables near the page's first schema or
+    dashboard and the open flow first; ``None`` when the chat does not read it, or could not (logged), so the chat
+    still answers."""
+    if not _reads_catalog(body, page):
+        return None
+    refs = body.page.refs if body.page else []
+    near = Near(
+        namespace_id=next((r.id for r in refs if r.kind == "namespace"), None),
+        dashboard_id=next((r.id for r in refs if r.kind == "dashboard"), None),
+        flow_id=body.flow_id,
+    )
+    question = next((m.content for m in reversed(body.messages) if m.role == "user"), "")
+    try:
+        return describe_catalog(db, current_user, question, near=near, local=local)
+    except Exception:  # noqa: BLE001
+        logger.warning("the catalog was not read for the chat", exc_info=True)
+        return None
 
 
 def _add_page_sent(sent: Sent, page: PageBlock) -> None:
@@ -200,6 +243,23 @@ def _add_page_sent(sent: Sent, page: PageBlock) -> None:
         sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + page.descriptions
 
 
+def _add_catalog_sent(sent: Sent, catalog: CatalogBlock | None) -> None:
+    """``sent`` with the catalog's listed tables (the same entries the reply's marks land on), its facts counted, where
+    it looked first, and at least ``structure``."""
+    if catalog is None:
+        return
+    sent.sources = [*sent.sources, *catalog.sources]
+    if sent.level == "nothing":
+        sent.level = "structure"
+    for key, value in catalog.facts.items():
+        if isinstance(value, list):
+            sent.facts[key] = [*sent.facts.get(key, []), *value]
+        else:
+            sent.facts[key] = sent.facts.get(key, 0) + value
+    if catalog.looked_first is not None:
+        sent.looked_first = catalog.looked_first
+
+
 def _named_nodes(body: ChatStreamRequest, ctx: Any) -> list[int | str]:
     """The nodes a request named, whose snapshot went in place of the whole flow: its selection, else the nodes its
     mentions resolved to, unless one of them is ``@flow``; none when it named none."""
@@ -212,7 +272,7 @@ def _named_nodes(body: ChatStreamRequest, ctx: Any) -> list[int | str]:
 
 def _build_chat_messages(
     body: ChatStreamRequest, current_user, db: Session, provider_name: str
-) -> tuple[list[Message], Sent]:
+) -> tuple[list[Message], Sent, CatalogBlock | None]:
     """The exact message list ``/chat/stream`` sends — shared with
     ``/chat/preview`` so the preview can never drift from the stream — and
     what it sends of the flow.
@@ -229,7 +289,10 @@ def _build_chat_messages(
     the agent can run, also gets ``prompts/chat_in_flow.md``: a question that needs the data's values
     is answered with the step that would work it out instead of only "I can't tell". A chat that
     gets ``chat_no_flow.md`` gets no Chat-mode footer override: with no flow there is no agent mode to
-    point at, and that file says how such a reply ends.
+    point at, and that file says how such a reply ends. Every reply's system message gets
+    ``prompts/chat_product.md``. When the chat reads the catalog (:func:`_reads_catalog`) its block goes
+    as its own message after the page's, ``prompts/chat_catalog.md`` is joined last onto the system
+    message, and the block is answered too, so the stream can mark the tables the reply names.
     """
     prompt_surface = _resolve_prompt_surface(body.surface)
     is_local = provider_name == LOCAL_PROVIDER_ID
@@ -237,6 +300,9 @@ def _build_chat_messages(
     values = may_send_values(body.send_values, provider_name)
     page = describe(db, current_user, body.page, values=values) if body.page and body.page.refs else PageBlock()
     page_rule = _load_prompt("chat_page") if page.described else ""
+    catalog = _catalog_block(body, current_user, db, page, is_local)
+    product = _load_prompt("chat_product")
+    catalog_rule = _load_prompt("chat_catalog") if catalog is not None else ""
 
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
@@ -280,10 +346,11 @@ def _build_chat_messages(
         )
         # where the agent can run, a question needing the data's values names the step that works it out
         flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""
+        parts = (ctx.system, page_rule, flow_rule, product, catalog_rule)
         messages = [
-            Message(role="system", content="\n\n".join(part for part in (ctx.system, page_rule, flow_rule) if part)),
+            Message(role="system", content="\n\n".join(part for part in parts if part)),
             Message(role="user", content=ctx.user),
-            *_turns_with_page(body.messages, page),
+            *_turns_with_page(body.messages, page, catalog),
         ]
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
         sent = flow_sent(
@@ -291,10 +358,16 @@ def _build_chat_messages(
         )
     else:
         # no flow and no table: say so, never "run the upstream node first"
-        parts = (assemble_system_prompt(prompt_surface, local=is_local), page_rule or _load_prompt("chat_no_flow"))
+        parts = (
+            assemble_system_prompt(prompt_surface, local=is_local),
+            page_rule or _load_prompt("chat_no_flow"),
+            product,
+            catalog_rule,
+        )
         system_prompt = "\n\n".join(part for part in parts if part)
-        messages = [Message(role="system", content=system_prompt), *_turns_with_page(body.messages, page)]
+        messages = [Message(role="system", content=system_prompt), *_turns_with_page(body.messages, page, catalog)]
     _add_page_sent(sent, page)
+    _add_catalog_sent(sent, catalog)
     sent.turns = max(len(body.messages) - 1, 0)
 
     # chat_no_flow.md says how a reply ends where there is no flow and nothing on the page
@@ -302,7 +375,7 @@ def _build_chat_messages(
     footer_override = None if told_no_flow else _chat_mode_footer_override(body.chat_mode, provider_name)
     if footer_override is not None:
         messages.append(Message(role="system", content=footer_override))
-    return messages, sent
+    return messages, sent, catalog
 
 
 def _chat_request(body: ChatStreamRequest) -> dict:
@@ -314,6 +387,7 @@ def _chat_request(body: ChatStreamRequest) -> dict:
         "selected_node_ids": body.selected_node_ids,
         "mentions": body.mentions,
         "page": body.page.model_dump() if body.page else None,
+        "catalog": body.catalog,
     }
 
 
@@ -344,7 +418,7 @@ async def chat_stream(
     surface = _call_surface(body.surface)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
     # the page block reads the catalog and the semantic model: off the event loop
-    messages, sent = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
+    messages, sent, catalog = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
     opened = record_request(
         db,
         current_user.id,
@@ -363,6 +437,7 @@ async def chat_stream(
             max_tokens=body.max_tokens,
             opened=opened,
             sent=sent,
+            on_text=catalog.mark_named if catalog is not None else None,
         )
     )
 
@@ -414,7 +489,7 @@ async def chat_preview(
     surface = _call_surface(body.surface)
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=surface)
     prompt_surface = _resolve_prompt_surface(body.surface)
-    messages, _sent = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
+    messages, _sent, _catalog = await asyncio.to_thread(_build_chat_messages, body, current_user, db, provider.name)
 
     preview_messages: list[ChatPreviewMessage] = []
     total_chars = 0

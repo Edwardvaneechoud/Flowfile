@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Drawer-side wrapper that connects the renderer to the store.
 //
-// Mounted from `AiAssistant.vue` above the message list. Renders
+// Mounted from `AiAssistant.vue` below the message list. Renders
 // nothing while no diff is staged (so the chat surface remains
 // clean for read-only conversation), and the diff preview
 // otherwise. The "last applied" toast is a brief confirmation that
@@ -43,9 +43,11 @@ const handleDismissStaleNotice = (): void => {
   <div
     v-if="aiDiffStore.currentDiff || aiDiffStore.lastApplyResult || aiDiffStore.staleNotice"
     class="ai-diff-panel"
+    data-testid="ai-diff-panel"
   >
     <AiDiffPreview
       v-if="aiDiffStore.currentDiff"
+      :key="aiDiffStore.currentDiff.diff_id"
       :diff="aiDiffStore.currentDiff"
       :disabled="aiDiffStore.loading"
       :error="aiDiffStore.error"
@@ -93,7 +95,9 @@ const handleDismissStaleNotice = (): void => {
 
 <style scoped>
 .ai-diff-panel {
-  margin-bottom: 8px;
+  margin: 8px 0;
+  /* At most half the chat, so the conversation keeps the rest and Accept/Reject stay in view. */
+  max-height: 50%;
   /* Flex-child rules so the panel can shrink inside .ai-assistant__chat
      when the drawer is short. Pairs with the bounded scroll +
      sticky-bottom footer on the inner .ai-diff-preview so a long

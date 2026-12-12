@@ -15,8 +15,9 @@ Then each class the second review named: a zero over a value no row has however 
 one name per step, the reader of the empty piece, the earliest empty step, the retry line after any refusal, a count
 with empty values grouped or renamed, a join that repeats either side, a metric's aggregate and filter, the join
 line's sides, Run again counting again, a head the answer is read from, a period relative to today, text of one
-length, a pivot, the rows line, an example's source order and the notes' clock. The columns an answer used count for
-the sources its steps ran on, those a pivot, a top_k or a unique names as text included."""
+length, a pivot, the rows line, an example's source order, the notes' clock and a second try that only picks
+columns after a grouping. The columns an answer used count for the sources its steps ran on, those a pivot, a top_k
+or a unique names as text included."""
 
 import ast
 import functools
@@ -956,6 +957,31 @@ def test_an_answer_found_after_any_refusal_says_why_the_first_try_gave_none_and_
         "Changed since: filter removed, duplicate removal removed."
     )
     assert (task["sentence"], task["notes"]) == ("total is 100.00.", [{"kind": "retry", "text": said}])
+
+
+def test_a_second_try_that_only_picks_columns_after_a_grouping_is_no_answer_and_one_that_filters_is_kept(
+    client, monkeypatch, tmp_path
+):
+    path = tmp_path / "sales.csv"
+    SALES.write_csv(path)
+    grouped = _py('answer = ff.read_csv("other.csv").group_by(["city"]).agg(ff.col("amount").sum().alias("total"))')
+    fake_litellm(monkeypatch, [grouped, _py('answer = sales.select(["city", "amount"])')])
+
+    task = _ask(client, question="Which city sold the most?", files=[str(path)])
+
+    assert (task["outcome"], task["reason"], task["sentence"], task["table"]) == (
+        "refused",
+        "sandbox_refused",
+        None,
+        None,
+    )
+
+    filtered = _py('answer = sales.filter(ff.col("amount") > 1000).select(["city", "amount"])')
+    fake_litellm(monkeypatch, [grouped, filtered])
+
+    task = _ask(client, question="Which cities sold above 1000?", files=[str(path)])
+
+    assert task["outcome"] == "answer" and task["table"] is not None
 
 
 def test_a_grouped_count_of_a_column_with_empty_values_and_a_count_renamed_later_go_back_to_the_model(tmp_path):

@@ -294,6 +294,26 @@ describe("the form", () => {
     await mountBuilder();
     expect(mocks.loadAllTables).toHaveBeenCalled();
   });
+
+  it("opens with the chat's words in the Question field, selected once it shows, and only once", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAiDashboardStore();
+    store.handQuestion("  Can I build a dashboard of sales per region?  ");
+    const host = await mountIn(DashboardAiBuilder, {
+      pinia,
+      stubs: STUBS,
+      props: { modelValue: true, place: vi.fn(), initialTableIds: [1] },
+    });
+    const box = host.querySelector<HTMLTextAreaElement>('[data-testid="dashboard-ai-question"]')!;
+    expect(box.value).toBe("Can I build a dashboard of sales per region?");
+    host
+      .querySelector('[data-testid="dashboard-ai-builder"]')!
+      .parentElement!.dispatchEvent(new Event("opened"));
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([0, box.value.length]);
+    expect(store.takeQuestion()).toBeNull();
+  });
 });
 
 describe("a build", () => {

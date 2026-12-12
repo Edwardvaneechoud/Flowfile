@@ -7,6 +7,7 @@
     :close-on-click-modal="false"
     :close-on-press-escape="!running"
     :before-close="onBeforeClose"
+    @opened="onOpened"
   >
     <div class="dash-ai" data-testid="dashboard-ai-builder">
       <template v-if="!result">
@@ -86,6 +87,7 @@
         <label class="dash-ai__label" for="dash-ai-question">Question</label>
         <textarea
           id="dash-ai-question"
+          ref="questionBox"
           v-model="prompt"
           class="dash-ai__question"
           rows="3"
@@ -299,6 +301,9 @@ const catalogStore = useCatalogStore();
 
 const tableIds = ref<number[]>([]);
 const prompt = ref("");
+const questionBox = ref<HTMLTextAreaElement | null>(null);
+// Words handed over from the chat, selected once the dialog shows so typing replaces them.
+const selectQuestion = ref(false);
 const message = ref<ChartPromptMessage | null>(null);
 const notSetUp = ref<{ localAvailable: boolean } | null>(null);
 const placing = ref(false);
@@ -476,6 +481,14 @@ const onBuild = async () => {
   }
 };
 
+// After the dialog's own focus has settled, so the selection is not taken away again.
+const onOpened = () => {
+  if (!selectQuestion.value) return;
+  selectQuestion.value = false;
+  questionBox.value?.focus();
+  questionBox.value?.select();
+};
+
 const onKeydown = (event: KeyboardEvent) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
@@ -490,6 +503,11 @@ watch(
     if (props.initialTableIds?.length) {
       tableIds.value = seedIds(props.initialTableIds);
       scope.value = undefined;
+    }
+    const handed = store.takeQuestion();
+    if (handed) {
+      prompt.value = handed.slice(0, MAX_PROMPT);
+      selectQuestion.value = true;
     }
     result.value = null;
     message.value = null;

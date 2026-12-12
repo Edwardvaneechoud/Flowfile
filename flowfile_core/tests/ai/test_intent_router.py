@@ -53,6 +53,8 @@ from flowfile_core.ai.intent_router import (
     PROMOTION_CONFIDENCE_THRESHOLD,
     IntentClassification,
     classify_intent,
+    is_catalog_question,
+    is_dashboard_question,
     is_data_question,
     verdict_for,
 )
@@ -475,6 +477,25 @@ def test_a_data_question_is_one_also_where_no_ask_can_be_made() -> None:
     assert (is_data_question(sure), verdict_for(sure, may_ask=False)) == (True, "chat")
     assert is_data_question(unsure) is False
     assert is_data_question(built) is False
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_and_dashboard_kinds_are_read_as_chats_and_an_unknown_kind_still_falls_back() -> None:
+    async def _read(kind: str, confidence: float) -> IntentClassification:
+        reply = json.dumps({"kind": kind, "confidence": confidence, "follow": True, "profile": True, "reason": "-"})
+        return await classify_intent("what data do we have?", provider=_FakeProvider(content=reply), has_flow=True)
+
+    catalog, dashboard = await _read("catalog", 0.85), await _read("dashboard", 0.85)
+    unsure, unknown = await _read("catalog", PROMOTION_CONFIDENCE_THRESHOLD - 0.1), await _read("report", 0.9)
+
+    assert [(c.kind, c.follow, c.profile, verdict_for(c, has_flow=True)) for c in (catalog, dashboard)] == [
+        ("catalog", False, False, "chat"),
+        ("dashboard", False, False, "chat"),
+    ]
+    assert (is_catalog_question(catalog), is_dashboard_question(catalog)) == (True, False)
+    assert (is_catalog_question(dashboard), is_dashboard_question(dashboard)) == (False, True)
+    assert (is_catalog_question(unsure), is_data_question(catalog)) == (False, False)
+    assert (unknown.kind, unknown.confidence, verdict_for(unknown)) == ("chat", 0.0, "chat")
 
 
 # Lazy-litellm contract

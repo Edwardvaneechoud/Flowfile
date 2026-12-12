@@ -189,6 +189,20 @@ describe("loadPersistedAiState", () => {
     expect(loadPersistedAiState(storage).messages[0].dataQuestion).toBe(true);
   });
 
+  it("keeps the mark of a reply to a message asking for a dashboard, so its button is still there", () => {
+    const storage = makeStorage();
+    const reply: ChatMessage = {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "Yes: Catalog, Dashboards, Build with AI.",
+      dashboardReply: true,
+    };
+    persistAiState({ messages: [reply], agentModeAccepted: null }, storage);
+
+    expect(loadPersistedAiState(storage).messages[0].dashboardReply).toBe(true);
+  });
+
   it("keeps what became of a run's change, its answer's step and whether it was taken back", () => {
     const storage = makeStorage();
     const ending = (id: number, marks: Partial<ChatMessage>): ChatMessage => ({

@@ -10,13 +10,19 @@
 // indicator alongside the rendered markdown.
 
 import { computed } from "vue";
+import { useRouter } from "vue-router";
 
+import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
-import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
+import authService from "../../services/auth.service";
+import { MAX_AI_SOURCES, tableIdsQuery } from "../../views/DashboardsView/aiSourceScope";
+import { tablePageLocation } from "../../views/CatalogView/semantic/semanticFormat";
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import { catalogTables, dashboardTables, type CatalogTableRow } from "./catalogTables";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import type { Sent } from "./frame/sentLine";
 import { renderSafeMarkdown } from "../../lib/markdown";
@@ -34,6 +40,8 @@ const emit = defineEmits<{
 
 const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
+const aiDashboardStore = useAiDashboardStore();
+const router = useRouter();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -65,6 +73,8 @@ const codeLines = computed<string[]>(() =>
 );
 const flaggedLine = computed<number | null>(() => props.message.buildCodeLine ?? null);
 const isUser = computed(() => props.message.role === "user");
+// A reply written from the catalog: its tables were on the menu the chat was given.
+const fromCatalog = computed(() => !!props.message.sent?.sources.some((s) => s.offered));
 // "Do this in the flow": under the last reply the chat wrote for a typed message, while nothing runs.
 const canHand = computed(
   () =>
@@ -72,6 +82,7 @@ const canHand = computed(
     props.message.typedReply === true &&
     !isAsk.value &&
     !hasBuild.value &&
+    !fromCatalog.value &&
     !!props.last &&
     !props.answering &&
     !props.message.pending &&
@@ -80,6 +91,36 @@ const canHand = computed(
     !!props.message.content.trim() &&
     aiStore.handsToAgent,
 );
+
+const settled = computed(() => isAssistant.value && !props.message.pending && !props.message.error);
+
+// The tables a catalog reply named, each with Open and, where tables can be added, Add to next question.
+const catalogRows = computed<CatalogTableRow[]>(() => {
+  if (!settled.value) return [];
+  const row = aiStore.chatSources;
+  const full = row.files.length + row.table_ids.length >= ASK_MAX_SOURCES;
+  return catalogTables(props.message.sent, row.table_ids, full);
+});
+const canAddTables = computed(() => authService.isInDesktopMode());
+const addTable = (table: CatalogTableRow): void => {
+  if (table.state !== "add") return;
+  askStore.addTable({ key: `picked:table:${table.id}`, id: table.id, label: table.name });
+};
+const openTable = (table: CatalogTableRow): void => {
+  void router.push(tablePageLocation(table.id));
+};
+
+// Under a reply to a message that asked for a dashboard, where the AI dashboard builder is offered.
+const canBuildDashboard = computed(
+  () => settled.value && props.message.dashboardReply === true && aiDashboardStore.available,
+);
+// The builder opens on the row's tables and those the reply named; the words go in memory, not the URL.
+const buildDashboard = (): void => {
+  aiDashboardStore.handQuestion(aiStore.questionOf(props.message.id));
+  const tables = dashboardTables(props.message.sent, aiStore.chatSources.table_ids, MAX_AI_SOURCES);
+  const query = tables.length > 0 ? { ai: "1", tables: tableIdsQuery(tables) } : { ai: "1" };
+  void router.push({ name: "dashboard-new", query });
+};
 // Streaming caret only renders once content has started arriving; the
 // pre-content "thinking" state shows the dots animation instead.
 const showCaret = computed(
@@ -259,6 +300,45 @@ const timeTooltip = computed<string>(() => {
           <span>Do this in the flow</span>
         </button>
       </div>
+      <div v-if="canBuildDashboard" class="ai-message__hand">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          title="Opens a new dashboard with the AI builder, your question filled in"
+          data-testid="chat-build-dashboard"
+          @click="buildDashboard"
+        >
+          <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
+          <span>Build a dashboard with AI</span>
+        </button>
+      </div>
+      <template v-if="catalogRows.length > 0" #after>
+        <ul class="ai-message__tables" data-testid="chat-catalog-tables">
+          <li v-for="table in catalogRows" :key="table.id" class="ai-message__table">
+            <i class="fa-solid fa-table ai-message__table-icon" aria-hidden="true"></i>
+            <span class="ai-message__table-name" :title="table.name">{{ table.label }}</span>
+            <button
+              v-if="canAddTables"
+              type="button"
+              class="ai-message__table-btn"
+              :disabled="table.state !== 'add'"
+              :title="table.state === 'full' ? 'The sources row holds six already' : undefined"
+              data-testid="chat-catalog-add"
+              @click="addTable(table)"
+            >
+              {{ table.state === "added" ? "Added" : "Add to next question" }}
+            </button>
+            <button
+              type="button"
+              class="ai-message__table-btn"
+              data-testid="chat-catalog-open"
+              @click="openTable(table)"
+            >
+              Open
+            </button>
+          </li>
+        </ul>
+      </template>
     </component>
     <!-- User footer: tiny inline timestamp, right-aligned inside the bubble. -->
     <div v-if="isUser && timeLabel" class="ai-message__user-time" :title="timeTooltip">
@@ -455,6 +535,55 @@ const timeTooltip = computed<string>(() => {
 
 .ai-message__hand-btn:hover {
   background-color: var(--color-focus-ring-purple-light, #ece7ff);
+}
+
+.ai-message__tables {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  white-space: normal;
+}
+
+.ai-message__table {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-message__table-icon {
+  color: var(--color-text-tertiary, #a0aec0);
+}
+
+.ai-message__table-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ai-message__table-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--color-border-primary, #e1e4e8);
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--color-accent, #6b4eff);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-message__table-btn:hover:enabled {
+  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+}
+
+.ai-message__table-btn:disabled {
+  color: var(--color-text-tertiary, #a0aec0);
+  cursor: default;
 }
 
 .ai-message__build-done {

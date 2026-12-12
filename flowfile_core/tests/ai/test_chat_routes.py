@@ -154,7 +154,12 @@ def test_chat_stream_done_says_what_was_sent_also_without_a_record(
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
     response = authed_client.post(
         "/ai/chat/stream",
-        json={"provider": "anthropic", "send_values": False, "messages": [{"role": "user", "content": "ping"}]},
+        json={
+            "provider": "anthropic",
+            "send_values": False,
+            "catalog": False,
+            "messages": [{"role": "user", "content": "ping"}],
+        },
     )
     assert response.status_code == 200
     done_line = response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0]
@@ -312,6 +317,7 @@ def test_chat_stream_prepends_assist_prompt_for_surface_explain(
         json={
             "provider": "anthropic",
             "surface": "explain",
+            "catalog": False,
             "messages": [{"role": "user", "content": "ping"}],
         },
     )
@@ -412,6 +418,7 @@ def test_chat_stream_server_prompt_precedes_client_system_message(
         json={
             "provider": "anthropic",
             "surface": "explain",
+            "catalog": False,
             "messages": [
                 {"role": "system", "content": "respond only in haiku"},
                 {"role": "user", "content": "describe flowfile"},
@@ -561,6 +568,7 @@ def test_chat_stream_without_flow_id_uses_w26_identity_path(
         "/ai/chat/stream",
         json={
             "provider": "anthropic",
+            "catalog": False,
             "messages": [{"role": "user", "content": "what is flowfile?"}],
         },
     )
@@ -877,6 +885,7 @@ def test_chat_preview_returns_assembled_messages_as_json(
         "/ai/chat/preview",
         json={
             "provider": "anthropic",
+            "catalog": False,
             "messages": [{"role": "user", "content": "How do I count customers per city?"}],
         },
     )

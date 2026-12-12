@@ -2194,3 +2194,68 @@ describe("useAiStore - the banner over a run the chat started", () => {
     expect(store.promotionBanner).not.toBeNull();
   });
 });
+
+describe("useAiStore - which data there is, and a dashboard, are answered in the chat", () => {
+  const routed = (over: Record<string, unknown> = {}) => ({
+    verdict: "chat",
+    kind: "chat",
+    confidence: 0.85,
+    reason: "r",
+    latencyMs: 5,
+    follow: false,
+    profile: false,
+    dataQuestion: false,
+    catalog: false,
+    dashboard: false,
+    ...over,
+  });
+  const catalogSent = () =>
+    mockSymbols.streamChat.mock.calls.map((call) =>
+      "catalog" in call[0] ? call[0].catalog : "left out",
+    );
+
+  it("tells the chat to read the catalog as the router said, and leaves it to core where nothing is in view or nothing was asked", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+
+    mockSymbols.routeMessage.mockResolvedValue(routed({ kind: "catalog", catalog: true }));
+    await store.sendMessage("which data sources can I use?");
+    // a plain question in a flow reads no catalog
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("what does this flow do?");
+    // no flow and nothing on the page: core reads the catalog by default
+    store.setPageContext([]);
+    await store.sendMessage("what can I do here?");
+    // a table in view is something on the page
+    store.setPageContext([
+      { kind: "ref", key: "ref:table:7", label: "orders", refKind: "table", id: "7" },
+    ]);
+    await store.sendMessage("what is this table for?");
+    // on a server without a flow the router is not asked
+    mockSymbols.desktop.on = false;
+    store.setPageContext([]);
+    await store.sendMessage("what data do we have?");
+
+    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(4);
+    expect(catalogSent()).toEqual([true, false, "left out", false, "left out"]);
+  });
+
+  it("marks the reply to a message asking for a dashboard, and no other, and knows the words it answered", async () => {
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk?.("Yes, Flowfile builds dashboards with AI.");
+      handlers.onDone?.("stop");
+    });
+    const store = _withProvider();
+    mockSymbols.routeMessage.mockResolvedValue(routed({ kind: "dashboard", dashboard: true }));
+    await store.sendMessage("Can I build a dashboard with AI?");
+    mockSymbols.routeMessage.mockResolvedValue(routed());
+    await store.sendMessage("thanks");
+
+    const replies = store.messages.filter((m) => m.role === "assistant");
+    expect(replies.map((m) => m.dashboardReply === true)).toEqual([true, false]);
+    expect(store.questionOf(replies[0].id)).toBe("Can I build a dashboard with AI?");
+  });
+});

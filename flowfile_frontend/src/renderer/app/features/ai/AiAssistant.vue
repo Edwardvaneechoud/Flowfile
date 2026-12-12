@@ -5,6 +5,7 @@ import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue"
 import { ElMessage } from "element-plus";
 import { useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
+import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useDrawerStore } from "../../stores/drawer-store";
@@ -183,6 +184,12 @@ watch(
   () => scrollToBottom(),
 );
 
+// A settled reply gains its pills, thumbs and table row, which changes no message's content.
+watch(
+  () => aiStore.isStreaming,
+  () => scrollToBottom(),
+);
+
 // A card grows when its answer lands, which changes no message's content.
 watch(
   () =>
@@ -215,6 +222,13 @@ watch(
 // so re-anchor to bottom on either edge.
 watch(
   () => isAgentRunning.value,
+  () => scrollToBottom(),
+);
+
+// The proposed change sits under the trail, so the trail's last line stays in view above it.
+const diffStore = useAiDiffStore();
+watch(
+  () => [diffStore.currentDiff?.diff_id, diffStore.lastApplyResult],
   () => scrollToBottom(),
 );
 
@@ -818,9 +832,9 @@ const showStandaloneThinking = computed<boolean>(() => {
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">On-device AI</h4>
             <p class="ai-assistant__info-paragraph">
-              Runs on this computer; nothing leaves it. Good for questions, explanations and simple
-              builds. No Agent, and more wrong column names than a cloud model. For bigger flows,
-              add a provider in <strong>Settings → AI</strong>.
+              Runs on this computer. Good for questions, explanations and simple builds. No Agent,
+              and more wrong column names than a cloud model. For bigger flows, add a provider in
+              <strong>Settings → AI</strong>.
             </p>
           </div>
           <div class="ai-assistant__info-section">
@@ -981,7 +995,6 @@ const showStandaloneThinking = computed<boolean>(() => {
     </div>
 
     <div v-else class="ai-assistant__chat">
-      <AiDiffPanel />
       <div
         v-if="aiSettings.liveResetNotice"
         class="ai-assistant__layout-prompt"
@@ -1194,6 +1207,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           <AiThinkingDots label="Agent is thinking" />
         </div>
       </div>
+      <AiDiffPanel />
     </div>
 
     <div v-if="aiStore.streamError" class="ai-assistant__error">

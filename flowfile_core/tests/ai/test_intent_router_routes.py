@@ -37,6 +37,7 @@ from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
+from flowfile_core.database.connection import get_db_context
 from tests.ai.fake_providers import ScriptedProvider
 
 
@@ -722,6 +723,38 @@ def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(
         "Page: the Designer, 2 nodes selected; in view: no catalog item."
     )
     assert told[1].endswith("Page: the catalog; in view: no catalog item.")
+
+
+def test_a_catalog_or_dashboard_reading_is_answered_and_recorded_as_a_chat_with_its_flag(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([
+        json.dumps({"kind": "catalog", "confidence": 0.85, "follow": True, "profile": True, "reason": "-"}),
+        json.dumps({"kind": "dashboard", "confidence": 0.85, "follow": True, "profile": True, "reason": "-"}),
+        json.dumps({"kind": "catalog", "confidence": 0.5, "reason": "-"}),
+        json.dumps({"kind": "dashboard", "confidence": 0.5, "reason": "-"}),
+    ])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    answers, states = [], []
+    for _ in range(4):
+        body = {"message": "what data do we have on sales?", "has_flow": True, "steps_addable": True}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+        with get_db_context() as db:
+            states.append(json.loads(record.own_row(db, 1, response.json()["record_id"]).state_json))
+
+    flags = [
+        (a["verdict"], a["catalog"], a["dashboard"], a["data_question"], a["follow"], a["profile"]) for a in answers
+    ]
+    assert flags == [
+        ("chat", True, False, False, False, False),
+        ("chat", False, True, False, False, False),
+        ("chat", False, False, False, False, False),
+        ("chat", False, False, False, False, False),
+    ]
+    assert [(s["catalog"], s["dashboard"]) for s in states] == [(True, False), (False, True), (False, False), (False, False)]
 
 
 def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(

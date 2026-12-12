@@ -134,8 +134,8 @@ DEFAULT_HISTORY_TURNS: int = 4
 DEFAULT_HISTORY_CHARS_PER_TURN: int = 1_000
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous", "data")
-ClassifiedKind = Literal["build", "chat", "ambiguous", "data"]
+_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard"]
 RouteVerdict = Literal["chat", "agent", "ask"]
 
 
@@ -570,6 +570,85 @@ _LLM_SYSTEM_PROMPT = (
     "while a question that names no step and no output or result, or that names the input, the source "
     "table or the data the flow reads, stays 'data'; when the context line says nothing about steps, or "
     "says that steps can be added, every rule above holds exactly as written."
+    "\n\n"
+    "CATALOG RULE. This rule wins over the DATA RULE's \"a list\", over \"schema info\" in the 'chat' line and over "
+    "the "
+    "SCHEMA PAGE RULE, except where it says below. Return 'catalog' when the person asks which data there is: which "
+    "tables, datasets or data sources exist, what data there is about a subject, whether there is data on something, "
+    "where some data is kept, or which table to use for something, in any language. The answer names the tables that "
+    "fit and what each holds, which the chat reads from the catalog; nothing is worked out from the data, so 'catalog' "
+    "never starts the agent or an answer card. It is 'catalog' with or without a flow open and on any page.\n"
+    "These stay as the rules above say:\n"
+    "  - a question for a number, a list of values or rows worked out from the data is 'data', also when it names the\n"
+    "    data it is about ('how many invoices are there?', 'which suppliers deliver late?').\n"
+    "  - a message that asks which data there is and also asks for such a number or rows is 'data'.\n"
+    "  - a question about the open flow, its steps or the tables it reads is 'chat'.\n"
+    "  - on the catalog with a catalog or schema in view, a question about that schema itself that says 'this', "
+    "'it' or\n"
+    "    'here' ('which tables does it hold?', 'how many are there?') is 'chat'. Without 'this', 'it' or 'here' it is "
+    "'catalog' there too.\n"
+    "  - a question about a table in view ('what is this table for?', 'whats in this table') follows the PROFILE "
+    "RULE.\n"
+    "\"follow\" and \"profile\" are false with 'catalog'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what data do we have on invoices?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which data there is about invoices; the catalog lists the tables\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which data sources can I use?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which data sources exist, not about the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"welke tabellen hebben we over voorraad?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks, in Dutch, which tables hold stock data\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what supplier data do we have and how many suppliers are there?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"also asks for a count worked out from the data\"}\n\n"
+    "DASHBOARD RULE. Flowfile has an AI dashboard builder. Return 'dashboard' when the person asks for a dashboard "
+    "to be made, or whether or how one can be made, with or without AI, in any language, with or without a flow open "
+    "and on any page. It wins over the 'how do I' line and the BARE ORDER, RESULT PHRASE and FLOW CHANGE rules: a "
+    "dashboard is not a step of the flow. One chart, one number or rows, also for a dashboard, stay 'data'; a question "
+    "about a dashboard in view stays 'chat'; an order to change the open flow stays 'build'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"could the assistant put together a dashboard of our stock levels?\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks whether a dashboard can be made\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"maak een dashboard met de omzet per maand\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order, in Dutch, for a dashboard\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"plot weekly sales as a line chart\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"one chart, not a dashboard\"}\n\n"
+    "SELECTED STEP RULE. It wins over the SELECTED NODES line on the selected nodes' output. With a node selected "
+    "and the context line saying that steps can be added, a question about what 'this step' puts out (its rows, a "
+    "total, the values left) is 'data', though it names a step. Where steps cannot be "
+    "added, a question about a step ('this step' too) or the output is 'chat'; one naming neither, or the input, stays "
+    "'data'. A rejected change is no data answer and asks for no written one, so a question right after it is no "
+    "follow-up.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "A: \"I staged a change to the flow.\"\n"
+    "user: \"[Rejected]\"\n"
+    "user: \"how many orders does this step keep?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a count of the selected step's output\"}\n\n"
+    "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
+    "| \"catalog\" | \"dashboard\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, \"profile\": <true "
+    "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
+    "No prose outside the JSON."
 )
 
 
@@ -718,7 +797,8 @@ async def classify_intent(
     selected_nodes: int = 0,
     steps_addable: bool | None = None,
 ) -> IntentClassification:
-    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data``; a model call is counted in ``usage``.
+    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard``; a model
+    call is counted in ``usage``.
 
     ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
     with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
@@ -817,7 +897,7 @@ def verdict_for(
     Only ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
     promotes to agent, and never when ``has_flow`` is false. ``kind="data"`` at
     the same threshold is ``ask`` while ``may_ask``. Everything else (``chat``,
-    ``ambiguous``, or low confidence) stays as chat — the safe default.
+    ``ambiguous``, ``catalog``, ``dashboard``, or low confidence) stays as chat — the safe default.
     """
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
     if classification.kind == "build" and sure and has_flow is not False:
@@ -831,6 +911,18 @@ def is_data_question(classification: IntentClassification) -> bool:
     """Whether the model read the message as a question the data answers, sure enough to act on, whether or not an
     ask can be made where it was sent."""
     return classification.kind == "data" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+
+
+def is_catalog_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as a question about which data there is, sure enough to act on; the chat
+    then answers it from the catalog, and the verdict stays ``chat``."""
+    return classification.kind == "catalog" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+
+
+def is_dashboard_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as asking for a dashboard, or whether or how one can be made, sure enough to
+    act on; the chat answers it and the browser offers the dashboard builder, and the verdict stays ``chat``."""
+    return classification.kind == "dashboard" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
 
 
 def message_preview(message: str, *, max_chars: int = 200) -> str:
@@ -869,6 +961,8 @@ __all__ = [
     "RouteVerdict",
     "SURFACE",
     "classify_intent",
+    "is_catalog_question",
+    "is_dashboard_question",
     "is_data_question",
     "message_preview",
     "now_ms",

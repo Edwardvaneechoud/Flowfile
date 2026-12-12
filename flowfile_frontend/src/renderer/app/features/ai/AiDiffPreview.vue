@@ -518,11 +518,7 @@ const confirmReject = (): void => {
   background-color: var(--color-background-secondary, #f6f8fa);
   border: 1px solid var(--color-border-primary, #e1e4e8);
   font-size: 12px;
-  /* Bound the preview height so a long change list doesn't push the
-     composer below the drawer fold. Internal scroll keeps everything
-     reachable; the footer below is sticky-bottom so Accept/Reject
-     never scroll out of view. */
-  max-height: 60vh;
+  /* The panel caps the height; the body scrolls here and the sticky footer keeps Accept/Reject in view. */
   min-height: 0;
   overflow-y: auto;
 }

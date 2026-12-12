@@ -116,6 +116,9 @@ export interface ChatMessage {
   /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
    * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
   typedReply?: boolean;
+  /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
+   * shows under it. Stored with the chat. */
+  dashboardReply?: boolean;
 }
 
 // What a card in the trail says in place of an answer it cannot show.
@@ -962,7 +965,10 @@ export const useAiStore = defineStore("ai", () => {
   // user message push). Used by both ``sendMessage`` (after pushing
   // the user message itself) and ``undoPromotion`` (where the user
   // message is already in history from the original promoted send).
-  const _openChatStream = async (): Promise<void> => {
+  // `catalog` left out lets core decide whether the chat reads the catalog.
+  const _openChatStream = async (
+    opts: { catalog?: boolean; dashboard?: boolean } = {},
+  ): Promise<void> => {
     const { provider, model, send_values } = settings.requestFor("chat");
     if (provider === null) {
       streamError.value = "Pick a provider first.";
@@ -977,6 +983,7 @@ export const useAiStore = defineStore("ai", () => {
       pending: true,
       answeredBy: { provider, model },
       typedReply: true,
+      ...(opts.dashboard ? { dashboardReply: true } : {}),
     };
     messages.value.push(assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -1031,6 +1038,7 @@ export const useAiStore = defineStore("ai", () => {
           mentions: parsedMentions.length > 0 ? parsedMentions : null,
           chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
           page: page.value,
+          ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
         },
         {
           onChunk: (delta) => {
@@ -1575,6 +1583,7 @@ export const useAiStore = defineStore("ai", () => {
     };
     messages.value.push(userMessage);
 
+    let routed: Awaited<ReturnType<typeof routeMessage>> | null = null;
     if (wantsClassification) {
       // While the router is asked the chat shows it is working; Stop or a trail swap ends the wait.
       const waiting: ChatMessage = {
@@ -1615,6 +1624,7 @@ export const useAiStore = defineStore("ai", () => {
         }
       }
       if (routing.signal.aborted) return;
+      routed = result;
       activeAbort = null;
       routingId = null;
       messages.value = messages.value.filter((m) => m.id !== waiting.id);
@@ -1652,7 +1662,10 @@ export const useAiStore = defineStore("ai", () => {
       }
     }
 
-    await _openChatStream();
+    // With no flow and nothing on the page core reads the catalog by default, so no false goes there.
+    const bare = contextFlowId.value === null && page.value.refs.length === 0;
+    const catalog = routed === null ? undefined : routed.catalog ? true : bare ? undefined : false;
+    await _openChatStream({ catalog, dashboard: routed?.dashboard === true });
   };
 
   const setMode = (value: AiMode): void => {
@@ -1740,13 +1753,20 @@ export const useAiStore = defineStore("ai", () => {
     if (agentStore.status === "running" || agentStore.status === "paused_drift") return;
     const at = messages.value.findIndex((m) => m.id === replyId);
     if (at < 0 || messages.value[at].typedReply !== true) return;
+    const text = questionOf(replyId);
+    if (!text) return;
+    await _dispatchPromotedAgent(text, HANDED_REASON, { handed: true });
+  };
+
+  /** The person's message a reply answered, without a mode mark; "" when there is none. */
+  const questionOf = (replyId: number): string => {
+    const at = messages.value.findIndex((m) => m.id === replyId);
+    if (at < 0) return "";
     const asked = messages.value
       .slice(0, at)
       .reverse()
       .find((m) => m.role === "user" && _wireText(m).trim());
-    const text = asked ? _wireText(asked).replace(MODE_MARK, "").trim() : "";
-    if (!text) return;
-    await _dispatchPromotedAgent(text, HANDED_REASON, { handed: true });
+    return asked ? _wireText(asked).replace(MODE_MARK, "").trim() : "";
   };
 
   const explainRunFailure = async (
@@ -2126,6 +2146,7 @@ export const useAiStore = defineStore("ai", () => {
     contextNodeIds,
     contextTables,
     contextTableIds,
+    chatSources,
     trailFlowId,
     followChips,
     findsTables,
@@ -2164,6 +2185,7 @@ export const useAiStore = defineStore("ai", () => {
     acceptPromotion,
     handsToAgent,
     handToAgent,
+    questionOf,
     // Public re-export of ``_buildPromotedAgentPrompt`` so
     // ``AiAssistant.vue``'s manual-Agent-toggle path can fold in chat
     // history the same way auto-promotion does. Without this, flipping

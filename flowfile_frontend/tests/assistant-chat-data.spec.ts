@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "fs";
-import { createServer, type Server } from "http";
+import { createServer, type Server, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -13,20 +13,41 @@ import { postEditor } from "./helpers/flows";
 // provider through the API: the router's call is answered "data", the table pick names the table
 // seeded here (none for a question that names no city), the ask's call gets code that totals
 // the amounts per city, and the agent's one-call script sends the open flow back with a step
-// that does the same. No real model is called. A core that already holds an openai provider is
-// left alone: the spec skips.
+// that does the same. A question about which data there is is answered "catalog" and the chat
+// streams a reply naming the table the catalog lists. No real model is called. A core that already
+// holds an openai provider is left alone: the spec skips.
 
 const SALES =
   "city,amount\nQorvath,4817.25\nLindmere,1296.5\nQorvath,1000\nTessaly,312.75\nLindmere,7.5\n";
 const QUESTION = "Which city sold the most?";
 // The table pick finds no table for this one.
 const UNPLACED = "Which place sold the most?";
+// The router reads this one as asking which data there is, which the chat answers from the catalog.
+const WHICH_DATA = "What data do we have on sales?";
 
-type ChatBody = { messages: { role?: string; content?: unknown }[] };
+type ChatBody = { messages: { role?: string; content?: unknown }[]; stream?: boolean };
 
 const textOf = (content: unknown): string => (typeof content === "string" ? content : "");
 
-/** Answers the router, the table pick and the ask, each told apart by its system prompt. */
+/** A streamed reply, as an OpenAI-compatible server sends one: its words in two chunks, then done. */
+function streamReply(response: ServerResponse, content: string) {
+  const chunk = (delta: Record<string, unknown>, finish: string | null) =>
+    `data: ${JSON.stringify({
+      id: "chatcmpl-scripted",
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: "scripted-model",
+      choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`;
+  const half = Math.floor(content.length / 2);
+  response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+  response.write(chunk({ role: "assistant", content: content.slice(0, half) }, null));
+  response.write(chunk({ content: content.slice(half) }, null));
+  response.write(chunk({}, "stop"));
+  response.end("data: [DONE]\n\n");
+}
+
+/** Answers the router, the table pick, the ask and the chat, each told apart by its system prompt. */
 function scriptedModel(tableName: string, seen: string[]): Server {
   return createServer((request, response) => {
     let body = "";
@@ -38,15 +59,41 @@ function scriptedModel(tableName: string, seen: string[]): Server {
         .filter((m) => m.role === "user")
         .map((m) => textOf(m.content))
         .join("\n");
+      if (chat.stream) {
+        // the chat names the table the catalog lists, by its full name
+        seen.push("chat");
+        const escaped = tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const full = new RegExp(`^- (\\S*${escaped})\\b`, "m").exec(prompt)?.[1];
+        streamReply(
+          response,
+          full
+            ? `Your sales are in \`${full}\`: one row per sale with its city and amount.`
+            : "I see no table about sales.",
+        );
+        return;
+      }
       let content: string;
       if (system.startsWith("You are an intent classifier")) {
         seen.push("route");
-        content = JSON.stringify({
-          kind: "data",
-          confidence: 0.95,
-          follow: false,
-          reason: "asks for rows worked out from a table",
-        });
+        const latest = textOf(
+          (chat.messages ?? []).filter((m) => m.role === "user").pop()?.content,
+        );
+        content = JSON.stringify(
+          latest.includes(WHICH_DATA)
+            ? {
+                kind: "catalog",
+                confidence: 0.9,
+                follow: false,
+                profile: false,
+                reason: "asks which data there is about sales",
+              }
+            : {
+                kind: "data",
+                confidence: 0.95,
+                follow: false,
+                reason: "asks for rows worked out from a table",
+              },
+        );
       } else if (system.startsWith("You choose the catalog tables")) {
         seen.push("pick");
         const name = prompt.includes(UNPLACED)
@@ -250,6 +297,43 @@ test.describe("The assistant asks the data", () => {
     await expect(second.getByTestId("sent-pill").first()).toContainText(tableName);
   });
 
+  test("a question about which data there is gets a written reply from the catalog, and its table joins the next question", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+
+    await page.getByTestId("topbar-assistant").click();
+    const dock = page.getByTestId("assistant-dock");
+    await expect(dock).toBeVisible();
+    await dock.locator(".ai-assistant__textarea").fill(WHICH_DATA);
+    const send = dock.getByRole("button", { name: "Send", exact: true });
+    await expect(send).toBeEnabled({ timeout: 30_000 });
+    const streamed = page.waitForRequest(
+      (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/chat/stream"),
+    );
+    await send.click();
+    expect(((await streamed).postDataJSON() as Record<string, unknown>).catalog).toBe(true);
+
+    const tables = dock.getByTestId("chat-catalog-tables");
+    await expect(tables).toContainText(tableName, { timeout: 120_000 });
+    await expect(dock.getByTestId("chat-answer")).toHaveCount(0);
+    await expect(dock.getByTestId("sent-looked")).toHaveText(
+      new RegExp(`^Looked at \\d+ tables?; chose ${tableName}\\.$`),
+    );
+
+    const add = tables.getByTestId("chat-catalog-add");
+    await expect(add).toBeInViewport();
+    await add.click();
+    await expect(dock.getByTestId("chat-sources").getByTestId("chat-source")).toContainText(
+      tableName,
+    );
+    await expect(add).toHaveText("Added");
+    await expect(add).toBeDisabled();
+    expect(seen).toContain("chat");
+  });
+
   test("in a flow the question adds a step, and Show the answer opens that step's rows", async ({
     page,
     request,
@@ -309,12 +393,26 @@ test.describe("The assistant asks the data", () => {
       await expect(send).toBeEnabled({ timeout: 30_000 });
       await send.click();
 
-      await expect(dock.getByTestId("agent-run-answer-hint")).toHaveText(
-        "Accept the change to see the answer.",
-        { timeout: 120_000 },
-      );
+      const hint = dock.getByTestId("agent-run-answer-hint");
+      await expect(hint).toHaveText("Accept the change to see the answer.", { timeout: 120_000 });
       await expect(dock.getByTestId("agent-run-show-answer")).toHaveCount(0);
-      await dock.getByRole("button", { name: "Accept", exact: true }).click();
+      // the proposed change sits under the run's answer line and above the box the person types in
+      const panel = dock.getByTestId("ai-diff-panel");
+      await expect(panel).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [line, box, input] = await Promise.all([
+            hint.boundingBox(),
+            panel.boundingBox(),
+            dock.locator(".ai-assistant__textarea").boundingBox(),
+          ]);
+          if (!line || !box || !input) return "not laid out";
+          return box.y >= line.y + line.height && box.y + box.height <= input.y
+            ? "between"
+            : `line ends ${line.y + line.height}, box ${box.y} to ${box.y + box.height}, input ${input.y}`;
+        })
+        .toBe("between");
+      await panel.getByRole("button", { name: "Accept", exact: true }).click();
 
       const show = dock.getByTestId("agent-run-show-answer");
       await expect(show).toBeVisible({ timeout: 30_000 });

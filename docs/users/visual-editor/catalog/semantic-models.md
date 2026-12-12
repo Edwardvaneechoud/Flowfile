@@ -76,7 +76,7 @@ What fails goes back to the model once with the reasons; what still fails is lis
 
 ### The local model
 
-The default writer is the small model that runs on your own computer: nothing leaves it. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [AI in semantic models](../../../ai/index.md#ai-in-semantic-models).
+The default writer is the small model that runs on your own computer. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [AI in semantic models](../../../ai/index.md#ai-in-semantic-models).
 
 ### Which model does what
 

@@ -34,6 +34,8 @@ export interface SentSourceSummary {
   used?: string[];
   /** A failed step's error text went whole. */
   error?: boolean;
+  /** A catalog table's id, on a table the chat listed from the catalog. */
+  id?: number;
 }
 
 /** The facts about the data a request used: a table's description and what its semantic model holds. */
@@ -193,8 +195,8 @@ function looked(sent: Sent): string {
   const pickedNames = picked.map((s) => s.name);
   const chosen = picked.map((s) => itemName(s.kind, s.name, pickedNames));
   const where = first ? `, ${first}` : "";
-  const chose = chosen.length > 0 ? andList(chosen) : "none";
-  return `Looked at ${plural(offered.length, "table")}${where}; chose ${chose}.`;
+  const looked = `Looked at ${plural(offered.length, "table")}${where}`;
+  return chosen.length > 0 ? `${looked}; chose ${andList(chosen)}.` : `${looked}.`;
 }
 
 function pills(sources: SentSourceSummary[]): SentPill[] {

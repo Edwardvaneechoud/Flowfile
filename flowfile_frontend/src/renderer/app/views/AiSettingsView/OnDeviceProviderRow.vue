@@ -107,7 +107,6 @@
             <i class="fa-solid fa-check"></i>
             <span>
               <strong>Good at:</strong> chat, explaining nodes, descriptions and simple builds.
-              Nothing leaves this computer.
             </span>
           </li>
           <li class="local-expect__item local-expect__item--no">

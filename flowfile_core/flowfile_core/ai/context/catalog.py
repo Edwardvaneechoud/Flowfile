@@ -1,0 +1,550 @@
+"""The catalog as AI reads it: the tables a question may be about, for the assistant's table finder and for the chat.
+
+:func:`candidate_tables` lists the tables the person may read that the sandbox can read, physical tables kept here:
+the ones glosslayer's search finds for the question first, then the newest, cut at the limit. The search only orders
+them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
+schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
+changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
+read come first too, and a flow that is not open in their session changes nothing. It also counts the readable tables
+per namespace. :func:`_offered` reads them as they may go to a model, structure only: ``read_withheld`` runs once over
+every candidate before any text is built, so a table kept from AI as a whole is left off, a kept-back column is left
+out, and a description naming a kept-back column of any candidate is left out.
+
+:func:`describe` writes the chat's ``## The catalog`` message for a question about which data there is: how many
+tables the person may read, each catalog and schema they may see with its description and how many readable tables
+it holds, then the tables that may fit the question, each with its accepted description, its columns and the accepted
+metrics of its semantic model, by name and description. It is structure only, whatever values may go: never a row
+count, a field's examples, a metric's expression or filter, a join, a virtual table, a table of a catalog kept
+elsewhere or a hub's row. A catalog's or schema's description goes only for one the person may see and when it names
+no kept-back column of any table under the catalogs shown, those they may not read included; a metric goes only when
+the person may read it and its name, expression, filter and time column name no such column, and its description
+only when it names none. :meth:`CatalogBlock.mark_named` marks ``chosen`` each listed table a reply names by its
+qualified name. The on-device model gets smaller caps.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from flowfile_core.ai.context.page import _description, _name, _Reader, dashboard_tiles
+from flowfile_core.ai.data_rule import names_any
+
+logger = logging.getLogger(__name__)
+
+NAME_CHARS = 128
+DESCRIPTION_CHARS = 400
+METRIC_CHARS = 160
+MAX_TABLES = 12
+MAX_COLUMNS = 12
+MAX_METRICS = 8
+MAX_SCHEMAS = 40
+LOCAL_MAX_TABLES = 6
+LOCAL_MAX_COLUMNS = 6
+LOCAL_MAX_METRICS = 3
+LOCAL_MAX_SCHEMAS = 12
+KEPT_BACK = "kept back from AI"
+_SEARCHED = ["dataset", "field", "metric"]
+_METRIC_PARTS = ["description", "expression", "filter", "time_column"]
+
+
+@dataclass(frozen=True)
+class TableSource:
+    """A catalog table the person may read, as the route found it."""
+
+    id: int
+    name: str
+    qualified_name: str | None
+    namespace_id: int | None
+    columns: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Near:
+    """Where a question was asked from: a schema, a dashboard, or the flow open in the asker's session, whose tables
+    the finder lists first."""
+
+    namespace_id: int | None = None
+    dashboard_id: int | None = None
+    flow_id: int | None = None
+
+
+def one_line(text: Any, limit: int) -> str:
+    """``text`` on one line, cut to ``limit`` characters."""
+    line = " ".join(str(text).split())
+    return line if len(line) <= limit else line[: limit - 1] + "…"
+
+
+@dataclass(frozen=True)
+class Offered:
+    """A table as the menu shows it: its source for the ask, its accepted description when it may go, the columns
+    listed (kept-back ones left out, cut to the menu's limit), how many more are not listed, how many are kept back,
+    and whether its description was left out for naming a kept-back column."""
+
+    table: TableSource
+    description: str | None
+    columns: list[tuple[str, str]]
+    more: int = 0
+    kept: int = 0
+    description_kept: bool = False
+    near: bool = False
+
+
+@dataclass
+class Candidates:
+    """The tables a menu is made from, the ids among them near the question, the place those came from, and how many
+    readable tables each namespace holds."""
+
+    tables: list[TableSource] = field(default_factory=list)
+    near_ids: set[int] = field(default_factory=set)
+    place: dict[str, str] | None = None
+    counts: dict[int, int] = field(default_factory=dict)
+
+
+def candidate_tables(db: Any, user: Any, question: str, *, limit: int, near: Near | None = None) -> Candidates:
+    """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
+    those the ledger's search finds for ``question``, then by most recent update, cut at ``limit``; with the ids of
+    those near, where they came from, and the readable tables per namespace id."""
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.catalog.validators import format_full_name
+    from flowfile_core.database.models import CatalogNamespace, CatalogTable
+
+    access = AccessResolver(db, user)
+    query = db.query(CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id, CatalogTable.schema_json).filter(
+        CatalogTable.table_type == "physical", tables_kept_here()
+    )
+    if access.restricted:
+        query = query.filter(CatalogTable.id.in_(access.accessible_ids("catalog_table")))
+    rows = query.order_by(CatalogTable.updated_at.desc(), CatalogTable.id.desc()).all()
+    parents = dict(db.query(CatalogNamespace.id, CatalogNamespace.parent_id).all())
+    catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+    paths = {ns: catalog.resolve_namespace_full_name(ns) for ns in {row.namespace_id for row in rows}}
+    by_key = {format_full_name(paths[row.namespace_id], row.name): row for row in rows}
+    found = [key for key in _searched(db, user, access, question, 3 * limit) if key in by_key]
+    first, place = _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None)
+    keys = sorted(dict.fromkeys([*found, *by_key]), key=lambda k: by_key[k].id not in first)[:limit]
+    tables = [
+        TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
+        for k in keys
+    ]
+    counts: dict[int, int] = {}
+    for row in rows:
+        counts[row.namespace_id] = counts.get(row.namespace_id, 0) + 1
+    return Candidates(tables, first, place, counts)
+
+
+def _near_ids(
+    db: Any, user: Any, access: Any, near: Near, rows: list[Any], parents: dict[int, int | None]
+) -> tuple[set[int], dict[str, str] | None]:
+    """The ids among ``rows`` near the question: the tables of the schema ``near`` names (of its schemas, for a
+    catalog) when the person may see it, the tables the chart, KPI and table tiles of its dashboard read, each read
+    as the person, and the tables their open flow reads; none for what they may not read, what is gone or a stored
+    layout that no longer reads. With them the first place that gave any, as ``{kind, name}``."""
+    from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.database.models import CatalogNamespace
+
+    ids: set[int] = set()
+    places: list[dict[str, str]] = []
+
+    def add(found: set[int], kind: str, name: str | None) -> None:
+        if found and name:
+            places.append({"kind": kind, "name": name})
+        ids.update(found)
+
+    ns = near.namespace_id
+    if ns is not None and ns > 0 and (not access.restricted or ns in access.visible_namespace_ids()):
+        namespace = db.get(CatalogNamespace, ns)
+        found = {r.id for r in rows if r.namespace_id == ns or parents.get(r.namespace_id) == ns}
+        if namespace is not None:
+            add(found, "catalog" if namespace.level == 0 else "schema", namespace.name)
+    if near.flow_id is not None:
+        add(*_flow_ids(db, user, near.flow_id, rows))
+    if near.dashboard_id is not None and near.dashboard_id > 0:
+        user_id = getattr(user, "id", None)
+        service = CatalogService(SQLAlchemyCatalogRepository(db), access=access)
+        try:
+            dashboard = service.get_dashboard(near.dashboard_id, user_id)
+            tiles, _refused = dashboard_tiles(service, dashboard, user_id)
+        except (CatalogError, ValueError):
+            tiles, dashboard = [], None
+        read = {tile.table_id for tile in tiles if tile.table_id is not None}
+        add(read, "dashboard", getattr(dashboard, "name", None))
+    return ids, (places[0] if places else None)
+
+
+def _flow_ids(db: Any, user: Any, flow_id: int, rows: list[Any]) -> tuple[set[int], str, str | None]:
+    """The ids among ``rows`` the Catalog Reader nodes of the flow open in the person's session read: the table a node
+    names by id, else by name as a run resolves it, and the tables its SQL query names; none for a flow that is not
+    open in their session, another person's included. With ``"flow"`` and the flow's name."""
+    from flowfile_core import flow_file_handler
+    from flowfile_core.catalog import CatalogError, CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.text_utils import is_table_reference
+
+    user_id = getattr(user, "id", None)
+    flow = flow_file_handler.get_flow(flow_id, user_id) if user_id is not None else None
+    if flow is None:
+        return set(), "flow", None
+    name = getattr(flow.flow_settings, "name", None) or f"Flow {flow_id}"
+    service = CatalogService(SQLAlchemyCatalogRepository(db))
+    ids: set[int] = set()
+    for node in flow.nodes:
+        settings = node.setting_input
+        if node.node_type != "catalog_reader" or getattr(settings, "source", "local") != "local":
+            continue
+        table_id = getattr(settings, "catalog_table_id", None)
+        reference = getattr(settings, "catalog_full_table_name", None) or getattr(settings, "catalog_table_name", None)
+        if table_id is not None:
+            ids.add(table_id)
+        elif reference:
+            try:
+                ids.add(service.resolve_table(reference, getattr(settings, "catalog_namespace_id", None)).id)
+            except CatalogError:
+                pass
+        sql = getattr(settings, "sql_query", None)
+        if sql:
+            ids |= {r.id for r in rows if r.name and is_table_reference(r.name, sql)}
+    return ids, "flow", name
+
+
+def _searched(db: Any, user: Any, access: Any, question: str, limit: int) -> list[str]:
+    """The dataset keys of glosslayer's search hits for ``question``, best first; none when it cannot run. Only the
+    keys are read: a hit's name or text never goes on the menu."""
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+
+    try:
+        from glosslayer.ids import SubjectId
+
+        hits = SemanticModelService(db, user, access).view.search(question, kinds=_SEARCHED, limit=limit, for_ai=True)
+        return [key for key in (SubjectId.parse(h["subject"]).dataset for h in hits) if key]
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant find: the semantic search did not run", exc_info=True)
+        return []
+
+
+def _columns(schema_json: str | None) -> list[tuple[str, str]]:
+    try:
+        return [(str(c["name"]), str(c["dtype"])) for c in json.loads(schema_json or "[]")]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return []
+
+
+def _offered(
+    db: Any, user: Any, tables: list[TableSource], columns: int, near_ids: set[int] | frozenset[int] = frozenset()
+) -> list[Offered]:
+    from flowfile_core.catalog.semantic.confidentiality import read_withheld
+
+    withheld = read_withheld(db, [t.id for t in tables])
+    shown = [t for t in tables if not withheld.whole_table(t.id)]
+    kept = {t.id: withheld.names(t.id, [n for n, _ in t.columns]) for t in tables}
+    every = list(dict.fromkeys(name for names in kept.values() for name in names))
+    descriptions = _descriptions(db, user, shown)
+    out = []
+    for t in shown:
+        listed = [(n, d) for n, d in t.columns if n not in kept[t.id]]
+        text = descriptions.get(t.id)
+        named = text is not None and names_any(text, every)
+        described = one_line(text, DESCRIPTION_CHARS) if text is not None and not named else None
+        more = max(len(listed) - columns, 0)
+        out.append(Offered(t, described, listed[:columns], more, len(kept[t.id]), named, t.id in near_ids))
+    return out
+
+
+def _descriptions(db: Any, user: Any, tables: list[TableSource]) -> dict[int, str]:
+    """Each table's accepted description, by table id; none when the ledger cannot be read."""
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.semantic import host
+    from flowfile_core.catalog.semantic.service import SemanticModelService
+
+    keyed = {t.qualified_name: t.id for t in tables if host.is_keyable(t.qualified_name)}
+    if not keyed:
+        return {}
+    try:
+        from glosslayer.ids import SubjectId
+
+        view = SemanticModelService(db, user, AccessResolver(db, user)).view
+        subjects = {str(SubjectId.for_dataset(key)): table_id for key, table_id in keyed.items()}
+        found = view.current_many(list(subjects), attributes=["description"])
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant find: the tables' descriptions were not read", exc_info=True)
+        return {}
+    texts = {table_id: (found.get(subject) or {}).get("description") for subject, table_id in subjects.items()}
+    return {table_id: text for table_id, text in texts.items() if isinstance(text, str) and text.strip()}
+
+
+@dataclass
+class CatalogBlock:
+    """The ``## The catalog`` message and what it sent: one ``Sent`` source per listed table, the facts counted
+    (``descriptions``, ``metrics`` by name, ``kept_back``) and where it looked first for tables."""
+
+    text: str
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    facts: dict[str, Any] = field(default_factory=dict)
+    looked_first: dict[str, str] | None = None
+
+    def mark_named(self, text: str) -> None:
+        """Mark ``chosen`` each listed table ``text`` names by its qualified name as a whole name, never as the start
+        of a longer one: ``shop.sales.orders`` is not named by ``shop.sales.orders_by_day``."""
+        for source in self.sources:
+            if re.search(rf"(?<![\w.]){re.escape(source['name'])}(?!\w|\.\w)", text):
+                source["chosen"] = True
+
+
+@dataclass
+class _Overview:
+    lines: list[str]
+    kept: Any
+    catalogs: int
+    schemas: int
+    kept_back: int
+
+
+@dataclass
+class _Metrics:
+    by_table: dict[int, tuple[list[str], int]] = field(default_factory=dict)
+    names: list[str] = field(default_factory=list)
+    kept_back: int = 0
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
+def _text(value: Any) -> str:
+    """A fact's value as the text a column name is looked for in: a mapping's or a list's values joined."""
+    if isinstance(value, dict):
+        return " ".join(_text(v) for v in value.values())
+    if isinstance(value, list | tuple):
+        return " ".join(_text(v) for v in value)
+    return "" if value is None else str(value)
+
+
+def _overview(reader: _Reader, counts: dict[int, int], cap: int) -> _Overview:
+    """Each catalog the person may see, reads a table in or sees a schema of (as the catalog tree keeps it), those
+    holding readable tables first: a line for the catalog, one per schema holding readable tables with how many (most
+    first), and one naming the schemas they may see that hold none, at most ``cap`` schemas in all. Catalogs kept
+    elsewhere and their schemas are left out. A description goes only for a namespace the person may see, when it
+    names no kept-back column of any table under the catalogs shown, those they may not read included
+    (:meth:`_Reader.kept`, one ``withheld_for`` call); a metric is checked against the same names."""
+    from flowfile_core.database.models import CatalogNamespace, CatalogTable
+
+    db = reader.db
+    namespaces = (
+        db.query(CatalogNamespace)
+        .filter(CatalogNamespace.kept_elsewhere.is_(False))
+        .order_by(CatalogNamespace.id)
+        .all()
+    )
+    children: dict[int, list[Any]] = {}
+    for ns in namespaces:
+        if ns.parent_id is not None:
+            children.setdefault(ns.parent_id, []).append(ns)
+
+    def held(ns: Any) -> int:
+        return counts.get(ns.id, 0)
+
+    shown: list[tuple[Any, list[Any], int]] = []
+    for cat in namespaces:
+        if cat.level != 0:
+            continue
+        schemas = [s for s in children.get(cat.id, []) if held(s) or reader.may_see_namespace(s.id)]
+        total = held(cat) + sum(held(s) for s in schemas)
+        if total or schemas or reader.may_see_namespace(cat.id):
+            shown.append((cat, schemas, total))
+    shown.sort(key=lambda entry: entry[2] == 0)
+    under = [ns.id for cat, _schemas, _total in shown for ns in (cat, *children.get(cat.id, []))]
+    ids = [row[0] for row in db.query(CatalogTable.id).filter(CatalogTable.namespace_id.in_(under))] if under else []
+    kept = reader.kept(ids)
+    left_out = 0
+
+    def described(ns: Any) -> str:
+        nonlocal left_out
+        if not reader.may_see_namespace(ns.id):
+            return ""
+        text = _description(ns.description, kept)
+        if text is None:
+            left_out += 1 if (ns.description or "").strip() else 0
+            return ""
+        return f": {text}"
+
+    lines: list[str] = []
+    listed = hidden = 0
+    for cat, schemas, _total in shown:
+        lines.append(f"Catalog {cat.name}{described(cat)}")
+        empty: list[str] = []
+        for schema in sorted(schemas, key=lambda s: (-held(s), s.name.casefold())):
+            if listed >= cap:
+                hidden += 1
+                continue
+            listed += 1
+            if held(schema):
+                lines.append(f"- {schema.name} ({_plural(held(schema), 'table')}){described(schema)}")
+            else:
+                empty.append(schema.name)
+        if empty:
+            lines.append(f"- No tables in its schema{'' if len(empty) == 1 else 's'} {', '.join(empty)}.")
+    if hidden:
+        lines.append(f"{_plural(hidden, 'more schema')} not listed.")
+    holding = sum(1 for _cat, schemas, _total in shown for schema in schemas if held(schema))
+    return _Overview(lines, kept, sum(1 for entry in shown if entry[2]), holding, left_out)
+
+
+def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int) -> _Metrics:
+    """The accepted metrics of the listed tables, one ``find`` per schema among them: per table at most ``cap`` as
+    ``name: description``, sorted by name, with how many more; the names sent; and how many metrics and descriptions
+    were left out for naming a kept-back column. A metric another table's or the namespace's, or one the person may
+    not read, is no listed table's."""
+    from flowfile_core.catalog.semantic import host
+    from flowfile_core.catalog.semantic.service import ACCEPTED, SemanticModelService
+    from flowfile_core.database.models import CatalogNamespace
+
+    out = _Metrics()
+    keys = {o.table.qualified_name: o.table.id for o in offered if o.table.qualified_name}
+    if not keys:
+        return out
+    service = SemanticModelService(reader.db, reader.user, reader.access)
+    found: dict[str, dict[str, Any]] = {}
+    for namespace_id in sorted({o.table.namespace_id for o in offered if o.table.namespace_id is not None}):
+        namespace = reader.db.get(CatalogNamespace, namespace_id)
+        if namespace is None:
+            continue
+        try:
+            rows = service.view.find(
+                namespace=host.namespace_path(namespace, reader.db),
+                kind="metric",
+                statuses=[ACCEPTED],
+                attributes=_METRIC_PARTS,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("the metrics of namespace %s were not read", namespace_id, exc_info=True)
+            continue
+        for fact in rows:
+            if not getattr(fact, "redacted", False):
+                found.setdefault(fact.subject, {})[fact.attribute] = fact.value
+    if not found:
+        return out
+    from glosslayer.ids import SubjectId
+
+    per_table: dict[int, list[tuple[str, str]]] = {}
+    for subject, parts in found.items():
+        sid = SubjectId.parse(subject)
+        table_id = keys.get(sid.dataset or "")
+        if table_id is None or not sid.name or not service.may_read(subject):
+            continue
+        named = [sid.name, *(_text(parts.get(part)) for part in ("expression", "filter", "time_column"))]
+        if not kept.complete or any(names_any(text, kept.names) for text in named if text):
+            out.kept_back += 1
+            continue
+        said = one_line(sid.name, NAME_CHARS)
+        text = parts.get("description")
+        if isinstance(text, str) and text.strip():
+            shown = _description(text, kept)
+            if shown is None:
+                out.kept_back += 1
+            else:
+                said += f": {one_line(shown, METRIC_CHARS)}"
+        per_table.setdefault(table_id, []).append((sid.name, said))
+    for o in offered:
+        metrics = sorted(per_table.get(o.table.id, []), key=lambda m: m[0].casefold())
+        if metrics:
+            out.by_table[o.table.id] = ([said for _name, said in metrics[:cap]], max(len(metrics) - cap, 0))
+            out.names += [name for name, _said in metrics[:cap]]
+    return out
+
+
+def _how_chosen(place: dict[str, str] | None, kept: Any) -> str:
+    """How the listed tables were chosen, the place looked at first named; a flow's or dashboard's name masked."""
+    rest = "those the semantic model's search finds, then the newest"
+    if place is None:
+        return "those the semantic model's search finds first, then the newest"
+    name = place["name"] if place["kind"] in ("schema", "catalog") else _name(place["name"], kept)
+    first = {
+        "schema": f"those in the schema {name}",
+        "catalog": f"those in the catalog {name}",
+        "flow": f'those the open flow "{name}" reads',
+        "dashboard": f'those on the dashboard "{name}"',
+    }.get(place["kind"], f"those near {name}")
+    return f"{first} first, then {rest}"
+
+
+def describe(db: Any, user: Any, question: str, *, near: Near | None, local: bool) -> CatalogBlock:
+    """The ``## The catalog`` message for ``question`` (the newest user turn), read as ``user`` on ``db``, the tables
+    ``near`` first, with the on-device caps when ``local``."""
+    from flowfile_core.ai.chart_routes import table_source
+    from flowfile_core.catalog.semantic.service import maybe_sync
+
+    tables, columns, metrics, schemas = (
+        (LOCAL_MAX_TABLES, LOCAL_MAX_COLUMNS, LOCAL_MAX_METRICS, LOCAL_MAX_SCHEMAS)
+        if local
+        else (MAX_TABLES, MAX_COLUMNS, MAX_METRICS, MAX_SCHEMAS)
+    )
+    maybe_sync()
+    found = candidate_tables(db, user, question, limit=tables, near=near)
+    offered = _offered(db, user, found.tables, columns, found.near_ids)
+    reader = _Reader(db, user, values=False)
+    overview = _overview(reader, found.counts, schemas)
+    listed = _listed_metrics(reader, offered, overview.kept, metrics)
+    total = sum(found.counts.values())
+    place = found.place if any(o.near for o in offered) else None
+
+    lines = ["## The catalog", ""]
+    if total:
+        within = f" in {_plural(overview.schemas, 'schema')} of {_plural(overview.catalogs, 'catalog')}"
+        within = within if overview.catalogs and overview.schemas else ""
+        lines.append(
+            f"What this person may read: {_plural(total, 'table')}{within}. Names, column types, descriptions and "
+            "metrics only: no row counts and no values."
+        )
+    else:
+        lines.append("This person may read no tables in the catalog.")
+    if overview.lines:
+        lines += ["", *overview.lines]
+    if offered:
+        how = _how_chosen(place, overview.kept)
+        lines += ["", f"Tables that may fit the question ({len(offered)} of {total}: {how}):"]
+    sources = []
+    for o in offered:
+        name = o.table.qualified_name or o.table.name
+        lines.append(f"- {name}: {o.description}" if o.description else f"- {name}")
+        shown = ", ".join(f"{one_line(n, NAME_CHARS)} ({d})" for n, d in o.columns)
+        more = f", … ({o.more} more)" if o.more else ""
+        lines.append(f"  columns: {shown}{more}" if shown else "  columns: none listed")
+        if o.kept:
+            lines.append(f"  {_plural(o.kept, 'column')} {KEPT_BACK}.")
+        said, more_metrics = listed.by_table.get(o.table.id, ([], 0))
+        if said:
+            lines.append("  metrics: " + "; ".join(said) + (f"; … ({more_metrics} more)" if more_metrics else ""))
+        source = {**table_source(name, len(o.columns), o.kept), "offered": True, "id": o.table.id}
+        sources.append({**source, "near": True} if o.near else source)
+    whole = len(found.tables) - len(offered)
+    if whole:
+        lines.append(f"{_plural(whole, 'more table')} {'is' if whole == 1 else 'are'} {KEPT_BACK} and not listed.")
+    facts = {
+        "descriptions": sum(1 for o in offered if o.description),
+        "metrics": listed.names,
+        "kept_back": sum(1 for o in offered if o.description_kept) + overview.kept_back + listed.kept_back,
+    }
+    return CatalogBlock(
+        text="\n".join(lines).strip(),
+        sources=sources,
+        facts={key: value for key, value in facts.items() if value},
+        looked_first=place,
+    )
+
+
+__all__ = [
+    "DESCRIPTION_CHARS",
+    "NAME_CHARS",
+    "CatalogBlock",
+    "Candidates",
+    "Near",
+    "Offered",
+    "TableSource",
+    "candidate_tables",
+    "describe",
+    "one_line",
+]

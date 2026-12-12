@@ -113,6 +113,8 @@ def _ask(client: TestClient, flow_id: int | None, send_values: bool | None = Non
     body: dict[str, Any] = {"provider": "scripted", "messages": [{"role": "user", "content": "what is this?"}]}
     if flow_id is not None:
         body["flow_id"] = flow_id
+    else:
+        body["catalog"] = False
     if send_values is not None:
         body["send_values"] = send_values
     response = client.post("/ai/chat/stream", json=body)

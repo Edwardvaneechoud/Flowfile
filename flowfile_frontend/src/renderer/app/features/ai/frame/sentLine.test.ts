@@ -113,12 +113,9 @@ describe("sentPills", () => {
       ["orders", "chosen", ["amount"]],
     ]);
     expect(shown.words).toBe("Names and types · 4 facts from the catalog");
-    // none chosen: no pill, and the line says so; a follow-up keeps the mark without the line
+    // none chosen: no pill, and the line only says how many; a follow-up keeps the mark without the line
     const none = sent({ sources: menu, looked_first: null });
-    expect([sentPills(none).pills, sentPills(none).looked]).toEqual([
-      [],
-      "Looked at 13 tables; chose none.",
-    ]);
+    expect([sentPills(none).pills, sentPills(none).looked]).toEqual([[], "Looked at 13 tables."]);
     const followed = sent({ turns: 1, sources: [source({ chosen: true })] });
     expect([labels(followed), sentPills(followed).looked]).toEqual([
       [["orders", "fa-table", "chosen"]],

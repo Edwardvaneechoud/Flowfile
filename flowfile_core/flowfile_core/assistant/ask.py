@@ -38,7 +38,8 @@
    model's part; for a run error only the Polars exception class and the columns its text names of those listed or
    named by the model's own lines, never the text, which can quote cells; a missing column of either kind gets a line
    on joining the frame that holds it; a fixed sentence for no code, no rows or a result the renderer refuses. A
-   column name kept back is taken out of the feedback too.
+   column name kept back is taken out of the feedback too. A second try that only picks columns and orders rows after
+   a first that grouped or measured is no answer (:func:`_gave_up`): the ask ends with the first try's reason.
 6. A result whose number cells, its group keys aside, are all 0 or empty is counted back piece by piece in script
    order (:class:`_Lineage`): each comparison of a column with a written value (``==``, ``.is_in``) on the frame it is
    evaluated on, each ``filter``'s output, each ``ff.when`` condition and each aggregate's input, on either side of a
@@ -115,6 +116,7 @@ from typing import Any
 import polars as pl
 
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
+from flowfile_core.ai.context.catalog import DESCRIPTION_CHARS, NAME_CHARS, Near, TableSource, one_line
 from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
@@ -132,9 +134,7 @@ MAX_TOKENS = 1500
 SAMPLE_ROWS = 20
 SAMPLE_CHARS = 200
 MAX_LISTED_COLUMNS = 80
-NAME_CHARS = 128
 NOTE_CHARS = 200
-DESCRIPTION_CHARS = 400
 INSTRUCTION_CHARS = NOTE_CHARS * 5
 OTHER_NAMES = 10
 MODEL_TEXT_CHARS = 500
@@ -325,27 +325,6 @@ ROLE_WORDS: dict[str, str] = {
     "amount": "Amount (a number to add up or average)",
 }
 """Each stored role in the semantic panel's words, with its hint."""
-
-
-@dataclass(frozen=True)
-class TableSource:
-    """A catalog table the person may read, as the route found it."""
-
-    id: int
-    name: str
-    qualified_name: str | None
-    namespace_id: int | None
-    columns: list[tuple[str, str]] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class Near:
-    """Where a question was asked from: a schema, a dashboard, or the flow open in the asker's session, whose tables
-    the finder lists first."""
-
-    namespace_id: int | None = None
-    dashboard_id: int | None = None
-    flow_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -588,6 +567,12 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             failure, feedback = await _try(
                 o, part, header, user.id, listed, metrics, text, repair_left, request.question
             )  # fmt: skip
+            if failure is None and first is not None and _gave_up(first[0], part):
+                o.rows, o.rendered, o.code, o.payload, o.assumptions, o.uses = None, None, None, None, [], []
+                o.claims, o.notes, o.truncated = [], [], False
+                o.outcome, o.reason = ("refused" if first[1] == "sandbox_refused" else "abstain"), first[1]
+                o.detail = first[2]
+                return o
             if failure is None:
                 o.outcome, o.reason = "answer", None
                 _with_used(o.sent, sources, _columns_used(part, {s.var: {n for n, _ in s.columns} for s in sources}))
@@ -2540,12 +2525,6 @@ def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -
         s.sample = frame.select([n for n, _ in s.columns if n in frame.columns]).head(SAMPLE_ROWS)
 
 
-def one_line(text: Any, limit: int) -> str:
-    """``text`` on one line, cut to ``limit`` characters."""
-    line = " ".join(str(text).split())
-    return line if len(line) <= limit else line[: limit - 1] + "…"
-
-
 def masked(value: Any, limit: int) -> str:
     """A value as it may leave for a model: masked, on one line, cut to ``limit`` characters."""
     return one_line(safety.scrub_value_regex(str(value)), limit)
@@ -3009,6 +2988,27 @@ def _retried(first: tuple[str, str, str | None], after: str) -> str:
     if said is None:
         return f"{why} The steps are the same."
     return f"{why} Changed since: {', '.join(said) if said else 'the code'}."
+
+
+def _gave_up(before: str, after: str) -> bool:
+    """Whether a second try gave up on computing what the first set out to: the first try's lines group or measure,
+    and the second's only pick columns as they are and order rows, with no filter, grouping, measure, join, row limit,
+    computed column, duplicate removal or any other call. Its rows then no longer answer the question, so the ask ends
+    as it would have with no retry left; a second try that filters or computes anything is kept."""
+    if not {"grouping", "measure"} & _steps(before).keys():
+        return False
+    try:
+        tree = ast.parse(after)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or _plain_column(node) is not None:
+            continue
+        if not isinstance(node.func, ast.Attribute) or node.func.attr not in ("select", "sort"):
+            return False
+        if node.func.attr == "select" and any(expr is not None for _name, expr in _items(node, {})):
+            return False
+    return True
 
 
 def _changed_steps(before: str, after: str) -> list[str] | None:

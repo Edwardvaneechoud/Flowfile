@@ -49,6 +49,8 @@ export interface ChatStreamRequest {
   /** The person's data switch. */
   send_values?: boolean;
   page?: PageBody;
+  /** Whether the chat reads the catalog; left out, core reads it only with no flow and nothing on the page. */
+  catalog?: boolean;
 }
 
 /** What a stream's last event says about the answer: its record, and what was sent, when core keeps them. */
@@ -836,7 +838,7 @@ export interface RouteRequestBody {
 }
 
 export type RouteVerdict = "chat" | "agent" | "ask";
-export type RouteKind = "build" | "chat" | "ambiguous" | "data";
+export type RouteKind = "build" | "chat" | "ambiguous" | "data" | "catalog" | "dashboard";
 
 export interface RouteResponseBody {
   verdict: RouteVerdict;
@@ -852,6 +854,10 @@ export interface RouteResponseBody {
   profile: boolean;
   /** The model read it as a question the data answers, also where no ask is answered (a server). */
   dataQuestion: boolean;
+  /** With "chat": the message asks which data there is, which the chat answers from the catalog. */
+  catalog: boolean;
+  /** With "chat": the message asks for a dashboard, or whether or how one can be made. */
+  dashboard: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -863,6 +869,8 @@ interface PyRouteResponseBody {
   follow?: boolean;
   profile?: boolean;
   data_question?: boolean;
+  catalog?: boolean;
+  dashboard?: boolean;
 }
 
 export const routeMessage = async (
@@ -907,6 +915,8 @@ export const routeMessage = async (
     profile: raw.verdict === "ask" && raw.profile === true,
     // a core from before the field: an ask is a data question
     dataQuestion: raw.data_question ?? raw.verdict === "ask",
+    catalog: raw.verdict === "chat" && raw.catalog === true,
+    dashboard: raw.verdict === "chat" && raw.dashboard === true,
   };
 };
 

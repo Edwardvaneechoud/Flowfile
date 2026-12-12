@@ -202,8 +202,9 @@ const askCard = (
 });
 
 /** Which model answered, what was sent and the AI record of a reply, an agent run's ending with what
- * became of its change, its answer's step and whether it was taken back, and the mark of a question
- * about the data that went to the agent, kept when they are well formed. */
+ * became of its change, its answer's step and whether it was taken back, the mark of a question
+ * about the data that went to the agent and of a reply to one asking for a dashboard, kept when they
+ * are well formed. */
 const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   const out: Partial<ChatMessage> = {};
   const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
@@ -223,6 +224,7 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   if (Number.isInteger(obj.agentAnswerStep)) out.agentAnswerStep = obj.agentAnswerStep as number;
   if (obj.agentWithdrawn === true) out.agentWithdrawn = true;
   if (obj.dataQuestion === true) out.dataQuestion = true;
+  if (obj.dashboardReply === true) out.dashboardReply = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
   return out;

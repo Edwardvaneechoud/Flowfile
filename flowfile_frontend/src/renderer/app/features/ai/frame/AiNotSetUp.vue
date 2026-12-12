@@ -58,7 +58,7 @@ const onInstalled = (): void => {
     </p>
     <LocalModelSetupCard
       v-if="!compact && offerLocal"
-      title="Or run AI on this computer: nothing leaves it"
+      title="Or run AI on this computer"
       @installed="onInstalled"
       @open-settings="openSettings"
     />

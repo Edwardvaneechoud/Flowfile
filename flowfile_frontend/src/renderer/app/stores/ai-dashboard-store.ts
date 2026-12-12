@@ -138,12 +138,25 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     );
   };
 
+  // The words of a chat message that opens the builder, held in memory until the builder takes them.
+  let handedQuestion: string | null = null;
+  const handQuestion = (words: string): void => {
+    handedQuestion = words.trim() || null;
+  };
+  /** The words handed over for the builder's Question field, once; null when none wait. */
+  const takeQuestion = (): string | null => {
+    const words = handedQuestion;
+    handedQuestion = null;
+    return words;
+  };
+
   /** Forget the last build's log and progress; a build still running is stopped first. */
   const reset = (): void => {
     cancel();
     logOwner = null;
     log.value = [];
     checks.value = [];
+    handedQuestion = null;
   };
 
   /** Clear a finished build's log, as a dialog opening for a new build does. */
@@ -496,5 +509,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     build,
     beginPlacing,
     endPlacing,
+    handQuestion,
+    takeQuestion,
   };
 });

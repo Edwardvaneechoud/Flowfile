@@ -19,7 +19,9 @@ With ``page`` (the page's route name and up to eight references, a kind and an
 id each) it is also told the page and how many things of each kind are in view,
 never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
 many nodes are selected. ``profile`` is true only with ``"ask"``, when the message
-asks what a table or file in view holds as a whole. The router waits longer
+asks what a table or file in view holds as a whole. ``catalog`` (a question about
+which data there is) and ``dashboard`` (a request for a dashboard, or whether or how
+one can be made) come only with ``"chat"``. The router waits longer
 until a provider has answered once in this process (``intent_router.time_limit``).
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
@@ -72,6 +74,8 @@ from flowfile_core.ai.intent_router import (
     IntentClassification,
     RouteVerdict,
     classify_intent,
+    is_catalog_question,
+    is_dashboard_question,
     is_data_question,
     message_preview,
     now_ms,
@@ -142,6 +146,9 @@ class RouteResponse(BaseModel):
     ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
     ``data_question`` says the model read the message as a question the data answers, sure enough to act on, also
     where no ask is answered (a server), so the browser can hand it to the agent in a flow.
+    ``catalog`` is true when the model read a question about which data there is, which the chat answers from the
+    catalog; ``dashboard`` when it read a request for a dashboard, or whether or how one can be made, under whose reply
+    the browser offers the dashboard builder. Either comes only with ``verdict="chat"``, never both.
     """
 
     verdict: RouteVerdict
@@ -153,6 +160,8 @@ class RouteResponse(BaseModel):
     follow: bool = False
     profile: bool = False
     data_question: bool = False
+    catalog: bool = False
+    dashboard: bool = False
 
 
 def _emit_audit(
@@ -246,6 +255,8 @@ async def route_message(
     verdict = verdict_for(classification, has_flow=body.has_flow, may_ask=not sharing_enabled())
     follow = verdict == "ask" and classification.follow
     profile = verdict == "ask" and classification.profile
+    catalog = is_catalog_question(classification)
+    dashboard = is_dashboard_question(classification)
 
     _emit_audit(
         user_id=current_user.id,
@@ -275,6 +286,8 @@ async def route_message(
             "follow": follow,
             "profile": profile,
             "data_question": is_data_question(classification),
+            "catalog": catalog,
+            "dashboard": dashboard,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
             "steps_addable": body.steps_addable,
@@ -294,6 +307,8 @@ async def route_message(
         follow=follow,
         profile=profile,
         data_question=is_data_question(classification),
+        catalog=catalog,
+        dashboard=dashboard,
     )
 
 
