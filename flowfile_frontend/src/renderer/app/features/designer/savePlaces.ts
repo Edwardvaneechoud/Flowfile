@@ -1,6 +1,7 @@
 // What each schema means for a flow saved into it (GET /catalog/save-places), and where a save dialog starts.
 import { findDefaultSaveNamespace, findNamespacePath } from "../../types";
 import type { NamespaceTree, SavePlace } from "../../types";
+import { onSessionEnd } from "../../stores/sessionScoped";
 
 export type PlaceMap = Map<number, SavePlace>;
 
@@ -11,10 +12,7 @@ export function byNamespace(places: SavePlace[]): PlaceMap {
 /** What a save dialog says under a schema the person may not write, as a greyed save row says it. */
 export const CANNOT_WRITE = "You cannot save in this schema. Pick another one.";
 
-/**
- * Why a new flow cannot be saved in a schema: its place's own refusal, else `CANNOT_WRITE` when core marks the schema
- * `can_write: false` for the person, else null. A schema without `can_write` (a desktop's own) is never refused for it.
- */
+/** Why a new flow cannot be saved in a schema: its place's refusal, else `CANNOT_WRITE` for `can_write: false`. */
 export function refusalOf(
   node: Pick<NamespaceTree, "can_write"> | null | undefined,
   place: SavePlace | null | undefined,
@@ -56,12 +54,11 @@ export function preferredSchema(
 }
 
 let remembered: number | null = null;
+onSessionEnd(() => {
+  remembered = null;
+});
 
-/**
- * Remember the schema a person picked or saved into, for the rest of the session. Module state, so the Save and Create
- * dialogs and the File tab's "Also register in catalog" chip share one last schema, as the pickers did when they kept
- * their selection between opens. A dialog's own start never calls it.
- */
+/** Remember the schema a person picked or saved into; the dialogs and the File tab's chip share it. Null forgets it. */
 export function rememberSchema(id: number | null): void {
   remembered = id;
 }
@@ -72,13 +69,9 @@ export function lastSchema(): number | null {
 }
 
 /**
- * Where a save dialog starts: nothing once the person picked a schema themselves, else the open flow's own schema,
- * else the last schema used in this session when it is not refused, else the one marked preferred, else General's
- * default when it is not refused, else the first schema in tree order that is not refused. When every schema is
- * refused it starts on General's default, else the first schema, so the refusal is on screen and Save stays off. Null
- * only when the tree holds no usable schema. The last schema comes before the preferred one because it is what the
- * person chose, and a server that must keep flows out of a schema refuses it rather than not preferring it. A schema
- * is refused by its place or by `can_write: false` (`refusalOf`).
+ * Where a save dialog starts: the flow's own schema, the last one used, the preferred one, General's default, then the
+ * first schema, skipping refused ones unless every schema is refused. The last one used comes before the preferred one
+ * because the person chose it; a server that must keep flows out of a schema refuses it.
  */
 export function startSchema(options: {
   own: number | null;

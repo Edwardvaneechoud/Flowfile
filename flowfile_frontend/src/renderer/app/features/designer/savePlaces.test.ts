@@ -1,5 +1,6 @@
 // Where a save dialog starts, and what refuses a schema.
 import { describe, expect, it } from "vitest";
+import { endSession } from "../../stores/sessionScoped";
 import { ns } from "../../__fixtures__/catalogTree";
 import {
   CANNOT_WRITE,
@@ -192,6 +193,12 @@ describe("startSchema and a schema the person may not write", () => {
 });
 
 describe("rememberSchema", () => {
+  it("forgets the last schema when the session ends", () => {
+    rememberSchema(22);
+    endSession();
+    expect(lastSchema()).toBeNull();
+  });
+
   it("keeps the last schema for the session until another is remembered", () => {
     rememberSchema(22);
     expect(lastSchema()).toBe(22);
