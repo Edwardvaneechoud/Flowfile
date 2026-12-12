@@ -35,13 +35,14 @@ vi.mock("./CatalogNamespacePicker.vue", async () => {
   return {
     default: {
       inheritAttrs: false,
-      props: { modelValue: { type: Number, default: null }, hub: Boolean },
+      props: { modelValue: { type: Number, default: null }, hub: Boolean, writableOnly: Boolean },
       emits: ["update:modelValue"],
-      setup(_: unknown, { emit, expose }: SetupContext) {
+      setup(props: { writableOnly: boolean }, { emit, expose }: SetupContext) {
         expose({ hubIdOf: (id: number | null) => (id !== null && id < 0 ? -id : null) });
         return () =>
           el("button", {
             "data-testid": "pick-schema",
+            "data-writable-only": String(props.writableOnly),
             onClick: () => emit("update:modelValue", -3),
           });
       },
@@ -167,6 +168,12 @@ describe("HubPublishDialog for a flow already on the hub", () => {
     expect(text(byTestId("hub-published-as-new"))).toBe(
       "Sales by region is a new flow on the hub at version 1. This tab is that flow now, so your next publish builds on it; the original is unchanged.",
     );
+  });
+
+  it("offers only the hub's schemas the person may write into", async () => {
+    await open();
+    await click("hub-publish-as-new");
+    expect(byTestId("pick-schema")?.dataset.writableOnly).toBe("true");
   });
 
   it("sends no schema when none is picked, so the hub uses its default", async () => {

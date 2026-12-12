@@ -6,7 +6,7 @@
     <div
       class="ns-row"
       :class="{ selected: selectedId === node.id, selectable: isSelectable, disabled: isReadOnly }"
-      :title="isReadOnly ? 'Read-only — you need edit (manage) access to save here' : undefined"
+      :title="readOnlyTitle"
       @click="handleRowClick"
     >
       <i
@@ -76,6 +76,14 @@ const isReadOnly = computed(
       can_write: props.node.can_write,
     }),
 );
+// Why a greyed schema cannot be picked: a use grant needs manage, otherwise the catalog marks it not writable.
+const readOnlyTitle = computed(() => {
+  if (!isReadOnly.value) return undefined;
+  const access = props.node.access ?? props.inheritedAccess;
+  return access && !access.is_owner && access.access_level === "use"
+    ? "Read-only — you need edit (manage) access to save here"
+    : "You cannot save in this schema. Pick another one.";
+});
 // Only a schema is picked: a flow or table lives in a schema, and a catalog row opens and closes.
 const isSelectable = computed(() => props.node.level === 1 && !isReadOnly.value);
 
