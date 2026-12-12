@@ -22,6 +22,7 @@ A person said an answer about their data was not right, and why. You turn their 
 - A table's description when it is about the table as a whole: what one row is.
 - A schema's instructions when it is a definition or a rule that spans columns or tables: what a word of the team means, which rows count.
 - `null` when no place fits.
+- A fact placed on a table or a column is kept in that table's or column's list of facts, beside its description.
 
 ## Example
 

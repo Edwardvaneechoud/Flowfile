@@ -120,6 +120,8 @@ const knowledge = useAnswerKnowledge(
   () => settings.resolveSurface("assistant_ask"),
   (verdict, note) => emit("judged", verdict, note),
 );
+// Where each assumption is kept already, shown in place of its Keep button.
+const keptLines = computed(() => assumptions.value.map((a) => knowledge.keptLine(a.text)));
 
 // Open by itself on the last card while nothing is answered, unless the person opened or closed it.
 const asked = computed(() => (props.canAskAgain ? askBack(props.task, ASK_MAX_SOURCES) : null));
@@ -212,11 +214,17 @@ const pickTable = async (table: AskTable): Promise<void> => {
             <p v-for="(assumption, i) in assumptions" :key="i" data-testid="answer-assumption">
               <strong>Assumes:</strong> {{ assumption.text }}
               <span v-if="task.status === 'done'" class="answer-card__assume-actions">
+                <span
+                  v-if="keptLines[i]"
+                  class="answer-card__assume-kept"
+                  data-testid="answer-assumption-kept"
+                  >{{ keptLines[i] }}</span
+                >
                 <button
-                  v-if="knowledge.canSave"
+                  v-else-if="knowledge.canSave"
                   type="button"
                   class="assistant-link"
-                  title="Save what the model assumed as a note for the AI"
+                  title="Save what the model assumed as a fact"
                   data-testid="answer-assumption-right"
                   @click="knowledge.confirmAssumption(assumption.text)"
                 >
@@ -538,6 +546,11 @@ const pickTable = async (table: AskTable): Promise<void> => {
   display: inline-flex;
   gap: var(--spacing-2);
   margin-left: var(--spacing-2);
+}
+
+.answer-card__assume-kept {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 
 .answer-card__notes {

@@ -29,7 +29,7 @@ from flowfile_core.catalog.exceptions import (
     SemanticValueError,
 )
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
-from flowfile_core.catalog.semantic import data_rules, host
+from flowfile_core.catalog.semantic import data_rules, host, notes
 from flowfile_core.catalog.service import CatalogService
 from flowfile_core.schemas import semantic_schema as s
 
@@ -87,6 +87,18 @@ def _ledger_errors(user_id: int | None) -> Iterator[None]:
 
 def _clean(value: Any) -> Any:
     return None if isinstance(value, str) and not value.strip() else value
+
+
+def _shown_text(facts: dict[str, s.FactOut], attribute: str) -> str | None:
+    """The shown text of a subject's own ``attribute``, or None."""
+    fact = facts.get(attribute)
+    return fact.value if fact is not None and isinstance(fact.value, str) else None
+
+
+def _shown_notes(facts: dict[str, s.FactOut]) -> list[s.NoteOut]:
+    """A subject's own facts (``notes``) as shown, newest first."""
+    fact = facts.get(notes.ATTRIBUTE)
+    return [s.NoteOut.model_validate(e) for e in notes.entries(fact.value if fact is not None else None)]
 
 
 def _words(values: list[str] | None) -> list[str]:
@@ -295,6 +307,12 @@ class SemanticModelService:
             can_manage=self.can_manage(scope.path),
             review_mode="team" if host.host().sharing else "solo",
         )
+        for table in out.tables:
+            table.ai_instructions = _shown_text(table.facts, "ai_instructions")
+            table.notes = _shown_notes(table.facts)
+            for column in table.fields:
+                column.ai_instructions = _shown_text(column.facts, "ai_instructions")
+                column.notes = _shown_notes(column.facts)
         removable = [*(m for t in out.tables for m in t.metrics), *out.joins]
         allowed = self.view.can_withdraw(x.key for x in removable)
         for x in removable:
@@ -371,6 +389,8 @@ class SemanticModelService:
                         raise SemanticValueError(f"{attribute!r} is read from the catalog and cannot be proposed")
                     if p.kind == "field" and attribute == data_rules.ATTRIBUTE and value:
                         note = data_rules.check_proposed(t, p.column, value)
+                    if attribute == notes.ATTRIBUTE and value:
+                        notes.validate(value)
                 if value is not None and value != []:
                     props.append(Proposal(str(sid), attribute, value, comment=note))
                 elif not ai_source:

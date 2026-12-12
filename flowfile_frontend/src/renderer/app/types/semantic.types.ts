@@ -34,9 +34,20 @@ export interface SemanticFact {
   group: string | null;
 }
 
+/** One of a table's or a column's facts (core's `notes`): its text, and its question and ISO date when known. */
+export interface SemanticNote {
+  text: string;
+  question?: string | null;
+  at?: string | null;
+}
+
 export interface SemanticField {
   name: string;
   dtype: string | null;
+  /** The column's own note for the AI as shown (never its semantic type's). */
+  ai_instructions: string | null;
+  /** The column's facts as shown, newest first. */
+  notes: SemanticNote[];
   facts: Record<string, SemanticFact>;
   pending: SemanticFact[];
 }
@@ -134,6 +145,10 @@ export interface SemanticTable {
   key: string;
   name: string;
   description: string | null;
+  /** The table's own note for the AI as shown. */
+  ai_instructions: string | null;
+  /** The table's facts as shown, newest first. */
+  notes: SemanticNote[];
   fields: SemanticField[];
   metrics: SemanticMetric[];
   facts: Record<string, SemanticFact>;

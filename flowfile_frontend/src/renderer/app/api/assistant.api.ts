@@ -1,6 +1,6 @@
 // The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
 // about files and catalog tables, profile one, read a task, open the flow behind an answer, run it
-// again; keep what an answer taught as a fact or a join (knowledge_routes.py);
+// again; keep what an answer taught as a fact, a join or a metric (knowledge_routes.py);
 // explain and fix a failed run; turn a paste into a staged flow.
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
@@ -91,12 +91,37 @@ export interface KnowledgeJoin {
   known: boolean;
 }
 
-/** Where a fact about an answer can go: a column's or a table's description, or a schema's instructions. */
+/** Where a fact about an answer can go: a column's or a table's facts, or a schema's instructions. */
 export interface KnowledgePlace {
   kind: "column" | "table" | "schema";
   table_id: number;
   column: string | null;
   label: string;
+  /** The texts kept there already: the facts, newest first, or the instructions' lines; absent from an older core. */
+  kept?: string[];
+}
+
+export type MeasureAggregate = "sum" | "mean" | "min" | "max" | "count" | "n_unique";
+
+/** One aggregate of one column of a table an answer's code worked out, which can be kept as a metric. */
+export interface KnowledgeMeasure {
+  table_id: number;
+  /** The table's name. */
+  table: string;
+  column: string;
+  aggregate: MeasureAggregate;
+  /** The name the code gave it. */
+  name: string;
+  /** In words: "sum of amount". */
+  label: string;
+  /** What the semantic model would hold for it. */
+  expression: string;
+  /** The model's metric that holds it already, else null. */
+  known: string | null;
+  /** That metric's description, else null. */
+  known_description: string | null;
+  /** The names the metrics of the table's schema have. */
+  taken: string[];
 }
 
 /** What of an answer can be kept as knowledge, or the sentence why nothing can. */
@@ -104,7 +129,29 @@ export interface TaskKnowledge {
   can_save: boolean;
   why_not: string | null;
   joins: KnowledgeJoin[];
+  /** Absent from an older core. */
+  measures?: KnowledgeMeasure[];
   places: KnowledgePlace[];
+}
+
+/** One of the answer's measures to keep as a metric: core takes the definition from what it offered. */
+export interface MetricBody {
+  table_id: number;
+  column: string;
+  aggregate: MeasureAggregate;
+  name: string;
+  description: string | null;
+}
+
+/** A measure kept as a metric: counted at once, waiting for review, or held by an accepted metric already. */
+export interface SavedMetric {
+  status: "accepted" | "waiting" | "kept";
+  /** The metric that holds it. */
+  name: string;
+  /** That metric's description. */
+  description: string | null;
+  /** What the form says. */
+  line: string;
 }
 
 export interface FactDraftBody {
@@ -128,11 +175,11 @@ export interface FactBody {
   drafted?: boolean;
 }
 
-/** A fact or a join kept in the semantic model: counted at once, or waiting for review. */
+/** A fact or a join kept in the semantic model: counted at once, waiting for review, or a fact kept already. */
 export interface SavedFact {
-  status: "accepted" | "waiting";
+  status: "accepted" | "waiting" | "kept";
   label: string;
-  // The place's text is now longer than the assistant reads.
+  // The assistant reads less of the fact than is there.
   too_long?: boolean;
 }
 
@@ -318,6 +365,10 @@ export class AssistantApi {
 
   static rememberJoin(id: string, index: number): Promise<SavedFact> {
     return call(() => axios.post<SavedFact>(taskUrl(id, "/remember"), { index }));
+  }
+
+  static saveMetric(id: string, body: MetricBody): Promise<SavedMetric> {
+    return call(() => axios.post<SavedMetric>(taskUrl(id, "/metric"), body));
   }
 
   static fixRun(body: FixRunBody): Promise<FixRunResult> {

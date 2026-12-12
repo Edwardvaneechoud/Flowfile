@@ -1,22 +1,86 @@
 <script setup lang="ts">
-// Under a judged answer: a join to remember after Right, the reason to keep as a fact after Not
-// right, the small form that keeps it, or why nothing here can be kept.
-import { ref, watch } from "vue";
-import type { AnswerKnowledgeState } from "./answerKnowledge";
+// Under a judged answer: what it can keep, the form that keeps a fact or a metric, or why nothing.
+import { computed, ref, watch } from "vue";
+import { useRouter } from "vue-router";
+import { CatalogApi } from "../../api/catalog.api";
+import { useSemanticModelStore } from "../../stores/semantic-model-store";
+import { semanticModelLocation } from "../../views/CatalogView/semantic/semanticFormat";
+import {
+  METRIC_NAME_MAX,
+  keepMeasureLine,
+  measureChoice,
+  measureWhat,
+  type AnswerKnowledgeState,
+} from "./answerKnowledge";
 
 const props = defineProps<{ k: AnswerKnowledgeState }>();
+const router = useRouter();
+const semanticStore = useSemanticModelStore();
 
 // The form opens below the card's footer, so a press brings it into view.
 const opened = ref<HTMLElement | null>(null);
 watch(opened, (el) => el?.scrollIntoView({ block: "nearest" }), { flush: "post" });
 
-const onPlace = (event: Event): void => {
+const openError = ref<string | null>(null);
+watch(
+  () => props.k.form.state.step,
+  () => (openError.value = null),
+);
+
+// The schema's semantic model of `tableId`, on that table's card when `focus` (a fact on a table or a column).
+const openModel = async (tableId: number, focus: boolean): Promise<void> => {
+  openError.value = null;
+  let namespaceId: number | null = null;
+  try {
+    namespaceId = (await CatalogApi.getTable(tableId)).namespace_id;
+  } catch {
+    namespaceId = null;
+  }
+  if (namespaceId === null) {
+    openError.value = "The semantic model could not be opened.";
+    return;
+  }
+  semanticStore.focusTableId = focus ? tableId : null;
+  // An open panel does not reload on the same location, and its model predates the save.
+  if (semanticStore.namespaceId === namespaceId) void semanticStore.load(namespaceId);
+  void router.push(semanticModelLocation(namespaceId));
+};
+
+// No link opens the panel on its Metrics tab, so a metric opens the model itself.
+const openSaved = (): void => {
+  const { savedPlace, savedMeasure } = props.k.form.state;
+  if (savedMeasure) void openModel(savedMeasure.table_id, false);
+  else if (savedPlace) void openModel(savedPlace.table_id, savedPlace.kind !== "schema");
+};
+
+// Where it belongs: a measure ("m0") or a place for a fact ("p1").
+const choice = computed(() => {
+  const { measureIndex, placeIndex } = props.k.form.state;
+  if (measureIndex !== null) return `m${measureIndex}`;
+  return placeIndex !== null ? `p${placeIndex}` : "";
+});
+
+const chosenMeasure = computed(() => {
+  const index = props.k.form.state.measureIndex;
+  return index === null ? null : (props.k.form.measures[index] ?? null);
+});
+
+const onChoice = (event: Event): void => {
   const value = (event.target as HTMLSelectElement).value;
-  props.k.form.setPlace(value === "" ? null : Number(value));
+  if (value.startsWith("m")) props.k.form.setMeasure(Number(value.slice(1)));
+  else props.k.form.setPlace(value.startsWith("p") ? Number(value.slice(1)) : null);
 };
 
 const onText = (event: Event): void => {
   props.k.form.setText((event.target as HTMLTextAreaElement).value);
+};
+
+const onName = (event: Event): void => {
+  props.k.form.setName((event.target as HTMLInputElement).value);
+};
+
+const onDescription = (event: Event): void => {
+  props.k.form.setDescription((event.target as HTMLTextAreaElement).value);
 };
 </script>
 
@@ -54,6 +118,22 @@ const onText = (event: Event): void => {
     </p>
 
     <p
+      v-for="item in k.measuresToKeep"
+      :key="`measure-${item.index}`"
+      class="answer-knowledge__line"
+      data-testid="answer-knowledge-measure"
+    >
+      <button
+        type="button"
+        class="assistant-link"
+        data-testid="answer-knowledge-keep-measure"
+        @click="k.keepMeasure(item.index)"
+      >
+        {{ keepMeasureLine(item.measure) }}
+      </button>
+    </p>
+
+    <p
       v-if="k.reasonToKeep && k.form.state.step === 'closed'"
       class="answer-knowledge__line"
       data-testid="answer-knowledge-reason"
@@ -80,17 +160,56 @@ const onText = (event: Event): void => {
         <span>Where it belongs</span>
         <select
           class="assistant-field answer-knowledge__input"
-          :value="k.form.state.placeIndex ?? ''"
+          :value="choice"
           data-testid="answer-knowledge-place"
-          @change="onPlace"
+          @change="onChoice"
         >
           <option value="" disabled>Choose a place</option>
-          <option v-for="(place, i) in k.knowledge?.places ?? []" :key="i" :value="i">
+          <option v-for="(measure, i) in k.form.measures" :key="`m${i}`" :value="`m${i}`">
+            {{ measureChoice(measure) }}
+          </option>
+          <option v-for="(place, i) in k.knowledge?.places ?? []" :key="`p${i}`" :value="`p${i}`">
             {{ place.label }}
           </option>
         </select>
       </label>
-      <label class="answer-knowledge__field">
+      <p
+        v-if="k.form.state.intro"
+        class="answer-knowledge__note"
+        data-testid="answer-knowledge-intro"
+      >
+        {{ k.form.state.intro }}
+      </p>
+      <template v-if="chosenMeasure">
+        <label class="answer-knowledge__field">
+          <span>Name</span>
+          <input
+            class="assistant-field answer-knowledge__input"
+            :value="k.form.state.name"
+            :maxlength="METRIC_NAME_MAX"
+            data-testid="answer-knowledge-metric-name"
+            @input="onName"
+          />
+        </label>
+        <label class="answer-knowledge__field">
+          <span>Description</span>
+          <textarea
+            class="assistant-field answer-knowledge__input"
+            :value="k.form.state.description"
+            rows="2"
+            maxlength="1000"
+            data-testid="answer-knowledge-metric-description"
+            @input="onDescription"
+          ></textarea>
+        </label>
+        <div class="answer-knowledge__field">
+          <span>What it is</span>
+          <p class="answer-knowledge__what" data-testid="answer-knowledge-metric-what">
+            {{ measureWhat(chosenMeasure) }}
+          </p>
+        </div>
+      </template>
+      <label v-else class="answer-knowledge__field">
         <span>The fact</span>
         <textarea
           class="assistant-field answer-knowledge__input"
@@ -113,16 +232,24 @@ const onText = (event: Event): void => {
         </button>
         <button type="button" class="btn btn-sm btn-ghost" @click="k.form.close()">Cancel</button>
       </span>
-      <p class="answer-knowledge__note" data-testid="answer-knowledge-sent">
+      <p v-if="!chosenMeasure" class="answer-knowledge__note" data-testid="answer-knowledge-sent">
         The fact is sent to the model with later questions that use it.
       </p>
     </form>
-    <p
-      v-else-if="k.form.state.step === 'saved'"
-      class="assistant-status"
-      data-testid="answer-knowledge-saved"
-    >
-      {{ k.form.state.saved }}
+    <p v-else-if="k.form.state.step === 'saved'" class="answer-knowledge__line">
+      <span class="assistant-status" data-testid="answer-knowledge-saved">
+        {{ k.form.state.saved }}
+      </span>
+      <button
+        v-if="k.form.state.savedPlace || k.form.state.savedMeasure"
+        type="button"
+        class="assistant-link"
+        data-testid="answer-knowledge-open-model"
+        @click="openSaved"
+      >
+        Open in the semantic model
+      </button>
+      <span v-if="openError" class="assistant-error">{{ openError }}</span>
     </p>
   </div>
 </template>
@@ -180,5 +307,10 @@ const onText = (event: Event): void => {
   margin: 0;
   color: var(--color-text-tertiary);
   font-size: var(--font-size-xs);
+}
+
+.answer-knowledge__what {
+  margin: 0;
+  color: var(--color-text-primary);
 }
 </style>

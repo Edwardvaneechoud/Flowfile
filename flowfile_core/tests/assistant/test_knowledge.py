@@ -1,19 +1,31 @@
 """What a judged answer adds to the semantic model: the joins its code made, each saying whether the model holds it; a
-fact saved on a column goes first in its description, counts at once on a desktop, says when the text is longer than
-the ask sends and names the answer's question in its history; the fact draft writes a record of what it sent; a
-reversed join is refused with the join check's sentence; an answer over a file only keeps nothing; another person's answer reads as missing; only the person's own
-right answers over the same tables are examples, and a right answer to the same question is found, unless the question
-or its code depends on today's date or a later Not right was given to its code."""
+sum per group its code worked out is offered as a metric, kept once with its description and question, and nothing is
+offered when a filter, or a step writing every column or a pattern of them, comes before the aggregate; a measure an
+open metric holds waits for review and writes nothing; a distinct count kept as a metric counts an empty value as the
+answer did; a fact saved on a table goes first in its list of facts with its
+question and date, leaves its description and note for the AI alone, counts at once on a desktop, is not stored twice
+and is shown as kept on its place; the ask tells the model a table's facts, leaving out one that names a column kept
+back; one kept on a column goes into that column's facts and its history says when AI drafted it, a blank one is
+refused and one longer than the ask reads says so; a fact past the most a table keeps is refused in words a person
+reads; the fact draft writes a record of what it sent; a reversed join is refused with the join check's sentence; an
+answer over a file only keeps nothing; another person's answer reads as missing; only the person's own right answers
+over the same tables are examples, and a right answer to the same question is found, unless the question or its code
+depends on today's date or a later Not right was given to its code."""
 
 import json
+from datetime import date
 
+import polars as pl
 import pytest
 
 from flowfile_core.ai import record
-from flowfile_core.assistant import knowledge, tasks
+from flowfile_core.assistant import ask, knowledge, tasks
+from flowfile_core.auth.models import User as PydanticUser
+from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.database.connection import get_db_context
+from flowfile_core.schemas import semantic_schema as s
 from tests.ai.fake_providers import fake_litellm
-from tests.semantic.world import build_world, drop_world, say
+from tests.semantic.world import add_table, build_world, drop_world, say
 
 
 @pytest.fixture
@@ -92,8 +104,157 @@ def test_the_joins_of_a_two_table_answer_say_which_the_model_already_holds(admin
     ]
 
 
-def test_a_fact_saved_on_a_column_goes_first_says_when_too_long_and_names_its_question(admin_client, world):
+def test_a_sum_per_group_is_kept_once_as_a_metric_and_a_filter_or_a_fill_before_it_offers_none(admin_client, world):
+    group_sum = "answer = orders.group_by(['region']).agg(ff.col('amount').sum().alias('revenue'))"
+    task_uuid = _task(1, "Revenue per region?", _code(world, group_sum), _sources(world), verdict="right")
+    base = f"/ai/assistant/tasks/{task_uuid}"
+
+    offered = admin_client.get(f"{base}/knowledge").json()["measures"]
+    body = {"table_id": world.orders_id, "column": "amount", "aggregate": "sum", "name": "revenue"}
+    saved = admin_client.post(f"{base}/metric", json=body | {"description": "Revenue is the sum of amount."})
+    again = admin_client.post(f"{base}/metric", json=body | {"name": "total_amount"})
+
+    assert offered == [
+        {
+            "table_id": world.orders_id,
+            "table": "orders",
+            "column": "amount",
+            "aggregate": "sum",
+            "name": "revenue",
+            "label": "sum of amount",
+            "expression": 'SUM("amount")',
+            "known": None,
+            "known_description": None,
+            "taken": [],
+        }
+    ]
+    assert saved.status_code == 200, saved.text
+    where, said = "the metric revenue on table orders.", "Revenue is the sum of amount."
+    assert saved.json() == {"status": "accepted", "name": "revenue", "description": said, "line": f"Saved as {where}"}
+    kept = {"status": "kept", "name": "revenue", "description": said, "line": f"Already kept as {where}"}
+    assert again.json() == kept
+    model = admin_client.get(f"/catalog/namespaces/{world.sales_id}/semantic-model").json()
+    metrics = next(t for t in model["tables"] if t["table_id"] == world.orders_id)["metrics"]
+    assert [(m["name"], m["expression"], m["description"], m["filter"], m["status"]) for m in metrics] == [
+        ("revenue", 'SUM("amount")', "Revenue is the sum of amount.", None, "accepted")
+    ]
+    history = admin_client.get(
+        f"/catalog/namespaces/{world.sales_id}/semantic-model/history", params={"subject": metrics[0]["key"]}
+    ).json()
+    assert "From the answer to: Revenue per region?" in {e["comment"] for e in history}
+    assert admin_client.get(f"{base}/knowledge").json()["measures"][0]["known"] == "revenue"
+
+    for step in (
+        "paid = orders.filter(ff.col('amount') > 4)",
+        "paid = orders.with_columns(ff.col('*').fill_null(0))",
+        "paid = orders.with_columns(ff.col('^amo.*$').abs())",
+    ):
+        changed = _code(world, step, group_sum.replace("orders.", "paid."))
+        changed_uuid = _task(1, "Paid revenue?", changed, _sources(world))
+        assert admin_client.get(f"/ai/assistant/tasks/{changed_uuid}/knowledge").json()["measures"] == [], step
+
+
+def test_a_measure_an_open_metric_holds_waits_for_review_and_writes_nothing(admin_client, world):
+    suggested = s.MetricProposal(
+        kind="metric",
+        table_id=world.orders_id,
+        name="total_amount",
+        expression='SUM("amount")',
+        description="The sum of amount over orders.",
+        aggregate="sum",
+    )
+    with get_db_context() as db:
+        SemanticModelService(db, type("U", (), {"id": 1})(), None).propose(
+            world.sales_id, [suggested], ai_source="ai:test/model"
+        )
+    group_sum = "answer = orders.group_by(['region']).agg(ff.col('amount').sum().alias('revenue'))"
+    base = f"/ai/assistant/tasks/{_task(1, 'Revenue per region?', _code(world, group_sum), _sources(world), 'right')}"
+
+    measure = admin_client.get(f"{base}/knowledge").json()["measures"][0]
+    body = {"table_id": world.orders_id, "column": "amount", "aggregate": "sum", "name": "revenue"}
+    saved = admin_client.post(f"{base}/metric", json=body | {"description": "Revenue is the sum of amount."})
+
+    assert (measure["known"], measure["known_description"]) == ("total_amount", "The sum of amount over orders.")
+    assert saved.json() == {
+        "status": "waiting",
+        "name": "total_amount",
+        "description": "The sum of amount over orders.",
+        "line": "Already proposed as the metric total_amount on table orders. It waits for review.",
+    }
+    model = admin_client.get(f"/catalog/namespaces/{world.sales_id}/semantic-model").json()
+    metrics = next(t for t in model["tables"] if t["table_id"] == world.orders_id)["metrics"]
+    assert [(m["name"], m["status"]) for m in metrics] == [("total_amount", "proposed")]
+
+
+def test_a_distinct_count_kept_as_a_metric_counts_an_empty_value_as_the_answer_did(admin_client, world):
+    visits = pl.DataFrame({"region": ["West", "West", "West", "East"], "channel": ["web", "web", None, "shop"]})
+    visits_id = add_table(world, world.sales_id, "visits", visits, owner_id=1)
+    code = "\n".join(
+        [
+            "import flowfile as ff",
+            f"visits = ff.read_catalog_table('visits', namespace_full_name='{world.catalog}.sales')",
+            "answer = visits.group_by('region').agg(ff.col('channel').n_unique().alias('channels'))",
+        ]
+    )
+    sources = [{"table_id": visits_id, "name": f"{world.catalog}.sales.visits"}]
+    task_uuid = _task(1, "Channels per region?", code, sources, verdict="right")
+    body = {"table_id": visits_id, "column": "channel", "aggregate": "n_unique", "name": "channels"}
+
+    saved = admin_client.post(f"/ai/assistant/tasks/{task_uuid}/metric", json=body)
+    query = {"metric": "channels", "dimensions": ["region"]}
+    ran = admin_client.post(f"/catalog/namespaces/{world.sales_id}/semantic-model/query", json=query)
+
+    assert saved.status_code == 200, saved.text
+    assert ran.status_code == 200 and ran.json()["error"] is None, ran.text
+    answered = visits.group_by("region").agg(pl.col("channel").n_unique())
+    assert sorted(map(tuple, ran.json()["rows"])) == sorted(answered.rows()) == [("East", 1), ("West", 2)]
+
+
+def test_the_same_fact_kept_twice_on_a_table_is_one_fact_with_its_question_and_date(admin_client, world):
+    say(world.dataset("orders"), "description", "One row per order.")
+    say(world.dataset("orders"), "ai_instructions", "Amounts are in euros.")
+    code = _code(world, "answer = orders.select(ff.col('amount').sum())")
+    task_uuid = _task(1, "Which region sold most?", code, _sources(world), verdict="not_right")
+    fact = 'For "Which region sold most?": revenue is the sum of amount.'
+    url = f"/ai/assistant/tasks/{task_uuid}/fact"
+
+    saved = admin_client.post(url, json={"kind": "table", "table_id": world.orders_id, "text": fact})
+    again = admin_client.post(url, json={"kind": "table", "table_id": world.orders_id, "text": fact.upper()[:-1]})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == {"status": "accepted", "label": "as a fact on table orders", "too_long": False}
+    assert again.json() == {"status": "kept", "label": "on table orders", "too_long": False}
+    model = admin_client.get(f"/catalog/namespaces/{world.sales_id}/semantic-model").json()
+    orders = next(t for t in model["tables"] if t["table_id"] == world.orders_id)
+    assert orders["notes"] == [{"text": fact, "question": "Which region sold most?", "at": date.today().isoformat()}]
+    assert (orders["description"], orders["ai_instructions"]) == ("One row per order.", "Amounts are in euros.")
+    assert orders["facts"]["notes"]["rationale"] == "From the answer to: Which region sold most?"
+    places = admin_client.get(f"/ai/assistant/tasks/{task_uuid}/knowledge").json()["places"]
+    assert next(p for p in places if p["kind"] == "table" and p["table_id"] == world.orders_id)["kept"] == [fact]
+
+
+def test_the_ask_tells_the_model_a_tables_facts_and_leaves_out_one_naming_a_kept_back_column(admin_client, world):
+    say(world.dataset("orders"), "description", "One row per order.")
+    code = _code(world, "answer = orders.select(ff.col('amount').sum())")
+    task_uuid = _task(1, "Which region sold most?", code, _sources(world), verdict="not_right")
+    fact = 'For "Which region sold most?": revenue is the sum of amount.'
+    for text in (fact, "card_number holds the last four digits."):
+        kept = admin_client.post(
+            f"/ai/assistant/tasks/{task_uuid}/fact", json={"kind": "table", "table_id": world.orders_id, "text": text}
+        )
+        assert kept.status_code == 200, kept.text
+    table = ask.TableSource(world.orders_id, "orders", world.key("orders"), world.sales_id)
+    source = ask._Source("orders", "", {}, table, kept=["card_number"])
+
+    about = ask._semantic_facts(PydanticUser(id=1, username="local_user"), [source])
+
+    assert source.facts[0] == f"orders: One row per order.; facts: {fact}"
+    assert (about.record()["notes"], about.record()["kept_back"]) == (1, 1)
+
+
+def test_a_drafted_fact_kept_on_a_column_goes_into_its_facts_and_says_so_in_its_history(admin_client, world):
     say(world.field("orders", "amount"), "description", "Net of tax.")
+    say(world.field("orders", "amount"), "ai_instructions", "Never negative.")
     code = _code(world, "answer = orders.select(ff.col('amount').sum())")
     task_uuid = _task(1, "Total amount?", code, _sources(world), verdict="not_right")
     blank = admin_client.post(
@@ -108,19 +269,42 @@ def test_a_fact_saved_on_a_column_goes_first_says_when_too_long_and_names_its_qu
     )
 
     assert saved.status_code == 200, saved.text
-    assert saved.json() == {"status": "accepted", "label": "Column orders.amount", "too_long": False}
+    label = "as a fact on column orders.amount"
+    assert saved.json() == {"status": "accepted", "label": label, "too_long": False}
     model = admin_client.get(f"/catalog/namespaces/{world.sales_id}/semantic-model").json()
     orders = next(t for t in model["tables"] if t["table_id"] == world.orders_id)
-    fact = next(f for f in orders["fields"] if f["name"] == "amount")["facts"]["description"]
-    assert (fact["value"], fact["status"], fact["source_kind"]) == ("In euros. Net of tax.", "accepted", "human")
-    assert fact["rationale"] == "From the answer to: Total amount? Drafted by AI."
+    amount = next(f for f in orders["fields"] if f["name"] == "amount")
+    assert amount["facts"]["description"]["value"] == "Net of tax."
+    assert amount["ai_instructions"] == "Never negative."
+    assert [n["text"] for n in amount["notes"]] == ["In euros."]
+    kept = amount["facts"]["notes"]
+    assert (kept["status"], kept["source_kind"]) == ("accepted", "human")
+    assert kept["rationale"] == "From the answer to: Total amount? Drafted by AI."
 
-    say(world.dataset("orders"), "description", "Orders as the shop took them. " + "x" * 380)
     long = admin_client.post(
         f"/ai/assistant/tasks/{task_uuid}/fact",
-        json={"kind": "table", "table_id": world.orders_id, "text": "One row per order line."},
+        json={"kind": "table", "table_id": world.orders_id, "text": "Amounts " + "x" * ask.DESCRIPTION_CHARS},
     )
     assert (long.status_code, long.json()["too_long"]) == (200, True)
+
+
+def test_a_fact_past_the_most_a_table_keeps_is_refused_in_words_a_person_reads(admin_client, world):
+    held = [{"text": f"Fact {i}."} for i in range(50)]
+    proposal = {"kind": "table", "table_id": world.orders_id, "attribute": "notes", "value": held}
+    stored = admin_client.post(
+        f"/catalog/namespaces/{world.sales_id}/semantic-model/proposals", json={"proposals": [proposal]}
+    )
+    assert stored.status_code == 200, stored.text
+    code = _code(world, "answer = orders.select(ff.col('amount').sum())")
+    task_uuid = _task(1, "Total amount?", code, _sources(world), verdict="not_right")
+
+    one_more = {"kind": "table", "table_id": world.orders_id, "text": "One more."}
+    refused = admin_client.post(f"/ai/assistant/tasks/{task_uuid}/fact", json=one_more)
+
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422,
+        "A table or a column holds at most 50 facts. Remove one first.",
+    )
 
 
 def test_the_fact_draft_writes_a_record_of_what_it_sent(admin_client, world, monkeypatch):
@@ -168,7 +352,7 @@ def test_an_answer_over_a_file_only_can_keep_no_fact(admin_client, tmp_path):
 
     body = admin_client.get(f"/ai/assistant/tasks/{task_uuid}/knowledge").json()
 
-    assert body == {"can_save": False, "why_not": knowledge.NO_TABLE, "joins": [], "places": []}
+    assert body == {"can_save": False, "why_not": knowledge.NO_TABLE, "joins": [], "measures": [], "places": []}
 
 
 def test_another_persons_answer_reads_as_missing_on_every_route(admin_client, new_user):
@@ -182,9 +366,10 @@ def test_another_persons_answer_reads_as_missing_on_every_route(admin_client, ne
         admin_client.post(f"{base}/fact/draft", json={"reason": "wrong period"}),
         admin_client.post(f"{base}/fact", json={"kind": "table", "table_id": 1, "text": "One row per order."}),
         admin_client.post(f"{base}/remember", json={"index": 0}),
+        admin_client.post(f"{base}/metric", json={"table_id": 1, "column": "amount", "aggregate": "sum", "name": "x"}),
     ]
 
-    assert [a.status_code for a in answers] == [404, 404, 404, 404]
+    assert [a.status_code for a in answers] == [404, 404, 404, 404, 404]
 
 
 def test_examples_are_the_persons_own_right_answers_over_the_same_tables(new_user):

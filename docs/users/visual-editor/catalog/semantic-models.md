@@ -100,6 +100,8 @@ The **Tables** tab lists each table of the schema with its columns. Click a tabl
 
 Under a column's description, **Also called…** holds other words people use for it, separated by commas ("turnover, sales" for `revenue`). The question box shows them to the model beside the column. They start empty; nothing fills them but you, or an AI suggestion you accept.
 
+Under a table's description, **Facts** lists what the assistant reads with that table, newest first, kept apart from the description, such as an assumption you kept from an [answer](../../../ai/assistant.md#keep-what-an-answer-teaches): each fact's words, the question it came from ("From: …") and the date it was kept. Remove one with its **×**, or type one in the field under the list and press Enter. The same fact twice is refused ("Already kept on table sales."), and a table or a column holds at most 50. A column with facts shows "2 facts" under its description; click it to see and change them the same way. Each change goes in as one edit of the whole list, which waits for review where review is on. In **Review** and **History** the list shows as "facts" ("3 facts, newest: …"). A table or a column that holds a note for the AI shows it under **For the AI**; click it to edit it, and clear it to take it away. In **Review** and **History** that note shows as "note for the AI" (the schema's own instructions as "instructions for the AI").
+
 A status chip appears next to a value only while it still needs a person: proposed and waiting for review, or stale.
 
 A table's own page shows the same columns under **Schema**, and you edit them there in the same way. **Open in semantic model** jumps to the table's card in the **Tables** tab.

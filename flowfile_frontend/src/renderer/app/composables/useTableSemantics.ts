@@ -50,7 +50,15 @@ export function useTableSemantics(table: Ref<TableRef>) {
     const known = new Map(e.fields.map((f) => [f.name, f]));
     const columns = table.value.schema_columns ?? [];
     const fields = columns.map(
-      (c) => known.get(c.name) ?? { name: c.name, dtype: c.dtype, facts: {}, pending: [] },
+      (c) =>
+        known.get(c.name) ?? {
+          name: c.name,
+          dtype: c.dtype,
+          ai_instructions: null,
+          notes: [],
+          facts: {},
+          pending: [],
+        },
     );
     return { ...e, fields: fields.length ? fields : e.fields };
   });

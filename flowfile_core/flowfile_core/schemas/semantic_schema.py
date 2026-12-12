@@ -37,12 +37,24 @@ class FactOut(_ViewOut):
     group: str | None = None
 
 
+class NoteOut(BaseModel):
+    """One of a table's or a column's facts (``catalog/semantic/notes.py``): its text, and the question it came from
+    and the ISO date it was kept when it has them."""
+
+    text: str
+    question: str | None = None
+    at: str | None = None
+
+
 class FieldOut(_ViewOut):
     """A column: ``facts`` holds the shown value per attribute (accepted wins, else the newest open one);
-    ``pending`` every open fact on the column, the shown ones included."""
+    ``pending`` every open fact on the column, the shown ones included. ``ai_instructions`` is the column's own note
+    for the AI as shown, never its semantic type's; ``notes`` its facts as shown, newest first."""
 
     name: str
     dtype: str | None = None
+    ai_instructions: str | None = None
+    notes: list[NoteOut] = Field(default_factory=list)
     facts: dict[str, FactOut] = Field(default_factory=dict)
     pending: list[FactOut] = Field(default_factory=list)
 
@@ -94,12 +106,15 @@ class JoinOut(_ViewOut):
 
 
 class SemanticTableOut(_ViewOut):
-    """A catalog table in the model; ``facts`` / ``pending`` are its table-level facts (description, keys, ...)."""
+    """A catalog table in the model; ``facts`` / ``pending`` are its table-level facts (description, keys, ...).
+    ``ai_instructions`` is the table's own note for the AI as shown, ``notes`` its facts as shown, newest first."""
 
     table_id: int = Field(validation_alias=AliasChoices("table_id", "uid"))
     key: str
     name: str
     description: str | None = None
+    ai_instructions: str | None = None
+    notes: list[NoteOut] = Field(default_factory=list)
     fields: list[FieldOut] = Field(default_factory=list)
     metrics: list[MetricOut] = Field(default_factory=list)
     facts: dict[str, FactOut] = Field(default_factory=dict)

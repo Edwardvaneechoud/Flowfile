@@ -12,7 +12,8 @@
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
-   type's), the tables' approved metrics, the joins between them and the schemas' and catalogs' instructions. A
+   type's) and up to five of their own facts (``notes``), the tables' approved metrics, the joins between them and the
+   schemas' and catalogs' instructions. A
    kept-back column's name is taken out of every fact text, and a metric that reads one, or a table not asked about,
    is left out. The record's ``Sent.facts`` records what went.
 4. The model writes the new lines only; its part is pre-scanned with every call that starts a frame refused (the
@@ -135,6 +136,7 @@ from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.semantic_answer import decide_intent
 from flowfile_core.assistant import contract, knowledge, model, render, sandbox, tasks
 from flowfile_core.catalog.semantic import activity
+from flowfile_core.catalog.semantic import notes as semantic_notes
 from flowfile_core.notebook import allowlist
 
 logger = logging.getLogger(__name__)
@@ -149,6 +151,7 @@ MAX_LISTED_COLUMNS = 80
 NOTE_CHARS = 200
 INSTRUCTION_CHARS = NOTE_CHARS * 5
 OTHER_NAMES = 10
+FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
@@ -410,7 +413,14 @@ class _About:
     joined: list[list[str]] = field(default_factory=list)
     approved: list[tuple[str, str, frozenset[tuple[str, str]]]] = field(default_factory=list)
     counts: dict[str, int] = field(
-        default_factory=lambda: {"descriptions": 0, "roles": 0, "instructions": 0, "other_names": 0, "kept_back": 0}
+        default_factory=lambda: {
+            "descriptions": 0,
+            "roles": 0,
+            "instructions": 0,
+            "other_names": 0,
+            "notes": 0,
+            "kept_back": 0,
+        }
     )
 
     def shown(self, text: str, kept: list[str]) -> bool:
@@ -431,6 +441,8 @@ class _About:
             "instructions": self.counts["instructions"] + len(self.instructions),
             "other_names": self.counts["other_names"],
         }
+        if self.counts["notes"]:
+            facts["notes"] = self.counts["notes"]
         if self.counts["kept_back"]:
             facts["kept_back"] = self.counts["kept_back"]
         return facts if any(facts.values()) else {}
@@ -2656,7 +2668,16 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
     if table is None:
         return []
     facts = []
-    said = _said(about, kept, table.description, None, None, table.value("synonyms"), table.value("ai_instructions"))
+    said = _said(
+        about,
+        kept,
+        table.description,
+        None,
+        None,
+        table.value("synonyms"),
+        table.value("ai_instructions"),
+        table.value(semantic_notes.ATTRIBUTE),
+    )
     if said:
         facts.append(without_kept(f"{s.var}: {'; '.join(said)}", kept))
     for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
@@ -2669,7 +2690,14 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
             if attribute in _INHERITED and own[attribute] in (None, "", []):
                 own[attribute] = value
         said = _said(
-            about, kept, own["description"], column.value("role"), own["label"], own["synonyms"], own["ai_instructions"]
+            about,
+            kept,
+            own["description"],
+            column.value("role"),
+            own["label"],
+            own["synonyms"],
+            own["ai_instructions"],
+            column.value(semantic_notes.ATTRIBUTE),
         )
         if said:
             facts.append(without_kept(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}", kept))
@@ -2677,10 +2705,19 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
 
 
 def _said(
-    about: _About, kept: list[str], description: Any, role: Any, label: Any, synonyms: Any, instructions: Any
+    about: _About,
+    kept: list[str],
+    description: Any,
+    role: Any,
+    label: Any,
+    synonyms: Any,
+    instructions: Any,
+    notes: Any = None,
 ) -> list[str]:
     """A table's or a column's facts as the parts of its line, each counted in ``about``; a role in the semantic
-    panel's words. A description, other name or instruction that names a column kept back is left out."""
+    panel's words. A description, other name or instruction that names a column kept back is left out. After the
+    instructions come up to :data:`FACTS_SAID` of its own facts (``notes``, newest first), each cut as a description
+    is; one that names a column kept back is left out on its own and the rest stay."""
     said = []
     if isinstance(description, str) and description.strip():
         text = one_line(description, DESCRIPTION_CHARS)
@@ -2699,6 +2736,16 @@ def _said(
         if about.shown(text, kept):
             said.append(f"instructions: {text}")
             about.counts["instructions"] += 1
+    facts: list[str] = []
+    for entry in semantic_notes.entries(notes):
+        if len(facts) == FACTS_SAID:
+            break
+        text = one_line(entry["text"], DESCRIPTION_CHARS)
+        if about.shown(text, kept):
+            facts.append(text)
+    if facts:
+        said.append(f"facts: {'; '.join(facts)}")
+        about.counts["notes"] += len(facts)
     return said
 
 

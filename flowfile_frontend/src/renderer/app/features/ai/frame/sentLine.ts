@@ -47,6 +47,8 @@ export interface SentFacts {
   metrics?: string[];
   instructions?: number;
   other_names?: number;
+  /** A table's or a column's own facts; absent when none went. */
+  notes?: number;
   /** The person's own answers judged right, sent as worked examples. */
   examples?: number;
   /** Facts left out because they name a column kept back; absent when none were. */
@@ -149,6 +151,7 @@ const factCount = (facts: SentFacts): number =>
   (facts.roles ?? 0) +
   (facts.instructions ?? 0) +
   (facts.other_names ?? 0) +
+  (facts.notes ?? 0) +
   (facts.metrics?.length ?? 0) +
   (facts.joins?.length ?? 0);
 
