@@ -9,11 +9,11 @@ dispatching to ``/ai/chat/stream`` whenever the manual Agent toggle
 is off and auto-promote is on. The verdict in the response
 (``"chat"``, ``"agent"`` or ``"ask"``) tells the frontend which backend surface
 to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
-``"agent"`` is never answered when the request says no flow is open: a sure
-``build`` there is ``"ask"`` (``kind`` stays ``build``), so the browser builds
-it as a new flow from an answer card, with ``follow`` when the model read it as
-building what the conversation described (always for the regex fast path's bare
-confirmation), and ``"chat"`` where sharing is on. ``"ask"``
+When the request says no flow is open, a sure ``build`` returns ``"agent"``
+(``kind`` stays ``build``, with ``follow`` when the model read it as building
+what the conversation described, always for the regex fast path's bare
+confirmation), so the browser opens a new draft flow and runs the staged agent
+there; where sharing is on it stays ``"chat"``. ``"ask"``
 (a question the data answers, ``follow`` when it changes the data answer just
 given or only makes sense with the conversation just before it) is answered as
 ``"chat"`` where sharing is on. The model is
@@ -150,10 +150,11 @@ class RouteResponse(BaseModel):
     telemetry and the optional banner copy; ``reason`` is the
     one-sentence rationale shown in the *"Switched to Agent mode —
     \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
-    ``verdict="ask"`` with ``kind="build"`` is a request to build while no flow is open.
-    ``follow`` is true only with ``verdict="ask"``, when the message changes the data answer just given, or only makes
-    sense with the conversation just before it; with ``kind="build"``, when it asks to build what the conversation
-    described rather than what it says itself.
+    ``verdict="agent"`` with ``kind="build"`` and ``has_flow=False`` is a request to build as a new flow while no
+    flow is open (``follow`` is kept there when it asks to build what the conversation described rather than what it
+    says itself).
+    ``follow`` is otherwise true only with ``verdict="ask"``, when the message changes the data answer just given, or
+    only makes sense with the conversation just before it.
     ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
     ``data_question`` says the model read the message as a question the data answers, sure enough to act on, also
     where no ask is answered (a server), so the browser can hand it to the agent in a flow.
@@ -262,9 +263,9 @@ async def route_message(
         timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
-    # the ask routes answer 404 where sharing is on
+    # the ask routes and the agent's catalog menu are desktop-only (where sharing is off)
     verdict = verdict_for(classification, has_flow=body.has_flow, may_ask=not sharing_enabled())
-    follow = verdict == "ask" and classification.follow
+    follow = (verdict == "ask" or (verdict == "agent" and body.has_flow is False)) and classification.follow
     profile = verdict == "ask" and classification.profile
     catalog = is_catalog_question(classification)
     dashboard = is_dashboard_question(classification)

@@ -407,6 +407,8 @@ export interface AgentStartRequest {
   asked?: string;
   /** The person's data switch. */
   send_values?: boolean;
+  /** Catalog table ids the conversation or sources row named, offered to the agent on a new flow. */
+  table_ids?: number[] | null;
 }
 
 export interface AgentDriftDetail {

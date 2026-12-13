@@ -423,3 +423,6 @@ def test_every_reply_the_chat_writes_is_told_what_flowfile_has_and_where(client,
     for extra in ({}, {"flow_id": open_flow}, {"flow_id": open_flow, "chat_mode": "auto_agent"}):
         system = _messages(client, "Can I build a dashboard?", **extra)[0]["content"]
         assert "# What Flowfile has and where" in system, extra
+        assert "cannot parse, cast, or" in system, extra
+        assert "at most **3 filters**" in system, extra
+        assert "markdown blockquote" in system, extra

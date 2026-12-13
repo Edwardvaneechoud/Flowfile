@@ -90,6 +90,10 @@ export const DATA_QUESTION_NOTE =
 export const DATA_QUESTION_REASON =
   "a question about the data, so the steps that work it out go in this flow";
 export const HANDED_REASON = "you asked to do it in the flow";
+// What the trail a build was asked in keeps once the build moved to a new flow.
+export const NEW_FLOW_LINE = "I opened a new flow in the Designer to build this.";
+export const NEW_FLOW_NOT_OPENED =
+  "A new flow was made, but the Designer could not be opened. Open the Designer to build it there.";
 // What the router said about an ask, and the trail's last item before the message it sorted.
 export interface RoutedAsk {
   follow: boolean;
@@ -97,9 +101,6 @@ export interface RoutedAsk {
   previous?: ChatMessage;
   /** The tables of the reply above, shown as chips when the message was sent; a follow-up reads them. */
   replyTables?: number[];
-  /** A request to build, with no flow open: the page it was sent from, where its flow opens once
-   * answered. It reads the chat's tables only with `follow`, else it is asked as a new question is. */
-  build?: { from: string | undefined };
 }
 /** The banner over a run the router or "Do this in the flow" started from the chat. */
 export interface PromotionBanner {

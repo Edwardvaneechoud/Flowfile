@@ -1,6 +1,6 @@
 // The row under a chat reply that named tables from the catalog: which tables, and what adding does.
 import { describe, expect, it } from "vitest";
-import { catalogTables, dashboardTables } from "./catalogTables";
+import { catalogTables, dashboardPrompt, dashboardTables, offersNewFlow } from "./catalogTables";
 import type { Sent, SentSourceSummary } from "./frame/sentLine";
 
 const table = (name: string, over: Partial<SentSourceSummary> = {}): SentSourceSummary => ({
@@ -86,5 +86,80 @@ describe("dashboardTables", () => {
     expect(dashboardTables(sent, [8, -9], 12, [2, 7, 0, -1, 7])).toEqual([8, 1, 2, 7]);
     expect(dashboardTables(sent, [8], 3, [7])).toEqual([8, 1, 2]);
     expect(dashboardTables(null, [], 12, [7, 7, 9])).toEqual([7, 9]);
+  });
+});
+
+describe("dashboardPrompt", () => {
+  it("keeps a wrapped line of the quote, and stops at a blank line or a new block", () => {
+    const content = [
+      "Use this prompt:",
+      "",
+      "> Create a dashboard for shop.sales with total bottles sold",
+      "and volume sold by county.",
+      "- Then pick the table.",
+      "",
+      "It needs numeric columns.",
+    ].join("\n");
+    expect(dashboardPrompt(content, "Write a prompt")).toBe(
+      "Create a dashboard for shop.sales with total bottles sold\nand volume sold by county.",
+    );
+  });
+
+  it("extracts a drafted prompt from a markdown blockquote", () => {
+    const content = [
+      "Use this prompt with Build a dashboard with AI below:",
+      "",
+      "> Create a dashboard for Demo.sales_analytics.liquor-sales showing bottles sold and volume sold by county.",
+      "> Add filters for County, Category Name, and Store Name.",
+    ].join("\n");
+    expect(dashboardPrompt(content, "Can you create the prompt first?")).toBe(
+      "Create a dashboard for Demo.sales_analytics.liquor-sales showing bottles sold and volume sold by county.\n" +
+        "Add filters for County, Category Name, and Store Name.",
+    );
+  });
+
+  it("extracts a drafted prompt from a plain or text fenced block, ignoring code fences", () => {
+    const plainFence = [
+      "Here is a prompt:",
+      "```text",
+      "Create a sales overview dashboard with KPIs for revenue and order count, plus a monthly trend.",
+      "```",
+    ].join("\n");
+    expect(dashboardPrompt(plainFence, "Write a dashboard prompt")).toBe(
+      "Create a sales overview dashboard with KPIs for revenue and order count, plus a monthly trend.",
+    );
+
+    const pythonFence = [
+      "Clean the string column first:",
+      "```python",
+      'df = orders.with_columns(ff.col("amount").cast(ff.Float64))',
+      "> not a blockquote",
+      "```",
+    ].join("\n");
+    expect(dashboardPrompt(pythonFence, "Make a dashboard of orders")).toBe(
+      "Make a dashboard of orders",
+    );
+  });
+
+  it("ignores short quotes and GitHub callout tags, falling back to the user's question", () => {
+    const callout = ["> [!NOTE]", "> Remember to pick a table first."].join("\n");
+    expect(dashboardPrompt(callout, "Build a sales dashboard")).toBe("Build a sales dashboard");
+    expect(dashboardPrompt("> Short note", "Build a sales dashboard")).toBe(
+      "Build a sales dashboard",
+    );
+    expect(dashboardPrompt("Yes, Flowfile builds dashboards with AI.", "Can I build one?")).toBe(
+      "Can I build one?",
+    );
+  });
+});
+
+describe("offersNewFlow", () => {
+  it("matches replies offering to build a new flow and ignores plain answers", () => {
+    expect(
+      offersNewFlow('Use Formula to parse Date. Say "do it" and I\'ll build this as a new flow.'),
+    ).toBe(true);
+    expect(offersNewFlow("I can build it as a new flow for you.")).toBe(true);
+    expect(offersNewFlow("Demo.sales_analytics.liquor-sales has 24 columns.")).toBe(false);
+    expect(offersNewFlow(null)).toBe(false);
   });
 });

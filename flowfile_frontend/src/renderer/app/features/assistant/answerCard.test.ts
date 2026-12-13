@@ -29,7 +29,7 @@ vi.mock("../../stores/ai-settings-store", () => ({
   }),
 }));
 vi.mock("../../stores/ai-store", () => ({
-  useAiStore: () => ({ pageContext: [], isOpeningFlow: () => false }),
+  useAiStore: () => ({ pageContext: [] }),
 }));
 vi.mock("../../stores/flow-store", () => ({ useFlowStore: () => ({ setFlowId: vi.fn() }) }));
 vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));

@@ -40,13 +40,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
@@ -63,7 +63,7 @@ from flowfile_core.ai.agents.planner import (
 )
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
-from flowfile_core.ai.context.catalog import agent_menu
+from flowfile_core.ai.context.catalog import AGENT_MAX_TABLES, agent_menu
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
 from flowfile_core.ai.place_record import (
     Opened,
@@ -93,6 +93,9 @@ router = APIRouter()
 # Request / response shapes
 
 
+# A run offers at most this many catalog tables, so no more ids are kept.
+MAX_TABLE_IDS = AGENT_MAX_TABLES
+
 class AgentStartRequest(BaseModel):
     """Body for ``POST /ai/agent/start``."""
 
@@ -116,6 +119,17 @@ class AgentStartRequest(BaseModel):
     adds_only: bool = False
     # The person's own words, without what the app added after them: the record's question; the model gets ``prompt``.
     asked: str | None = Field(default=None, max_length=5_000)
+    # Catalog tables the conversation or sources row named (by catalog id) so the run may offer them on a new flow.
+    table_ids: list[int] | None = None
+
+    @field_validator("table_ids", mode="before")
+    @classmethod
+    def _table_ids(cls, ids: Any) -> list[int] | None:
+        """Positive integer ids, each once, at most :data:`MAX_TABLE_IDS`; anything else is dropped, never a 422."""
+        if not isinstance(ids, list):
+            return None
+        kept = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
+        return list(dict.fromkeys(kept))[:MAX_TABLE_IDS]
 
 
 class AgentResumeRequest(BaseModel):
@@ -336,17 +350,32 @@ def _add_catalog_tables(
         sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + described
 
 
-async def _take_catalog_menu(db: Session, session: sessions.AgentSession, user: Any, question: str | None) -> None:
-    """The catalog tables a run may add for ``question`` (the person's own words) on the session, built where sharing
-    is off (read per call) and never where it is on; one that fails to build is logged and the run goes on without."""
+async def _take_catalog_menu(
+    db: Session,
+    session: sessions.AgentSession,
+    user: Any,
+    question: str | None,
+    *,
+    table_ids: Sequence[int] | None = None,
+) -> None:
+    """The catalog tables a run may add for ``question`` (the person's own words) and any explicitly named
+    ``table_ids`` on the session, built where sharing is off (read per call) and never where it is on; one that fails
+    to build is logged and the run goes on without."""
     from flowfile_core.auth import sharing
 
     session.catalog_menu, session.catalog_offered = None, []
-    if sharing.sharing_enabled() or not (question or "").strip():
+    pinned = [tid for tid in (table_ids or ()) if tid > 0]
+    if sharing.sharing_enabled() or (not (question or "").strip() and not pinned):
         return
     try:
         menu = await asyncio.to_thread(
-            agent_menu, db, user, question, flow_id=session.flow_id, kept=list(session.kept_columns)
+            agent_menu,
+            db,
+            user,
+            question or "",
+            flow_id=session.flow_id,
+            kept=list(session.kept_columns),
+            table_ids=pinned,
         )
     except Exception:  # noqa: BLE001
         logger.warning("agent: no catalog tables were listed for session %s", session.session_id[:8], exc_info=True)
@@ -520,7 +549,7 @@ async def _take_data_rule(
     session.send_values = may_send_values(send_values, provider)
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
     if question is not None:
-        await _take_catalog_menu(db, session, user, question)
+        await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids)
     if allowed_before and not session.send_values:
         session.user_prompt = _latest_message(session.user_prompt)
         if session.messages:
@@ -652,6 +681,7 @@ async def agent_start(
         "snapshot": snapshot,
         "selected_node_ids": list(body.selected_node_ids or []),
         "adds_only": body.adds_only,
+        "catalog_table_ids": [tid for tid in (body.table_ids or ()) if tid > 0],
     }
     if body.max_steps is not None:
         session_kwargs["max_steps"] = body.max_steps
@@ -663,7 +693,13 @@ async def agent_start(
     if body.verify_plan_completion:
         session_kwargs["verify_plan_completion"] = True
     session = sessions.AgentSession(**session_kwargs)
-    await _take_catalog_menu(db, session, current_user, body.asked or _latest_message(body.prompt))
+    await _take_catalog_menu(
+        db,
+        session,
+        current_user,
+        body.asked or _latest_message(body.prompt),
+        table_ids=body.table_ids,
+    )
     sessions.register_session(session)
 
     # One structured INFO line per session start. Pairs with the

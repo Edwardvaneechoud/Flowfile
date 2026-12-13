@@ -220,6 +220,7 @@ class AgentSession(BaseModel):
     # The catalog tables the run may add (``context.catalog.agent_menu``), built per request where sharing is off.
     catalog_menu: str | None = None
     catalog_offered: list[dict[str, Any]] = Field(default_factory=list)
+    catalog_table_ids: list[int] = Field(default_factory=list)
     # What the flow's context sent (``assist_stream.flow_sent``'s sources) and Live's rows shown since; for the record.
     context_sources: list[dict[str, Any]] | None = None
     rows_observed: int = 0

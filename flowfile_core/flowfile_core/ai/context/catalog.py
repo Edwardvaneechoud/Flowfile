@@ -139,14 +139,21 @@ class Candidates:
 
 
 def candidate_tables(
-    db: Any, user: Any, question: str, *, limit: int, near: Near | None = None, earlier: Sequence[str] = ()
+    db: Any,
+    user: Any,
+    question: str,
+    *,
+    limit: int,
+    near: Near | None = None,
+    earlier: Sequence[str] = (),
+    pinned: Sequence[int] = (),
 ) -> Candidates:
-    """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question first, then
-    those ``question`` names (:func:`_name_rank`), then those the ledger's search finds for ``question`` and then
-    for each of ``earlier`` (the person's own earlier messages, newest first), taking turns with the other tables of
-    the schemas the open flow's Catalog Readers read, so neither crowds the other out, then by most recent update, cut
-    at ``limit``; with the ids of those near (the first tier only), where they came from, and the readable tables per
-    namespace id, counted and listed."""
+    """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question or ``pinned``
+    by id first, then those ``question`` names (:func:`_name_rank`), then those the ledger's search finds for
+    ``question`` and then for each of ``earlier`` (the person's own earlier messages, newest first), taking turns
+    with the other tables of the schemas the open flow's Catalog Readers read, so neither crowds the other out, then
+    by most recent update, cut at ``limit``; with the ids of those near (the first tier only), where they came from,
+    and the readable tables per namespace id, counted and listed."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -169,6 +176,7 @@ def candidate_tables(
     first, place, beside = (
         _near_ids(db, user, access, near, rows, parents) if near is not None else (set(), None, set())
     )
+    pinned_order = {tid: i for i, tid in enumerate(dict.fromkeys(tid for tid in pinned if tid > 0))}
     words = _question_words(question)
     held = {key: _name_rank(row.name, words) for key, row in by_key.items()}
     keys = list(dict.fromkeys([*found, *said, *by_key]))
@@ -176,8 +184,11 @@ def candidate_tables(
     turn |= {key: 2 * i + 1 for i, key in enumerate(k for k in keys if by_key[k].id in beside)}
 
     def rank(key: str) -> tuple[int, int, bool]:
-        if by_key[key].id in first:
+        tid = by_key[key].id
+        if tid in first:
             return (0, 0, False)
+        if tid in pinned_order:
+            return (0, pinned_order[tid] + 1, False)
         if held[key][0]:
             return (1, *held[key])
         return (2, turn[key], False) if key in turn else (3, 0, False)
@@ -710,6 +721,7 @@ def describe(
 
 
 AGENT_MAX_TABLES = 6
+AGENT_MAX_COLUMNS = 40
 AGENT_CANDIDATES = 24
 AGENT_MENU_HEADING = "## Catalog tables you can add"
 _AGENT_MENU_INTRO = (
@@ -730,19 +742,30 @@ class AgentMenu:
     tables: list[dict[str, Any]] = field(default_factory=list)
 
 
-def agent_menu(db: Any, user: Any, question: str, *, flow_id: int, kept: Sequence[str] = ()) -> AgentMenu:
+def agent_menu(
+    db: Any,
+    user: Any,
+    question: str,
+    *,
+    flow_id: int,
+    kept: Sequence[str] = (),
+    table_ids: Sequence[int] = (),
+) -> AgentMenu:
     """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
     session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' physical tables kept here that the person may
-    read, only those a word of the question names, the search finds, or that sit in a schema of a table the flow
-    reads, never the newest tables that fill the rest. Left out: the tables the flow reads already, every table of
-    which the semantic model keeps anything from AI (``read_withheld``, failing closed), and every table holding a
-    column named like one of ``kept`` (the flow's own kept-back names); a description naming one of those is left out.
-    Structure only, whatever values may go: names, column types and accepted descriptions."""
+    read, only those explicitly named in ``table_ids``, named by a word of the question, found by the search, or that
+    sit in a schema of a table the flow reads, never the newest tables that fill the rest. Left out: the tables the
+    flow reads already, every table of which the semantic model keeps anything from AI (``read_withheld``, failing
+    closed), and every table holding a column named like one of ``kept`` (the flow's own kept-back names); a
+    description naming one of those is left out. Structure only, whatever values may go: names, column types (up to
+    ``AGENT_MAX_COLUMNS`` for a table named in ``table_ids``, ``MAX_COLUMNS`` for any other, so the list stays within
+    what the one-call path can send) and accepted descriptions."""
     from flowfile_core.catalog.semantic.service import maybe_sync
 
     maybe_sync()
-    found = candidate_tables(db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id))
-    fitting = found.by_name | found.beside | found.searched
+    pinned = [tid for tid in dict.fromkeys(table_ids) if tid > 0]
+    found = candidate_tables(db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id), pinned=pinned)
+    fitting = found.by_name | found.beside | found.searched | set(pinned)
     tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
     withheld = withheld_for(db, [t.id for t in tables])
     kept_names = set(kept)
@@ -753,7 +776,11 @@ def agent_menu(db: Any, user: Any, question: str, *, flow_id: int, kept: Sequenc
         and not withheld.columns.get(t.id)
         and not kept_names & {name for name, _ in t.columns}
     ]
-    offered = _offered(db, user, tables[:AGENT_MAX_TABLES], MAX_COLUMNS, withheld=withheld)
+    listed, named = tables[:AGENT_MAX_TABLES], set(pinned)
+    offered = [
+        *_offered(db, user, [t for t in listed if t.id in named], AGENT_MAX_COLUMNS, withheld=withheld),
+        *_offered(db, user, [t for t in listed if t.id not in named], MAX_COLUMNS, withheld=withheld),
+    ]
     if not offered:
         return AgentMenu()
     lines = [AGENT_MENU_HEADING, "", _AGENT_MENU_INTRO, ""]

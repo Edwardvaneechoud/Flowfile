@@ -157,7 +157,7 @@ def test_route_returns_chat_verdict_for_question(
     assert payload["kind"] == "chat"
 
 
-def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_an_ask_on_a_desktop(
+def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_agent_on_a_desktop(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
     patch_classify: dict[str, Any],
@@ -181,7 +181,7 @@ def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_an_as
     assert patch_classify["calls"][0]["kwargs"]["sources_in_context"] == 1
     assert (built_with_flow["verdict"], built_with_flow["follow"]) == ("agent", False)
     assert (built_without_flow["verdict"], built_without_flow["kind"], built_without_flow["follow"]) == (
-        "ask",
+        "agent",
         "build",
         True,
     )
@@ -722,10 +722,10 @@ def test_a_build_with_no_flow_open_follows_the_chat_as_the_model_says_and_a_bare
     ]
 
     assert answers == [
-        ("ask", "build", True),
-        ("ask", "build", False),
+        ("agent", "build", True),
         ("agent", "build", False),
-        ("ask", "build", True),
+        ("agent", "build", False),
+        ("agent", "build", True),
     ]
     assert len(model.calls) == 3
 

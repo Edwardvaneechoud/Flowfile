@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes, diff, sessions
+from flowfile_core.ai.context.catalog import agent_menu
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.ai.tools import InsertionContext, execute_tool_call
 from flowfile_core.auth.jwt import get_current_active_user
@@ -198,5 +199,96 @@ def test_where_sharing_is_on_no_catalog_tables_are_listed(opened, world, monkeyp
 
     with get_db_context() as db:
         asyncio.run(agent_routes._take_catalog_menu(db, session, _USER, "join with orders"))
-
     assert session.catalog_menu is None and session.catalog_offered == []
+
+
+def test_where_sharing_is_on_a_named_table_is_not_listed_either(opened, world, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    session = sessions.AgentSession(
+        flow_id=_FLOW_ID,
+        user_id=_USER.id,
+        user_prompt="do it",
+        provider_name="openai",
+        snapshot=sessions.capture_graph_snapshot(opened),
+    )
+
+    with get_db_context() as db:
+        asyncio.run(agent_routes._take_catalog_menu(db, session, _USER, "do it", table_ids=[world.orders_id]))
+    assert session.catalog_menu is None and session.catalog_offered == []
+
+
+def test_only_a_named_table_lists_more_than_twelve_columns(world):
+    wide = pl.DataFrame({f"col_{i:02d}": [i] for i in range(20)})
+    found_id = add_table(world, world.sales_id, "wide_found", wide, _USER.id)
+    named_id = add_table(world, world.sales_id, "wide_named", wide, _USER.id)
+
+    with get_db_context() as db:
+        menu = agent_menu(db, _USER, "what is in wide_found?", flow_id=_FLOW_ID, table_ids=[named_id])
+
+    listed = {t["id"]: t for t in menu.tables}
+    assert (len(listed[named_id]["columns"]), listed[named_id]["more"]) == (20, 0)
+    assert (len(listed[found_id]["columns"]), listed[found_id]["more"]) == (12, 8)
+
+
+def test_table_ids_keep_positive_ids_once_and_no_more_than_a_run_offers():
+    body = agent_routes.AgentStartRequest(
+        flow_id=1, prompt="do it", provider="openai", table_ids=[3, 3, -1, True, "a", 4, 5, 6, 7, 8, 9]
+    )
+
+    assert body.table_ids == [3, 4, 5, 6, 7, 8]
+    assert agent_routes.AgentStartRequest(flow_id=1, prompt="do it", provider="openai", table_ids="3").table_ids is None
+
+
+def test_agent_start_on_empty_flow_offers_pinned_table_ids_with_wide_columns_and_respects_withheld(
+    world, monkeypatch
+):
+    sessions.clear_for_tests()
+    diff.clear_for_tests()
+    empty_id = 9862
+    wide_cols = {f"col_{i}": [i] for i in range(20)}
+    wide_cols["sale_dollars"] = ["$12.50"]
+    wide_id = add_table(world, world.sales_id, "wide_sales", pl.DataFrame(wide_cols), _USER.id)
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    empty = FlowGraph(
+        flow_settings=schemas.FlowSettings(
+            flow_id=empty_id, execution_mode="Performance", execution_location="local", path="/tmp/test_agent_empty"
+        ),
+        name="draft",
+    )
+    flow_file_handler._flows[empty_id] = empty
+    flow_file_handler._register_user_session(_USER.id, empty_id)
+    main.app.dependency_overrides[get_current_active_user] = lambda: _USER
+    try:
+        reader = ToolCall(id="r", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": wide_id})
+        provider = _Scripted([[reader], "Added reader."])
+        monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
+
+        response = TestClient(main.app).post(
+            "/ai/agent/start",
+            json={
+                "flow_id": empty_id,
+                "prompt": "Built in flow",
+                "asked": "Built in flow",
+                "surface": "agent_complex",
+                "table_ids": [wide_id, world.orders_id],
+            },
+        )
+        assert response.status_code == 200, response.text
+        first = provider.calls[0][1].content
+        menu = first[first.index(_HEADING) : first.index("## Goal")]
+        # Pinned table is offered even though "Built in flow" names no table, and columns past 12 are visible.
+        assert f"{world.catalog}.sales.wide_sales (catalog_table_id {wide_id})" in menu
+        assert "sale_dollars (String)" in menu
+        # A pinned table with a restricted column is still excluded.
+        assert "orders" not in menu and "card_number" not in menu
+        events = _events(response.text)
+        [complete] = [payload for name, payload in events if name == "complete"]
+        [addition] = complete["diff_payload"]["additions"]
+        assert addition["node_type"] == "catalog_reader"
+        assert addition["settings"]["catalog_table_id"] == wide_id
+    finally:
+        main.app.dependency_overrides.pop(get_current_active_user, None)
+        flow_file_handler._flows.pop(empty_id, None)
+        flow_file_handler._unregister_user_session(_USER.id, empty_id)
+        sessions.clear_for_tests()
+        diff.clear_for_tests()

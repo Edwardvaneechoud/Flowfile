@@ -647,15 +647,20 @@ _LLM_SYSTEM_PROMPT = (
     "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks which other tables go with the data of the flow; the catalog lists them\"}\n\n"
     "DASHBOARD RULE. Flowfile has an AI dashboard builder. Return 'dashboard' when the person asks for a dashboard "
-    "to be made, or whether or how one can be made, with or without AI, in any language, with or without a flow open "
-    "and on any page. It wins over the 'how do I' line and the BARE ORDER, RESULT PHRASE and FLOW CHANGE rules: a "
-    "dashboard is not a step of the flow. One chart, one number or rows, also for a dashboard, stay 'data'; a question "
-    "about a dashboard in view stays 'chat'; an order to change the open flow stays 'build'.\n\n"
+    "to be made, asks for ideas or a prompt for a dashboard, or asks whether or how one can be made, with or without "
+    "AI, in any language, with or without a flow open and on any page. It wins over the 'how do I' line, the TEXT "
+    "RULE, and the BARE ORDER, RESULT PHRASE and FLOW CHANGE rules: a dashboard is not a step of the flow. One chart, "
+    "one number or rows, also for a dashboard, stay 'data'; a question about a dashboard in view stays 'chat'; an "
+    "order to change the open flow stays 'build'.\n\n"
     "Examples for this rule:\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"could the assistant put together a dashboard of our stock levels?\"\n"
     "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks whether a dashboard can be made\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"can you write a prompt first for a good dashboard about this data?\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to draft a prompt for a dashboard\"}\n\n"
     "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
     "(page: the Designer; in view: no catalog item)\n"
     "user: \"maak een dashboard met de omzet per maand\"\n"
@@ -696,12 +701,16 @@ _LLM_SYSTEM_PROMPT = (
     "only makes sense with that conversation ('how many records join' after a reply on joining two tables). A new "
     "question that stands on its own stays \"follow\": false there.\n"
     "  (c) With no flow open, a request to build, implement or do what the reply described ('implement it in a "
-    "flow', 'you do it', 'do it', 'build it') is 'build' with \"follow\": true, also when the reply was left out: "
-    "the app then builds it as a new flow from the tables of that conversation. It wins over the BARE CONFIRMATION "
-    "line that the same words with no build-shaped suggestion are ambiguous, and over the line that \"follow\" is "
-    "true only with 'data'. A build request that says itself what to build and from which tables ('build a flow "
-    "that counts customers per country from the customers table') is 'build' with \"follow\": false, also right "
-    "after a reply about other tables: the app builds it from the tables it names.\n\n"
+    "flow', 'you do it', 'do it', 'build it'), or a request to clean, fix, convert, prepare or transform the data the "
+    "conversation was about ('I think we first have to clean the data, can you do this?', 'can you fix these issues "
+    "(date is not a date)?', 'clean this table for me', 'parse Date and Sale into proper types'), is 'build' with "
+    "\"follow\": true, also when the reply was left out: the app then opens a new flow and stages the steps from the "
+    "tables of that conversation. It wins over the BARE CONFIRMATION line that the same words with no build-shaped "
+    "suggestion are ambiguous, over the BARE ORDER RULE's no-flow line when the person wants a data-preparation step "
+    "built rather than a quick row lookup, and over the line that \"follow\" is true only with 'data'. A build "
+    "request that says itself what to build and from which tables ('build a flow that counts customers per country "
+    "from the customers table') is 'build' with \"follow\": false, also right after a reply about other tables: the "
+    "app builds it from the tables it names.\n\n"
     "Examples for this rule:\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "(page: the catalog; in view: 1 catalog or schema)\n"
@@ -727,6 +736,16 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"Implement it in a flow\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks to build what the chat described; the app builds it as a new flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"I think we first have to clean the data. Can you do this?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to clean the table the conversation is about; the app builds a cleaning flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"can you fix these issues (date is not a date)?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to fix column type issues in the table; the app opens a cleaning flow\"}\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"How do I join sales to the regions?\"\n"
     "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
@@ -981,9 +1000,11 @@ def verdict_for(
 ) -> RouteVerdict:
     """Map a classification to the route verdict the frontend dispatches on.
 
-    Only ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
-    promotes to agent, and never when ``has_flow`` is false: there a sure build is
-    ``ask`` while ``may_ask``, which the browser builds as a new flow, else chat.
+    ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
+    promotes to ``agent`` when a flow is open (or unspecified), and when
+    ``has_flow`` is false while ``may_ask`` (desktop, where the browser opens a
+    new draft flow and runs the staged agent over its catalog tables); where
+    sharing is on (``may_ask=False``) a no-flow build stays ``chat``.
     ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
     else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, or low confidence)
     stays as chat — the safe default.
@@ -992,7 +1013,7 @@ def verdict_for(
     if classification.kind == "build" and sure:
         if has_flow is not False:
             return "agent"
-        return "ask" if may_ask else "chat"
+        return "agent" if may_ask else "chat"
     if is_data_question(classification) and may_ask:
         return "ask"
     return "chat"

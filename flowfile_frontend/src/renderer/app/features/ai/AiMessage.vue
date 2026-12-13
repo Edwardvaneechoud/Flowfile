@@ -22,7 +22,13 @@ import { tablePageLocation } from "../../views/CatalogView/semantic/semanticForm
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
-import { catalogTables, dashboardTables, type CatalogTableRow } from "./catalogTables";
+import {
+  catalogTables,
+  dashboardPrompt,
+  dashboardTables,
+  offersNewFlow,
+  type CatalogTableRow,
+} from "./catalogTables";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import type { Sent } from "./frame/sentLine";
 import { renderSafeMarkdown } from "../../lib/markdown";
@@ -36,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "add-build", messageId: number): void;
   (e: "hand-to-agent", messageId: number): void;
+  (e: "hand-to-new-flow", messageId: number): void;
 }>();
 
 const aiStore = useAiStore();
@@ -94,6 +101,22 @@ const canHand = computed(
 
 const settled = computed(() => isAssistant.value && !props.message.pending && !props.message.error);
 
+// "Build in a new flow": under the last reply, when it offered to build a new flow with no flow open,
+// while nothing runs.
+const canBuildNewFlow = computed(
+  () =>
+    settled.value &&
+    !!props.last &&
+    props.message.typedReply === true &&
+    !isAsk.value &&
+    !hasBuild.value &&
+    !canHand.value &&
+    !props.answering &&
+    props.message.agentRunAt === undefined &&
+    aiStore.handsToNewFlow &&
+    offersNewFlow(props.message.content),
+);
+
 // The tables a catalog reply named, each with Open and, where tables can be added, Add to next question.
 const catalogRows = computed<CatalogTableRow[]>(() => {
   if (!settled.value) return [];
@@ -114,9 +137,11 @@ const openTable = (table: CatalogTableRow): void => {
 const canBuildDashboard = computed(
   () => settled.value && props.message.dashboardReply === true && aiDashboardStore.available,
 );
-// The builder opens on the row's tables, the reply's and the conversation's; the words go in memory.
+// The builder opens on the row's tables, the reply's and the conversation's; the prompt goes in
+// memory (the drafted prompt from the reply when present, else the person's message).
 const buildDashboard = (): void => {
-  aiDashboardStore.handQuestion(aiStore.questionOf(props.message.id));
+  const prompt = dashboardPrompt(props.message.content, aiStore.questionOf(props.message.id));
+  aiDashboardStore.handQuestion(prompt);
   const tables = dashboardTables(
     props.message.sent,
     aiStore.chatSources.table_ids,
@@ -303,6 +328,18 @@ const timeTooltip = computed<string>(() => {
         >
           <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
           <span>Do this in the flow</span>
+        </button>
+      </div>
+      <div v-if="canBuildNewFlow" class="ai-message__hand">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          title="Opens a new draft flow in the Designer and stages these steps for you to review."
+          data-testid="chat-build-new-flow"
+          @click="emit('hand-to-new-flow', message.id)"
+        >
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          <span>Build in a new flow</span>
         </button>
       </div>
       <div v-if="canBuildDashboard" class="ai-message__hand">

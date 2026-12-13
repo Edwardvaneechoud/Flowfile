@@ -459,11 +459,11 @@ def test_verdict_for_promotes_only_high_confidence_build() -> None:
     assert verdict_for(ambiguous) == "chat"
 
 
-def test_a_sure_build_with_no_flow_open_is_an_ask_where_asks_can_be_made() -> None:
+def test_a_sure_build_with_no_flow_open_is_agent_where_asks_can_be_made() -> None:
     build = IntentClassification(kind="build", confidence=0.85, reason="asks to build what the chat described")
     unsure = IntentClassification(kind="build", confidence=PROMOTION_CONFIDENCE_THRESHOLD - 0.1, reason="…")
 
-    assert verdict_for(build, has_flow=False) == "ask"
+    assert verdict_for(build, has_flow=False) == "agent"
     assert verdict_for(build, has_flow=False, may_ask=False) == "chat"
     assert verdict_for(build, has_flow=True) == "agent"
     assert verdict_for(build) == "agent"
@@ -484,7 +484,21 @@ async def test_a_build_keeps_the_models_follow_only_with_no_flow_open_and_a_bare
 
     assert [(await _read(True, False)).follow, (await _read(False, False)).follow] == [True, False]
     assert [(await _read(True, True)).follow, (await _read(True, None)).follow] == [False, False]
-    assert (confirmed.kind, confirmed.follow, verdict_for(confirmed, has_flow=False)) == ("build", True, "ask")
+    assert (confirmed.kind, confirmed.follow, verdict_for(confirmed, has_flow=False)) == ("build", True, "agent")
+
+
+def test_dashboard_prompt_drafting_and_data_cleaning_are_in_the_classifier_prompt() -> None:
+    from flowfile_core.ai.intent_router import _LLM_SYSTEM_PROMPT
+
+    dashboard_rule = _LLM_SYSTEM_PROMPT[
+        _LLM_SYSTEM_PROMPT.index("DASHBOARD RULE") : _LLM_SYSTEM_PROMPT.index("SELECTED STEP RULE")
+    ]
+    assert "prompt for a dashboard" in dashboard_rule
+    assert "can you write a prompt first for a good dashboard" in dashboard_rule
+    conversation_rule = _LLM_SYSTEM_PROMPT[_LLM_SYSTEM_PROMPT.index("CONVERSATION RULE") :]
+    assert "clean, fix, convert, prepare or transform" in conversation_rule
+    assert "I think we first have to clean the data. Can you do this?" in conversation_rule
+    assert "can you fix these issues (date is not a date)?" in conversation_rule
 
 
 @pytest.mark.asyncio

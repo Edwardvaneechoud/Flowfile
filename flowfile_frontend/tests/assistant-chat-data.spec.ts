@@ -227,14 +227,29 @@ function scriptedModel(
           name ? { tables: [name] } : { tables: [], none: "No table holds cities." },
         );
       } else if (system.startsWith("You are Flowfile's flow editor")) {
-        // the flow as it is, then a step that totals the amounts per city
         hear("agent");
         const flow = /## Current flow\n```python\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? "";
-        const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
-        const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
-        content = prompt.includes(NO_STEP)
-          ? "```python\n# This flow reads no sales table.\n" + flow + "\n```"
-          : "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
+        if (!flow && prompt.includes(BUILD_IT)) {
+          // new draft flow built from the offered catalog tables
+          const calls = [...prompt.matchAll(/`(ff\.read_catalog_table\([^`]+\))`/g)].map(
+            (m) => m[1],
+          );
+          const salesCall = calls.find((c) => !c.includes(regionsName)) ?? calls[0];
+          const regionsCall = calls.find((c) => c.includes(regionsName)) ?? calls[1];
+          content =
+            "```python\n# Reads sales and regions and joins them on city.\n" +
+            "import flowfile as ff\n" +
+            `sales = ${salesCall}\n` +
+            `regions = ${regionsCall}\n` +
+            'joined = sales.join(regions, left_on="city", right_on="city", how="left")\n```';
+        } else {
+          // the flow as it is, then a step that totals the amounts per city
+          const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
+          const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
+          content = prompt.includes(NO_STEP)
+            ? "```python\n# This flow reads no sales table.\n" + flow + "\n```"
+            : "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
+        }
       } else {
         hear("ask");
         const question = /^## Question\n(.*)$/m.exec(prompt)?.[1] ?? "";
@@ -646,7 +661,7 @@ test.describe("The assistant asks the data", () => {
     heard.filter((h) => h.kind === "ask" && h.prompt.includes(`## Question\n${question}`)).pop()
       ?.prompt ?? "";
 
-  test("with no flow open, asked to implement what the reply described, the assistant builds it and opens the flow", async ({
+  test("with no flow open, asked to implement what the reply described, the assistant opens a new draft flow and stages the steps", async ({
     page,
     request,
   }) => {
@@ -662,43 +677,46 @@ test.describe("The assistant asks the data", () => {
     const routed = page.waitForResponse(
       (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/route"),
     );
-    const asked = askSent(page);
-    const opened = taskOpened(page);
+    const created = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/editor/create_flow/"),
+    );
+    const agentStarted = page.waitForRequest(
+      (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/agent/start"),
+    );
     await sendInDock(dock, BUILD_IT);
     expect(await (await routed).json()).toMatchObject({
-      verdict: "ask",
+      verdict: "agent",
       kind: "build",
       follow: true,
     });
-    const body = (await asked).postDataJSON() as AskSentBody;
-    expect(body).toMatchObject({ question: BUILD_IT, files: [], find_tables: false });
-    expect([...body.table_ids].sort()).toEqual([tableId, regionsId].sort());
-    expect(body.turns?.[0]).toEqual({ role: "user", content: JOIN_QUESTION });
-    expect(body.turns?.some((t) => t.role === "assistant" && t.content.includes(BUILD_OFFER))).toBe(
-      true,
-    );
-    await expect(dock.getByTestId("chat-answer")).toHaveCount(1);
+    const flowId = (await (await created).json()) as number;
+    const startBody = (await agentStarted).postDataJSON() as {
+      flow_id: number;
+      asked: string;
+      prompt: string;
+      table_ids?: number[];
+    };
+    expect(startBody.flow_id).toBe(flowId);
+    expect(startBody.asked).toBe(BUILD_IT);
+    expect(startBody.prompt).toContain(JOIN_QUESTION);
+    expect([...(startBody.table_ids ?? [])].sort()).toEqual([tableId, regionsId].sort());
 
-    // the answer kept a flow, so it opens in the Designer by itself, with the card in its chat
-    const flowId = ((await (await opened).json()) as { flow_id: number }).flow_id;
     try {
       await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 30_000 });
-      await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
-      const types = await nodeIdsByType(request, token, flowId);
-      expect(Object.keys(types).sort()).toEqual(["catalog_reader", "join"]);
-      expect(types.catalog_reader).toHaveLength(2);
-      const card = dock.getByTestId("chat-answer");
-      await expect(card).toHaveCount(1);
-      await expect(card.getByTestId("sent-pill").filter({ hasText: regionsName })).toHaveCount(1);
-      // the flow's own chat starts with the conversation the card came from
+      const accept = dock.getByRole("button", { name: /^Accept\b/ });
+      await expect(accept).toBeVisible({ timeout: 30_000 });
+      // the flow's own chat starts with the conversation the build came from
       const said = dock.locator(".ai-message.is-user");
       await expect(said.filter({ hasText: JOIN_QUESTION })).toHaveCount(1);
       await expect(said.filter({ hasText: BUILD_IT })).toHaveCount(1);
       await shoot(page, "flow-chat-carried", said.first());
 
-      const prompt = askPromptFor(BUILD_IT);
-      expect(prompt).toContain("## The chat so far");
-      expect(prompt).toContain(`The person: ${JOIN_QUESTION}`);
+      await accept.click();
+      await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
+      const types = await nodeIdsByType(request, token, flowId);
+      expect(Object.keys(types).sort()).toEqual(["catalog_reader", "join"]);
+      expect(types.catalog_reader).toHaveLength(2);
     } finally {
       await closeFlow(request, token, flowId);
     }

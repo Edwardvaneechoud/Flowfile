@@ -66,3 +66,85 @@ export function dashboardTables(
   }
   return ids.slice(0, max);
 }
+
+const MIN_DRAFTED_PROMPT_CHARS = 20;
+const PROMPT_FENCE_LANGS = new Set(["", "text", "txt", "prompt", "markdown", "md"]);
+// A line that starts a block of its own, so it never continues a quote's paragraph.
+const BLOCK_START = /^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|-{3,}$|\*{3,}$|_{3,}$)/;
+
+/**
+ * The prompt handed to the Dashboard AI Builder from a reply: a prompt the assistant drafted in a
+ * markdown blockquote (`> ...`) or plain/text fenced block (` ``` `, ` ```text `, ` ```prompt `),
+ * else `fallbackQuestion` (the user's own message). Code fences such as Python or SQL are ignored.
+ */
+export function dashboardPrompt(
+  replyContent: string | null | undefined,
+  fallbackQuestion: string,
+): string {
+  const text = (replyContent ?? "").trim();
+  if (!text) return fallbackQuestion;
+
+  const quotes: string[] = [];
+  const fenced: string[] = [];
+  let quoteLines: string[] = [];
+  let fenceLang: string | null = null;
+  let fenceLines: string[] = [];
+
+  const flushQuote = (): void => {
+    if (quoteLines.length === 0) return;
+    quotes.push(quoteLines.join("\n").trim());
+    quoteLines = [];
+  };
+
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (fenceLang !== null) {
+      if (trimmed.startsWith("```")) {
+        if (PROMPT_FENCE_LANGS.has(fenceLang)) {
+          const body = fenceLines.join("\n").trim();
+          if (body.length >= MIN_DRAFTED_PROMPT_CHARS) fenced.push(body);
+        }
+        fenceLang = null;
+        fenceLines = [];
+      } else {
+        fenceLines.push(line);
+      }
+      continue;
+    }
+    if (trimmed.startsWith("```")) {
+      flushQuote();
+      fenceLang = trimmed.slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      fenceLines = [];
+      continue;
+    }
+    const quoteMatch = /^\s*>\s?(.*)$/.exec(line);
+    const quoteOpen = quoteLines.length > 0 && quoteLines[quoteLines.length - 1].trim() !== "";
+    if (quoteMatch) {
+      quoteLines.push(quoteMatch[1]);
+    } else if (quoteOpen && trimmed !== "" && !BLOCK_START.test(trimmed)) {
+      // a wrapped line of the quote's paragraph, which Markdown draws inside the quote too
+      quoteLines.push(trimmed);
+    } else {
+      flushQuote();
+    }
+  }
+  flushQuote();
+
+  const bestQuote = quotes
+    .filter((q) => q.length >= MIN_DRAFTED_PROMPT_CHARS && !/^\[![A-Z]+\]/.test(q))
+    .sort((a, b) => b.length - a.length)[0];
+  if (bestQuote) return bestQuote;
+
+  if (fenced.length > 0) {
+    return fenced.sort((a, b) => b.length - a.length)[0];
+  }
+
+  return fallbackQuestion;
+}
+
+const NEW_FLOW_OFFER_RE = /\bbuild\s+(?:this|it)\s+as\s+a\s+new\s+flow\b/i;
+
+/** Whether a no-flow chat reply offers to build the described steps as a new flow. */
+export function offersNewFlow(replyContent: string | null | undefined): boolean {
+  return NEW_FLOW_OFFER_RE.test(replyContent ?? "");
+}

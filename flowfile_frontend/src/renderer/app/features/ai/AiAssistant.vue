@@ -265,6 +265,9 @@ const handleAddBuild = (messageId: number): void => {
 const handleHandToAgent = (messageId: number): void => {
   void aiStore.handToAgent(messageId);
 };
+const handleHandToNewFlow = (messageId: number): void => {
+  void aiStore.handToNewFlow(messageId);
+};
 
 const handleSend = async (): Promise<void> => {
   if (!canSend.value) return;
@@ -1174,6 +1177,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             :answering="aiStore.isStreaming || isAgentRunning"
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
+            @hand-to-new-flow="handleHandToNewFlow"
           />
           <AiAgentRun
             v-else

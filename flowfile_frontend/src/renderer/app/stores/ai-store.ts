@@ -1,8 +1,13 @@
 // The assistant's chat, kept per flow; the AI settings live in `ai-settings-store.ts`.
 
 import { defineStore } from "pinia";
-import { computed, hasInjectionContext, inject, ref, watch } from "vue";
-import { routeLocationKey, routerKey } from "vue-router";
+import { computed, hasInjectionContext, inject, nextTick, ref, watch } from "vue";
+import {
+  isNavigationFailure,
+  NavigationFailureType,
+  routeLocationKey,
+  routerKey,
+} from "vue-router";
 
 import {
   routeMessage,
@@ -23,9 +28,10 @@ import authService from "../services/auth.service";
 import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
 import { isSent, itemName } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
-import { keptFlow, sourcesOf } from "../features/assistant/answerCard";
+import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { createChatSurfaces, type StreamedSurfaceOptions } from "../features/ai/chatSurfaces";
+import { dashboardTables } from "../features/ai/catalogTables";
 import {
   generateFlow,
   isGenerateFlowFailure,
@@ -60,6 +66,8 @@ import {
   DATA_QUESTION_NOTE,
   DATA_QUESTION_REASON,
   HANDED_REASON,
+  NEW_FLOW_LINE,
+  NEW_FLOW_NOT_OPENED,
   PROMOTED_VARIANT_NAMES,
   MODE_MARK,
   DECISION_LINE,
@@ -1195,47 +1203,146 @@ export const useAiStore = defineStore("ai", () => {
     return framed(kept);
   };
 
-  // The tasks whose flow the store is opening; their card holds its buttons meanwhile. Memory only.
-  const openingFlows = ref<string[]>([]);
-  const isOpeningFlow = (taskId: string): boolean => openingFlows.value.includes(taskId);
+  // Whether a new flow is being opened for a build; memory only.
+  let openingNewFlow = false;
+
+  /** Catalog table ids for a new flow built without one open: the sources row's tables, plus the
+   * reply's and conversation's tables when the router says the request follows the chat. */
+  const _newFlowTableIds = (
+    follow: boolean,
+    replyTables: number[],
+    aboutTables: number[],
+  ): number[] => {
+    const raw = follow
+      ? [...chatSources.value.table_ids, ...replyTables, ...aboutTables]
+      : [...chatSources.value.table_ids];
+    const ids: number[] = [];
+    for (const id of raw) {
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
+    }
+    return ids.slice(0, ASK_MAX_SOURCES);
+  };
 
   /**
-   * Opens a build's flow in the Designer as the card's Open the flow does, the card going along, once
-   * its task ended as an answer with a flow, while the card is the trail's last message and the person
-   * is on the page they asked from. Otherwise the card keeps its button.
+   * With no flow open in the Designer, a build request opens a fresh unregistered draft flow,
+   * carries the unscoped conversation into its trail, navigates to the Designer, and runs the
+   * staged agent there so every node type (catalog readers, Formula, Polars Code, etc.) is
+   * available and staged for review instead of hitting the read-only ask sandbox.
    */
-  const _openBuiltFlow = async (
-    card: ChatMessage,
-    taskId: string,
-    from: string | undefined,
+  const _dispatchNewFlowAgent = async (
+    text: string,
+    reason: string,
+    opts: { follow: boolean; tableIds: number[]; handed?: boolean },
   ): Promise<void> => {
-    const stillHere = (): boolean =>
-      messages.value[messages.value.length - 1]?.id === card.id && route?.fullPath === from;
-    const task = asks.tasks[taskId];
-    if (router === null || !isAnswer(task) || !keptFlow(task) || !stillHere()) return;
-    if (isOpeningFlow(taskId)) return;
-    openingFlows.value = [...openingFlows.value, taskId];
+    // one hand-off at a time: a second click or send while the draft is made starts nothing
+    if (openingNewFlow) return;
+    openingNewFlow = true;
     try {
-      const flowId = await AssistantApi.openFlow(taskId);
-      if (!stillHere()) return;
-      carryToFlow(taskId, flowId);
-      flowStore.setFlowId(flowId);
-      await router.push({ name: "designer" });
-    } catch (err) {
-      console.warn("ai-store: the built flow could not be opened", err);
+      await _openNewFlowAndBuild(text, reason, opts);
     } finally {
-      openingFlows.value = openingFlows.value.filter((id) => id !== taskId);
+      openingNewFlow = false;
     }
+  };
+  const _openNewFlowAndBuild = async (
+    text: string,
+    reason: string,
+    opts: { follow: boolean; tableIds: number[]; handed?: boolean },
+  ): Promise<void> => {
+    let enrichedPrompt = opts.follow ? _buildPromotedAgentPrompt(text) : text;
+    if (chatSources.value.files.length > 0) {
+      const missingFiles = chatSources.value.files.filter((f) => !enrichedPrompt.includes(f));
+      if (missingFiles.length > 0) {
+        enrichedPrompt = `${enrichedPrompt}\n\nFiles in context: ${missingFiles.join(", ")}`;
+      }
+    }
+    const carried = _storedTrail(true);
+    // Auto-promotion always stages; Live runs only from explicit Agent mode.
+    const surface =
+      settings.selectedAgentSurface === "agent_live"
+        ? "agent_staged"
+        : settings.selectedAgentSurface;
+
+    // Send and the hand-off buttons wait while the draft is made and the Designer opens.
+    streamError.value = null;
+    streamingState.value = "streaming";
+    let flowId: number;
+    try {
+      flowId = await FlowApi.createFlow(null, null, null, false, false);
+    } catch (err) {
+      const message = aiErrorText(err, "Could not create a new flow.");
+      streamError.value = message;
+      streamingState.value = "error";
+      return;
+    }
+
+    const unscoped = trailFlowId.value === null;
+    if (carried.length > 0 && unscoped) {
+      persistAiState({ messages: carried, agentModeAccepted: null }, undefined, flowId);
+    }
+    // The trail the request came from says where it went, so it does not end on an unanswered message.
+    const opened: ChatMessage = {
+      id: nextMessageId(),
+      createdAt: Date.now(),
+      role: "assistant",
+      content: NEW_FLOW_LINE,
+    };
+    if (unscoped) messages.value.push(opened);
+
+    flowStore.setFlowId(flowId);
+    if (router !== null) {
+      const failure = await router.push({ name: "designer" });
+      // a navigation a leave guard refused: the run would go on where nobody sees it
+      if (
+        isNavigationFailure(
+          failure,
+          NavigationFailureType.aborted | NavigationFailureType.cancelled,
+        )
+      ) {
+        messages.value = messages.value.filter((m) => m.id !== opened.id);
+        streamError.value = NEW_FLOW_NOT_OPENED;
+        streamingState.value = "error";
+        return;
+      }
+    }
+    // Wait a tick so ai-agent-store's flowId watcher finishes swapping to the new flow before the
+    // SSE stream opens.
+    await nextTick();
+    streamingState.value = "idle";
+
+    promotionBanner.value = agentModeAccepted.value
+      ? null
+      : {
+          reason,
+          message: text,
+          variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
+          since: Date.now(),
+          ...(opts.handed ? { handed: true } : {}),
+        };
+
+    const agentStore = useAiAgentStore();
+    await agentStore.start({
+      flow_id: flowId,
+      prompt: enrichedPrompt,
+      asked: text,
+      surface,
+      ...agentPick(),
+      // On an empty draft flow, run the plan stage when falling back from one-call so multi-step
+      // builds (e.g. Read from Catalog → Formula / Polars Code) stay tracked step by step.
+      skip_plan: false,
+      verify_plan_completion: settings.verifyPlanCompletion,
+      selected_node_ids: null,
+      ...(opts.tableIds.length > 0 ? { table_ids: opts.tableIds } : {}),
+    });
   };
 
   /**
    * Puts a card in the trail and follows the task `start` begins until it ends. A call that fails,
-   * a 404 included, shows its sentence on the card. A build's card opens its flow once answered.
+   * a 404 included, shows its sentence on the card.
    */
   const _cardFrom = async (
     start: () => Promise<{ id: string }>,
     failure: string,
-    opts: { showsQuestion?: boolean; build?: RoutedAsk["build"] } = {},
+    opts: { showsQuestion?: boolean } = {},
   ): Promise<boolean> => {
     messages.value.push({
       id: nextMessageId(),
@@ -1277,7 +1384,6 @@ export const useAiStore = defineStore("ai", () => {
     card.pending = false;
     if (failed) setAskLine(started.id, failed);
     streamingState.value = "idle";
-    if (opts.build && !failed) await _openBuiltFlow(card, started.id, opts.build.from);
     return true;
   };
 
@@ -1375,9 +1481,7 @@ export const useAiStore = defineStore("ai", () => {
       ...(near ? { near } : {}),
       ...(turns.length > 0 ? { turns } : {}),
     };
-    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
-      build: ask.build,
-    });
+    return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.");
   };
 
   /** The catalog tables the flow's Read from Catalog steps read by id, at most six; none when they
@@ -1591,14 +1695,16 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** The trail shown as it is stored, for another trail to start with: up to the first message still
-   * pending, without the person's question left above it unanswered, each message a copy under an id
-   * of its own, so the trail shown keeps its own. A reply goes without its record and verdict, which
-   * stay with the trail it was written in. */
-  const _storedTrail = (): ChatMessage[] => {
+   * pending, without a trailing user question unless `keepTrailingUser` is true, each message a copy
+   * under an id of its own, so the trail shown keeps its own. A reply goes without its record and
+   * verdict, which stay with the trail it was written in. */
+  const _storedTrail = (keepTrailingUser = false): ChatMessage[] => {
     const pendingAt = messages.value.findIndex((m) => m.pending);
     const settled = pendingAt < 0 ? messages.value : messages.value.slice(0, pendingAt);
     let end = settled.length;
-    while (end > 0 && settled[end - 1].role === "user") end -= 1;
+    if (!keepTrailingUser) {
+      while (end > 0 && settled[end - 1].role === "user") end -= 1;
+    }
     return storedMessages(settled.slice(0, end)).map((m) => {
       delete m.recordId;
       delete m.verdict;
@@ -1738,11 +1844,10 @@ export const useAiStore = defineStore("ai", () => {
       : [];
     // The trail's last item before this message: a card a follow-up changes.
     const previous = messages.value[messages.value.length - 1];
-    // The reply's tables shown as chips, the tables the chat was about, and the page, as they were
-    // when the message was sent.
+    // The reply's tables shown as chips and the tables the chat was about, as they were when the
+    // message was sent.
     const replyTables = replyFollowTables.value.map((t) => t.id);
     const aboutTables = followTables.value;
-    const sentFrom = route?.fullPath;
     // a flow open in the Designer, its chip removed or not, is never swapped for a built one
     const designerFlowOpen = trailFlowId.value !== null;
 
@@ -1805,6 +1910,32 @@ export const useAiStore = defineStore("ai", () => {
         await _dispatchPromotedAgent(text, result.reason);
         return;
       }
+      // With no flow open in the Designer, a build opens a new draft flow and stages via the agent
+      // instead of running inside the read-only ask sandbox.
+      if (
+        result?.verdict === "agent" &&
+        !hasFlow &&
+        !designerFlowOpen &&
+        !settings.isLocalSelected &&
+        authService.isInDesktopMode()
+      ) {
+        await _dispatchNewFlowAgent(text, result.reason, {
+          follow: result.follow,
+          tableIds: _newFlowTableIds(result.follow, replyTables, aboutTables),
+        });
+        return;
+      }
+      // Where no draft opens for it (the on-device model, a Designer flow whose chip was removed), a
+      // build with no flow is answered as a card, whose Open the flow opens what it built.
+      if (result?.verdict === "agent" && !hasFlow && authService.isInDesktopMode()) {
+        const answered = await _routedCard(text, {
+          follow: result.follow,
+          profile: false,
+          previous,
+          replyTables,
+        });
+        if (answered) return;
+      }
       // in a flow a data question adds steps, unless it follows or retries a card or names a source
       if (
         result?.dataQuestion &&
@@ -1825,14 +1956,11 @@ export const useAiStore = defineStore("ai", () => {
       }
       // Core answers asks on a desktop only.
       if (result?.verdict === "ask" && authService.isInDesktopMode()) {
-        // with no flow open a build opens as a flow; it follows the chat only when the router says so
-        const build = result.kind === "build";
         const answered = await _routedCard(text, {
           follow: result.follow,
-          profile: result.profile && !build,
+          profile: result.profile,
           previous,
           replyTables,
-          ...(build && !designerFlowOpen ? { build: { from: sentFrom } } : {}),
         });
         if (answered) return;
       }
@@ -1927,6 +2055,15 @@ export const useAiStore = defineStore("ai", () => {
     () => mode.value === "auto" && contextFlowId.value !== null && !settings.isLocalSelected,
   );
 
+  /** Whether a no-flow reply offering to build a new flow can open one via the staged agent. */
+  const handsToNewFlow = computed(
+    () =>
+      trailFlowId.value === null &&
+      contextFlowId.value === null &&
+      !settings.isLocalSelected &&
+      authService.isInDesktopMode(),
+  );
+
   /** "Do this in the flow" under a reply the chat wrote for a typed message: that message goes to the
    * agent, staged. */
   const handToAgent = async (replyId: number): Promise<void> => {
@@ -1938,6 +2075,25 @@ export const useAiStore = defineStore("ai", () => {
     const text = questionOf(replyId);
     if (!text) return;
     await _dispatchPromotedAgent(text, HANDED_REASON, { handed: true });
+  };
+
+  /** "Build in a new flow" under a no-flow reply that offered to build a new flow: opens a fresh
+   * draft flow, carries the conversation and its tables, and starts the staged agent. */
+  const handToNewFlow = async (replyId: number): Promise<void> => {
+    if (!handsToNewFlow.value || streamingState.value === "streaming") return;
+    const agentStore = useAiAgentStore();
+    if (agentStore.status === "running" || agentStore.status === "paused_drift") return;
+    const at = messages.value.findIndex((m) => m.id === replyId);
+    if (at < 0 || messages.value[at].typedReply !== true) return;
+    const reply = messages.value[at];
+    const text = questionOf(replyId) || "Build this as a new flow";
+    const tableIds = dashboardTables(
+      reply.sent,
+      chatSources.value.table_ids,
+      ASK_MAX_SOURCES,
+      tablesOf(replyId),
+    );
+    await _dispatchNewFlowAgent(text, HANDED_REASON, { follow: true, tableIds, handed: true });
   };
 
   /** The person's message a reply answered, without a mode mark; "" when there is none. */
@@ -2226,7 +2382,6 @@ export const useAiStore = defineStore("ai", () => {
     findsTables,
     stopFollowing,
     stopFinding,
-    isOpeningFlow,
     // actions
     askLineFor,
     forgetAsk,
@@ -2263,6 +2418,8 @@ export const useAiStore = defineStore("ai", () => {
     acceptPromotion,
     handsToAgent,
     handToAgent,
+    handsToNewFlow,
+    handToNewFlow,
     questionOf,
     tablesOf,
     // Public re-export of ``_buildPromotedAgentPrompt`` so

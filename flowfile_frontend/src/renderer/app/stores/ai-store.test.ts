@@ -1,7 +1,14 @@
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick, reactive } from "vue";
-import { routeLocationKey, routerKey, type RouteLocationNormalizedLoaded } from "vue-router";
+import {
+  createMemoryHistory,
+  createRouter,
+  routeLocationKey,
+  routerKey,
+  type RouteLocationNormalizedLoaded,
+} from "vue-router";
+import { NEW_FLOW_LINE, NEW_FLOW_NOT_OPENED } from "../features/ai/chatTrail";
 import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 
 const mockSymbols = vi.hoisted(() => {
@@ -41,6 +48,7 @@ const mockSymbols = vi.hoisted(() => {
     },
     rejectDiff: vi.fn(async () => ({})),
     flowData: vi.fn(async () => ({ node_inputs: [] as { id: number; item: string }[] })),
+    createFlow: vi.fn(async () => 42),
     nodeData: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
     flowStoreState: {
       flowId: 1 as number | null,
@@ -146,7 +154,7 @@ vi.mock("./ai-diff-store", async () => {
 });
 
 vi.mock("../api/flow.api", () => ({
-  FlowApi: { getFlowData: mockSymbols.flowData },
+  FlowApi: { getFlowData: mockSymbols.flowData, createFlow: mockSymbols.createFlow },
 }));
 
 vi.mock("../api/node.api", () => ({
@@ -248,6 +256,10 @@ beforeEach(() => {
   mockSymbols.rejectDiff.mockResolvedValue({});
   mockSymbols.flowData.mockReset();
   mockSymbols.flowData.mockResolvedValue({ node_inputs: [] });
+  mockSymbols.createFlow.mockReset();
+  mockSymbols.createFlow.mockResolvedValue(42);
+  mockSymbols.flowStoreState.setFlowId.mockReset();
+  mockSymbols.persistAiState.mockReset();
   mockSymbols.nodeData.mockReset();
   mockSymbols.nodeData.mockResolvedValue(null);
   mockSymbols.fetchAiProviders.mockReset();
@@ -627,7 +639,7 @@ describe("useAiStore - a data question asks the data", () => {
     refKind: "table" as const,
     id: "7",
   };
-  const route = (verdict: "ask" | "chat", follow = false) => ({
+  const route = (verdict: "ask" | "chat" | "agent", follow = false) => ({
     verdict,
     kind: verdict === "ask" ? "data" : "chat",
     confidence: 0.9,
@@ -1280,30 +1292,9 @@ describe("useAiStore - a data question asks the data", () => {
     });
   });
 
-  it("asks a request to build what the chat described over the reply's tables", async () => {
+  it("opens a new draft flow and starts the staged agent over the reply's tables when building what the chat described", async () => {
     mockSymbols.desktop.on = true;
-    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
-    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
-    const store = _withProvider();
-    store.setPageContext([]);
-    store.messages = replyAboutTables();
-
-    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask", true), kind: "build" });
-    await store.sendMessage("Implement it in a flow");
-    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
-    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
-    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
-      question: "Implement it in a flow",
-      table_ids: [7, 9],
-      find_tables: false,
-    });
-  });
-
-  it("asks a build request that names its own tables as a new question, and still opens its flow", async () => {
-    mockSymbols.desktop.on = true;
-    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
-    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
-    mockSymbols.assistantOpenFlow.mockResolvedValue(42);
+    mockSymbols.createFlow.mockResolvedValue(42);
     const push = vi.fn(async () => undefined);
     const app = createApp({});
     app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
@@ -1315,18 +1306,254 @@ describe("useAiStore - a data question asks the data", () => {
     store.setPageContext([]);
     store.messages = replyAboutTables();
 
-    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("ask"), kind: "build" });
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+    await store.sendMessage("Implement it in a flow");
+
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
+    expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(42);
+    expect(push).toHaveBeenCalledWith({ name: "designer" });
+    expect(mockSymbols.persistAiState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messages: expect.arrayContaining([
+          expect.objectContaining({ role: "user", content: "How do I join sales to the regions?" }),
+          expect.objectContaining({ role: "user", content: "Implement it in a flow" }),
+        ]),
+      }),
+      undefined,
+      42,
+    );
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_id: 42,
+        asked: "Implement it in a flow",
+        surface: "agent_staged",
+        skip_plan: false,
+        table_ids: [7, 9],
+      }),
+    );
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0].prompt).toContain(
+      "How do I join sales to the regions?",
+    );
+  });
+
+  it("opens a new draft flow without prior tables or chat turns for a standalone build request", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const push = vi.fn(async () => undefined);
+    const app = createApp({});
+    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", false), kind: "build" });
     await store.sendMessage(
       "Build a flow that counts customers per country from the customers table",
     );
-    const body = mockSymbols.assistantAsk.mock.calls[0][0];
-    expect(body).toMatchObject({ table_ids: [], follows: null, find_tables: true });
-    expect(body.turns?.[0]).toEqual({
-      role: "user",
-      content: "How do I join sales to the regions?",
-    });
-    expect(mockSymbols.assistantOpenFlow).toHaveBeenCalledWith("t1");
+
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
+    expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(42);
     expect(push).toHaveBeenCalledWith({ name: "designer" });
+    const startArg = mockSymbols.agentStoreStart.mock.calls[0][0];
+    expect(startArg).toMatchObject({
+      flow_id: 42,
+      prompt: "Build a flow that counts customers per country from the customers table",
+      asked: "Build a flow that counts customers per country from the customers table",
+      surface: "agent_staged",
+      skip_plan: false,
+    });
+    expect(startArg).not.toHaveProperty("table_ids");
+  });
+
+  it("never swaps an open Designer flow for a new draft when its flow chip was removed: the build is a card", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const push = vi.fn(async () => undefined);
+    const app = createApp({});
+    app.provide(routeLocationKey, { fullPath: "/main/designer", name: "designer" } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    // Flow 1 is open in the Designer, but its context chip was removed.
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+
+    await store.sendMessage("Clean the data");
+
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk.mock.calls[0][0].question).toBe("Clean the data");
+  });
+
+  it("answers a build with no flow as a card on the on-device model, where no agent runs", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    useAiSettingsStore().selectedProvider = "local";
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", false), kind: "build" });
+
+    await store.sendMessage("Build a flow that counts customers per country");
+
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk.mock.calls[0][0].question).toBe(
+      "Build a flow that counts customers per country",
+    );
+  });
+
+  it("starts no run when the Designer could not be opened, and says so", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    // what vue-router answers when a leave guard refuses the navigation
+    const guarded = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/designer", name: "designer", component: {} }],
+    });
+    guarded.beforeEach(() => false);
+    const refused = await guarded.push({ name: "designer" });
+    expect(refused).toBeInstanceOf(Error);
+    const push = vi.fn(async () => refused);
+    const app = createApp({});
+    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+
+    await store.sendMessage("do it");
+
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(store.streamingState).toBe("error");
+    expect(store.streamError).toBe(NEW_FLOW_NOT_OPENED);
+    expect(store.messages.map((m) => m.content)).toEqual(["do it"]);
+  });
+
+  it("opens one draft flow when Build in a new flow is pressed twice", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(77);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "Can you clean this?" },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: 'Use a Formula step. Say "do it" and I\'ll build this as a new flow.',
+        typedReply: true,
+      },
+    ];
+
+    await Promise.all([store.handToNewFlow(2), store.handToNewFlow(2)]);
+
+    expect(mockSymbols.createFlow).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
+    // the trail the request came from says where it went, and the banner knows the reply is written
+    expect(store.messages[store.messages.length - 1].content).toBe(NEW_FLOW_LINE);
+    expect(store.promotionBanner?.handed).toBe(true);
+  });
+
+  it("surfaces an error without starting the agent when creating the draft flow fails", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockRejectedValue(new Error("disk full"));
+    const push = vi.fn(async () => undefined);
+    const app = createApp({});
+    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+
+    await store.sendMessage("Built in flow");
+
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(store.streamingState).toBe("error");
+    expect(store.streamError).toBeTruthy();
+  });
+
+  it("handToNewFlow opens a draft flow and starts the staged agent with the reply's tables", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(77);
+    const push = vi.fn(async () => undefined);
+    const app = createApp({});
+    app.provide(routeLocationKey, {
+      fullPath: "/main/dashboards/1",
+      name: "dashboard-edit",
+    } as never);
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      {
+        id: 1,
+        createdAt: 1,
+        role: "user",
+        content: "Can you fix these issues (date is not a date)?",
+      },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content:
+          'Use Read from Catalog and Formula. Say "do it" and I\'ll build this as a new flow.',
+        typedReply: true,
+        sent: {
+          level: "structure",
+          sources: [
+            {
+              name: "Demo.sales_analytics.liquor-sales",
+              kind: "table",
+              columns: 24,
+              rows_sampled: 0,
+              columns_kept_back: 0,
+              id: 12,
+              followed: true,
+              named: true,
+            },
+          ],
+          facts: {},
+          calls: ["chat"],
+        },
+      },
+    ];
+
+    expect(store.handsToNewFlow).toBe(true);
+    await store.handToNewFlow(2);
+
+    expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
+    expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(77);
+    expect(push).toHaveBeenCalledWith({ name: "designer" });
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_id: 77,
+        asked: "Can you fix these issues (date is not a date)?",
+        table_ids: [12],
+        skip_plan: false,
+      }),
+    );
   });
 });
 
