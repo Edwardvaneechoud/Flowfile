@@ -176,6 +176,22 @@ def test_a_move_goes_only_into_a_schema_that_exists(filed_flow):
     assert _registration(filed_flow["registration"]).namespace_id == filed_flow["reports"]
 
 
+def test_a_flow_left_on_a_catalog_is_renamed_where_it_is(filed_flow):
+    with get_db_context() as db:
+        db.get(FlowRegistration, filed_flow["registration"]).namespace_id = filed_flow["catalog"]
+        db.commit()
+    renamed = f"{filed_flow['name']}_renamed"
+
+    r = _client().put(
+        f"/catalog/flows/{filed_flow['registration']}",
+        json={"name": renamed, "namespace_id": filed_flow["catalog"]},
+    )
+
+    assert r.status_code == 200, r.text
+    after = _registration(filed_flow["registration"])
+    assert (after.name, after.namespace_id) == (renamed, filed_flow["catalog"])
+
+
 @pytest.fixture
 def two_schemas():
     """``MoveScratch_<tag>.kept`` and ``.copies``, two schemas of a catalog of their own."""
