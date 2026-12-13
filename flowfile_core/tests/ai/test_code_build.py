@@ -537,10 +537,14 @@ def test_route_code_mode_sends_the_canvas_to_the_on_device_model_with_the_switch
     assert body["sent"]["on_device"] is True and body["sent"] == record.read(1, body["record_id"])["sent"]
 
 
-def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch):
+def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch, tmp_path):
     """The notebook's plan/push are admin-only outside electron; Simple build is not, because the pre-scan keeps
     every grant-less catalog lookup out of reach."""
+    from shared.storage_config import storage
+
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    monkeypatch.setenv("FLOWFILE_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage, "_user_data_dir", tmp_path)
     monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(JOIN)))
     user = PydanticUser(id=2, username="plain", is_admin=False)
     response = _post(client_for(user), registered_flow.flow_id, mode="code")

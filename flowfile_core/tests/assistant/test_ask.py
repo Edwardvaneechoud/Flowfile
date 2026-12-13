@@ -82,7 +82,7 @@ def test_a_question_over_a_file_is_answered_by_the_code_with_its_flow(client, mo
         assert total == pytest.approx(totals[city])
         assert fact["text"] == f"{totals[city]:,.2f}"
     [read] = task["tables"]
-    assert read["path"].endswith("sales.csv") and read["path"] in task["code"] and "group_by" in task["code"]
+    assert read["path"].endswith("sales.csv") and repr(read["path"]) in task["code"] and "group_by" in task["code"]
     with get_db_context() as db:
         expires = db.query(AssistantTask).filter(AssistantTask.task_uuid == task["id"]).one().result_expires_at
     ahead = expires - datetime.now(UTC).replace(tzinfo=None)

@@ -603,7 +603,7 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
     Only a local single-file read of ``PROBED_FILE_TYPES`` without a ``${name}`` in its path is
     probed, exactly as the read node's schema callback does; a probe that fails gives no schema.
     On a server a file the acting user may not read (``workspace.require_data_paths``, the check the
-    read node makes) is not opened and gives no schema.
+    read node makes), or one the check cannot decide on (an ``OSError``), is not opened and gives no schema.
     A table-mode catalog reader takes the registered ``schema_json`` (plus the change-feed columns
     for a change read); SQL-mode and virtual readers take none.
     """
@@ -619,7 +619,7 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
             workspace.require_data_paths(
                 current_user_id(), received.abs_file_path or path, expand_glob=True, shown=path
             )
-        except workspace.NotYours:
+        except (workspace.NotYours, OSError):
             return None
         try:
             return list(FlowDataEngine.create_from_path(received).schema)
