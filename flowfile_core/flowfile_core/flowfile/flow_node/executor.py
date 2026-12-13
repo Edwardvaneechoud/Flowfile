@@ -7,6 +7,7 @@ Enables stateless execution by accepting external state providers.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Collection
 from dataclasses import replace
 from typing import TYPE_CHECKING, Protocol
@@ -77,10 +78,11 @@ def is_rescannable_scan(node: FlowNode) -> bool:
 
     Every plan that executes such a scan pushes its own slice, filter and columns into it, so storing the whole scan
     for two consumers costs a full read and a write where each consumer would read only what it needs. A Delta scan
-    lists its files when the plan is built, so two consumers read the same version even if the run writes the table.
+    resolves its version when each plan runs, so ``hints_for`` keeps storing a scan a writer below it writes to.
     It holds for a ``read`` of Parquet or IPC, a ``cloud_storage_reader`` of Parquet, Delta or Iceberg that is not a
-    change read, and a ``catalog_reader`` of one stored table read whole: not SQL, not a change read, not a virtual
-    table, whose plan is whatever its producer does. A database, API or stream reader is not one: reading it again
+    change read, and a ``catalog_reader`` of one stored table: not SQL, not a change read, not a virtual table, whose
+    plan is whatever its producer does; a pinned version, a history view, a hub table and a table kept elsewhere are
+    each still a scan of stored files. A database, API or stream reader is not one: reading it again
     costs the source and may answer other rows, and neither is a CSV, JSON or Excel read, whose limit does not reach
     the file.
 
@@ -95,6 +97,50 @@ def is_rescannable_scan(node: FlowNode) -> bool:
         return cloud.file_format in RESCANNABLE_CLOUD_FORMATS and cloud.cdc_mode == "off"
     if isinstance(setting, input_schema.NodeCatalogReader):
         return not setting.sql_query and setting.cdc_mode == "off" and setting.is_virtual_optimized is None
+    return False
+
+
+def _read_target(setting: object) -> tuple[str, str | None] | None:
+    """What a scan reads, as ``(kind, name)``: a file's path, a cloud resource path, or a catalog table's name."""
+    if isinstance(setting, input_schema.NodeRead):
+        return "file", os.path.normpath(setting.received_file.abs_file_path or setting.received_file.path)
+    if isinstance(setting, input_schema.NodeCloudStorageReader):
+        return "cloud", setting.cloud_storage_settings.resource_path.rstrip("/")
+    if isinstance(setting, input_schema.NodeCatalogReader):
+        name = (setting.catalog_full_table_name or "").rpartition(".")[2] or setting.catalog_table_name
+        return "catalog", name.lower() if name else None
+    return None
+
+
+def _write_target(setting: object) -> tuple[str, str | None] | None:
+    """What a writer writes, in ``_read_target``'s terms."""
+    if isinstance(setting, input_schema.NodeOutput):
+        output = setting.output_settings
+        return "file", os.path.normpath(output.abs_file_path or os.path.join(output.directory, output.name))
+    if isinstance(setting, input_schema.NodeCloudStorageWriter):
+        return "cloud", setting.cloud_storage_settings.resource_path.rstrip("/")
+    if isinstance(setting, input_schema.NodeCatalogWriter):
+        name = setting.catalog_write_settings.table_name
+        return "catalog", name.lower() if name else None
+    return None
+
+
+def _writes_what_it_reads(scan: FlowNode, below: Collection[FlowNode]) -> bool:
+    """Whether a writer in ``below`` may write what ``scan`` reads, so its deferred plans could read two versions.
+
+    A scan resolves its table's version when each plan runs, so a writer below it that changes the table would make
+    the plans after it read other rows than those before. A catalog table is matched by name, so one of the same name
+    in another schema counts too, and an unnamed side matches every writer of its kind.
+    """
+    read = _read_target(scan.setting_input)
+    if read is None:
+        return False
+    for writer in below:
+        written = _write_target(writer.setting_input)
+        if written is None or written[0] != read[0]:
+            continue
+        if None in (read[1], written[1]) or written[1] == read[1]:
+            return True
     return False
 
 
@@ -128,11 +174,13 @@ def hints_for(
       has fan-out 0, as in a Performance run of a read into group-bys with no writer, which stays deferred. A
       consumer reading the node on two inputs (a self-join) is one plan and counts once. The consumers are walked
       depth first with an explicit stack, so a long chain never reaches the recursion limit. A scan of stored files
-      (``is_rescannable_scan``) has fan-out 1 at most, so it is stored for its preview and never for its consumers.
+      (``is_rescannable_scan``) has fan-out 1 at most, so it is stored for its preview and never for its consumers,
+      unless a writer below it writes what it reads (``_writes_what_it_reads``).
     - ``preview_rows``: the context's, else ``DEFAULT_PREVIEW_ROWS``. ``None`` for ``IN_CORE_NODE_TYPES`` and in
       *performance_mode*, except for a ``cache_results`` node.
     """
     known: dict[int | str, SubmitHints] = {}
+    below: list[FlowNode] = []
     pending = [node]
     while pending:
         current = pending[-1]
@@ -163,10 +211,15 @@ def hints_for(
         known[current.node_id] = SubmitHints(
             must_materialise=(caches and not in_core) or bool(current._boundary_inputs),
             wide=not in_core and not is_narrow_transform(current),
-            fanout=min(fanout, 1) if is_rescannable_scan(current) else fanout,
+            fanout=fanout,
             preview_rows=preview_rows,
         )
-    return known[node.node_id]
+        if current is not node:
+            below.append(current)
+    hints = known[node.node_id]
+    if hints.fanout > 1 and is_rescannable_scan(node) and not _writes_what_it_reads(node, below):
+        return replace(hints, fanout=1)
+    return hints
 
 
 class StateProvider(Protocol):
