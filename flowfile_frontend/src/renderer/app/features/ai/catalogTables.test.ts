@@ -66,4 +66,25 @@ describe("dashboardTables", () => {
     expect(dashboardTables(sent, [7], 2)).toEqual([7, 1]);
     expect(dashboardTables(null, [], 12)).toEqual([]);
   });
+
+  it("takes the tables a reply followed, named or not, but never a menu table it only looked through", () => {
+    const sent = reply([
+      table("shop.sales.orders", { id: 1, offered: false, followed: true }),
+      table("shop.sales.lines", { id: 2, offered: false, followed: true, named: true }),
+      table("shop.sales.menu", { id: 3 }),
+      table("shop.sales.page", { id: 5, offered: false }),
+    ]);
+    expect(dashboardTables(sent, [], 12)).toEqual([1, 2, 5]);
+  });
+
+  it("puts the row first, then the reply's tables, then the trail's, each once, positive and capped", () => {
+    const sent = reply([
+      table("shop.sales.orders", { id: 1, chosen: true }),
+      table("shop.sales.lines", { id: 2, offered: false, followed: true }),
+      table("hub.sales.lines", { id: -4, chosen: true }),
+    ]);
+    expect(dashboardTables(sent, [8, -9], 12, [2, 7, 0, -1, 7])).toEqual([8, 1, 2, 7]);
+    expect(dashboardTables(sent, [8], 3, [7])).toEqual([8, 1, 2]);
+    expect(dashboardTables(null, [], 12, [7, 7, 9])).toEqual([7, 9]);
+  });
 });

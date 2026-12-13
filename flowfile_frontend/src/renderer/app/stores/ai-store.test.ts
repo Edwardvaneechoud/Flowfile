@@ -3112,4 +3112,77 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
     expect(replies.map((m) => m.dashboardReply === true)).toEqual([true, false]);
     expect(store.questionOf(replies[0].id)).toBe("Can I build a dashboard with AI?");
   });
+
+  describe("tablesOf", () => {
+    const card = (id: string, extra: Record<string, unknown> = {}): AssistantTask =>
+      ({
+        id,
+        kind: "ask",
+        status: "done",
+        outcome: "answer",
+        question: "What were sales per customer?",
+        sentence: "Customer 12 bought most.",
+        tables: [
+          { table_id: 7, name: "shop.sales" },
+          { table_id: 9, name: "shop.customers" },
+          { table_id: -3, name: "hub.shop.orders" },
+        ],
+        ...extra,
+      }) as unknown as AssistantTask;
+    const dashboardTrail = (): ChatMessage[] => [
+      { id: 1, createdAt: 1, role: "assistant", content: "", askTaskId: "t1" },
+      { id: 2, createdAt: 2, role: "user", content: "Make a dashboard of this" },
+      {
+        id: 3,
+        createdAt: 3,
+        role: "assistant",
+        content: "Use Build a dashboard with AI.",
+        dashboardReply: true,
+      },
+    ];
+
+    it("gives the card before a reply its tables, also while the flow chip is in the row", () => {
+      const store = _withProvider();
+      useAssistantAskStore().putTask(card("t1"));
+      store.setPageContext([]);
+      store.messages = dashboardTrail();
+      expect(store.tablesOf(3)).toEqual([7, 9]);
+
+      store.setPageContext(FLOW_CONTEXT);
+      store.messages = dashboardTrail();
+      expect(store.tablesOf(3)).toEqual([7, 9]);
+    });
+
+    it("gives an earlier reply's own tables when no card comes between", () => {
+      const store = _withProvider();
+      store.messages = [
+        { id: 1, createdAt: 1, role: "user", content: "Which tables hold sales?" },
+        reply(2, [
+          source(4, { offered: true, chosen: true }),
+          source(5, { offered: true }),
+          source(6, { followed: true }),
+          source(8, { followed: true, named: true }),
+        ]),
+        { id: 3, createdAt: 3, role: "user", content: "Build a dashboard" },
+        { id: 4, createdAt: 4, role: "assistant", content: "Sure.", dashboardReply: true },
+      ];
+      expect(store.tablesOf(4)).toEqual([4, 8]);
+    });
+
+    it("gives none after a card whose own sources could not answer, nor with no tables in reach", () => {
+      const store = _withProvider();
+      useAssistantAskStore().putTask(
+        card("t1", { status: "done", outcome: "abstained", reason: "model_cannot" }),
+      );
+      store.messages = dashboardTrail();
+      expect(store.tablesOf(3)).toEqual([]);
+
+      store.messages = [
+        { id: 1, createdAt: 1, role: "user", content: "Build a dashboard" },
+        { id: 2, createdAt: 2, role: "assistant", content: "Sure.", dashboardReply: true },
+      ];
+      expect(store.tablesOf(2)).toEqual([]);
+      expect(store.tablesOf(99)).toEqual([]);
+    });
+  });
 });

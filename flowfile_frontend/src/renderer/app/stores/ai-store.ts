@@ -1951,6 +1951,32 @@ export const useAiStore = defineStore("ai", () => {
     return asked ? _wireText(asked).replace(MODE_MARK, "").trim() : "";
   };
 
+  /** The catalog tables the conversation up to a reply was about: the latest card before it, else the
+   * latest written reply before it that names tables of its own, within the trail's last messages;
+   * a card whose own sources could not answer holds none. Also while the flow chip is in the row. */
+  const tablesOf = (replyId: number): number[] => {
+    const at = messages.value.findIndex((m) => m.id === replyId);
+    if (at < 0) return [];
+    const before = messages.value.slice(Math.max(0, at + 1 - REPLY_TABLES_WITHIN), at).reverse();
+    const usable = (id: number): boolean =>
+      Number.isInteger(id) && id > 0 && !removedPageTables.value.includes(id);
+    for (const m of before) {
+      if (m.askTaskId !== undefined) {
+        return [...new Set(cardTables(m).map((t) => t.id))].filter(usable);
+      }
+      if (m.role !== "assistant" || m.pending || m.agentRunAt !== undefined) continue;
+      const ids: number[] = [];
+      for (const s of m.sent?.sources ?? []) {
+        const id = s.id;
+        if (s.kind !== "table" || typeof id !== "number" || !usable(id)) continue;
+        if ((s.offered && !s.chosen) || (s.followed && !s.named && !s.chosen)) continue;
+        if (!ids.includes(id)) ids.push(id);
+      }
+      if (ids.length > 0) return ids;
+    }
+    return [];
+  };
+
   const { explainRunFailure, generateDocumentation, runInlineAction, askLineageQuestion } =
     createChatSurfaces({
       runStreamed: _runStreamedChatSurface,
@@ -2238,6 +2264,7 @@ export const useAiStore = defineStore("ai", () => {
     handsToAgent,
     handToAgent,
     questionOf,
+    tablesOf,
     // Public re-export of ``_buildPromotedAgentPrompt`` so
     // ``AiAssistant.vue``'s manual-Agent-toggle path can fold in chat
     // history the same way auto-promotion does. Without this, flipping

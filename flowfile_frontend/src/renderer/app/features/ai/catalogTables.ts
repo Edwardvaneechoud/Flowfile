@@ -44,16 +44,25 @@ export function catalogTables(
 
 /**
  * The tables the dashboard builder opens with from a reply: this install's tables of the sources
- * row, then those the reply named, each once, at most `max`.
+ * row, then those the reply was about (chosen, named, followed or given it, never a catalog menu
+ * entry it only looked through), then `trail`, the tables the conversation before it was about;
+ * positive ids only, each once, at most `max`.
  */
 export function dashboardTables(
   sent: Sent | null | undefined,
   inRow: number[],
   max: number,
+  trail: number[] = [],
 ): number[] {
+  const replied: number[] = [];
+  for (const source of sent?.sources ?? []) {
+    if (source.kind !== "table" || typeof source.id !== "number") continue;
+    if (source.offered && !source.chosen && !source.followed) continue;
+    replied.push(source.id);
+  }
   const ids: number[] = [];
-  for (const id of [...inRow, ...catalogTables(sent, [], false).map((t) => t.id)]) {
-    if (id > 0 && !ids.includes(id)) ids.push(id);
+  for (const id of [...inRow, ...replied, ...trail]) {
+    if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
   }
   return ids.slice(0, max);
 }

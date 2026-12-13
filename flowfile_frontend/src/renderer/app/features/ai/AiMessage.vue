@@ -114,10 +114,15 @@ const openTable = (table: CatalogTableRow): void => {
 const canBuildDashboard = computed(
   () => settled.value && props.message.dashboardReply === true && aiDashboardStore.available,
 );
-// The builder opens on the row's tables and those the reply named; the words go in memory, not the URL.
+// The builder opens on the row's tables, the reply's and the conversation's; the words go in memory.
 const buildDashboard = (): void => {
   aiDashboardStore.handQuestion(aiStore.questionOf(props.message.id));
-  const tables = dashboardTables(props.message.sent, aiStore.chatSources.table_ids, MAX_AI_SOURCES);
+  const tables = dashboardTables(
+    props.message.sent,
+    aiStore.chatSources.table_ids,
+    MAX_AI_SOURCES,
+    aiStore.tablesOf(props.message.id),
+  );
   const query = tables.length > 0 ? { ai: "1", tables: tableIdsQuery(tables) } : { ai: "1" };
   void router.push({ name: "dashboard-new", query });
 };
