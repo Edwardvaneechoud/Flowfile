@@ -1646,7 +1646,16 @@ export const useAiStore = defineStore("ai", () => {
     const replyTables = noneNamed && flowChip === null && follow ? (ask.replyTables ?? []) : [];
     // its chip removed, the chat answers instead; the flow chip stands for the tables the flow reads
     if (noneNamed && findOff.value && flowChip === null && replyTables.length === 0) return false;
-    const flowTables = noneNamed && flowChip !== null ? await _flowTables(flowChip) : [];
+    let flowTables: number[] = [];
+    if (noneNamed && flowChip !== null) {
+      // Stop and a trail swap end this wait, and no second message starts meanwhile.
+      const reading: { taskId: string | null; stopped: boolean } = { taskId: null, stopped: false };
+      activeAsk = reading;
+      streamingState.value = "streaming";
+      flowTables = await _flowTables(flowChip);
+      if (reading.stopped) return true;
+      activeAsk = null;
+    }
     const tables = flowTables.length > 0 ? flowTables : replyTables;
     const findTables = noneNamed && tables.length === 0;
     const near = findTables ? nearOnPage() : null;
@@ -1854,6 +1863,22 @@ export const useAiStore = defineStore("ai", () => {
       undefined,
       flowId,
     );
+  };
+
+  /** Add turns to a flow's trail, the one shown or where it is kept, so a reply that lands after the
+   * person moved to another flow stays with the flow it is about. */
+  const appendToFlowTrail = (
+    flowId: number,
+    ...turns: (Pick<ChatMessage, "role" | "content"> &
+      Partial<Pick<ChatMessage, "answeredBy" | "sent">>)[]
+  ): void => {
+    for (const turn of turns) {
+      _addToFlowTrail(
+        flowId,
+        () => ({ ...turn, id: nextMessageId(), createdAt: Date.now() }),
+        () => false,
+      );
+    }
   };
 
   /** The trail shown as it is stored, for another trail to start with: up to the first message still
@@ -2617,6 +2642,7 @@ export const useAiStore = defineStore("ai", () => {
     openAiDrawer,
     clearMessages,
     appendMessages,
+    appendToFlowTrail,
     keepVerdict,
     setPageContext,
     setRemovedPageTables,

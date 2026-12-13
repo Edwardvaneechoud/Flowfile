@@ -186,3 +186,13 @@ def test_the_repair_round_sends_a_raised_errors_class_and_not_its_text(client, m
     assert answered.json()["task"]["outcome"] == "abstain" and len(model.calls) == 2
     repair = model.calls[1][-1].content
     assert "left out" in repair and 'find column "customer"' not in repair and "HEADERCANARY" not in repair
+
+
+def test_a_row_count_given_as_a_keyword_is_taken_out_too() -> None:
+    from flowfile_core.assistant.paste_flow import _without_row_counts
+
+    code = 'totals = orders.group_by(["segment"]).agg(revenue=ff.col("amount").sum(), orders=ff.len())\n'
+    cleaned = _without_row_counts(code)
+    assert "ff.len()" not in cleaned
+    assert 'agg(revenue=ff.col("amount").sum())' in cleaned
+    assert '# not translated: the row count "orders"' in cleaned

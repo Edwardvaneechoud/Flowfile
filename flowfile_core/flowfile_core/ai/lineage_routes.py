@@ -34,6 +34,7 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import statistics
@@ -600,7 +601,7 @@ async def lineage_question(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     local = provider.name == LOCAL_PROVIDER_ID
     values = may_send_values(body.send_values, provider)
-    kept = kept_columns(db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     ctx = render_prompt_context(
         flow,
         pinned_node_ids,

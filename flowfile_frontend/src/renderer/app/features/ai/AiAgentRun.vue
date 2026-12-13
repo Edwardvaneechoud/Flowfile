@@ -25,24 +25,23 @@ import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { isSent } from "./frame/sentLine";
 
-// `isRunning` lets the parent flag the *active* run so the thinking dots
-// render inside the card (at the end of the body) instead of as a
-// separate placeholder bubble below the card. `ending`: the run's ending
-// kept in the chat trail, for a run whose events are gone. `answersQuestion`:
-// the run adds the steps that work out a question about the data.
-// `withdrawn`: "Keep this as chat instead" took the run's change back.
-// `designerFlowId`: the flow the Designer shows; `flowRunning`: a run of it is going.
-// `kept`: the run's ending as the chat keeps it while its events are here too. `canAskTables`: the
-// chat could answer the run's question from the tables now (a desktop, the chat's last item, idle).
 const props = defineProps<{
   events: AgentEvent[];
+  /** The active run: the thinking dots render inside the card, not as a bubble below it. */
   isRunning?: boolean;
+  /** The run's ending kept in the chat trail, for a run whose events are gone. */
   ending?: ChatMessage | null;
+  /** The run's ending as the chat keeps it while its events are here too. */
   kept?: ChatMessage | null;
+  /** The run adds the steps that work out a question about the data. */
   answersQuestion?: boolean;
+  /** "Keep this as chat instead" took the run's change back. */
   withdrawn?: boolean;
+  /** The flow the Designer shows. */
   designerFlowId?: number | null;
+  /** A run of the Designer's flow is going. */
   flowRunning?: boolean;
+  /** The chat could answer the run's question from the tables now (a desktop, its last item, idle). */
   canAskTables?: boolean;
 }>();
 const emit = defineEmits<{

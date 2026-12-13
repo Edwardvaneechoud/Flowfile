@@ -754,7 +754,8 @@ def recheck_against_flow(flow, diff: GraphDiff) -> None:
             continue
         if node_policy.refused(node.node_type, "delete", node.setting_input):
             refused.append((deletion.delete_node_id, node.node_type, "delete"))
-        if deletion.settings_digest is None or node.settings_digest() != deletion.settings_digest:
+        # A node without settings digests to None, staged and now alike.
+        if node.settings_digest() != deletion.settings_digest:
             changed.append(deletion.delete_node_id)
     if refused:
         raise DiffRefusedError(refused)
@@ -866,7 +867,6 @@ def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
             add_connection(flow, connection, validate_ports=True)
             if not already_present:
                 applied_connection_count += 1
-
 
     return ApplyResult(
         diff_id=diff.diff_id,

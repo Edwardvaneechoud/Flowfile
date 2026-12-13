@@ -1,7 +1,4 @@
-// The assistant's routes under /ai/assistant (core's assistant/routes.py and build_routes.py): ask
-// about files and catalog tables, profile one, read a task, open the flow behind an answer, run it
-// again; keep what an answer taught as a fact, a join or a metric (knowledge_routes.py);
-// explain and fix a failed run; turn a paste into a staged flow.
+// The assistant's routes under /ai/assistant (core's assistant/*routes.py).
 import type { GraphDiffPayload } from "../features/ai/aiDiffTypes";
 import axios from "../services/axios.config";
 import type { AgentStartRequest } from "../services/aiStreamClient";

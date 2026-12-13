@@ -1419,3 +1419,16 @@ def test_accept_refuses_a_node_edited_after_staging_and_renumbers_a_taken_id() -
         diff.apply_diff(flow, delete_diff)
     assert taken.value.node_ids == [5]
     assert flow.get_node(5) is not None
+
+
+def test_recheck_accepts_a_staged_deletion_of_a_node_without_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    flow = _flow_with_orders_and_filter()
+    monkeypatch.setattr(flow.get_node(2), "settings_digest", lambda: None)
+    graph_diff = diff.GraphDiff(
+        session_id="s", flow_id=flow.flow_id, deletions=[diff.StagedDeletion(delete_node_id=2, settings_digest=None)]
+    )
+    diff.recheck_against_flow(flow, graph_diff)
+    with pytest.raises(diff.DiffNodeChangedError):
+        diff.recheck_against_flow(flow, graph_diff.model_copy(update={"deletions": [
+            diff.StagedDeletion(delete_node_id=1, settings_digest=None)
+        ]}))

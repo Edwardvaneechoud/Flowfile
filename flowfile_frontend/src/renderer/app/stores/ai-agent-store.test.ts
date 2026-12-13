@@ -199,6 +199,22 @@ describe("useAiAgentStore - start", () => {
     expect(mockSymbols.editorStoreOpenAiDrawer).toHaveBeenCalled();
   });
 
+  it("keeps a run's ending in the trail of the flow it ran on, not the one shown", async () => {
+    flowStoreState.flowId = 4;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onComplete?.({ session_id: "s-1", diff_id: "d-1" });
+    });
+
+    await useAiAgentStore().start({ ...startBody(), flow_id: 7 });
+    await vi.dynamicImportSettled();
+
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+      7,
+      expect.any(Number),
+      expect.anything(),
+    );
+  });
+
   it("keeps a run's ending in its flow's chat trail, so what it was given outlives its events", async () => {
     flowStoreState.flowId = 4;
     const sent = {
@@ -221,7 +237,7 @@ describe("useAiAgentStore - start", () => {
     });
 
     const store = useAiAgentStore();
-    await store.start(startBody());
+    await store.start({ ...startBody(), flow_id: 4 });
     await vi.dynamicImportSettled();
 
     const ended = store.events.find((e) => e.kind === "complete");

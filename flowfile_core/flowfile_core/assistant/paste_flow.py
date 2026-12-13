@@ -188,7 +188,9 @@ def _build(code: str, *, flow: Any, user_id: int) -> dict[str, Any]:
 
 
 def _is_row_count(node: ast.AST) -> bool:
-    """``ff.len()``, alone or named with ``.alias(...)``."""
+    """``ff.len()``, alone, named with ``.alias(...)`` or given as a keyword of the call."""
+    if isinstance(node, ast.keyword):
+        node = node.value
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "alias":
         node = node.func.value
     return (
@@ -203,7 +205,10 @@ def _is_row_count(node: ast.AST) -> bool:
 
 
 def _row_count_line(item: ast.AST) -> str:
-    name = getattr(item.args[0], "value", None) if isinstance(item, ast.Call) and item.args else None
+    if isinstance(item, ast.keyword):
+        name = item.arg
+    else:
+        name = getattr(item.args[0], "value", None) if isinstance(item, ast.Call) and item.args else None
     if isinstance(name, str) and name.split():
         return f'# not translated: the row count "{" ".join(name.split())[:STEP_CHARS]}"; {_COUNT_IT}'
     return f"# not translated: a row count; {_COUNT_IT}"

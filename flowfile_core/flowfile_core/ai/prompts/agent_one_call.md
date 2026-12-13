@@ -125,6 +125,7 @@ drop the sort and keep the first 5 rows
 
 ```python
 # Removed the sort and added a step that keeps the first 5 rows.
+# removes: ordered_4
 import flowfile as ff
 ordered_4 = (
     ff.scan_csv("/data/orders.csv")

@@ -151,7 +151,15 @@ import polars as pl
 
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
 from flowfile_core.ai.context.catalog import DESCRIPTION_CHARS, NAME_CHARS, Near, TableSource, one_line
-from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER, may_send_values, names_any, turns_that_may_go
+from flowfile_core.ai.data_rule import (
+    VALUE_PLACEHOLDER,
+    exception_kind,
+    may_send_values,
+    names_any,
+    turns_that_may_go,
+    withheld_for,
+    without_names,
+)
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
@@ -258,7 +266,6 @@ OPTION_CHARS = 120
 MAX_OPTIONS = 4
 SCRIPT_OPTIONS = 2
 _NUMBER = re.compile(r"\d(?:[\d,]*\d)?(?:\.\d+)?")
-_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
 _NOT_FOUND = re.compile(r"""column ['"]([^'"]+)['"] not found|unable to find column ['"]([^'"]+)['"]""")
 _LIMITS = frozenset({"head", "limit", "tail", "top_k", "bottom_k", "sample"})
 _UNIQUE_ANY = (
@@ -462,7 +469,7 @@ class _About:
 
     def shown(self, text: str, kept: list[str]) -> bool:
         """Whether a fact's ``text`` may go; one that names a column kept back is counted as kept back instead."""
-        if without_kept(text, kept) == text:
+        if not names_any(text, kept):
             return True
         self.counts["kept_back"] += 1
         return False
@@ -598,7 +605,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     kept = [name for s in sources for name in s.kept]
     before = None
     if request.follows is not None:
-        before = without_kept(_earlier_text(request.follows, share, kept), kept)
+        before = without_names(_earlier_text(request.follows, share, kept), kept)
     listed = [name for s in sources for name, _ in s.columns]
     text = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower() in _TEXT_TYPES)
     dated = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower().startswith("date"))
@@ -680,7 +687,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
             messages = [
                 *messages,
                 Message(role="assistant", content=content),
-                Message(role="user", content=f"{without_kept(feedback, kept)}\n{_REWRITE}"),
+                Message(role="user", content=f"{without_names(feedback, kept)}\n{_REWRITE}"),
             ]
     o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
     if o.rows is not None and o.rows.height and o.code is not None:
@@ -949,7 +956,7 @@ def _examples(
             continue
         lines = _without_options("\n".join(written[1 + len(sources) :])).strip()
         named = f"{right.question}\n{lines}"
-        if not lines or without_kept(named, kept) != named or not _passes_checks(lines, text):
+        if not lines or names_any(named, kept) or not _passes_checks(lines, text):
             continue
         shown = lines if share else without_literals(lines)
         if shown:
@@ -987,7 +994,7 @@ async def _from_metric(
     if not named:
         return False
     told = menu.instructions
-    instructions = told if told and without_kept(told, kept) == told else None
+    instructions = told if told and not names_any(told, kept) else None
     kept_back += 1 if told and instructions is None else 0
     o.sent.calls.append("metric")
     o.metric_facts = {
@@ -1092,7 +1099,7 @@ def _metric_items(menu: Any, sources: list[_Source], kept: list[str]) -> tuple[l
         return menu.column(ref) is not None and menu.snap.table(ref[0]).uid in asked
 
     def unkept(text: str) -> bool:
-        return without_kept(text, kept) == text
+        return not names_any(text, kept)
 
     items, kept_back = [], 0
     for item in menu.items:
@@ -1282,13 +1289,6 @@ def _judge(
     return rendered.reason, None, rendered, notes
 
 
-def without_kept(text: str, names: list[str]) -> str:
-    """``text`` with every column name kept back replaced, so a build error that lists a table's columns names none."""
-    for name in names:
-        text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<kept back>", text)
-    return text
-
-
 class _MaskLiterals(ast.NodeTransformer):
     """Puts the placeholder in place of every string and number literal; the text inside ``col(...)`` stays."""
 
@@ -1323,15 +1323,6 @@ def without_literals(code: str) -> str | None:
 def _failed_at(message: str, line: int | None) -> str:
     where = f" at line {line} of your lines" if line else ""
     return f"Your code failed{where}: {message}"
-
-
-def exception_kind(error: str) -> str | None:
-    """The Polars exception class an error's text starts with, or ``None``: all a model may read of a run error whose
-    text can quote cells."""
-    import polars.exceptions
-
-    match = _EXCEPTION.match(error)
-    return match.group(1) if match and isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
 
 
 def _run_feedback(error: str, listed: list[str]) -> str:
@@ -2607,13 +2598,13 @@ def _var_name(raw: str, taken: set[str]) -> str:
 
 def withheld_columns(table_ids: list[int]) -> Any:
     """What ``read_withheld`` keeps from AI in the tables asked about."""
-    from flowfile_core.catalog.semantic.confidentiality import Withheld, read_withheld
+    from flowfile_core.catalog.semantic.confidentiality import Withheld
     from flowfile_core.database.connection import get_db_context
 
     if not table_ids:
         return Withheld()
     with get_db_context() as db:
-        return read_withheld(db, table_ids)
+        return withheld_for(db, table_ids)
 
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
@@ -2739,7 +2730,7 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
         table.value(semantic_notes.ATTRIBUTE),
     )
     if said:
-        facts.append(without_kept(f"{s.var}: {'; '.join(said)}", kept))
+        facts.append(without_names(f"{s.var}: {'; '.join(said)}", kept))
     for name, _ in s.columns[:MAX_LISTED_COLUMNS]:
         column = table.column(name)
         if column is None:
@@ -2760,7 +2751,7 @@ def _table_facts(s: _Source, table: Any, types: dict[str, dict[str, Any]], kept:
             column.value(semantic_notes.ATTRIBUTE),
         )
         if said:
-            facts.append(without_kept(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}", kept))
+            facts.append(without_names(f"{s.var}.{one_line(name, NAME_CHARS)}: {'; '.join(said)}", kept))
     return facts
 
 
@@ -2818,7 +2809,7 @@ def _metric_lines(s: _Source, table: Any, sources: list[_Source], kept: list[str
         if m.status != "accepted" or not isinstance(m.expression, str) or not m.expression.strip():
             continue
         texts = [t for t in (m.expression, m.filter, m.time_column) if isinstance(t, str) and t]
-        if any(without_kept(t, kept) != t for t in texts):
+        if any(names_any(t, kept) for t in texts):
             about.counts["kept_back"] += 1
             continue
         if _reads_other_table(texts, sources):
@@ -2834,7 +2825,7 @@ def _metric_lines(s: _Source, table: Any, sources: list[_Source], kept: list[str
         if names:
             said.append(f"also called: {', '.join(names)}")
             about.counts["other_names"] += len(names)
-        out.append(without_kept(f"metric {one_line(m.name, NAME_CHARS)} on {s.var}: {'; '.join(said)}", kept))
+        out.append(without_names(f"metric {one_line(m.name, NAME_CHARS)} on {s.var}: {'; '.join(said)}", kept))
         about.metric_names.append(m.name)
         about.metric_columns[m.name] = _metric_columns(texts, sources)
         about.metric_defs[m.name] = (m.expression, m.filter if isinstance(m.filter, str) else None)
@@ -3067,7 +3058,7 @@ def _earlier_text(e: Earlier, share: bool, kept: list[str]) -> str:
         f"Earlier question: {one_line(e.question, 2000)}",
     ]
     written = "\n".join([*e.assumptions, e.lines])
-    if without_kept(written, kept) != written:
+    if names_any(written, kept):
         parts.append("The earlier lines are left out.")
         return "\n".join(parts)
     if share and e.assumptions:

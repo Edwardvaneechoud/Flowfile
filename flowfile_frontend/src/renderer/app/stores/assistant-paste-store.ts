@@ -1,6 +1,4 @@
-// "Paste SQL or Python": core rewrites the paste as a flow, stages it on the open flow or a new draft and keeps it
-// as a task; the change goes into the diff preview, where the person accepts or rejects it. Right / Not right lands
-// on the task.
+// "Paste SQL or Python": core rewrites the paste as a flow and stages it for the diff preview.
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";

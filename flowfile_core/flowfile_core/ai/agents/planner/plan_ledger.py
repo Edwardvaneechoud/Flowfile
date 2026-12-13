@@ -155,8 +155,7 @@ def annotate_done(plan_steps: list[str], completed_ops: list[CompletedOpEntry]) 
     for op in completed_ops:
         pools[_categorize_op(op)] += 1
 
-    # Pass 0: a settings change ticks the step that names its node
-    # (``filter#2``), else the first step of its node type.
+    # Pass 0: a settings change ticks the step naming its node (filter#2), else its type's first step.
     for op in completed_ops:
         node_type, node_id = _changed_node(op)
         if node_id is None:

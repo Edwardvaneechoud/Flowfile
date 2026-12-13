@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from typing import TYPE_CHECKING, Any, Literal
 
 from flowfile_core.ai import audit as audit_module
@@ -390,13 +390,17 @@ def _retract_live_step(flow: FlowGraph, live_step: Any, node_id: int) -> None:
 
 _LAST_STEP_REFUSED = "the last step was refused and not put right"
 _ERROR_LEFT_OUT = "the error text is left out while sending data values is off"
+_ERROR_KEPT_OUT = "the error text is left out while the flow keeps columns back from AI"
 
 
-def _observation_for_model(obs: Any, send_values: bool) -> Any:
-    """What the model reads of a Live observation: with values off no rows and the error as its class only, else
-    the rows masked by the PII scrubber. The event stream keeps the observation as it is."""
+def _observation_for_model(obs: Any, send_values: bool, kept: Iterable[str] = ()) -> Any:
+    """What the model reads of a Live observation: with values off, or with any column of the flow kept back, no rows
+    and the error as its class only, since a row or the error text can hold a kept column's value; else the rows
+    masked by the PII scrubber. The event stream keeps the observation as it is."""
     if not send_values:
         return dataclasses.replace(obs, sample_rows=[], error_message=_ERROR_LEFT_OUT)
+    if set(kept):
+        return dataclasses.replace(obs, sample_rows=[], error_message=_ERROR_KEPT_OUT)
     return dataclasses.replace(obs, sample_rows=safety.scrub_value_regex(obs.sample_rows))
 
 
@@ -1314,7 +1318,7 @@ async def _run_planner_loop(
                 # ``asyncio.to_thread`` so the SSE generator's event loop
                 # stays free.
                 obs = await observe_after_apply(flow, live_node_id)
-                shown_obs = _observation_for_model(obs, session.send_values)
+                shown_obs = _observation_for_model(obs, session.send_values, session.kept_columns)
                 session.rows_observed += len(shown_obs.sample_rows or [])
                 obs_block = data_rule.without_names(format_observation_block(shown_obs), session.kept_columns)
 

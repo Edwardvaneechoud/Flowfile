@@ -30,6 +30,7 @@ The provider is :func:`flowfile_core.ai.call.resolve`'s (404 unknown, 409
 
 from __future__ import annotations
 
+import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -133,7 +134,7 @@ def _action_instruction(action: InlineActionType) -> str:
             "Write a single sentence for this node's `description` field. "
             "Use imperative voice (verb-first), reference the key column "
             "names and settings from the snapshot above, and aim for 5–15 "
-            "words. Do not start with \"This node\", do not explain why "
+            'words. Do not start with "This node", do not explain why '
             "the node exists, do not add commentary or surrounding quotes.\n\n"
             "Good examples:\n"
             "- Filter orders to status='shipped' and region='EU'.\n"
@@ -224,7 +225,7 @@ async def inline_action(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     local = provider.name == LOCAL_PROVIDER_ID
     values = may_send_values(body.send_values, provider)
-    kept = kept_columns(db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     ctx = render_prompt_context(
         flow,
         [body.node_id],

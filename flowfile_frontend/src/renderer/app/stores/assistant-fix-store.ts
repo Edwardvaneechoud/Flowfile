@@ -1,6 +1,4 @@
-// "Explain and fix" per flow: core explains the failed run and keeps it as a task, the explanation goes into
-// the Assistant's chat trail, then the staged agent starts on the failing node and its run ends in the diff
-// preview, where the person accepts or rejects the fix. Right / Not right lands on the task.
+// "Explain and fix" per flow: core explains the failed run, then the staged agent proposes the fix.
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { AssistantApi, type AssistantTask, type Verdict } from "../api/assistant.api";
@@ -66,15 +64,25 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     }
     run.explained = true;
     const asked = `Explain and fix the failed run of ${nodeLabel}.`;
-    aiStore.appendMessages({ role: "user", content: asked });
     const explanation = result.task.model_said?.text;
-    if (explanation) {
-      aiStore.appendMessages({
-        role: "assistant",
-        content: explanation,
-        answeredBy: { provider: result.task.provider, model: result.task.model },
-        sent: isSent(result.task.sent) ? result.task.sent : null,
-      });
+    aiStore.appendToFlowTrail(
+      flowId,
+      { role: "user", content: asked },
+      ...(explanation
+        ? [
+            {
+              role: "assistant" as const,
+              content: explanation,
+              answeredBy: { provider: result.task.provider, model: result.task.model },
+              sent: isSent(result.task.sent) ? result.task.sent : null,
+            },
+          ]
+        : []),
+    );
+    // The agent runs on the flow shown; one the person left meanwhile keeps the explanation only.
+    if (aiStore.trailFlowId !== flowId) {
+      run.phase = "done";
+      return;
     }
     run.phase = "fixing";
     const agentStore = useAiAgentStore();

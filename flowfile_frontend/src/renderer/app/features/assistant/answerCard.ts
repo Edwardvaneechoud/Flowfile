@@ -463,6 +463,7 @@ export function chartOf(task: AssistantTask): AnswerChart | null {
         ? []
         : [{ t, value, label: labelOfRow(row), text: cellText(row[m]) }];
     });
+    points.sort((a, b) => a.t - b.t);
     return points.length >= 2 ? { kind: "line", measure, labels, points } : null;
   }
   const values = table.rows.map((row) => numberOf(row[m]));

@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai.providers.local import is_on_device
@@ -463,15 +463,13 @@ def sweep(now: datetime | None = None) -> int:
         _last_sweep = time.monotonic()
     now = now or _now()
     with get_db_context() as db:
-        expired = [row_id for (row_id,) in db.query(AssistantTask.id).filter(AssistantTask.expires_at <= now)]
-        removed = 0
-        if expired:
-            removed += (
-                db.query(AssistantScratchFlow)
-                .filter(AssistantScratchFlow.task_id.in_(expired))
-                .delete(synchronize_session=False)
-            )
-            removed += db.query(AssistantTask).filter(AssistantTask.id.in_(expired)).delete(synchronize_session=False)
+        expired = select(AssistantTask.id).where(AssistantTask.expires_at <= now)
+        removed = (
+            db.query(AssistantScratchFlow)
+            .filter(AssistantScratchFlow.task_id.in_(expired))
+            .delete(synchronize_session=False)
+        )
+        removed += db.query(AssistantTask).filter(AssistantTask.expires_at <= now).delete(synchronize_session=False)
         removed += (
             db.query(AssistantScratchFlow)
             .filter(AssistantScratchFlow.expires_at <= now)

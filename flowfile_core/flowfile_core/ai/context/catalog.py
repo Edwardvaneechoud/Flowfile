@@ -772,7 +772,7 @@ def agent_menu(db: Any, user: Any, question: str, *, flow_id: int, kept: Sequenc
                 "name": o.table.name,
                 "qualified_name": name,
                 "schema": name.rpartition(".")[0],
-                "columns": [[n, d] for n, d in o.columns],
+                "columns": [[one_line(n, NAME_CHARS), d] for n, d in o.columns],
                 "more": o.more,
                 "description": description,
             }

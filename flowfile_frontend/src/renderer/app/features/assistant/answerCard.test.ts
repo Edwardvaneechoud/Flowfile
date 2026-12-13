@@ -226,6 +226,10 @@ describe("chartOf", () => {
     const trend = chartOf(answer({ shape: "trend", table: table(BY_MONTH, DATE_FLOAT, months) }));
     expect(trend?.kind).toBe("line");
 
+    const newestFirst = table(BY_MONTH, DATE_FLOAT, [...months].reverse());
+    const sorted = chartOf(answer({ shape: "trend", table: newestFirst }));
+    expect(sorted?.kind === "line" && sorted.points.map((p) => p.value)).toEqual([1, 2]);
+
     const onePoint = table(BY_MONTH, DATE_FLOAT, months.slice(0, 1));
     expect(chartOf(answer({ shape: "trend", table: onePoint }))).toBeNull();
 

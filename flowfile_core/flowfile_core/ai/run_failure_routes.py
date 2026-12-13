@@ -32,6 +32,7 @@ exception class.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from typing import Any, Literal
 
@@ -231,7 +232,7 @@ async def explain_run_failure(
 
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
-    kept = kept_columns(db, flow)
+    kept = await asyncio.to_thread(kept_columns, db, flow)
     _label, messages, ctx = _failure_context(
         flow, body.node_id, provider.name, error_text, body.samples_mode, send_values=values, kept=kept
     )

@@ -394,3 +394,16 @@ def test_a_change_without_flow_id_in_its_settings_is_staged() -> None:
     assert not _named(events, "tool_call_rejected"), [e.payload for e in _named(events, "tool_call_rejected")]
     assert [e.payload["node_id"] for e in _named(events, "tool_call_staged")] == [2]
     json.dumps(_named(events, "complete")[-1].payload)
+
+
+def test_live_sends_no_rows_and_no_error_text_while_the_flow_keeps_a_column_back() -> None:
+    observed = ObservationResult(
+        success=False,
+        node_id=2,
+        node_type="filter",
+        error_kind="ComputeError",
+        error_message='email: "a@b.com"',
+        sample_rows=[{"email": "a@b.com"}],
+    )
+    block = format_observation_block(_observation_for_model(observed, True, ["email"]))
+    assert "ComputeError:" in block and "a@b.com" not in block

@@ -953,7 +953,8 @@ def _right_answers(owner_id: int, table_ids: Iterable[int], files: Iterable[str]
         for row in rows:
             flow = flows.get(row.id)
             question = json.loads(row.request_json or "{}").get("question")
-            if row.verdict != "right" or flow is None or not flow.code or not isinstance(question, str):
+            answered = row.outcome == "answer"
+            if row.verdict != "right" or not answered or flow is None or not flow.code or not isinstance(question, str):
                 continue
             if _sources(json.loads(flow.tables_json or "[]")) != wanted or _depends_on_today(question, flow.code):
                 continue

@@ -1,16 +1,5 @@
 <script setup lang="ts">
-// One answer in the dock: the sentence code wrote from the result, its label, code's notes on what
-// the code chose, what the model's code assumed and the metrics it says it used, what a follow-up
-// changed, a chart of its rows, the checks in a line, the first rows, the flow behind it and the
-// person's verdict, with what it can teach kept as a fact; or why there is no answer and what to do
-// next. A profile shows one row per column, what looks off and three
-// questions to ask next. An answer from an approved metric names the metric and has no model text.
-// Text a model wrote is shown as plain text, marked as the model's. An answer to a question the
-// person checked before offers that answer, run again; any finished answer can be forgotten.
-// Until its task ends the card says what is happening; once done, the frame's pills show what it was
-// given, the tables the assistant chose and the columns the answer used among them. An ask the data
-// at hand cannot answer asks which table to use, with a few tables suggested and the whole list behind
-// a toggle. Readings of the question the model offers are buttons that ask again.
+// One answer, profile or ask-back in the dock; what it shows is described in flowfile_frontend/CLAUDE.md.
 import { computed, nextTick, ref, watch } from "vue";
 import type { AssistantTask, Verdict } from "../../api/assistant.api";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";

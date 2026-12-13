@@ -250,10 +250,7 @@ def _handle_update_node_settings(
         if script_rejection is not None:
             return script_rejection
 
-    # --- Resolve upstream schemas from the live node's existing wiring ---
-    # Upstream ids come off the live node; only a ``depending_on_id`` the
-    # model changed (see ``_new_primary_input``) re-connects the node, so a
-    # stale value copied from the old settings is never honoured.
+    # Upstreams come off the live node; only a changed depending_on_id re-connects it (_new_primary_input).
     main_input_ids: list[int] = []
     main_inputs = getattr(target_node.node_inputs, "main_inputs", None) or []
     for upstream in main_inputs:
