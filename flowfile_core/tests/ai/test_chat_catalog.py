@@ -271,7 +271,7 @@ def test_of_the_tables_the_chat_was_about_only_the_one_a_reply_names_in_full_is_
     follow = [world.orders_id, world.customers_id]
     done = _chat(client, "How many orders are there?", catalog=True, follow_tables=follow)
 
-    followed ={s["id"]: s for s in done["sent"]["sources"] if s.get("followed")}
+    followed = {s["id"]: s for s in done["sent"]["sources"] if s.get("followed")}
     assert set(followed) == {world.orders_id, world.customers_id}
     assert followed[world.orders_id].get("named") is True
     assert "named" not in followed[world.customers_id]
@@ -426,3 +426,68 @@ def test_every_reply_the_chat_writes_is_told_what_flowfile_has_and_where(client,
         assert "cannot parse, cast, or" in system, extra
         assert "at most **3 filters**" in system, extra
         assert "markdown blockquote" in system, extra
+
+
+def test_a_table_name_is_read_in_words_whatever_separates_them() -> None:
+    """``liquor-sales`` names the same words as ``liquor_sales``: a hyphen or a space is no part of a word."""
+    from flowfile_core.ai.context.catalog import _name_rank
+
+    words = {"liquor", "sale"}
+    assert _name_rank("liquor_sales", words) == (-2, False)
+    assert _name_rank("liquor-sales", words) == (-2, False)
+    assert _name_rank("Liquor Sales 2015", words) == (-2, True)
+    assert _name_rank("big-excel", words) == (0, True)
+
+
+def _columns_line(block: str, qualified_name: str) -> str:
+    """The ``columns:`` line immediately following ``- <qualified_name>`` in a catalog block."""
+    lines = block.splitlines()
+    for i, line in enumerate(lines):
+        if line == f"- {qualified_name}" or line.startswith(f"- {qualified_name}: "):
+            return lines[i + 1]
+    raise AssertionError(f"{qualified_name!r} not listed in block:\n{block}")
+
+
+def test_first_three_name_matched_tables_list_up_to_forty_columns_while_fourth_search_and_local_keep_caps(
+    client, world, monkeypatch
+):
+    wide20 = pl.DataFrame({f"c{i:02d}": [i] for i in range(20)})
+    wide45 = pl.DataFrame({f"c{i:02d}": [i] for i in range(45)})
+    # Four name matches with distinct _name_rank keys, plus one search-only table.
+    add_table(world, world.sales_id, "liquor_archive", wide20, owner_id=1)
+    add_table(world, world.sales_id, "liquor", wide20, owner_id=1)
+    add_table(world, world.sales_id, "liquor_retail", wide20, owner_id=1)
+    add_table(world, world.sales_id, "liquor_retail_wholesale", wide45, owner_id=1)
+    add_table(world, world.crm_id, "beverage_ledger", pl.DataFrame({f"s{i:02d}": [i] for i in range(20)}), owner_id=1)
+    say(f"dataset:{world.catalog}.crm.beverage_ledger", "description", "Archived liquor retail wholesale inventory")
+
+    blocks = {}
+    for name in ("openai", "local"):
+        monkeypatch.setattr(chat_routes, "resolve", lambda *_a, _n=name, **_k: _Recording(_n))
+        blocks[name] = _block(_messages(client, "What liquor retail wholesale data do we have?", catalog=True))
+
+    cloud = blocks["openai"]
+    first = _columns_line(cloud, f"{world.catalog}.sales.liquor_retail_wholesale")
+    second = _columns_line(cloud, f"{world.catalog}.sales.liquor_retail")
+    third = _columns_line(cloud, f"{world.catalog}.sales.liquor")
+    fourth = _columns_line(cloud, f"{world.catalog}.sales.liquor_archive")
+    ledger = _columns_line(cloud, f"{world.catalog}.crm.beverage_ledger")
+
+    assert "c39 (Int64), … (5 more)" in first and "c40" not in first
+    assert "c19 (Int64)" in second and "more)" not in second
+    assert "c19 (Int64)" in third and "more)" not in third
+    # Fourth name-matched table and search-only table both stay at MAX_COLUMNS (12).
+    assert "c11 (Int64), … (8 more)" in fourth and "c12" not in fourth
+    assert "s11 (Int64), … (8 more)" in ledger and "s12" not in ledger
+    # Listing order keeps all four name matches ahead of the search-only table.
+    listed_names = [line[2:].split(": ", 1)[0] for line in _listed(cloud)]
+    assert listed_names[:5] == [
+        f"{world.catalog}.sales.liquor_retail_wholesale",
+        f"{world.catalog}.sales.liquor_retail",
+        f"{world.catalog}.sales.liquor",
+        f"{world.catalog}.sales.liquor_archive",
+        f"{world.catalog}.crm.beverage_ledger",
+    ]
+    # On-device keeps LOCAL_MAX_COLUMNS (6) even for name-matched tables.
+    local_first = _columns_line(blocks["local"], f"{world.catalog}.sales.liquor_retail_wholesale")
+    assert "c05 (Int64), … (39 more)" in local_first and "c06" not in local_first

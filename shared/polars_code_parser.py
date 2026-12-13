@@ -284,6 +284,105 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number or 'no'} {noun}s"
 
 
+_INPUT_NAME = re.compile(r"input_df(?:_[1-9]\d*)?")
+
+
+def _input_names(num_inputs: int) -> list[str]:
+    """The names snippet code gets its inputs under, as ``_wrap_in_function`` passes them."""
+    if num_inputs == 1:
+        return ["input_df"]
+    return [f"input_df_{i + 1}" for i in range(num_inputs)]
+
+
+def _inputs_sentence(num_inputs: int | None, inputs: list[str]) -> str:
+    if num_inputs is None:
+        return "the node's input is `input_df`"
+    if not inputs:
+        return "the node has no input"
+    named = " and ".join(f"`{name}`" for name in inputs)
+    return f"its {'input is' if len(inputs) == 1 else 'inputs are'} {named}"
+
+
+def _names_read(tree: ast.AST) -> set[str]:
+    """Every name ``tree`` reads, but for an ``except`` clause's class, which is looked up only once it catches."""
+    lazy = {
+        id(name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler) and node.type is not None
+        for name in ast.walk(node.type)
+    }
+    return {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in lazy
+    }
+
+
+_OWN_SCOPE = (
+    ast.Lambda,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+def _in_this_scope(nodes: list[ast.AST]) -> list[ast.AST]:
+    """``nodes`` and what they hold, without the insides of a function, lambda, class or comprehension among them."""
+    found: list[ast.AST] = []
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if not isinstance(node, _OWN_SCOPE):
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _used_before_assignment(body: list[ast.stmt], assigned: set[str]) -> str | None:
+    """A name one of ``body``'s leading statements reads before the code has assigned it, else ``None``.
+
+    ``body`` runs as a function's (snippet code is wrapped in one), so a name it assigns anywhere at its own level
+    is local from its first line, and reading it earlier fails whatever the sandbox provides under that name:
+    ``lf = lf.with_columns(...)`` with no ``lf`` yet. Only the leading assignments, expressions and ``return`` are
+    read, each always reached; a compound statement ends the walk, since what it assigns depends on the path taken.
+    ``assigned`` holds what is bound on entry (the parameters).
+    """
+    level = _in_this_scope(list(body))
+    outer = {name for node in level if isinstance(node, ast.Global | ast.Nonlocal) for name in node.names}
+    local = {node.id for node in level if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)} - outer
+    assigned = set(assigned)
+    for statement in body:
+        if not isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Expr | ast.Return):
+            return None
+        parts = _in_this_scope([statement])
+        reads = [node.id for node in parts if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)]
+        if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
+            reads.append(statement.target.id)
+        early = sorted(name for name in set(reads) if name in local and name not in assigned)
+        if early:
+            return early[0]
+        if isinstance(statement, ast.Return):
+            return None
+        assigned |= {node.id for node in parts if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    return None
+
+
+def _returns_at_top_level(tree: ast.Module) -> bool:
+    """Whether snippet code has a ``return <value>`` of its own, outside any function, lambda or class in it."""
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return) and node.value is not None:
+            return True
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _assigns_attribute(target: ast.AST) -> bool:
     """Whether an assignment target rebinds an attribute (``pl.X = …``, ``lf.sink = …``), unpacking included.
 
@@ -627,7 +726,7 @@ class PolarsCodeParser:
             function_def = f"def _transform({params}):\n"
 
         if "\n" not in code:
-            if any(code.startswith(prefix) for prefix in ["pl.", "col(", "input_df", "expr("]):
+            if self._is_expression(code):
                 return function_def + f"    return {code}"
             else:
                 return function_def + f"    {code}\n    return output_df"
@@ -711,6 +810,70 @@ class PolarsCodeParser:
         code = remove_comments_and_docstrings(code)
         code = textwrap.dedent(code).strip()
         self._validate_code(code)
+
+    def contract_error(self, code: str, num_inputs: int | None = None) -> str | None:
+        """Why ``code`` cannot give the node its output, read without running it; ``None`` when nothing rules it out.
+
+        It names only what fails for certain, so code is never refused for a guess: a function whose signature does
+        not fit ``num_inputs`` or that returns nothing, a lone ``def`` the node cannot run, a name the code reads
+        that the sandbox does not provide, that is no input of the node and that the code binds nowhere (a name bound
+        anywhere counts as bound everywhere, whatever the order or scope), a name one of the leading statements reads
+        before the code has assigned it (:func:`_used_before_assignment`), and snippet code that neither assigns
+        ``output_df`` nor returns a value. Column names, types and anything that depends on the data are not looked
+        at. ``num_inputs=None`` is for inputs not known yet: every ``input_df`` / ``input_df_<n>`` then counts as an
+        input and a function's parameters are not counted. Code that does not parse answers ``None``; the syntax
+        error is :meth:`validate_code`'s to report.
+        """
+        code = textwrap.dedent(remove_comments_and_docstrings(code)).strip()
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return None
+        entry = function_form(code)
+        if entry is not None:
+            signature = function_form_error(entry, num_inputs) if num_inputs is not None else None
+            if signature is None and not _returns_a_value(entry):
+                signature = f"`{entry.name}` returns nothing: end it with `return <frame>`, which is the node's output"
+            if signature is not None:
+                return signature
+            inputs: list[str] = []
+            has_inputs = "the function's own parameters are its inputs"
+            body, on_entry = entry.body, {node.arg for node in ast.walk(entry.args) if isinstance(node, ast.arg)}
+        else:
+            unrunnable = unrunnable_def_error(code)
+            if unrunnable is not None:
+                return unrunnable
+            inputs = [] if num_inputs is None else _input_names(num_inputs)
+            has_inputs = _inputs_sentence(num_inputs, inputs)
+            body, on_entry = tree.body, set(inputs)
+        provided = set(self.safe_globals) - {"__builtins__"}
+        unknown = sorted(
+            name
+            for name in _names_read(tree) - provided - _bound_names(tree) - set(inputs)
+            if not (entry is None and num_inputs is None and _INPUT_NAME.fullmatch(name))
+        )
+        if unknown:
+            names = ", ".join(f"`{name}`" for name in unknown)
+            return (
+                f"{names} {'is' if len(unknown) == 1 else 'are'} not defined: {has_inputs}, and besides that the code "
+                "can use only the names it assigns itself, `pl`, `col`, `lit`, `cs`, the Polars data types and the "
+                "builtins len, range, enumerate, zip, list, dict, set, str, int, float, bool and print"
+            )
+        early = _used_before_assignment(body, on_entry)
+        if early is not None:
+            return f"`{early}` is read before the code assigns it: {has_inputs}"
+        if entry is None and not self._is_expression(code) and not _returns_at_top_level(tree):
+            if "output_df" not in _bound_names(tree):
+                return (
+                    "the code never assigns `output_df`: end snippet code with `output_df = <frame>`, or write it as "
+                    "one `def` that returns the frame"
+                )
+        return None
+
+    @staticmethod
+    def _is_expression(code: str) -> bool:
+        """Whether ``_wrap_in_function`` returns one-line snippet ``code`` as it is, with no ``output_df``."""
+        return "\n" not in code and code.startswith(("pl.", "col(", "input_df", "expr("))
 
 
 polars_code_parser = PolarsCodeParser()

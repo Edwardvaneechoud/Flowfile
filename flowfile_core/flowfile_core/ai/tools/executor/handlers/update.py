@@ -233,6 +233,7 @@ def _handle_update_node_settings(
             session_id=session_id,
             user_id=user_id,
             flow_id=flow.flow_id,
+            num_inputs=len(getattr(target_node.node_inputs, "main_inputs", None) or []),
         )
         if polars_rejection is not None:
             return polars_rejection

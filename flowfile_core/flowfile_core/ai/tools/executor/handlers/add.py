@@ -96,6 +96,8 @@ def _validate_polars_code_body_or_reject(
     session_id: str,
     user_id: int,
     flow_id: int,
+    num_inputs: int | None = None,
+    inputs_hint: str = "",
 ) -> ToolExecutionResult | None:
     """Pre-flight polars_code sandbox validation.
 
@@ -104,6 +106,14 @@ def _validate_polars_code_body_or_reject(
     swallows the ValueError into ``node.results.errors``. Without
     this the LLM never sees the rejection and the failure surfaces
     only at run-time.
+
+    Code the sandbox accepts is then read, without running it, for
+    what fails for certain once it runs (``contract_error``): a name
+    nothing defines (``lf`` where the input is ``input_df``), a name
+    read before the code assigns it, no ``output_df``, a function
+    that does not fit the node's ``num_inputs`` (``None`` when they
+    are not known). ``inputs_hint`` ends that refusal with how the
+    caller's tool gives a node its inputs.
 
     Returns ``None`` when the body is clean (or when ``node_type``
     isn't ``polars_code``); returns a ``ToolExecutionResult`` with
@@ -133,6 +143,17 @@ def _validate_polars_code_body_or_reject(
             flow_id=flow_id,
             refusal_reason="polars_code_validation",
             refusal_detail=f"polars_code rejected: {err_text}",
+        )
+    contract = polars_code_parser.contract_error(code, num_inputs)
+    if contract is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow_id,
+            refusal_reason="polars_code_validation",
+            refusal_detail=f"polars_code rejected: {contract}.{inputs_hint}",
         )
     return None
 
@@ -472,6 +493,9 @@ def _handle_add_node(
             session_id=session_id,
             user_id=user_id,
             flow_id=flow.flow_id,
+            # a node added with no upstream may still be wired by a later step, so its inputs are not known yet
+            num_inputs=len(insertion_context.upstream_node_ids) or None,
+            inputs_hint=" A new node gets one input per id in `upstream_node_ids`, in that order.",
         )
         if polars_rejection is not None:
             return polars_rejection

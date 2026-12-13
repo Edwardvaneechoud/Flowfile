@@ -123,6 +123,8 @@ def _sample_on_read(backend: ComputeBackend, ref: ResultRef, n: int) -> Callable
             table = _arrow_table(backend.sample(ref, n))
         return table
 
+    # lets a caller that must not reach the backend tell whether the rows are in memory yet
+    read.is_loaded = lambda: table is not None
     return read
 
 

@@ -8,6 +8,7 @@ refusal lands in a handler.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from flowfile_core.ai import node_policy, safety
@@ -50,8 +51,13 @@ def execute_tool_call(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    send_values: bool = False,
+    kept_columns: Collection[str] = (),
 ) -> ToolExecutionResult:
     """Validate, predict, and dispatch a single LLM tool call.
+
+    ``send_values`` and ``kept_columns`` are the caller's data rule for this run
+    (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
 
     ``flow`` is optional — if not provided, looked up via
     ``flow_file_handler.get_flow(flow_id, user_id)``. Tests can pass an explicit flow
@@ -158,6 +164,8 @@ def execute_tool_call(
             flow=flow,
             session_id=session_id,
             user_id=user_id,
+            send_values=send_values,
+            kept_columns=kept_columns,
         )
 
     if domain == "codegen":

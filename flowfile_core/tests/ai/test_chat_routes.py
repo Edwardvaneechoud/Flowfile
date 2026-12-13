@@ -1103,6 +1103,43 @@ def test_chat_stream_passes_samples_mode_off_explicitly(
     assert captured_kwargs.get("samples_mode") == "off", captured_kwargs
 
 
+def test_chat_stream_sends_sample_rows_and_run_errors_only_under_the_persons_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    """With the person's ``send_values`` the flow chat asks for the sample rows a run left in memory; without it the
+    mode stays ``off``. The node's own run error is asked for either way: the data rule cuts it to its class."""
+
+    captured: list[dict[str, Any]] = []
+
+    from flowfile_core.ai.context import render_prompt_context as _real
+
+    def _capturing(graph: Any, pinned: Any, **kwargs: Any) -> Any:
+        captured.append(kwargs)
+        return _real(graph, pinned, **kwargs)
+
+    monkeypatch.setattr(chat_routes_module, "render_prompt_context", _capturing)
+
+    for send_values in (True, False):
+        response = authed_client.post(
+            "/ai/chat/stream",
+            json={
+                "provider": "anthropic",
+                "flow_id": _W28_FLOW_ID,
+                "messages": [{"role": "user", "content": "ping"}],
+                "send_values": send_values,
+            },
+        )
+        assert response.status_code == 200
+
+    assert [(k["samples_mode"], k["send_values"], k["run_errors"]) for k in captured] == [
+        ("regex", True, True),
+        ("off", False, True),
+    ]
+
+
 # ---------- on-device chat: no parroted footer ----------
 
 

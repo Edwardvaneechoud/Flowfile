@@ -343,6 +343,145 @@ def test_polars_code_with_import_refuses_with_guidance(
     assert flow.get_node(20) is None
 
 
+def _preview(flow: FlowGraph, node_id: int, call_kwargs: dict[str, Any], **rule: Any) -> Any:
+    return execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": flow.flow_id, "node_id": node_id, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+        **rule,
+    )
+
+
+def test_read_node_preview_gives_the_rows_a_run_left_and_only_where_values_may_go(call_kwargs: dict[str, Any]) -> None:
+    """The preview tool answers a step's sample values from memory, masked and cut to the rows asked for, with the
+    schema; without the run's ``send_values``, or with a column kept from AI, it answers the schema and why."""
+    flow = _flow_with_orders()
+    node = flow.get_node(1)
+    rows = [
+        {"order_id": 1, "region": "EU", "amount": 10.0},
+        {"order_id": 2, "region": "US", "amount": 20.0},
+        {"order_id": 3, "region": "EU", "amount": 30.0},
+    ]
+
+    class _Rows:
+        def to_pylist(self) -> list[dict[str, Any]]:
+            return rows
+
+    node.results.example_data_generator = lambda: _Rows()
+    node.node_stats.has_run_with_current_setup = True
+    node.node_stats.has_completed_last_run = True
+
+    shown = _preview(flow, 1, call_kwargs, send_values=True)
+    assert shown.status == "applied"
+    assert shown.extra["sample_rows"] == 2
+    assert shown.extra["sample_values"]["region"] == ["EU", "US"]
+    assert {col["name"] for col in shown.predicted_output_schema} >= {"order_id", "region", "amount"}
+    assert shown.warnings == []
+
+    for rule in ({}, {"send_values": False}, {"send_values": True, "kept_columns": ["region"]}):
+        withheld = _preview(flow, 1, call_kwargs, **rule)
+        assert withheld.status == "applied"
+        assert withheld.extra == {}
+        assert withheld.warnings and withheld.warnings[0].startswith("No sample rows:")
+        assert withheld.predicted_output_schema
+
+
+def test_read_node_preview_never_runs_a_step_to_read_its_rows(
+    call_kwargs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that has not run answers no rows and says so, instead of being run or refused as not implemented."""
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+
+    ran: list[int | str] = []
+    monkeypatch.setattr(FlowNode, "_predicted_data_getter", lambda self: ran.append(self.node_id))
+    flow = _flow_with_orders_and_filter()
+
+    result = _preview(flow, 2, call_kwargs, send_values=True)
+    assert result.status == "applied"
+    assert result.extra == {}
+    assert "has not run yet" in result.warnings[0]
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("code", "says"),
+    [
+        ("lf = lf.with_columns(pl.col('amount') * 2)\nreturn lf", "`lf` is read before the code assigns it"),
+        ("lf.with_columns(pl.col('amount') * 2)\nreturn lf", "`lf` is not defined"),
+        ("doubled = input_df.with_columns(pl.col('amount') * 2)\ndoubled.select('amount')", "never assigns `output_df`"),
+        ("output_df = input_df_1.select('amount')", "`input_df_1` is not defined"),
+        ("def transform(left, right):\n    return left.join(right, on='order_id')", "takes 2 frames"),
+    ],
+)
+def test_polars_code_that_cannot_give_an_output_is_refused_before_it_is_staged(
+    call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]], code: str, says: str
+) -> None:
+    """Code the sandbox accepts but that fails for certain once it runs (the input under another name, no
+    ``output_df``, a function that does not fit the inputs) is refused with what is wrong, so the model corrects it
+    in the same run instead of the person finding out from a failed run. Nothing is run to find it."""
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
+        flow_id=1,
+        node_id=20,
+        depending_on_ids=[1],
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+    )
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args=settings.model_dump(mode="json"),
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "rejected"
+    assert result.refusal_reason == "polars_code_validation"
+    assert says in (result.refusal_detail or "")
+    assert "`upstream_node_ids`" in (result.refusal_detail or "")
+    assert len(stub_kernel) == 0
+    assert flow.get_node(20) is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "output_df = input_df.with_columns(pl.col('amount') * 2)",
+        "input_df.filter(pl.col('amount') > 1)",
+        "doubled = input_df.with_columns(pl.col('amount') * 2)\nreturn doubled",
+        "def transform(orders: pl.LazyFrame) -> pl.LazyFrame:\n    return orders.select('amount')",
+        "output_df = input_df.with_columns([pl.col(c).cast(Float64) for c in ['amount']])",
+        "output_df = input_df.select(pl.col('no_such_column'))",
+    ],
+)
+def test_polars_code_the_static_check_cannot_fault_is_staged(
+    call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]], code: str
+) -> None:
+    """The check refuses only what fails for certain: both accepted forms pass, and so does anything that depends
+    on the data, such as a column name, which it does not judge."""
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
+        flow_id=1,
+        node_id=20,
+        depending_on_ids=[1],
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+    )
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args=settings.model_dump(mode="json"),
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "staged", result.refusal_detail
+
+
 # 6. Audit redacts secret refs
 
 

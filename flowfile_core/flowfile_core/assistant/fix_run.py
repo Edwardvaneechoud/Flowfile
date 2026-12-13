@@ -13,7 +13,9 @@ switch off for any) the nodes' settings go without the data typed into them (``r
 send_values=...)``). A column ``read_withheld`` keeps from AI in a table a Catalog Reader of the flow reads, by id or
 in its SQL, is taken out of the prompt by name, every column of a table kept whole, with every name the flow derives
 from one (:func:`flowfile_core.ai.data_rule.kept_columns`). The readers are found in the flow, not in the prompt's
-subgraph, which the budget trims. The error's text, which can quote values, goes only when values may go and no
+subgraph, which the budget trims. Where values may go and no column is kept back, a few sample rows that a run left in
+memory go with each node's columns (never to the on-device model, whose window is small), so the fix can be written
+for the values as they are. The error's text, which can quote values, goes only when values may go and no
 column is kept back, else only its Polars exception class does, to the model and to the staged agent alike
 (:func:`flowfile_core.ai.data_rule.error_for_model`). The record's ``Sent`` says ``values`` when values may go,
 ``structure`` otherwise, with the flow and the failed node as its sources, the node marked ``error`` when the error's
@@ -29,6 +31,7 @@ from typing import Any
 from flowfile_core.ai import data_rule, record
 from flowfile_core.ai.assist_stream import node_source
 from flowfile_core.ai.context import render_prompt_context
+from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.run_failure_routes import _compose_failure_user_message, _resolve_error_message
 from flowfile_core.assistant import ask, model, tasks
@@ -87,7 +90,8 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | 
         flow,
         [node_id],
         surface="explain",
-        samples_mode="off",
+        samples_mode="regex" if share and not local else "off",
+        sample_rows=CONTEXT_SAMPLE_ROWS,
         compact_settings=local,
         max_columns_per_node=12 if local else None,
         local=local,
@@ -100,12 +104,13 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | 
         rendered_user=data_rule.without_names(ctx.user, kept), node_label=label, node_id=node_id, error_text=error_sent
     )
     messages = [Message(role="system", content=ctx.system), Message(role="user", content=user)]
-    columns = {c.name for n in ctx.snapshot.nodes for c in n.schema_columns or []} - set(kept)
+    shown = [c for n in ctx.snapshot.nodes for c in n.schema_columns or []]
+    columns = {c.name for c in shown} - set(kept)
     source = {
         "name": flow.flow_settings.name or f"flow {flow.flow_id}",
         "kind": "flow",
         "columns": len(columns),
-        "rows_sampled": 0,
+        "rows_sampled": max((len(c.sample or []) for c in shown), default=0),
         "columns_kept_back": len(kept),
         "open": True,
     }

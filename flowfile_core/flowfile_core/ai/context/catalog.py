@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -62,6 +63,7 @@ DESCRIPTION_CHARS = 400
 METRIC_CHARS = 160
 MAX_TABLES = 12
 MAX_COLUMNS = 12
+WIDE_NAMED_TABLES = 3
 MAX_METRICS = 8
 MAX_SCHEMAS = 40
 LOCAL_MAX_TABLES = 6
@@ -210,6 +212,9 @@ def candidate_tables(
     return Candidates(tables, first, place, counts, named, by_name, nearby, hits)
 
 
+_NAME_BREAK = re.compile(r"[\W_]+")
+
+
 def _folded(word: str) -> str:
     """A word as the name rule compares it: in lower case, a plural folded ("ies" to "y", else one trailing "s")."""
     word = word.lower()
@@ -228,10 +233,11 @@ def _question_words(question: str) -> set[str]:
 
 def _name_rank(name: str, words: set[str]) -> tuple[int, bool]:
     """How the question's ``words`` name a table, as a sort key: minus how many words of the name, split at
-    underscores and folded as the question's are (each at least ``MIN_NAME_WORD`` letters), are among them, so a name
-    holding more of the question comes first, then whether some word of the name is not, so on a tie a whole name
-    comes before a part of one. The first is 0 when the question holds no word of the name."""
-    parts = {part for part in map(_folded, name.split("_")) if len(part) >= MIN_NAME_WORD}
+    anything that is no letter or digit (``order_lines``, ``liquor-sales``, ``big excel``) and folded as the
+    question's are (each at least ``MIN_NAME_WORD`` letters), are among them, so a name holding more of the question
+    comes first, then whether some word of the name is not, so on a tie a whole name comes before a part of one. The
+    first is 0 when the question holds no word of the name."""
+    parts = {part for part in map(_folded, _NAME_BREAK.split(name)) if len(part) >= MIN_NAME_WORD}
     held = len(parts & words)
     return (-held, held < len(parts))
 
@@ -343,6 +349,9 @@ def _offered(
     columns: int,
     near_ids: set[int] | frozenset[int] = frozenset(),
     withheld: Any = None,
+    *,
+    wide_ids: set[int] | frozenset[int] = frozenset(),
+    wide_columns: int | None = None,
 ) -> list[Offered]:
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
@@ -355,11 +364,12 @@ def _offered(
     out = []
     for t in shown:
         listed = [(n, d) for n, d in t.columns if n not in kept[t.id]]
+        limit = wide_columns if wide_columns is not None and t.id in wide_ids else columns
         text = descriptions.get(t.id)
         named = text is not None and names_any(text, every)
         described = one_line(text, DESCRIPTION_CHARS) if text is not None and not named else None
-        more = max(len(listed) - columns, 0)
-        out.append(Offered(t, described, listed[:columns], more, len(kept[t.id]), named, t.id in near_ids))
+        more = max(len(listed) - limit, 0)
+        out.append(Offered(t, described, listed[:limit], more, len(kept[t.id]), named, t.id in near_ids))
     return out
 
 
@@ -638,7 +648,10 @@ def describe(
 ) -> CatalogBlock:
     """The ``## The catalog`` message for ``question`` (the newest user turn), read as ``user`` on ``db``, the tables
     ``near`` first, then those the search finds for the question and for ``earlier`` (the person's own earlier
-    messages, newest first), with the on-device caps when ``local``. ``sent_tables``: the sources of the tables the
+    messages, newest first), with the on-device caps when ``local``. For a non-local model, the first
+    ``WIDE_NAMED_TABLES`` listed tables whose name holds a word of the question, a table near the question included,
+    keep up to ``AGENT_MAX_COLUMNS`` columns while every other table keeps ``MAX_COLUMNS``: the table a question
+    names is the one whose fields are asked for next. ``sent_tables``: the sources of the tables the
     chat was just about that this request already sent, by catalog id; a listed table among them shares that entry,
     marked ``offered`` (and ``near``) as every listed table is, so the reply's marks land on one source and the tables
     looked through count it, and its description is not counted again. What is kept from AI is read once for every
@@ -658,7 +671,19 @@ def describe(
     found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier)
     readable = [t.id for listed_here in found.named.values() for t in listed_here]
     withheld = withheld_for(db, readable)
-    offered = _offered(db, user, found.tables, columns, found.near_ids, withheld)
+    words = _question_words(question)
+    named = [t for t in found.tables if _name_rank(t.name, words)[0] and not withheld.whole_table(t.id)]
+    wide_ids = set() if local else {t.id for t in named[:WIDE_NAMED_TABLES]}
+    offered = _offered(
+        db,
+        user,
+        found.tables,
+        columns,
+        found.near_ids,
+        withheld,
+        wide_ids=wide_ids,
+        wide_columns=AGENT_MAX_COLUMNS,
+    )
     reader = _Reader(db, user, values=False)
     overview = _overview(reader, found.counts, schemas, found.named, withheld, names_cap)
     listed = _listed_metrics(reader, offered, overview.kept, metrics)

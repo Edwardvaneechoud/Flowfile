@@ -237,9 +237,33 @@ def record_completed_op(
     session.plan_completed_ops.append(CompletedOpEntry(tool_name=tool_name, node_id=node_id, summary=summary))
 
 
+def names_an_operation(plan_steps: list[str]) -> bool:
+    """Whether a plan lists something to do in the plan prompt's own grammar: a step that starts with a node type
+    (``unique — …``, in code quotes or not) or with ``(re-wire)``.
+
+    A model that finds nothing to change sometimes numbers that finding (``1. No node change — stop rather than
+    edit …``). No op can ever tick such a step, so it is not work left over.
+    """
+    from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
+
+    for step in plan_steps:
+        stripped = step.strip()
+        planned = _PLANNED_ADD.match(stripped)
+        if _REWIRE_STEP.match(stripped) or (planned and planned.group(2).lower() in NODE_TYPE_TO_SETTINGS_CLASS):
+            return True
+    return False
+
+
 def has_pending_steps(session: AgentSession) -> bool:
-    """True when the plan parsed at least one step and not all are matched."""
+    """True when the plan parsed at least one step and not all are matched.
+
+    False too while nothing has been done and the plan names no operation (:func:`names_an_operation`): the model
+    then answering in words, or picking ``op_kind="other"`` with its reason, is declining to change the flow, not
+    stalling mid-plan, and a nudge would only make it repeat itself. Once an op has landed the steps count again.
+    """
     if not session.plan_steps:
+        return False
+    if not session.plan_completed_ops and not names_an_operation(session.plan_steps):
         return False
     done = annotate_done(session.plan_steps, session.plan_completed_ops)
     return not all(done)

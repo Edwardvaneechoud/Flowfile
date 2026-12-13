@@ -221,6 +221,7 @@ import {
   agentEndingLine,
   askTurnText,
   DATA_QUESTION_NOTE,
+  HANDED_NOTE,
   useAiStore,
   type ChatMessage,
 } from "./ai-store";
@@ -2451,7 +2452,9 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
       },
     ];
     await store.handToAgent(2);
-    expect(mockSymbols.agentStoreStart.mock.calls[1][0].asked).toBe("Keep the USD rows");
+    const handed = mockSymbols.agentStoreStart.mock.calls[1][0];
+    expect(handed.prompt).toContain(HANDED_NOTE);
+    expect(handed.asked).toBe("Keep the USD rows");
   });
 
   it("answers a question its run found no steps for from the tables, the flow's first, without the router", async () => {
@@ -2749,6 +2752,8 @@ describe("useAiStore - a written reply can be handed to the agent", () => {
     expect(started).toMatchObject({ flow_id: 1, surface: "agent_staged", skip_plan: false });
     expect(started.prompt).toContain("User's latest message: How many currencies are there?");
     expect(started.prompt).toContain("A Drop duplicates step on currency");
+    expect(started.prompt.endsWith(`\n\n${HANDED_NOTE}`)).toBe(true);
+    expect(started.asked).toBe("How many currencies are there?");
     expect(store.promotionBanner).toMatchObject({
       message: "How many currencies are there?",
       handed: true,

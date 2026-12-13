@@ -86,6 +86,11 @@ export const NOT_PROFILED = "I could not show what the data holds.";
 export const DATA_QUESTION_NOTE =
   "The user asked a question about the data. Add the steps to this flow that work out the answer, " +
   "starting from the step that holds the data the question is about, rather than answering in words.";
+// What the agent is told after the person's words when a written reply is handed to the flow.
+export const HANDED_NOTE =
+  "The user pressed 'Do this in the flow' under the assistant's last reply. " +
+  "Make the changes to this flow that the reply describes. " +
+  "If it describes no change to the flow, change nothing and say so in one sentence.";
 // The banner's words when a question about the data, or a reply handed over, goes to the agent.
 export const DATA_QUESTION_REASON =
   "a question about the data, so the steps that work it out go in this flow";

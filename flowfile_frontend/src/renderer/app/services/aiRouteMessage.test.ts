@@ -63,4 +63,12 @@ describe("the router's answer", () => {
     expect(older.dataQuestion).toBe(true);
     expect(chat.dataQuestion).toBe(false);
   });
+
+  it("keeps follow on a build with no flow open, so the new flow gets the conversation's tables", async () => {
+    const route = { kind: "build", confidence: 0.85, reason: "-", latency_ms: 3, follow: true };
+    const build = await answered({ ...route, verdict: "agent" });
+    const ask = await answered({ ...route, verdict: "ask", kind: "data" });
+    const chat = await answered({ ...route, verdict: "chat", kind: "chat" });
+    expect([build.follow, ask.follow, chat.follow]).toEqual([true, true, false]);
+  });
 });

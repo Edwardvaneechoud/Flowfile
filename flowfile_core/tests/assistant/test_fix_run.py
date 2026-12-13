@@ -64,7 +64,8 @@ def test_a_failed_run_on_a_wrong_column_gets_a_staged_change_that_names_the_righ
     assert task["sent"] == {
         "level": "values",
         "sources": [
-            {"name": "fix_run_test", "kind": "flow", "columns": 2, "rows_sampled": 0, "columns_kept_back": 0, "open": True},
+            # the two rows the run left in memory for the input step go with its columns, since values may go
+            {"name": "fix_run_test", "kind": "flow", "columns": 2, "rows_sampled": 2, "columns_kept_back": 0, "open": True},
             # the failed step as the canvas names it, as its chip above the box does, its error's text sent whole
             {
                 "name": "Filter data",

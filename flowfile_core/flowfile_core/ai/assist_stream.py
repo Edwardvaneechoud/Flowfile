@@ -52,7 +52,8 @@ def flow_sent(
 ) -> record.Sent:
     """What a flow's context sent: its node kinds, names, types and settings, with data when ``values``. A ``flow`` is
     the one open in the Designer (``open``); ``nodes``, the nodes the request named, each add a ``node`` entry named
-    as ``flow``'s canvas names it, in the flow's own order (upstream first)."""
+    as ``flow``'s canvas names it, in the flow's own order (upstream first). ``error`` marks the source, and a named
+    node, whose failed step's error text went whole."""
     columns = [c for node in ctx.snapshot.nodes for c in (node.schema_columns or [])]
     source = {
         "name": name,
@@ -61,6 +62,8 @@ def flow_sent(
         "rows_sampled": max((len(c.sample or []) for c in columns), default=0),
         "columns_kept_back": len(set(kept)),
     }
+    if any(node.run_error_whole for node in ctx.snapshot.nodes):
+        source["error"] = True
     named = set(nodes)
     picked = [node for node in ctx.snapshot.nodes if node.node_id in named]
     if flow is not None:
@@ -91,13 +94,14 @@ def node_source(node: Any, flow: Any) -> dict[str, Any]:
     """A node the request named, as ``Sent`` lists it: its name as the canvas shows it (:func:`node_name`, the chip's
     name) and the columns sent for it."""
     on_canvas = flow.get_node(node.node_id) if flow is not None else None
-    return {
+    entry = {
         "name": node_name(on_canvas),
         "kind": "node",
         "columns": len(node.schema_columns or []),
         "rows_sampled": 0,
         "columns_kept_back": 0,
     }
+    return {**entry, "error": True} if node.run_error_whole else entry
 
 
 def _finish(opened: Opened | None, *, text: str, reason: str, sent: record.Sent, usage: record.Usage) -> None:

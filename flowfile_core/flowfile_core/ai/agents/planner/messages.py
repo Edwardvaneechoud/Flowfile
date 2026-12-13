@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from flowfile_core.ai import sessions
-from flowfile_core.ai.context.builder import render_prompt_context
+from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, render_prompt_context
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.tools.meta_ops import EMIT_PLAN_TOOL_NAME
 
@@ -41,8 +41,10 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         [],
         surface=session.surface,
         samples_mode=session.samples_mode,
+        sample_rows=CONTEXT_SAMPLE_ROWS,
         send_values=session.send_values,
         kept_columns=frozenset(session.kept_columns),
+        run_errors=True,
         mentions="@flow",
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
@@ -65,6 +67,31 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),
     ]
+
+
+def _upstream_samples(session: sessions.AgentSession, node: Any) -> dict[str, list[str]]:
+    """A few values per column of an upstream node, by column name, for the step that writes a new node's settings.
+
+    The same rows and the same rule as the flow's context
+    (:func:`flowfile_core.ai.context.builder.render_prompt_context`): rows a run left in memory, masked by the
+    session's scrubber, and none when the run may not read values or any column of the flow is kept back. A setting
+    written for the values as they are (a date format, a currency sign to strip) needs them at this stage, where the
+    rest of the flow's context is cut away.
+    """
+    from flowfile_core.ai.context.builder import _safe_get_sample_data, _stringify
+    from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
+
+    if session.samples_mode == "off" or not session.send_values or session.kept_columns:
+        return {}
+    rows = _safe_get_sample_data(node, CONTEXT_SAMPLE_ROWS)
+    if not rows:
+        return {}
+    config = FlowSafetyConfig(sample_mode=session.samples_mode, sample_row_count=CONTEXT_SAMPLE_ROWS)
+    values: dict[str, list[str]] = {}
+    for row in prepare_samples(rows, config):
+        for name, value in row.items():
+            values.setdefault(str(name), []).append(_stringify(value))
+    return values
 
 
 def _build_fill_settings_user_message(session: sessions.AgentSession, flow: FlowGraph) -> str | None:
@@ -123,11 +150,14 @@ def _build_fill_settings_user_message(session: sessions.AgentSession, flow: Flow
         if node is not None:
             predicted = _safe_get_predicted_schema(node)
             if predicted:
+                samples = _upstream_samples(session, node)
                 for col in predicted:
                     name = getattr(col, "column_name", "?")
                     dtype = getattr(col, "data_type", "Unknown")
                     if name not in kept:
                         cols_text.append(f"- {name}: {dtype}")
+                        if samples.get(name):
+                            cols_text.append(f"    sample: {samples[name]}")
         else:
             staged_preds = _staged_schema_for(uid)
             if staged_preds is not None:

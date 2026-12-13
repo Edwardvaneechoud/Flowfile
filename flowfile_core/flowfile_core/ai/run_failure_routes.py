@@ -44,6 +44,7 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai.assist_stream import answer_stream, flow_sent, record_request
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.context import render_prompt_context
+from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS
 from flowfile_core.ai.data_rule import error_for_model, kept_columns, may_send_values, without_names
 from flowfile_core.ai.place_record import node_name
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
@@ -68,9 +69,10 @@ class ExplainRunFailureRequest(BaseModel):
     edited the node since the last run (the cached error stays useful as
     a hint for the AI even though the settings have moved on).
 
-    ``samples_mode`` defaults to ``"off"``. The frontend doesn't
-    expose a UI toggle today; a per-flow safety config workstream
-    will surface it.
+    ``samples_mode`` defaults to ``"off"`` and the browser does not send
+    it: where values may go (``send_values`` and the data rule) and the
+    model is not the on-device one, the route sends the few sample rows a
+    run left in memory whatever this field says.
     """
 
     flow_id: int
@@ -169,6 +171,7 @@ def _failure_context(
         [node_id],
         surface="explain",
         samples_mode=samples_mode,
+        sample_rows=CONTEXT_SAMPLE_ROWS,
         # Local model: shrink verbose settings + cap columns to fit its window,
         # and take the on-device system prompt.
         compact_settings=local,
@@ -233,8 +236,9 @@ async def explain_run_failure(
     provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
     values = may_send_values(body.send_values, provider)
     kept = await asyncio.to_thread(kept_columns, db, flow)
+    samples_mode = "regex" if values and provider.name != LOCAL_PROVIDER_ID else body.samples_mode
     _label, messages, ctx = _failure_context(
-        flow, body.node_id, provider.name, error_text, body.samples_mode, send_values=values, kept=kept
+        flow, body.node_id, provider.name, error_text, samples_mode, send_values=values, kept=kept
     )
     opened = record_request(
         db,

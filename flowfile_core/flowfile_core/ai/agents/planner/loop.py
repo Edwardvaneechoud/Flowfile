@@ -1200,6 +1200,8 @@ async def _run_planner_loop(
                     staged_offset_index=staged_offset_index,
                     extra_upstream_positions=extra_upstream_positions,
                     extra_upstream_schemas=extra_upstream_schemas,
+                    send_values=session.send_values,
+                    kept_columns=session.kept_columns,
                 )
             except Exception as exc:  # noqa: BLE001 — defence in depth
                 logger.exception("tool dispatch raised; treating as rejected")
@@ -1232,6 +1234,8 @@ async def _run_planner_loop(
                 content=data_rule.without_names(_summarise_result_for_llm(result), session.kept_columns),
             )
             session.messages.append(tool_msg)
+            # rows a preview read went to the model, so the run's record counts them
+            session.rows_observed += int(result.extra.get("sample_rows") or 0)
 
             if result.status == "rejected":
                 step_had_rejection = True

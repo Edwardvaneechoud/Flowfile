@@ -20,6 +20,7 @@ import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import type { GraphDiffPayload } from "./aiDiffTypes";
 import { agentWords } from "./agentWords";
+import { isAgentEventHidden } from "./argSummary";
 import { answerStep } from "./answerStep";
 import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
@@ -73,6 +74,19 @@ const wordsShownAt = computed<boolean[]>(() => {
   });
 });
 const working = computed(() => workingLine(progress.value));
+
+// Show the fallback sentence at the bottom only when no shown event already carries those words.
+const shownFallback = computed<string | null>(() => {
+  const line = progress.value.fallback;
+  if (!line) return null;
+  const repeated = shownEvents.value.some((event) => {
+    if (agentWords(event) === line) return true;
+    if (event.kind !== "info" || isAgentEventHidden(event.kind, event.payload)) return false;
+    const p = event.payload ?? {};
+    return !("previous_status" in p) && typeof p.message === "string" && p.message.trim() === line;
+  });
+  return repeated ? null : line;
+});
 
 // Display HH:MM derived from the run's first event timestamp. Locale-
 // aware via Intl.DateTimeFormat — ``hour: "numeric"`` + ``minute: "2-digit"``
@@ -253,12 +267,8 @@ const startedAtTooltip = computed<string>(() => {
         <AiThinkingDots label="Agent is thinking" />
         <span class="ai-agent-run__working" data-testid="agent-run-working">{{ working }}</span>
       </div>
-      <p
-        v-else-if="progress.fallback"
-        class="ai-agent-run__fallback"
-        data-testid="agent-run-fallback"
-      >
-        {{ progress.fallback }}
+      <p v-else-if="shownFallback" class="ai-agent-run__fallback" data-testid="agent-run-fallback">
+        {{ shownFallback }}
       </p>
       <p v-if="withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
         {{ WITHDRAWN }}

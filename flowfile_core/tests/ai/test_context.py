@@ -630,6 +630,30 @@ def test_render_user_message_handles_empty_subgraph() -> None:
     assert "(empty)" in text
 
 
+def test_unknown_schema_line_says_whose_schema_is_missing() -> None:
+    """A node with no columns of its own blames its upstream only when an input's schema is missing too."""
+    from flowfile_core.ai.context.builder import ColumnSnapshot, NodeSnapshot
+
+    known = [ColumnSnapshot(name="amount", data_type="Float64")]
+
+    def lines(*nodes: NodeSnapshot, edges: list[tuple[int, int]]) -> dict[str, str]:
+        text = render_user_message(SubgraphSnapshot(pinned_node_ids=[], nodes=list(nodes), edges=edges))
+        heads = [line for line in text.splitlines() if line.startswith(("### ", "schema: unknown"))]
+        return {a.split(" ")[1]: b for a, b in zip(heads, heads[1:], strict=False) if b.startswith("schema")}
+
+    reader = NodeSnapshot(node_id=1, name="reader", node_type="read", schema_columns=known, schema_status="known")
+    lookup = NodeSnapshot(node_id=3, name="lookup", node_type="read", schema_columns=known, schema_status="known")
+    cold = NodeSnapshot(node_id=1, name="cold", node_type="read")
+    code = NodeSnapshot(node_id=2, name="code", node_type="polars_code")
+
+    own = "schema: unknown — this node's own output columns are known once it runs. Its input columns are known: "
+    assert lines(reader, code, edges=[(1, 2)])["code"] == own + "they are listed under node 1 above."
+    assert lines(reader, lookup, code, edges=[(1, 2), (3, 2)])["code"] == own + "they are listed under nodes 1, 3 above."
+    upstream = "schema: unknown — upstream node has no predicted schema"
+    assert lines(cold, code, edges=[(1, 2)]) == {"cold": upstream, "code": upstream}
+    assert lines(code, edges=[])["code"] == upstream
+
+
 # 6b. — prospective schema resolution in
 
 
@@ -677,6 +701,10 @@ def test_render_prompt_context_leaves_dynamic_upstream_unknown(
     assert polars_snap.schema_status == "unknown"
     assert polars_snap.schema_columns is None
     assert "schema: unknown" in ctx.user
+    # Its input's schema is listed, so the line must not blame the upstream node.
+    assert "upstream node has no predicted schema" not in ctx.user
+    assert "this node's own output columns are known once it runs" in ctx.user
+    assert "listed under node 1 above" in ctx.user
     # The chat-surface helper must not have populated the cache for
     # dynamic types — that path lives in's executor.
     assert polars_node.node_schema.predicted_schema in (None, [])
@@ -1131,6 +1159,80 @@ def test_safe_get_sample_data_reads_from_example_data_generator(
     assert len(rows) == 2
     assert rows[0]["order_id"] == 1
     assert rows[1]["order_id"] == 2
+
+
+def test_safe_get_sample_data_reads_only_rows_already_in_memory(linear_flow: FlowGraph) -> None:
+    """A prompt is built on every chat and agent request, so sample rows never come from the compute backend or a
+    collect: none for a sample not read yet, a node with named outputs, or a sink."""
+
+    from flowfile_core.ai.context.builder import _safe_get_sample_data
+
+    node = linear_flow.get_node(3)
+    node.node_stats.has_run_with_current_setup = True
+    node.node_stats.has_completed_last_run = True
+    rows = [{"order_id": 1, "region": "EU"}]
+    read: list[int] = []
+
+    class _Rows:
+        def to_pylist(self) -> list[dict[str, Any]]:
+            return rows
+
+    def from_backend() -> Any:
+        read.append(1)
+        return _Rows()
+
+    from_backend.is_loaded = lambda: False
+    node.results.example_data_generator = from_backend
+    assert _safe_get_sample_data(node, 3) is None
+    assert read == [], "an unread sample must not be fetched for a prompt"
+
+    from_backend.is_loaded = lambda: True
+    assert _safe_get_sample_data(node, 3) == rows
+
+    node._named_outputs = {"output-1": object()}
+    assert _safe_get_sample_data(node, 3) is None
+    node._named_outputs = {}
+
+    node.results.example_data_generator = None
+    assert _safe_get_sample_data(node, 3) is None
+
+
+def test_run_errors_put_a_failed_nodes_own_error_under_it(linear_flow: FlowGraph) -> None:
+    """With ``run_errors`` a node that failed with its current settings shows the error, whole only where the data
+    rule allows values; a node whose error was cleared shows none, and without the flag nothing changes."""
+
+    error = "ColumnNotFoundError: unable to find column \"~Sale ?Dollars?\"; valid columns: [\"Sale (Dollars)\"]"
+    failed = linear_flow.get_node(3)
+    failed.results.errors = error
+
+    plain = render_prompt_context(linear_flow, [3], surface="explain")
+    assert "last run" not in plain.user
+
+    shown = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True)
+    assert f"last run: failed with this error:\n```\n{error}\n```" in shown.user
+    assert [n.node_id for n in shown.snapshot.nodes if n.run_error_whole] == [3]
+
+    cut = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True, send_values=False)
+    assert "Sale (Dollars)" not in cut.user
+    assert "The run failed with ColumnNotFoundError" in cut.user
+    assert not any(n.run_error_whole for n in cut.snapshot.nodes)
+
+    failed.results.errors = None
+    assert "last run" not in render_prompt_context(linear_flow, [3], surface="explain", run_errors=True).user
+
+
+def test_flow_sent_marks_the_source_when_an_errors_text_went_whole(linear_flow: FlowGraph) -> None:
+    from flowfile_core.ai.assist_stream import flow_sent
+
+    linear_flow.get_node(3).results.errors = "InvalidOperationError: conversion from `str` to `date` failed"
+    whole = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True)
+    sent = flow_sent(whole, name="flow", kind="flow", values=True, kept=(), nodes=[3], flow=linear_flow)
+    assert sent.sources[0]["error"] is True
+    assert [s.get("error") for s in sent.sources[1:]] == [True]
+
+    cut = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True, send_values=False)
+    sent = flow_sent(cut, name="flow", kind="flow", values=False, kept=(), nodes=[3], flow=linear_flow)
+    assert all("error" not in s for s in sent.sources)
 
 
 def test_render_prompt_context_no_lazyframe_collect_on_random_split_upstream(

@@ -70,7 +70,7 @@ from flowfile_core.ai.context import (
     parse_mentions,
     render_prompt_context,
 )
-from flowfile_core.ai.context.builder import _load_prompt
+from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, _load_prompt
 from flowfile_core.ai.context.catalog import CatalogBlock, Near
 from flowfile_core.ai.context.catalog import describe as describe_catalog
 from flowfile_core.ai.context.page import PageBlock, PageContext, describe, describe_tables, mark_named_sources
@@ -385,12 +385,15 @@ def _build_chat_messages(
             mention_text = "@flow"
         else:
             mention_text = ""
+        # Rows already in memory from a run, when values may go; none on-device, whose window is small.
+        samples_mode = "off" if is_local or not values else "regex"
         logger.debug(
-            "chat render_prompt_context flow_id=%s surface=%s selection=%s mentions=%r samples_mode=off",
+            "chat render_prompt_context flow_id=%s surface=%s selection=%s mentions=%r samples_mode=%s",
             body.flow_id,
             prompt_surface,
             body.selected_node_ids,
             mention_text,
+            samples_mode,
         )
         kept = kept_columns(db, flow)
         ctx = render_prompt_context(
@@ -398,7 +401,9 @@ def _build_chat_messages(
             body.selected_node_ids or [],
             surface=prompt_surface,
             mentions=parse_mentions(mention_text) if mention_text else None,
-            samples_mode="off",
+            samples_mode=samples_mode,
+            sample_rows=CONTEXT_SAMPLE_ROWS,
+            run_errors=True,
             # Local model has a small context window; shrink verbose node
             # settings (column/field lists, code bodies) and cap columns so a
             # wide source node can't overflow the window.

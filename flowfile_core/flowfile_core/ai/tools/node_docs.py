@@ -269,7 +269,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "aggregation columns. Don't use 'formula' for this — formulas are row-wise "
         "and cannot collapse rows. Don't use 'pivot' unless the user explicitly "
         "wants a long-to-wide reshape on top. Group keys and aggregations share "
-        "a single `agg_cols` list — group keys are entries with `agg=\"groupby\"`. "
+        'a single `agg_cols` list — group keys are entries with `agg="groupby"`. '
         "Example: "
         '{"groupby_input": {"agg_cols": ['
         '{"old_name": "region", "agg": "groupby"}, '
@@ -369,7 +369,15 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "(single-column) is too narrow but 'python_script' (full sandbox) is "
         "overkill — unless the transform is one expression repeated per column, "
         "which is ``multi_field_formula``. "
-        "The body must end with a returnable LazyFrame / DataFrame. "
+        "Two forms are accepted: "
+        "(1) Snippet form — a single connected input is ``input_df`` (several "
+        "inputs are ``input_df_1``, ``input_df_2``, ... in connection order); "
+        "assign the resulting frame to ``output_df`` (do NOT use ``lf`` or a "
+        "bare ``return``). "
+        "(2) Function form — the code is exactly one plain top-level ``def`` "
+        "(no decorator, not ``async``) with one positional parameter per "
+        "connected input, and it returns the resulting LazyFrame / DataFrame. "
+        "Example: ``output_df = input_df.with_columns(pl.col('amount').cast(pl.Float64))``. "
         "Don't use to issue arbitrary Python — use 'python_script' for that. "
         "Don't use for SQL-shaped joins/aggregations — 'sql_query' is clearer. "
         "1-row dry-run discovers the prospective output schema. "
@@ -397,7 +405,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "use ``cross_join`` instead — `join` will have nothing to "
         "match on and is the wrong tool.** Strategies: left, inner, "
         "right, outer, full, semi, anti — `how` does NOT include "
-        "``\"cross\"`` (the enum is inner/left/right/full/semi/anti/"
+        '``"cross"`` (the enum is inner/left/right/full/semi/anti/'
         "outer; cross/Cartesian goes through the dedicated "
         "``cross_join`` node). Use whenever the user says 'lookup', "
         "'merge', 'attach', 'enrich on column X', or 'combine A with "
@@ -466,8 +474,8 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "the end of a transformation chain. Output is a wide "
         "diagnostic table; not typically connected downstream. Don't "
         "fabricate field values — there's nothing to fill. The LLM "
-        "should announce something like *\"Added an explore_data "
-        "node; you can inspect the data on the canvas\"* and stop. "
+        'should announce something like *"Added an explore_data '
+        'node; you can inspect the data on the canvas"* and stop. '
         "Don't use as a transform — it does not change the data, it "
         "produces a profile artefact."
     ),
@@ -603,7 +611,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "yet. Created internally by editor flows that reserve an id before "
         "attaching settings. The agent has no tool to create one (the generic "
         "'flowfile.graph.add_node' was removed because it confused the model "
-        "into emitting `node_type=\"node\"`); use the typed "
+        'into emitting `node_type="node"`); use the typed '
         "'flowfile.graph.add_<type>' tools instead."
     ),
     "user_defined": (
@@ -1362,13 +1370,7 @@ NODE_AGENT_PAYLOAD_EXAMPLES: Final[dict[str, str]] = {
     # at fill_settings, signalling unambiguously that nothing needs
     # filling. The LLM is encouraged to announce it was added rather
     # than fabricate config.
-    "explore_data": (
-        "{\n"
-        '  "flow_id": 1,\n'
-        '  "node_id": 99,\n'
-        '  "graphic_walker_input": {}\n'
-        "}"
-    ),
+    "explore_data": ("{\n" '  "flow_id": 1,\n' '  "node_id": 99,\n' '  "graphic_walker_input": {}\n' "}"),
     "group_by": (
         "{\n"
         '  "flow_id": 1,\n'
@@ -1470,6 +1472,16 @@ NODE_AGENT_PAYLOAD_EXAMPLES: Final[dict[str, str]] = {
         '  "function": {\n'
         '    "field": {"name": "full_name", "data_type": "String"},\n'
         '    "function": "[first] + \' \' + [last]"\n'
+        "  }\n"
+        "}"
+    ),
+    # JSON Schema of one string field cannot teach the input_df/output_df names.
+    "polars_code": (
+        "{\n"
+        '  "flow_id": 1,\n'
+        '  "node_id": 99,\n'
+        '  "polars_code_input": {\n'
+        '    "polars_code": "output_df = input_df.with_columns(pl.col(\'amount\').cast(pl.Float64))"\n'
         "  }\n"
         "}"
     ),

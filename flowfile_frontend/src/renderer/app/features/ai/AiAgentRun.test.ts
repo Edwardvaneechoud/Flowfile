@@ -146,6 +146,35 @@ describe("AiAgentRun's closing line", () => {
     expect(text(el)).toContain("The filter step keeps the USD rows.");
     expect(el.querySelector(".ai-agent-event--info")).toBeNull();
   });
+
+  it("shows the fallback sentence once when an info event already carries it, and at the bottom otherwise", async () => {
+    const REASON = "The one-step change did not build, so the steps were taken one by one.";
+    const done: AgentEvent = {
+      kind: "complete",
+      payload: { op_count: 2, path: "staged", fallback_reason: REASON, applied: [] },
+      at: 300,
+    };
+    const withInfo = await mountIn(AiAgentRun, {
+      props: {
+        events: [
+          { kind: "started", payload: { path: "one_call" }, at: 100 },
+          { kind: "info", payload: { message: REASON }, at: 200 },
+          done,
+        ],
+      },
+      pinia: createPinia(),
+    });
+    const withoutInfo = await mountIn(AiAgentRun, {
+      props: {
+        events: [{ kind: "started", payload: { path: "one_call" }, at: 100 }, done],
+      },
+      pinia: createPinia(),
+    });
+
+    expect(text(withInfo).split(REASON).length - 1).toBe(1);
+    expect(withInfo.querySelector('[data-testid="agent-run-fallback"]')).toBeNull();
+    expect(text(withoutInfo.querySelector('[data-testid="agent-run-fallback"]'))).toBe(REASON);
+  });
 });
 
 describe("AiAgentRun's tool steps", () => {

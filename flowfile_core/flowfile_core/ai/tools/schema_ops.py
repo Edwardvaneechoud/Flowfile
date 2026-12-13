@@ -60,10 +60,12 @@ SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
     ToolSpec(
         name="flowfile.schema.read_node_preview",
         description=(
-            "Return up to n_rows sample rows from a node's primary output, plus its schema. "
-            "Use sparingly — sample rows can be expensive and may contain user PII. "
-            "Mirrors GET /node?get_data=true. Sample rows are gated by the per-flow "
-            "samples_mode setting; when off, returns schema only."
+            "Return a few sample values per column of a node's primary output (at most 10 rows), plus its "
+            "schema. Use sparingly — sample rows may contain user PII. The values come back under "
+            "'sample_values' as column name -> list of values. Rows are returned only when data values may "
+            "be sent to this model, and only for a step that has already run or a Read from Catalog step "
+            "that reads one catalog table plainly; a step is never run to produce them. Otherwise the reply "
+            "says why there are no rows and returns the schema only."
         ),
         long_description=(
             "Read the schema *and* sample rows from a live node. Use when the "
@@ -74,7 +76,12 @@ SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
             "what you need. Don't use on staged nodes (see 'read_node_schema' "
             "guidance). Sample rows may be redacted to '<<redacted>>' or omitted "
             "entirely depending on the flow's samples_mode; never "
-            "assume a particular value is present."
+            "assume a particular value is present. When a transform step has not "
+            "run yet, read the Read from Catalog step it gets its data from instead: "
+            "that step's table can be previewed without running the flow. Example: "
+            "to choose a date format for a String column, call this on the reader, "
+            "look at 'sample_values' for that column, then write the format that "
+            "matches (for '11/20/2015' that is '%m/%d/%Y')."
         ),
         parameters=_schema(
             properties={

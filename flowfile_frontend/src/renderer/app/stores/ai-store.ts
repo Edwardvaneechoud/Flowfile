@@ -65,6 +65,7 @@ import {
   ANSWER_READING,
   DATA_QUESTION_NOTE,
   DATA_QUESTION_REASON,
+  HANDED_NOTE,
   HANDED_REASON,
   NEW_FLOW_LINE,
   NEW_FLOW_NOT_OPENED,
@@ -98,6 +99,7 @@ export {
   ANSWER_GONE,
   ANSWER_STOPPED,
   DATA_QUESTION_NOTE,
+  HANDED_NOTE,
   isDecisionLine,
   agentEndingLine,
   endingAskedBack,
@@ -1075,10 +1077,8 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
-    const enrichedPrompt = _buildPromotedAgentPrompt(
-      text,
-      opts.dataQuestion ? DATA_QUESTION_NOTE : undefined,
-    );
+    const note = opts.dataQuestion ? DATA_QUESTION_NOTE : opts.handed ? HANDED_NOTE : undefined;
+    const enrichedPrompt = _buildPromotedAgentPrompt(text, note);
     // Auto-promotion always stages; Live runs only from the explicit Agent mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"

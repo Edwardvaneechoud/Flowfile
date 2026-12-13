@@ -33,6 +33,7 @@ here).
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import re
 from collections import deque
@@ -146,7 +147,9 @@ class ColumnSnapshot(BaseModel):
     """A single column in the prompt context.
 
     Carries only what the model actually needs — name and dtype always,
-    sample values only when ``samples_mode != "off"``.
+    sample values only when ``samples_mode != "off"``. ``name_exact`` is
+    false for the rare name that could not be kept whole (see
+    :func:`_sanitize_column_name`), which the model must not write back.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -155,6 +158,7 @@ class ColumnSnapshot(BaseModel):
     data_type: str
     nullable: bool | None = None
     sample: list[str] | None = None
+    name_exact: bool = True
 
 
 class NodeSnapshot(BaseModel):
@@ -169,6 +173,9 @@ class NodeSnapshot(BaseModel):
     schema_columns: list[ColumnSnapshot] | None = None
     schema_status: Literal["known", "unknown"] = "unknown"
     is_pinned: bool = False
+    # The error the node last failed with, as the data rule lets a model read it; whole when it is the run's own text.
+    run_error: str | None = None
+    run_error_whole: bool = False
 
 
 class SubgraphSnapshot(BaseModel):
@@ -215,6 +222,7 @@ def render_prompt_context(
     local: bool = False,
     send_values: bool = True,
     kept_columns: frozenset[str] | set[str] | None = None,
+    run_errors: bool = False,
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -242,6 +250,12 @@ def render_prompt_context(
     no sample rows either, since a column computed from a kept one under
     another name would carry its values. With nothing kept back the defaults
     render exactly as before.
+
+    ``run_errors`` adds, under each node that failed when it last ran with its
+    current settings, the error it failed with
+    (:func:`flowfile_core.ai.data_rule.error_for_model`: whole only when
+    values may go and nothing is kept back, else its exception class), so a
+    chat or an agent run on the flow reads the failure the person sees.
     """
 
     from flowfile_core.ai import data_rule
@@ -268,6 +282,8 @@ def render_prompt_context(
     kept_columns = data_rule.with_derived(graph, kept_columns)
     snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows)
     snapshot = _apply_data_rule(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
+    if run_errors:
+        snapshot = _attach_run_errors(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
     snapshot.samples_mode = samples_mode
 
     rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
@@ -1062,25 +1078,32 @@ def render_user_message(
 
     lines.append(f"Pinned: {sorted(str(n) for n in snapshot.pinned_node_ids)}")
     lines.append(f"Samples mode: {snapshot.samples_mode}")
+    if any(_is_quoted(col) for node in snapshot.nodes for col in node.schema_columns or []):
+        lines.append(QUOTED_NAMES_NOTE)
     lines.append("")
 
+    known = {node.node_id for node in snapshot.nodes if _schema_known(node)}
     for node in snapshot.nodes:
         marker = " (pinned)" if node.is_pinned else ""
         lines.append(f"### {node.name} (id={node.node_id}, type={node.node_type}){marker}")
         if node.settings:
             rendered_settings = _shrink_node_settings(node.settings) if compact_settings else node.settings
             lines.append(f"settings: {_compact_json(rendered_settings)}")
-        if node.schema_status == "unknown" or node.schema_columns is None:
-            lines.append("schema: unknown — upstream node has no predicted schema")
+        if not _schema_known(node):
+            lines.append(_unknown_schema_line(node, snapshot.edges, known))
         else:
             lines.append("schema:")
             for col in node.schema_columns:
-                line = f"  - {col.name}: {col.data_type}"
+                line = f"  - {_shown_column_name(col)}: {col.data_type}"
+                if not col.name_exact:
+                    line += f" {INEXACT_NAME_NOTE}"
                 if col.nullable is False:
                     line += " (not null)"
                 lines.append(line)
                 if col.sample:
                     lines.append(f"      sample: {col.sample}")
+        if node.run_error:
+            lines += ["last run: failed with this error:", "```", node.run_error, "```"]
         lines.append("")
 
     if snapshot.edges:
@@ -1092,6 +1115,29 @@ def render_user_message(
 
 
 # Internals
+
+
+def _schema_known(node: NodeSnapshot) -> bool:
+    return node.schema_status != "unknown" and node.schema_columns is not None
+
+
+def _unknown_schema_line(node: NodeSnapshot, edges: list[tuple[int | str, int | str]], known: set[int | str]) -> str:
+    """The ``schema: unknown`` line of a node, saying whose schema is missing.
+
+    A node that makes its own columns (Polars code, a script) has none until
+    it runs, also when every input's schema is listed. Saying "upstream" for
+    that node sent models to ask for an upstream run that changes nothing, so
+    the line names the inputs whose columns are known. Any other case keeps
+    the upstream wording.
+    """
+    inputs = [source for source, target in edges if target == node.node_id]
+    if inputs and all(source in known for source in inputs):
+        which = "node " + str(inputs[0]) if len(inputs) == 1 else "nodes " + ", ".join(str(i) for i in inputs)
+        return (
+            "schema: unknown — this node's own output columns are known once it runs. "
+            f"Its input columns are known: they are listed under {which} above."
+        )
+    return "schema: unknown — upstream node has no predicted schema"
 
 
 def _coerce_to_list(node_ids: list[int | str] | int | str) -> list[int | str]:
@@ -1146,6 +1192,41 @@ def _attach_samples(
         new_cols = _attach_samples_to_columns(node_snapshot.schema_columns, scrubbed_rows)
         enriched.append(node_snapshot.model_copy(update={"schema_columns": new_cols}))
     return snapshot.model_copy(update={"nodes": enriched})
+
+
+def _attach_run_errors(
+    snapshot: SubgraphSnapshot,
+    graph: FlowGraph,
+    *,
+    send_values: bool,
+    kept_columns: frozenset[str] | set[str],
+) -> SubgraphSnapshot:
+    """Each node of the snapshot with the error it last failed with, under the data rule.
+
+    The error is the node's own (``results.errors``), which a change to its
+    settings or its inputs clears, so a failure the person has since fixed is
+    never shown. Its text can quote cells: it goes whole only when values may
+    go, on this request and on this server, and no column is kept back, else
+    as its exception class alone; either way cut to ``RUN_ERROR_CHARS``.
+    """
+    from flowfile_core.ai import data_rule
+
+    values = send_values and send_data_allowed()
+    nodes: list[NodeSnapshot] = []
+    for node_snapshot in snapshot.nodes:
+        node = graph.get_node(node_snapshot.node_id)
+        error = getattr(getattr(node, "results", None), "errors", None)
+        error = error.strip() if isinstance(error, str) else ""
+        if not error:
+            nodes.append(node_snapshot)
+            continue
+        shown = data_rule.error_for_model(error, values, kept_columns)
+        update = {
+            "run_error": data_rule.without_names(shown, kept_columns)[:RUN_ERROR_CHARS],
+            "run_error_whole": shown == error,
+        }
+        nodes.append(node_snapshot.model_copy(update=update))
+    return snapshot.model_copy(update={"nodes": nodes})
 
 
 def _apply_data_rule(
@@ -1261,11 +1342,18 @@ def _safe_get_sample_data(node: FlowNode, n: int) -> list[dict[str, Any]] | None
     any node whose ``_function`` calls ``.collect()`` (e.g.
     ``random_split``) or trains a model (``train_model``). The
     contract is "cached only".
+
+    Cached means in this process's memory. ``None`` too for a node whose
+    rows the preview endpoint would read from the compute backend or
+    collect: a sink (it previews its input, which is in the context
+    itself), a node with named outputs, and a node whose sample has not
+    been read yet (``is_loaded`` on its generator). A prompt is built on
+    every chat and agent request, so it may not wait on a worker.
     """
 
     getter = getattr(node, "get_table_example", None)
     has_run = bool(getattr(getattr(node, "node_stats", None), "has_run_with_current_setup", False))
-    if not callable(getter) or not has_run:
+    if not callable(getter) or not has_run or not _sample_in_memory(node):
         return None
     try:
         example = getter(True)
@@ -1280,26 +1368,48 @@ def _safe_get_sample_data(node: FlowNode, n: int) -> list[dict[str, Any]] | None
     return list(rows)[:n] if n > 0 else []
 
 
+RUN_ERROR_CHARS = 1500
+# Rows of cached sample data a flow's context shows per node when values may go.
+CONTEXT_SAMPLE_ROWS = 3
+
+
+def _sample_in_memory(node: FlowNode) -> bool:
+    """Whether the node's preview rows can be read without the compute backend and without a collect."""
+    if getattr(getattr(node, "node_template", None), "node_group", None) == "output":
+        return False
+    if getattr(node, "_named_outputs", None):
+        return False
+    generator = getattr(getattr(node, "results", None), "example_data_generator", None)
+    if generator is None:
+        return False
+    loaded = getattr(generator, "is_loaded", None)
+    return loaded() if callable(loaded) else True
+
+
 _COLUMN_NAME_MAX_LEN = 128
-# Unicode-aware: ``\w`` matches letters/digits/underscore across scripts,
-# so non-ASCII column names (e.g. ``café``, ``顧客``) survive intact while
-# punctuation that could carry prompt-injection payloads still gets ``?``-d.
-_COLUMN_NAME_SAFE_RE = re.compile(r"[^\w\-. ]", re.UNICODE)
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# A name written bare in the prompt: word characters, ``-`` and ``.``, single spaces between them.
+_PLAIN_COLUMN_NAME_RE = re.compile(r"[\w\-.]+(?: [\w\-.]+)*")
+QUOTED_NAMES_NOTE = 'Column names in "double quotes" are exact: write the text inside the quotes, without the quotes.'
+INEXACT_NAME_NOTE = "(name not shown exactly: do not reference this column by name)"
 
 
 def _sanitize_column_name(raw: str) -> str:
-    """Sanitize a column name for safe inclusion in LLM prompts.
+    """The column name as the prompt carries it.
 
-    * Strips control characters.
-    * Replaces characters outside ``[\\w\\-. ]`` (Unicode-aware) with ``?``.
-    * Caps length at 128.
-    * Prefixes with ``~`` when the value was modified so the model sees
-      the column came from an untrusted source.
+    A name is kept character for character, punctuation included
+    (``Sale (Dollars)``, ``Invoice/Item Number``): the model writes names back
+    into settings and code, so any substitution makes it reference a column
+    that does not exist. Only what cannot sit on one prompt line is taken out:
+    control characters and line separators are removed and the name is cut at
+    128 characters. A name changed that way is prefixed with ``~`` and is no
+    longer the column's name (:attr:`ColumnSnapshot.name_exact`).
+
+    The name is untrusted text; :func:`_shown_column_name` writes one holding
+    anything but plain characters as a JSON string, so its ends are
+    unambiguous on the line.
     """
-    cleaned = _CONTROL_CHAR_RE.sub("", raw)
-    cleaned = _COLUMN_NAME_SAFE_RE.sub("?", cleaned)
-    cleaned = cleaned[:_COLUMN_NAME_MAX_LEN]
+    cleaned = _CONTROL_CHAR_RE.sub("", raw)[:_COLUMN_NAME_MAX_LEN]
     if cleaned != raw:
         logger.info(
             "sanitized column name for LLM context",
@@ -1309,23 +1419,36 @@ def _sanitize_column_name(raw: str) -> str:
     return cleaned
 
 
+def _is_quoted(column: ColumnSnapshot) -> bool:
+    return column.name_exact and _PLAIN_COLUMN_NAME_RE.fullmatch(column.name) is None
+
+
+def _shown_column_name(column: ColumnSnapshot) -> str:
+    """A column's name on its schema line: bare when plain, else a JSON string holding the exact name."""
+    return json.dumps(column.name, ensure_ascii=False) if _is_quoted(column) else column.name
+
+
 def _column_snapshot(column: FlowfileColumn) -> ColumnSnapshot:
     nullable = None
     empty = getattr(column, "number_of_empty_values", None)
     if isinstance(empty, int) and empty == 0:
         nullable = False
     raw_name = getattr(column, "column_name", "?")
+    name = _sanitize_column_name(raw_name)
     return ColumnSnapshot(
-        name=_sanitize_column_name(raw_name),
+        name=name,
         data_type=getattr(column, "data_type", "Unknown"),
         nullable=nullable,
+        name_exact=name == raw_name,
     )
 
 
 def _attach_samples_to_columns(columns: list[ColumnSnapshot], rows: list[dict[str, Any]]) -> list[ColumnSnapshot]:
+    """Each column with its values from ``rows``, whose keys are the columns' real names."""
+    shown = [{_sanitize_column_name(str(key)): value for key, value in row.items()} for row in rows]
     out: list[ColumnSnapshot] = []
     for col in columns:
-        values = [_stringify(row.get(col.name)) for row in rows if col.name in row]
+        values = [_stringify(row.get(col.name)) for row in shown if col.name in row]
         out.append(col.model_copy(update={"sample": values or None}))
     return out
 

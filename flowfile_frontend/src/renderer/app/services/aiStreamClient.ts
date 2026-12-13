@@ -855,7 +855,8 @@ export interface RouteResponseBody {
    * banner doesn't render it. */
   latencyMs: number;
   /** With "ask": the message changes the data answer just given, or only makes sense with the
-   * conversation before it; with kind "build", it asks to build what the conversation described. */
+   * conversation before it. With "agent": core says it only with no flow open, for a build of what
+   * the conversation described, which then takes that conversation and its tables into the new flow. */
   follow: boolean;
   /** With "ask": the message asks what a table or file in view holds as a whole. */
   profile: boolean;
@@ -918,7 +919,7 @@ export const routeMessage = async (
     confidence: raw.confidence,
     reason: raw.reason,
     latencyMs: raw.latency_ms,
-    follow: raw.verdict === "ask" && raw.follow === true,
+    follow: (raw.verdict === "ask" || raw.verdict === "agent") && raw.follow === true,
     profile: raw.verdict === "ask" && raw.profile === true,
     // a core from before the field: an ask is a data question
     dataQuestion: raw.data_question ?? raw.verdict === "ask",

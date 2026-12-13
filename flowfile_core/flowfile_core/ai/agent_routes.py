@@ -669,13 +669,15 @@ async def agent_start(
         )
 
     snapshot = sessions.capture_graph_snapshot(flow)
+    values = may_send_values(body.send_values, provider)
     session_kwargs = {
         "flow_id": body.flow_id,
         "user_id": current_user.id,
         "user_prompt": body.prompt,
         "surface": body.surface,
-        "samples_mode": body.samples_mode,
-        "send_values": may_send_values(body.send_values, provider),
+        # rows a run left in memory go with the flow's context whenever values may go
+        "samples_mode": "regex" if values else body.samples_mode,
+        "send_values": values,
         "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
         "provider_name": provider.name,
         "model_name": body.model,

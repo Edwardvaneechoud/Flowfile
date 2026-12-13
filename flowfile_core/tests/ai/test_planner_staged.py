@@ -2774,6 +2774,30 @@ def test_question_only_plan_no_nudge_terminates() -> None:
     assert sess.status == "completed"
 
 
+def test_a_plan_that_names_no_operation_is_not_nudged() -> None:
+    """A model that finds nothing safe to change may number that finding as its one step. No op can tick it, so
+    declining with ``op_kind="other"`` ends the run instead of being told twice that the plan is not finished."""
+    flow = _make_flow()
+    sess = _make_session(flow)
+    sess.stage = "plan"
+    plan_md = _proposed_changes(
+        "No node change — stop rather than edit polars_code#2, because the column name cannot be verified."
+    )
+    provider = _ScriptedProvider(
+        [
+            _emit_plan_step(plan_md),
+            _classify_other(1),
+            _stall("I can't safely change polars_code#2."),
+        ]
+    )
+    events = asyncio.run(
+        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
+    )
+    assert len(sess.plan_steps) == 1
+    assert len(_nudge_events(events)) == 0
+    assert sess.status == "completed"
+
+
 def test_prework_clarifying_question_awaiting_no_nudge() -> None:
     """A genuine pre-work clarifying question (nothing staged/applied yet)
     reaches ``awaiting_user_input`` and is NOT nudged, even with pending
