@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-// The panel of a flow published on the hub: its versions as the hub lists them, the newest picked, Open emitting the
-// picked version, and the hub's refusal shown when the versions cannot be read.
-import { defineComponent, h, ref } from "vue";
+// The line of a flow published on the hub: its versions as the hub lists them in a pick, the newest picked, Open
+// emitting the picked version, and the hub's refusal shown when the versions cannot be read.
+import { defineComponent, h, ref, type FunctionalComponent } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { flow, ns } from "../../__fixtures__/catalogTree";
 import { useCatalogStore } from "../../stores/catalog-store";
-import { mountIn, settle, text } from "../../__fixtures__/mount";
+import { element, mountIn, settle, text } from "../../__fixtures__/mount";
 
 const mocks = vi.hoisted(() => ({ listHubFlowVersions: vi.fn() }));
 
@@ -14,6 +14,28 @@ vi.mock("../../services/axios.config", () => ({ default: {} }));
 vi.mock("../../api/hubFlows.api", () => ({ listHubFlowVersions: mocks.listHubFlowVersions }));
 
 import HubFlowDetailPanel from "./HubFlowDetailPanel.vue";
+
+// The pick as a div whose `pick` event stands for choosing an option.
+const selectStub: FunctionalComponent = (_, { attrs, slots }) =>
+  h(
+    "div",
+    {
+      ...attrs,
+      "data-value": attrs.modelValue,
+      onPick: (event: CustomEvent) =>
+        (attrs["onUpdate:modelValue"] as ((value: unknown) => void) | undefined)?.(event.detail),
+    },
+    slots.default?.(),
+  );
+selectStub.inheritAttrs = false;
+const stubs = { "el-select": selectStub, "el-option": element("div") };
+
+const options = (host: HTMLElement) =>
+  Array.from(host.querySelectorAll("[data-testid^='hub-flow-version-']")).map(text);
+const pick = (host: HTMLElement, version: number) =>
+  host
+    .querySelector("[data-testid='hub-flow-version']")!
+    .dispatchEvent(new CustomEvent("pick", { detail: version }));
 
 const hubFlow = flow({
   id: -20,
@@ -44,7 +66,7 @@ const versions = [
 ];
 
 describe("HubFlowDetailPanel", () => {
-  it("lists the versions newest first, picks the newest, and Open emits the picked one", async () => {
+  it("offers the versions newest first, picks the newest, and Open emits the picked one", async () => {
     mocks.listHubFlowVersions.mockResolvedValue(versions);
     const opened = vi.fn();
     const pinia = createPinia();
@@ -60,24 +82,25 @@ describe("HubFlowDetailPanel", () => {
     const host = await mountIn(HubFlowDetailPanel, {
       pinia,
       props: { flow: hubFlow, onOpen: opened },
+      stubs,
     });
 
     expect(mocks.listHubFlowVersions).toHaveBeenCalledWith("u-1");
     expect(text(host.querySelector("[data-testid='hub-flow-home']"))).toBe(
       "On Acme Data, in main.default",
     );
-    const rows = Array.from(host.querySelectorAll("[data-testid='hub-flow-versions'] li"));
-    expect(rows.map((row) => row.querySelector(".version-number")?.textContent)).toEqual([
-      "v2",
-      "v1",
-    ]);
-    expect(rows[0].classList.contains("selected")).toBe(true);
-    expect(text(rows[0])).toContain("ana");
+    const offered = options(host);
+    expect(offered.map((label) => label.split(" ")[0])).toEqual(["v2", "v1"]);
+    expect(offered[0]).toContain("ana");
+    expect(offered[0]).toContain("fix");
+    expect(host.querySelector("[data-testid='hub-flow-version']")?.getAttribute("data-value")).toBe(
+      "2",
+    );
 
     (host.querySelector("[data-testid='hub-flow-open']") as HTMLButtonElement).click();
     expect(opened).toHaveBeenCalledWith(2);
 
-    (rows[1] as HTMLElement).click();
+    pick(host, 1);
     await settle();
     (host.querySelector("[data-testid='hub-flow-open']") as HTMLButtonElement).click();
     expect(opened).toHaveBeenLastCalledWith(1);
@@ -94,7 +117,7 @@ describe("HubFlowDetailPanel", () => {
     setActivePinia(pinia);
     const host = await mountIn(
       defineComponent(() => () => h(HubFlowDetailPanel, { flow: shown.value, onOpen: opened })),
-      { pinia },
+      { pinia, stubs },
     );
 
     shown.value = { ...hubFlow, id: -21, flow_uuid: "u-2" };
@@ -104,8 +127,7 @@ describe("HubFlowDetailPanel", () => {
     answers["u-1"](versions);
     await settle();
 
-    const rows = Array.from(host.querySelectorAll("[data-testid='hub-flow-versions'] li"));
-    expect(rows.map((row) => row.querySelector(".version-number")?.textContent)).toEqual(["v5"]);
+    expect(options(host).map((label) => label.split(" ")[0])).toEqual(["v5"]);
     (host.querySelector("[data-testid='hub-flow-open']") as HTMLButtonElement).click();
     expect(opened).toHaveBeenCalledWith(5);
   });
@@ -116,7 +138,11 @@ describe("HubFlowDetailPanel", () => {
     });
     const pinia = createPinia();
     setActivePinia(pinia);
-    const host = await mountIn(HubFlowDetailPanel, { pinia, props: { flow: hubFlow } });
+    const host = await mountIn(HubFlowDetailPanel, {
+      pinia,
+      props: { flow: hubFlow },
+      stubs,
+    });
 
     expect(text(host.querySelector("[data-testid='hub-flow-error']"))).toBe(
       "Connect to a hub first (Compute → Hub).",
