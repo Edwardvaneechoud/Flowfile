@@ -14,6 +14,8 @@ export const none: HubConnection = {
   joined: false,
   server_name: null,
   organisation_storage: null,
+  editing: null,
+  editing_kind: null,
 };
 
 /** A desktop signed in to its hub. */
