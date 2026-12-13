@@ -52,7 +52,7 @@ const TEMPLATE_SINK =
   /(?:\bv-html|\s(?:v-bind)?:(?:innerHTML|srcdoc)(?:\.prop)?|\s\.(?:innerHTML|srcdoc))=(?:"([^"]*)"|'([^']*)')/g;
 const SCRIPT_SINK =
   /[\w$.]*\.(?:innerHTML|outerHTML|srcdoc)\s*\+?=(?!=)[^;\n]*|[\w$.]*\.insertAdjacentHTML\([^;\n]*|\bdocument\.write(?:ln)?\([^;\n]*/g;
-const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi;
+const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script\b[^>]*>/gi;
 
 const outside = (text: string, blocks: RegExpMatchArray[]): string => {
   let rest = "";
