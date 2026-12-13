@@ -40,6 +40,7 @@ from flowfile_core.flowfile.flow_node.executor import (
     NodeExecutor,
     hints_for,
     is_narrow_transform,
+    is_rescannable_scan,
 )
 from flowfile_core.configs.node_store.nodes import get_all_standard_nodes
 from flowfile_core.schemas import input_schema, schemas, transform_schema
@@ -48,7 +49,10 @@ from shared import compute_protocol
 from shared.compute_protocol import WorkerLocation
 from shared.storage_config import storage
 from tests.conftest import Call, closed_url, protocol_states, spy
+from types import SimpleNamespace
 from typing import Literal
+
+import polars as pl
 
 
 def _find_parent_directory(target_dir_name: str) -> Path:
@@ -609,6 +613,83 @@ class TestHintsByNodeType:
         assert hints_for(remote.get_node(2), remote.execution_context, False) == hints_for(
             local.get_node(2), local.execution_context, False
         )
+
+
+def _read_with_two_sorts(tmp_path: Path, file_type: str, flow_id: int) -> FlowGraph:
+    """A read (node 1) of a ``file_type`` file, sorted twice (nodes 2 and 3), so two stored results execute it."""
+    frame = pl.DataFrame({"id": [3, 1, 2], "val": ["c", "a", "b"]})
+    path = tmp_path / f"rows.{file_type}"
+    frame.write_parquet(path) if file_type == "parquet" else frame.write_csv(path)
+    graph = create_graph(flow_id=flow_id)
+    add_node_promise(graph, "read", node_id=1)
+    graph.add_read(
+        input_schema.NodeRead(
+            flow_id=flow_id,
+            node_id=1,
+            received_file=input_schema.ReceivedTable(name=path.name, path=str(path), file_type=file_type),
+        )
+    )
+    add_sort(graph, node_id=2, depending_on_id=1, column="id")
+    add_sort(graph, node_id=3, depending_on_id=1, column="val")
+    return graph
+
+
+class TestRescannableScans:
+    """A scan of stored files stays deferred however many plans execute it; other reads are still stored."""
+
+    def test_a_parquet_read_two_plans_execute_stays_deferred(self, tmp_path):
+        graph = _read_with_two_sorts(tmp_path, "parquet", flow_id=51)
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=False)
+
+        assert hints == SubmitHints(must_materialise=False, wide=False, fanout=2, preview_rows=100)
+        assert not worker_stores(hints)
+        assert not _materialise(hints), "the worker's copy of the policy agrees"
+
+    def test_a_csv_read_two_plans_execute_is_still_stored(self, tmp_path):
+        graph = _read_with_two_sorts(tmp_path, "csv", flow_id=52)
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=False)
+
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=2, preview_rows=100)
+        assert worker_stores(hints)
+
+    @pytest.mark.parametrize(
+        "setting, rescannable",
+        [
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3), True),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, source="hub", catalog_full_table_name="c.s.t"), True),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, sql_query="select * from t"), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, cdc_mode="since_last_run"), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, is_virtual_optimized=True), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, is_virtual_optimized=False), False),
+        ],
+        ids=["table", "hub table", "sql", "change read", "optimized virtual", "virtual"],
+    )
+    def test_a_catalog_reader_is_a_scan_only_when_it_reads_one_stored_table(self, setting, rescannable):
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is rescannable
+
+    @pytest.mark.parametrize(
+        "file_format, cdc_mode, rescannable",
+        [
+            ("parquet", "off", True),
+            ("delta", "off", True),
+            ("iceberg", "off", True),
+            ("delta", "since_version", False),
+            ("csv", "off", False),
+            ("json", "off", False),
+        ],
+    )
+    def test_a_cloud_read_is_a_scan_for_columnar_formats(self, file_format, cdc_mode, rescannable):
+        cloud = SimpleNamespace(file_format=file_format, cdc_mode=cdc_mode)
+        setting = input_schema.NodeCloudStorageReader.model_construct(cloud_storage_settings=cloud)
+
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is rescannable
+
+    def test_a_database_reader_is_no_scan(self):
+        setting = input_schema.NodeDatabaseReader.model_construct()
+
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is False
 
 
 def create_graph_with_csv_read(tmp_path: Path, flow_id: int, execution_mode: ExecutionModeLit,

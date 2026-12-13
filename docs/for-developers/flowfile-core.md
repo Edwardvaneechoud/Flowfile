@@ -438,7 +438,7 @@ In Performance mode every node runs on every run unless it is a cached node whos
 | Hint | Value |
 |---|---|
 | `must_materialise` | `cache_results` is on and the node is not one of the `IN_CORE_NODE_TYPES` (`output`, `api_response`, `flow_output`, `run_flow`); or the node reads an input that crossed from another backend, whatever its type, so no result refers to the exchange store once the run removes its prefix |
-| `wide` | the node is not a narrow transform (`is_narrow_transform`) and not one of the `IN_CORE_NODE_TYPES` |
+| `wide` | the node is not a narrow transform (`is_narrow_transform`), not a scan of stored files (`is_rescannable_scan`: a Parquet or IPC read, a cloud read of Parquet, Delta or Iceberg, a catalog read of one stored table, none of them a change read) and not one of the `IN_CORE_NODE_TYPES`; a scan stays deferred since each plan that executes it pushes its own limit, filter and columns into it |
 | `fanout` | how many distinct plans among the nodes the run executes execute the result (`execute_node(running=)`: the execution plan's nodes less those already skipped; every consumer when no run is named; none for the node a single-node fetch runs): a consumer that collects (a writer, an operation, a stored result) counts once, a deferred one passes on its own fan-out; the worker stores a wide result with `fanout > 1` in either mode |
 | `preview_rows` | the context's `preview_rows`: 100 in Development mode, `None` in Performance mode, except for a `cache_results` node, which keeps a 100-row preview in every mode; always `None` for the `IN_CORE_NODE_TYPES` |
 

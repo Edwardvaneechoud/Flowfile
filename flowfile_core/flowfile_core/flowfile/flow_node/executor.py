@@ -68,6 +68,33 @@ def is_narrow_transform(node: FlowNode) -> bool:
     return node.node_default is not None and node.node_default.transform_type == "narrow"
 
 
+RESCANNABLE_FILE_TYPES = frozenset({"parquet", "ipc"})
+RESCANNABLE_CLOUD_FORMATS = frozenset({"parquet", "delta", "iceberg"})
+
+
+def is_rescannable_scan(node: FlowNode) -> bool:
+    """Whether ``node``'s plan is a scan of stored files that each consumer can run again for less than storing it.
+
+    Every plan that executes such a scan pushes its own slice, filter and columns into it, so storing the whole scan
+    for two consumers costs a full read and a write where each consumer would read only what it needs. A Delta scan
+    lists its files when the plan is built, so two consumers read the same version even if the run writes the table.
+    It holds for a ``read`` of Parquet or IPC, a ``cloud_storage_reader`` of Parquet, Delta or Iceberg that is not a
+    change read, and a ``catalog_reader`` of one stored table read whole: not SQL, not a change read, not a virtual
+    table, whose plan is whatever its producer does. A database, API or stream reader is not one: reading it again
+    costs the source and may answer other rows, and neither is a CSV, JSON or Excel read, whose limit does not reach
+    the file.
+    """
+    setting = node.setting_input
+    if isinstance(setting, input_schema.NodeRead):
+        return setting.received_file.file_type in RESCANNABLE_FILE_TYPES
+    if isinstance(setting, input_schema.NodeCloudStorageReader):
+        cloud = setting.cloud_storage_settings
+        return cloud.file_format in RESCANNABLE_CLOUD_FORMATS and cloud.cdc_mode == "off"
+    if isinstance(setting, input_schema.NodeCatalogReader):
+        return not setting.sql_query and setting.cdc_mode == "off" and setting.is_virtual_optimized is None
+    return False
+
+
 def _runs_its_inputs(node: FlowNode) -> bool:
     """Whether executing ``node`` runs its inputs' plans itself rather than composing its plan on them."""
     return (
@@ -88,7 +115,7 @@ def hints_for(
     - ``must_materialise``: a ``cache_results`` node outside ``IN_CORE_NODE_TYPES``, or any node reading an input
       that crossed from another backend (``_boundary_inputs``), so no result refers to the exchange prefix once the
       run removes it.
-    - ``wide``: neither ``is_narrow_transform`` nor in ``IN_CORE_NODE_TYPES``.
+    - ``wide``: neither ``is_narrow_transform``, ``is_rescannable_scan`` nor in ``IN_CORE_NODE_TYPES``.
     - ``fanout``: how many distinct plans this run executes the result in, so the worker stores a wide result only
       when more than one would otherwise compute it again. Counted over the consumers among *running*, the ids of the
       nodes this run executes (every consumer when *running* is ``None``): a consumer that collects counts as one, a
@@ -131,7 +158,7 @@ def hints_for(
         )
         known[current.node_id] = SubmitHints(
             must_materialise=(caches and not in_core) or bool(current._boundary_inputs),
-            wide=not in_core and not is_narrow_transform(current),
+            wide=not in_core and not is_narrow_transform(current) and not is_rescannable_scan(current),
             fanout=fanout,
             preview_rows=preview_rows,
         )
