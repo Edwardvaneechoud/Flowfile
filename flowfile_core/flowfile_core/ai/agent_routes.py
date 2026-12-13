@@ -96,6 +96,7 @@ router = APIRouter()
 # A run offers at most this many catalog tables, so no more ids are kept.
 MAX_TABLE_IDS = AGENT_MAX_TABLES
 
+
 class AgentStartRequest(BaseModel):
     """Body for ``POST /ai/agent/start``."""
 
