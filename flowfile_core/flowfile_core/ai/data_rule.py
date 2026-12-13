@@ -110,7 +110,8 @@ _PYTHON_LITERAL = re.compile(
     r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _LINE_BREAK = re.compile(rb"\r\n|\r|\n")
-_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)\b")
+_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)")
+_WORD_CHAR = re.compile(r"\w")
 _CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
     (PolarsCodeInput, "polars_code", "python"),
     (PythonScriptInput, "code", "python"),
@@ -233,7 +234,9 @@ def exception_kind(error: str) -> str | None:
     import polars.exceptions
 
     match = _EXCEPTION.match(error)
-    return match.group(1) if match and isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+    if not match or _WORD_CHAR.match(error, match.end()):
+        return None
+    return match.group(1) if isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
 
 
 def error_for_model(error: str, values: bool, kept: Iterable[str] = ()) -> str:

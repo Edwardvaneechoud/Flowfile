@@ -52,15 +52,24 @@ const TEMPLATE_SINK =
   /(?:\bv-html|\s(?:v-bind)?:(?:innerHTML|srcdoc)(?:\.prop)?|\s\.(?:innerHTML|srcdoc))=(?:"([^"]*)"|'([^']*)')/g;
 const SCRIPT_SINK =
   /[\w$.]*\.(?:innerHTML|outerHTML|srcdoc)\s*\+?=(?!=)[^;\n]*|[\w$.]*\.insertAdjacentHTML\([^;\n]*|\bdocument\.write(?:ln)?\([^;\n]*/g;
-const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script>/g;
+const SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi;
+
+const outside = (text: string, blocks: RegExpMatchArray[]): string => {
+  let rest = "";
+  let from = 0;
+  for (const m of blocks) {
+    rest += text.slice(from, m.index);
+    from = (m.index ?? 0) + m[0].length;
+  }
+  return rest + text.slice(from);
+};
 
 const sinksIn = (path: string): string[] => {
   const text = readFileSync(path, "utf8");
   const file = relative(RENDERER_DIR, path);
-  const script = path.endsWith(".vue")
-    ? [...text.matchAll(SCRIPT_BLOCK)].map((m) => m[1]).join("\n")
-    : text;
-  const template = path.endsWith(".vue") ? text.replace(SCRIPT_BLOCK, "") : "";
+  const blocks = path.endsWith(".vue") ? [...text.matchAll(SCRIPT_BLOCK)] : [];
+  const script = path.endsWith(".vue") ? blocks.map((m) => m[1]).join("\n") : text;
+  const template = path.endsWith(".vue") ? outside(text, blocks) : "";
   return [
     ...[...template.matchAll(TEMPLATE_SINK)].map((m) => `${file}|${m[1] ?? m[2]}`),
     ...[...script.matchAll(SCRIPT_SINK)].map((m) => `${file}|${m[0].trim()}`),
