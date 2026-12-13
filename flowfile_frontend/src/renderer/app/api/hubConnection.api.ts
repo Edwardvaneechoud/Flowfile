@@ -25,6 +25,9 @@ export interface HubConnection {
   organisation_storage: string | null;
   /** Whether this machine may sign in to a hub through the system browser (not on a multi-user server). */
   browser_sign_in?: boolean;
+  /** On a joined server, what this person's editor works on: their open project's branch, else the hub's live flows. */
+  editing?: string | null;
+  editing_kind?: "branch" | "live" | null;
 }
 
 export interface HubConnectInput {

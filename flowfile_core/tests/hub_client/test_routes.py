@@ -5,6 +5,8 @@ No hub state answers 401 here: the frontend reads a 401 as its own expired sessi
 
 import json
 import socket
+import subprocess
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,9 +19,12 @@ from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.backends.worker import WorkerBackend
 from flowfile_core.flowfile.flow_data_engine.subprocess_operations import handshake
 from flowfile_core.hub_client import node_tokens, session
+from flowfile_core.project.service import project_sync
 from flowfile_core.routes import compute_backends as compute_backends_routes
 from flowfile_core.secret_manager.secret_manager import encrypt_secret
 from shared._version import get_version
+from shared.server_extension import Identity
+from shared.tests import toy_server_extension
 from tests.hub_client.conftest import HUB_URL, INFO, compute_node
 
 CONNECT = {"hub_url": HUB_URL, "username": "ana", "password": "s3cret", "device_name": "ana-laptop"}
@@ -159,6 +164,66 @@ def test_a_hub_that_stopped_answering_still_reports_the_connection(api, hub):
     assert body["error"]
     assert body["account"] == "ana"
     assert body["org_name"] is None and body["hub_version"] is None
+
+
+def _joined_server(monkeypatch, **words) -> None:
+    own = Identity(name="team", url=HUB_URL, issuer=None, joined=True)
+    toy_server_extension.use(monkeypatch, SimpleNamespace(identity=lambda: own, **words))
+
+
+def _project_on(monkeypatch, tmp_path, branch: str | None) -> None:
+    """The person has a project open in a repo on ``branch``, or on a detached HEAD for ``None``."""
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q", "-b", branch or "main"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+    if branch is None:
+        subprocess.run([*git, "checkout", "-q", "--detach"], check=True)
+    monkeypatch.setattr(project_sync, "get_active_project", lambda user_id: SimpleNamespace(root=tmp_path))
+
+
+def test_on_a_joined_server_a_person_with_no_project_open_edits_the_hubs_own_flows(api, hub, monkeypatch):
+    _joined_server(monkeypatch)
+    monkeypatch.setattr(project_sync, "get_active_project", lambda user_id: None)
+
+    body = api.get("/hub_client/connection").json()
+
+    assert (body["joined"], body["editing"], body["editing_kind"]) == (True, "Live", "live")
+
+
+def test_the_server_extension_names_the_hubs_own_flows(api, hub, monkeypatch):
+    _joined_server(monkeypatch, editing_live="Production")
+    monkeypatch.setattr(project_sync, "get_active_project", lambda user_id: None)
+
+    body = api.get("/hub_client/connection").json()
+
+    assert (body["editing"], body["editing_kind"]) == ("Production", "live")
+
+
+def test_on_a_joined_server_a_person_with_a_project_open_edits_its_branch(api, hub, monkeypatch, tmp_path):
+    _joined_server(monkeypatch, editing_live="Production")
+    _project_on(monkeypatch, tmp_path, "feature/sales")
+
+    body = api.get("/hub_client/connection").json()
+
+    assert (body["editing"], body["editing_kind"]) == ("feature/sales", "branch")
+
+
+def test_a_project_on_no_branch_says_nothing_of_what_is_edited(api, hub, monkeypatch, tmp_path):
+    _joined_server(monkeypatch)
+    _project_on(monkeypatch, tmp_path, None)
+
+    body = api.get("/hub_client/connection").json()
+
+    assert (body["editing"], body["editing_kind"]) == (None, None)
+
+
+def test_off_a_joined_server_nothing_says_what_is_edited(api, hub, monkeypatch, tmp_path):
+    _project_on(monkeypatch, tmp_path, "feature/sales")
+    api.post("/hub_client/connection", json=CONNECT)
+
+    body = api.get("/hub_client/connection").json()
+
+    assert (body["connected"], body["joined"], body["editing"], body["editing_kind"]) == (True, False, None, None)
 
 
 def test_without_a_device_name_the_hostname_is_registered(api, hub):
