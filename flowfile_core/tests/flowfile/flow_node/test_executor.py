@@ -615,12 +615,12 @@ class TestHintsByNodeType:
         )
 
 
-def _read_with_two_sorts(tmp_path: Path, file_type: str, flow_id: int) -> FlowGraph:
-    """A read (node 1) of a ``file_type`` file, sorted twice (nodes 2 and 3), so two stored results execute it."""
+def _read_with_two_operations(tmp_path: Path, file_type: str, flow_id: int, execution_mode: ExecutionModeLit) -> FlowGraph:
+    """A read (node 1) of a ``file_type`` file under two Polars Code nodes (2 and 3), two plans that execute it."""
     frame = pl.DataFrame({"id": [3, 1, 2], "val": ["c", "a", "b"]})
     path = tmp_path / f"rows.{file_type}"
     frame.write_parquet(path) if file_type == "parquet" else frame.write_csv(path)
-    graph = create_graph(flow_id=flow_id)
+    graph = create_graph(execution_mode=execution_mode, flow_id=flow_id)
     add_node_promise(graph, "read", node_id=1)
     graph.add_read(
         input_schema.NodeRead(
@@ -629,29 +629,37 @@ def _read_with_two_sorts(tmp_path: Path, file_type: str, flow_id: int) -> FlowGr
             received_file=input_schema.ReceivedTable(name=path.name, path=str(path), file_type=file_type),
         )
     )
-    add_sort(graph, node_id=2, depending_on_id=1, column="id")
-    add_sort(graph, node_id=3, depending_on_id=1, column="val")
+    add_polars_code(graph, 2, 1, "output_df = input_df.head(1)")
+    add_polars_code(graph, 3, 1, "output_df = input_df.head(2)")
     return graph
 
 
 class TestRescannableScans:
-    """A scan of stored files stays deferred however many plans execute it; other reads are still stored."""
+    """A scan of stored files is stored for its preview only; other reads are also stored for their consumers."""
 
-    def test_a_parquet_read_two_plans_execute_stays_deferred(self, tmp_path):
-        graph = _read_with_two_sorts(tmp_path, "parquet", flow_id=51)
+    def test_a_parquet_read_two_plans_execute_stays_deferred_in_performance_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "parquet", 51, "Performance")
 
-        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=False)
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
 
-        assert hints == SubmitHints(must_materialise=False, wide=False, fanout=2, preview_rows=100)
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=1, preview_rows=None)
         assert not worker_stores(hints)
         assert not _materialise(hints), "the worker's copy of the policy agrees"
 
-    def test_a_csv_read_two_plans_execute_is_still_stored(self, tmp_path):
-        graph = _read_with_two_sorts(tmp_path, "csv", flow_id=52)
+    def test_a_parquet_read_is_still_stored_for_its_preview_in_development_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "parquet", 53, "Development")
 
         hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=False)
 
-        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=2, preview_rows=100)
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=1, preview_rows=100)
+        assert worker_stores(hints)
+
+    def test_a_csv_read_two_plans_execute_is_stored_in_performance_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "csv", 52, "Performance")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
+
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=2, preview_rows=None)
         assert worker_stores(hints)
 
     @pytest.mark.parametrize(

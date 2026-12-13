@@ -83,6 +83,9 @@ def is_rescannable_scan(node: FlowNode) -> bool:
     table, whose plan is whatever its producer does. A database, API or stream reader is not one: reading it again
     costs the source and may answer other rows, and neither is a CSV, JSON or Excel read, whose limit does not reach
     the file.
+
+    ``hints_for`` caps such a node's fan-out at 1, so it stays deferred however many plans execute it and is stored
+    only for a preview, which keeps its row count and its one storage key for a Development run.
     """
     setting = node.setting_input
     if isinstance(setting, input_schema.NodeRead):
@@ -115,7 +118,7 @@ def hints_for(
     - ``must_materialise``: a ``cache_results`` node outside ``IN_CORE_NODE_TYPES``, or any node reading an input
       that crossed from another backend (``_boundary_inputs``), so no result refers to the exchange prefix once the
       run removes it.
-    - ``wide``: neither ``is_narrow_transform``, ``is_rescannable_scan`` nor in ``IN_CORE_NODE_TYPES``.
+    - ``wide``: neither ``is_narrow_transform`` nor in ``IN_CORE_NODE_TYPES``.
     - ``fanout``: how many distinct plans this run executes the result in, so the worker stores a wide result only
       when more than one would otherwise compute it again. Counted over the consumers among *running*, the ids of the
       nodes this run executes (every consumer when *running* is ``None``): a consumer that collects counts as one, a
@@ -124,7 +127,8 @@ def hints_for(
       its own hints make the worker store it (``worker_stores``). A node no sink, operation or stored result reads
       has fan-out 0, as in a Performance run of a read into group-bys with no writer, which stays deferred. A
       consumer reading the node on two inputs (a self-join) is one plan and counts once. The consumers are walked
-      depth first with an explicit stack, so a long chain never reaches the recursion limit.
+      depth first with an explicit stack, so a long chain never reaches the recursion limit. A scan of stored files
+      (``is_rescannable_scan``) has fan-out 1 at most, so it is stored for its preview and never for its consumers.
     - ``preview_rows``: the context's, else ``DEFAULT_PREVIEW_ROWS``. ``None`` for ``IN_CORE_NODE_TYPES`` and in
       *performance_mode*, except for a ``cache_results`` node.
     """
@@ -158,8 +162,8 @@ def hints_for(
         )
         known[current.node_id] = SubmitHints(
             must_materialise=(caches and not in_core) or bool(current._boundary_inputs),
-            wide=not in_core and not is_narrow_transform(current) and not is_rescannable_scan(current),
-            fanout=fanout,
+            wide=not in_core and not is_narrow_transform(current),
+            fanout=min(fanout, 1) if is_rescannable_scan(current) else fanout,
             preview_rows=preview_rows,
         )
     return known[node.node_id]
