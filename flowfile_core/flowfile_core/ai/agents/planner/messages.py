@@ -48,6 +48,7 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         mentions="@flow",
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
+        user_id=session.user_id,
     )
     from flowfile_core.ai.assist_stream import flow_sent
 
@@ -73,17 +74,21 @@ def _upstream_samples(session: sessions.AgentSession, node: Any) -> dict[str, li
     """A few values per column of an upstream node, by column name, for the step that writes a new node's settings.
 
     The same rows and the same rule as the flow's context
-    (:func:`flowfile_core.ai.context.builder.render_prompt_context`): rows a run left in memory, masked by the
-    session's scrubber, and none when the run may not read values or any column of the flow is kept back. A setting
-    written for the values as they are (a date format, a currency sign to strip) needs them at this stage, where the
-    rest of the flow's context is cut away.
+    (:func:`flowfile_core.ai.context.builder.render_prompt_context`): rows a run left in memory, or cached preview rows
+    for an unrun plain Read from Catalog step, masked by the session's scrubber, and none when the run may not read
+    values or any column of the flow is kept back. A setting written for the values as they are (a date format, a
+    currency sign to strip) needs them at this stage, where the rest of the flow's context is cut away.
     """
     from flowfile_core.ai.context.builder import _safe_get_sample_data, _stringify
+    from flowfile_core.ai.context.catalog_samples import catalog_reader_rows
+    from flowfile_core.ai.feature_flag import send_data_allowed
     from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
 
-    if session.samples_mode == "off" or not session.send_values or session.kept_columns:
+    if session.samples_mode == "off" or not session.send_values or session.kept_columns or not send_data_allowed():
         return {}
     rows = _safe_get_sample_data(node, CONTEXT_SAMPLE_ROWS)
+    if not rows and session.user_id is not None:
+        rows = catalog_reader_rows(node, session.user_id, CONTEXT_SAMPLE_ROWS)
     if not rows:
         return {}
     config = FlowSafetyConfig(sample_mode=session.samples_mode, sample_row_count=CONTEXT_SAMPLE_ROWS)
@@ -92,6 +97,26 @@ def _upstream_samples(session: sessions.AgentSession, node: Any) -> dict[str, li
         for name, value in row.items():
             values.setdefault(str(name), []).append(_stringify(value))
     return values
+
+
+def _staged_upstream_samples(session: sessions.AgentSession, payload: dict[str, Any] | None) -> dict[str, list[str]]:
+    """Sample values for a staged Read from Catalog upstream when the session already offered them for that table."""
+    if (
+        payload is None
+        or payload.get("node_type") != "catalog_reader"
+        or session.samples_mode == "off"
+        or not session.send_values
+        or session.kept_columns
+    ):
+        return {}
+    settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+    table_id = settings.get("catalog_table_id")
+    if not isinstance(table_id, int):
+        return {}
+    for table in session.catalog_offered:
+        if table.get("id") == table_id and isinstance(table.get("samples"), dict):
+            return table["samples"]
+    return {}
 
 
 def _build_fill_settings_user_message(session: sessions.AgentSession, flow: FlowGraph) -> str | None:
@@ -129,19 +154,15 @@ def _build_fill_settings_user_message(session: sessions.AgentSession, flow: Flow
     # when the node isn't in flow.nodes yet (chained add within one
     # user turn — the prior add hasn't been applied because this
     # session's diff is still being assembled).
-    def _staged_schema_for(node_id: int) -> list[dict[str, Any]] | None:
+    def _staged_payload_for(node_id: int) -> dict[str, Any] | None:
         for entry in session.staged_results:
             payload = entry.staged_node_payload if isinstance(entry.staged_node_payload, dict) else None
             if payload is None:
                 continue
             settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
             staged_id = settings.get("node_id") if isinstance(settings, dict) else None
-            if staged_id != node_id:
-                continue
-            preds = payload.get("predicted_output_schema")
-            if isinstance(preds, list):
-                return preds
-            return None
+            if staged_id == node_id:
+                return payload
         return None
 
     for uid in upstream_ids:
@@ -159,11 +180,16 @@ def _build_fill_settings_user_message(session: sessions.AgentSession, flow: Flow
                         if samples.get(name):
                             cols_text.append(f"    sample: {samples[name]}")
         else:
-            staged_preds = _staged_schema_for(uid)
-            if staged_preds is not None:
+            staged_payload = _staged_payload_for(uid)
+            staged_preds = staged_payload.get("predicted_output_schema") if staged_payload is not None else None
+            if isinstance(staged_preds, list):
+                staged_samples = _staged_upstream_samples(session, staged_payload)
                 for col in staged_preds:
                     if isinstance(col, dict) and col.get("name") not in kept:
-                        cols_text.append(f"- {col.get('name', '?')}: {col.get('data_type', 'Unknown')}")
+                        col_name = col.get("name", "?")
+                        cols_text.append(f"- {col_name}: {col.get('data_type', 'Unknown')}")
+                        if staged_samples.get(col_name):
+                            cols_text.append(f"    sample: {staged_samples[col_name]}")
 
         label_kind = (
             "Right input"

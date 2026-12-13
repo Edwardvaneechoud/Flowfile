@@ -11,7 +11,8 @@ import textwrap
 import time
 import types
 import zoneinfo
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from difflib import SequenceMatcher
 from io import BytesIO
 from typing import Any
 
@@ -569,6 +570,144 @@ def _refuse_plan_loads(tree: ast.AST) -> None:
             raise ValueError(PLAN_LOAD_REFUSED_MESSAGE)
 
 
+def _string_literal(node: ast.AST) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _is_col_call(call: ast.Call) -> bool:
+    if isinstance(call.func, ast.Name):
+        return call.func.id == "col"
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "col"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "pl"
+    )
+
+
+def _col_call_names(call: ast.Call) -> list[str]:
+    names: list[str] = []
+    for arg in call.args:
+        literal = _string_literal(arg)
+        if literal is not None:
+            names.append(literal)
+        elif isinstance(arg, ast.List | ast.Tuple | ast.Set):
+            for elt in arg.elts:
+                elt_literal = _string_literal(elt)
+                if elt_literal is not None:
+                    names.append(elt_literal)
+    return names
+
+
+def _is_polars_selector_pattern(name: str) -> bool:
+    return name == "*" or (len(name) >= 2 and name.startswith("^") and name.endswith("$"))
+
+
+def _nearest_column(name: str, columns: Sequence[str]) -> str:
+    """Closest column in ``columns`` to ``name``, favouring case-insensitive, word and stripped matches."""
+    lower = name.lower()
+    for col in columns:
+        if col.lower() == lower:
+            return col
+    norm = re.sub(r"[^a-z0-9]+", " ", lower).strip()
+    norm_tokens = set(norm.split()) if norm else set()
+
+    def score(col: str) -> tuple[float, int, float, float]:
+        col_lower = col.lower()
+        col_norm = re.sub(r"[^a-z0-9]+", " ", col_lower).strip()
+        col_tokens = set(col_norm.split()) if col_norm else set()
+        token_overlap = len(norm_tokens & col_tokens) / max(len(norm_tokens), 1) if norm_tokens and col_tokens else 0.0
+        contains = int(bool(norm and col_norm and (norm in col_norm or col_norm in norm)))
+        norm_ratio = SequenceMatcher(None, norm, col_norm).ratio() if norm and col_norm else 0.0
+        raw_ratio = SequenceMatcher(None, lower, col_lower).ratio()
+        return (token_overlap, contains, max(norm_ratio, raw_ratio), raw_ratio)
+
+    return max(columns, key=score)
+
+
+_KWARG_COLUMN_METHODS = frozenset({"with_columns", "select", "agg"})
+_PARALLEL_EXPR_METHODS = frozenset({"with_columns", "select", "agg"})
+
+
+def _kwarg_value(call: ast.Call, name: str) -> ast.AST | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _record_created_columns(call: ast.Call, known: set[str], created: set[str], sink: set[str]) -> None:
+    """Record column names that ``call`` defines into ``sink`` so later expressions see them."""
+    if not isinstance(call.func, ast.Attribute):
+        return
+    method = call.func.attr
+    if method == "alias":
+        target = _string_literal(call.args[0]) if call.args else None
+        if target is None:
+            kw_val = _kwarg_value(call, "name")
+            target = _string_literal(kw_val) if kw_val is not None else None
+        if target:
+            sink.add(target)
+    elif method in _KWARG_COLUMN_METHODS:
+        for kw in call.keywords:
+            if kw.arg is not None:
+                sink.add(kw.arg)
+    elif method == "group_by":
+        for kw in call.keywords:
+            if kw.arg is not None and kw.arg != "maintain_order":
+                sink.add(kw.arg)
+    elif method == "rename":
+        mapping = call.args[0] if call.args else _kwarg_value(call, "mapping")
+        if isinstance(mapping, ast.Dict):
+            for val in mapping.values:
+                literal = _string_literal(val)
+                if literal:
+                    sink.add(literal)
+    elif method in ("with_row_index", "with_row_count"):
+        default = "index" if method == "with_row_index" else "row_nr"
+        arg_val = call.args[0] if call.args else _kwarg_value(call, "name")
+        literal = _string_literal(arg_val) if arg_val is not None else None
+        sink.add(literal if literal is not None else default)
+    elif method in ("unpivot", "melt"):
+        var_arg = _kwarg_value(call, "variable_name")
+        val_arg = _kwarg_value(call, "value_name")
+        var_name = _string_literal(var_arg) if var_arg is not None else None
+        val_name = _string_literal(val_arg) if val_arg is not None else None
+        sink.add(var_name if var_name is not None else "variable")
+        sink.add(val_name if val_name is not None else "value")
+    elif (
+        method in ("prefix", "suffix") and isinstance(call.func.value, ast.Attribute) and call.func.value.attr == "name"
+    ):
+        affix = _string_literal(call.args[0]) if call.args else None
+        if affix:
+            existing = known | created
+            if method == "prefix":
+                sink.update(f"{affix}{col}" for col in existing)
+            else:
+                sink.update(f"{col}{affix}" for col in existing)
+    elif method == "join":
+        suffix_arg = _kwarg_value(call, "suffix")
+        suffix = _string_literal(suffix_arg) if suffix_arg is not None else None
+        effective_suffix = suffix if suffix is not None else "_right"
+        sink.update(f"{col}{effective_suffix}" for col in (known | created))
+    elif (
+        method in ("DataFrame", "LazyFrame", "from_dict")
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "pl"
+    ):
+        data_arg = call.args[0] if call.args else _kwarg_value(call, "data")
+        if isinstance(data_arg, ast.Dict):
+            for key in data_arg.keys:
+                literal = _string_literal(key) if key is not None else None
+                if literal:
+                    sink.add(literal)
+    elif method == "Series" and isinstance(call.func.value, ast.Name) and call.func.value.id == "pl":
+        name_arg = call.args[0] if call.args else _kwarg_value(call, "name")
+        literal = _string_literal(name_arg) if name_arg is not None else None
+        if literal:
+            sink.add(literal)
+
+
 class PolarsCodeParser:
     """
     Securely executes Polars code with restricted access to Python functionality.
@@ -869,6 +1008,58 @@ class PolarsCodeParser:
                     "one `def` that returns the frame"
                 )
         return None
+
+    def unknown_column_warnings(self, code: str, input_columns: Sequence[str]) -> list[str]:
+        """One warning sentence per literal ``pl.col`` / ``col`` name absent from ``input_columns`` and earlier writes.
+
+        Returns no warning for ``*``, ``^...$`` regex selectors, non-literal arguments, or code that does not parse.
+        Columns created earlier via ``.alias(...)``, keyword expressions, ``.rename(...)``, ``.with_row_index(...)``,
+        ``.unpivot(...)``, ``.name.prefix/suffix(...)`` or ``.join(...)`` are recognised in left-to-right order.
+        """
+        if not input_columns:
+            return []
+        source = textwrap.dedent(code).strip()
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        entry = function_form(source)
+        body: Sequence[ast.AST] = entry.body if entry is not None else tree.body
+        known = set(input_columns)
+        created: set[str] = set()
+        warned: set[str] = set()
+        warnings: list[str] = []
+
+        def visit(node: ast.AST, sink: set[str]) -> None:
+            if isinstance(node, ast.Call):
+                visit(node.func, sink)
+                is_parallel = isinstance(node.func, ast.Attribute) and node.func.attr in _PARALLEL_EXPR_METHODS
+                arg_sink = set() if is_parallel else sink
+                for arg in node.args:
+                    visit(arg, arg_sink)
+                for kw in node.keywords:
+                    visit(kw.value, arg_sink)
+                if _is_col_call(node):
+                    for name in _col_call_names(node):
+                        if _is_polars_selector_pattern(name):
+                            continue
+                        if name not in known and name not in created and name not in warned:
+                            warned.add(name)
+                            nearest = _nearest_column(name, input_columns)
+                            warnings.append(
+                                f'Polars code references column "{name}", which is not in the input schema '
+                                f'(nearest input column: "{nearest}").'
+                            )
+                if is_parallel:
+                    sink.update(arg_sink)
+                _record_created_columns(node, known, created, sink)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child, sink)
+
+        for stmt in body:
+            visit(stmt, created)
+        return warnings
 
     @staticmethod
     def _is_expression(code: str) -> bool:

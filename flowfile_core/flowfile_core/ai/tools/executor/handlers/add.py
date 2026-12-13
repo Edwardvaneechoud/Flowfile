@@ -158,6 +158,29 @@ def _validate_polars_code_body_or_reject(
     return None
 
 
+def _polars_code_column_warnings(
+    node_type: str,
+    code: str | None,
+    upstream_ids: list[int],
+    upstream_schemas: dict[int, list[Any]],
+) -> list[str]:
+    """Warn on literal ``pl.col`` / ``col`` names absent from every known input schema; never refuses."""
+    if node_type != "polars_code" or not code or not upstream_ids:
+        return []
+    if any(uid not in upstream_schemas for uid in upstream_ids):
+        return []
+    available: list[str] = []
+    seen: set[str] = set()
+    for uid in upstream_ids:
+        for col in upstream_schemas[uid]:
+            if col.column_name not in seen:
+                seen.add(col.column_name)
+                available.append(col.column_name)
+    if not available:
+        return []
+    return polars_code_parser.unknown_column_warnings(code, available)
+
+
 def _first_mark(value: Any, where: str = "settings") -> tuple[str, str] | None:
     """Where ``value`` first holds a mark of the data rule, and the text there; ``None`` when it holds none."""
     if data_rule.holds_mark(value):
@@ -538,6 +561,7 @@ def _handle_add_node(
         elif not upstream_schemas and insertion_context.upstream_node_ids:
             warnings.append("upstream schema unresolved — kernel dry-run skipped; output schema deferred until run")
         elif node_type == "polars_code":
+            warnings.extend(_polars_code_column_warnings(node_type, code, upstream_ids, upstream_schemas))
             warnings.append(COLUMNS_KNOWN_ONCE_RUN)
         elif not insertion_context.upstream_node_ids:
             warnings.append(f"dynamic node {node_type} has no upstream; output schema cannot be predicted")

@@ -234,6 +234,7 @@ class _Run:
     reason: str | None = None
     one_call_calls: int = 0
     one_call_menu: bool = False
+    one_call_samples: bool = False
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
@@ -264,6 +265,7 @@ async def _agent_events(
             prepared = await asyncio.to_thread(one_call.prepare, flow, session)
             run.path = session.path = "one_call"
             run.one_call_menu = bool(prepared.menu)
+            run.one_call_samples = prepared.menu_samples
             async for event in one_call.run(
                 session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
             ):
@@ -329,14 +331,24 @@ def _add_catalog_tables(
     from flowfile_core.ai.chart_routes import table_source
 
     went = run.one_call_menu if run.path == "one_call" else bool(session.catalog_menu)
+    samples_went = run.one_call_samples if run.path == "one_call" else True
     offered = session.catalog_offered if went else []
     read = {
         a["settings"].get("catalog_table_id"): a["settings"]
         for a in (diff_payload or {}).get("additions") or []
         if a.get("node_type") == "catalog_reader" and isinstance(a.get("settings"), dict)
     }
+    any_sampled = False
     for table in offered:
-        entry = {**table_source(table["qualified_name"], len(table["columns"]), 0), "offered": True, "id": table["id"]}
+        sampled = int(table.get("rows_sampled") or 0) if samples_went else 0
+        if sampled > 0:
+            any_sampled = True
+        entry = {
+            **table_source(table["qualified_name"], len(table["columns"]), 0),
+            "rows_sampled": sampled,
+            "offered": True,
+            "id": table["id"],
+        }
         sent.sources.append({**entry, "chosen": True} if table["id"] in read else entry)
     listed = {table["id"] for table in offered}
     for table_id, settings in read.items():
@@ -345,7 +357,9 @@ def _add_catalog_tables(
             sent.sources.append({**chosen, "chosen": True, "id": table_id})
     if not offered:
         return
-    if sent.level == "nothing":
+    if any_sampled:
+        sent.level = "values"
+    elif sent.level == "nothing":
         sent.level = "structure"
     if described := sum(1 for table in offered if table.get("description")):
         sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + described
@@ -377,6 +391,7 @@ async def _take_catalog_menu(
             flow_id=session.flow_id,
             kept=list(session.kept_columns),
             table_ids=pinned,
+            send_values=session.send_values,
         )
     except Exception:  # noqa: BLE001
         logger.warning("agent: no catalog tables were listed for session %s", session.session_id[:8], exc_info=True)
@@ -548,9 +563,18 @@ async def _take_data_rule(
     turn goes again. The plan stays."""
     allowed_before = session.send_values
     session.send_values = may_send_values(send_values, provider)
+    session.samples_mode = "regex" if session.send_values else "off"
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
     if question is not None:
         await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids)
+    elif session.send_values != allowed_before and session.catalog_table_ids:
+        if user is not None:
+            await _take_catalog_menu(
+                db, session, user, _latest_message(session.user_prompt), table_ids=session.catalog_table_ids
+            )
+        elif not session.send_values:
+            # the list may hold sample values and cannot be built again without the person
+            session.catalog_menu, session.catalog_offered = None, []
     if allowed_before and not session.send_values:
         session.user_prompt = _latest_message(session.user_prompt)
         if session.messages:
@@ -793,7 +817,7 @@ async def agent_resume(
 
     last_event_id = request.headers.get("last-event-id")
 
-    await _take_data_rule(db, session, flow, body.send_values, provider)
+    await _take_data_rule(db, session, flow, body.send_values, provider, user=current_user)
     opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, flow, body.send_values)
     usage = record.Usage()
     events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)

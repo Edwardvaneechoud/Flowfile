@@ -696,7 +696,7 @@ def test_an_update_that_copies_a_mark_keeps_the_live_value() -> None:
     assert flow.get_node(2).setting_input.filter_input.basic_filter.value == "West"
     assert flow.get_node(2).setting_input.description == "keeps the west"
 
-    rows = data_rule.settings_without_values(flow.get_node(1).setting_input)
+    rows = {**data_rule.settings_without_values(flow.get_node(1).setting_input), "description": "kept rows"}
     assert update(1, rows, "apply").status in ("applied", "warned")
     assert flow.get_node(1).setting_input.raw_data_format.data == [["West", "East"]]
 

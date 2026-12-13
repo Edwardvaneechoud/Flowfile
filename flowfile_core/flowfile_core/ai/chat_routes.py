@@ -412,6 +412,7 @@ def _build_chat_messages(
             local=is_local,
             send_values=values,
             kept_columns=kept,
+            user_id=current_user.id,
         )
         # where the agent can run, a question needing the data's values names the step that works it out
         flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""

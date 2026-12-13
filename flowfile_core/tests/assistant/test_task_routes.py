@@ -177,6 +177,7 @@ def test_a_kind_an_outcome_or_a_reason_the_contract_does_not_list_is_refused_bef
 
 
 def test_with_no_provider_set_up_an_ask_answers_the_one_not_set_up_body(admin_client, monkeypatch, tmp_path):
+    monkeypatch.setattr(call, "_local_status", lambda: (False, True))
     for name in ("openai", *call.PROVIDERS):
         for variable in byok._PROVIDER_ENV_VARS.get(name, ()):
             monkeypatch.delenv(variable, raising=False)

@@ -162,6 +162,7 @@ def _failure_context(
     *,
     send_values: bool,
     kept: Iterable[str],
+    user_id: int | None = None,
 ) -> tuple[str, list[Message], Any]:
     node = flow.get_node(node_id)
     local = provider_name == LOCAL_PROVIDER_ID
@@ -179,6 +180,7 @@ def _failure_context(
         local=local,
         send_values=send_values,
         kept_columns=kept,
+        user_id=user_id,
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     user = _compose_failure_user_message(
@@ -237,8 +239,16 @@ async def explain_run_failure(
     values = may_send_values(body.send_values, provider)
     kept = await asyncio.to_thread(kept_columns, db, flow)
     samples_mode = "regex" if values and provider.name != LOCAL_PROVIDER_ID else body.samples_mode
-    _label, messages, ctx = _failure_context(
-        flow, body.node_id, provider.name, error_text, samples_mode, send_values=values, kept=kept
+    _label, messages, ctx = await asyncio.to_thread(
+        _failure_context,
+        flow,
+        body.node_id,
+        provider.name,
+        error_text,
+        samples_mode,
+        send_values=values,
+        kept=kept,
+        user_id=current_user.id,
     )
     opened = record_request(
         db,

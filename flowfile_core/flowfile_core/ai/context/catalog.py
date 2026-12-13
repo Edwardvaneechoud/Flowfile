@@ -755,6 +755,34 @@ _AGENT_MENU_INTRO = (
     'settings {"catalog_table_id": <its id>} and nothing else. The step has no input; to combine it with the flow, '
     "add a join that takes it as the right input."
 )
+_AGENT_MENU_INTRO_WITH_SAMPLES = (
+    "These tables of the catalog are not read by this flow yet and may fit the request. Sample values are shown for "
+    "the pinned tables this request starts from; no rows were read from any other table. To use one, add a Read from "
+    'Catalog step: call flowfile.graph.add_catalog_reader with the settings {"catalog_table_id": <its id>} and '
+    "nothing else. The step has no input; to combine it with the flow, add a join that takes it as the right input."
+)
+
+
+def _pinned_table_samples(
+    table_id: int, user_id: int | None, columns: list[tuple[str, str]]
+) -> tuple[dict[str, list[str]], int]:
+    """Scrubbed sample values per listed column for a pinned catalog table, and how many rows were sampled."""
+    from flowfile_core.ai.context.builder import CONTEXT_SAMPLE_ROWS, _stringify
+    from flowfile_core.ai.context.catalog_samples import table_preview_rows
+    from flowfile_core.ai.safety import FlowSafetyConfig, prepare_samples
+
+    raw_rows = table_preview_rows(table_id, user_id, CONTEXT_SAMPLE_ROWS, checked=True)
+    if not raw_rows:
+        return {}, 0
+    scrubbed = prepare_samples(raw_rows, FlowSafetyConfig(sample_mode="regex", sample_row_count=CONTEXT_SAMPLE_ROWS))
+    if not scrubbed:
+        return {}, 0
+    samples: dict[str, list[str]] = {}
+    for col_name, _ in columns:
+        vals = [_stringify(row.get(col_name)) for row in scrubbed if col_name in row]
+        if vals:
+            samples[col_name] = vals
+    return samples, max((len(vs) for vs in samples.values()), default=0)
 
 
 @dataclass
@@ -775,6 +803,7 @@ def agent_menu(
     flow_id: int,
     kept: Sequence[str] = (),
     table_ids: Sequence[int] = (),
+    send_values: bool = False,
 ) -> AgentMenu:
     """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
     session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' physical tables kept here that the person may
@@ -782,9 +811,13 @@ def agent_menu(
     sit in a schema of a table the flow reads, never the newest tables that fill the rest. Left out: the tables the
     flow reads already, every table of which the semantic model keeps anything from AI (``read_withheld``, failing
     closed), and every table holding a column named like one of ``kept`` (the flow's own kept-back names); a
-    description naming one of those is left out. Structure only, whatever values may go: names, column types (up to
-    ``AGENT_MAX_COLUMNS`` for a table named in ``table_ids``, ``MAX_COLUMNS`` for any other, so the list stays within
-    what the one-call path can send) and accepted descriptions."""
+    description naming one of those is left out. Names, column types (up to ``AGENT_MAX_COLUMNS`` for a table named in
+    ``table_ids``, ``MAX_COLUMNS`` for any other, so the list stays within what the one-call path can send) and
+    accepted descriptions; when ``send_values`` holds (and the server allows values and nothing of the flow is kept
+    back), tables pinned by ``table_ids`` also carry a few scrubbed sample values per column, cached per table version
+    and time-bounded, never any other offered table."""
+    from flowfile_core.ai.context.builder import _PLAIN_COLUMN_NAME_RE, QUOTED_NAMES_NOTE
+    from flowfile_core.ai.feature_flag import send_data_allowed
     from flowfile_core.catalog.semantic.service import maybe_sync
 
     maybe_sync()
@@ -808,7 +841,24 @@ def agent_menu(
     ]
     if not offered:
         return AgentMenu()
-    lines = [AGENT_MENU_HEADING, "", _AGENT_MENU_INTRO, ""]
+    may_sample = send_values and send_data_allowed() and not kept_names
+    user_id = getattr(user, "id", None)
+    samples_by_table: dict[int, tuple[dict[str, list[str]], int]] = {}
+    if may_sample:
+        for o in offered:
+            if o.table.id in named:
+                col_samples, row_count = _pinned_table_samples(o.table.id, user_id, o.columns)
+                if row_count > 0:
+                    samples_by_table[o.table.id] = (col_samples, row_count)
+    intro = _AGENT_MENU_INTRO_WITH_SAMPLES if samples_by_table else _AGENT_MENU_INTRO
+    lines = [AGENT_MENU_HEADING, "", intro]
+    if any(
+        _PLAIN_COLUMN_NAME_RE.fullmatch(name) is None
+        for col_samples, _ in samples_by_table.values()
+        for name in col_samples
+    ):
+        lines.append(QUOTED_NAMES_NOTE)
+    lines.append("")
     entries: list[dict[str, Any]] = []
     for o in offered:
         name = o.table.qualified_name or o.table.name
@@ -818,17 +868,29 @@ def agent_menu(
         shown = ", ".join(f"{one_line(n, NAME_CHARS)} ({d})" for n, d in o.columns)
         more = f", … ({o.more} more)" if o.more else ""
         lines.append(f"  columns: {shown}{more}" if shown else "  columns: none listed")
-        entries.append(
-            {
-                "id": o.table.id,
-                "name": o.table.name,
-                "qualified_name": name,
-                "schema": name.rpartition(".")[0],
-                "columns": [[one_line(n, NAME_CHARS), d] for n, d in o.columns],
-                "more": o.more,
-                "description": description,
-            }
-        )
+        col_samples, row_count = samples_by_table.get(o.table.id, ({}, 0))
+        if col_samples:
+            lines.append(f"  sample values ({_plural(row_count, 'row')}):")
+            for col_name, values in col_samples.items():
+                label = (
+                    json.dumps(col_name, ensure_ascii=False)
+                    if _PLAIN_COLUMN_NAME_RE.fullmatch(col_name) is None
+                    else col_name
+                )
+                lines.append(f"    - {label}: {values}")
+        entry: dict[str, Any] = {
+            "id": o.table.id,
+            "name": o.table.name,
+            "qualified_name": name,
+            "schema": name.rpartition(".")[0],
+            "columns": [[one_line(n, NAME_CHARS), d] for n, d in o.columns],
+            "more": o.more,
+            "description": description,
+        }
+        if row_count > 0:
+            entry["rows_sampled"] = row_count
+            entry["samples"] = col_samples
+        entries.append(entry)
     return AgentMenu(text="\n".join(lines), tables=entries)
 
 

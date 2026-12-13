@@ -164,3 +164,67 @@ def test_a_kept_back_column_of_a_reader_the_budget_leaves_out_reaches_no_model(c
     finally:
         flow_file_handler.delete_flow(flow_id, 1)
         drop_world(world)
+
+
+def test_fix_run_carries_samples_for_unrun_catalog_reader_and_counts_rows_sampled(client, tmp_path, monkeypatch):
+    """When a downstream step failed while its upstream Read from Catalog step has no in-memory rows, Explain and fix
+    includes the catalog table's cached preview rows in the prompt and counts them in ``rows_sampled``."""
+    import polars as pl
+
+    from flowfile_core.ai.context import catalog_samples
+    from flowfile_core.schemas.output_model import NodeResult, RunInformation
+    from tests.semantic.world import add_table
+
+    catalog_samples.clear_cache()
+    world = build_world(owner_id=1)
+    flow_id = _FLOW_ID + 2
+    settings = schemas.FlowSettings(
+        flow_id=flow_id,
+        name="fix_run_unrun_cat",
+        execution_mode="Performance",
+        execution_location="local",
+        path=str(tmp_path / "unrun_cat.yaml"),
+    )
+    flow = flow_file_handler.register_flow(settings, user_id=1)
+    try:
+        tid = add_table(
+            world,
+            world.sales_id,
+            "liquor_fix",
+            pl.DataFrame({"Date": ["11/20/2015", "11/21/2015"], "Sale (Dollars)": ["$162.84", "$45.10"]}),
+            1,
+        )
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, catalog_table_id=tid, user_id=1)
+        )
+        flow.get_node(1).get_predicted_schema(force=True)
+        flow.add_filter(
+            input_schema.NodeFilter(
+                flow_id=flow_id,
+                node_id=2,
+                depending_on_id=1,
+                filter_input=transform_schema.FilterInput(filter_type="advanced", advanced_filter="[BadCol]=='x'"),
+            )
+        )
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        assert not flow.get_node(1).node_stats.has_run_with_current_setup
+        flow.latest_run_info = RunInformation(
+            flow_id=flow_id,
+            run_type="full_run",
+            success=False,
+            node_step_result=[NodeResult(node_id=2, success=False, error="ColumnNotFoundError: BadCol")],
+        )
+        explainer = ScriptedProvider([("Use `Sale (Dollars)` instead of `BadCol`.", [])])
+        monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
+
+        explained = client.post(
+            "/ai/assistant/fix_run", json={"flow_id": flow_id, "provider": "openai", "send_values": True}
+        )
+        assert explained.status_code == 200, explained.text
+        prompt = "\n".join(m.content for m in explainer.calls[0])
+        assert "11/20/2015" in prompt and "$162.84" in prompt
+        assert explained.json()["task"]["sent"]["sources"][0]["rows_sampled"] == 2
+    finally:
+        catalog_samples.clear_cache()
+        flow_file_handler.delete_flow(flow_id, 1)
+        drop_world(world)

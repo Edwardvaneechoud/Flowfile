@@ -292,3 +292,107 @@ def test_agent_start_on_empty_flow_offers_pinned_table_ids_with_wide_columns_and
         flow_file_handler._unregister_user_session(_USER.id, empty_id)
         sessions.clear_for_tests()
         diff.clear_for_tests()
+
+
+def test_pinned_table_ids_carry_samples_only_for_pinned_tables_and_count_rows_sampled(world, monkeypatch):
+    """A new-flow build with ``table_ids`` and ``send_values=True`` sends sample values for the pinned table only
+    (never for other offered tables), counts them in ``rows_sampled``, and marks ``sent.level == "values"``."""
+    from flowfile_core.ai.agents.planner.messages import _build_fill_settings_user_message
+    from flowfile_core.ai.context import catalog_samples
+
+    catalog_samples.clear_cache()
+    sessions.clear_for_tests()
+    diff.clear_for_tests()
+    empty_id = 9863
+    pinned_id = add_table(
+        world,
+        world.sales_id,
+        "liquor_sales_raw",
+        pl.DataFrame(
+            {
+                "Date": ["11/20/2015", "11/21/2015"],
+                "Sale (Dollars)": ["$162.84", "$45.10"],
+            }
+        ),
+        _USER.id,
+    )
+    other_id = add_table(
+        world,
+        world.sales_id,
+        "liquor_other",
+        pl.DataFrame({"secret_col": ["OTHER_TABLE_VALUE_99"]}),
+        _USER.id,
+    )
+    empty = FlowGraph(
+        flow_settings=schemas.FlowSettings(
+            flow_id=empty_id, execution_mode="Performance", execution_location="local", path="/tmp/test_agent_samples"
+        ),
+        name="draft",
+    )
+    flow_file_handler._flows[empty_id] = empty
+    flow_file_handler._register_user_session(_USER.id, empty_id)
+    main.app.dependency_overrides[get_current_active_user] = lambda: _USER
+    try:
+        # Unit check on agent_menu: pinned gets samples, other offered table does not, kept flow column suppresses all.
+        with get_db_context() as db:
+            with_vals = agent_menu(
+                db, _USER, "convert liquor_other", flow_id=empty_id, table_ids=[pinned_id], send_values=True
+            )
+            without_vals = agent_menu(
+                db, _USER, "convert liquor_other", flow_id=empty_id, table_ids=[pinned_id], send_values=False
+            )
+            with_kept = agent_menu(
+                db,
+                _USER,
+                "convert liquor_other",
+                flow_id=empty_id,
+                kept=["some_secret"],
+                table_ids=[pinned_id],
+                send_values=True,
+            )
+        assert "11/20/2015" in with_vals.text and "$162.84" in with_vals.text
+        assert "OTHER_TABLE_VALUE_99" not in with_vals.text
+        by_id = {t["id"]: t for t in with_vals.tables}
+        assert by_id[pinned_id]["rows_sampled"] == 2
+        assert "rows_sampled" not in by_id[other_id]
+        assert "11/20/2015" not in without_vals.text
+        assert "11/20/2015" not in with_kept.text
+
+        # End-to-end /ai/agent/start on empty flow with send_values=True carries samples and counts rows_sampled.
+        reader = ToolCall(id="r", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": pinned_id})
+        provider = _Scripted([[reader], "Added reader."])
+        monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
+
+        response = TestClient(main.app).post(
+            "/ai/agent/start",
+            json={
+                "flow_id": empty_id,
+                "prompt": "Convert Date and Sale (Dollars)",
+                "asked": "Convert Date and Sale (Dollars)",
+                "surface": "agent_complex",
+                "table_ids": [pinned_id],
+                "send_values": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        first = provider.calls[0][1].content
+        assert "11/20/2015" in first and "$162.84" in first
+        events = _events(response.text)
+        [complete] = [payload for name, payload in events if name == "complete"]
+        assert complete["sent"]["level"] == "values"
+        [pinned_src] = [s for s in complete["sent"]["sources"] if s.get("id") == pinned_id]
+        assert pinned_src["rows_sampled"] == 2 and pinned_src["chosen"] is True
+
+        # Staged fill_settings also carries the pinned reader's sample values for a staged catalog_reader upstream.
+        sess = sessions.get_session(complete["session_id"], user_id=_USER.id)
+        assert sess is not None
+        sess.picked_upstream_ids = [complete["diff_payload"]["additions"][0]["settings"]["node_id"]]
+        fill_msg = _build_fill_settings_user_message(sess, empty)
+        assert fill_msg is not None and "11/20/2015" in fill_msg and "$162.84" in fill_msg
+    finally:
+        catalog_samples.clear_cache()
+        main.app.dependency_overrides.pop(get_current_active_user, None)
+        flow_file_handler._flows.pop(empty_id, None)
+        flow_file_handler._unregister_user_session(_USER.id, empty_id)
+        sessions.clear_for_tests()
+        diff.clear_for_tests()

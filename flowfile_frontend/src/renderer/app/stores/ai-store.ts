@@ -874,7 +874,11 @@ export const useAiStore = defineStore("ai", () => {
     await _streamInto(
       reactivePlaceholder,
       (handlers, signal) => opts.streamFn(handlers, signal, { provider, model, send_values }),
-      opts.onSuccess,
+      (content) => {
+        // A streamed surface reply is a chat turn, so a promoted follow-up like "Fix it" skips planning.
+        lastInteractionKind.value = "chat";
+        opts.onSuccess?.(content);
+      },
     );
   };
 

@@ -993,3 +993,51 @@ def test_a_session_that_held_values_starts_over_when_the_model_changes_from_on_d
         asyncio.run(agent_routes_module._take_data_rule(db, sess, flow, False, model))
     assert sess.send_values is (not starts_over)
     assert ("ROWCANARY-71" not in sess.messages[1].content) is starts_over
+
+
+def test_switching_send_values_on_mid_session_updates_samples_mode_and_context(monkeypatch) -> None:
+    """Enabling send_values on a follow-up updates samples_mode so context rows flow immediately."""
+    monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "true")
+    flow = FlowGraph(flow_settings=_flow_settings(), name="toggle_values_on")
+    flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=1,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="Date", data_type="String")],
+                data=[["11/20/2015"]],
+            ),
+        )
+    )
+    flow.run_graph()
+
+    sess = sessions.AgentSession(
+        session_id="toggle-on",
+        flow_id=1,
+        user_id=1,
+        user_prompt="convert Date",
+        surface="agent_complex",
+        provider_name="openai",
+        samples_mode="off",
+        send_values=False,
+        snapshot=sessions.capture_graph_snapshot(flow),
+        status="completed",
+    )
+    sess.messages = _build_initial_messages(flow, sess)
+    assert "11/20/2015" not in sess.messages[1].content
+
+    model = ScriptedProvider()
+    model.name = "openai"
+    with get_db_context() as db:
+        asyncio.run(agent_routes_module._take_data_rule(db, sess, flow, True, model))
+
+    assert sess.send_values is True
+    assert sess.samples_mode == "regex"
+    assert "11/20/2015" in sess.messages[1].content
+
+    with get_db_context() as db:
+        asyncio.run(agent_routes_module._take_data_rule(db, sess, flow, False, model))
+
+    assert sess.send_values is False
+    assert sess.samples_mode == "off"
+    assert "11/20/2015" not in sess.messages[1].content

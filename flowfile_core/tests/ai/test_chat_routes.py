@@ -1318,3 +1318,75 @@ def test_the_flow_chat_rule_keeps_the_chat_prompt_within_its_budget() -> None:
 
     text = "\n\n".join((assemble_system_prompt("explain"), _load_prompt("chat_page"), _load_prompt("chat_in_flow")))
     assert len(text) // 4 <= 12_000
+
+
+def test_flow_chat_shows_samples_for_unrun_catalog_reader_and_counts_rows_sampled(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+) -> None:
+    """In a new flow with only an unrun Read from Catalog step, the flow chat's prompt carries sample values for
+    columns like Date and Sale (Dollars) when ``send_values=True`` and counts them in ``rows_sampled``."""
+    import polars as pl
+
+    from flowfile_core.ai.context import catalog_samples
+    from tests.semantic.world import add_table, build_world, drop_world
+
+    catalog_samples.clear_cache()
+    world = build_world(owner_id=1)
+    flow_id = 9721
+    try:
+        tid = add_table(
+            world,
+            world.sales_id,
+            "liquor_chat_raw",
+            pl.DataFrame(
+                {
+                    "Date": ["11/20/2015", "11/21/2015"],
+                    "Sale (Dollars)": ["$162.84", "$45.10"],
+                }
+            ),
+            1,
+        )
+        flow = FlowGraph(
+            flow_settings=schemas.FlowSettings(
+                flow_id=flow_id,
+                name="liquor_chat",
+                execution_mode="Performance",
+                execution_location="local",
+                path="/tmp/test_chat_unrun_cat",
+            ),
+            name="liquor_chat",
+        )
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, catalog_table_id=tid, user_id=1)
+        )
+        flow.get_node(1).get_predicted_schema(force=True)
+        flow_file_handler._flows[flow_id] = flow
+        flow_file_handler._register_user_session(1, flow_id)
+        try:
+            resp = authed_client.post(
+                "/ai/chat/stream",
+                json={
+                    "provider": "anthropic",
+                    "flow_id": flow_id,
+                    "send_values": True,
+                    "messages": [{"role": "user", "content": "What date format is in Date?"}],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            prompt = "\n".join(m.content or "" for m in patch_get_configured_provider.last_call_kwargs["messages"])
+            assert "11/20/2015" in prompt and "$162.84" in prompt
+            done_lines = [
+                json.loads(line[len("data: ") :])
+                for block in resp.text.split("\n\n")
+                if "event: done" in block.splitlines()
+                for line in block.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert done_lines and done_lines[0]["sent"]["sources"][0]["rows_sampled"] == 2
+        finally:
+            flow_file_handler._flows.pop(flow_id, None)
+            flow_file_handler._unregister_user_session(1, flow_id)
+    finally:
+        catalog_samples.clear_cache()
+        drop_world(world)

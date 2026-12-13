@@ -177,12 +177,13 @@ class Prepared:
     selected: str = ""
     menu: str = ""
     offered: dict[str, int] = field(default_factory=dict)
+    menu_samples: bool = False
 
     def cell(self, cell_id: str) -> _Cell:
         return next(c for c in self.cells if c.cell_id == cell_id)
 
 
-def offered_reads(tables: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
+def offered_reads(tables: list[dict[str, Any]], *, include_samples: bool = True) -> tuple[str, dict[str, int]]:
     """The message's section listing the catalog tables the session offers (``context.catalog.agent_menu``'s entries),
     one exact ``ff.read_catalog_table`` call per table, and each call's statement key with its table's id."""
     lines = [OFFERED_HEADING, _OFFERED_INTRO]
@@ -195,6 +196,11 @@ def offered_reads(tables: list[dict[str, Any]]) -> tuple[str, dict[str, int]]:
         lines.append(f"- `{call}`: {table['description']}" if table.get("description") else f"- `{call}`")
         more = f", … ({table['more']} more)" if table.get("more") else ""
         lines.append(f"  columns: {', '.join(f'{name} ({dtype})' for name, dtype in table['columns'])}{more}")
+        samples = table.get("samples") if include_samples else None
+        if isinstance(samples, dict) and samples:
+            lines.append("  sample values:")
+            for col_name, values in samples.items():
+                lines.append(f"    - {col_name}: {values}")
     return ("\n".join(lines), offered) if offered else ("", {})
 
 
@@ -390,9 +396,14 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     prepared.selected = selected_steps(prepared, session.selected_node_ids, flow)
     # the offered tables go only where sharing is off, and only while the canvas still fits the budget with them
     if session.catalog_offered and not node_policy.refused_by_one_call("catalog_reader"):
-        menu, offered = offered_reads(session.catalog_offered)
+        menu, offered = offered_reads(session.catalog_offered, include_samples=True)
         if len(prepared.block) + len(menu) <= code_build.CONTEXT_CHAR_BUDGET:
             prepared.menu, prepared.offered = menu, offered
+            prepared.menu_samples = any(bool(t.get("samples")) for t in session.catalog_offered)
+        else:
+            menu, offered = offered_reads(session.catalog_offered, include_samples=False)
+            if len(prepared.block) + len(menu) <= code_build.CONTEXT_CHAR_BUDGET:
+                prepared.menu, prepared.offered = menu, offered
     return prepared
 
 

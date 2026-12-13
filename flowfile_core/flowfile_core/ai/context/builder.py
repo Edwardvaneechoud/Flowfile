@@ -223,6 +223,7 @@ def render_prompt_context(
     send_values: bool = True,
     kept_columns: frozenset[str] | set[str] | None = None,
     run_errors: bool = False,
+    user_id: int | None = None,
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -280,7 +281,7 @@ def render_prompt_context(
 
     snapshot = extract_subgraph(graph, pinned_list, depth=depth, resolve_schemas=resolve_schemas)
     kept_columns = data_rule.with_derived(graph, kept_columns)
-    snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows)
+    snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows, user_id=user_id)
     snapshot = _apply_data_rule(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
     if run_errors:
         snapshot = _attach_run_errors(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
@@ -384,6 +385,7 @@ def snapshot_node(
     sample_rows: int = 0,
     is_pinned: bool = False,
     resolve_schemas: bool = True,
+    user_id: int | None = None,
 ) -> NodeSnapshot:
     """Project ``node`` into a JSON-safe :class:`NodeSnapshot`.
 
@@ -410,6 +412,10 @@ def snapshot_node(
 
     if samples_mode != "off" and sample_rows > 0 and columns is not None:
         sample_rows_data = _safe_get_sample_data(node, sample_rows)
+        if not sample_rows_data and user_id is not None and send_data_allowed():
+            from flowfile_core.ai.context.catalog_samples import catalog_reader_rows
+
+            sample_rows_data = catalog_reader_rows(node, user_id, sample_rows)
         if sample_rows_data:
             columns = _attach_samples_to_columns(columns, sample_rows_data)
 
@@ -1162,17 +1168,23 @@ def _attach_samples(
     *,
     samples_mode: SamplesMode,
     sample_rows: int,
+    user_id: int | None = None,
 ) -> SubgraphSnapshot:
     """Attach cached sample rows to each snapshot node, scrubbed for PII.
 
     Reads from :func:`_safe_get_sample_data`, which calls
     :meth:`FlowNode.get_table_example` (the same surface as
-    ``GET /node/data``). No node is ever re-executed by this path —
-    nodes that haven't run yield ``None`` and ship without samples.
+    ``GET /node/data``). For an unrun plain Read from Catalog step (when
+    ``user_id`` is provided), falls back to cached, time-bounded table preview
+    rows (:func:`flowfile_core.ai.context.catalog_samples.catalog_reader_rows`)
+    under the same permission and confidentiality checks. No node is ever
+    executed by this path — any other unrun node yields no samples.
     """
 
     if samples_mode == "off" or sample_rows <= 0 or not send_data_allowed():
         return snapshot
+
+    from flowfile_core.ai.context.catalog_samples import catalog_reader_rows
 
     safety_config = FlowSafetyConfig(sample_mode=samples_mode, sample_row_count=sample_rows)
     enriched: list[NodeSnapshot] = []
@@ -1182,6 +1194,8 @@ def _attach_samples(
             enriched.append(node_snapshot)
             continue
         raw_rows = _safe_get_sample_data(node, sample_rows)
+        if not raw_rows and user_id is not None:
+            raw_rows = catalog_reader_rows(node, user_id, sample_rows)
         if not raw_rows:
             enriched.append(node_snapshot)
             continue

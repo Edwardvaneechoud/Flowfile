@@ -79,7 +79,9 @@ def failed_node(flow: Any, node_id: int | None) -> int | None:
     return None
 
 
-def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | None) -> Failure:
+def prepare(
+    flow: Any, node_id: int, provider_name: str, *, send_values: bool | None, user_id: int | None = None
+) -> Failure:
     """The failure, and the messages the run-failure route sends for it, under the data rule."""
     node = flow.get_node(node_id)
     error = _resolve_error_message(flow, node_id, None)
@@ -97,6 +99,7 @@ def prepare(flow: Any, node_id: int, provider_name: str, *, send_values: bool | 
         local=local,
         send_values=share,
         kept_columns=set(kept),
+        user_id=user_id,
     )
     label = getattr(node, "name", None) or getattr(node, "node_type", None) or f"node-{node_id}"
     error_sent = data_rule.without_names(data_rule.error_for_model(error, share, kept), kept)

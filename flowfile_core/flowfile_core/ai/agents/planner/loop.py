@@ -665,7 +665,7 @@ async def _run_planner_loop(
     followed_plan_step = False
 
     if not session.messages:
-        session.messages = _build_initial_messages(flow, session)
+        session.messages = await asyncio.to_thread(_build_initial_messages, flow, session)
 
     if session.surface in _STAGED_STATE_MACHINE_SURFACES:
         yield PlannerEvent(event="started", payload={"path": "staged", "session_id": session.session_id})
@@ -716,7 +716,7 @@ async def _run_planner_loop(
         # fill_settings to drop the full subgraph noise — passing
         # ``flow`` lets it resolve the picked upstream's predicted
         # schema for the focused mini-prompt.
-        _refresh_system_prompt_for_stage(session, flow)
+        await asyncio.to_thread(_refresh_system_prompt_for_stage, session, flow)
 
         try:
             if session.surface in _STAGED_STATE_MACHINE_SURFACES and session.stage in (
@@ -1564,12 +1564,17 @@ async def _run_planner_loop(
                         # reorder). The host plan ledger gets first say:
                         # (1) pending steps + nudges left + not a
                         # source-add-forced ``other`` → nudge, stage stays
-                        # ``classify``; (2) else the opt-in verify gate;
+                        # ``classify`` (after one nudge, a second ``other``
+                        # with a non-empty reason is accepted because the
+                        # nudge itself invites ``other`` when steps are
+                        # impossible; blank rationale keeps ``_MAX_PLAN_NUDGES``);
+                        # (2) else the opt-in verify gate;
                         # (3) else the legacy stay-at-classify termination.
+                        other_nudge_limit = 1 if rationale.strip() else _MAX_PLAN_NUDGES
                         if (
                             session.surface in _STAGED_STATE_MACHINE_SURFACES
                             and plan_ledger.has_pending_steps(session)
-                            and plan_nudges < _MAX_PLAN_NUDGES
+                            and plan_nudges < other_nudge_limit
                             and not forced_other_this_round
                         ):
                             plan_nudges += 1
@@ -1586,7 +1591,9 @@ async def _run_planner_loop(
                         elif rationale.strip():
                             # Nothing left to nudge or verify: the rationale is the closing reply.
                             end_after_round = True
-                        # An empty rationale stays at classify: one more call writes the reply.
+                        else:
+                            # An empty rationale stays at classify so one more call can write the reply.
+                            session.stage = "classify"
                 if forced_note is not None and not end_after_round:
                     session.messages.append(forced_note)
                 _log_stage_transition(

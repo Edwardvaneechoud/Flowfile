@@ -433,6 +433,7 @@ RefusalReason = Literal[
     "sql_query_validation",
     "db_query_change",
     "python_script_validation",
+    "no_change",
 ]
 
 

@@ -2710,13 +2710,10 @@ def test_op_kind_other_mid_plan_nudged_before_terminating() -> None:
 
 
 def test_verify_reached_after_nudge_budget_exhausted() -> None:
-    """When verify is enabled and the model keeps picking ``other`` with steps
-    pending, the ledger nudges twice, then routes to ``verify_completion``,
-    and after ``is_complete=True`` the run terminates with no further nudge.
-    (The nudge budget is already exhausted when verify runs here, so this
-    does NOT exercise the verify-disarm assignment — see
-    ``test_verify_is_complete_disarms_pending_nudges_cold_resume`` for the
-    scenario where the disarm itself is load-bearing.)"""
+    """When verify is enabled and the model keeps picking ``other`` with a
+    reason while steps are pending, the ledger nudges once, accepts the
+    second reasoned ``other`` into ``verify_completion``, and after
+    ``is_complete=True`` the run terminates with no further nudge."""
     flow = _make_flow()
     sess = _make_session(flow)
     sess.stage = "plan"
@@ -2726,8 +2723,7 @@ def test_verify_reached_after_nudge_budget_exhausted() -> None:
         [
             _emit_plan_step(plan_md),
             _classify_other(1),  # Point B nudge (n=1)
-            _classify_other(2),  # Point B nudge (n=2)
-            _classify_other(3),  # nudges exhausted → verify_completion
+            _classify_other(2),  # second reasoned other accepted → verify_completion
             _Step(
                 tool_calls=[
                     ToolCall(
@@ -2740,16 +2736,76 @@ def test_verify_reached_after_nudge_budget_exhausted() -> None:
             _stall("All set."),  # disarmed → no further nudge → terminate
         ]
     )
-    events = asyncio.run(
-        _drain(run_planner_session(session=sess, flow=flow, provider=provider))
-    )
-    verify_advances = [
-        e for e in events
-        if e.event == "stage_advanced" and e.payload.get("to") == "verify_completion"
-    ]
-    assert len(verify_advances) == 1, "verify_completion must be reached after nudges exhaust"
-    assert len(_nudge_events(events)) == 2, "no nudge after verify certified completion"
+    events = asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
+    verify_advances = [e for e in events if e.event == "stage_advanced" and e.payload.get("to") == "verify_completion"]
+    assert len(verify_advances) == 1, "verify_completion must be reached after one nudge on reasoned other"
+    assert len(_nudge_events(events)) == 1, "one nudge before reasoned other reaches verify"
     assert sess.status == "completed"
+
+
+def test_reasoned_other_with_real_plan_steps_accepted_after_one_nudge() -> None:
+    """For a plan with real steps, a second ``other`` with a non-empty reason is
+    accepted after a single nudge, ending the run with that rationale as the reply;
+    an empty-reason ``other`` still gets nudged up to ``_MAX_PLAN_NUDGES`` (2)."""
+    flow = _make_flow()
+    sess = _make_session(flow)
+    sess.stage = "plan"
+    plan_md = _proposed_changes("filter — edit step that cannot be verified")
+    provider = _ScriptedProvider(
+        [
+            _emit_plan_step(plan_md),
+            _Step(
+                tool_calls=[
+                    ToolCall(
+                        id="c-other-r1",
+                        name=CLASSIFY_INTENT_TOOL_NAME,
+                        arguments={"op_kind": "other", "rationale": "column cannot be verified"},
+                    )
+                ]
+            ),
+            _Step(
+                tool_calls=[
+                    ToolCall(
+                        id="c-other-r2",
+                        name=CLASSIFY_INTENT_TOOL_NAME,
+                        arguments={"op_kind": "other", "rationale": "still cannot verify column; stopping"},
+                    )
+                ]
+            ),
+        ]
+    )
+    events = asyncio.run(_drain(run_planner_session(session=sess, flow=flow, provider=provider)))
+    assert len(_nudge_events(events)) == 1
+    assert sess.status == "completed"
+    assert sess.last_assistant_text == "still cannot verify column; stopping"
+
+    # Empty rationale still gets two nudges before falling through.
+    sess_blank = _make_session(flow)
+    sess_blank.stage = "plan"
+
+    def _blank_other(idx: int) -> _Step:
+        return _Step(
+            tool_calls=[
+                ToolCall(
+                    id=f"c-blank-{idx}",
+                    name=CLASSIFY_INTENT_TOOL_NAME,
+                    arguments={"op_kind": "other", "rationale": ""},
+                )
+            ]
+        )
+
+    provider_blank = _ScriptedProvider(
+        [
+            _emit_plan_step(plan_md),
+            _blank_other(1),
+            _blank_other(2),
+            _blank_other(3),
+            _stall("Stopping now."),
+        ]
+    )
+    events_blank = asyncio.run(_drain(run_planner_session(session=sess_blank, flow=flow, provider=provider_blank)))
+    assert len(_nudge_events(events_blank)) == 2
+    assert sess_blank.status == "completed"
 
 
 def test_question_only_plan_no_nudge_terminates() -> None:

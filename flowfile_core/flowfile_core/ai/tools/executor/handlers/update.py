@@ -31,6 +31,7 @@ from flowfile_core.ai.tools.predictor import (
     schema_to_dict_list,
 )
 from flowfile_core.flowfile.flow_graph import add_connection, delete_connection, validate_connection
+from flowfile_core.flowfile.flow_node.flow_node import SETTINGS_DIGEST_EXCLUDE
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
 
@@ -45,7 +46,12 @@ from .._internal import (
 )
 from ..coercions import _coerce_to_int_or_none
 from ..refusals import COLUMNS_KNOWN_ONCE_RUN, HIDDEN_VALUE_FOR_PERSON, _format_settings_validation_refusal
-from .add import _first_mark, _validate_polars_code_body_or_reject, _validate_python_script_body_or_reject
+from .add import (
+    _first_mark,
+    _polars_code_column_warnings,
+    _validate_polars_code_body_or_reject,
+    _validate_python_script_body_or_reject,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +215,20 @@ def _handle_update_node_settings(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
+    if _settings_equal(current_settings, new_settings):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="no_change",
+            refusal_detail=(
+                f"Nothing would change on node {node_id}: the settings equal the node's current settings. "
+                "Change the setting that needs fixing, or stop without editing the node."
+            ),
+        )
+
     # --- Refusal stage 2: network egress (code-bearing nodes only) ---
     code = _extract_code(node_type, new_settings)
     if code is not None:
@@ -337,6 +357,7 @@ def _handle_update_node_settings(
         elif not upstream_schemas and main_input_ids:
             warnings.append("upstream schema unresolved — kernel dry-run skipped; output schema deferred until run")
         elif node_type == "polars_code":
+            warnings.extend(_polars_code_column_warnings(node_type, code, upstream_ids, upstream_schemas))
             warnings.append(COLUMNS_KNOWN_ONCE_RUN)
         elif not main_input_ids:
             warnings.append(f"dynamic node {node_type} has no upstream; output schema cannot be predicted")
@@ -538,6 +559,18 @@ def _set_at(tree: Any, place: Place, value: Any) -> None:
         tree = tree[step]
     if place and has(tree, place[-1]):
         tree[place[-1]] = value
+
+
+def _settings_equal(current_settings: Any, new_settings: BaseModel) -> bool:
+    """Whether ``new_settings`` leaves the node as it is: what it does (the fields ``FlowNode.settings_digest``
+    reads) and its description."""
+    if not isinstance(current_settings, BaseModel):
+        return False
+    if current_settings.model_dump_json(exclude=SETTINGS_DIGEST_EXCLUDE) != new_settings.model_dump_json(
+        exclude=SETTINGS_DIGEST_EXCLUDE
+    ):
+        return False
+    return getattr(current_settings, "description", None) == getattr(new_settings, "description", None)
 
 
 def _new_primary_input(current_settings: Any, new_input: Any, main_input_ids: list[int], node_id: int) -> int | None:

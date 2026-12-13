@@ -2117,3 +2117,164 @@ def test_first_sentence_keeps_abbreviations_and_caps_length() -> None:
     assert _first_sentence("Rename with a rule, e.g. `[name]`. Second sentence.") == "Rename with a rule, e.g. `[name]`."
     assert _first_sentence("A " * 200).endswith("…")
     assert len(_first_sentence("A " * 200)) <= 160
+
+
+def test_unrun_catalog_reader_samples_reach_context_cached_bounded_and_under_data_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrun plain Read from Catalog step carries cached, bounded preview rows into ``render_prompt_context``
+    and ``_upstream_samples`` under the data rule without running any node; a slow or failing read and an event-loop
+    call degrade cleanly to no rows."""
+    import asyncio
+    import threading
+    import time
+
+    import polars as pl
+
+    from flowfile_core.ai import sessions
+    from flowfile_core.ai.agents.planner.messages import _upstream_samples
+    from flowfile_core.ai.context import catalog_samples
+    from flowfile_core.catalog.service import CatalogService
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+    from tests.semantic.world import add_table, build_world, drop_world, say
+
+    catalog_samples.clear_cache()
+    world = build_world(owner_id=1)
+    try:
+        table_id = add_table(
+            world,
+            world.sales_id,
+            "liquor_raw",
+            pl.DataFrame(
+                {
+                    "Date": ["11/20/2015", "11/21/2015", "11/22/2015", "11/23/2015"],
+                    "Sale (Dollars)": ["$162.84", "$45.10", "$19.99", "$8.00"],
+                }
+            ),
+            1,
+        )
+        flow = FlowGraph(
+            flow_settings=schemas.FlowSettings(
+                flow_id=9711, execution_mode="Performance", execution_location="local", path="/tmp/test_unrun_cat"
+            ),
+            name="unrun_cat",
+        )
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(
+                flow_id=9711,
+                node_id=1,
+                catalog_table_id=table_id,
+                catalog_table_name="liquor_raw",
+            )
+        )
+        flow.get_node(1).get_predicted_schema(force=True)
+        assert not flow.get_node(1).node_stats.has_run_with_current_setup
+
+        # Count real get_table_preview reads and prove _predicted_data_getter never runs.
+        reads: list[int] = []
+        original_preview = CatalogService.get_table_preview
+
+        def _counting_preview(self: CatalogService, tid: int, *args: Any, **kwargs: Any) -> Any:
+            reads.append(tid)
+            return original_preview(self, tid, *args, **kwargs)
+
+        ran_getter: list[int | str] = []
+        monkeypatch.setattr(CatalogService, "get_table_preview", _counting_preview)
+        monkeypatch.setattr(FlowNode, "_predicted_data_getter", lambda self: ran_getter.append(self.node_id))
+
+        ctx = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "11/20/2015" in ctx.user and "$162.84" in ctx.user
+        assert '"Sale (Dollars)": String' in ctx.user
+        assert ran_getter == []
+        assert reads == [table_id]
+
+        # Second render and _upstream_samples hit the version cache (still 1 read).
+        ctx2 = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "11/20/2015" in ctx2.user
+        sess = sessions.AgentSession(
+            flow_id=9711,
+            user_id=1,
+            user_prompt="convert date",
+            provider_name="openai",
+            samples_mode="regex",
+            send_values=True,
+            snapshot=sessions.capture_graph_snapshot(flow),
+        )
+        up_samples = _upstream_samples(sess, flow.get_node(1))
+        assert up_samples["Date"][0] == "11/20/2015" and up_samples["Sale (Dollars)"][0] == "$162.84"
+        assert reads == [table_id]
+
+        # Writing a new Delta commit bumps the version token and invalidates the cache.
+        with get_db_context() as db:
+            row = db.get(CatalogTable, table_id)
+            assert row is not None and row.file_path
+            pl.DataFrame({"Date": ["12/31/2020"], "Sale (Dollars)": ["$999.00"]}).write_delta(
+                row.file_path, mode="overwrite"
+            )
+        ctx_new = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "12/31/2020" in ctx_new.user and "$999.00" in ctx_new.user
+        assert reads == [table_id, table_id]
+
+        # Data rule: send_values=False or a kept-back column yields no rows.
+        ctx_off = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=False, user_id=1
+        )
+        assert "12/31/2020" not in ctx_off.user
+        ctx_kept = render_prompt_context(
+            flow,
+            [1],
+            surface="explain",
+            samples_mode="regex",
+            sample_rows=3,
+            send_values=True,
+            kept_columns={"Date"},
+            user_id=1,
+        )
+        assert "$999.00" not in ctx_kept.user
+
+        # Event-loop guard: never reads on a running event loop.
+        catalog_samples.clear_cache()
+
+        async def _on_loop() -> list[dict[str, Any]]:
+            return catalog_samples.table_preview_rows(table_id, 1, 3, checked=True)
+
+        assert asyncio.run(_on_loop()) == []
+        assert len(reads) == 2
+
+        # Slow preview times out cleanly and prompt still renders without rows.
+        gate = threading.Event()
+
+        def _slow_preview(*_a: Any, **_k: Any) -> Any:
+            gate.wait(timeout=2.0)
+            raise RuntimeError("too late")
+
+        monkeypatch.setattr(CatalogService, "get_table_preview", _slow_preview)
+        monkeypatch.setattr(catalog_samples, "CATALOG_PREVIEW_TIMEOUT_SECONDS", 0.05)
+        try:
+            started = time.monotonic()
+            ctx_slow = render_prompt_context(
+                flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+            )
+            elapsed = time.monotonic() - started
+            assert elapsed < 1.0
+            assert "12/31/2020" not in ctx_slow.user and '"Sale (Dollars)": String' in ctx_slow.user
+        finally:
+            gate.set()
+
+        # Table with a withheld column stays without rows even when flow kept_columns is empty.
+        catalog_samples.clear_cache()
+        monkeypatch.setattr(CatalogService, "get_table_preview", original_preview)
+        monkeypatch.setattr(catalog_samples, "CATALOG_PREVIEW_TIMEOUT_SECONDS", 2.0)
+        say(f"field:{world.catalog}.sales.liquor_raw/Date", "confidentiality", "restricted")
+        assert catalog_samples.catalog_reader_rows(flow.get_node(1), 1, 3) == []
+    finally:
+        catalog_samples.clear_cache()
+        drop_world(world)

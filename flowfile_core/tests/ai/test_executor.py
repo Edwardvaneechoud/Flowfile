@@ -396,9 +396,10 @@ def test_read_node_preview_never_runs_a_step_to_read_its_rows(
     """A step that has not run answers no rows and says so, instead of being run or refused as not implemented."""
     from flowfile_core.flowfile.flow_node.flow_node import FlowNode
 
+    flow = _flow_with_orders_and_filter()
+    flow.get_node(2).node_schema.predicted_schema = None
     ran: list[int | str] = []
     monkeypatch.setattr(FlowNode, "_predicted_data_getter", lambda self: ran.append(self.node_id))
-    flow = _flow_with_orders_and_filter()
 
     result = _preview(flow, 2, call_kwargs, send_values=True)
     assert result.status == "applied"
@@ -2007,6 +2008,51 @@ def test_update_node_settings_unknown_columns_refusal(call_kwargs: dict[str, Any
     assert "not_a_real_column" in (result.refusal_detail or "")
 
 
+def test_update_node_settings_refuses_no_op_update(call_kwargs: dict[str, Any]) -> None:
+    """An update whose settings equal the node's current settings (ignoring layout/identity fields) is refused."""
+    flow = _flow_with_orders_and_filter()
+    current = flow.get_node(2).setting_input.model_dump(mode="json")
+
+    same = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": current},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert same.status == "rejected"
+    assert same.refusal_reason == "no_change"
+    assert "Nothing would change" in (same.refusal_detail or "")
+    assert same.staged_node_payload is None
+
+    moved_only = {**current, "pos_x": 999.0, "pos_y": 555.0}
+    still_same = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": moved_only},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert still_same.status == "rejected"
+    assert still_same.refusal_reason == "no_change"
+
+    desc_changed = {**current, "description": "only EU orders"}
+    changed = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": desc_changed},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert changed.status == "staged", changed.refusal_detail
+
+
 def test_update_node_settings_unknown_node_id(call_kwargs: dict[str, Any]) -> None:
     """modification target must exist on the live graph. Bare
     integer with no live node yields a generic refusal.
@@ -2761,3 +2807,149 @@ def test_an_update_naming_a_node_that_is_not_on_the_canvas_says_to_change_the_st
     )
     assert result.status == "rejected"
     assert "change its settings in the step that adds it" in (result.refusal_detail or "")
+
+
+def test_polars_code_warns_without_blocking_on_unknown_column_literal(call_kwargs: dict[str, Any]) -> None:
+    """Staging or updating polars_code with an unknown pl.col literal warns with the nearest real column."""
+    flow = _flow_with_orders()
+    add_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args={
+            "flow_id": flow.flow_id,
+            "node_id": 20,
+            "depending_on_ids": [1],
+            "polars_code_input": {"polars_code": 'output_df = input_df.select(pl.col("amnt"))'},
+        },
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert add_res.status == "staged", add_res.refusal_detail
+    assert any('"amnt"' in w and '"amount"' in w for w in add_res.warnings), add_res.warnings
+
+    # Applying a real polars_code node, then updating it with an unknown column, also warns without rejecting.
+    flow.add_polars_code(
+        input_schema.NodePolarsCode(
+            flow_id=flow.flow_id,
+            node_id=20,
+            depending_on_ids=[1],
+            polars_code_input=transform_schema.PolarsCodeInput(
+                polars_code='output_df = input_df.select(pl.col("amount"))'
+            ),
+        )
+    )
+    add_connection(
+        flow,
+        input_schema.NodeConnection.create_from_simple_input(from_id=1, to_id=20, input_type="main"),
+    )
+    upd_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args=_update_settings_args(
+            node_id=20,
+            settings={
+                "flow_id": flow.flow_id,
+                "node_id": 20,
+                "depending_on_ids": [1],
+                "polars_code_input": {"polars_code": 'output_df = input_df.select(col("regin"))'},
+            },
+        ),
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert upd_res.status == "staged", upd_res.refusal_detail
+    assert any('"regin"' in w and '"region"' in w for w in upd_res.warnings), upd_res.warnings
+
+    # A valid created column and wildcard produce no unknown-column warning.
+    clean_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args={
+            "flow_id": flow.flow_id,
+            "node_id": 21,
+            "depending_on_ids": [1],
+            "polars_code_input": {
+                "polars_code": (
+                    'output_df = input_df.with_columns(pl.col("amount").alias("total"))'
+                    '.select(pl.col("*"), pl.col("total"))'
+                )
+            },
+        },
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert clean_res.status == "staged", clean_res.refusal_detail
+    assert not any("not in the input schema" in w for w in clean_res.warnings), clean_res.warnings
+
+
+def test_read_node_preview_reads_unrun_local_file_without_running_node(
+    tmp_path, monkeypatch, call_kwargs: dict[str, Any]
+) -> None:
+    """read_node_preview returns rows from an unrun local Read node without running the node or flow."""
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text('Date,"Sale (Dollars)"\n11/20/2015,$162.84\n11/21/2015,$48.00\n', encoding="utf-8")
+
+    flow = FlowGraph(flow_settings=schemas.FlowSettings(flow_id=1, execution_location="local"), name="read_preview")
+    flow.add_read(
+        input_schema.NodeRead(
+            flow_id=1,
+            node_id=1,
+            received_file=input_schema.ReceivedTable(
+                name="sales.csv",
+                path=str(csv_path),
+                file_type="csv",
+                table_settings=input_schema.InputCsvTable(delimiter=",", has_headers=True, encoding="utf-8"),
+            ),
+        )
+    )
+    read_node = flow.get_node(1)
+    assert read_node is not None
+    read_node.results.resulting_data = None
+    ran: list[str] = []
+
+    def _forbid_run(*_a, **_kw):
+        ran.append("ran")
+        raise AssertionError("node must not run for preview")
+
+    monkeypatch.setattr(FlowNode, "_predicted_data_getter", _forbid_run)
+    monkeypatch.setattr(read_node, "function", _forbid_run)
+
+    # Without send_values, rows are withheld.
+    denied = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": 1, "node_id": 1, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        send_values=False,
+        **call_kwargs,
+    )
+    assert denied.status == "applied"
+    assert denied.extra == {}
+    assert ran == []
+
+    # With send_values, rows are read straight from the file without running the node.
+    allowed = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": 1, "node_id": 1, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        send_values=True,
+        **call_kwargs,
+    )
+    assert allowed.status == "applied"
+    assert allowed.extra.get("sample_rows") == 2
+    assert allowed.extra["sample_values"]["Date"] == ["11/20/2015", "11/21/2015"]
+    assert allowed.extra["sample_values"]["Sale (Dollars)"] == ["$162.84", "$48.00"]
+    assert ran == []

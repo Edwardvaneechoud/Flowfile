@@ -1760,6 +1760,36 @@ describe("useAiStore - Fix with AI shows the error and sends a sentence", () => 
     ]);
     expect(JSON.stringify(sent)).not.toContain("ERRCANARY");
   });
+
+  it("marks the Fix with AI reply as a chat turn so a following 'Fix it' passes skip_plan: true", async () => {
+    mockSymbols.streamRunFailureExplanation.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk("Replace `Sale Dollars` with `Sale (Dollars)`.");
+      handlers.onDone("stop", {
+        recordId: null,
+        sent: { level: "values", sources: [], facts: {}, calls: ["explain"] },
+      });
+    });
+    mockSymbols.routeMessage.mockResolvedValue({
+      verdict: "agent",
+      kind: "build",
+      confidence: 0.9,
+      reason: "fix request",
+      latencyMs: 100,
+    });
+    mockSymbols.agentStoreStart.mockResolvedValue(undefined);
+
+    const store = _withProvider();
+    await store.explainRunFailure(1, 2, "ColumnNotFoundError: Sale Dollars", "polars_code");
+    expect(store.lastInteractionKind).toBe("chat");
+
+    await store.sendMessage("Fix it");
+
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({
+      flow_id: 1,
+      skip_plan: true,
+    });
+  });
 });
 
 describe("useAiStore - undoPromotion", () => {

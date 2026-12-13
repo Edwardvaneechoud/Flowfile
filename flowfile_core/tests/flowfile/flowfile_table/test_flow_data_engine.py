@@ -1375,3 +1375,68 @@ def test_select_stale_rename_does_not_count_as_duplicate():
         renames=[transform_schema.SelectInput("gone", "b"), transform_schema.SelectInput("a")]
     )
     assert sorted(df.do_select(select_inputs, keep_missing=True).columns) == ["a", "b"]
+
+
+def test_polars_code_unknown_column_warnings_names_missing_and_nearest():
+    cols = ["Invoice/Item Number", "Date", "Sale (Dollars)", "Bottles Sold"]
+
+    warnings = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.with_columns(pl.col("~Sale ?Dollars?").str.replace_all(r"[^0-9.]", ""))',
+        cols,
+    )
+    assert len(warnings) == 1
+    assert "~Sale ?Dollars?" in warnings[0]
+    assert "Sale (Dollars)" in warnings[0]
+
+    bare_col = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.select(col("date"))',
+        cols,
+    )
+    assert len(bare_col) == 1
+    assert '"date"' in bare_col[0]
+    assert '"Date"' in bare_col[0]
+
+
+def test_polars_code_unknown_column_warnings_skips_selectors_and_created_columns():
+    cols = ["Date", "Sale (Dollars)"]
+
+    assert (
+        polars_code_parser.unknown_column_warnings(
+            """
+        df = input_df.with_columns(
+            pl.col("Date").str.to_date("%m/%d/%Y").alias("parsed_date"),
+            cleaned=pl.col("Sale (Dollars)").cast(pl.Float64, strict=False),
+        )
+        output_df = df.filter(pl.col("parsed_date").is_not_null()).select(
+            pl.col("*"),
+            pl.col("^Sale.*$"),
+            pl.col("cleaned"),
+        )
+        """,
+            cols,
+        )
+        == []
+    )
+
+    assert (
+        polars_code_parser.unknown_column_warnings(
+            """
+        output_df = (
+            input_df.rename({"Sale (Dollars)": "sale"})
+            .with_row_index("rn")
+            .filter(pl.col("sale").is_not_null() & (pl.col("rn") >= 0))
+        )
+        """,
+            cols,
+        )
+        == []
+    )
+
+    # Referencing a column before it is created still warns.
+    early = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.with_columns(pl.col("sale").alias("sale"))',
+        cols,
+    )
+    assert len(early) == 1
+    assert '"sale"' in early[0]
+    assert '"Sale (Dollars)"' in early[0]
