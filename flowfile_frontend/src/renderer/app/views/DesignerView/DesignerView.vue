@@ -8,6 +8,7 @@
           @close-tab="handleCloseFlow"
           @close-tabs="handleCloseFlows"
           @flow-renamed="handleFlowRenamed"
+          @refresh-flow="refreshFlow"
           @create-flow="headerButtons?.handleQuickCreate()"
           @open-dialog="headerButtons?.openOpenDialog()"
           @create-at-location="headerButtons?.openCreateDialog()"

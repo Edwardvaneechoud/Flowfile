@@ -143,6 +143,20 @@
     :flow-id="pendingCloseFlowId || 0"
     @save-complete="handleSaveComplete"
     @save-cancelled="handleSaveCancelled"
+    @publish="handlePublishInstead"
+  />
+
+  <!-- Publish to hub, offered by the save dialog where the catalog is the hub's -->
+  <hub-publish-dialog
+    v-if="publishClose"
+    v-model:visible="publishDialogVisible"
+    :flow-id="publishClose.flowId"
+    :hub-origin="publishClose.hubOrigin"
+    :flow-name="publishClose.flowName"
+    @published="handleClosePublished"
+    @merged="handleCloseMerged"
+    @open-flow="handleCloseOpenedFromHub"
+    @update:visible="handlePublishDialogVisible"
   />
 
   <!-- Right-click context menu for flow tabs -->
@@ -168,6 +182,9 @@ import { useRecentFlows } from "../../composables/useRecentFlows";
 import { FlowApi } from "../../api";
 import type { FlowSettings } from "../../types";
 import SaveDialog from "../../features/designer/components/SaveDialog.vue";
+import HubPublishDialog from "../../features/designer/components/HubPublishDialog.vue";
+import type { HubPublishResult } from "../../api/hubFlows.api";
+import type { HubOrigin } from "../../types/flow.types";
 import SaveConfirmationModal from "../DesignerView/SaveConfirmationModal.vue";
 import ContextMenu from "../../components/common/ContextMenu/ContextMenu.vue";
 import {
@@ -198,6 +215,7 @@ const emit = defineEmits([
   "open-dialog",
   "create-at-location",
   "import-alteryx",
+  "refresh-flow",
 ]);
 
 const NEW_MENU_EVENTS = {
@@ -565,7 +583,70 @@ const handleSaveComplete = (flowId: number) => {
   refreshDirtyState(flowId);
 };
 
+// The flow a close publishes instead of saving; set while the publish dialog is open.
+const publishClose = ref<{
+  flowId: number;
+  hubOrigin: HubOrigin | null;
+  flowName: string;
+  closeAs: number | null;
+  discarded: boolean;
+} | null>(null);
+const publishDialogVisible = ref(false);
+
+// The save dialog emits `publish` before its own `save-cancelled`, so the close is still pending here.
+const handlePublishInstead = async () => {
+  const flowId = pendingCloseFlowId.value;
+  if (flowId === null) return;
+  publishClose.value = {
+    flowId,
+    hubOrigin: null,
+    flowName: tabLabelFor(flowId) ?? "",
+    closeAs: null,
+    discarded: false,
+  };
+  try {
+    const settings = await FlowApi.getFlowSettings(flowId);
+    if (settings && publishClose.value?.flowId === flowId) {
+      publishClose.value.hubOrigin = settings.hub_origin ?? null;
+      publishClose.value.flowName = settings.display_name?.trim() || settings.name || "";
+    }
+  } catch (error) {
+    console.warn("Could not read the flow's hub origin; publishing as a new flow", error);
+  }
+  publishDialogVisible.value = true;
+};
+
+const handleClosePublished = (result: HubPublishResult) => {
+  if (publishClose.value) publishClose.value.closeAs = result.flow_id ?? publishClose.value.flowId;
+};
+
+// A merge changed the flow in place and leaves it open: the canvas shows it again if it is the open one.
+const handleCloseMerged = () => {
+  if (publishClose.value?.flowId === nodeStore.flow_id) emit("refresh-flow");
+};
+
+// Opening the hub's version replaced this flow's file and dropped its edits, so the close goes on.
+const handleCloseOpenedFromHub = () => {
+  if (publishClose.value) publishClose.value.discarded = true;
+};
+
+// The tab closes when the dialog does, so its answer stays on screen until then.
+const handlePublishDialogVisible = (visible: boolean) => {
+  if (visible || !publishClose.value) return;
+  const { flowId, closeAs, discarded } = publishClose.value;
+  publishClose.value = null;
+  if (closeAs !== null) {
+    handleSaveComplete(closeAs);
+  } else if (discarded) {
+    handleCloseWithoutSaving(flowId);
+  } else {
+    pendingCloseFlowId.value = null;
+    if (bulkActive.value) flushBulkClose();
+  }
+};
+
 const handleSaveCancelled = () => {
+  if (publishClose.value) return;
   pendingCloseFlowId.value = null;
   // Backing out of the save dialog aborts the rest; the undecided flow stays open.
   if (bulkActive.value) flushBulkClose();
