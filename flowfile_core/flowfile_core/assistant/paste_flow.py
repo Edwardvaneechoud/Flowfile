@@ -32,9 +32,11 @@ import asyncio
 import functools
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
+from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai import place_record, record, safety, semantic_draft
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.ai.providers.base import Message
@@ -115,6 +117,16 @@ class Staged:
     not_translated: list[str] = field(default_factory=list)
     sent: record.Sent = field(default_factory=record.Sent)
     usage: dict[str, int] = field(default_factory=model.new_usage)
+    stopped: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def stop(self) -> None:
+        """The clock ran out: a change already built, or built later by the thread still running, is dropped."""
+        with self.lock:
+            self.stopped = True
+            late, self.built = self.built, None
+        if late is not None:
+            diff_module.pop_diff(late["diff_id"])
 
 
 async def run(task_id: int, provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
@@ -125,7 +137,8 @@ async def run(task_id: int, provider: Any, text: str, *, flow: Any, user_id: int
     try:
         await asyncio.wait_for(work, model.wall_seconds(provider))
     except TimeoutError:
-        staged.built, staged.reason, staged.detail = None, "timeout", None
+        staged.stop()
+        staged.reason, staged.detail = "timeout", None
     await asyncio.to_thread(_keep, task_id, staged, flow)
     return staged
 
@@ -152,7 +165,7 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
             staged.code = code = code_build.ensure_import(code)
             try:
                 staged.code = code = _without_row_counts(code)
-                staged.built = await asyncio.to_thread(_build, code, flow=flow, user_id=user_id)
+                await asyncio.to_thread(_build_into, staged, code, flow=flow, user_id=user_id)
             except code_build.CodeBuildRefusal as exc:
                 staged.reason, refusal = "not_built", exc
             else:
@@ -168,6 +181,16 @@ async def stage(provider: Any, text: str, *, flow: Any, user_id: int, staged: St
                 Message(role="user", content=code_build.repair_message(refusal, values=False)),
             ]
     return staged
+
+
+def _build_into(staged: Staged, code: str, *, flow: Any, user_id: int) -> None:
+    """Builds in the thread and keeps the change on ``staged``, unless the clock stopped the paste meanwhile."""
+    built = _build(code, flow=flow, user_id=user_id)
+    with staged.lock:
+        if not staged.stopped:
+            staged.built = built
+            return
+    diff_module.pop_diff(built["diff_id"])
 
 
 def _build(code: str, *, flow: Any, user_id: int) -> dict[str, Any]:

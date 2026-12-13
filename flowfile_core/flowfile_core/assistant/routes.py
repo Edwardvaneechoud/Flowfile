@@ -30,8 +30,8 @@ from flowfile_core import flow_file_handler
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
-from flowfile_core.ai.record_routes import VerdictOut
-from flowfile_core.assistant import ask, contract, profile, tasks
+from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
+from flowfile_core.assistant import ask, profile, tasks
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
@@ -353,6 +353,14 @@ def _rerun(user: Any, task_uuid: str) -> None:
         ask.rerun(kept.task_id, user.id, kept.code, kept.tables, kept.question)
 
 
+async def _read_or_404(owner_id: int, task_id: str) -> dict[str, Any]:
+    """The task as the caller reads it; a 404 when it expired since it was written."""
+    found = await asyncio.to_thread(tasks.read, owner_id, task_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return found
+
+
 @router.post("/tasks/{task_id}/rerun", response_model=TaskOut)
 async def rerun_task(task_id: str, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
     """Run the flow behind the caller's answer again, or its approved metric, and write the sentence from today's rows,
@@ -361,26 +369,15 @@ async def rerun_task(task_id: str, current_user=Depends(get_current_active_user)
     404 no such task or no flow · 409 not finished · 403/404/422 a source the caller may no longer read.
     """
     await asyncio.to_thread(_rerun, current_user, task_id)
-    return await asyncio.to_thread(tasks.read, current_user.id, task_id)
+    return await _read_or_404(current_user.id, task_id)
 
 
-class VerdictIn(BaseModel):
-    """Right or not right, with an optional note."""
-
-    verdict: str
-    note: str | None = Field(default=None, max_length=1000)
-
-    @field_validator("verdict")
-    @classmethod
-    def _known(cls, value: str) -> str:
-        if value not in contract.VERDICTS:
-            raise ValueError(f"verdict is one of {sorted(contract.VERDICTS)}")
-        return value
-
-
-@router.post("/tasks/{task_id}/verdict", response_model=TaskOut)
-async def give_verdict(task_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)) -> dict[str, Any]:
-    """Keep the caller's verdict on their answer; 404 no such task · 409 not finished."""
+@router.post("/tasks/{task_id}/verdict", response_model=TaskOut | None)
+async def give_verdict(
+    task_id: str, body: VerdictIn, current_user=Depends(get_current_active_user)
+) -> dict[str, Any] | None:
+    """Keep the caller's verdict on their answer, or take it back with ``null``, as ``POST /ai/records/{id}/verdict``
+    does; 404 no such task · 409 not finished. ``null`` when taking it back left the task past its expiry."""
     kept = await asyncio.to_thread(tasks.set_verdict, current_user.id, task_id, body.verdict, body.note)
     if kept is None:
         raise HTTPException(status_code=404, detail="Task not found")

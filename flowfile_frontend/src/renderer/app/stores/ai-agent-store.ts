@@ -19,14 +19,12 @@ import { ref, watch } from "vue";
 
 import {
   abortAgentSession,
-  AiDisabledError,
   discardAgentSession,
   getAgentSession,
   type AgentDriftDetail,
   type AgentSessionState,
 } from "../api/ai.api";
 import {
-  AiStreamHttpError,
   resumeAgentSessionStream,
   streamAgentFollowup,
   streamAgentSession,
@@ -34,7 +32,7 @@ import {
   type AgentFollowupRequest,
   type AgentStartRequest,
 } from "../services/aiStreamClient";
-import { aiErrorText } from "../features/ai/frame/aiError";
+import { AI_OFF_TEXT, aiFailure, isAiOff } from "../features/ai/frame/aiError";
 import { buildAgentHandlers } from "./ai-agent-handlers";
 import {
   clearPersistedAgentState,
@@ -97,12 +95,6 @@ export type AgentStage =
  * ``PlannerOpKind`` server-side. */
 export type AgentOpKind = "add" | "modify" | "delete" | "connect" | "disconnect" | "other";
 
-const isAbortError = (err: unknown): boolean => {
-  if (err instanceof DOMException && err.name === "AbortError") return true;
-  if (err instanceof Error && err.name === "AbortError") return true;
-  return false;
-};
-
 export const useAiAgentStore = defineStore("ai-agent", () => {
   const currentSessionId = ref<string | null>(null);
   const status = ref<AgentStoreStatus>("idle");
@@ -112,6 +104,16 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const lastResult = ref<AgentCompleteResult | null>(null);
   // A 503 here turns AI off for every surface (the one flag lives in the settings store).
   const aiSettings = useAiSettingsStore();
+
+  /** A failed request's sentence on the panel; a cancelled one shows nothing, AI off sets the shared flag. */
+  const _failed = (err: unknown, what: string, { setsStatus = true } = {}): void => {
+    const failure = aiFailure(err);
+    if (failure.kind === "abort") return;
+    if (failure.kind === "off") aiSettings.aiDisabled = true;
+    else console.error(`ai-agent-store: ${what}`, err);
+    error.value = failure.text;
+    if (setsStatus) status.value = "failed";
+  };
 
   // Agent_staged state-machine fields. Updated by the
   // ``stage_advanced`` SSE handler so the agent panel can render a
@@ -435,21 +437,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     try {
       await streamAgentSession(body, handlers, controller.signal);
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = aiErrorText(err);
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: streamAgentSession failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "streamAgentSession failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -472,21 +460,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         aiSettings.sendsData,
       );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = aiErrorText(err);
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: resumeContinue failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "resumeContinue failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -519,21 +493,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         controller.signal,
       );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = aiErrorText(err);
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: streamAgentFollowup failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "streamAgentFollowup failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -573,13 +533,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       currentSessionId.value = null;
       driftDetail.value = null;
     } catch (err) {
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        return;
-      }
-      console.error("ai-agent-store: resumeDiscard failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
+      _failed(err, "resumeDiscard failed", { setsStatus: false });
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -602,9 +556,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     try {
       await abortAgentSession(sid);
     } catch (err) {
-      if (err instanceof AiDisabledError) {
+      if (isAiOff(err)) {
         aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
+        error.value = AI_OFF_TEXT;
         return;
       }
       console.error("ai-agent-store: abort failed", err);
@@ -629,7 +583,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       driftDetail.value = state.driftDetail;
       return state;
     } catch (err) {
-      if (err instanceof AiDisabledError) {
+      if (isAiOff(err)) {
         aiSettings.aiDisabled = true;
         return null;
       }
@@ -692,21 +646,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
         aiSettings.sendsData,
       );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = aiErrorText(err);
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: reattach failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "reattach failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }

@@ -92,14 +92,14 @@ describe("generate", () => {
     expect(store.loading).toBe(false);
   });
 
-  it("targets the first configured provider, without the model, when the picked one has no key", async () => {
+  it("sends the provider and model the settings resolve for the chart task", async () => {
     mocks.aiSettings.resolveSurface.mockReturnValue({ provider: "groq", model: "llama" });
     mocks.generateChart.mockResolvedValueOnce(okResponse);
     const store = useAiChartStore();
 
-    expect(store.target).toEqual({ provider: "openai", model: null });
+    expect(store.target).toEqual({ provider: "groq", model: "llama" });
     await store.generate({ tableId: 1, prompt: "x" });
-    expect(mocks.generateChart.mock.calls[0][0]).toMatchObject({ provider: "openai", model: null });
+    expect(mocks.generateChart.mock.calls[0][0]).toMatchObject({ provider: "groq", model: "llama" });
   });
 
   it("is busy while the request is out", async () => {

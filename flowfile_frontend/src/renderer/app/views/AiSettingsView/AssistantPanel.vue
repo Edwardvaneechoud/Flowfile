@@ -165,7 +165,7 @@
                     class="model-field__sub model-field__sub--warn"
                   >
                     <i class="fa-solid fa-triangle-exclamation"></i>
-                    No API key: these calls will fail.
+                    Not set up, so this task uses the main model until it is.
                   </p>
                 </div>
                 <div class="model-field" role="cell">

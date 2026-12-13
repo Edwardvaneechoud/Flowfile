@@ -9,19 +9,13 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 
-import { AiDisabledError, generateNodeCode, NodeCodeGenerationResponse } from "../api/ai.api";
+import { generateNodeCode, NodeCodeGenerationResponse } from "../api/ai.api";
+import { isAbortError, isAiOff } from "../features/ai/frame/aiError";
 import { useAiSettingsStore } from "./ai-settings-store";
 
 // Master switch for the in-editor "Generate with AI" button. Off until the
 // feature is ready to ship; flip to true to surface it in all three editors.
 export const AI_GENERATE_CODE_ENABLED = false;
-
-const isAbortError = (err: unknown): boolean => {
-  if (err instanceof DOMException && err.name === "AbortError") return true;
-  if (err && typeof err === "object" && (err as { name?: string }).name === "CanceledError")
-    return true;
-  return false;
-};
 
 export interface GenerateNodeCodeArgs {
   flowId: number;
@@ -73,7 +67,7 @@ export const useAiCodeGeneratorStore = defineStore("aiCodeGenerator", () => {
       return result;
     } catch (error) {
       if (isAbortError(error)) return null;
-      if (error instanceof AiDisabledError) {
+      if (isAiOff(error)) {
         aiSettings.aiDisabled = true;
         return null;
       }

@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai.providers.local import is_on_device
@@ -66,6 +66,12 @@ LISTED = 50
 INTERRUPTED = "Flowfile stopped before this finished. Ask again."
 STALE_AFTER = timedelta(minutes=10)
 """Longer than any AI request runs, so a row queued or running this long was left by a process that stopped."""
+AGENT_STALE_AFTER = timedelta(hours=1)
+"""An agent run's clock: one run makes many model calls, each up to five minutes on the on-device model."""
+
+
+def _stale_after(kind: str | None, after: timedelta) -> timedelta:
+    return max(after, AGENT_STALE_AFTER) if kind == "agent" else after
 
 
 @dataclass
@@ -349,7 +355,8 @@ def note_change(diff_id: str, action: str) -> None:
 def status_of(row: AssistantTask, after: timedelta = STALE_AFTER) -> tuple[str, str | None, str | None]:
     """The row's status, error code and message as they are read: queued or running for longer than ``after`` means
     the process running it stopped."""
-    if row.status in ("queued", "running") and row.created_at is not None and row.created_at < _now() - after:
+    since = (row.started_at if row.status == "running" else None) or row.created_at
+    if row.status in ("queued", "running") and since is not None and since < _now() - _stale_after(row.kind, after):
         return "failed", "interrupted", INTERRUPTED
     return row.status, row.error_code, row.error_message
 
@@ -488,7 +495,8 @@ def close_interrupted() -> int:
     """At startup: a row queued or running for longer than :data:`STALE_AFTER` was left by a process that stopped, so
     it is closed as failed with the error code ``interrupted``; a younger one may be another core's and is left. Answers
     how many."""
-    cutoff = _now() - STALE_AFTER
+    now = _now()
+    cutoff = case((AssistantTask.kind == "agent", now - AGENT_STALE_AFTER), else_=now - STALE_AFTER)
     queued = (AssistantTask.status == "queued") & (AssistantTask.created_at < cutoff)
     since = func.coalesce(AssistantTask.started_at, AssistantTask.created_at)
     running = (AssistantTask.status == "running") & (since < cutoff)

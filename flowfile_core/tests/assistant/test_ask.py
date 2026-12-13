@@ -536,7 +536,7 @@ def test_with_values_off_a_follow_up_sends_the_earlier_lines_with_their_literals
     _ask(client, question="now for every region", files=[str(path)], follows=first["id"], send_values=False)
 
     prompt = next(m["content"] for m in recorder.calls[1] if m["role"] == "user")
-    assert "Total per month for our biggest region?" in prompt and "ff.col('region') == <value>" in prompt
+    assert "Total per month for our biggest region?" in prompt and "ff.col('region') == <value>" in prompt.replace('"', "'")
     assert "Qorvath" not in prompt
 
 
@@ -560,7 +560,7 @@ def test_with_values_off_a_follow_up_keeps_the_earlier_literals_for_the_on_devic
         _ask(client, question="now for every region", files=[str(path)], follows=first["id"], send_values=False)
         prompts[name] = next(m.content for m in model.calls[1] if m.role == "user")
     assert "ff.col('region') == 'Qorvath'" in prompts["local"].replace('"', "'")
-    assert "ff.col('region') == <value>" in prompts["openai"] and "Qorvath" not in prompts["openai"]
+    assert "ff.col('region') == <value>" in prompts["openai"].replace('"', "'") and "Qorvath" not in prompts["openai"]
 
 
 def test_a_follow_up_sends_no_earlier_assumption_with_values_off_nor_earlier_lines_naming_a_column_kept_back_since(
@@ -584,7 +584,7 @@ def test_a_follow_up_sends_no_earlier_assumption_with_values_off_nor_earlier_lin
         _ask(client, question="and every card?", table_ids=tables, follows=first["id"], send_values=True)
 
         values_off, kept_since = (next(m["content"] for m in recorder.calls[i] if m["role"] == "user") for i in (1, 2))
-        assert "ff.col('card_number') == <value>" in values_off
+        assert "ff.col('card_number') == <value>" in values_off.replace('"', "'")
         assert "Earlier assumptions" not in values_off and "West" not in values_off
         assert "The earlier lines are left out." in kept_since
         assert "card_number" not in kept_since and "CARDVAL" not in kept_since and "biggest region" not in kept_since
@@ -630,7 +630,7 @@ def test_answers_judged_right_over_the_same_table_are_worked_examples_never_one_
 
         prompt = recorder.first_prompt()
         assert "## Worked examples\nQuestion: What did our biggest region sell?" in prompt
-        assert "ff.col('region') == <value>" in prompt and "West" not in prompt
+        assert "ff.col('region') == <value>" in prompt.replace('"', "'") and "West" not in prompt
         assert "How many cards per region?" not in prompt and "card_number" not in recorder.sent
         assert (task["examples_used"], task["checked_before"]) == (1, None)
     finally:
@@ -1502,3 +1502,13 @@ def test_an_option_holding_a_value_of_the_sample_rows_is_dropped(client, monkeyp
 
     assert "Qorvath" in recorder.first_prompt()
     assert (task["reason"], task["options"]) == ("model_cannot", [kept])
+
+
+def test_earlier_lines_shown_without_values_mask_literals_as_the_data_rule_does():
+    from flowfile_core.ai.data_rule import VALUE_PLACEHOLDER
+    from flowfile_core.assistant.ask import without_literals
+
+    code = 'x = df.filter(ff.col("city") == "Oslo")  # Oslo only\nz = df.select(ff.col(f"a_{1}"))'
+    shown = without_literals(code)
+    assert shown == f'x = df.filter(ff.col("city") == {VALUE_PLACEHOLDER})\nz = df.select(ff.col(f"a_{{1}}"))'
+    assert without_literals("x = (") is None

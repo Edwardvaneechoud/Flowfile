@@ -135,6 +135,18 @@ describe("useAiSettingsStore - split model tiers (resolveSurface)", () => {
     expect(store.resolveSurface("chart").provider).toBe("openrouter");
   });
 
+  it("a task's pick of a provider that is not set up falls back to the main pick, then the first set up", () => {
+    const store = _seed();
+    store.setSurfaceModel("node_code", { provider: "anthropic", model: "claude-x" });
+    expect(store.resolveSurface("node_code")).toEqual({
+      provider: "openrouter",
+      model: store.selectedModel,
+    });
+
+    store.setSelectedProvider("groq");
+    expect(store.resolveSurface("node_code")).toEqual({ provider: "openrouter", model: null });
+  });
+
   it("changing the main provider leaves a task's own pick intact", () => {
     const store = _seed();
     store.setSurfaceModel("cron", { provider: "local", model: null });

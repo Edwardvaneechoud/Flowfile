@@ -34,7 +34,7 @@
           />
         </el-select>
         <p v-if="isUnconfigured(pick?.provider ?? null)" class="task-model__warn">
-          No API key: these calls will fail.
+          Not set up, so this task uses the main model until it is.
         </p>
         <template v-if="pick">
           <label class="task-model__label" :for="`task-model-model-${surface}`">Model</label>

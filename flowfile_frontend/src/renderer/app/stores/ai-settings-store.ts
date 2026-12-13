@@ -285,10 +285,27 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   };
 
   /** What a surface sends: its own pick, else the main one; a null model takes core's preset. */
+  /** Whether a provider can answer here; every provider counts until the list has loaded. */
+  const isSetUp = (provider: string | null): boolean =>
+    provider !== null &&
+    (providers.value.length === 0 ||
+      configuredProviders.value.some((p) => p.provider === provider));
+
+  /**
+   * What a task's request names: its own pick while that provider is set up, else the main pick while
+   * that one is, else the first provider set up with its default model. Core refuses a named provider
+   * that is not set up, so a stale pick never reaches it.
+   */
   const resolveSurface = (surface: string): { provider: string | null; model: string | null } => {
     const own = surfaceModels.value[surface];
-    if (own) return { provider: own.provider, model: own.model };
-    return { provider: selectedProvider.value, model: selectedModel.value };
+    if (own && isSetUp(own.provider)) return { provider: own.provider, model: own.model };
+    if (selectedProvider.value === null || isSetUp(selectedProvider.value)) {
+      return { provider: selectedProvider.value, model: selectedModel.value };
+    }
+    const first = configuredProviders.value[0];
+    return first
+      ? { provider: first.provider, model: null }
+      : { provider: selectedProvider.value, model: selectedModel.value };
   };
 
   /** What a request for one task carries: its provider and model, and the person's data switch. */

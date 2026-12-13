@@ -5,6 +5,7 @@ import { fetchAiProviders } from "../views/AiSettingsView/api";
 import { AiDisabledError, AI_DISABLED_DETAIL } from "../views/AiSettingsView/api";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
+import { isAiOff } from "../features/ai/frame/aiError";
 import {
   routeMessage,
   streamChat,
@@ -105,15 +106,8 @@ const fromPyJoinKeyPair = (raw: PyJoinKeyPair): JoinKeyPair => ({
   rationale: raw.rationale,
 });
 
-// 503 with the disabled-detail marker becomes AiDisabledError so
-// callers can render a dedicated empty-state without sniffing axios
-// error shapes.
-export const isAiDisabledError = (error: unknown): boolean => {
-  const detail = (error as { response?: { data?: { detail?: unknown }; status?: number } })
-    ?.response?.data?.detail;
-  const status = (error as { response?: { status?: number } })?.response?.status;
-  return status === 503 && typeof detail === "string" && detail === AI_DISABLED_DETAIL;
-};
+// 503 with the disabled-detail marker becomes AiDisabledError, so callers need no axios shapes.
+export const isAiDisabledError = isAiOff;
 
 export type AiVerdict = "right" | "not_right";
 

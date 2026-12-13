@@ -120,17 +120,25 @@ def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
             raise HTTPException(status_code=404, detail="Flow not found")
     with get_db_context() as db:
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=paste_flow.SURFACE)
-        request = {
-            "question": paste_flow.question(body.text),
-            "paste": body.text,
-            "flow_id": body.flow_id,
-            "send_values": body.send_values,
-            "provider": body.provider,
-            "model": body.model,
-        }
-        task = tasks.create_for(db, owner_id=user.id, kind=paste_flow.KIND, request=request, provider=provider)
-        task_id, task_uuid = task.id, task.task_uuid
-    return task_id, task_uuid, provider, flow if flow is not None else _new_draft(user.id)
+    request = {
+        "question": paste_flow.question(body.text),
+        "paste": body.text,
+        "flow_id": body.flow_id,
+        "send_values": body.send_values,
+        "provider": body.provider,
+        "model": body.model,
+    }
+    # The draft comes first, so a draft that cannot be made leaves no task queued.
+    target = flow if flow is not None else _new_draft(user.id)
+    try:
+        with get_db_context() as db:
+            task = tasks.create_for(db, owner_id=user.id, kind=paste_flow.KIND, request=request, provider=provider)
+            task_id, task_uuid = task.id, task.task_uuid
+    except Exception:
+        if flow is None:
+            flow_file_handler.delete_flow(target.flow_id, user.id)
+        raise
+    return task_id, task_uuid, provider, target
 
 
 @router.post("/paste_flow", response_model=PasteOut)

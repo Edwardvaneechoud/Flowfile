@@ -152,8 +152,8 @@ import polars as pl
 from flowfile_core.ai import record, safety, semantic_ask, semantic_ask_service, semantic_draft
 from flowfile_core.ai.context.catalog import DESCRIPTION_CHARS, NAME_CHARS, Near, TableSource, one_line
 from flowfile_core.ai.data_rule import (
-    VALUE_PLACEHOLDER,
     exception_kind,
+    mask_code,
     may_send_values,
     names_any,
     turns_that_may_go,
@@ -1289,35 +1289,15 @@ def _judge(
     return rendered.reason, None, rendered, notes
 
 
-class _MaskLiterals(ast.NodeTransformer):
-    """Puts the placeholder in place of every string and number literal; the text inside ``col(...)`` stays."""
-
-    def visit_Call(self, node: ast.Call) -> ast.AST:
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
-        if name == "col":
-            node.func = self.visit(func)
-            return node
-        return self.generic_visit(node)
-
-    def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        if isinstance(node.value, str | bytes | int | float | complex) and not isinstance(node.value, bool):
-            return ast.Name(id=VALUE_PLACEHOLDER, ctx=ast.Load())
-        return node
-
-    def visit_JoinedStr(self, node: ast.JoinedStr) -> ast.AST:
-        return ast.Name(id=VALUE_PLACEHOLDER, ctx=ast.Load())
-
-
 def without_literals(code: str) -> str | None:
     """``code`` with every string and number literal masked, the column names inside ``col(...)`` kept and the
-    comments left out: what a model may read of lines written while it saw sample rows, when values may not go now.
-    ``None`` when it does not parse."""
+    comments left out (``data_rule.mask_code``): what a model may read of lines written while it saw sample rows, when
+    values may not go now. ``None`` when it does not parse, so such lines are left out whole."""
     try:
-        tree = ast.parse(code)
+        ast.parse(code)
     except SyntaxError:
         return None
-    return ast.unparse(_MaskLiterals().visit(tree))
+    return mask_code(code, "python")
 
 
 def _failed_at(message: str, line: int | None) -> str:

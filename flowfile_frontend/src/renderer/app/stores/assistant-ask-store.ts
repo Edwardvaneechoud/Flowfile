@@ -54,7 +54,9 @@ export function followsAnswer(task: AssistantTask | null, chosen: AskSources): b
 
 const POLL_MS = 1000;
 // Past the ask's own wall clock on the on-device model (300 s).
-const GIVE_UP_MS = 330_000;
+export const GIVE_UP_MS = 330_000;
+export const TAKING_LONG =
+  "The answer is taking longer than expected. Open History later to see it.";
 
 const ended = (t: AssistantTask | null): boolean =>
   t !== null && (t.status === "done" || t.status === "failed");
@@ -101,7 +103,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       }
       if (Date.now() - startedAt > GIVE_UP_MS) {
         unfollow(id);
-        return "The answer is taking longer than expected. Open History later to see it.";
+        return TAKING_LONG;
       }
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }

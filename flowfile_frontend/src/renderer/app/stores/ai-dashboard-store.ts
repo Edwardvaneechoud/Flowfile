@@ -178,15 +178,9 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
   };
   const endPlacing = (change: EntryChange): void => logEnd(logOwner, "place", change);
 
-  /** The provider and model of a task: its pick when that provider is configured, else the first configured one. */
-  const targetOf = (surface: string): { provider: string | null; model: string | null } => {
-    const picked = aiSettings.resolveSurface(surface);
-    const configured = aiSettings.configuredProviders;
-    if (picked.provider && configured.some((p) => p.provider === picked.provider)) {
-      return { provider: picked.provider, model: picked.model };
-    }
-    return { provider: configured[0]?.provider ?? picked.provider ?? null, model: null };
-  };
+  /** The provider and model of a task (`resolveSurface` falls back from a pick not set up). */
+  const targetOf = (surface: string): { provider: string | null; model: string | null } =>
+    aiSettings.resolveSurface(surface);
 
   const dashboardTarget = computed(() => targetOf(DASHBOARD_SURFACE));
   const chartTarget = computed(() => targetOf(CHART_SURFACE));

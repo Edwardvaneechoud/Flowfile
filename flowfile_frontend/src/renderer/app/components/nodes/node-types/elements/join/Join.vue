@@ -130,7 +130,7 @@ import { useNodeStore } from "../../../../../stores/node-store";
 import { useAiAutocompleteStore } from "../../../../../stores/ai-autocomplete-store";
 import { useAiSettingsStore } from "../../../../../stores/ai-settings-store";
 import AiNotSetUp from "../../../../../features/ai/frame/AiNotSetUp.vue";
-import { aiErrorText, aiNotSetUp } from "../../../../../features/ai/frame/aiError";
+import { AI_OFF_TEXT, aiErrorText, aiNotSetUp } from "../../../../../features/ai/frame/aiError";
 import { modelLine } from "../../../../../features/ai/frame/modelLine";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import { NodeData } from "../../../baseNode/nodeInterfaces";
@@ -260,7 +260,7 @@ const suggestJoinKeys = async () => {
       const failure = aiAutocompleteStore.lastError;
       aiSuggestNotSetUp.value = aiNotSetUp(failure) !== null;
       aiSuggestNotice.value = aiSettings.aiDisabled
-        ? "AI is disabled — enable it in settings."
+        ? AI_OFF_TEXT
         : aiErrorText(failure, "Couldn't reach the AI service.");
       return;
     }

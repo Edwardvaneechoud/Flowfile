@@ -212,11 +212,10 @@ describe("a build", () => {
     expect(story.charts.map((c: { payload: unknown }) => c.payload)).toEqual([null, null, null]);
   });
 
-  it("falls back to the first configured provider without a model when a pick is not configured", async () => {
-    mocks.aiSettings.configuredProviders = [{ provider: "openai" }];
+  it("takes each task's provider and model as the settings resolve them", async () => {
     const store = useAiDashboardStore();
-    expect(store.dashboardTarget).toEqual({ provider: "openai", model: null });
-    expect(store.chartTarget).toEqual({ provider: "openai", model: "charter" });
+    expect(store.dashboardTarget).toEqual(mocks.aiSettings.resolveSurface("dashboard"));
+    expect(store.chartTarget).toEqual(mocks.aiSettings.resolveSurface("chart"));
   });
 
   it("builds at most a few charts at a time", async () => {

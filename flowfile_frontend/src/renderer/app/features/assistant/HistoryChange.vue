@@ -58,9 +58,7 @@ onMounted(async () => {
   try {
     detail.value = await readRecord(props.line.id);
   } catch (err) {
-    error.value = isNotFound(err)
-      ? GONE
-      : (failureLine(err, "This could not be read.") ?? "AI is switched off.");
+    error.value = isNotFound(err) ? GONE : failureLine(err, "This could not be read.");
     return;
   }
   void checkFlowOpen(detail.value);

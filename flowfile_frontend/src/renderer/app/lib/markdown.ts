@@ -85,13 +85,20 @@ export const renderSafeMarkdown = (text: string | null | undefined): string => {
   return _safeDOMSanitize(raw);
 };
 
+// Instances of their own, so options another module sets on the global `marked` never reach them.
 const personMarked = new Marked({ gfm: true, breaks: true });
+const personMarkedNoBreaks = new Marked({ gfm: true, breaks: false });
 
 /**
- * Markdown a person wrote in a notebook's markdown cell, as sanitised HTML for `v-html`: images and
- * links kept, under DOMPurify's default rules. The host opens a link through `openTileLink`.
+ * Markdown a person wrote (a notebook's markdown cell, a dashboard's text block or note), as sanitised
+ * HTML for `v-html`: images and links kept, under DOMPurify's default rules. The host opens a link
+ * through `openTileLink`. `breaks` turns a single newline into a line break; dashboards keep it off.
  */
-export const renderPersonMarkdown = (text: string | null | undefined): string => {
+export const renderPersonMarkdown = (
+  text: string | null | undefined,
+  { breaks = true }: { breaks?: boolean } = {},
+): string => {
   if (!text) return "";
-  return DOMPurify.sanitize(personMarked.parse(text, { async: false }) as string);
+  const marked = breaks ? personMarked : personMarkedNoBreaks;
+  return DOMPurify.sanitize(marked.parse(text, { async: false }) as string);
 };

@@ -7,7 +7,7 @@ import { listRecords, type AiVerdict, type RecordLine } from "../../api/ai.api";
 import { AssistantApi, type AskBody, type AssistantTask } from "../../api/assistant.api";
 import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { ANSWER_GONE, useAiStore } from "../../stores/ai-store";
-import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import { GIVE_UP_MS, TAKING_LONG, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { failureLine } from "../../stores/assistant-requests";
 import AnswerCardHost from "./AnswerCardHost.vue";
 import HistoryChange from "./HistoryChange.vue";
@@ -27,7 +27,7 @@ import {
 } from "./history";
 
 const emit = defineEmits<{
-  // Something went to the chat, or AI is switched off and there is no list to show.
+  // Something went to the chat.
   (e: "close"): void;
 }>();
 
@@ -53,14 +53,14 @@ const load = async (before: string | null): Promise<void> => {
     more.value = page.more;
   } catch (err) {
     error.value = failureLine(err, "Your history could not be read.");
-    if (error.value === null) emit("close");
   }
 };
 
 onMounted(() => void load(null));
 
 const showMore = async (): Promise<void> => {
-  const last = lines.value?.at(-1);
+  // A row forgotten in the chat is gone from core, so it cannot be the cursor.
+  const last = kept.value.at(-1);
   if (!last || loadingMore.value) return;
   loadingMore.value = true;
   try {
@@ -104,15 +104,18 @@ onBeforeUnmount(() => {
 const readTask = async (id: string): Promise<void> => {
   const mine = ++reading;
   taskLine.value = null;
+  const startedAt = Date.now();
   while (mine === reading && !taskEnded(askStore.tasks[id])) {
+    if (Date.now() - startedAt > GIVE_UP_MS) {
+      taskLine.value = TAKING_LONG;
+      return;
+    }
     try {
       askStore.putTask(await AssistantApi.task(id));
     } catch (err) {
       if (mine !== reading) return;
       const notFound = (err as { response?: { status?: number } })?.response?.status === 404;
-      taskLine.value = notFound
-        ? ANSWER_GONE
-        : (failureLine(err, "The answer could not be read.") ?? "AI is switched off.");
+      taskLine.value = notFound ? ANSWER_GONE : failureLine(err, "The answer could not be read.");
       return;
     }
     if (!taskEnded(askStore.tasks[id])) await new Promise((r) => setTimeout(r, POLL_MS));
@@ -156,9 +159,9 @@ const cardForgot = (id: string): void => {
   void back();
 };
 
-const cardAsks = (body: AskBody): void => {
+const cardAsks = (body: AskBody, done?: (sent: boolean) => void): void => {
   emit("close");
-  void aiStore.askFromCard(body);
+  void aiStore.askFromCard(body).then((sent) => done?.(sent));
 };
 
 const changeJudged = (verdict: AiVerdict | null, note: string | null): void => {
@@ -186,7 +189,7 @@ const continueInChat = (): void => {
       <div ref="listEl" class="history__scroll" data-testid="history-list">
         <p v-if="error" class="assistant-error">{{ error }}</p>
         <p v-else-if="lines === null" class="assistant-status">Loading…</p>
-        <p v-else-if="listed.length === 0" class="assistant-status">
+        <p v-else-if="listed.length === 0 && !more" class="assistant-status">
           Nothing yet. Answers and flow changes the assistant makes for you show here.
         </p>
         <div v-if="filters.length > 0" class="history__filters" role="group" aria-label="Show">

@@ -185,7 +185,7 @@
         </div>
 
         <AiResultFrame
-          v-if="cron.frequency === 'custom' && aiAnswer"
+          v-if="cron.frequency === 'custom' && aiAnswer && aiAnswer.expression === cron.expression"
           state="done"
           :record-id="aiAnswer.recordId"
           :model="aiAnswer.model"
@@ -462,6 +462,7 @@ const aiError = ref<string | null>(null);
 const aiNotReady = ref(false);
 // The last expression's record and model, for the frame under the field.
 const aiAnswer = ref<{
+  expression: string;
   recordId: string | null;
   model: { provider: string | null; model: string | null };
   sent: Sent | null;
@@ -595,6 +596,8 @@ watch(
     customCronChecking.value = false;
     aiDescription.value = "";
     aiError.value = null;
+    aiNotReady.value = false;
+    aiAnswer.value = null;
     void aiSettings.ensureLoaded();
 
     if (isEdit.value && props.editSchedule) {
@@ -673,6 +676,7 @@ async function generateCron() {
     }
     cron.value.expression = resp.cronExpression;
     aiAnswer.value = {
+      expression: resp.cronExpression,
       recordId: resp.recordId ?? null,
       model: { provider, model },
       sent: resp.sent ?? null,

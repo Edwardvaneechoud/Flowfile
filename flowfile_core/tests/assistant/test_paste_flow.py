@@ -196,3 +196,21 @@ def test_a_row_count_given_as_a_keyword_is_taken_out_too() -> None:
     assert "ff.len()" not in cleaned
     assert 'agg(revenue=ff.col("amount").sum())' in cleaned
     assert '# not translated: the row count "orders"' in cleaned
+
+
+def test_a_change_built_after_the_clock_stopped_the_paste_is_dropped(monkeypatch) -> None:
+    from flowfile_core.assistant import paste_flow
+
+    dropped: list[str] = []
+    monkeypatch.setattr(paste_flow, "_build", lambda code, **_: {"diff_id": "late"})
+    monkeypatch.setattr(paste_flow.diff_module, "pop_diff", lambda diff_id: dropped.append(diff_id))
+
+    staged = paste_flow.Staged()
+    staged.stop()
+    paste_flow._build_into(staged, "x = 1", flow=None, user_id=1)
+    assert staged.built is None and dropped == ["late"]
+
+    kept = paste_flow.Staged()
+    paste_flow._build_into(kept, "x = 1", flow=None, user_id=1)
+    kept.stop()
+    assert kept.built is None and dropped == ["late", "late"]

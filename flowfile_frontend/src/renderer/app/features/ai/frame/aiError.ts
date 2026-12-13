@@ -59,9 +59,17 @@ const detailString = (body: unknown): string | null => {
   return typeof detail === "string" ? detail : null;
 };
 
-const isAiOff = (err: unknown, refusal: Refusal | null): boolean =>
+const aiOff = (err: unknown, refusal: Refusal | null): boolean =>
   (err as { name?: unknown } | null)?.name === "AiDisabledError" ||
   (refusal?.status === 503 && detailString(refusal.body) === AI_DISABLED_DETAIL);
+
+/** Core answered that AI is switched off on this server: `AiDisabledError`, or its 503 itself. */
+export const isAiOff = (err: unknown): boolean => aiOff(err, refusalOf(err));
+
+/** A request the caller cancelled (`AbortController`), from fetch or axios alike. */
+export const isAbortError = (err: unknown): boolean =>
+  (err as { name?: unknown } | null)?.name === "AbortError" ||
+  (err as { code?: unknown } | null)?.code === "ERR_CANCELED";
 
 /** Core said AI is not set up: `{localAvailable}` when it did, else null. */
 export function aiNotSetUp(err: unknown): { localAvailable: boolean } | null {
@@ -77,7 +85,7 @@ export function aiNotSetUp(err: unknown): { localAvailable: boolean } | null {
 /** An AI request's failure in one sentence: core's own words where it sent some, never "HTTP 409: …". */
 export function aiErrorText(err: unknown, fallback = "Something went wrong. Try again."): string {
   const refusal = refusalOf(err);
-  if (isAiOff(err, refusal)) return AI_OFF_TEXT;
+  if (aiOff(err, refusal)) return AI_OFF_TEXT;
   if (aiNotSetUp(err)) return NOT_SET_UP_TEXT;
   if (refusal) {
     const detail = detailString(refusal.body);
@@ -98,4 +106,15 @@ export function aiErrorText(err: unknown, fallback = "Something went wrong. Try 
     return "Flowfile's server did not answer. Check that it is running.";
   }
   return fallback;
+}
+
+/** What became of a failed AI request: cancelled (nothing to show), AI switched off, or failed with a sentence. */
+export type AiFailure = { kind: "abort" } | { kind: "off" | "failed"; text: string };
+
+/** One reading of a failed AI request for every store: an error with no refusal says its own message. */
+export function aiFailure(err: unknown, fallback = "Something went wrong. Try again."): AiFailure {
+  if (isAbortError(err)) return { kind: "abort" };
+  if (isAiOff(err)) return { kind: "off", text: AI_OFF_TEXT };
+  const own = err instanceof Error && err.message && !refusalOf(err) ? err.message : fallback;
+  return { kind: "failed", text: aiErrorText(err, own) };
 }

@@ -6,9 +6,10 @@
 
 import { flowfileCorebaseURL } from "../../../config/constants";
 import { isSent, type Sent } from "../../features/ai/frame/sentLine";
+import { isAiOff } from "../../features/ai/frame/aiError";
 import authService from "../../services/auth.service";
 import axios from "../../services/axios.config";
-import { AI_DISABLED_DETAIL, AiDisabledError } from "./api";
+import { AiDisabledError } from "./api";
 
 // One installable model in the catalog (mirrors manager.MODELS + status()).
 export interface LocalModelEntry {
@@ -133,11 +134,7 @@ const fromPyStatus = (raw: PyLocalModelStatus): LocalModelStatus => ({
 
 const LOCAL_BASE = "/ai/local-model";
 
-const isAiDisabled = (error: unknown): boolean => {
-  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
-  const status = (error as { response?: { status?: number } })?.response?.status;
-  return status === 503 && detail === AI_DISABLED_DETAIL;
-};
+const isAiDisabled = isAiOff;
 
 export const fetchLocalModelStatus = async (): Promise<LocalModelStatus> => {
   try {

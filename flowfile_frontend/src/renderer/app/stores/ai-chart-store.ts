@@ -64,19 +64,10 @@ export const useAiChartStore = defineStore("aiChart", () => {
   /** True while this owner's request is out. */
   const isLoading = (owner: ChartPromptOwner = SHARED_OWNER): boolean => busy.has(owner);
 
-  /**
-   * The provider a request goes to, and its model: the chart surface's pick when it is
-   * configured, else the first configured provider (the route falls back the same way, and
-   * a model only belongs to the provider it was picked for).
-   */
-  const target = computed<{ provider: string | null; model: string | null }>(() => {
-    const picked = aiSettings.resolveSurface(CHART_SURFACE);
-    const configured = aiSettings.configuredProviders;
-    if (picked.provider && configured.some((p) => p.provider === picked.provider)) {
-      return { provider: picked.provider, model: picked.model };
-    }
-    return { provider: configured[0]?.provider ?? picked.provider ?? null, model: null };
-  });
+  /** The provider a request goes to, and its model (`resolveSurface` falls back from a pick not set up). */
+  const target = computed<{ provider: string | null; model: string | null }>(() =>
+    aiSettings.resolveSurface(CHART_SURFACE),
+  );
 
   /** True when the bar may show: AI is on and some provider is set up. */
   const available = computed(() => aiSettings.aiUsable);

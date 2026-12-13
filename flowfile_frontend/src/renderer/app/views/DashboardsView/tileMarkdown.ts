@@ -1,9 +1,4 @@
-import DOMPurify from "dompurify";
-import { Marked } from "marked";
-import { renderSafeMarkdown } from "../../lib/markdown";
-
-// Its own instance, so options another module sets on the global `marked` never reach it.
-const tileMarked = new Marked();
+import { renderPersonMarkdown, renderSafeMarkdown } from "../../lib/markdown";
 
 /**
  * A dashboard's Markdown as sanitised HTML: a text block's body and a tile's note both render
@@ -13,8 +8,7 @@ const tileMarked = new Marked();
 export const renderTileMarkdown = (md: string | null | undefined): string => {
   const text = md ?? "";
   if (!text.trim()) return "";
-  const raw = tileMarked.parse(text, { async: false }) as string;
-  return DOMPurify.sanitize(raw);
+  return renderPersonMarkdown(text, { breaks: false });
 };
 
 /**

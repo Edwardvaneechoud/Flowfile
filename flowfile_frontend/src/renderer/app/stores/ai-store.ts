@@ -5,16 +5,11 @@ import { computed, hasInjectionContext, inject, ref, watch } from "vue";
 import { routeLocationKey, routerKey } from "vue-router";
 
 import {
-  AiStreamHttpError,
   routeMessage,
   streamChat,
-  streamGenerateDocumentation,
   streamInlineAction,
-  streamLineageQuestion,
-  streamRunFailureExplanation,
   type ChatMessageBody,
   type AiVerdict,
-  type InlineActionType,
   type RouteHistoryEntry,
 } from "../api/ai.api";
 import {
@@ -25,11 +20,12 @@ import {
 } from "../api/assistant.api";
 import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClient";
 import authService from "../services/auth.service";
-import { aiErrorText } from "../features/ai/frame/aiError";
-import { isSent, itemName, type Sent } from "../features/ai/frame/sentLine";
+import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
+import { isSent, itemName } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
-import { answeredFromNames, keptFlow, sourcesOf } from "../features/assistant/answerCard";
+import { keptFlow, sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
+import { createChatSurfaces, type StreamedSurfaceOptions } from "../features/ai/chatSurfaces";
 import {
   generateFlow,
   isGenerateFlowFailure,
@@ -57,284 +53,55 @@ import {
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
 import { useNodeStore } from "./node-store";
+import {
+  ANSWER_GONE,
+  ANSWER_STOPPED,
+  ANSWER_READING,
+  DATA_QUESTION_NOTE,
+  DATA_QUESTION_REASON,
+  HANDED_REASON,
+  PROMOTED_VARIANT_NAMES,
+  MODE_MARK,
+  DECISION_LINE,
+  ASK_QUESTION_MAX,
+  ASK_TURNS,
+  REPLY_TABLES_WITHIN,
+  agentEndingLine,
+  PAGE_REF_KINDS,
+  PAGE_REF_ID,
+  MAX_PAGE_REFS,
+  taskEnded,
+  SOURCES_COULD_NOT_ANSWER,
+  isAnswer,
+  isNotFound,
+  endedWithoutAnswer,
+  askTurnText,
+  type ChatRole,
+  type ChatMessage,
+  type RoutedAsk,
+  type PromotionBanner,
+  type ReplyTable,
+  type FollowChip,
+  type StreamingState,
+  type AiMode,
+} from "../features/ai/chatTrail";
 
-export type ChatRole = "user" | "assistant";
-
-export interface ChatMessage {
-  id: number;
-  role: ChatRole;
-  content: string;
-  /** What a later request sends for this turn when the app wrote more on screen than a model may get,
-   * such as a failed run's whole error. Absent → ``content``. */
-  wireContent?: string;
-  /** ``Date.now()`` at push time. The chat timeline (AiAssistant.vue
-   * ``timelineItems``) sorts by this — ``id`` is a monotonic counter, not
-   * a wall-clock timestamp, so it can't be used to interleave messages
-   * with agent events (which carry ``Date.now()`` in their ``at`` field). */
-  createdAt: number;
-  /** Set on the assistant placeholder while the stream is open. */
-  pending?: boolean;
-  /** Reason why a message is in an error state, if any. */
-  error?: string | null;
-  /** Simple-build result: a registered GraphDiff awaiting the user's
-   * "Add to canvas" click. Carries the diff id + node count so the chat
-   * bubble can render the inline Add button. ``buildAdded`` flips true once
-   * applied so the button becomes a confirmation. */
-  buildDiffId?: string | null;
-  buildOpCount?: number;
-  buildAdded?: boolean;
-  /** Simple build in code mode: the FlowFrame script the nodes came from
-   * (shown collapsed in the bubble), or the script that failed, with
-   * ``buildCodeLine`` the 1-based line the failure names. */
-  buildCode?: string | null;
-  buildCodeLine?: number | null;
-  /** The provider and model asked for this reply, shown under it. */
-  answeredBy?: { provider: string | null; model: string | null } | null;
-  /** The reply's AI record, when core keeps one, and what it says was sent. */
-  recordId?: string | null;
-  sent?: Sent | null;
-  verdict?: AiVerdict | null;
-  verdictNote?: string | null;
-  /** A question the data answered: the ask's task, read by id and never kept on the message; null
-   * until the ask has started. Such a message holds no content. */
-  askTaskId?: string | null;
-  /** A card with no question of the chat above it (a profile, a card from History, a card carried
-   * along): it shows its task's own question. */
-  askShowsQuestion?: boolean;
-  /** An agent run's ending, kept in the trail so its pills outlive the run's events: the `at` of the
-   * event that ended it, and its staged change. Such a message shows no content; later requests get its
-   * `wireContent`, a line of what the run did. */
-  agentRunAt?: number;
-  agentDiffId?: string | null;
-  /** On a run's ending: what became of its change, the canvas id of the step whose rows answer a
-   * question about the data, and whether "Keep this as chat instead" took the run back. Stored, so the
-   * run reads the same after a reload or a restart; nothing about the data. */
-  agentChange?: "accepted" | "rejected";
-  agentAnswerStep?: number;
-  agentWithdrawn?: boolean;
-  /** A question about the data that went to the agent, which adds the steps that work out the answer.
-   * Stored, so its run still says where the answer shows after a reload or a flow switch. */
-  dataQuestion?: boolean;
-  /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
-   * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
-  typedReply?: boolean;
-  /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
-   * shows under it. Stored with the chat. */
-  dashboardReply?: boolean;
-}
-
-// What a card in the trail says in place of an answer it cannot show.
-export const ANSWER_GONE = "This answer is no longer kept.";
-export const ANSWER_STOPPED = "Stopped waiting for this answer.";
-const ANSWER_READING = "Reading the answer…";
-// What the router reads for an answer or a profile: never a table, a column or a value.
-const ANSWERED_FROM_DATA = "I answered that from the data.";
-const PROFILED_DATA = "I showed what the data holds.";
-// What later requests and the router read for an ask answered from the names and types alone.
-const ANSWERED_FROM_NAMES = "I answered that from the names and types.";
-// What later requests and the router read for a card that ended without an answer: no name, no reason.
-const NOT_ANSWERED = "I could not answer that from the data.";
-const NOT_PROFILED = "I could not show what the data holds.";
-// What the agent is told after the person's words when a question about the data adds steps instead.
-export const DATA_QUESTION_NOTE =
-  "The user asked a question about the data. Add the steps to this flow that work out the answer, " +
-  "starting from the step that holds the data the question is about, rather than answering in words.";
-// The banner's words when a question about the data, or a reply handed over, goes to the agent.
-const DATA_QUESTION_REASON =
-  "a question about the data, so the steps that work it out go in this flow";
-const HANDED_REASON = "you asked to do it in the flow";
-// What the router said about an ask, and the trail's last item before the message it sorted.
-interface RoutedAsk {
-  follow: boolean;
-  profile: boolean;
-  previous?: ChatMessage;
-  /** The tables of the reply above, shown as chips when the message was sent; a follow-up reads them. */
-  replyTables?: number[];
-  /** A request to build, with no flow open: the page it was sent from, where its flow opens once
-   * answered. It reads the chat's tables only with `follow`, else it is asked as a new question is. */
-  build?: { from: string | undefined };
-}
-/** The banner over a run the router or "Do this in the flow" started from the chat. */
-interface PromotionBanner {
-  reason: string;
-  /** The person's message the run works on. */
-  message: string;
-  /** The agent variant the run uses, by its name in Settings. */
-  variant: string;
-  /** A written reply handed to the agent, whose message already has its answer. */
-  handed?: boolean;
-  /** The router's ask for a data question, which "Keep this as chat" asks instead. */
-  ask?: RoutedAsk;
-  /** When the run started, so "Keep this as chat" can take back what it left. */
-  since?: number;
-  /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
-  sessionId?: string;
-  diffId?: string;
-}
-// A run from the chat always stages, so Live runs as Staged there.
-const PROMOTED_VARIANT_NAMES: Record<string, string> = {
-  agent_staged: "Staged",
-  agent_complex: "Single-shot full",
-};
-// The marks some modes put before the person's words in the trail.
-const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
-// The lines the app writes in the person's place when a staged change is accepted or rejected.
-const DECISION_LINE = /^\[(Accepted|Rejected)\]/;
-
-/** Whether a message is the app's own line for an accepted or rejected change. */
-export const isDecisionLine = (message: Pick<ChatMessage, "role" | "content">): boolean =>
-  message.role === "user" && DECISION_LINE.test(message.content);
-
-// The longest question an ask takes (core's `AskIn.question`).
-const ASK_QUESTION_MAX = 2_000;
-// How many earlier turns an ask reads (core keeps the last six).
-const ASK_TURNS = 6;
-// How far back in the trail a written reply's tables stay at hand.
-const REPLY_TABLES_WITHIN = 6;
-// How much of an agent run's own words a later request carries.
-const ENDING_WORDS_CAP = 600;
-// How the line of a run that asked a question back begins.
-const ASKED_BACK = "I asked:";
-
-/**
- * What an agent run's ending says to later requests: what it did, in the app's words, then the run's
- * own. A run that staged nothing gives the app's sentence (`note`) first and then the model's reason,
- * marked as the model's.
- */
-export function agentEndingLine(end: Record<string, unknown>): string {
-  const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
-  const cap = (words: string): string =>
-    words.length > ENDING_WORDS_CAP
-      ? `${words.slice(0, ENDING_WORDS_CAP - 3).trimEnd()}...`
-      : words;
-  const question = text(end.question);
-  if (question) return `${ASKED_BACK} ${cap(question)}`;
-  const ops = typeof end.op_count === "number" ? end.op_count : 0;
-  const applied = Array.isArray(end.applied) ? end.applied.length : 0;
-  const did =
-    ops > 0 || text(end.diff_id)
-      ? "I staged a change to the flow for you to accept or reject."
-      : applied > 0
-        ? "I changed the flow."
-        : "I staged no change to the flow.";
-  const said = text(end.rationale);
-  const note = text(end.note);
-  const words = cap(note && said ? `${note} The model says: ${said}` : said || note);
-  return words ? `${did} ${words}` : did;
-}
-
-/** Whether a run's ending kept in the trail is one that asked the person a question back. */
-export const endingAskedBack = (ending: ChatMessage): boolean =>
-  ending.wireContent?.startsWith(ASKED_BACK) === true;
-
-// What a page may name, as core reads it: these kinds, a positive id, at most eight.
-const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
-  "table",
-  "namespace",
-  "flow",
-  "schedule",
-  "artifact",
-  "dashboard",
-]);
-const PAGE_REF_ID = /^[1-9]\d{0,8}$/;
-const MAX_PAGE_REFS = 8;
-
-const taskEnded = (task: AssistantTask): boolean =>
-  task.status === "done" || task.status === "failed";
-
-// Endings that say a card's own sources could not answer its question.
-const SOURCES_COULD_NOT_ANSWER = new Set(["model_cannot", "source_unreadable", "kept_from_ai"]);
-
-const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
-  !!task && task.kind === "ask" && task.status === "done" && task.outcome === "answer";
-
-const isNotFound = (err: unknown): boolean =>
-  (err as { response?: { status?: number } } | null)?.response?.status === 404;
-
-/** Whether a task's sources kept no column back; a task that does not say counts as one that did. */
-const keptNoColumnBack = (task: AssistantTask): boolean => {
-  const sources = task.sent?.sources;
-  if (!sources) return false;
-  return (task.sent?.columns_kept_back ?? 0) === 0 && sources.every((s) => !s.columns_kept_back);
-};
-
-/**
- * Whether a card's ask or profile ended without an answer: it failed, abstained or was refused, or the
- * person stopped the wait (`stopped`); not one still running, nor an ask answered from the names and
- * types alone.
- */
-const endedWithoutAnswer = (task: AssistantTask, stopped: boolean): boolean =>
-  (task.kind === "ask" || task.kind === "profile") &&
-  !(task.status === "done" && task.outcome === "answer") &&
-  !answeredFromNames(task) &&
-  (taskEnded(task) || stopped);
-
-/**
- * What a later request sends for a card: one value-free line naming the tables it read, and the
- * answer's sentence or the profile's summary instead of it only when values may go to that model and
- * no source kept a column back; to the router a line with no name. An ask answered from the names
- * and types alone leaves a line saying so, naming its tables but to the router, never its words. A
- * card that ended without an answer (`endedWithoutAnswer`) leaves one line with no name, no reason and
- * no error, for both. Nothing for a card still running or without a task.
- */
-export function askTurnText(
-  task: AssistantTask | undefined,
-  mayCarryValues: boolean,
-  forRouter: boolean,
-  stopped = false,
-): string {
-  if (!task || (task.kind !== "ask" && task.kind !== "profile")) return "";
-  const answer = task.kind === "ask";
-  const tableNames = (): string =>
-    (task.tables ?? []).flatMap((t) => (t.name ? [t.name] : [])).join(", ");
-  if (answeredFromNames(task)) {
-    const read = forRouter ? "" : tableNames();
-    return read ? `I answered that from the names and types of ${read}.` : ANSWERED_FROM_NAMES;
-  }
-  if (task.status !== "done" || task.outcome !== "answer") {
-    if (!endedWithoutAnswer(task, stopped)) return "";
-    return answer ? NOT_ANSWERED : NOT_PROFILED;
-  }
-  if (forRouter) return answer ? ANSWERED_FROM_DATA : PROFILED_DATA;
-  const withValues = mayCarryValues && keptNoColumnBack(task);
-  const names = tableNames();
-  if (answer) {
-    if (withValues && task.sentence) return task.sentence;
-    return names ? `I answered that from ${names}.` : ANSWERED_FROM_DATA;
-  }
-  const line = names ? `I showed what ${names} holds.` : PROFILED_DATA;
-  const summary = withValues ? task.summary?.text : undefined;
-  return summary ? `${line} ${summary}` : line;
-}
-
-/** A catalog table a written reply chose or read, by id and full name. */
-interface ReplyTable {
-  id: number;
-  name: string;
-}
-
-/** A chip for a file or table a follow-up would read again. */
-export interface FollowChip {
-  key: string;
-  label: string;
-  title: string;
-  kind: "table" | "file";
-}
-
-export type StreamingState = "idle" | "streaming" | "error";
-
-/** Unified send-mode enum that drives the drawer's Send dropdown.
- *   - ``"chat"`` — read-only chat. Send dispatches the chat path; the
- *     classifier never auto-promotes regardless of intent.
- *   - ``"auto"`` (default) — Send dispatches chat by default; the
- *     classifier auto-promotes to agent when an editing intent is
- *     detected.
- *   - ``"agent"`` — Send always dispatches the agent path with the
- *     configured surface. Sticky across sends instead of per-send.
- *   - ``"simple"`` — Send generates a whole flow in one model response
- *     (no validation/dry-run); the reply carries an inline "Add to canvas"
- *     button. Universal: works for local and cloud providers. */
-export type AiMode = "chat" | "auto" | "agent" | "simple";
+export {
+  ANSWER_GONE,
+  ANSWER_STOPPED,
+  DATA_QUESTION_NOTE,
+  isDecisionLine,
+  agentEndingLine,
+  endingAskedBack,
+  askTurnText,
+} from "../features/ai/chatTrail";
+export type {
+  ChatRole,
+  ChatMessage,
+  FollowChip,
+  StreamingState,
+  AiMode,
+} from "../features/ai/chatTrail";
 
 const _AI_MODES: ReadonlyArray<AiMode> = ["chat", "auto", "agent", "simple"];
 
@@ -998,24 +765,67 @@ export const useAiStore = defineStore("ai", () => {
   // that is intentionally not part of the store's public surface.
   // Pulling the pattern up here keeps a single source of truth for the
   // streaming/abort lifecycle.
-  interface StreamedSurfaceOptions {
-    userVisibleText: string;
-    /** What later requests send for the turn in place of ``userVisibleText``. */
-    wireText?: string;
-    /** The task whose model the request takes (Settings, AI). */
-    surface: string;
-    streamFn: (
-      handlers: {
-        onChunk: (delta: string) => void;
-        onDone: (finishReason: string, done: StreamDone) => void;
-        onError: (message: string) => void;
-      },
-      signal: AbortSignal,
-      pick: { provider: string; model: string | null; send_values: boolean },
-    ) => Promise<void>;
-    /** Optional post-success side effect; receives the final assistant text. */
-    onSuccess?: (finalContent: string) => void;
-  }
+
+  type StreamHandlers = {
+    onChunk: (delta: string) => void;
+    onDone: (finishReason: string, done: StreamDone) => void;
+    onError: (message: string) => void;
+  };
+
+  /**
+   * Streams one reply into `placeholder` (a message already in the trail, read through the reactive
+   * proxy): the chunks, the record on `done`, an error event's message, and a failure of the request
+   * itself, which never replaces an error event already shown. A cancel leaves the chat idle.
+   */
+  const _streamInto = async (
+    placeholder: ChatMessage,
+    run: (handlers: StreamHandlers, signal: AbortSignal) => Promise<void>,
+    onDone?: (content: string) => void,
+  ): Promise<void> => {
+    streamingState.value = "streaming";
+    streamError.value = null;
+    activeAbort = new AbortController();
+    let sawErrorEvent = false;
+    try {
+      await run(
+        {
+          onChunk: (delta) => {
+            placeholder.content += delta;
+          },
+          onDone: (_finish, done) => {
+            placeholder.pending = false;
+            keepRecord(placeholder, done);
+            streamingState.value = "idle";
+            onDone?.(placeholder.content);
+          },
+          onError: (message) => {
+            sawErrorEvent = true;
+            placeholder.error = message;
+            placeholder.pending = false;
+            streamingState.value = "error";
+            streamError.value = message;
+          },
+        },
+        activeAbort.signal,
+      );
+      // The stream closed without a `done` (a cut connection): the chat is usable again.
+      placeholder.pending = false;
+      if (streamingState.value === "streaming") streamingState.value = "idle";
+    } catch (err) {
+      placeholder.pending = false;
+      const failure = aiFailure(err);
+      if (failure.kind === "abort") {
+        streamingState.value = "idle";
+      } else if (!sawErrorEvent) {
+        if (failure.kind === "off") settings.aiDisabled = true;
+        placeholder.error = failure.text;
+        streamingState.value = "error";
+        streamError.value = failure.text;
+      }
+    } finally {
+      activeAbort = null;
+    }
+  };
 
   const _runStreamedChatSurface = async (opts: StreamedSurfaceOptions): Promise<void> => {
     openAiDrawer();
@@ -1051,60 +861,11 @@ export const useAiStore = defineStore("ai", () => {
     messages.value.push(userMessage, assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
     const reactivePlaceholder = messages.value[messages.value.length - 1];
-
-    streamingState.value = "streaming";
-    streamError.value = null;
-
-    activeAbort = new AbortController();
-    let sawErrorEvent = false;
-    try {
-      await opts.streamFn(
-        {
-          onChunk: (delta) => {
-            reactivePlaceholder.content += delta;
-          },
-          onDone: (_finish, done) => {
-            reactivePlaceholder.pending = false;
-            keepRecord(reactivePlaceholder, done);
-            streamingState.value = "idle";
-            if (opts.onSuccess) {
-              opts.onSuccess(reactivePlaceholder.content);
-            }
-          },
-          onError: (message) => {
-            sawErrorEvent = true;
-            reactivePlaceholder.error = message;
-            reactivePlaceholder.pending = false;
-            streamingState.value = "error";
-            streamError.value = message;
-          },
-        },
-        activeAbort.signal,
-        { provider, model, send_values },
-      );
-      reactivePlaceholder.pending = false;
-      if (streamingState.value === "streaming") {
-        streamingState.value = "idle";
-      }
-    } catch (err) {
-      reactivePlaceholder.pending = false;
-      const message =
-        err instanceof AiStreamHttpError
-          ? aiErrorText(err)
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      const isAbort = err instanceof DOMException && err.name === "AbortError";
-      if (isAbort) {
-        streamingState.value = "idle";
-      } else if (!sawErrorEvent) {
-        reactivePlaceholder.error = message;
-        streamingState.value = "error";
-        streamError.value = message;
-      }
-    } finally {
-      activeAbort = null;
-    }
+    await _streamInto(
+      reactivePlaceholder,
+      (handlers, signal) => opts.streamFn(handlers, signal, { provider, model, send_values }),
+      opts.onSuccess,
+    );
   };
 
   /** A reply whose own record says no data values went, whichever model wrote it. A trail kept from
@@ -1224,9 +985,6 @@ export const useAiStore = defineStore("ai", () => {
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
     const reactivePlaceholder = messages.value[messages.value.length - 1];
 
-    streamingState.value = "streaming";
-    streamError.value = null;
-
     // Filter out:
     //   - pending placeholders (stream still open)
     //   - empty-content messages (an assistant placeholder that failed
@@ -1255,86 +1013,32 @@ export const useAiStore = defineStore("ai", () => {
     const parsedMentions = activeFlowId === null ? [] : parseMentions(lastUserText);
     const selectedNodeIds = activeFlowId === null ? [] : contextNodeIds.value;
 
-    activeAbort = new AbortController();
-    let sawErrorEvent = false;
-    // The local model is a resolvable provider (id "local") on the backend, so
-    // it rides the SAME streamChat path as cloud providers — and therefore gets
-    // the flow context (flow_id / selection / mentions) the backend builds via
-    // render_prompt_context. No local-specific branch here.
-    try {
-      await streamChat(
-        {
-          provider,
-          model,
-          send_values,
-          messages: wireMessages,
-          flow_id: activeFlowId,
-          selected_node_ids: selectedNodeIds.length > 0 ? selectedNodeIds : null,
-          mentions: parsedMentions.length > 0 ? parsedMentions : null,
-          chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
-          page: chatPage.value,
-          ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
-          ...(aboutTables.length > 0 ? { follow_tables: aboutTables } : {}),
-        },
-        {
-          onChunk: (delta) => {
-            reactivePlaceholder.content += delta;
+    // The on-device model rides the same stream as every provider, so it gets the flow context too.
+    await _streamInto(
+      reactivePlaceholder,
+      (handlers, signal) =>
+        streamChat(
+          {
+            provider,
+            model,
+            send_values,
+            messages: wireMessages,
+            flow_id: activeFlowId,
+            selected_node_ids: selectedNodeIds.length > 0 ? selectedNodeIds : null,
+            mentions: parsedMentions.length > 0 ? parsedMentions : null,
+            chat_mode: mode.value === "chat" ? "chat" : "auto_agent",
+            page: chatPage.value,
+            ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
+            ...(aboutTables.length > 0 ? { follow_tables: aboutTables } : {}),
           },
-          onDone: (_finish, done) => {
-            reactivePlaceholder.pending = false;
-            keepRecord(reactivePlaceholder, done);
-            streamingState.value = "idle";
-            // Chat reply finished. Mark this as the most-recent
-            // interaction so the next ``_dispatchPromotedAgent`` call
-            // can skip the plan stage (the chat reply IS the
-            // plan-equivalent). The status-watcher in ai-agent-store
-            // flips this back to ``"agent"`` whenever an agent run
-            // completes — which is what makes the per-turn ordering
-            // work correctly across mixed chat/agent sessions.
-            lastInteractionKind.value = "chat";
-          },
-          onError: (message) => {
-            sawErrorEvent = true;
-            reactivePlaceholder.error = message;
-            reactivePlaceholder.pending = false;
-            streamingState.value = "error";
-            streamError.value = message;
-          },
-        },
-        activeAbort.signal,
-      );
-      // streamChat resolves on stream close. If we never saw a `done` event
-      // (e.g. server cut the connection mid-flight), still flip the state
-      // back so the UI is interactable.
-      reactivePlaceholder.pending = false;
-      if (streamingState.value === "streaming") {
-        streamingState.value = "idle";
-      }
-    } catch (err) {
-      reactivePlaceholder.pending = false;
-      const message =
-        err instanceof AiStreamHttpError
-          ? aiErrorText(err)
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      // A user-triggered abort surfaces as DOMException("AbortError"); that's
-      // not a streaming error, just a cancellation.
-      const isAbort = err instanceof DOMException && err.name === "AbortError";
-      if (isAbort) {
-        streamingState.value = "idle";
-      } else if (!sawErrorEvent) {
-        // If the server already delivered a structured `event: error` payload,
-        // keep that message — a follow-up fetch reader failure (e.g. an
-        // abrupt connection close after the error frame) would otherwise
-        // clobber it with a generic "network error".
-        reactivePlaceholder.error = message;
-        streamingState.value = "error";
-        streamError.value = message;
-      }
-    } finally {
-      activeAbort = null;
-    }
+          handlers,
+          signal,
+        ),
+      // A chat reply was the latest turn, so a promoted agent run that follows may skip its plan.
+      () => {
+        lastInteractionKind.value = "chat";
+      },
+    );
   };
 
   // Dispatch a freshly-promoted agent run. The caller
@@ -1735,11 +1439,16 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** A question a profile suggests, asked over that profile's own source, without the router. */
-  const askFromCard = async (body: AskBody): Promise<void> => {
-    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
-    await _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.", {
-      showsQuestion: true,
-    });
+  const askFromCard = async (body: AskBody): Promise<boolean> => {
+    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return false;
+    let sent = false;
+    const start = async (): Promise<{ id: string }> => {
+      const started = await AssistantApi.ask(body);
+      sent = true;
+      return started;
+    };
+    await _cardFrom(start, "The question could not be sent.", { showsQuestion: true });
+    return sent;
   };
 
   /** The person's words in a message, without a mode's mark. */
@@ -2242,111 +1951,14 @@ export const useAiStore = defineStore("ai", () => {
     return asked ? _wireText(asked).replace(MODE_MARK, "").trim() : "";
   };
 
-  const explainRunFailure = async (
-    flowId: number,
-    nodeId: number,
-    errorMessage: string,
-    nodeName?: string,
-  ): Promise<void> => {
-    // "Fix with AI" entry point. Drops a synthetic user/assistant pair
-    // into the chat then streams the server-built failure explanation
-    // into the assistant placeholder. The wire-level user message is
-    // composed by the backend via ``render_prompt_context``. The chat
-    // shows the whole error; a later request carries only the short
-    // sentence, since core decides how much of the error a model gets.
-    const trimmedError = errorMessage.trim();
-    const headline = nodeName ? `node "${nodeName}"` : `node ${nodeId}`;
-    const asked = `Help me fix this error in ${headline}.`;
-    const userVisibleText = trimmedError
-      ? `Help me fix this error in ${headline}:\n\n${trimmedError}`
-      : asked;
-
-    await _runStreamedChatSurface({
-      userVisibleText,
-      wireText: asked,
-      surface: "assistant_fix",
-      streamFn: (handlers, signal, pick) =>
-        streamRunFailureExplanation(
-          {
-            flow_id: flowId,
-            node_id: nodeId,
-            ...pick,
-            error_message: trimmedError || null,
-          },
-          handlers,
-          signal,
-        ),
-    });
-  };
-
-  const generateDocumentation = async (flowId: number, flowName?: string): Promise<void> => {
-    // "Generate documentation" entry point. The wire-level user
-    // message is composed by the backend via ``render_prompt_context``
-    // (surface="docgen") + the ``## Documentation request`` block; the
-    // chat-visible synthetic turn is purely cosmetic.
-    const trimmedName = flowName?.trim();
-    const headline = trimmedName ? `\`${trimmedName}\`` : `flow ${flowId}`;
-    const userVisibleText = `Generate documentation for ${headline}.`;
-
-    await _runStreamedChatSurface({
-      userVisibleText,
-      surface: "docgen",
-      streamFn: (handlers, signal, pick) =>
-        streamGenerateDocumentation(
-          {
-            flow_id: flowId,
-            ...pick,
-          },
-          handlers,
-          signal,
-        ),
-    });
-  };
-
-  const runInlineAction = async (
-    flowId: number,
-    nodeId: number,
-    action: InlineActionType,
-    nodeName?: string,
-  ): Promise<void> => {
-    // Inline ✨ menu entry point. The wire-level user message is composed
-    // by the backend via ``render_prompt_context`` (surface="explain") +
-    // the ``## Action`` block; the chat-visible synthetic turn is purely
-    // cosmetic. ``add_description`` action additionally writes the
-    // generated text back to the node's description field via nodeStore
-    // — handled in the ``onSuccess`` post-stream hook.
-    const headline = nodeName ? `\`${nodeName}\`` : `node ${nodeId}`;
-    const userVisibleText = inlineActionUserPrompt(action, headline);
-
-    await _runStreamedChatSurface({
-      userVisibleText,
-      surface: "explain",
-      streamFn: (handlers, signal, pick) =>
-        streamInlineAction(
-          {
-            flow_id: flowId,
-            node_id: nodeId,
-            action,
-            ...pick,
-          },
-          handlers,
-          signal,
-        ),
-      onSuccess: (finalContent) => {
-        if (action === "add_description") {
-          const generated = finalContent.trim();
-          if (generated) {
-            useNodeStore()
-              .setNodeDescription(nodeId, generated)
-              .catch(() => {
-                // node-store already logs; the streamed text remains
-                // visible in the chat so the user can copy-paste as a fallback.
-              });
-          }
-        }
+  const { explainRunFailure, generateDocumentation, runInlineAction, askLineageQuestion } =
+    createChatSurfaces({
+      runStreamed: _runStreamedChatSurface,
+      refuse: (message) => {
+        streamError.value = message;
+        streamingState.value = "error";
       },
     });
-  };
 
   const runBulkAddDescriptions = async (
     flowId: number,
@@ -2442,44 +2054,6 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     return { succeeded, failed, aborted };
-  };
-
-  const askLineageQuestion = async (
-    flowId: number,
-    question: string,
-    focusNodeId?: number,
-  ): Promise<void> => {
-    // "Ask about lineage" entry point. The wire-level user message is
-    // composed by the backend via ``render_prompt_context``
-    // (surface="lineage") + the ``## Run history`` + ``## Question``
-    // blocks; the chat-visible synthetic turn is purely cosmetic. The
-    // empty-question guard runs BEFORE ``_runStreamedChatSurface`` so
-    // we don't open the drawer + push a placeholder for an obviously
-    // bad call.
-    const trimmedQuestion = question.trim();
-    if (!trimmedQuestion) {
-      streamError.value = "Type a lineage question first.";
-      streamingState.value = "error";
-      return;
-    }
-
-    const userVisibleText = `[Lineage] ${trimmedQuestion}`;
-
-    await _runStreamedChatSurface({
-      userVisibleText,
-      surface: "lineage",
-      streamFn: (handlers, signal, pick) =>
-        streamLineageQuestion(
-          {
-            flow_id: flowId,
-            question: trimmedQuestion,
-            ...pick,
-            focus_node_id: focusNodeId ?? null,
-          },
-          handlers,
-          signal,
-        ),
-    });
   };
 
   // Simple-build mode (universal — local or cloud). The model emits a whole
@@ -2675,17 +2249,3 @@ export const useAiStore = defineStore("ai", () => {
     buildAgentPromptWithHistory: _buildPromotedAgentPrompt,
   };
 });
-
-const inlineActionUserPrompt = (action: InlineActionType, headline: string): string => {
-  // Cosmetic-only — the wire-level prompt is built server-side.
-  // Keep these short and human-readable so the chat shows a clean trace
-  // of what the user clicked.
-  switch (action) {
-    case "explain":
-      return `Explain ${headline}.`;
-    case "add_description":
-      return `Add description to ${headline}.`;
-    case "regenerate_code":
-      return `Regenerate the code in ${headline}.`;
-  }
-};

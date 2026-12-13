@@ -507,14 +507,17 @@ describe("the model's readings of a question", () => {
 
     options()[0].click();
     await settle();
-    expect(asked).toHaveBeenLastCalledWith({
-      question: "Who is the best customer?\nHighest revenue",
-      files: ["/data/regions.csv"],
-      table_ids: [7],
-      send_values: true,
-      provider: "openai",
-      model: "m",
-    });
+    expect(asked).toHaveBeenLastCalledWith(
+      {
+        question: "Who is the best customer?\nHighest revenue",
+        files: ["/data/regions.csv"],
+        table_ids: [7],
+        send_values: true,
+        provider: "openai",
+        model: "m",
+      },
+      expect.any(Function),
+    );
     expect(options()).toHaveLength(0);
     expect(text(card.querySelector("[data-testid='answer-option-asked']"))).toBe(
       "Asked again: Highest revenue.",
@@ -526,6 +529,7 @@ describe("the model's readings of a question", () => {
         question: "Who is the best customer?\nHighest revenue",
         table_ids: [7, 5],
       }),
+      expect.any(Function),
     );
 
     // an answer's readings, while something is answered

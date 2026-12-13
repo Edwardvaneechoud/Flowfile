@@ -22,7 +22,7 @@
       <span>Finding next node…</span>
     </div>
     <div v-else-if="aiDisabled" class="ai-ghost-empty">
-      AI features are disabled. Ask an admin to enable them in settings.
+      {{ AI_OFF_TEXT }}
     </div>
     <div v-else-if="lastError !== null" class="ai-ghost-empty">
       <AiNotSetUp v-if="aiNotSetUp(lastError)" compact />
@@ -58,7 +58,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
-import { aiErrorText, aiNotSetUp } from "./frame/aiError";
+import { AI_OFF_TEXT, aiErrorText, aiNotSetUp } from "./frame/aiError";
 import { modelLine } from "./frame/modelLine";
 import { useGhostNodeSuggestions } from "./useGhostNodeSuggestions";
 

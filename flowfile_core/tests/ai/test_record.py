@@ -181,3 +181,24 @@ def test_at_startup_only_a_record_queued_or_running_for_longer_than_every_clock_
             assert (row.status, row.error_code, row.error_message) == ("failed", "interrupted", record.INTERRUPTED)
         statuses = {row_id: db.get(AssistantTask, row_id).status for row_id in (queued_id, running_id, done_id)}
         assert statuses == {queued_id: "queued", running_id: "running", done_id: "done"}
+
+
+def test_an_agent_run_past_the_request_clock_but_within_its_own_still_reads_as_running():
+    agent_id, _ = _record(1, kind="agent", done=False)
+    ask_id, _ = _record(1, done=False)
+    a_while_ago = _now() - record.STALE_AFTER - timedelta(minutes=1)
+    with get_db_context() as db:
+        for row_id in (agent_id, ask_id):
+            row = db.get(AssistantTask, row_id)
+            row.status, row.created_at, row.started_at = "running", a_while_ago, a_while_ago
+        db.commit()
+
+    with get_db_context() as db:
+        assert record.status_of(db.get(AssistantTask, agent_id))[0] == "running"
+        assert record.status_of(db.get(AssistantTask, ask_id))[1] == "interrupted"
+
+    record.close_interrupted()
+
+    with get_db_context() as db:
+        assert db.get(AssistantTask, agent_id).status == "running"
+        assert db.get(AssistantTask, ask_id).error_code == "interrupted"

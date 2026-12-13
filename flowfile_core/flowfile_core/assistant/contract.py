@@ -4,6 +4,8 @@ it is written, its outcome and reason when it is finished and its error code whe
 
 from __future__ import annotations
 
+from flowfile_core.ai import record
+
 TASK_KINDS: frozenset[str] = frozenset({"ask", "profile", "fix_run", "paste_flow"})
 
 OUTCOMES: frozenset[str] = frozenset({"answer", "abstain", "refused", "explanation", "proposed"})
@@ -50,5 +52,5 @@ count of 0, an assumption the model stated that is not shown, and how many rows 
 ERROR_CODES: frozenset[str] = frozenset({"internal", "interrupted"})
 """Why a task failed: something nobody expected went wrong, or the process running it stopped before it finished."""
 
-VERDICTS: frozenset[str] = frozenset({"right", "not_right"})
+VERDICTS: frozenset[str] = frozenset(record.VERDICTS)
 """What a person says of an answer."""

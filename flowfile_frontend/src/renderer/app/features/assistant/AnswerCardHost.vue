@@ -45,7 +45,7 @@ const emit = defineEmits<{
   (e: "opening", taskId: string, flowId: number, shownWith: string): void;
   // A question a profile suggests, the card's own asked again with a picked table or a reading of
   // it, or another reading of an answer's question as its follow-up.
-  (e: "ask", body: AskBody): void;
+  (e: "ask", body: AskBody, done?: (sent: boolean) => void): void;
 }>();
 
 const settings = useAiSettingsStore();
@@ -161,14 +161,19 @@ const askWith = (table: AskTable): void => {
   const { provider, model, send_values } = settings.requestFor("assistant_ask");
   if (!question || !provider || props.answering) return;
   const { files, table_ids } = sourcesOf(props.task);
-  askedAgain[props.task.id] = { id: table.id, name: itemName("table", table.label) };
-  emit("ask", {
+  const id = props.task.id;
+  askedAgain[id] = { id: table.id, name: itemName("table", table.label) };
+  const body = {
     question,
     files,
     table_ids: [...table_ids, table.id],
     send_values,
     provider,
     model,
+  };
+  // A question that did not go out leaves the card as it was, so the pick can be made again.
+  emit("ask", body, (sent) => {
+    if (!sent) delete askedAgain[id];
   });
 };
 
@@ -177,9 +182,16 @@ const askWith = (table: AskTable): void => {
 const askReading = (option: string): void => {
   const { provider, model, send_values } = settings.requestFor("assistant_ask");
   if (!provider || props.answering) return;
-  askedReading[props.task.id] = option;
-  const picked = askedAgain[props.task.id]?.id ?? null;
-  emit("ask", { ...readingAsk(props.task, option, picked), send_values, provider, model });
+  const id = props.task.id;
+  askedReading[id] = option;
+  const picked = askedAgain[id]?.id ?? null;
+  emit(
+    "ask",
+    { ...readingAsk(props.task, option, picked), send_values, provider, model },
+    (sent) => {
+      if (!sent) delete askedReading[id];
+    },
+  );
 };
 </script>
 

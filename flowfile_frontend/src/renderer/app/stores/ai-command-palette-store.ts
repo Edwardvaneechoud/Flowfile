@@ -25,7 +25,6 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import {
-  AiDisabledError,
   submitCommandPalette,
   type CommandPaletteDegradedReason,
   type CommandPaletteInsertionContext,
@@ -33,12 +32,10 @@ import {
   type CommandPaletteRequest,
   type CommandPaletteResponse,
 } from "../api/ai.api";
+import { aiFailure } from "../features/ai/frame/aiError";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
 import { useEditorStore } from "./editor-store";
-
-const isAbortError = (err: unknown): boolean =>
-  err instanceof DOMException && err.name === "AbortError";
 
 export interface SubmitOptions {
   prompt: string;
@@ -136,16 +133,11 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
       response = await submitCommandPalette(request, controller.signal);
       aiSettings.aiDisabled = false;
     } catch (err) {
-      if (isAbortError(err)) {
-        // user-initiated cancel; leave state as-is for the next attempt.
-        return;
-      }
-      if (err instanceof AiDisabledError) {
-        aiSettings.aiDisabled = true;
-        error.value = "AI features are disabled.";
-        return;
-      }
-      error.value = err instanceof Error ? err.message : String(err);
+      const failure = aiFailure(err);
+      // A cancel leaves the state as it is for the next attempt.
+      if (failure.kind === "abort") return;
+      if (failure.kind === "off") aiSettings.aiDisabled = true;
+      error.value = failure.text;
       return;
     } finally {
       if (inflight === controller) inflight = null;

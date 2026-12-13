@@ -18,6 +18,7 @@ import { useAiCommandPaletteStore } from "../../stores/ai-command-palette-store"
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { readCanvasSelection } from "../assistant/canvasSelection";
+import { AI_OFF_TEXT } from "./frame/aiError";
 
 const palette = useAiCommandPaletteStore();
 const aiSettings = useAiSettingsStore();
@@ -26,7 +27,7 @@ const flowStore = useFlowStore();
 const inputEl = ref<HTMLInputElement | null>(null);
 
 const placeholder = computed(() => {
-  if (_disabled.value) return "AI features are disabled.";
+  if (_disabled.value) return AI_OFF_TEXT;
   if (!aiSettings.hasConfiguredProvider) return "Configure a provider in Settings → AI.";
   return "Type an action";
 });

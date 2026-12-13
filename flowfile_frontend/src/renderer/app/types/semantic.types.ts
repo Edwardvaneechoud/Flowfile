@@ -1,5 +1,6 @@
 // The parts of flowfile_core/schemas/semantic_schema.py the app reads
 import { detailOf } from "../utils/apiDetail";
+import { aiNotSetUp } from "../features/ai/frame/aiError";
 
 export type SemanticFactStatus =
   | "proposed"
@@ -395,7 +396,7 @@ export interface SemanticAskOut extends SemanticAnswerRecord {
 const codeOf = (e: unknown): string | undefined =>
   (e as { response?: { data?: { error_code?: string } } })?.response?.data?.error_code;
 
-export const isAiNotSetUp = (e: unknown): boolean => codeOf(e) === "AI_NOT_SET_UP";
+export const isAiNotSetUp = (e: unknown): boolean => aiNotSetUp(e) !== null;
 
 /** A Suggest route's 409 while another suggestion runs for the same model. */
 export const isSuggestRunning = (e: unknown): boolean => codeOf(e) === "SUGGEST_RUNNING";

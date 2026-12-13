@@ -220,7 +220,7 @@ def keep_rerun(
         db.commit()
 
 
-def set_verdict(owner_id: int, task_uuid: str, verdict: str, note: str | None) -> bool | None:
+def set_verdict(owner_id: int, task_uuid: str, verdict: str | None, note: str | None) -> bool | None:
     """Keep the owner's verdict on a finished task: ``None`` when there is no such task (another AI place's row
     included), ``False`` when it is not finished yet."""
     with get_db_context() as db:
