@@ -1839,31 +1839,56 @@ def test_pick_upstream_prompt_includes_worked_example_for_joins() -> None:
 
 
 def test_formula_fill_settings_prompt_includes_function_reference() -> None:
-    """at stage 3 ``fill_settings`` for ``formula`` ONLY,
-    the system prompt must carry a ``## Formula functions`` block
+    """at stage 3 ``fill_settings`` for a node that holds formula text,
+    the system prompt must carry the ``## Formula functions`` block
     listing the Flowfile expression library so the LLM can pick valid
     function names. Other node types must NOT carry this block — the
-    function list is long and irrelevant outside the formula tool.
+    function list is long and irrelevant outside a formula.
     """
-    formula_prompt = assemble_system_prompt(
-        "agent_staged", stage="fill_settings", picked_node_type="formula"
-    )
-    assert "Formula functions" in formula_prompt, (
-        "formula fill_settings prompt missing the function reference block"
-    )
+    header = "## Formula functions"
+    for node_type in ("formula", "multi_field_formula"):
+        prompt = assemble_system_prompt("agent_staged", stage="fill_settings", picked_node_type=node_type)
+        assert prompt.count(header) == 1, f"{node_type} fill_settings prompt missing the function reference block"
 
     group_by_prompt = assemble_system_prompt(
         "agent_staged", stage="fill_settings", picked_node_type="group_by"
     )
-    assert "Formula functions" not in group_by_prompt, (
+    assert header not in group_by_prompt, (
         "function reference block leaked into a non-formula fill_settings prompt"
     )
 
     pick_type_prompt = assemble_system_prompt("agent_staged", stage="pick_type")
-    assert "Formula functions" not in pick_type_prompt, (
+    assert header not in pick_type_prompt, (
         "function reference must not appear in the pick_type catalog "
         "(it would cost tokens on every pick_type round)"
     )
+
+
+def test_formula_reference_is_added_once_and_names_real_functions() -> None:
+    """``formula_reference`` ends a prompt with the function list, never twice, and the list holds the casts a
+    model gets wrong (``to_integer``, ``to_float``) and ``replace``, with the names that do not exist called out."""
+    header = "## Formula functions"
+    plain = assemble_system_prompt("explain")
+    assert header not in plain
+
+    with_list = assemble_system_prompt("explain", formula_reference=True)
+    assert with_list.count(header) == 1
+    block = with_list[with_list.index(header) :]
+    for name in ("``to_integer``", "``to_float``", "``replace``"):
+        assert name in block
+    assert "never ``to_int``, ``to_int64``, ``to_float64``" in block
+    assert "check every entry" in block
+
+    modify = assemble_system_prompt("agent_staged", stage="single_stage_op", formula_reference=True)
+    assert modify.count(header) == 1
+
+    fill = assemble_system_prompt(
+        "agent_staged", stage="fill_settings", picked_node_type="formula", formula_reference=True
+    )
+    assert fill.count(header) == 1, "the block must not be sent twice in one prompt"
+
+    assert assemble_system_prompt("agent_complex").count(header) == 0
+    assert assemble_system_prompt("agent_complex", formula_reference=True).count(header) == 1
 
 
 def test_polars_code_doc_says_pl_is_already_available() -> None:

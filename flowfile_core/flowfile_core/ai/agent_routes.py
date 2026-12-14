@@ -372,10 +372,13 @@ async def _take_catalog_menu(
     question: str | None,
     *,
     table_ids: Sequence[int] | None = None,
+    flow: Any = None,
 ) -> None:
     """The catalog tables a run may add for ``question`` (the person's own words) and any explicitly named
     ``table_ids`` on the session, built where sharing is off (read per call) and never where it is on; one that fails
-    to build is logged and the run goes on without."""
+    to build is logged and the run goes on without. On a ``flow`` that already has steps only the tables the
+    question names and the ``table_ids`` are listed: such a run mostly changes a step, and tables found for a
+    column's name only filled its prompt and its "Looked at 6 tables" line."""
     from flowfile_core.auth import sharing
 
     session.catalog_menu, session.catalog_offered = None, []
@@ -392,6 +395,7 @@ async def _take_catalog_menu(
             kept=list(session.kept_columns),
             table_ids=pinned,
             send_values=session.send_values,
+            named_only=bool(getattr(flow, "nodes", None)),
         )
     except Exception:  # noqa: BLE001
         logger.warning("agent: no catalog tables were listed for session %s", session.session_id[:8], exc_info=True)
@@ -566,11 +570,11 @@ async def _take_data_rule(
     session.samples_mode = "regex" if session.send_values else "off"
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
     if question is not None:
-        await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids)
+        await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids, flow=flow)
     elif session.send_values != allowed_before and session.catalog_table_ids:
         if user is not None:
             await _take_catalog_menu(
-                db, session, user, _latest_message(session.user_prompt), table_ids=session.catalog_table_ids
+                db, session, user, _latest_message(session.user_prompt), table_ids=session.catalog_table_ids, flow=flow
             )
         elif not session.send_values:
             # the list may hold sample values and cannot be built again without the person
@@ -726,6 +730,7 @@ async def agent_start(
         current_user,
         body.asked or _latest_message(body.prompt),
         table_ids=body.table_ids,
+        flow=flow,
     )
     sessions.register_session(session)
 

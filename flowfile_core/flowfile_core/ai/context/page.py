@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 MAX_REFS = 8
 FOLLOW_HEADING = "## The tables this chat is about"
+PAGE_HEADING = "## On the page"
+ATTACHED_HEADING = "## Also attached to this chat"
 MAX_COLUMNS = 40
 MAX_LISTED = 40
 MAX_DESCRIPTION = 400
@@ -522,19 +524,32 @@ def _read_all(r: _Reader, refs: Iterable[PageRef]) -> tuple[list[_Item], int]:
     return items, left_out
 
 
-def describe(db: Any, user: Any, page: PageContext, *, values: bool) -> PageBlock:
+def describe(db: Any, user: Any, page: PageContext, *, values: bool, beside_flow: bool = False) -> PageBlock:
     """What ``page`` shows, read as ``user`` on ``db``: the block's text, its ``Sent`` sources, and how many
-    references were left out. ``values`` says whether a row count may go."""
+    references were left out. ``values`` says whether a row count may go.
+
+    ``beside_flow`` is a chat on an open flow: the items are what the person attached besides it, so the block is
+    headed :data:`ATTACHED_HEADING` and says the flow is open. Headed "On the page" with "The person is in the
+    Designer" and one table, the same block read as all there is, and a model answered that no flow was open."""
     items, left_out = _read_all(_Reader(db, user, values), page.refs)
     if not items and not left_out:
         return PageBlock()
-    lines = ["## On the page", ""]
-    if page.name in PAGE_WORDS:
-        lines += [f"The person is {PAGE_WORDS[page.name][1]}.", ""]
+    if beside_flow:
+        lines = [
+            ATTACHED_HEADING,
+            "",
+            "A flow is open in the Designer and is described above. These items are attached in addition to it.",
+            "",
+        ]
+    else:
+        lines = [PAGE_HEADING, ""]
+        if page.name in PAGE_WORDS:
+            lines += [f"The person is {PAGE_WORDS[page.name][1]}.", ""]
     for item in items:
         lines += [item.text, ""]
     if left_out:
-        lines.append(f"{_plural(left_out, 'more item')} on the page left out: not found, or not yours to read.")
+        where = "attached" if beside_flow else "on the page"
+        lines.append(f"{_plural(left_out, 'more item')} {where} left out: not found, or not yours to read.")
     return PageBlock(
         text="\n".join(lines).strip(),
         sources=[item.source for item in items],
@@ -589,8 +604,10 @@ def mark_named_sources(sources: Iterable[dict[str, Any]], text: str, mark: str) 
 
 
 __all__ = [
+    "ATTACHED_HEADING",
     "FOLLOW_HEADING",
     "MAX_REFS",
+    "PAGE_HEADING",
     "PAGE_WORDS",
     "PageBlock",
     "PageContext",

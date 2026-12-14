@@ -37,6 +37,7 @@ import json
 import logging
 import re
 from collections import deque
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -298,7 +299,15 @@ def render_prompt_context(
     rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
     report.estimated_input_tokens = estimate_tokens(rendered_user)
 
-    system = assemble_system_prompt(surface, stage=stage, picked_node_type=picked_node_type, local=local)
+    # on-device the window is small: only a node the request named, never the whole flow an @flow pins
+    formula_nodes = _coerce_to_list(pinned_node_ids) if local else pinned_list
+    system = assemble_system_prompt(
+        surface,
+        stage=stage,
+        picked_node_type=picked_node_type,
+        local=local,
+        formula_reference=_wants_formula_reference(surface, graph, formula_nodes),
+    )
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=rendered_user),
@@ -436,6 +445,7 @@ def assemble_system_prompt(
     stage: str | None = None,
     picked_node_type: str | None = None,
     local: bool = False,
+    formula_reference: bool = False,
 ) -> str:
     """Compose the layered system prompt for ``surface``.
 
@@ -467,6 +477,11 @@ def assemble_system_prompt(
     node so the whole prompt fits a small context window. The default
     ``False`` produces the cloud prompt byte for byte.
 
+    ``formula_reference`` ends the prompt with the formula language's
+    function list (:func:`_build_formula_function_reference_block`), once:
+    a catalog block that already holds it (``fill_settings`` for a
+    ``formula`` node) is left as it is.
+
     Raises ``ValueError`` for unknown surfaces.
     """
 
@@ -486,7 +501,10 @@ def assemble_system_prompt(
     suffix = _load_prompt(suffix_name)
     live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
     catalog = _build_catalog_block(surface, stage=stage, picked_node_type=picked_node_type, local=local)
-    blocks = [block for block in (base, suffix, live_only, catalog) if block]
+    formulas = ""
+    if formula_reference and _FORMULA_REFERENCE_HEADER not in catalog:
+        formulas = _build_formula_function_reference_block()
+    blocks = [block for block in (base, suffix, live_only, catalog, formulas) if block]
     return "\n\n".join(blocks)
 
 
@@ -662,28 +680,13 @@ def _build_palette_label_disambiguation_block() -> str:
     return "\n".join(lines)
 
 
-@functools.lru_cache(maxsize=1)
 def _formula_function_names() -> tuple[str, ...]:
-    """Fetch the canonical Flowfile expression-function list.
+    """The formula language's functions, from the one list the parse messages read too
+    (:func:`flowfile_core.flowfile.flow_data_engine.formula_entries.formula_function_names`); empty when the
+    library cannot say. Imported here so the prompts package stays light to import."""
+    from flowfile_core.flowfile.flow_data_engine.formula_entries import formula_function_names
 
-    Sourced from ``polars_expr_transformer.function_overview``, the same
-    surface the chat-side ``GET /editor/expressions`` route uses. Cached
-    via ``lru_cache`` so the polars_expr_transformer import is paid once
-    per process — and only when stage-3 fill_settings actually renders
-    a formula prompt (NOT at module import or in unrelated paths).
-    Falls back to a hard-coded short list if the import fails (e.g.
-    test environments without the package installed) so the catalog
-    stays renderable.
-    """
-    try:
-        from polars_expr_transformer.function_overview import get_all_expressions
-    except Exception:
-        return ()
-    try:
-        names = get_all_expressions()
-    except Exception:
-        return ()
-    return tuple(sorted({str(n) for n in names if isinstance(n, str) and n}))
+    return formula_function_names()
 
 
 def _build_sql_query_caveat_block() -> str:
@@ -725,40 +728,76 @@ def _build_sql_query_caveat_block() -> str:
     )
 
 
+_FORMULA_REFERENCE_HEADER = "## Formula functions (Flowfile expression library)"
+_FORMULA_FALLBACK_NAMES = (
+    "concat",
+    "contains",
+    "lowercase",
+    "replace",
+    "round",
+    "to_date",
+    "to_float",
+    "to_integer",
+    "to_string",
+    "trim",
+    "uppercase",
+)
+
+
 def _build_formula_function_reference_block() -> str:
-    """Append a compact alphabetical list of available Flowfile-expression
-    functions. Renders ONLY at stage-3 ``fill_settings`` when the picked
-    node type is ``formula`` (gated by the caller in
-    ``_build_single_node_block``) so smaller catalog surfaces
-    (pick_type, agent_complex full catalog) don't carry the
-    function-name dump on every round.
+    """The functions a Flowfile formula may call, with the mistakes a model makes most.
+
+    One block for every prompt that writes, changes or diagnoses a formula: the staged loop's
+    ``fill_settings`` for a ``formula`` node, Single-shot full, the modify step and the assist
+    surfaces when a formula step is in view (:func:`assemble_system_prompt`, ``formula_reference``).
+    A function outside this list does not exist, so a prompt that reads a formula without it
+    invents one (``to_float64``) or blames a real one (``replace``).
     """
-    names = _formula_function_names()
-    if not names:
-        # Hard-coded fallback when polars_expr_transformer is unavailable
-        # (test environments). Short list of widely-used functions.
-        names = (
-            "concat",
-            "contains",
-            "lowercase",
-            "round",
-            "to_date",
-            "to_int",
-            "to_string",
-            "trim",
-            "uppercase",
-        )
+    from flowfile_core.ai.tools.formula_check import EVERY_ENTRY, FORMULA_PITFALLS
+
+    names = _formula_function_names() or _FORMULA_FALLBACK_NAMES
     body = ", ".join(f"``{n}``" for n in names)
     return (
-        "## Formula functions (Flowfile expression library)\n"
+        f"{_FORMULA_REFERENCE_HEADER}\n"
         "\n"
-        "Available functions you can use inside the ``function`` field. "
+        "These are ALL the functions a Flowfile formula may call (a Formula node's expression, a "
+        "Multi-field formula, an advanced filter, a gate's formula). A name that is not in this list "
+        "does not exist. "
         "Call them like ``uppercase([col])`` or ``concat([first], ' ', "
         "[last])``. Column references use SQL-style ``[column_name]`` "
         "(square brackets), NOT ``pl.col(...)``.\n"
         "\n"
+        f"**Common mistakes.** {FORMULA_PITFALLS} {EVERY_ENTRY}\n"
+        "\n"
         f"{body}"
     )
+
+
+_FORMULA_TEXT_NODE_TYPES: frozenset[str] = frozenset({"formula", "multi_field_formula"})
+
+
+def writes_formula(node: Any) -> bool:
+    """Whether ``node``'s settings hold text in the formula language: a Formula or Multi-field formula node,
+    a filter in advanced mode, a gate on a formula."""
+    node_type = getattr(node, "node_type", None)
+    if node_type in _FORMULA_TEXT_NODE_TYPES:
+        return True
+    settings = getattr(node, "setting_input", None)
+    if node_type == "filter":
+        return getattr(getattr(settings, "filter_input", None), "mode", None) == "advanced"
+    if node_type == "gate":
+        return getattr(getattr(settings, "gate_input", None), "condition_source", None) == "formula"
+    return False
+
+
+def _wants_formula_reference(surface: str, graph: Any, node_ids: Iterable[int | str]) -> bool:
+    """Whether a prompt for ``surface`` over ``node_ids`` needs the formula functions: Single-shot full always,
+    since any step it adds may be a formula; an assist surface when one of those nodes holds formula text."""
+    if surface in _FULL_CATALOG_SURFACES:
+        return True
+    if surface not in _ASSIST_CATALOG_SURFACES:
+        return False
+    return any(writes_formula(graph.get_node(node_id)) for node_id in node_ids)
 
 
 def _build_single_node_block(node_type: str, full_catalog: list[Any]) -> str:
@@ -811,7 +850,7 @@ def _build_single_node_block(node_type: str, full_catalog: list[Any]) -> str:
     # Flowfile-expression function list. Gated to this exact case so
     # the catalog at pick_type / agent_complex never carries the
     # (potentially long) function-name dump on every round.
-    if node_type == "formula":
+    if node_type in _FORMULA_TEXT_NODE_TYPES:
         lines.append(_build_formula_function_reference_block())
 
     # sql_query has two issues that need pre-warning the LLM about
@@ -1086,6 +1125,9 @@ def render_user_message(
     lines.append(f"Samples mode: {snapshot.samples_mode}")
     if any(_is_quoted(col) for node in snapshot.nodes for col in node.schema_columns or []):
         lines.append(QUOTED_NAMES_NOTE)
+    repeated = _repeated_samples(snapshot)
+    if repeated:
+        lines.append(SAME_SAMPLE_NOTE)
     lines.append("")
 
     known = {node.node_id for node in snapshot.nodes if _schema_known(node)}
@@ -1106,7 +1148,7 @@ def render_user_message(
                 if col.nullable is False:
                     line += " (not null)"
                 lines.append(line)
-                if col.sample:
+                if col.sample and (node.node_id, col.name) not in repeated:
                     lines.append(f"      sample: {col.sample}")
         if node.run_error:
             lines += ["last run: failed with this error:", "```", node.run_error, "```"]
@@ -1121,6 +1163,35 @@ def render_user_message(
 
 
 # Internals
+
+
+SAME_SAMPLE_NOTE = (
+    "A column listed without a sample has the same values as that column of the node it reads from, shown above."
+)
+
+
+def _repeated_samples(snapshot: SubgraphSnapshot) -> set[tuple[int | str, str]]:
+    """The ``(node id, column)`` pairs whose sample only repeats what the node's one input shows for that column.
+
+    A step passes most columns through untouched, so in a chain every node listed every column's values again:
+    the same lines once per step, which is what the budget then cuts upstream nodes for. A column whose values a
+    step changed (same name, other sample) keeps its sample, as does every column of a node with several inputs.
+    """
+    by_id = {node.node_id: node for node in snapshot.nodes}
+    inputs: dict[int | str, list[int | str]] = {}
+    for source, target in snapshot.edges:
+        inputs.setdefault(target, []).append(source)
+    repeated: set[tuple[int | str, str]] = set()
+    for node in snapshot.nodes:
+        sources = inputs.get(node.node_id, [])
+        above = by_id.get(sources[0]) if len(sources) == 1 else None
+        if above is None or not _schema_known(above) or not _schema_known(node):
+            continue
+        shown = {col.name: col.sample for col in above.schema_columns if col.sample}
+        repeated.update(
+            (node.node_id, col.name) for col in node.schema_columns if col.sample and shown.get(col.name) == col.sample
+        )
+    return repeated
 
 
 def _schema_known(node: NodeSnapshot) -> bool:

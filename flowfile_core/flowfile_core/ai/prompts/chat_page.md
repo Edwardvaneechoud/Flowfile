@@ -1,8 +1,8 @@
 <!--
-Joined onto the chat's system message when the request names things on the person's page that
-they may read (chat_routes.py, both branches). The items themselves arrive in the message
-headed "## On the page", built by ai/context/page.py. Replaces chat_no_flow.md for a chat with no
-flow, since that chat now has something to read.
+Joined onto the system message of a chat with no flow when the request names things on the
+person's page that they may read (chat_routes.py). The items themselves arrive in the message
+headed "## On the page", built by ai/context/page.py. Replaces chat_no_flow.md, since that chat
+now has something to read. A chat on an open flow gets chat_attached.md instead.
 -->
 
 # What is on the person's page

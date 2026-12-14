@@ -56,6 +56,8 @@ _FAST_PATH_IMPERATIVES: frozenset[str] = frozenset({
     "yes", "yes please", "yes do it",
     "go", "go ahead", "execute",
     "make it so", "make it happen", "run it",
+    "fix it", "fix this", "fix that", "fix this issue", "fix the issue", "fix the error",
+    "apply the fix", "implement the fix",
 })
 
 
@@ -70,6 +72,11 @@ _BUILD_SHAPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bsay ['\"]?do it['\"]?\b", re.IGNORECASE),
     re.compile(r"\bsay ['\"]?implement['\"]?\b", re.IGNORECASE),
     re.compile(r"\bswitch to agent mode\b", re.IGNORECASE),
+    # an explanation of a failed step that names its fix: "use to_integer instead", a line of Polars code
+    re.compile(r"\buse\b[^.\n]{0,80}\binstead\b", re.IGNORECASE),
+    re.compile(r"\binstead,? use\b", re.IGNORECASE),
+    re.compile(r"\boutput_df\s*="),
+    re.compile(r"\b(?:replace|change|rewrite) (?:it|this|that|the \w+(?: \w+)?) (?:with|to)\b", re.IGNORECASE),
 )
 
 
@@ -779,6 +786,38 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"Build a flow that counts customers per country from the customers table\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a build request that names its own table, not the ones the chat was about\"}\n\n"
+    "FIX RULE. With a flow open and steps addable, a short order to make a fix ('implement', 'fix it', 'fix this "
+    "issue', 'do it', 'apply the fix', 'fix all of them') right after a reply of the assistant that explains why a "
+    "step failed and names what to change (a corrected formula, a setting to change, a function to use instead, a "
+    "step to add) is 'build': the person wants that fix made in the flow, not explained again. It wins over the "
+    "BARE CONFIRMATION line's 'ambiguous'. A message that is itself the corrected text of a formula or a setting, "
+    "sent right after such a reply or after a step failed ('to_float(replace([Cost], \"$\", \"\"))'), is 'build' "
+    "too: the person wants it put into the step. A question about the fix ('why does that work?', 'is replace a "
+    "real function?') stays 'chat'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"The second formula calls to_int64, which is not a formula function. Use to_integer([Bottle Volume (ml)]) "
+    "instead.\"\n"
+    "user: \"Fix this issue\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to make the fix the reply just named in the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"The cost formula is written as Polars code. In a Formula step write "
+    "to_float(replace([State Bottle Cost], '$', '')).\"\n"
+    "user: \"Implement\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order to apply the fix the reply described to the failed step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "A: \"The cost formula is written as Polars code, which a Formula step does not take.\"\n"
+    "user: \"to_float(replace([State Bottle Cost], '$', ''))\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the corrected formula text for the selected step, to be put into it\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"Use to_integer([Bottle Volume (ml)]) instead of to_int64.\"\n"
+    "user: \"is to_integer a real function?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a question about the fix, not an order to make it\"}\n\n"
     "Reply with the full reply shape, with profile. No prose outside the JSON."
 )
 

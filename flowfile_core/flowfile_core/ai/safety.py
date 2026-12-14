@@ -430,6 +430,7 @@ RefusalReason = Literal[
     "node_policy",
     "polars_code_import_forbidden",
     "polars_code_validation",
+    "formula_validation",
     "sql_query_validation",
     "db_query_change",
     "python_script_validation",

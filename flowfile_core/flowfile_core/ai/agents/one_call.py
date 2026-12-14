@@ -80,6 +80,7 @@ from flowfile_core.ai.agents.planner import PlannerEvent
 from flowfile_core.ai.call import ModelUnavailable, ask_model
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message, Provider
+from flowfile_core.ai.tools.formula_check import formula_refusal
 from flowfile_core.notebook import compare, reconcile
 from flowfile_core.schemas.schemas import get_settings_class_for_node_type
 
@@ -610,6 +611,20 @@ def _refuse_node(node_type: str, settings: dict[str, Any]) -> None:
         )
 
 
+def _refuse_formula(node_type: str, settings: dict[str, Any]) -> None:
+    """Refuse a Formula step whose text cannot run. Syntax only: a script may change the step's input as well."""
+    if node_type != "formula":
+        return
+    try:
+        entries = get_settings_class_for_node_type(node_type).model_validate(settings).entries
+    except ValidationError:
+        return
+    detail = formula_refusal(entries, None, trust="none")
+    if detail is not None:
+        label = settings.get("description") or node_type
+        raise code_build.CodeBuildRefusal(f"the step `{label}` holds formula text that cannot run. {detail}")
+
+
 def _changed_settings(flow: Any, session: sessions.AgentSession, prepared: Prepared, op) -> dict[str, Any] | None:
     """The new settings of a live node, or ``None`` when only its name moves."""
     node_id = int(op.settings["node_id"])
@@ -672,6 +687,7 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
                 given = _admitted_read(op.settings, prepared, session)
             else:
                 _refuse_node(op.node_type, op.settings)
+                _refuse_formula(op.node_type, op.settings)
                 given = op.settings
             add = added[node_id]
             upstream, right = [], None
@@ -715,6 +731,7 @@ def stage(flow: Any, session: sessions.AgentSession, prepared: Prepared, plan, r
             new = _changed_settings(flow, session, prepared, op)
             if new is None:
                 continue
+            _refuse_formula(op.node_type, new)
             node = flow.get_node(int(op.settings["node_id"]))
             modifications.append(
                 diff_module.StagedSettingsUpdate(

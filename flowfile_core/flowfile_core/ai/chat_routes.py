@@ -20,7 +20,8 @@ person's page (``page``: a table, a schema, a registered flow, a schedule, a
 model or a dashboard) is read as the caller by
 :func:`flowfile_core.ai.context.page.describe` and sent as one more message,
 right before the newest user turn, with ``prompts/chat_page.md`` joined onto
-the system message. When the chat reads the catalog (``catalog`` true, or not
+the system message, or beside an open flow ``prompts/chat_attached.md``, which
+says the items come in addition to the flow. When the chat reads the catalog (``catalog`` true, or not
 said and the chat has no flow and nothing described on the page) the tables the
 person may read that fit the question go as one more message after that, written
 by :func:`flowfile_core.ai.context.catalog.describe`, with
@@ -338,7 +339,9 @@ def _build_chat_messages(
     ``current_user``'s session. In both branches the items on the page (``body.page``) the caller may
     read go as their own message after the context and the earlier turns, right before the newest
     user turn, with ``prompts/chat_page.md`` joined onto the system message in place of
-    ``chat_no_flow.md``. A flow chat in Auto-agent mode on a model other than the on-device one, where
+    ``chat_no_flow.md``; beside an open flow the block is headed as attached to the chat and
+    ``prompts/chat_attached.md`` is joined instead, so the flow stays what "this" means. A flow chat
+    in Auto-agent mode on a model other than the on-device one, where
     the agent can run, also gets ``prompts/chat_in_flow.md``: a question that needs the data's values
     is answered with the step that would work it out instead of only "I can't tell". A chat without a
     flow gets no Chat-mode footer override: with no flow there is no agent mode to point at. Its
@@ -359,8 +362,12 @@ def _build_chat_messages(
     is_local = provider_name == LOCAL_PROVIDER_ID
     sent = Sent()
     values = may_send_values(body.send_values, provider_name)
-    page = describe(db, current_user, body.page, values=values) if body.page and body.page.refs else PageBlock()
-    page_rule = _load_prompt("chat_page") if page.described else ""
+    in_flow = body.flow_id is not None
+    page = PageBlock()
+    if body.page and body.page.refs:
+        page = describe(db, current_user, body.page, values=values, beside_flow=in_flow)
+    # beside an open flow the page's rules, written for a chat that knows only the page, read as "no flow is open"
+    page_rule = _load_prompt("chat_attached" if in_flow else "chat_page") if page.described else ""
     on_page = [r.id for r in body.page.refs if r.kind == "table"] if body.page else []
     follow = describe_tables(db, current_user, body.follow_tables or [], values=values, skip=on_page)
     catalog = _catalog_block(body, current_user, db, page, is_local, follow)

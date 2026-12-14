@@ -111,7 +111,9 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "over the upstream schema; the output schema is identical. Don't use for "
         "column-level transforms — use 'formula' to derive a new value, or 'select' "
         "to drop columns. Don't use to remove duplicates — use 'unique'. Modes: "
-        '"basic" (column op value) and "advanced" (a Polars expression string). '
+        '"basic" (column op value) and "advanced" (ONE Flowfile formula that gives true or false '
+        "per row: the Formula node's language, ``[column_name]`` references and the functions "
+        "listed under 'Formula functions', NOT Polars-Python). "
         "Basic-mode operator vocabulary is snake_case (equals, not_equals, "
         "greater_than, greater_than_or_equals, less_than, less_than_or_equals, "
         "contains, not_contains, starts_with, ends_with, is_null, is_not_null, "
@@ -122,7 +124,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         'Basic-mode example: {"filter_input": {"mode": "basic", "basic_filter": '
         '{"field": "email_count", "operator": "greater_than", "value": "1"}}}. '
         'Advanced-mode example: {"filter_input": {"mode": "advanced", '
-        "\"advanced_filter\": \"pl.col('status') == 'active'\"}}. "
+        "\"advanced_filter\": \"[status] == 'active' and [amount] > 100\"}}. "
         "Often the first step after 'read' / 'manual_input'."
     ),
     "formula": (
@@ -139,9 +141,11 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "SQL-style ``[column_name]`` (square brackets), not "
         "``pl.col('column_name')``. Operators ``+``, ``-``, ``*``, ``/``, "
         "``==``, ``!=``, ``and``, ``or`` work; the canonical function "
-        "library is documented at stage 3 (fill_settings) when you pick this "
-        "node type. Examples: ``[first] + ' ' + [last]`` (string concat), "
-        "``[amount] * 1.21`` (arithmetic). "
+        "library is listed under 'Formula functions' whenever you write or "
+        "change a formula, and a function that is not in that list does not "
+        "exist. Examples: ``[first] + ' ' + [last]`` (string concat), "
+        "``[amount] * 1.21`` (arithmetic), "
+        "``to_float(replace([price], '$', ''))`` (text to number). "
         "**One node can hold SEVERAL expressions, evaluated IN ORDER**: pass "
         '``functions`` as a list of ``{"field": {"name": ..., "data_type": ...}, '
         '"function": ...}`` entries. Entry N sees the input columns PLUS every '
@@ -723,8 +727,9 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "Settings panel: 'Column' (the column to test), 'Operator' "
         "(==, !=, >, contains, etc.), 'Value' (the literal to compare "
         "against), and an 'And' / 'Or' chain to add more clauses. There's "
-        "also an Advanced mode that takes a single Polars expression "
-        "string. Worked example: 'keep only EU customers' → drag 'Filter "
+        "also an Advanced mode that takes a single Flowfile formula "
+        "(the Formula node's language, e.g. ``[status] == 'active'``). "
+        "Worked example: 'keep only EU customers' → drag 'Filter "
         "data' from Transformations, connect it to the upstream Read node, "
         "set Column=region, Operator==, Value=EU. Pitfall: filter does NOT "
         "drop columns or compute new ones — to drop columns use 'Select "
@@ -1457,22 +1462,21 @@ NODE_AGENT_PAYLOAD_EXAMPLES: Final[dict[str, str]] = {
         "  }\n"
         "}"
     ),
-    # formula uses Flowfile expression language (SQL-style
-    # ``[column_name]`` references), NOT raw Polars. The Pydantic
-    # shape is small (one ``function`` field with a name + the
-    # expression string) but the SYNTAX is the divergence the LLM
-    # trips on. The full canonical function list is appended at
-    # stage-3 fill_settings
-    # via ``_build_single_node_block`` ONLY when ``picked_node_type ==
-    # "formula"`` so the catalog stays cheap.
+    # The list shape, a real cast, and an entry reading the one above it: the syntax is what a model trips on.
     "formula": (
         "{\n"
         '  "flow_id": 1,\n'
         '  "node_id": 99,\n'
-        '  "function": {\n'
-        '    "field": {"name": "full_name", "data_type": "String"},\n'
-        '    "function": "[first] + \' \' + [last]"\n'
-        "  }\n"
+        '  "functions": [\n'
+        "    {\n"
+        '      "field": {"name": "price_numeric", "data_type": "Float64"},\n'
+        '      "function": "to_float(replace([price], \'$\', \'\'))"\n'
+        "    },\n"
+        "    {\n"
+        '      "field": {"name": "line_total", "data_type": "Float64"},\n'
+        '      "function": "[price_numeric] * to_integer([quantity])"\n'
+        "    }\n"
+        "  ]\n"
         "}"
     ),
     # JSON Schema of one string field cannot teach the input_df/output_df names.

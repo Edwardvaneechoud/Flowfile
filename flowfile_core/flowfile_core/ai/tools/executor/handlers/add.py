@@ -16,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 from flowfile_core.ai import data_rule, node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
+from flowfile_core.ai.tools.formula_check import formula_refusal, predicate_refusal
 from flowfile_core.ai.tools.predictor import (
     _resolve_upstream_schemas,
     collect_column_refs,
@@ -85,6 +86,54 @@ def _validate_python_script_body_or_reject(
             refusal_detail=f"python_script rejected: {exc}",
         )
     return None
+
+
+def _validate_formula_entries_or_reject(
+    *,
+    node_type: str,
+    settings: BaseModel,
+    main_input_id: int | None,
+    upstream_schemas: dict[int, Any],
+    staged_ids: Any,
+    tool_name: str,
+    redacted_args: dict[str, Any],
+    session_id: str,
+    user_id: int,
+    flow_id: int,
+) -> ToolExecutionResult | None:
+    """Refuse a node whose formula text cannot run: a Formula node, every failing entry named in one
+    message, an advanced filter, a gate on a formula.
+
+    Read without data (:mod:`flowfile_core.ai.tools.formula_check`): an unknown function, Polars
+    code and an unclosed bracket are found whatever is known of the input; a missing column needs
+    the input's names, and a type error its types, which a step staged in this session
+    (``staged_ids``) only predicts. A gate's formula may read its control input, so only its syntax
+    is read. Returns ``None`` for any other node.
+    """
+    columns = upstream_schemas.get(main_input_id) if main_input_id is not None else None
+    trust = "none" if not columns else "names" if main_input_id in (staged_ids or ()) else "full"
+    detail: str | None = None
+    if node_type == "formula":
+        detail = formula_refusal(getattr(settings, "entries", None) or [], columns, trust=trust)
+    elif node_type == "filter":
+        filter_input = getattr(settings, "filter_input", None)
+        if getattr(filter_input, "mode", None) == "advanced":
+            detail = predicate_refusal(getattr(filter_input, "advanced_filter", "") or "", columns, trust=trust)
+    elif node_type == "gate":
+        gate = getattr(settings, "gate_input", None)
+        if getattr(gate, "condition_source", None) == "formula":
+            detail = predicate_refusal(getattr(gate, "formula", "") or "", None, trust="none")
+    if detail is None:
+        return None
+    return _reject_and_audit(
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow_id,
+        refusal_reason="formula_validation",
+        refusal_detail=detail,
+    )
 
 
 def _validate_polars_code_body_or_reject(
@@ -528,6 +577,21 @@ def _handle_add_node(
     if insertion_context.right_input_node_id is not None and insertion_context.right_input_node_id not in upstream_ids:
         upstream_ids.append(insertion_context.right_input_node_id)
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
+
+    formula_rejection = _validate_formula_entries_or_reject(
+        node_type=node_type,
+        settings=settings,
+        main_input_id=next(iter(insertion_context.upstream_node_ids), None),
+        upstream_schemas=upstream_schemas,
+        staged_ids=extra_upstream_schemas,
+        tool_name=tool_name,
+        redacted_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
+    if formula_rejection is not None:
+        return formula_rejection
 
     # --- Refusal stage 3: column refs ---
     refs = collect_column_refs(node_type, settings)

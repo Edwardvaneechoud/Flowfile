@@ -203,6 +203,41 @@ def _build_join_pivot_steer(
     )
 
 
+_UPDATE_SETTINGS_NAME = "flowfile.graph.update_node_settings"
+# One pivot per run is the escape; a model that sends the same settings again after it is out of ideas.
+_MAX_NO_CHANGE_PIVOTS: int = 2
+
+
+def _should_pivot_no_change(session: sessions.AgentSession, tool_name: str, refusal_reason: str | None) -> bool:
+    """True when a settings change that changes nothing should send the run back to ``classify``.
+
+    At ``single_stage_op`` the modify step offers ``update_node_settings`` alone, so a model whose fix
+    is a different step (a Polars code step after a formula it cannot repair), or that finds the step
+    already holds what was asked, can only send the same settings again or stop without a word.
+    """
+    return (
+        session.surface in _STAGED_STATE_MACHINE_SURFACES
+        and session.stage == "single_stage_op"
+        and tool_name == _UPDATE_SETTINGS_NAME
+        and refusal_reason == "no_change"
+    )
+
+
+def _build_no_change_steer(tool_args: dict[str, Any]) -> str:
+    """The host note after a no-change pivot: the three ways on, each one classify call."""
+    node_id = tool_args.get("node_id")
+    node = f"node {node_id}" if node_id is not None else "the node"
+    return (
+        f"NOTE FROM HOST: update_node_settings rejected: the settings you sent are the settings {node} "
+        "already has, so nothing would change. Do not send them again. Next, one of: "
+        f'(1) a DIFFERENT setting of {node} must change: classify_intent op_kind="modify", then send settings '
+        "that differ from the current ones, and check every entry of the node, not only one; "
+        '(2) the fix is another step (for example a step after it): classify_intent op_kind="add"; '
+        f'(3) {node} already holds what the request asks: classify_intent op_kind="other" and say so in one '
+        "sentence, quoting the setting it holds."
+    )
+
+
 _PICK_UPSTREAM_NAME = PICK_UPSTREAM_TOOL_NAME
 
 
@@ -657,6 +692,7 @@ async def _run_planner_loop(
     # Counts connect→add-join pivots so a pathological re-pick-connect loop
     # can't spin past the cap (see ``_MAX_CONNECT_JOIN_PIVOTS``).
     connect_join_pivots = 0
+    no_change_pivots = 0
     # Plan-ledger stall nudges. Loop-local and re-armed to 0 at every
     # ``record_completed_op`` site, so the cap (``_MAX_PLAN_NUDGES``) is
     # per-stall, not per-session.
@@ -1292,6 +1328,26 @@ async def _run_planner_loop(
                         payload={
                             "message": ("connect targeted a source/missing node; " "pivoting to add a join node"),
                             "session_id": session.session_id,
+                        },
+                    )
+                elif no_change_pivots < _MAX_NO_CHANGE_PIVOTS and _should_pivot_no_change(
+                    session, tc.name, result.refusal_reason
+                ):
+                    # The modify step offers one tool; back at classify the model can change another
+                    # setting, add a step, or end with a sentence saying the step already holds it.
+                    no_change_pivots += 1
+                    prev_stage = session.stage
+                    sessions.reset_stage_state(session)
+                    session.messages.append(Message(role="user", content=_build_no_change_steer(tc.arguments or {})))
+                    any_succeeded_this_round = True
+                    _log_stage_transition(session, from_stage=prev_stage, to_stage=session.stage, tool_name=tc.name)
+                    yield PlannerEvent(
+                        event="stage_advanced",
+                        payload={
+                            "from": prev_stage,
+                            "to": session.stage,
+                            "session_id": session.session_id,
+                            "op_kind_meta": "no_change_pivot",
                         },
                     )
                 continue
@@ -1947,6 +2003,8 @@ async def _run_planner_loop(
                 "rationale": session.last_assistant_text,
                 "diff_payload": None,
                 "stopped_early": step_had_rejection,
+                # why, in the app's words: the run's own text is the model's and may say nothing
+                **({"stopped_reason": _LAST_STEP_REFUSED} if step_had_rejection else {}),
                 "applied": _applied_summary(session),
             },
         )

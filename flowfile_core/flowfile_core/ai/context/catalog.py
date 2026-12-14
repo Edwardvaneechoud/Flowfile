@@ -810,11 +810,15 @@ def agent_menu(
     kept: Sequence[str] = (),
     table_ids: Sequence[int] = (),
     send_values: bool = False,
+    named_only: bool = False,
 ) -> AgentMenu:
     """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
     session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' physical tables kept here that the person may
     read, only those explicitly named in ``table_ids``, named by a word of the question, found by the search, or that
-    sit in a schema of a table the flow reads, never the newest tables that fill the rest. Left out: the tables the
+    sit in a schema of a table the flow reads, never the newest tables that fill the rest. With ``named_only`` (a run
+    on a flow that already has steps) only the first two kinds: a request to change a step gets no table the search
+    found for a column's name and no sibling of the flow's own tables, which it could only add by mistake.
+    Left out: the tables the
     flow reads already, every table of which the semantic model keeps anything from AI (``read_withheld``, failing
     closed), and every table holding a column named like one of ``kept`` (the flow's own kept-back names); a
     description naming one of those is left out. Names, column types (up to ``AGENT_MAX_COLUMNS`` for a table named in
@@ -829,7 +833,9 @@ def agent_menu(
     maybe_sync()
     pinned = [tid for tid in dict.fromkeys(table_ids) if tid > 0]
     found = candidate_tables(db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id), pinned=pinned)
-    fitting = found.by_name | found.beside | found.searched | set(pinned)
+    fitting = found.by_name | set(pinned)
+    if not named_only:
+        fitting |= found.beside | found.searched
     tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
     withheld = withheld_for(db, [t.id for t in tables])
     kept_names = set(kept)

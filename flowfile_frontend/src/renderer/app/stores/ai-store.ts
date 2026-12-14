@@ -892,6 +892,7 @@ export const useAiStore = defineStore("ai", () => {
       content: "",
       pending: true,
       answeredBy: { provider, model },
+      ...(opts.handable ? { typedReply: true } : {}),
     };
     messages.value.push(userMessage, assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.

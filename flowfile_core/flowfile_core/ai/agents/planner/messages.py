@@ -304,6 +304,17 @@ def _history_for_call(messages: list[Message]) -> list[Message]:
     return out
 
 
+def _modifies_formula(session: sessions.AgentSession, flow: FlowGraph | None) -> bool:
+    """Whether the stage about to change a step's settings may write formula text: the modify step of a flow that
+    holds a step with any. That stage has no node reference of its own, so without the function list a formula is
+    changed from memory."""
+    from flowfile_core.ai.context.builder import writes_formula
+
+    if flow is None or session.stage != "single_stage_op" or session.picked_op_kind != "modify":
+        return False
+    return any(writes_formula(node) for node in getattr(flow, "nodes", None) or [])
+
+
 def _refresh_system_prompt_for_stage(session: sessions.AgentSession, flow: FlowGraph | None = None) -> None:
     """Replace ``session.messages[0]`` with a freshly-rendered system
     prompt for the current stage.
@@ -337,6 +348,7 @@ def _refresh_system_prompt_for_stage(session: sessions.AgentSession, flow: FlowG
         session.surface,
         stage=session.stage,
         picked_node_type=session.picked_node_type,
+        formula_reference=_modifies_formula(session, flow),
     )
     session.messages[0] = Message(role="system", content=new_system)
 

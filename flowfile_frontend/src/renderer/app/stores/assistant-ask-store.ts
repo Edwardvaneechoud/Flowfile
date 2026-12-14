@@ -154,7 +154,8 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     files.value = files.value.filter((f) => f.path !== path);
   };
 
-  // Catalog tables picked in the dock, from any page, beside the page's own.
+  // Catalog tables picked in the dock, from any page, beside the page's own. Each is for the next
+  // question: the chat takes it out of the row once a send has read it (AiAssistant's handleSend).
   const pickedTables = ref<AskTable[]>([]);
 
   const addTable = (table: AskTable): void => {

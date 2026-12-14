@@ -293,7 +293,17 @@ const handleSend = async (): Promise<void> => {
   const text = composerText.value;
   composerText.value = "";
   exitRecallMode();
+  // A table added to the row is for the next question: once a send has read it, it leaves the row.
+  const picked = askStore.pickedTables.map((t) => t.key);
+  const before = aiStore.messages.length;
+  try {
+    await dispatchSend(text);
+  } finally {
+    if (aiStore.messages.length > before) picked.forEach((key) => askStore.removeTable(key));
+  }
+};
 
+const dispatchSend = async (text: string): Promise<void> => {
   // Simple build is a universal mode (local or cloud): generate a whole flow
   // in one response, surfaced with an inline "Add to canvas" button.
   if (aiStore.mode === "simple") {

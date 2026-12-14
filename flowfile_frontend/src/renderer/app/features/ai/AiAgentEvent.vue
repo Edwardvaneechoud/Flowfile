@@ -39,9 +39,12 @@ const _num = (payload: Record<string, unknown>, key: string): number | null => {
   return typeof v === "number" ? v : null;
 };
 
-// Core opens a stopped run's rationale with "Stopped early: <why>."; that sentence leads.
-const stoppedEarlyText = (rationale: string, ops: number, staged: string): string => {
-  const why = /^Stopped early: [^]*?\.(?=\s|$)/.exec(rationale)?.[0] ?? "Stopped early.";
+// Core opens a stopped run's rationale with "Stopped early: <why>."; that sentence leads. A run that
+// staged nothing sends the why beside the model's own words (`stopped_reason`), which show under it.
+const stoppedEarlyText = (rationale: string, ops: number, staged: string, reason = ""): string => {
+  const why =
+    /^Stopped early: [^]*?\.(?=\s|$)/.exec(rationale)?.[0] ??
+    (reason ? `Stopped early: ${reason}.` : "Stopped early.");
   return ops === 0 ? why : `${why} ${staged.charAt(0).toUpperCase()}${staged.slice(1)}.`;
 };
 
@@ -204,6 +207,11 @@ const _renderStageAdvanced = (p: Record<string, unknown>): string => {
     ? upstreamRaw.filter((v): v is number => typeof v === "number")
     : [];
 
+  // A settings change that changed nothing sends the run back to pick another way.
+  if (_str(p, "op_kind_meta") === "no_change_pivot") {
+    return "That step already holds those settings. Looking for another way.";
+  }
+
   // Reset transitions (after a successful add or single-stage op):
   // ``to=classify`` with completed_op populated.
   if (to === "classify" && completedOp) {
@@ -258,7 +266,9 @@ const summary = computed<string>(() => {
     case "complete": {
       const ops = _num(p, "op_count") ?? 0;
       const staged = `${ops} ${ops === 1 ? "op" : "ops"} staged for review`;
-      if (p.stopped_early === true) return stoppedEarlyText(_str(p, "rationale"), ops, staged);
+      if (p.stopped_early === true) {
+        return stoppedEarlyText(_str(p, "rationale"), ops, staged, _str(p, "stopped_reason"));
+      }
       const applied = Array.isArray(p.applied) ? p.applied.length : 0;
       if (ops === 0 && applied > 0) {
         return `Agent finished: ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
@@ -295,13 +305,13 @@ const closingWordsHtml = computed<string>(() => {
 });
 const speaks = computed(() => !!closingWordsHtml.value && props.event.kind !== "complete");
 // Under the app's sentence of a run that staged nothing, the model's reason is marked as the model's.
-const wordsLabel = computed<string>(() =>
-  props.event.kind === "complete" &&
-  closingWordsHtml.value &&
-  _str(props.event.payload ?? {}, "note")
+const wordsLabel = computed<string>(() => {
+  const p = props.event.payload ?? {};
+  const appSpoke = !!_str(p, "note") || p.stopped_early === true;
+  return props.event.kind === "complete" && closingWordsHtml.value && appSpoke
     ? "The model says:"
-    : "",
-);
+    : "";
+});
 
 // The plan stage emits a ``stage_advanced`` event with
 // ``op_kind_meta="plan"`` carrying the LLM's structured markdown

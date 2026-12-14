@@ -27,6 +27,8 @@ export interface StreamedSurfaceOptions {
   ) => Promise<void>;
   /** Optional post-success side effect; receives the final assistant text. */
   onSuccess?: (finalContent: string) => void;
+  /** The reply names a change to the flow, so it gets **Do this in the flow** as a typed reply does. */
+  handable?: boolean;
 }
 
 export function createChatSurfaces({
@@ -60,6 +62,7 @@ export function createChatSurfaces({
       userVisibleText,
       wireText: asked,
       surface: "assistant_fix",
+      handable: true,
       streamFn: (handlers, signal, pick) =>
         streamRunFailureExplanation(
           {

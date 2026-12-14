@@ -49,6 +49,7 @@ from ..refusals import COLUMNS_KNOWN_ONCE_RUN, HIDDEN_VALUE_FOR_PERSON, _format_
 from .add import (
     _first_mark,
     _polars_code_column_warnings,
+    _validate_formula_entries_or_reject,
     _validate_polars_code_body_or_reject,
     _validate_python_script_body_or_reject,
 )
@@ -318,6 +319,21 @@ def _handle_update_node_settings(
     if right_input_id is not None and right_input_id not in upstream_ids:
         upstream_ids.append(right_input_id)
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
+
+    formula_rejection = _validate_formula_entries_or_reject(
+        node_type=node_type,
+        settings=new_settings,
+        main_input_id=next(iter(main_input_ids), None),
+        upstream_schemas=upstream_schemas,
+        staged_ids=extra_upstream_schemas,
+        tool_name=tool_name,
+        redacted_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
+    if formula_rejection is not None:
+        return formula_rejection
 
     # --- Refusal stage 3: column refs ---
     refs = collect_column_refs(node_type, new_settings)
