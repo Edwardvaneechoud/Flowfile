@@ -81,13 +81,19 @@ def _read_settings_dependency_field(args: dict[str, Any]) -> int | None:
     return None
 
 
-def _join_inputs(node_type: str | None, args: dict[str, Any]) -> list[int]:
-    """A join-shaped node's inputs as its settings name them, ``depending_on_ids`` left first; models write a join's
-    wiring there when no picker gave them the envelope fields."""
-    raw = args.get("depending_on_ids") if node_type in JOIN_SHAPED_NODE_TYPES else None
+def _listed_inputs(args: dict[str, Any]) -> list[int]:
+    """The inputs a step's settings name in ``depending_on_ids``, in order: the one wiring field Single-shot full
+    shows for a step with several inputs (Polars Code, union, SQL, a custom node, a join)."""
+    raw = args.get("depending_on_ids")
     if not isinstance(raw, list):
         return []
     return [uid for uid in raw if isinstance(uid, int) and not isinstance(uid, bool) and uid >= 0]
+
+
+def _join_inputs(node_type: str | None, args: dict[str, Any]) -> list[int]:
+    """A join-shaped node's inputs as its settings name them, ``depending_on_ids`` left first; models write a join's
+    wiring there when no picker gave them the envelope fields."""
+    return _listed_inputs(args) if node_type in JOIN_SHAPED_NODE_TYPES else []
 
 
 def _format_ambiguous_insertion_detail(flow: FlowGraph) -> str:
@@ -135,6 +141,8 @@ def _resolve_insertion_context(
        is set, the resolver canonicalises. A join-shaped node's
        ``depending_on_ids`` names its left input first and, with no
        ``right_input_node_id``, its right input next (:func:`_join_inputs`).
+       Any other node's ``depending_on_ids`` are its inputs in that order
+       (:func:`_listed_inputs`).
     3. Most-recent in-batch staged ``add_*`` from ``session.staged_results``
        (chained transformations: add_filter → add_sort).
     4. ``session.selected_node_ids`` — the user's canvas selection at start
@@ -205,6 +213,8 @@ def _resolve_insertion_context(
                 upstream_ids = [settings_dep]
         if not upstream_ids and joined:
             upstream_ids = joined[:1]
+        if not upstream_ids and node_type not in JOIN_SHAPED_NODE_TYPES:
+            upstream_ids = _listed_inputs(args)
 
         # Tier 3 — most-recent in-batch staged add_*.
         if not upstream_ids:

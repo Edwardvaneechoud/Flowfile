@@ -230,7 +230,7 @@ test.describe("Asking the data in the assistant's one chat", () => {
     expect(unjudged.id).toBe(newest.id);
     expect(unjudged.verdict ?? null).toBeNull();
 
-    // Open the flow: a draft in the Designer holding the answer's nodes, with the card in its chat.
+    // Open the flow: a draft in the Designer holding the answer's nodes, in the same conversation.
     const opened = taskOpened(page);
     await card.getByTestId("answer-open-flow").click();
     const flowId = (await (await opened).json()).flow_id as number;
@@ -239,9 +239,11 @@ test.describe("Asking the data in the assistant's one chat", () => {
     await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
     const types = await nodeIdsByType(request, token, flowId);
     expect(Object.keys(types).sort()).toEqual(["group_by", "read", "sort"]);
+    await expect(dock.getByTestId("chat-answer")).toHaveCount(1);
     await expect(dock.getByTestId("answer-sentence")).toHaveText(SENTENCE);
+    await expect(dock.locator(".ai-message.is-user").filter({ hasText: QUESTION })).toHaveCount(1);
 
-    // Opened again from the Designer, the new draft gets a tab of its own, and that tab is lit.
+    // Opened again from the Designer, the new draft gets a tab of its own, and the same conversation stays.
     const tabs = page.locator(".flow-tab");
     await expect(page.locator(".flow-tab.active")).toHaveCount(1);
     const before = await tabs.count();
@@ -259,6 +261,7 @@ test.describe("Asking the data in the assistant's one chat", () => {
     await expect(page.locator(".flow-tab.active .tab-name")).toHaveText(
       second?.display_name || second?.name || "",
     );
+    await expect(dock.getByTestId("chat-answer")).toHaveCount(1);
     await expect(dock.getByTestId("answer-sentence")).toHaveText(SENTENCE);
 
     // History is on the AI page; opened there, a row's card shows inside History and the chat stays as it was.

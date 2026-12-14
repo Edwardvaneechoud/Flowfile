@@ -8,7 +8,6 @@ import {
   routerKey,
   type RouteLocationNormalizedLoaded,
 } from "vue-router";
-import { NEW_FLOW_LINE, NEW_FLOW_NOT_OPENED } from "../features/ai/chatTrail";
 import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 
 const mockSymbols = vi.hoisted(() => {
@@ -40,20 +39,30 @@ const mockSymbols = vi.hoisted(() => {
     generateFlow: vi.fn(),
     agentStoreStart: vi.fn(),
     agentStoreAbort: vi.fn(),
+    agentStoreRekeyFlow: vi.fn(),
     agentSession: { id: null as string | null, status: "idle" as string },
     clearDiffPayload: vi.fn(),
     diffStore: {
-      currentDiff: null as { diff_id: string; session_id: string } | null,
+      currentDiff: null as { diff_id: string; session_id: string; flow_id?: number } | null,
       clear: vi.fn(),
+      rekeyFlow: vi.fn(),
     },
     rejectDiff: vi.fn(async () => ({})),
     flowData: vi.fn(async () => ({ node_inputs: [] as { id: number; item: string }[] })),
+    allFlows: vi.fn(
+      async (): Promise<Array<{ flow_id: number; name?: string; display_name?: string }>> => [],
+    ),
     createFlow: vi.fn(async () => 42),
     nodeData: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
     flowStoreState: {
       flowId: 1 as number | null,
       vueFlowInstance: null as unknown,
       setFlowId: vi.fn(),
+    },
+    flowSyncState: {
+      rekeyedTo: null as { from: number; to: number } | null,
+      closeCount: 0,
+      closedFlowId: null as number | null,
     },
     editorStoreState: {
       isAiOpen: false,
@@ -140,6 +149,7 @@ vi.mock("./ai-agent-store", async () => {
     useAiAgentStore: () => ({
       start: mockSymbols.agentStoreStart,
       abort: mockSymbols.agentStoreAbort,
+      rekeyFlow: mockSymbols.agentStoreRekeyFlow,
       currentSessionId: mockSymbols.agentSession.id,
       status: mockSymbols.agentSession.status,
       clearLastResultDiffPayload: mockSymbols.clearDiffPayload,
@@ -154,7 +164,11 @@ vi.mock("./ai-diff-store", async () => {
 });
 
 vi.mock("../api/flow.api", () => ({
-  FlowApi: { getFlowData: mockSymbols.flowData, createFlow: mockSymbols.createFlow },
+  FlowApi: {
+    getFlowData: mockSymbols.flowData,
+    getAllFlows: mockSymbols.allFlows,
+    createFlow: mockSymbols.createFlow,
+  },
 }));
 
 vi.mock("../api/node.api", () => ({
@@ -165,14 +179,23 @@ vi.mock("./editor-store", () => ({
   useEditorStore: () => mockSymbols.editorStoreState,
 }));
 
-vi.mock("./flow-store", () => ({
-  useFlowStore: () => mockSymbols.flowStoreState,
-}));
+vi.mock("./flow-store", async () => {
+  const { reactive } = await import("vue");
+  mockSymbols.flowStoreState = reactive(mockSymbols.flowStoreState);
+  return {
+    useFlowStore: () => mockSymbols.flowStoreState,
+  };
+});
 
-vi.mock("./ai-store-persistence", async () => ({
-  storedMessages: (
-    await vi.importActual<typeof import("./ai-store-persistence")>("./ai-store-persistence")
-  ).storedMessages,
+vi.mock("./flow-sync-store", async () => {
+  const { reactive } = await import("vue");
+  mockSymbols.flowSyncState = reactive(mockSymbols.flowSyncState);
+  return {
+    useFlowSyncStore: () => mockSymbols.flowSyncState,
+  };
+});
+
+vi.mock("./ai-store-persistence", () => ({
   highestPersistedMessageId: () => 0,
   loadPersistedAiState: mockSymbols.loadPersistedAiState,
   persistAiState: mockSymbols.persistAiState,
@@ -222,6 +245,7 @@ import {
   askTurnText,
   DATA_QUESTION_NOTE,
   HANDED_NOTE,
+  NEW_FLOW_NOT_OPENED,
   useAiStore,
   type ChatMessage,
 } from "./ai-store";
@@ -266,6 +290,13 @@ beforeEach(() => {
   mockSymbols.fetchAiProviders.mockReset();
   mockSymbols.fetchAiProviders.mockImplementation(async () => []);
   mockSymbols.flowStoreState.flowId = 1;
+  mockSymbols.flowSyncState.rekeyedTo = null;
+  mockSymbols.flowSyncState.closeCount = 0;
+  mockSymbols.flowSyncState.closedFlowId = null;
+  mockSymbols.agentStoreRekeyFlow.mockReset();
+  mockSymbols.diffStore.rekeyFlow.mockReset();
+  mockSymbols.allFlows.mockReset();
+  mockSymbols.allFlows.mockResolvedValue([]);
   mockSymbols.loadPersistedAiState.mockReset();
   mockSymbols.loadPersistedAiState.mockImplementation(() => ({
     messages: [],
@@ -1293,7 +1324,7 @@ describe("useAiStore - a data question asks the data", () => {
     });
   });
 
-  it("opens a new draft flow and starts the staged agent over the reply's tables when building what the chat described", async () => {
+  it("opens a new draft flow and starts the staged agent over the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
     const push = vi.fn(async () => undefined);
@@ -1306,6 +1337,7 @@ describe("useAiStore - a data question asks the data", () => {
     const store = _withProvider();
     store.setPageContext([]);
     store.messages = replyAboutTables();
+    mockSymbols.persistAiState.mockClear();
 
     mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
     await store.sendMessage("Implement it in a flow");
@@ -1315,16 +1347,13 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
     expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(42);
     expect(push).toHaveBeenCalledWith({ name: "designer" });
-    expect(mockSymbols.persistAiState).toHaveBeenCalledWith(
-      expect.objectContaining({
-        messages: expect.arrayContaining([
-          expect.objectContaining({ role: "user", content: "How do I join sales to the regions?" }),
-          expect.objectContaining({ role: "user", content: "Implement it in a flow" }),
-        ]),
-      }),
-      undefined,
-      42,
-    );
+    // Same conversation, no copy written under a per-flow bucket and no NEW_FLOW_LINE added.
+    expect(store.messages.map((m) => m.content)).toEqual([
+      "How do I join sales to the regions?",
+      "Join shop.sales to shop.regions on region_id.",
+      "Implement it in a flow",
+    ]);
+    expect(mockSymbols.persistAiState).not.toHaveBeenCalled();
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
       expect.objectContaining({
         flow_id: 42,
@@ -1337,6 +1366,11 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.agentStoreStart.mock.calls[0][0].prompt).toContain(
       "How do I join sales to the regions?",
     );
+    // When the run finishes, its ending lands in the same conversation with its flow id.
+    store.keepAgentEnding(42, 999, { diff_id: "d-42", op_count: 2, rationale: "Joined them." });
+    expect(store.messages.find((m) => m.agentRunAt === 999)).toMatchObject({
+      agentFlowId: 42,
+    });
   });
 
   it("opens a new draft flow without prior tables or chat turns for a standalone build request", async () => {
@@ -1464,9 +1498,10 @@ describe("useAiStore - a data question asks the data", () => {
     await Promise.all([store.handToNewFlow(2), store.handToNewFlow(2)]);
 
     expect(mockSymbols.createFlow).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(77);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledTimes(1);
-    // the trail the request came from says where it went, and the banner knows the reply is written
-    expect(store.messages[store.messages.length - 1].content).toBe(NEW_FLOW_LINE);
+    // One conversation: no extra copy or NEW_FLOW_LINE is appended, and the banner knows the reply is written.
+    expect(store.messages).toHaveLength(2);
     expect(store.promotionBanner?.handed).toBe(true);
   });
 
@@ -1487,12 +1522,13 @@ describe("useAiStore - a data question asks the data", () => {
     await store.sendMessage("Built in flow");
 
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.flowStoreState.setFlowId).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
     expect(store.streamingState).toBe("error");
     expect(store.streamError).toBeTruthy();
   });
 
-  it("handToNewFlow opens a draft flow and starts the staged agent with the reply's tables", async () => {
+  it("handToNewFlow opens a draft flow and starts the staged agent with the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(77);
     const push = vi.fn(async () => undefined);
@@ -1540,6 +1576,7 @@ describe("useAiStore - a data question asks the data", () => {
         },
       },
     ];
+    mockSymbols.persistAiState.mockClear();
 
     expect(store.handsToNewFlow).toBe(true);
     await store.handToNewFlow(2);
@@ -1547,6 +1584,8 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
     expect(mockSymbols.flowStoreState.setFlowId).toHaveBeenCalledWith(77);
     expect(push).toHaveBeenCalledWith({ name: "designer" });
+    expect(mockSymbols.persistAiState).not.toHaveBeenCalled();
+    expect(store.messages).toHaveLength(2);
     expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
       expect.objectContaining({
         flow_id: 77,
@@ -2222,11 +2261,20 @@ describe("useAiStore - an agent run's ending outlives its events", () => {
     store.keepAgentEnding(1, 200, ending);
     store.keepAgentEnding(1, 200, ending);
 
-    // kept once, in the shown trail, with no text of its own; later requests carry what it did
+    // kept once, in the conversation, with its flow id and tab name; later requests carry what it did
     const kept = store.messages.filter((m) => m.agentRunAt === 200);
     expect(kept).toHaveLength(1);
-    expect(kept[0]).toMatchObject({ content: "", recordId: "r-1", agentDiffId: "d-1", sent });
-    expect(kept[0].wireContent).toBe("I staged a change to the flow for you to accept or reject.");
+    expect(kept[0]).toMatchObject({
+      content: "",
+      recordId: "r-1",
+      agentDiffId: "d-1",
+      agentFlowId: 1,
+      agentFlowName: "Daily",
+      sent,
+    });
+    expect(kept[0].wireContent).toBe(
+      'I staged a change to the flow "Daily" for you to accept or reject.',
+    );
     // while the run's events are here, the run is drawn from them alone
     const live = chatTimeline(store.messages, events);
     expect(live.map((i) => [i.kind, i.kind === "agent_run" ? (i.ending ?? null) : null])).toEqual([
@@ -2239,11 +2287,9 @@ describe("useAiStore - an agent run's ending outlives its events", () => {
   });
 });
 
-describe("useAiStore - opening a card's flow takes the conversation along", () => {
-  // The catalog page, so the unscoped trail is shown.
-  const onCatalog = () => {
-    mockSymbols.persistAiState.mockClear();
-    const where = reactive({ fullPath: "/main/catalog", name: "catalog" });
+describe("useAiStore - one conversation across pages, flow tabs, Save As and closed flows", () => {
+  const withRouter = (initialName = "catalog", initialPath = "/main/catalog") => {
+    const where = reactive({ fullPath: initialPath, name: initialName });
     const app = createApp({});
     app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
     const pinia = createPinia();
@@ -2253,125 +2299,96 @@ describe("useAiStore - opening a card's flow takes the conversation along", () =
     store.setPageContext([]);
     return { store, where };
   };
-  const conversation = (): ChatMessage[] => [
-    { id: 1, createdAt: 1, role: "user", content: "Which tables hold sales?" },
-    {
-      id: 2,
-      createdAt: 2,
-      role: "assistant",
-      content: "shop.sales.orders holds them.",
-      typedReply: true,
-      sent: { level: "structure", sources: [], facts: {}, calls: [] },
-    },
-    { id: 3, createdAt: 3, role: "user", content: "What were the sales last year?" },
-    { id: 4, createdAt: 4, role: "assistant", content: "", askTaskId: "t1" },
-  ];
-  const writtenFor = (flowId: number) =>
-    mockSymbols.persistAiState.mock.calls.filter(([, , id]) => id === flowId);
 
-  it("gives a flow with no trail yet the conversation, once, and later requests there carry it", async () => {
+  it("keeps the same conversation across page changes, flow tab switches, Save As rekeys and closed flows", async () => {
+    const { store, where } = withRouter("catalog", "/main/catalog");
+    store.appendMessages(
+      { role: "user", content: "Which tables hold sales?" },
+      { role: "assistant", content: "shop.sales.orders holds them." },
+    );
+    store.keepAgentEnding(
+      1,
+      500,
+      {
+        diff_id: "d-1",
+        op_count: 1,
+        rationale: "Added filter.",
+        sent: { level: "structure", sources: [], facts: {}, calls: ["agent_staged"] },
+      },
+      "Draft 1",
+    );
+    const snapshotIds = () => store.messages.map((m) => m.id);
+    const before = snapshotIds();
+
+    // Navigate to Designer with flow 1 open.
+    mockSymbols.flowStoreState.flowId = 1;
+    where.name = "designer";
+    where.fullPath = "/main/designer";
+    await nextTick();
+    expect(store.designerFlowId).toBe(1);
+    expect(snapshotIds()).toEqual(before);
+
+    // Switch flow tab from 1 to 2.
+    mockSymbols.flowStoreState.flowId = 2;
+    await nextTick();
+    expect(store.designerFlowId).toBe(2);
+    expect(snapshotIds()).toEqual(before);
+
+    // Save As gives flow 1 a new id (99) via flowSync.rekeyedTo.
+    mockSymbols.allFlows.mockResolvedValue([
+      { flow_id: 99, name: "Sales cleaned", display_name: "Sales cleaned" },
+    ]);
+    mockSymbols.flowSyncState.rekeyedTo = { from: 1, to: 99 };
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(snapshotIds()).toEqual(before);
+    const ending = store.messages.find((m) => m.agentRunAt === 500);
+    expect(ending?.agentFlowId).toBe(99);
+    expect(ending?.agentFlowName).toBe("Sales cleaned");
+    expect(mockSymbols.diffStore.rekeyFlow).toHaveBeenCalledWith(1, 99);
+    expect(mockSymbols.agentStoreRekeyFlow).toHaveBeenCalledWith(1, 99);
+
+    // Close the open flow (flowId = -1) and leave the Designer for Home.
+    mockSymbols.flowStoreState.flowId = -1;
+    where.name = "home";
+    where.fullPath = "/main/home";
+    await nextTick();
+    expect(store.designerFlowId).toBeNull();
+    expect(snapshotIds()).toEqual(before);
+  });
+
+  it("names the flow in agentEndingLine while later requests still read only the flow chip", async () => {
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
     });
-    const { store, where } = onCatalog();
-    useAssistantAskStore().putTask({
-      id: "t1",
-      kind: "ask",
-      status: "done",
-      outcome: "answer",
-      question: "What were the sales last year?",
-      sentence: "Sales were 5,817.25.",
-      tables: [{ table_id: 7, name: "shop.sales.orders" }],
-    } as unknown as AssistantTask);
-    store.messages = conversation();
-
-    store.carryToFlow("t1", 42);
-    const written = writtenFor(42);
-    expect(written).toHaveLength(1);
-    const carried = written[0][0].messages as ChatMessage[];
-    expect(carried.map((m) => [m.role, m.content, m.askTaskId])).toEqual([
-      ["user", "Which tables hold sales?", undefined],
-      ["assistant", "shop.sales.orders holds them.", undefined],
-      ["user", "What were the sales last year?", undefined],
-      ["assistant", "", "t1"],
-    ]);
-    // stored as a trail stores them, the card showing no question twice; the catalog keeps its own
-    expect(carried[1]).not.toHaveProperty("typedReply");
-    expect(carried[1].sent).toEqual(conversation()[1].sent);
-    expect(carried[3]).not.toHaveProperty("askShowsQuestion");
-    expect(new Set(carried.map((m) => m.id)).size).toBe(4);
-    expect(store.messages).toEqual(conversation());
-
-    mockSymbols.loadPersistedAiState.mockImplementation(((_storage: unknown, flowId: number) =>
-      flowId === 42 ? { messages: carried, agentModeAccepted: null } : { messages: [] }) as never);
-    store.carryToFlow("t1", 42);
-    expect(writtenFor(42)).toHaveLength(1);
-
-    // in the Designer the flow's trail is the conversation, and a request there carries it
-    mockSymbols.flowStoreState.flowId = 42;
+    const { store, where } = withRouter("designer", "/main/designer");
+    mockSymbols.flowStoreState.flowId = 2;
     where.name = "designer";
-    expect(store.messages.map((m) => m.content)).toEqual(carried.map((m) => m.content));
-    useAiSettingsStore().setShareData(false);
-    await store.sendMessage("And the year before?");
-    expect(mockSymbols.streamChat.mock.calls[0][0].messages).toEqual([
-      { role: "user", content: "Which tables hold sales?" },
-      { role: "assistant", content: "shop.sales.orders holds them." },
-      { role: "user", content: "What were the sales last year?" },
-      { role: "assistant", content: "I answered that from shop.sales.orders." },
-      { role: "user", content: "And the year before?" },
+    store.setPageContext([{ kind: "flow", key: "flow:2", label: "Inventory", flowId: 2 }]);
+    store.keepAgentEnding(
+      1,
+      200,
+      {
+        diff_id: "d-sales",
+        op_count: 1,
+        rationale: "Filtered to EU.",
+        sent: { level: "structure", sources: [], facts: {}, calls: ["agent_staged"] },
+      },
+      "Sales",
+    );
+
+    await store.sendMessage("What does this flow do?");
+
+    const req = mockSymbols.streamChat.mock.calls[0][0];
+    expect(req.flow_id).toBe(2);
+    expect(req.messages).toEqual([
+      {
+        role: "assistant",
+        content:
+          'I staged a change to the flow "Sales" for you to accept or reject. Filtered to EU.',
+      },
+      { role: "user", content: "What does this flow do?" },
     ]);
-  });
-
-  it("adds only the card to a flow whose trail already holds a message", () => {
-    const { store } = onCatalog();
-    const before = { id: 9, createdAt: 9, role: "user", content: "Add a filter" };
-    mockSymbols.loadPersistedAiState.mockImplementation(((_storage: unknown, flowId: number) =>
-      flowId === 42 ? { messages: [before], agentModeAccepted: null } : { messages: [] }) as never);
-    store.messages = conversation();
-
-    store.carryToFlow("t1", 42);
-    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
-    expect(carried).toHaveLength(2);
-    expect(carried[0]).toEqual(before);
-    expect(carried[1]).toMatchObject({ askTaskId: "t1", askShowsQuestion: true });
-  });
-
-  it("leaves a question still being answered, with its pending answer, behind", () => {
-    const { store } = onCatalog();
-    store.messages = [
-      ...conversation(),
-      { id: 5, createdAt: 5, role: "user", content: "And per region?" },
-      { id: 6, createdAt: 6, role: "assistant", content: "", pending: true, askTaskId: null },
-    ];
-
-    store.carryToFlow("t1", 42);
-    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
-    expect(carried.map((m) => m.content)).toEqual(conversation().map((m) => m.content));
-  });
-
-  it("carries the conversation for a checked answer opened under a card, that answer last", () => {
-    const { store } = onCatalog();
-    store.messages = conversation();
-
-    store.carryToFlow("t9", 42, "t1");
-    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
-    expect(carried.map((m) => m.askTaskId)).toEqual([undefined, undefined, undefined, "t1", "t9"]);
-    expect(carried[4]).toMatchObject({ askShowsQuestion: true });
-  });
-
-  it("carries a reply without its record or verdict, which stay where it was written", () => {
-    const { store } = onCatalog();
-    const judged = conversation();
-    judged[1] = { ...judged[1], recordId: "r-2", verdict: "right", verdictNote: "spot on" };
-    store.messages = judged;
-
-    store.carryToFlow("t1", 42);
-    const carried = writtenFor(42)[0][0].messages as ChatMessage[];
-    expect(carried[1].content).toBe("shop.sales.orders holds them.");
-    expect(carried[1]).not.toHaveProperty("recordId");
-    expect(carried[1]).not.toHaveProperty("verdict");
-    expect(carried[1]).not.toHaveProperty("verdictNote");
-    expect(store.messages[1]).toMatchObject({ recordId: "r-2", verdict: "right" });
   });
 });
 
@@ -2948,27 +2965,21 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     expect(mockSymbols.diffStore.clear).toHaveBeenCalledTimes(1);
   });
 
-  it("marks what became of a run's change on its ending, in the trail shown or where another flow's is kept", async () => {
+  it("marks what became of a run's change on its ending in the conversation", async () => {
     const store = onDesigner();
     store.keepAgentEnding(1, 300, staged);
-    const elsewhere = { id: 4, role: "assistant", content: "", createdAt: 400, agentRunAt: 400 };
-    mockSymbols.loadPersistedAiState.mockImplementation((() => ({
-      messages: [{ ...elsewhere, agentDiffId: "d-7", agentAnswerStep: 3 }],
-      agentModeAccepted: null,
-    })) as never);
+    store.keepAgentEnding(2, 400, { ...staged, diff_id: "d-7" });
 
-    store.noteRunChange(1, "d-1", "accepted", 12);
-    store.noteRunChange(2, "d-7", "rejected", null);
-    store.noteRunChange(1, "d-unknown", "accepted", 5);
+    store.noteRunChange("d-1", "accepted", 12);
+    store.noteRunChange("d-7", "rejected", null);
+    store.noteRunChange("d-unknown", "accepted", 5);
 
-    const ending = store.messages.find((m) => m.agentRunAt === 300);
-    expect(ending).toMatchObject({ agentChange: "accepted", agentAnswerStep: 12 });
-    expect(store.messages.filter((m) => m.agentChange !== undefined)).toHaveLength(1);
-    const written = mockSymbols.persistAiState.mock.calls.filter(([, , flowId]) => flowId === 2);
-    expect(written).toHaveLength(1);
-    expect(written[0][0].messages).toEqual([
-      { ...elsewhere, agentDiffId: "d-7", agentChange: "rejected" },
-    ]);
+    const first = store.messages.find((m) => m.agentRunAt === 300);
+    const second = store.messages.find((m) => m.agentRunAt === 400);
+    expect(first).toMatchObject({ agentChange: "accepted", agentAnswerStep: 12 });
+    expect(second).toMatchObject({ agentChange: "rejected" });
+    expect(second).not.toHaveProperty("agentAnswerStep");
+    expect(store.messages.filter((m) => m.agentChange !== undefined)).toHaveLength(2);
   });
 
   it("asks over the tables the flow reads while the flow chip is in the row, and finds them when they cannot be read", async () => {

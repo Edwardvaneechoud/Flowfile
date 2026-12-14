@@ -106,7 +106,10 @@ OFFERED_READ_REASON = (
 )
 _OFFERED_INTRO = (
     "These tables of the catalog are not read by this flow yet and may fit the request. Names and column types only; "
-    "no rows were read. To read one, write its call exactly as listed, as a new statement with a new name."
+    "no rows were read. To read one, write its call exactly as listed, as a new statement with a new name. Read one "
+    "only when the request needs data this flow does not hold. A request to change, clean, convert or check columns "
+    "the flow already has is done with steps on the flow's own statements: never read another table in their place, "
+    "also not one that looks like a finished version of the flow's data."
 )
 _WITH_CANVAS_READS: dict[str, str] = {k: v for k, v in REFUSED_FF.items() if k not in CATALOG_READS}
 

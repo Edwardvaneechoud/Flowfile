@@ -512,6 +512,8 @@ _SINGLE_SHOT_CACHE: dict[tuple[str, ...], dict[str, ToolSpec]] = {}
 _STAGED_STEP_TOOL_NAMES: Final[frozenset[str]] = frozenset(tool.name for tool in META_OPS_TOOLS)
 """The staged and Live loop's own steps; their handlers run on those surfaces only, so Single-shot full offers none."""
 
+_CODEGEN_STUB_TOOL_NAMES: Final[frozenset[str]] = frozenset(tool.name for tool in CODEGEN_OPS_TOOLS)
+
 _SINGLE_SHOT_HIDDEN_FIELDS: Final[frozenset[str]] = _PLANNER_INJECTED_SETTINGS_FIELDS - {
     "depending_on_id",
     "depending_on_ids",
@@ -575,15 +577,16 @@ def _full_catalog() -> list[ToolSpec]:
 
 
 def _single_shot_catalog(tools: list[ToolSpec]) -> list[ToolSpec]:
-    """``tools`` as Single-shot full offers them: no staged step tools, each node tool through
-    :func:`_single_shot_spec`, built once per set of installed custom nodes."""
+    """``tools`` as Single-shot full offers them: no staged step tools, no ``flowfile.codegen.*`` stubs (they write no
+    code and cost a model call each), each node tool through :func:`_single_shot_spec`, built once per set of
+    installed custom nodes."""
     from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
 
     specs = _SINGLE_SHOT_CACHE.setdefault(tuple(CUSTOM_NODE_STORE), {})
     add_prefix = mcp_tool_name("graph", "add_")
     out: list[ToolSpec] = []
     for tool in tools:
-        if tool.name in _STAGED_STEP_TOOL_NAMES:
+        if tool.name in _STAGED_STEP_TOOL_NAMES or tool.name in _CODEGEN_STUB_TOOL_NAMES:
             continue
         if tool.name.startswith(add_prefix):
             tool = specs.get(tool.name) or specs.setdefault(tool.name, _single_shot_spec(tool))

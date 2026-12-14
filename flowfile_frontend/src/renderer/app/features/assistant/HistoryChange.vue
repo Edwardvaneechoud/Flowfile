@@ -29,7 +29,7 @@ const router = useRouter();
 
 const detail = ref<RecordDetail | null>(null);
 const error = ref<string | null>(null);
-const flowOpen = ref(false);
+const flowOpen = ref<boolean | null>(null);
 const forgetting = ref(false);
 const actionError = ref<string | null>(null);
 
@@ -136,7 +136,7 @@ const forget = async (): Promise<void> => {
       <template #after>
         <div v-if="detail" class="history-change__actions">
           <button
-            v-if="flowOpen"
+            v-if="flowOpen === true"
             type="button"
             class="assistant-link"
             data-testid="history-go-to-flow"
@@ -144,6 +144,13 @@ const forget = async (): Promise<void> => {
           >
             Go to the flow
           </button>
+          <span
+            v-else-if="flowOpen === false"
+            class="history-change__closed"
+            data-testid="history-flow-closed"
+          >
+            This flow is no longer open.
+          </span>
           <button
             type="button"
             class="assistant-link"
@@ -196,6 +203,11 @@ const forget = async (): Promise<void> => {
 
 .history-change__facts dt {
   color: var(--color-text-tertiary);
+}
+
+.history-change__closed {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-xs);
 }
 
 .history-change__facts dd {

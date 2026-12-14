@@ -26,28 +26,42 @@ import { runProgress, workingLine } from "./agentProgress";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { isSent } from "./frame/sentLine";
 
-const props = defineProps<{
-  events: AgentEvent[];
-  /** The active run: the thinking dots render inside the card, not as a bubble below it. */
-  isRunning?: boolean;
-  /** The run's ending kept in the chat trail, for a run whose events are gone. */
-  ending?: ChatMessage | null;
-  /** The run's ending as the chat keeps it while its events are here too. */
-  kept?: ChatMessage | null;
-  /** The run adds the steps that work out a question about the data. */
-  answersQuestion?: boolean;
-  /** "Keep this as chat instead" took the run's change back. */
-  withdrawn?: boolean;
-  /** The flow the Designer shows. */
-  designerFlowId?: number | null;
-  /** A run of the Designer's flow is going. */
-  flowRunning?: boolean;
-  /** The chat could answer the run's question from the tables now (a desktop, its last item, idle). */
-  canAskTables?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    events: AgentEvent[];
+    /** The active run: the thinking dots render inside the card, not as a bubble below it. */
+    isRunning?: boolean;
+    /** The run's ending kept in the chat trail, for a run whose events are gone. */
+    ending?: ChatMessage | null;
+    /** The run's ending as the chat keeps it while its events are here too. */
+    kept?: ChatMessage | null;
+    /** The run adds the steps that work out a question about the data. */
+    answersQuestion?: boolean;
+    /** "Keep this as chat instead" took the run's change back. */
+    withdrawn?: boolean;
+    /** The flow the Designer shows. */
+    designerFlowId?: number | null;
+    /** The tab name of the flow this run worked on, when known. */
+    flowName?: string | null;
+    /** Whether the run's flow is currently open in core (`null` while unchecked). */
+    flowOpen?: boolean | null;
+    /** A run of the Designer's flow is going. */
+    flowRunning?: boolean;
+    /** The chat could answer the run's question from the tables now (a desktop, its last item, idle). */
+    canAskTables?: boolean;
+  }>(),
+  {
+    ending: null,
+    kept: null,
+    designerFlowId: null,
+    flowName: null,
+    flowOpen: null,
+  },
+);
 const emit = defineEmits<{
   (e: "show-answer", nodeId: number): void;
   (e: "ask-tables"): void;
+  (e: "open-flow", flowId: number): void;
 }>();
 
 const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"]);
@@ -132,6 +146,49 @@ const ANSWER_PENDING = "Accept the change to see the answer.";
 const ANSWER_UNTOLD =
   "If you accepted the change, right-click the last step it added, choose View Data and press Fetch Data.";
 const WITHDRAWN = "Taken back: answered in the chat instead.";
+const FLOW_CLOSED = "This flow is no longer open.";
+
+const runFlowId = computed<number | null>(() => {
+  const end = completed.value;
+  const endDiff = end?.diff_payload as { flow_id?: unknown } | null | undefined;
+  if (typeof endDiff?.flow_id === "number" && endDiff.flow_id > 0) return endDiff.flow_id;
+  if (typeof end?.flow_id === "number" && end.flow_id > 0) return end.flow_id;
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const fid = props.events[i].payload.flow_id;
+    if (typeof fid === "number" && fid > 0) return fid;
+  }
+  const keptId = keptEnd.value?.agentFlowId;
+  return typeof keptId === "number" && keptId > 0 ? keptId : null;
+});
+
+const runFlowLabel = computed<string>(() => {
+  const explicit = props.flowName?.trim();
+  if (explicit) return explicit;
+  const kept = keptEnd.value?.agentFlowName?.trim();
+  if (kept) return kept;
+  const sentName = frame.value?.sent?.sources?.find((s) => s.kind === "flow" && s.name)?.name;
+  if (sentName) return sentName;
+  return runFlowId.value !== null ? `Flow ${runFlowId.value}` : "";
+});
+
+// Whether this run's flow is the one on screen in the Designer.
+const onScreen = computed<boolean>(
+  () =>
+    props.designerFlowId != null &&
+    (runFlowId.value === null || runFlowId.value === props.designerFlowId),
+);
+const notOnScreen = computed<boolean>(
+  () => runFlowId.value !== null && props.designerFlowId !== runFlowId.value,
+);
+const canGoToFlow = computed<boolean>(
+  () => notOnScreen.value && props.flowOpen === true && !props.isRunning && !withdrawn.value,
+);
+const flowClosed = computed<boolean>(
+  () => notOnScreen.value && props.flowOpen === false && !props.isRunning && !withdrawn.value,
+);
+const goToFlow = (): void => {
+  if (runFlowId.value !== null) emit("open-flow", runFlowId.value);
+};
 
 const frame = computed(() => {
   const kept = props.ending;
@@ -180,9 +237,8 @@ const answer = computed<{ line: string } | { step: number } | null>(() => {
     change === "accepted"
       ? (keptStep ?? answerStep(diff, diffStore.appliedNodeIds?.[diffId]))
       : null;
-  const onDesigner =
-    props.designerFlowId != null && (!end || diff?.flow_id === props.designerFlowId);
-  if (step !== null && onDesigner) return { step };
+  if (step !== null && onScreen.value) return { step };
+  if (notOnScreen.value && props.flowOpen !== null) return null;
   return { line: ANSWER_UNTOLD };
 });
 const answerLine = computed(() =>
@@ -237,6 +293,13 @@ const startedAtTooltip = computed<string>(() => {
       </span>
       <AiAvatar size="md" />
       <span class="ai-agent-run__role">Agent</span>
+      <span
+        v-if="notOnScreen && runFlowLabel"
+        class="ai-agent-run__flow"
+        data-testid="agent-run-flow"
+      >
+        on {{ runFlowLabel }}
+      </span>
       <span v-if="startedAtLabel" class="ai-agent-run__sep" aria-hidden="true">·</span>
       <span v-if="startedAtLabel" class="ai-agent-run__time" :title="startedAtTooltip">
         {{ startedAtLabel }}
@@ -291,6 +354,18 @@ const startedAtTooltip = computed<string>(() => {
       >
         Show the answer
       </button>
+      <button
+        v-if="canGoToFlow"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-go-to-flow"
+        @click="goToFlow"
+      >
+        Go to the flow
+      </button>
+      <p v-else-if="flowClosed" class="ai-agent-run__hint" data-testid="agent-run-flow-closed">
+        {{ FLOW_CLOSED }}
+      </p>
       <button
         v-if="offersTables"
         type="button"
@@ -398,6 +473,16 @@ const startedAtTooltip = computed<string>(() => {
   font-weight: 600;
   color: var(--color-text-secondary, #4a5568);
   line-height: 1;
+}
+
+.ai-agent-run__flow {
+  font-size: 11px;
+  color: var(--color-text-tertiary, #718096);
+  line-height: 1;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-agent-run__sep {

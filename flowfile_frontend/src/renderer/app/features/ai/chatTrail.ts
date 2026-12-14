@@ -59,6 +59,11 @@ export interface ChatMessage {
   agentChange?: "accepted" | "rejected";
   agentAnswerStep?: number;
   agentWithdrawn?: boolean;
+  /** The flow an agent run worked on, and its tab's name as shown when the run ended. */
+  agentFlowId?: number;
+  agentFlowName?: string | null;
+  /** The flow a Simple build staged its change on. */
+  buildFlowId?: number;
   /** A question about the data that went to the agent, which adds the steps that work out the answer.
    * Stored, so its run still says where the answer shows after a reload or a flow switch. */
   dataQuestion?: boolean;
@@ -95,8 +100,6 @@ export const HANDED_NOTE =
 export const DATA_QUESTION_REASON =
   "a question about the data, so the steps that work it out go in this flow";
 export const HANDED_REASON = "you asked to do it in the flow";
-// What the trail a build was asked in keeps once the build moved to a new flow.
-export const NEW_FLOW_LINE = "I opened a new flow in the Designer to build this.";
 export const NEW_FLOW_NOT_OPENED =
   "A new flow was made, but the Designer could not be opened. Open the Designer to build it there.";
 // What the router said about an ask, and the trail's last item before the message it sorted.
@@ -150,26 +153,33 @@ export const ENDING_WORDS_CAP = 600;
 export const ASKED_BACK = "I asked:";
 
 /**
- * What an agent run's ending says to later requests: what it did, in the app's words, then the run's
- * own. A run that staged nothing gives the app's sentence (`note`) first and then the model's reason,
- * marked as the model's.
+ * What an agent run's ending says to later requests: what it did, in the app's words, naming the
+ * flow it worked on when known so a later turn on another flow is not read as about this one,
+ * then the run's own words. A run that staged nothing gives the app's sentence (`note`) first and
+ * then the model's reason, marked as the model's.
  */
-export function agentEndingLine(end: Record<string, unknown>): string {
+export function agentEndingLine(end: Record<string, unknown>, flowName?: string | null): string {
   const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
   const cap = (words: string): string =>
     words.length > ENDING_WORDS_CAP
       ? `${words.slice(0, ENDING_WORDS_CAP - 3).trimEnd()}...`
       : words;
+  const named = text(flowName);
+  const flow = named ? `the flow "${named}"` : "the flow";
   const question = text(end.question);
-  if (question) return `${ASKED_BACK} ${cap(question)}`;
+  if (question) {
+    return named
+      ? `${ASKED_BACK} (about ${flow}) ${cap(question)}`
+      : `${ASKED_BACK} ${cap(question)}`;
+  }
   const ops = typeof end.op_count === "number" ? end.op_count : 0;
   const applied = Array.isArray(end.applied) ? end.applied.length : 0;
   const did =
     ops > 0 || text(end.diff_id)
-      ? "I staged a change to the flow for you to accept or reject."
+      ? `I staged a change to ${flow} for you to accept or reject.`
       : applied > 0
-        ? "I changed the flow."
-        : "I staged no change to the flow.";
+        ? `I changed ${flow}.`
+        : `I staged no change to ${flow}.`;
   const said = text(end.rationale);
   const note = text(end.note);
   const words = cap(note && said ? `${note} The model says: ${said}` : said || note);

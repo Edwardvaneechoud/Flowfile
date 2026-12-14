@@ -8,6 +8,7 @@
 
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick, reactive } from "vue";
 
 import type { PersistedAgentState } from "./ai-agent-store-persistence";
 
@@ -114,19 +115,16 @@ type FakeSelectedNodeRef = { id: string; data?: { id?: number | string } };
 type FakeVueFlowInstance = {
   getSelectedNodes: { value: FakeSelectedNodeRef[] };
 };
-const flowStoreState: { vueFlowInstance: FakeVueFlowInstance | null; flowId?: number } = {
-  vueFlowInstance: null,
-};
+const flowStoreState = vi.hoisted(() => ({
+  vueFlowInstance: null as FakeVueFlowInstance | null,
+  flowId: undefined as number | undefined,
+  requestReload: vi.fn(),
+  requestLayoutReset: vi.fn(),
+}));
+const reactiveFlowStore = reactive(flowStoreState);
 
 vi.mock("./flow-store", () => ({
-  useFlowStore: () => ({
-    get vueFlowInstance() {
-      return flowStoreState.vueFlowInstance;
-    },
-    get flowId() {
-      return flowStoreState.flowId;
-    },
-  }),
+  useFlowStore: () => reactiveFlowStore,
 }));
 
 import { useAiAgentStore } from "./ai-agent-store";
@@ -150,8 +148,10 @@ beforeEach(() => {
   mockSymbols.aiSettings.sendsData = true;
   // Reset the flow-store mock so a prior test's selection doesn't
   // leak into the next case.
-  flowStoreState.vueFlowInstance = null;
-  flowStoreState.flowId = undefined;
+  reactiveFlowStore.vueFlowInstance = null;
+  reactiveFlowStore.flowId = undefined;
+  reactiveFlowStore.requestReload.mockReset();
+  reactiveFlowStore.requestLayoutReset.mockReset();
   mockSymbols.keepAgentEnding.mockReset();
 });
 
@@ -1028,5 +1028,121 @@ describe("useAiAgentStore - clearLastResultDiffPayload", () => {
     expect(store.lastResult!.diff_id).toBe("d-keep");
     expect(store.lastResult!.op_count).toBe(3);
     expect(store.lastResult!.rationale).toBe("rationale stays");
+  });
+});
+
+describe("useAiAgentStore - runs belong to the conversation, not the active flow tab", () => {
+  it("does not swap state or abort an in-flight run when flowStore.flowId changes", async () => {
+    reactiveFlowStore.flowId = 1;
+    let release!: () => void;
+    let seenSignal: AbortSignal | undefined;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers, signal) => {
+      seenSignal = signal;
+      handlers.onStarted?.({ session_id: "sess-stay", path: "staged" });
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      handlers.onComplete?.({
+        session_id: "sess-stay",
+        diff_id: "d-stay",
+        op_count: 1,
+        rationale: "done on flow 1",
+        diff_payload: { diff_id: "d-stay", flow_id: 1, additions: [] },
+      });
+    });
+
+    const store = useAiAgentStore();
+    const pending = store.start({ ...startBody(), flow_id: 1 });
+    await Promise.resolve();
+    expect(store.status).toBe("running");
+    expect(store.runFlowId).toBe(1);
+
+    // User switches to another flow tab (and even closes / leaves the Designer) while the run streams.
+    reactiveFlowStore.flowId = 2;
+    await nextTick();
+    reactiveFlowStore.flowId = -1;
+    await nextTick();
+
+    expect(seenSignal?.aborted).toBe(false);
+    expect(store.status).toBe("running");
+    expect(store.runFlowId).toBe(1);
+    expect(store.events.some((e) => e.kind === "started")).toBe(true);
+
+    release();
+    await pending;
+
+    expect(store.status).toBe("completed");
+    expect(store.runFlowId).toBe(1);
+    expect(store.events.some((e) => e.kind === "complete" && e.payload.flow_id === 1)).toBe(true);
+    // Ending is recorded with the run's own flow id (1), never the switched-to flow.
+    await vi.waitFor(() => {
+      expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+        1,
+        expect.any(Number),
+        expect.objectContaining({ diff_id: "d-stay", flow_id: 1 }),
+      );
+    });
+  });
+
+  it("reloads and resets the canvas only when the run's flow is the one on screen", async () => {
+    reactiveFlowStore.flowId = 1;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onToolCallApplied?.({
+        id: "t1",
+        name: "flowfile.graph.add_filter",
+        node_id: 3,
+        node_type: "filter",
+      });
+      // Switch away to flow 2 before completion.
+      reactiveFlowStore.flowId = 2;
+      await nextTick();
+      handlers.onComplete?.({
+        session_id: "sess-live",
+        diff_id: null,
+        op_count: 0,
+        rationale: "applied live",
+        diff_payload: null,
+      });
+    });
+
+    const store = useAiAgentStore();
+    await store.start({ ...startBody(), flow_id: 1, surface: "agent_live" });
+    await nextTick();
+
+    // Reloaded once while flow 1 was on screen; NOT reloaded on complete after switching to flow 2.
+    expect(reactiveFlowStore.requestReload).toHaveBeenCalledTimes(1);
+
+    // Accepting layout reorganize while viewing flow 2 must NOT touch flow 2's canvas.
+    store.acceptLayoutReorganize();
+    expect(reactiveFlowStore.requestLayoutReset).not.toHaveBeenCalled();
+
+    // Switching back to flow 1 allows layout reorganize on flow 1.
+    reactiveFlowStore.flowId = 1;
+    store.liveLayoutPromptVisible = true;
+    store.acceptLayoutReorganize();
+    expect(reactiveFlowStore.requestLayoutReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("rekeyFlow moves runFlowId, event flow ids, and lastResult diff flow id", async () => {
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onStarted?.({ session_id: "sess-rk", path: "staged" });
+      handlers.onComplete?.({
+        session_id: "sess-rk",
+        diff_id: "d-rk",
+        op_count: 1,
+        rationale: "staged",
+        diff_payload: { diff_id: "d-rk", flow_id: 10, additions: [] },
+      });
+    });
+
+    const store = useAiAgentStore();
+    await store.start({ ...startBody(), flow_id: 10 });
+    expect(store.runFlowId).toBe(10);
+
+    store.rekeyFlow(10, 55);
+
+    expect(store.runFlowId).toBe(55);
+    expect(store.events.every((e) => e.payload.flow_id === 55)).toBe(true);
+    expect((store.lastResult?.diff_payload as { flow_id?: number })?.flow_id).toBe(55);
   });
 });

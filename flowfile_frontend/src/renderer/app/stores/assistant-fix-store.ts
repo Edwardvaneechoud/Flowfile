@@ -65,8 +65,7 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
     run.explained = true;
     const asked = `Explain and fix the failed run of ${nodeLabel}.`;
     const explanation = result.task.model_said?.text;
-    aiStore.appendToFlowTrail(
-      flowId,
+    aiStore.appendMessages(
       { role: "user", content: asked },
       ...(explanation
         ? [
@@ -79,11 +78,6 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
           ]
         : []),
     );
-    // The agent runs on the flow shown; one the person left meanwhile keeps the explanation only.
-    if (aiStore.trailFlowId !== flowId) {
-      run.phase = "done";
-      return;
-    }
     run.phase = "fixing";
     const agentStore = useAiAgentStore();
     await agentStore.start({
@@ -95,7 +89,8 @@ export const useAssistantFixStore = defineStore("assistant-fix", () => {
       send_values,
       verify_plan_completion: settings.verifyPlanCompletion,
     });
-    run.staged = agentStore.status === "completed" && useAiDiffStore().currentDiff !== null;
+    run.staged =
+      agentStore.status === "completed" && useAiDiffStore().currentDiff?.flow_id === flowId;
     run.phase = "done";
   };
 

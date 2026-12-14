@@ -189,19 +189,24 @@ describe("AiAgentRun's tool steps", () => {
         events: [
           step("flowfile.schema.read_node_schema", "schema", 100),
           step("flowfile.graph.add_join", "graph", 200),
+          step("flowfile.codegen.generate_polars_code", "codegen", 300),
         ],
       },
       pinia: createPinia(),
     });
     const bars = Array.from(el.querySelectorAll(".ai-agent-event--tool_call_staged"));
-    const [look, join] = bars.map((bar) => text(bar.querySelector(".ai-agent-event__rationale")));
+    const [look, join, code] = bars.map((bar) =>
+      text(bar.querySelector(".ai-agent-event__rationale")),
+    );
 
     expect(look).toBe("Looked at a step's columns");
     expect(text(el)).not.toContain("Staged read_node_schema");
     expect(join).toBe("Staged join");
+    expect(code).toBe("Drafted code for a step");
     expect(bars.map((bar) => bar.classList.contains("ai-agent-event--look"))).toEqual([
       true,
       false,
+      true,
     ]);
   });
 });
@@ -475,5 +480,79 @@ describe("AiAgentRun for a question about the data", () => {
     expect(text(el)).not.toContain("staged for review");
     expect(el.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
     expect(button(el)).toBeNull();
+  });
+
+  it("names the flow and offers Go to the flow when the run's flow is open but not on screen", async () => {
+    const opened = vi.fn();
+    diffs.accepted = ["d-1"];
+    diffs.applied = { "d-1": [7, 12, 9] };
+    const offPage = await run("d-1", joined, {
+      designerFlowId: null,
+      flowName: "Sales",
+      flowOpen: true,
+      onOpenFlow: opened,
+    });
+    const otherTab = await run("d-1", joined, {
+      designerFlowId: 2,
+      flowName: "Sales",
+      flowOpen: true,
+      onOpenFlow: opened,
+    });
+    const onSameFlow = await run("d-1", joined, {
+      designerFlowId: 1,
+      flowName: "Sales",
+      flowOpen: true,
+    });
+    diffs.accepted = [];
+    diffs.applied = {};
+
+    for (const el of [offPage, otherTab]) {
+      expect(text(el.querySelector('[data-testid="agent-run-flow"]'))).toBe("on Sales");
+      expect(button(el)).toBeNull();
+      expect(el.querySelector('[data-testid="agent-run-answer-hint"]')).toBeNull();
+      const go = el.querySelector<HTMLButtonElement>('[data-testid="agent-run-go-to-flow"]');
+      expect(text(go)).toBe("Go to the flow");
+      go?.click();
+    }
+    expect(opened).toHaveBeenCalledTimes(2);
+    expect(opened).toHaveBeenNthCalledWith(1, 1);
+    expect(opened).toHaveBeenNthCalledWith(2, 1);
+
+    // When the run's flow is on screen, Show the answer works and no redundant flow badge/button shows.
+    expect(onSameFlow.querySelector('[data-testid="agent-run-flow"]')).toBeNull();
+    expect(onSameFlow.querySelector('[data-testid="agent-run-go-to-flow"]')).toBeNull();
+    expect(text(button(onSameFlow))).toBe("Show the answer");
+  });
+
+  it("says in one sentence when the run's flow is no longer open, both live and from a kept ending", async () => {
+    const live = await run("d-1", joined, {
+      designerFlowId: null,
+      flowName: "Draft 1",
+      flowOpen: false,
+    });
+    const afterRestart = await mountIn(AiAgentRun, {
+      props: {
+        events: [],
+        ending: keptEnding({
+          agentFlowId: 1109889794,
+          agentFlowName: "Draft 1",
+          agentChange: "accepted",
+          agentAnswerStep: 12,
+        }),
+        answersQuestion: true,
+        designerFlowId: null,
+        flowOpen: false,
+      },
+      pinia: createPinia(),
+    });
+
+    for (const el of [live, afterRestart]) {
+      expect(text(el.querySelector('[data-testid="agent-run-flow"]'))).toBe("on Draft 1");
+      expect(button(el)).toBeNull();
+      expect(el.querySelector('[data-testid="agent-run-go-to-flow"]')).toBeNull();
+      expect(text(el.querySelector('[data-testid="agent-run-flow-closed"]'))).toBe(
+        "This flow is no longer open.",
+      );
+    }
   });
 });

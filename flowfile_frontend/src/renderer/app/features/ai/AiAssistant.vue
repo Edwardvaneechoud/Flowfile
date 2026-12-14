@@ -3,7 +3,7 @@
 
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
@@ -11,6 +11,7 @@ import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
+import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
@@ -32,10 +33,12 @@ import { useMentionAutocomplete } from "./useMentionAutocomplete";
 const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
+const flowSync = useFlowSyncStore();
 const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
 const drawerStore = useDrawerStore();
 const editorStore = useEditorStore();
+const route = useRoute();
 const router = useRouter();
 
 type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
@@ -223,9 +226,25 @@ watch(
   () => scrollToBottom(),
 );
 
+watch(
+  () => [
+    flowStore.flowId,
+    route.fullPath,
+    flowSync.closeCount,
+    flowSync.rekeyedTo,
+    agentStore.runFlowId,
+    agentStore.status,
+    diffStore.currentDiff?.diff_id,
+  ],
+  () => {
+    void aiStore.refreshOpenFlows();
+  },
+);
+
 onMounted(async () => {
   // A kept trail opens at its end, where the last answer and its buttons are.
   scrollToBottom();
+  void aiStore.refreshOpenFlows();
   // Another part of the page may already be loading them.
   if (!aiSettings.providersLoading) await aiSettings.loadProviders();
   // Outside-click + Esc dismiss for the settings popover. The handlers
@@ -315,6 +334,7 @@ const handleSend = async (): Promise<void> => {
     const sid = agentStore.currentSessionId;
     if (
       sid !== null &&
+      agentStore.runFlowId === flowId &&
       (agentStore.status === "completed" || agentStore.status === "awaiting_user_input")
     ) {
       await agentStore.resumeAfterMessage(sid, text);
@@ -475,10 +495,9 @@ const handleAgentResumeDiscard = async (): Promise<void> => {
 
 const handleClear = (): void => {
   aiStore.clearMessages();
-  // Also wipe the agent event trail + persisted state so the chat is
-  // genuinely empty after clicking Clear. ``agentStore.clear()`` aborts
-  // any in-flight stream and removes the sessionStorage entry too.
-  if (aiStore.trailFlowId !== null) agentStore.clear();
+  // Wipe the agent event trail + persisted state so the conversation is
+  // genuinely empty after clicking Clear, from any page.
+  agentStore.clear();
 };
 
 // Empty-state suggestions for what is in view; a click fills the box, it does not send.
@@ -690,15 +709,51 @@ const formatDriftExternalAdd = (id: number): string => {
   return `${_formatNodeType(nt ?? "")} ${id} was added externally`;
 };
 
-// Agent runs belong to the flow they ran on, so the unscoped trail shows none.
-const trailEvents = computed<AgentEvent[]>(() =>
-  aiStore.trailFlowId === null ? [] : agentStore.events,
-);
+// Runs belong to the conversation and show on every page.
+const trailEvents = computed<AgentEvent[]>(() => agentStore.events);
 
 // Messages and agent runs in time order (`chatTimeline.ts`).
 const timelineItems = computed<TimelineItem[]>(() =>
   chatTimeline(aiStore.messages, trailEvents.value),
 );
+
+// A run's ending as the chat keeps it while its events are here too, by the `at` of its last ending.
+const keptEnding = (item: TimelineItem): ChatMessage | null => {
+  if (item.kind !== "agent_run" || item.ending) return null;
+  for (let i = item.events.length - 1; i >= 0; i -= 1) {
+    const { kind, at } = item.events[i];
+    if (kind === "complete" || kind === "awaiting_user_input") {
+      return aiStore.messages.find((m) => m.agentRunAt === at) ?? null;
+    }
+  }
+  return null;
+};
+
+// The flow an agent run worked on, from its events or kept ending.
+const runFlowIdOf = (item: TimelineItem): number | null => {
+  if (item.kind !== "agent_run") return null;
+  for (let i = item.events.length - 1; i >= 0; i -= 1) {
+    const payload = item.events[i].payload;
+    const diff = payload.diff_payload as { flow_id?: unknown } | null | undefined;
+    if (typeof diff?.flow_id === "number" && diff.flow_id > 0) return diff.flow_id;
+    if (typeof payload.flow_id === "number" && payload.flow_id > 0) return payload.flow_id;
+  }
+  const kept = item.ending ?? keptEnding(item);
+  return typeof kept?.agentFlowId === "number" && kept.agentFlowId > 0 ? kept.agentFlowId : null;
+};
+
+const runFlowName = (item: TimelineItem): string | null => {
+  if (item.kind !== "agent_run") return null;
+  const kept = item.ending ?? keptEnding(item);
+  return aiStore.flowNameOf(runFlowIdOf(item), kept?.agentFlowName);
+};
+
+const runFlowOpen = (item: TimelineItem): boolean | null => aiStore.isFlowOpen(runFlowIdOf(item));
+
+const openFlow = async (flowId: number): Promise<void> => {
+  flowStore.setFlowId(flowId);
+  await router.push({ name: "designer" });
+};
 
 // A run right after a question about the data that went to the agent works out its answer.
 const followsDataQuestion = (idx: number): boolean => {
@@ -724,19 +779,8 @@ const canAskTables = (idx: number): boolean =>
 const askTables = (idx: number): void => {
   const asked = timelineItems.value[idx - 1];
   if (asked?.kind !== "message" || asked.data.dataQuestion !== true) return;
-  void aiStore.answerFromTables(asked.data.id, aiStore.trailFlowId);
-};
-
-// A run's ending as the chat keeps it while its events are here too, by the `at` of its last ending.
-const keptEnding = (item: TimelineItem): ChatMessage | null => {
-  if (item.kind !== "agent_run" || item.ending) return null;
-  for (let i = item.events.length - 1; i >= 0; i -= 1) {
-    const { kind, at } = item.events[i];
-    if (kind === "complete" || kind === "awaiting_user_input") {
-      return aiStore.messages.find((m) => m.agentRunAt === at) ?? null;
-    }
-  }
-  return null;
+  const flowId = runFlowIdOf(timelineItems.value[idx]) ?? aiStore.designerFlowId;
+  void aiStore.answerFromTables(asked.data.id, flowId);
 };
 
 // A run "Keep this as chat instead" took back, told by when it started.
@@ -754,7 +798,7 @@ const { triggerNodeFetch } = useFlowExecution(
 );
 const showAnswerStep = (nodeId: number): void => {
   const flowId = flowStore.flowId;
-  if (editorStore.isRunning || aiStore.trailFlowId !== flowId) return;
+  if (editorStore.isRunning || aiStore.designerFlowId !== flowId) return;
   // an undo can take the step away again, and the fetch fails on a step that is gone
   if (!flowStore.vueFlowInstance?.findNode?.(String(nodeId))) {
     ElMessage.info("That step is no longer in the flow.");
@@ -881,10 +925,8 @@ const showStandaloneThinking = computed<boolean>(() => {
                 <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> toggles modes (Chat ↔
                 Simple build).
               </li>
-              <li>History is kept per flow, across reloads.</li>
-              <li>
-                <strong>Clear</strong> wipes this flow's history; use it when you change task.
-              </li>
+              <li>Your conversation stays open across pages, flows and reloads.</li>
+              <li><strong>Clear</strong> empties the conversation; use it when you change task.</li>
             </ul>
           </div>
         </div>
@@ -1064,7 +1106,11 @@ const showStandaloneThinking = computed<boolean>(() => {
            auto-scroll-to-bottom in ``.ai-assistant__messages``
            doesn't push it off-screen. -->
       <div
-        v-if="agentStore.liveLayoutPromptVisible"
+        v-if="
+          agentStore.liveLayoutPromptVisible &&
+          agentStore.runFlowId !== null &&
+          agentStore.runFlowId === aiStore.designerFlowId
+        "
         class="ai-assistant__layout-prompt"
         role="status"
       >
@@ -1187,11 +1233,14 @@ const showStandaloneThinking = computed<boolean>(() => {
             :is-running="!item.ending && isAgentRunning && idx === timelineItems.length - 1"
             :answers-question="followsDataQuestion(idx)"
             :withdrawn="runWithdrawn(item)"
-            :designer-flow-id="aiStore.trailFlowId"
+            :designer-flow-id="aiStore.designerFlowId"
+            :flow-name="runFlowName(item)"
+            :flow-open="runFlowOpen(item)"
             :flow-running="editorStore.isRunning"
             :can-ask-tables="canAskTables(idx)"
             @show-answer="showAnswerStep"
             @ask-tables="askTables(idx)"
+            @open-flow="openFlow"
           />
         </template>
         <!-- Standalone thinking bubble — shown only while the agent is

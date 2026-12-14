@@ -192,7 +192,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   ): void => {
     try {
       const step = applied === null ? null : answerStep(diff, applied);
-      useAiStore().noteRunChange(diff.flow_id, diff.diff_id, change, step);
+      useAiStore().noteRunChange(diff.diff_id, change, step);
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable to mark the run's change", err);
     }
@@ -234,6 +234,14 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     currentDiff.value = diff;
     error.value = null;
     lastApplyResult.value = null;
+  };
+
+  /** Move a staged diff's flow id when its flow gets a new id (e.g. Save As). */
+  const rekeyFlow = (from: number, to: number): void => {
+    if (!from || !to || from === to || to <= 0) return;
+    if (currentDiff.value?.flow_id === from) {
+      currentDiff.value = { ...currentDiff.value, flow_id: to };
+    }
   };
 
   const _newController = (): AbortController => {
@@ -330,12 +338,13 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload();
-      // The backend mutated the live FlowGraph via `apply_diff`. Signal
-      // the canvas to re-fetch so the new nodes/connections render —
-      // without this the user accepts a diff and sees no visible change
-      // until they manually reload the page.
+      // The backend mutated the live FlowGraph via `apply_diff`. Reload the
+      // canvas only when the mutated flow is the one loaded in the flow store.
       try {
-        useFlowStore().requestReload();
+        const flowStore = useFlowStore();
+        if (flowStore.flowId === undefined || flowStore.flowId === diff.flow_id) {
+          flowStore.requestReload();
+        }
       } catch (reloadErr) {
         // Pinia not registered (e.g. tests with no flow store mock) —
         // swallowing keeps the accept path successful even when the
@@ -451,6 +460,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     // actions
     stage,
     setCurrentDiff,
+    rekeyFlow,
     accept,
     reject,
     clear,

@@ -749,6 +749,12 @@ AGENT_MAX_TABLES = 6
 AGENT_MAX_COLUMNS = 40
 AGENT_CANDIDATES = 24
 AGENT_MENU_HEADING = "## Catalog tables you can add"
+AGENT_MENU_WHEN = (
+    " Add one only when the request needs data this flow does not hold. A request to change, clean, convert or check "
+    "columns the flow already has is done with steps on the flow's own nodes: never read another table in their "
+    "place, also not one that looks like a finished version of the flow's data, and never add a table only to look "
+    "at its columns, since every step you add stays in the flow."
+)
 _AGENT_MENU_INTRO = (
     "These tables of the catalog are not read by this flow yet and may fit the request. Names and column types only; "
     "no rows were read. To use one, add a Read from Catalog step: call flowfile.graph.add_catalog_reader with the "
@@ -850,7 +856,7 @@ def agent_menu(
                 col_samples, row_count = _pinned_table_samples(o.table.id, user_id, o.columns)
                 if row_count > 0:
                     samples_by_table[o.table.id] = (col_samples, row_count)
-    intro = _AGENT_MENU_INTRO_WITH_SAMPLES if samples_by_table else _AGENT_MENU_INTRO
+    intro = (_AGENT_MENU_INTRO_WITH_SAMPLES if samples_by_table else _AGENT_MENU_INTRO) + AGENT_MENU_WHEN
     lines = [AGENT_MENU_HEADING, "", intro]
     if any(
         _PLAIN_COLUMN_NAME_RE.fullmatch(name) is None

@@ -16,11 +16,25 @@
 // (string | null); we forward it to the
 // store as before.
 
+import { computed } from "vue";
+import { useRouter } from "vue-router";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
+import { useAiStore } from "../../stores/ai-store";
+import { useFlowStore } from "../../stores/flow-store";
 import AiDiffPreview from "./AiDiffPreview.vue";
 import { appliedText } from "./diffWords";
 
 const aiDiffStore = useAiDiffStore();
+const aiStore = useAiStore();
+const flowStore = useFlowStore();
+const router = useRouter();
+
+const diffFlowId = computed<number | null>(() => aiDiffStore.currentDiff?.flow_id ?? null);
+const diffOnScreen = computed<boolean>(
+  () => diffFlowId.value === null || aiStore.designerFlowId === diffFlowId.value,
+);
+const diffFlowName = computed<string | null>(() => aiStore.flowNameOf(diffFlowId.value));
+const diffFlowOpen = computed<boolean | null>(() => aiStore.isFlowOpen(diffFlowId.value));
 
 const handleAccept = (): void => {
   void aiDiffStore.accept();
@@ -28,6 +42,11 @@ const handleAccept = (): void => {
 
 const handleReject = (note: string | null): void => {
   void aiDiffStore.reject(note);
+};
+
+const handleOpenFlow = async (flowId: number): Promise<void> => {
+  flowStore.setFlowId(flowId);
+  await router.push({ name: "designer" });
 };
 
 const handleDismissToast = (): void => {
@@ -51,8 +70,12 @@ const handleDismissStaleNotice = (): void => {
       :diff="aiDiffStore.currentDiff"
       :disabled="aiDiffStore.loading"
       :error="aiDiffStore.error"
+      :on-screen="diffOnScreen"
+      :flow-name="diffFlowName"
+      :flow-open="diffFlowOpen"
       @accept="handleAccept"
       @reject="handleReject"
+      @open-flow="handleOpenFlow"
     />
 
     <div v-if="aiDiffStore.lastApplyResult" class="ai-diff-panel__toast" role="status">

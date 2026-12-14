@@ -48,8 +48,14 @@ vi.mock("../services/aiDiffClient", () => ({
 // `requestReload()` after a successful accept, and the test asserts
 // that call.
 const mockRequestReload = vi.fn();
+const mockFlowStore = { flowId: undefined as number | undefined };
 vi.mock("./flow-store", () => ({
-  useFlowStore: () => ({ requestReload: mockRequestReload }),
+  useFlowStore: () => ({
+    get flowId() {
+      return mockFlowStore.flowId;
+    },
+    requestReload: mockRequestReload,
+  }),
 }));
 
 // `diff-store.reject()` coordinates with the agent store after a
@@ -306,8 +312,8 @@ describe("ai-diff-store — accept", () => {
     await store.reject();
 
     expect(mockAiStoreMessages.noteRunChange.mock.calls).toEqual([
-      [5, "d-1", "accepted", 12],
-      [5, "d-2", "rejected", null],
+      ["d-1", "accepted", 12],
+      ["d-2", "rejected", null],
     ]);
   });
 
@@ -323,6 +329,38 @@ describe("ai-diff-store — accept", () => {
     // the VueFlow canvas didn't re-fetch — user accepted a diff and saw
     // no visible change.
     expect(mockRequestReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT reload another flow's canvas when accepting a diff for an off-screen flow", async () => {
+    mockFlowStore.flowId = 99;
+    mockStage.mockResolvedValue(stageOk("diff-off"));
+    mockAccept.mockResolvedValue(acceptOk("diff-off"));
+
+    try {
+      const store = useAiDiffStore();
+      await store.stage(sampleStageRequest());
+      await store.accept();
+
+      expect(mockAccept).toHaveBeenCalledWith("diff-off", { flow_id: 42 }, expect.any(AbortSignal));
+      expect(mockRequestReload).not.toHaveBeenCalled();
+    } finally {
+      mockFlowStore.flowId = undefined;
+    }
+  });
+
+  it("rekeyFlow moves a staged diff's flow_id to the new id after Save As", async () => {
+    mockStage.mockResolvedValue(stageOk("diff-rk"));
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    expect(store.currentDiff?.flow_id).toBe(42);
+
+    store.rekeyFlow(42, 77);
+    expect(store.currentDiff?.flow_id).toBe(77);
+
+    // Unrelated rekey leaves the diff untouched.
+    store.rekeyFlow(99, 100);
+    expect(store.currentDiff?.flow_id).toBe(77);
   });
 
   it("does NOT call requestReload() on accept-409 drift (canvas is unchanged)", async () => {

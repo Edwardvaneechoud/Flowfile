@@ -101,16 +101,20 @@ const isHidden = computed<boolean>(
 // <reason>`). Falls back to `arg_summary` (server-generated from
 // settings) when the model skipped the preamble, then to a generic
 // short-tool-name label when neither is populated.
-// A read-only schema tool (read_node_schema) comes through the staged events but stages nothing.
+// A read-only schema tool (read_node_schema) or a code tool comes through the staged events but stages nothing.
 const looksOnly = computed<boolean>(
   () =>
     (props.event.kind === "tool_call_staged" || props.event.kind === "tool_call_warned") &&
-    _str(props.event.payload ?? {}, "op_kind") === "schema",
+    ["schema", "codegen"].includes(_str(props.event.payload ?? {}, "op_kind")),
 );
 
 const toolStepHeadline = computed<string>(() => {
   const name = _shortToolName(_str(props.event.payload ?? {}, "name"));
-  if (looksOnly.value) return "Looked at a step's columns";
+  if (looksOnly.value) {
+    return _str(props.event.payload ?? {}, "op_kind") === "codegen"
+      ? "Drafted code for a step"
+      : "Looked at a step's columns";
+  }
   if (props.event.kind === "tool_call_proposed") {
     if (rationale.value.trim()) return rationale.value.trim();
     if (argSummary.value.trim()) return argSummary.value.trim();

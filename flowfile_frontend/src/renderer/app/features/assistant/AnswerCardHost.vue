@@ -40,9 +40,6 @@ const emit = defineEmits<{
   // A newer state of the task shown: run again, or a verdict given.
   (e: "changed", task: AssistantTask): void;
   (e: "forgot", id: string): void;
-  // The task's flow is made and about to open: the last moment a chat card is still mounted.
-  // `shownWith` is this card's own task, which a checked card is shown under.
-  (e: "opening", taskId: string, flowId: number, shownWith: string): void;
   // A question a profile suggests, the card's own asked again with a picked table or a reading of
   // it, or another reading of an answer's question as its follow-up.
   (e: "ask", body: AskBody, done?: (sent: boolean) => void): void;
@@ -82,7 +79,6 @@ const open = async (task: AssistantTask): Promise<void> => {
   error.value = null;
   try {
     const flowId = await AssistantApi.openFlow(task.id);
-    emit("opening", task.id, flowId, props.task.id);
     flowStore.setFlowId(flowId);
     await router.push({ name: "designer" });
   } catch (err) {

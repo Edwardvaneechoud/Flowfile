@@ -298,15 +298,6 @@ const askSent = (page: Page) =>
     (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/assistant/ask"),
   );
 
-/** The answer to the next "open the flow behind this answer" the browser asks for. */
-const taskOpened = (page: Page) =>
-  page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" &&
-      /\/ai\/assistant\/tasks\/[^/]+\/open$/.test(new URL(response.url()).pathname),
-    { timeout: 180_000 },
-  );
-
 /** Sends a message from the open dock's chat. */
 async function sendInDock(dock: Locator, text: string) {
   await dock.locator(".ai-assistant__textarea").fill(text);
@@ -661,11 +652,21 @@ test.describe("The assistant asks the data", () => {
     heard.filter((h) => h.kind === "ask" && h.prompt.includes(`## Question\n${question}`)).pop()
       ?.prompt ?? "";
 
-  test("with no flow open, asked to implement what the reply described, the assistant opens a new draft flow and stages the steps", async ({
+  test("on a catalog page, a build opens the flow, accepts from another page, survives reload and Save As in one chat", async ({
     page,
     request,
   }) => {
     test.setTimeout(240_000);
+    const port = (model!.address() as AddressInfo).port;
+    const strong = await request.post(`${API_URL}/ai/providers/openai`, {
+      headers: authHeaders(token),
+      data: {
+        api_key: "sk-scripted",
+        api_base: `http://127.0.0.1:${port}/v1`,
+        default_model: "gpt-6-luna",
+      },
+    });
+    expect(strong.ok(), await strong.text()).toBe(true);
     const { dock, reply } = await joinReply(page);
     // no flow is open, so the reply offers to build the steps instead of pointing at agent mode
     await expect(reply).toContainText(BUILD_OFFER);
@@ -679,10 +680,11 @@ test.describe("The assistant asks the data", () => {
     );
     const created = page.waitForResponse(
       (r) =>
-        r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/editor/create_flow/"),
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname.endsWith("/editor/create_flow/"),
     );
     const agentStarted = page.waitForRequest(
-      (r) => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/agent/start"),
+      (r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/ai/agent/start"),
     );
     await sendInDock(dock, BUILD_IT);
     expect(await (await routed).json()).toMatchObject({
@@ -702,23 +704,131 @@ test.describe("The assistant asks the data", () => {
     expect(startBody.prompt).toContain(JOIN_QUESTION);
     expect([...(startBody.table_ids ?? [])].sort()).toEqual([tableId, regionsId].sort());
 
-    try {
-      await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 30_000 });
-      const accept = dock.getByRole("button", { name: /^Accept\b/ });
-      await expect(accept).toBeVisible({ timeout: 30_000 });
-      // the flow's own chat starts with the conversation the build came from
-      const said = dock.locator(".ai-message.is-user");
+    const savedName = `saved_sales_join_${stamp}`;
+    let savedFlowId: number | null = null;
+    let savedCatalogId: number | null = null;
+    const expectSameChat = async (d: Locator) => {
+      const said = d.locator(".ai-message.is-user");
       await expect(said.filter({ hasText: JOIN_QUESTION })).toHaveCount(1);
       await expect(said.filter({ hasText: BUILD_IT })).toHaveCount(1);
-      await shoot(page, "flow-chat-carried", said.first());
+      await expect(said.filter({ hasText: "[Accepted]" })).toHaveCount(1);
+    };
+
+    try {
+      // Opens the new draft flow in the Designer in the same conversation (no copy, no NEW_FLOW_LINE).
+      await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 30_000 });
+      const panel = dock.getByTestId("ai-diff-panel");
+      const accept = panel.getByRole("button", { name: /^Accept\b/ });
+      await expect(accept).toBeVisible({ timeout: 120_000 });
+      await expect(dock).not.toContainText("I opened a new flow in the Designer");
+
+      // Leave the Designer while the change is staged: the box names the flow and accepts off-screen.
+      await page.evaluate(() => {
+        window.location.hash = "#/main/catalog";
+      });
+      await expect(page).toHaveURL(/#\/main\/catalog/);
+      await expect(panel.getByTestId("ai-diff-target-flow")).toBeVisible();
+      await expect(panel.getByTestId("ai-diff-open-flow")).toHaveText("Open the flow");
 
       await accept.click();
+      await expect(panel.getByRole("button", { name: /^Accept\b/ })).toHaveCount(0, {
+        timeout: 30_000,
+      });
+      await expect(page).toHaveURL(/#\/main\/catalog/);
+      await expectSameChat(dock);
+
+      // Go back to the flow from the run's button: the canvas has all 3 accepted nodes.
+      const goBtn = dock.getByTestId("agent-run-go-to-flow");
+      await expect(goBtn).toHaveText("Go to the flow", { timeout: 15_000 });
+      await shoot(
+        page,
+        "build-on-catalog-before-open",
+        dock.locator(".ai-message.is-user").first(),
+      );
+      await goBtn.click();
+
+      await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 30_000 });
       await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
       const types = await nodeIdsByType(request, token, flowId);
       expect(Object.keys(types).sort()).toEqual(["catalog_reader", "join"]);
       expect(types.catalog_reader).toHaveLength(2);
+      await expectSameChat(dock);
+
+      // Reload: the same conversation is still there.
+      await page.reload();
+      await page.waitForLoadState("load");
+      await expect(page.locator(".vue-flow__node")).toHaveCount(3, { timeout: 30_000 });
+      await page.getByTestId("topbar-assistant").click();
+      const reloadedDock = page.getByTestId("assistant-dock");
+      await expect(reloadedDock).toBeVisible();
+      await expectSameChat(reloadedDock);
+
+      // Save under a new name (Save As mints a new flow id): the same conversation stays intact.
+      await page.getByRole("button", { name: "More save options" }).click();
+      await page.locator("[data-tutorial='save-as-btn']").click();
+      const dialog = page.getByRole("dialog", { name: "Save Flow" });
+      await expect(dialog).toBeVisible({ timeout: 15_000 });
+      await dialog.locator(".sidebar-btn", { hasText: "Catalog" }).click();
+      const nameInput = dialog.locator('input[placeholder="my_flow"]');
+      await expect(nameInput).toBeVisible();
+      await nameInput.fill(savedName);
+      const saveBtn = dialog.getByTestId("save-dialog-catalog-save");
+      await expect(saveBtn).toBeEnabled({ timeout: 15_000 });
+      const savedResp = page.waitForResponse(
+        (r) => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/save_flow"),
+        { timeout: 30_000 },
+      );
+      await saveBtn.click();
+      const savedJson = (await (await savedResp).json()) as
+        | number
+        | { flow_id?: number; id?: number };
+      if (typeof savedJson === "number") savedFlowId = savedJson;
+      else if (typeof savedJson?.flow_id === "number") savedFlowId = savedJson.flow_id;
+      await expect(dialog).toBeHidden({ timeout: 15_000 });
+      await expect(page.locator(".flow-tab.active .tab-name")).toContainText(savedName, {
+        timeout: 15_000,
+      });
+      await expectSameChat(reloadedDock);
+
+      // Leave the Designer: the run's button still points to the rekeyed saved flow.
+      await page.evaluate(() => {
+        window.location.hash = "#/main/home";
+      });
+      await expect(page).toHaveURL(/#\/main\/home/);
+      await expectSameChat(reloadedDock);
+      const goBack = reloadedDock.getByTestId("agent-run-go-to-flow");
+      await expect(goBack).toBeVisible({ timeout: 15_000 });
+      await expect(reloadedDock.getByTestId("agent-run-flow")).toContainText(savedName);
+      await goBack.click();
+      await expect(page).toHaveURL(/#\/main\/designer/, { timeout: 15_000 });
+      await expect(page.locator(".flow-tab.active .tab-name")).toContainText(savedName);
+
+      // Look up any catalog registration we created so teardown deletes it.
+      const regs = await request.get(`${API_URL}/catalog/flows`, { headers: authHeaders(token) });
+      if (regs.ok()) {
+        const match = ((await regs.json()) as Array<{ id: number; name: string }>).find(
+          (f) => f.name === savedName,
+        );
+        if (match) savedCatalogId = match.id;
+      }
     } finally {
       await closeFlow(request, token, flowId);
+      if (savedFlowId !== null && savedFlowId !== flowId) {
+        await closeFlow(request, token, savedFlowId);
+      }
+      if (savedCatalogId !== null) {
+        await request.delete(`${API_URL}/catalog/flows/${savedCatalogId}`, {
+          headers: authHeaders(token),
+        });
+      }
+      await request.post(`${API_URL}/ai/providers/openai`, {
+        headers: authHeaders(token),
+        data: {
+          api_key: "sk-scripted",
+          api_base: `http://127.0.0.1:${port}/v1`,
+          default_model: "scripted-model",
+        },
+      });
     }
   });
 

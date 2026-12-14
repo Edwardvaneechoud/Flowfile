@@ -237,7 +237,6 @@ const timeTooltip = computed<string>(() => {
         @changed="askStore.putTask"
         @forgot="aiStore.forgetAsk"
         @ask="(body, done) => aiStore.askFromCard(body).then((sent) => done?.(sent))"
-        @opening="aiStore.carryToFlow"
       />
       <AiResultFrame
         v-else

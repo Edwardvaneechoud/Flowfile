@@ -1,4 +1,4 @@
-// The assistant's chat, kept per flow; the AI settings live in `ai-settings-store.ts`.
+// The assistant's single conversation across every page and flow; AI settings live in `ai-settings-store.ts`.
 
 import { defineStore } from "pinia";
 import { computed, hasInjectionContext, inject, nextTick, ref, watch } from "vue";
@@ -47,7 +47,6 @@ import {
   highestPersistedMessageId,
   loadPersistedAiState,
   persistAiState,
-  storedMessages,
 } from "./ai-store-persistence";
 import {
   ASK_MAX_SOURCES,
@@ -58,6 +57,7 @@ import {
 } from "./assistant-ask-store";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
+import { useFlowSyncStore } from "./flow-sync-store";
 import { useNodeStore } from "./node-store";
 import {
   ANSWER_GONE,
@@ -67,7 +67,6 @@ import {
   DATA_QUESTION_REASON,
   HANDED_NOTE,
   HANDED_REASON,
-  NEW_FLOW_LINE,
   NEW_FLOW_NOT_OPENED,
   PROMOTED_VARIANT_NAMES,
   MODE_MARK,
@@ -100,6 +99,7 @@ export {
   ANSWER_STOPPED,
   DATA_QUESTION_NOTE,
   HANDED_NOTE,
+  NEW_FLOW_NOT_OPENED,
   isDecisionLine,
   agentEndingLine,
   endingAskedBack,
@@ -160,14 +160,14 @@ const nextMessageId = (): number => {
 };
 
 // Browser-side persistence. Throttled writes coalesce streaming chunk
-// deltas into ~4 saves/sec instead of one per token. Persistence is
-// per-flow (`localStorage` keyed by flow_id) so switching flows shows
-// the right conversation and chat survives Electron restart.
+// deltas into ~4 saves/sec instead of one per token. One conversation
+// lives in `localStorage` across every page, flow and Electron restart.
 const PERSIST_THROTTLE_MS = 250;
 
 export const useAiStore = defineStore("ai", () => {
   const editorStore = useEditorStore();
   const flowStore = useFlowStore();
+  const flowSync = useFlowSyncStore();
   // The page the app shows; none without a router (unit tests).
   const route = hasInjectionContext() ? inject(routeLocationKey, null) : null;
   const router = hasInjectionContext() ? inject(routerKey, null) : null;
@@ -190,10 +190,55 @@ export const useAiStore = defineStore("ai", () => {
     for (const item of pageContext.value) if (item.kind === "flow") return item.flowId;
     return null;
   });
-  // The trail shown and saved: the Designer's flow, else the unscoped one; chips do not move it.
-  const trailFlowId = computed<number | null>(() =>
+  // The flow currently open in the Designer, or null on any other page; chips do not change it.
+  const designerFlowId = computed<number | null>(() =>
     route?.name === "designer" && flowStore.flowId > 0 ? flowStore.flowId : null,
   );
+  // Open flows known from core (`FlowApi.getAllFlows()`), by id -> tab display name.
+  const openFlows = ref<Record<number, string>>({});
+  const openFlowsLoaded = ref(false);
+  const refreshOpenFlows = async (): Promise<void> => {
+    if (typeof FlowApi.getAllFlows !== "function") return;
+    try {
+      const list = await FlowApi.getAllFlows();
+      const next: Record<number, string> = {};
+      for (const flow of list) {
+        const label = (flow.display_name || flow.name || "").trim();
+        next[flow.flow_id] = label || `Flow ${flow.flow_id}`;
+      }
+      openFlows.value = next;
+      openFlowsLoaded.value = true;
+      for (const m of messages.value) {
+        if (m.agentFlowId !== undefined && next[m.agentFlowId]) {
+          m.agentFlowName = next[m.agentFlowId];
+        }
+      }
+    } catch {
+      // Transient fetch failure: leave the last known state intact.
+    }
+  };
+  /** Tab display name of a flow: the live listing first, then any name kept on the run's ending. */
+  const flowNameOf = (
+    flowId: number | null | undefined,
+    fallback?: string | null,
+  ): string | null => {
+    if (typeof flowId === "number" && openFlows.value[flowId]) return openFlows.value[flowId];
+    if (typeof fallback === "string" && fallback.trim()) return fallback.trim();
+    if (typeof flowId === "number") {
+      for (let i = messages.value.length - 1; i >= 0; i -= 1) {
+        const m = messages.value[i];
+        if (m.agentFlowId === flowId && m.agentFlowName) return m.agentFlowName;
+      }
+    }
+    return null;
+  };
+  /** Whether `flowId` is open in core now; `null` while the open-flow list has not loaded yet. */
+  const isFlowOpen = (flowId: number | null | undefined): boolean | null => {
+    if (typeof flowId !== "number") return null;
+    if (designerFlowId.value === flowId) return true;
+    if (!openFlowsLoaded.value) return null;
+    return Object.prototype.hasOwnProperty.call(openFlows.value, flowId);
+  };
   const contextNodeIds = computed<number[]>(() => {
     for (const item of pageContext.value) if (item.kind === "nodes") return item.nodeIds;
     return [];
@@ -578,11 +623,10 @@ export const useAiStore = defineStore("ai", () => {
   const wasWithdrawn = (at: number): boolean =>
     withdrawals.value.some(({ from, to }) => at >= from && at <= to);
 
-  // ----- Hydrate from localStorage under the active flow's key -----
+  // ----- Hydrate from localStorage -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
   // assignment doesn't trigger a redundant write of what we just read.
-  // The Designer's flow names the bucket; any other page loads the `unscoped` one.
-  const _hydrated = loadPersistedAiState(undefined, trailFlowId.value);
+  const _hydrated = loadPersistedAiState();
   if (_hydrated.messages.length > 0) {
     messages.value = _hydrated.messages;
     // Bump the module-scoped counter past any persisted ids so the next
@@ -605,11 +649,7 @@ export const useAiStore = defineStore("ai", () => {
   // streaming chunk deltas into ~4 writes/sec keeps the cost negligible
   // during a long response. User-driven changes (Send, Clear, provider pick)
   // get a 0 ms delay so the next tick captures them — durable for any
-  // refresh past one event-loop turn (~milliseconds). The flow_id is
-  // resolved at write time (not at schedule time) so a swap that lands
-  // between the schedule and the timer still writes under the right key —
-  // and the swap watcher itself does its own atomic save so this path
-  // doesn't need to coordinate with it.
+  // refresh past one event-loop turn (~milliseconds).
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   const queuePersist = (): void => {
     const isStreaming = streamingState.value === "streaming";
@@ -624,14 +664,10 @@ export const useAiStore = defineStore("ai", () => {
     saveTimer = setTimeout(
       () => {
         saveTimer = null;
-        persistAiState(
-          {
-            messages: messages.value,
-            agentModeAccepted: agentModeAccepted.value,
-          },
-          undefined,
-          trailFlowId.value,
-        );
+        persistAiState({
+          messages: messages.value,
+          agentModeAccepted: agentModeAccepted.value,
+        });
       },
       isStreaming ? PERSIST_THROTTLE_MS : 0,
     );
@@ -653,59 +689,47 @@ export const useAiStore = defineStore("ai", () => {
   watch(streamingState, queuePersist, { flush: "sync" });
   watch(agentModeAccepted, queuePersist, { flush: "sync" });
 
-  // Flow switch handler. Persist the *outgoing* flow's chat under its
-  // own key BEFORE clearing `messages.value`, then load the *incoming*
-  // flow's persisted state (or fresh defaults if none). `flush: "sync"`
-  // mirrors the queuePersist watchers so the save lands before any
-  // reactive consumer sees the swapped message array — round-tripping
-  // A → B → A preserves A's history.
-  //
-  // Streaming consideration: an in-flight stream's `reactivePlaceholder`
-  // is captured from the *outgoing* `messages.value` array. Reassigning
-  // `messages.value` would orphan that proxy, and `streamingState` would
-  // later flip to "idle" globally — clobbering any stream the user kicks
-  // off on the incoming flow. `abortStream()` cuts the stream cleanly
-  // before the swap so the outgoing snapshot includes the partial
-  // assistant response (frozen at swap time, no spinner on rehydrate
-  // because `sanitizeMessage` strips `pending`).
-  // The trail follows the page: the Designer's flow, else the unscoped trail.
-  watch(
-    () => trailFlowId.value,
-    (incoming, outgoing) => {
-      if (outgoing === incoming) return;
-
-      abortStream();
-
-      persistAiState(
-        {
-          messages: messages.value,
-          agentModeAccepted: agentModeAccepted.value,
-        },
-        undefined,
-        outgoing,
-      );
-
-      const loaded = loadPersistedAiState(undefined, incoming);
-      messages.value = loaded.messages;
-      // Provider/model, the simple tier and the agent toggles are
-      // device-wide settings — a flow switch never touches them. ``mode``
-      // is session-global (sessionStorage), also untouched. Only
-      // ``agentModeAccepted`` resets per-flow ("Continue as agent" is a
-      // conversation-scoped commitment, not a session-scoped one).
-      agentModeAccepted.value = loaded.agentModeAccepted ?? false;
-      promotionBanner.value = null;
-      streamError.value = null;
-
-      // Bump the module-scoped counter past any persisted ids on the
-      // incoming flow's bucket so the next `nextMessageId()` call doesn't
-      // collide with a hydrated message. Counter is monotonic across the
-      // whole session — never reset — so messages from the outgoing flow
-      // and the incoming flow can't share an id even briefly.
-      const persistedMax = highestPersistedMessageId(loaded.messages);
-      if (persistedMax > _messageCounter) {
-        _messageCounter = persistedMax;
+  /** Move the flow id kept on run endings, Simple builds, the agent session and any staged diff
+   * when Save As gives an open flow a new id. */
+  const rekeyFlow = (from: number, to: number, flowName?: string | null): void => {
+    if (!from || !to || from === to || to <= 0) return;
+    const label =
+      (typeof flowName === "string" && flowName.trim() ? flowName.trim() : null) ??
+      openFlows.value[to] ??
+      openFlows.value[from] ??
+      null;
+    if (Object.prototype.hasOwnProperty.call(openFlows.value, from)) {
+      const next = { ...openFlows.value };
+      delete next[from];
+      if (label) next[to] = label;
+      openFlows.value = next;
+    }
+    for (const m of messages.value) {
+      if (m.agentFlowId === from) {
+        m.agentFlowId = to;
+        if (label) m.agentFlowName = label;
       }
-      readTrailAgain(loaded.messages);
+      if (m.buildFlowId === from) {
+        m.buildFlowId = to;
+      }
+    }
+    try {
+      useAiDiffStore().rekeyFlow(from, to);
+    } catch {
+      /* diff store unavailable in isolated contexts */
+    }
+    try {
+      useAiAgentStore().rekeyFlow(from, to);
+    } catch {
+      /* agent store unavailable in isolated contexts */
+    }
+    void refreshOpenFlows();
+  };
+
+  watch(
+    () => flowSync.rekeyedTo,
+    (moved) => {
+      if (moved) rekeyFlow(moved.from, moved.to);
     },
     { flush: "sync" },
   );
@@ -723,8 +747,9 @@ export const useAiStore = defineStore("ai", () => {
     abortStream();
     messages.value = [];
     promotionBanner.value = null;
-    // Clearing the chat resets the session-scoped accept; a fresh chat
-    // shouldn't inherit the prior session's mode commitment.
+    withdrawals.value = [];
+    // Clearing the chat resets the conversation-scoped accept; a fresh chat
+    // shouldn't inherit the prior conversation's mode commitment.
     agentModeAccepted.value = false;
   };
 
@@ -1228,10 +1253,10 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /**
-   * With no flow open in the Designer, a build request opens a fresh unregistered draft flow,
-   * carries the unscoped conversation into its trail, navigates to the Designer, and runs the
-   * staged agent there so every node type (catalog readers, Formula, Polars Code, etc.) is
-   * available and staged for review instead of hitting the read-only ask sandbox.
+   * With no flow open in the Designer, a build request opens a fresh unregistered draft flow in
+   * the Designer and runs the staged agent there in the same conversation so every node type
+   * (catalog readers, Formula, Polars Code, etc.) is available and staged for review instead of
+   * hitting the read-only ask sandbox.
    */
   const _dispatchNewFlowAgent = async (
     text: string,
@@ -1259,7 +1284,6 @@ export const useAiStore = defineStore("ai", () => {
         enrichedPrompt = `${enrichedPrompt}\n\nFiles in context: ${missingFiles.join(", ")}`;
       }
     }
-    const carried = _storedTrail(true);
     // Auto-promotion always stages; Live runs only from explicit Agent mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"
@@ -1279,19 +1303,6 @@ export const useAiStore = defineStore("ai", () => {
       return;
     }
 
-    const unscoped = trailFlowId.value === null;
-    if (carried.length > 0 && unscoped) {
-      persistAiState({ messages: carried, agentModeAccepted: null }, undefined, flowId);
-    }
-    // The trail the request came from says where it went, so it does not end on an unanswered message.
-    const opened: ChatMessage = {
-      id: nextMessageId(),
-      createdAt: Date.now(),
-      role: "assistant",
-      content: NEW_FLOW_LINE,
-    };
-    if (unscoped) messages.value.push(opened);
-
     flowStore.setFlowId(flowId);
     if (router !== null) {
       const failure = await router.push({ name: "designer" });
@@ -1302,15 +1313,13 @@ export const useAiStore = defineStore("ai", () => {
           NavigationFailureType.aborted | NavigationFailureType.cancelled,
         )
       ) {
-        messages.value = messages.value.filter((m) => m.id !== opened.id);
         streamError.value = NEW_FLOW_NOT_OPENED;
         streamingState.value = "error";
         return;
       }
     }
-    // Wait a tick so ai-agent-store's flowId watcher finishes swapping to the new flow before the
-    // SSE stream opens.
     await nextTick();
+    void refreshOpenFlows();
     streamingState.value = "idle";
 
     promotionBanner.value = agentModeAccepted.value
@@ -1655,90 +1664,10 @@ export const useAiStore = defineStore("ai", () => {
     void readAskAgain(taskId);
   };
 
-  /** Adds a message to a flow's trail: the one shown, else where that trail is kept, unless one there
-   * already matches. A kept trail with no message yet starts with `startWith` instead, if given. */
-  const _addToFlowTrail = (
-    flowId: number,
-    make: () => ChatMessage,
-    has: (m: ChatMessage) => boolean,
-    startWith?: () => ChatMessage[],
-  ): void => {
-    if (trailFlowId.value === flowId) {
-      if (!messages.value.some(has)) messages.value.push(make());
-      return;
-    }
-    const kept = loadPersistedAiState(undefined, flowId);
-    if (kept.messages.some(has)) return;
-    const persistedMax = highestPersistedMessageId(kept.messages);
-    if (persistedMax > _messageCounter) _messageCounter = persistedMax;
-    const added = startWith && kept.messages.length === 0 ? startWith() : [make()];
-    persistAiState(
-      {
-        messages: [...kept.messages, ...added],
-        agentModeAccepted: kept.agentModeAccepted ?? null,
-      },
-      undefined,
-      flowId,
-    );
-  };
-
-  /** Add turns to a flow's trail, the one shown or where it is kept, so a reply that lands after the
-   * person moved to another flow stays with the flow it is about. */
-  const appendToFlowTrail = (
-    flowId: number,
-    ...turns: (Pick<ChatMessage, "role" | "content"> &
-      Partial<Pick<ChatMessage, "answeredBy" | "sent">>)[]
-  ): void => {
-    for (const turn of turns) {
-      _addToFlowTrail(
-        flowId,
-        () => ({ ...turn, id: nextMessageId(), createdAt: Date.now() }),
-        () => false,
-      );
-    }
-  };
-
-  /** The trail shown as it is stored, for another trail to start with: up to the first message still
-   * pending, without a trailing user question unless `keepTrailingUser` is true, each message a copy
-   * under an id of its own, so the trail shown keeps its own. A reply goes without its record and
-   * verdict, which stay with the trail it was written in. */
-  const _storedTrail = (keepTrailingUser = false): ChatMessage[] => {
-    const pendingAt = messages.value.findIndex((m) => m.pending);
-    const settled = pendingAt < 0 ? messages.value : messages.value.slice(0, pendingAt);
-    let end = settled.length;
-    if (!keepTrailingUser) {
-      while (end > 0 && settled[end - 1].role === "user") end -= 1;
-    }
-    return storedMessages(settled.slice(0, end)).map((m) => {
-      delete m.recordId;
-      delete m.verdict;
-      delete m.verdictNote;
-      return { ...m, id: nextMessageId() };
-    });
-  };
-
-  /**
-   * A chat card whose flow opens goes along: the opened flow's trail gets the card, by task id, so
-   * the answer stays in view in the Designer. A trail not shown yet is written where it is kept.
-   * Opened from the unscoped trail into a flow whose trail holds nothing yet, the conversation goes
-   * with it, the card where it stands, or after it when it is shown under the card `shownWith` (an
-   * answer checked before, run again); a card from another flow's trail goes alone, since that trail
-   * holds that flow's runs.
-   */
-  const carryToFlow = (taskId: string, flowId: number, shownWith: string = taskId): void => {
-    const has = (m: ChatMessage): boolean => m.askTaskId === taskId;
-    const fromUnscoped =
-      trailFlowId.value === null && messages.value.some((m) => m.askTaskId === shownWith);
-    const conversation = (): ChatMessage[] => {
-      const trail = _storedTrail();
-      return trail.some(has) ? trail : [...trail, _shownCard(taskId)];
-    };
-    _addToFlowTrail(flowId, () => _shownCard(taskId), has, fromUnscoped ? conversation : undefined);
-  };
-
-  /** An agent run's ending kept in its flow's trail: its record, model, what it was given and its
-   * change, so its pills read the same once the run's events are gone. It shows no text; later
-   * requests carry what the run did (`agentEndingLine`), so the chat knows that request was taken. */
+  /** An agent run's ending kept in the conversation: its flow id and tab name, record, model, what
+   * it was given and its change, so its pills read the same once the run's events are gone. It shows
+   * no text; later requests carry what the run did (`agentEndingLine`), naming its flow so a later
+   * turn on another flow is not read as about this one. */
   const keepAgentEnding = (
     flowId: number,
     at: number,
@@ -1746,9 +1675,11 @@ export const useAiStore = defineStore("ai", () => {
       record_id?: unknown;
       sent?: unknown;
       diff_id?: unknown;
+      flow_name?: unknown;
       answered_by?: { provider?: string | null; model?: string | null } | null;
       [key: string]: unknown;
     },
+    flowName?: string | null,
   ): void => {
     const banner = promotionBanner.value;
     if (
@@ -1765,54 +1696,56 @@ export const useAiStore = defineStore("ai", () => {
         if (typeof end.session_id === "string") banner.sessionId = end.session_id;
       }
     }
-    _addToFlowTrail(
-      flowId,
-      () => ({
-        id: nextMessageId(),
-        createdAt: at,
-        role: "assistant",
-        content: "",
-        wireContent: agentEndingLine(end),
-        agentRunAt: at,
-        agentDiffId: typeof end.diff_id === "string" ? end.diff_id : null,
-        recordId: typeof end.record_id === "string" ? end.record_id : null,
-        sent: isSent(end.sent) ? end.sent : null,
-        answeredBy: end.answered_by
-          ? { provider: end.answered_by.provider ?? null, model: end.answered_by.model ?? null }
-          : null,
-      }),
-      (m) => m.agentRunAt === at,
-    );
+    if (messages.value.some((m) => m.agentRunAt === at)) return;
+    const sent = isSent(end.sent) ? end.sent : null;
+    const sentFlowName = sent?.sources?.find((s) => s.kind === "flow" && s.name)?.name ?? null;
+    const endFlowName =
+      typeof end.flow_name === "string" && end.flow_name.trim() ? end.flow_name.trim() : null;
+    const explicitName = typeof flowName === "string" && flowName.trim() ? flowName.trim() : null;
+    const resolvedName = explicitName ?? openFlows.value[flowId] ?? endFlowName ?? sentFlowName;
+    const ending: ChatMessage = {
+      id: nextMessageId(),
+      createdAt: at,
+      role: "assistant",
+      content: "",
+      wireContent: agentEndingLine(end, resolvedName),
+      agentRunAt: at,
+      agentDiffId: typeof end.diff_id === "string" ? end.diff_id : null,
+      agentFlowId: flowId,
+      ...(resolvedName ? { agentFlowName: resolvedName } : {}),
+      recordId: typeof end.record_id === "string" ? end.record_id : null,
+      sent,
+      answeredBy: end.answered_by
+        ? { provider: end.answered_by.provider ?? null, model: end.answered_by.model ?? null }
+        : null,
+    };
+    messages.value.push(ending);
+    if (!resolvedName) {
+      void refreshOpenFlows().then(() => {
+        const found = openFlows.value[flowId];
+        if (!found) return;
+        const kept = messages.value.find((m) => m.id === ending.id);
+        if (!kept) return;
+        kept.agentFlowName = found;
+        if (!kept.agentWithdrawn) kept.wireContent = agentEndingLine(end, found);
+      });
+    }
   };
 
-  /** Marks what became of a run's change on its ending in the flow's trail (the one shown, else where
-   * it is kept), with the step whose rows answer when the accept told it, so the run reads the same
-   * after a reload or a restart. A change no run of the trail staged marks nothing. */
+  /** Marks what became of a run's change on its ending in the conversation, with the step whose
+   * rows answer when the accept told it, so the run reads the same after a reload or a restart. */
   const noteRunChange = (
-    flowId: number,
     diffId: string,
     change: "accepted" | "rejected",
     step: number | null,
   ): void => {
-    const mark = (trail: ChatMessage[]): boolean => {
-      const ending = trail.find((m) => m.agentRunAt !== undefined && m.agentDiffId === diffId);
-      if (!ending) return false;
-      ending.agentChange = change;
-      if (step !== null) ending.agentAnswerStep = step;
-      else delete ending.agentAnswerStep;
-      return true;
-    };
-    if (trailFlowId.value === flowId) {
-      mark(messages.value);
-      return;
-    }
-    const kept = loadPersistedAiState(undefined, flowId);
-    if (!mark(kept.messages)) return;
-    persistAiState(
-      { messages: kept.messages, agentModeAccepted: kept.agentModeAccepted ?? null },
-      undefined,
-      flowId,
+    const ending = messages.value.find(
+      (m) => m.agentRunAt !== undefined && m.agentDiffId === diffId,
     );
+    if (!ending) return;
+    ending.agentChange = change;
+    if (step !== null) ending.agentAnswerStep = step;
+    else delete ending.agentAnswerStep;
   };
 
   const sendMessage = async (rawText: string): Promise<void> => {
@@ -1853,7 +1786,7 @@ export const useAiStore = defineStore("ai", () => {
     const replyTables = replyFollowTables.value.map((t) => t.id);
     const aboutTables = followTables.value;
     // a flow open in the Designer, its chip removed or not, is never swapped for a built one
-    const designerFlowOpen = trailFlowId.value !== null;
+    const designerFlowOpen = designerFlowId.value !== null;
 
     const userMessage: ChatMessage = {
       id: nextMessageId(),
@@ -2062,7 +1995,7 @@ export const useAiStore = defineStore("ai", () => {
   /** Whether a no-flow reply offering to build a new flow can open one via the staged agent. */
   const handsToNewFlow = computed(
     () =>
-      trailFlowId.value === null &&
+      designerFlowId.value === null &&
       contextFlowId.value === null &&
       !settings.isLocalSelected &&
       authService.isInDesktopMode(),
@@ -2082,7 +2015,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   /** "Build in a new flow" under a no-flow reply that offered to build a new flow: opens a fresh
-   * draft flow, carries the conversation and its tables, and starts the staged agent. */
+   * draft flow in the Designer and starts the staged agent over its tables in the same conversation. */
   const handToNewFlow = async (replyId: number): Promise<void> => {
     if (!handsToNewFlow.value || streamingState.value === "streaming") return;
     const agentStore = useAiAgentStore();
@@ -2307,6 +2240,7 @@ export const useAiStore = defineStore("ai", () => {
       }
       reactivePlaceholder.buildDiffId = result.diffId;
       reactivePlaceholder.buildOpCount = result.opCount;
+      reactivePlaceholder.buildFlowId = flowId;
       reactivePlaceholder.buildCode = result.code;
       const lines = [`Built a flow with ${result.opCount} node(s).`];
       if (result.warnings.length > 0) {
@@ -2346,14 +2280,17 @@ export const useAiStore = defineStore("ai", () => {
     const msg = messages.value.find((m) => m.id === messageId);
     if (!msg || !msg.buildDiffId || msg.buildAdded) return;
     const flowStore = useFlowStore();
-    if (flowStore.flowId === null || flowStore.flowId === -1) return;
+    const targetFlowId = msg.buildFlowId ?? (flowStore.flowId > 0 ? flowStore.flowId : null);
+    if (targetFlowId === null) return;
     try {
-      await acceptDiff(msg.buildDiffId, { flow_id: flowStore.flowId });
+      await acceptDiff(msg.buildDiffId, { flow_id: targetFlowId });
       msg.buildAdded = true;
-      try {
-        flowStore.requestReload();
-      } catch (reloadErr) {
-        console.warn("ai-store: requestReload after addBuiltFlow failed", reloadErr);
+      if (flowStore.flowId === targetFlowId) {
+        try {
+          flowStore.requestReload();
+        } catch (reloadErr) {
+          console.warn("ai-store: requestReload after addBuiltFlow failed", reloadErr);
+        }
       }
     } catch (err) {
       const detail =
@@ -2380,20 +2317,25 @@ export const useAiStore = defineStore("ai", () => {
     contextTables,
     contextTableIds,
     chatSources,
-    trailFlowId,
+    designerFlowId,
+    openFlows,
+    openFlowsLoaded,
     followChips,
     followHint,
     findsTables,
     stopFollowing,
     stopFinding,
     // actions
+    refreshOpenFlows,
+    flowNameOf,
+    isFlowOpen,
+    rekeyFlow,
     askLineFor,
     forgetAsk,
     profileFromChat,
     askFromCard,
     answerFromTables,
     showAnswer,
-    carryToFlow,
     keepAgentEnding,
     noteRunChange,
     generateFlowFromComposer,
@@ -2401,7 +2343,6 @@ export const useAiStore = defineStore("ai", () => {
     openAiDrawer,
     clearMessages,
     appendMessages,
-    appendToFlowTrail,
     keepVerdict,
     setPageContext,
     setRemovedPageTables,

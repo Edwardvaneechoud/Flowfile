@@ -20,8 +20,21 @@ const kept = vi.hoisted(() => {
   return map;
 });
 
-const api = vi.hoisted(() => ({ listRecords: vi.fn(), readRecord: vi.fn(), task: vi.fn() }));
+const api = vi.hoisted(() => ({
+  listRecords: vi.fn(),
+  readRecord: vi.fn(),
+  task: vi.fn(),
+  getAllFlows: vi.fn(),
+  push: vi.fn(async () => undefined),
+}));
 
+vi.mock("vue-router", async (original) => ({
+  ...(await original<typeof import("vue-router")>()),
+  useRouter: () => ({ push: api.push }),
+}));
+vi.mock("../../api/flow.api", () => ({
+  FlowApi: { getAllFlows: api.getAllFlows },
+}));
 vi.mock("../../api/ai.api", async (original) => ({
   ...(await original<typeof import("../../api/ai.api")>()),
   listRecords: api.listRecords,
@@ -128,5 +141,65 @@ describe("History", () => {
     expect(closed).toHaveBeenCalledTimes(1);
     expect(chat.messages).toHaveLength(3);
     expect(chat.messages.at(-1)).toMatchObject({ role: "assistant", askTaskId: "t1" });
+  });
+
+  it("offers Go to the flow when a flow change's flow is open, and says it is no longer open otherwise", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    api.push.mockReset();
+    api.listRecords.mockResolvedValue({
+      records: [
+        line({ id: "r2", kind: "agent", outcome: "proposed", op_count: 1, flow_name: "Sales" }),
+      ],
+      more: false,
+    });
+    const detail = {
+      id: "r2",
+      kind: "agent",
+      status: "done",
+      outcome: "proposed",
+      question: "Add a filter",
+      sentence: null,
+      message: null,
+      flow_id: 42,
+      flow_name: "Sales",
+      op_count: 1,
+      steps: { added: ["filter"], changed: 0, removed: 0 },
+      change: { action: "accepted", at: new Date().toISOString() },
+      diff_id: "d-42",
+      verdict: null,
+      provider: "openai",
+      model: "m",
+      sent: null,
+      created_at: new Date().toISOString(),
+    };
+
+    // Case 1: the flow is open in core.
+    api.readRecord.mockResolvedValueOnce(detail);
+    api.getAllFlows.mockResolvedValueOnce([{ flow_id: 42, name: "Sales", display_name: "Sales" }]);
+    const openEl = await mountIn(HistoryPanel, { pinia, props: { onClose: vi.fn() } });
+    openEl.querySelector<HTMLButtonElement>('[data-testid="history-row"]')?.click();
+    await settle();
+    await flushed();
+
+    const goBtn = openEl.querySelector<HTMLButtonElement>('[data-testid="history-go-to-flow"]');
+    expect(text(goBtn)).toBe("Go to the flow");
+    expect(openEl.querySelector('[data-testid="history-flow-closed"]')).toBeNull();
+    goBtn?.click();
+    await settle();
+    expect(api.push).toHaveBeenCalledWith({ name: "designer" });
+
+    // Case 2: the flow is no longer open in core.
+    api.readRecord.mockResolvedValueOnce(detail);
+    api.getAllFlows.mockResolvedValueOnce([]);
+    const closedEl = await mountIn(HistoryPanel, { pinia, props: { onClose: vi.fn() } });
+    closedEl.querySelector<HTMLButtonElement>('[data-testid="history-row"]')?.click();
+    await settle();
+    await flushed();
+
+    expect(closedEl.querySelector('[data-testid="history-go-to-flow"]')).toBeNull();
+    expect(text(closedEl.querySelector('[data-testid="history-flow-closed"]'))).toBe(
+      "This flow is no longer open.",
+    );
   });
 });

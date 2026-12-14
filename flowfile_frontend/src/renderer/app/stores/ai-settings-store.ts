@@ -20,7 +20,6 @@ import {
   type PersistedSimpleBuildOutput,
   type SurfaceModel,
 } from "./ai-store-persistence";
-import { useFlowStore } from "./flow-store";
 
 export const useAiSettingsStore = defineStore("ai-settings", () => {
   // ----- providers -----
@@ -61,11 +60,9 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   // Opt-in: one extra model round that walks the agent's plan as a checklist before it stops.
   const verifyPlanCompletion = ref<boolean>(false);
 
-  // The settings bucket wins; never written, it is seeded once from the flow's legacy chat bucket.
+  // The settings bucket wins; never written, it is seeded once from the legacy chat bucket.
   const _settings = loadPersistedAiSettings();
-  const _flowId = useFlowStore().flowId;
-  const _legacy =
-    _settings === null ? loadPersistedAiState(undefined, _flowId === -1 ? null : _flowId) : null;
+  const _legacy = _settings === null ? loadPersistedAiState() : null;
   const _seedSettings = _settings ?? {
     selectedProvider: _legacy?.selectedProvider ?? null,
     selectedModel: _legacy?.selectedModel ?? null,

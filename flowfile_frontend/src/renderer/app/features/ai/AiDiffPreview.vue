@@ -32,7 +32,38 @@ import { codeChangeOf, codeOfNode } from "./stagedCode";
 const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
 
+interface Props {
+  diff: GraphDiffPayload;
+  disabled?: boolean;
+  error?: DiffStoreError | null;
+  /** Whether the diff's target flow is currently on screen in the Designer. */
+  onScreen?: boolean;
+  /** Tab display name of the target flow, when known. */
+  flowName?: string | null;
+  /** Whether the target flow is currently open in core (`null` while unchecked). */
+  flowOpen?: boolean | null;
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  disabled: false,
+  error: null,
+  onScreen: true,
+  flowName: null,
+  flowOpen: null,
+});
+
+const emit = defineEmits<{
+  (e: "accept"): void;
+  (e: "reject", note: string | null): void;
+  (e: "open-flow", flowId: number): void;
+}>();
+
+const canReadCanvas = computed<boolean>(
+  () => props.onScreen && (flowStore.flowId <= 0 || flowStore.flowId === props.diff.flow_id),
+);
+
 const lookupExistingNodeType = (nodeId: number): string | undefined => {
+  if (!canReadCanvas.value) return undefined;
   // Vue Flow keys nodes by stringified id; `node.data.nodeTemplate.item` is the
   // canonical snake_case node type that matches what `additions` carry on the
   // wire. Defensive about the chain since `vueFlowInstance` is null before the
@@ -41,22 +72,6 @@ const lookupExistingNodeType = (nodeId: number): string | undefined => {
   const nodeType = node?.data?.nodeTemplate?.item;
   return typeof nodeType === "string" ? nodeType : undefined;
 };
-
-interface Props {
-  diff: GraphDiffPayload;
-  disabled?: boolean;
-  error?: DiffStoreError | null;
-}
-
-const props = withDefaults(defineProps<Props>(), {
-  disabled: false,
-  error: null,
-});
-
-const emit = defineEmits<{
-  (e: "accept"): void;
-  (e: "reject", note: string | null): void;
-}>();
 
 // Inline reject-confirmation state. Lives here (not in AiDiffPanel) so the
 // textarea + Cancel/Confirm reject swap into the sticky footer where the
@@ -170,6 +185,7 @@ const formatNodeRef = (nodeId: number): string => {
 
 // A step on the canvas, as the canvas shows it: its type's name and the description above it.
 const canvasStep = (nodeId: number): StepName | null => {
+  if (!canReadCanvas.value) return null;
   const template = flowStore.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate;
   const type = typeof template?.name === "string" && template.name ? template.name : null;
   if (!type) return null;
@@ -229,6 +245,23 @@ const confirmReject = (): void => {
 
 <template>
   <div class="ai-diff-preview">
+    <div v-if="!onScreen" class="ai-diff-preview__target" data-testid="ai-diff-target-flow">
+      <span class="ai-diff-preview__target-label">
+        For flow: <strong>{{ flowName || `Flow ${diff.flow_id}` }}</strong>
+      </span>
+      <button
+        v-if="flowOpen !== false"
+        type="button"
+        class="ai-diff-preview__target-link"
+        data-testid="ai-diff-open-flow"
+        @click="emit('open-flow', diff.flow_id)"
+      >
+        Open the flow
+      </button>
+      <span v-else class="ai-diff-preview__target-closed" data-testid="ai-diff-flow-closed">
+        This flow is no longer open.
+      </span>
+    </div>
     <!-- Native <details> wrapper makes the diff body (rationale +
          change cards) collapsible. Default open so a freshly-staged
          diff renders fully expanded; user collapses manually. The
@@ -521,6 +554,46 @@ const confirmReject = (): void => {
   /* The panel caps the height; the body scrolls here and the sticky footer keeps Accept/Reject in view. */
   min-height: 0;
   overflow-y: auto;
+}
+
+.ai-diff-preview__target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: var(--color-background-primary, #ffffff);
+  border: 1px solid var(--color-border-primary, #e1e4e8);
+  font-size: 11px;
+  color: var(--color-text-secondary, #4a5568);
+}
+
+.ai-diff-preview__target-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-diff-preview__target-link {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-accent, #6f42c1);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-diff-preview__target-link:hover {
+  text-decoration: underline;
+}
+
+.ai-diff-preview__target-closed {
+  flex-shrink: 0;
+  color: var(--color-text-muted, #6a737d);
 }
 
 /* `<details>` wrapper for the diff body. Flex-column + gap keeps the

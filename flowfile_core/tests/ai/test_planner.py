@@ -300,6 +300,28 @@ def test_resolve_insertion_context_chains_from_staged_addition() -> None:
     assert ambiguous is None
 
 
+def test_resolve_insertion_context_takes_the_inputs_a_step_lists_over_the_newest_node() -> None:
+    """Single-shot full shows a multi-input step only ``depending_on_ids``; the step reads those, in order."""
+    flow = _make_flow()
+    sess = _make_session(flow)
+    sess.staged_results.append(
+        diff_module.StagedToolEntry(
+            tool_name="flowfile.graph.add_catalog_reader",
+            audit_id=None,
+            staged_node_payload={"node_type": "catalog_reader", "settings": {"node_id": 7, "flow_id": 1}},
+        )
+    )
+    code = ToolCall(
+        id="t4",
+        name="flowfile.graph.add_polars_code",
+        arguments={"depending_on_ids": [1], "polars_code_input": {"polars_code": "output_df = input_df"}},
+    )
+    union = ToolCall(id="t5", name="flowfile.graph.add_union", arguments={"depending_on_ids": [1, 7]})
+
+    assert _resolve_insertion_context(sess, code, flow)[0].upstream_node_ids == [1]
+    assert _resolve_insertion_context(sess, union, flow)[0].upstream_node_ids == [1, 7]
+
+
 def test_resolve_insertion_context_falls_back_to_live_node() -> None:
     """Tier 7 — single live node is unambiguous, falls back to that node."""
     flow = _make_flow()
@@ -2161,6 +2183,37 @@ async def test_planner_staged_join_connects_both_tables_on_accept() -> None:
 
 
 # staged settings echo in tool reply #
+
+
+def test_summarise_says_which_nodes_a_staged_step_reads_from() -> None:
+    def reply(context: dict | None) -> str:
+        payload = {"node_type": "join", "settings": {"node_id": 5}}
+        if context is not None:
+            payload["insertion_context"] = context
+        return _summarise_result_for_llm(
+            ToolExecutionResult(status="staged", tool_name="flowfile.graph.add_join", staged_node_payload=payload)
+        )
+
+    assert "reads from: node 2 |" in reply({"upstream_node_ids": [2], "right_input_node_id": None})
+    assert "reads from: node 1, node 3 (right input) |" in reply({"upstream_node_ids": [1], "right_input_node_id": 3})
+    assert "reads from" not in reply({"upstream_node_ids": [], "right_input_node_id": None})
+    assert "reads from" not in reply(None)
+
+
+def test_summarise_gives_a_code_tool_s_hint_and_no_settings() -> None:
+    from flowfile_core.ai.tools.executor.handlers.codegen import _handle_codegen
+
+    result = _handle_codegen(
+        op="generate_polars_code",
+        tool_name="flowfile.codegen.generate_polars_code",
+        redacted_args={},
+        session_id="s",
+        user_id=1,
+        flow_id=1,
+    )
+
+    assert result.staged_node_payload is None
+    assert "flowfile.graph.add_polars_code" in _summarise_result_for_llm(result)
 
 
 def test_summarise_echoes_staged_settings_for_add() -> None:

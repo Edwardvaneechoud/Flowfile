@@ -153,7 +153,7 @@ The assistant uses the same approved facts: a question in the dock over catalog 
 The *Staged* / *Single-shot full* agent variants, Simple build, Paste SQL or Python, Explain and fix, and what Live could not apply route edits through a `GraphDiff` review:
 
 - The diff panel renders bundled changes — added nodes, modified settings, removed nodes, deleted edges — next to the live canvas. A code node shows its code read-only; a changed one shows the code before and after, with the changed lines marked. Staged Polars Code is checked statically without running it: broken input/output contracts (such as undefined variables or missing `output_df`) are refused before staging, and references to column names absent from the input schema add a non-blocking warning naming the nearest column.
-- In the assistant the change waits at the bottom of the chat, right above the sources row and the box you type in, and takes at most half the chat: a long change scrolls inside it, with **Accept** and **Reject** in view.
+- In the assistant the change waits at the bottom of the chat, right above the sources row and the box you type in, and takes at most half the chat: a long change scrolls inside it, with **Accept** and **Reject** in view. When the change belongs to a flow not currently on screen, the box names that flow and offers **Open the flow**.
 - **Accept** applies atomically as one undo point. Hit Undo and the whole diff reverts. Accepting checks every step against the AI's node rules again, and refuses a settings change that names another node than the one it is for.
 - **Reject** discards the diff. For agent sessions, the reject reason (free-text) becomes context for the next round, so you correct course without retyping the prompt.
 - **Drift detection**: if you edit the canvas manually while a diff is pending, the agent pauses and asks you to *Resume* or *Discard* rather than silently applying over your changes.
@@ -203,7 +203,7 @@ On a single-user install (the desktop app, `flowfile run ui`), every AI request 
 
 [History](assistant.md#history) in the assistant panel lists your own answers, profiles and flow changes from these records. Taking a verdict back puts the record on the 30-day clock again; **Forget this** deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.
 
-The chat history of each flow and the AI settings (models, the data switch, the agent variant) are kept in the browser or the desktop app, not on the server. The prompt log, which writes every prompt in full, is off unless an operator sets `FLOWFILE_AI_LOG_PROMPTS` (see [AI Integration Architecture](../for-developers/ai-architecture.md#prompt-logging-debug)).
+The assistant's chat history and the AI settings (models, the data switch, the agent variant) are kept in the browser or the desktop app, not on the server. The prompt log, which writes every prompt in full, is off unless an operator sets `FLOWFILE_AI_LOG_PROMPTS` (see [AI Integration Architecture](../for-developers/ai-architecture.md#prompt-logging-debug)).
 
 ### On a server with several users
 
