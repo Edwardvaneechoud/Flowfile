@@ -205,7 +205,15 @@ export interface AssistantTask {
   assumptions: ModelText[];
   table: ResultTable | null;
   code: string | null;
-  tables: { path?: string; table_id?: number; name?: string | null }[];
+  tables: {
+    path?: string;
+    table_id?: number;
+    name?: string | null;
+    flow_id?: number;
+    node_id?: number;
+  }[];
+  calculation_steps?: number;
+  added_node_ids?: number[];
   sent: {
     sources?: SentSource[];
     facts?: SentFacts;
@@ -254,6 +262,7 @@ export interface AssistantTask {
 }
 
 export interface AskBody {
+  flow_output?: { flow_id: number; node_id?: number };
   question: string;
   files: string[];
   table_ids: number[];
@@ -342,6 +351,10 @@ export class AssistantApi {
 
   static task(id: string): Promise<AssistantTask> {
     return call(() => axios.get<AssistantTask>(taskUrl(id)));
+  }
+
+  static addCalculation(id: string, flowId: number): Promise<{ node_ids: number[] }> {
+    return call(() => axios.post(taskUrl(id, "/add"), { flow_id: flowId }));
   }
 
   static async openFlow(id: string): Promise<number> {

@@ -351,17 +351,203 @@ def _reader_tables(db: Any, settings: Any) -> list[int]:
     return ([table_id] if table_id is not None else []) + (query_tables(db, sql_query) if sql_query else [])
 
 
+def _stored_column_names(schema_json: str | None) -> list[str] | None:
+    """Column names parsed from a ``CatalogTable.schema_json`` string; ``None`` when absent, empty or unreadable."""
+    if not schema_json:
+        return None
+    try:
+        names = [str(column["name"]) for column in json.loads(schema_json)]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return names or None
+
+
+def _source_version_table_ids(source_table_versions: str | None) -> list[int]:
+    """Positive integer ``table_id``s from ``CatalogTable.source_table_versions`` JSON."""
+    if not source_table_versions:
+        return []
+    try:
+        parsed = json.loads(source_table_versions)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[int] = []
+    for entry in parsed:
+        tid = entry.get("table_id") if isinstance(entry, dict) else None
+        if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0:
+            out.append(tid)
+    return out
+
+
+def virtual_source_ids(db: Any, table_ids: Iterable[int]) -> dict[int, set[int]]:
+    """For each virtual table among ``table_ids``, the transitive upstream ``CatalogTable`` ids it reads from:
+    tables named in its ``sql_query``, tables read by its ``producer_registration_id`` (``CatalogTableReadLink``), and
+    tables recorded in ``source_table_versions``. Non-virtual tables are omitted; a virtual table with no recorded
+    upstream still appears mapped to ``set()``."""
+    from flowfile_core.database.models import CatalogTable, CatalogTableReadLink
+
+    seed = sorted({int(tid) for tid in table_ids if tid is not None and tid > 0})
+    if not seed:
+        return {}
+
+    def _fetch_virtual(ids: list[int]) -> dict[int, Any]:
+        rows = (
+            db.query(
+                CatalogTable.id,
+                CatalogTable.producer_registration_id,
+                CatalogTable.sql_query,
+                CatalogTable.source_table_versions,
+            )
+            .filter(CatalogTable.id.in_(ids), CatalogTable.table_type == "virtual")
+            .all()
+        )
+        return {row.id: row for row in rows}
+
+    def _direct(rows: dict[int, Any]) -> dict[int, set[int]]:
+        producers = sorted({r.producer_registration_id for r in rows.values() if r.producer_registration_id})
+        read_by_flow: dict[int, set[int]] = {}
+        if producers:
+            for reg_id, tid in (
+                db.query(CatalogTableReadLink.registration_id, CatalogTableReadLink.table_id)
+                .filter(CatalogTableReadLink.registration_id.in_(producers))
+                .all()
+            ):
+                if tid is not None and tid > 0:
+                    read_by_flow.setdefault(reg_id, set()).add(tid)
+        out: dict[int, set[int]] = {}
+        for tid, row in rows.items():
+            upstream: set[int] = set()
+            if row.producer_registration_id:
+                upstream.update(read_by_flow.get(row.producer_registration_id, ()))
+            if row.sql_query:
+                upstream.update(query_tables(db, row.sql_query))
+            if row.source_table_versions:
+                upstream.update(_source_version_table_ids(row.source_table_versions))
+            upstream.discard(tid)
+            out[tid] = upstream
+        return out
+
+    initial = _fetch_virtual(seed)
+    if not initial:
+        return {}
+    direct: dict[int, set[int]] = _direct(initial)
+    seen: set[int] = set(direct)
+    frontier = sorted({sid for s in direct.values() for sid in s} - seen)
+    for _ in range(16):
+        if not frontier:
+            break
+        seen.update(frontier)
+        nested = _fetch_virtual(frontier)
+        if not nested:
+            break
+        more = _direct(nested)
+        direct.update(more)
+        frontier = sorted({sid for s in more.values() for sid in s} - seen)
+
+    resolved: dict[int, set[int]] = {}
+    for root_id in initial:
+        reached: set[int] = set()
+        stack = list(direct.get(root_id, ()))
+        while stack:
+            current = stack.pop()
+            if current == root_id or current in reached:
+                continue
+            reached.add(current)
+            if current in direct:
+                stack.extend(direct[current] - reached)
+        resolved[root_id] = reached
+    return resolved
+
+
+def all_local_kept_names(db: Any) -> tuple[frozenset[str], bool]:
+    """Every column name kept back from AI across all local catalog tables, and whether all such names could be read
+    (``complete`` is ``False`` when a whole-table-withheld table has no readable ``schema_json``)."""
+    from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.database.models import CatalogTable
+
+    rows = db.query(CatalogTable.id, CatalogTable.schema_json).filter(tables_kept_here()).all()
+    if not rows:
+        return frozenset(), True
+    withheld = withheld_for(db, [row.id for row in rows])
+    if not withheld:
+        return frozenset(), True
+    names: set[str] = set()
+    complete = True
+    for row in rows:
+        names.update(withheld.columns.get(row.id, ()))
+        if withheld.whole_table(row.id):
+            stored = _stored_column_names(row.schema_json)
+            if stored is None:
+                complete = False
+            else:
+                names.update(stored)
+    return frozenset(names), complete
+
+
+def virtual_tables_withheld(
+    db: Any,
+    table_ids: Iterable[int],
+    *,
+    local_kept: tuple[frozenset[str], bool] | None = None,
+) -> set[int]:
+    """The ids among ``table_ids`` whose virtual table keeps anything from AI: the table itself or any recursive
+    upstream source table has a withheld table or column, or any column of the virtual table matches a kept-back
+    column of a local catalog table (failing closed when those names or the virtual table's own columns cannot be
+    read)."""
+    from flowfile_core.database.models import CatalogTable
+
+    ids = sorted({int(tid) for tid in table_ids if tid is not None and tid > 0})
+    if not ids:
+        return set()
+    rows = (
+        db.query(CatalogTable.id, CatalogTable.table_type, CatalogTable.schema_json)
+        .filter(CatalogTable.id.in_(ids))
+        .all()
+    )
+    by_id = {row.id: row for row in rows}
+    blocked: set[int] = {tid for tid in ids if tid not in by_id}
+    virtual_rows = [row for row in rows if row.table_type == "virtual"]
+    if not virtual_rows:
+        return blocked
+    sources_by_view = virtual_source_ids(db, [row.id for row in virtual_rows])
+    checked_ids = sorted({row.id for row in virtual_rows} | {sid for s in sources_by_view.values() for sid in s})
+    withheld = withheld_for(db, checked_ids)
+    kept_names, complete = local_kept if local_kept is not None else all_local_kept_names(db)
+    for row in virtual_rows:
+        if withheld.whole_table(row.id) or withheld.columns.get(row.id):
+            blocked.add(row.id)
+            continue
+        if any(
+            withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())
+        ):
+            blocked.add(row.id)
+            continue
+        if not complete:
+            blocked.add(row.id)
+            continue
+        if kept_names:
+            cols = _stored_column_names(row.schema_json)
+            if cols is None or kept_names.intersection(cols):
+                blocked.add(row.id)
+    return blocked
+
+
 def kept_columns(db: Any, graph: Any) -> frozenset[str]:
     """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
-    derives from one of them; a whole table kept back names all of its columns."""
+    derives from one of them; a whole table kept back names all of its columns. A virtual table also checks its
+    upstream source tables and any kept-back column name of a local catalog table."""
     readers = {
         node: _reader_tables(db, node.setting_input) for node in graph.nodes if node.node_type == "catalog_reader"
     }
-    table_ids = sorted({table_id for ids in readers.values() for table_id in ids})
-    if not table_ids:
+    direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
+    if not direct_ids:
         return frozenset()
-    withheld = withheld_for(db, table_ids)
-    if not withheld:
+    virtual_sources = virtual_source_ids(db, direct_ids)
+    all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
+    withheld = withheld_for(db, all_ids)
+    local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
+    if not withheld and not local_kept and complete:
         return frozenset()
     names: set[str] = set()
     for node, ids in readers.items():
@@ -370,6 +556,20 @@ def kept_columns(db: Any, graph: Any) -> frozenset[str]:
                 names.update(_reader_columns(db, node, table_id))
             else:
                 names.update(withheld.columns.get(table_id, ()))
+            if table_id in virtual_sources:
+                cols: set[str] | None = None
+                for sid in virtual_sources[table_id]:
+                    if withheld.whole_table(sid):
+                        cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                        names.update(cols)
+                    else:
+                        names.update(withheld.columns.get(sid, ()))
+                if not complete:
+                    cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                    names.update(cols)
+                elif local_kept:
+                    cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                    names.update(cols & local_kept)
     return with_derived(graph, names)
 
 
@@ -468,6 +668,7 @@ __all__ = [
     "LEFT_OUT",
     "LEFT_OUT_MARK",
     "VALUE_PLACEHOLDER",
+    "all_local_kept_names",
     "error_for_model",
     "exception_kind",
     "flow_kept_columns",
@@ -481,6 +682,8 @@ __all__ = [
     "query_tables",
     "settings_without_values",
     "turns_that_may_go",
+    "virtual_source_ids",
+    "virtual_tables_withheld",
     "with_derived",
     "withheld_for",
     "without_names",

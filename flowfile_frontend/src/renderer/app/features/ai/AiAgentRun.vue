@@ -131,6 +131,22 @@ const completed = computed(() => {
   }
   return null;
 });
+// A failed attempt is history once the proposal is ready. Keep the outcome and warnings visible.
+const entries = computed(() => {
+  const end = completed.value;
+  const settled =
+    !props.isRunning &&
+    !withdrawn.value &&
+    (Number(end?.op_count) > 0 || end?.stopped_early === true);
+  const items = shownEvents.value.map((event, index) => ({
+    event,
+    key: event.kind + "-" + index + "-" + event.at,
+    repeated: wordsShownAt.value[index],
+    detail: settled && !RUN_ENDS.has(event.kind) && event.kind !== "tool_call_warned",
+  }));
+  return { main: items.filter((item) => !item.detail), log: items.filter((item) => item.detail) };
+});
+
 // What became of the run's change: the mark the chat keeps with its ending, else an accept this session.
 const changeOf = (diffId: string | null): "accepted" | "rejected" | null => {
   if (!diffId) return null;
@@ -304,14 +320,11 @@ const startedAtTooltip = computed<string>(() => {
       <span v-if="startedAtLabel" class="ai-agent-run__time" :title="startedAtTooltip">
         {{ startedAtLabel }}
       </span>
-      <!-- Right-aligned quiet text link flips between "Show details" /
-           "Hide details" via CSS [open] selector so the affordance is
-           always explicit. aria-hidden because the chevron + native
-           <summary> already announce the toggle to screen readers. -->
-      <span class="ai-agent-run__toggle-hint" aria-hidden="true" />
     </summary>
     <AiResultFrame
       class="ai-agent-run__body"
+      compact
+      :details-label="entries.log.length ? 'Build details' : undefined"
       :state="frame ? 'done' : 'waiting'"
       waiting-text=""
       :record-id="frame?.recordId ?? null"
@@ -321,11 +334,19 @@ const startedAtTooltip = computed<string>(() => {
       testid="agent-run"
     >
       <AiAgentEvent
-        v-for="(event, idx) in shownEvents"
-        :key="`${event.kind}-${idx}-${event.at}`"
-        :event="event"
-        :words-shown="wordsShownAt[idx]"
+        v-for="item in entries.main"
+        :key="item.key"
+        :event="item.event"
+        :words-shown="item.repeated"
       />
+      <template v-if="entries.log.length" #meta>
+        <AiAgentEvent
+          v-for="item in entries.log"
+          :key="item.key"
+          :event="item.event"
+          :words-shown="item.repeated"
+        />
+      </template>
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
         <span class="ai-agent-run__working" data-testid="agent-run-working">{{ working }}</span>
@@ -442,30 +463,6 @@ const startedAtTooltip = computed<string>(() => {
 .ai-agent-run__header:hover .ai-agent-run__chevron {
   color: var(--color-text-primary, #1a1a2e);
   background-color: var(--color-background-secondary, #f8f9fa);
-}
-
-/* Quiet right-aligned text link, no border / pill. CSS ::before flips
-   the text via the [open] selector on the parent <details>. */
-.ai-agent-run__toggle-hint {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--color-text-tertiary, #a0aec0);
-  line-height: 1;
-  transition: color var(--transition-fast, 120ms ease);
-}
-
-.ai-agent-run__header:hover .ai-agent-run__toggle-hint {
-  color: var(--color-text-secondary, #4a5568);
-  text-decoration: underline;
-}
-
-.ai-agent-run > .ai-agent-run__header > .ai-agent-run__toggle-hint::before {
-  content: "Show details";
-}
-
-.ai-agent-run[open] > .ai-agent-run__header > .ai-agent-run__toggle-hint::before {
-  content: "Hide details";
 }
 
 .ai-agent-run__role {

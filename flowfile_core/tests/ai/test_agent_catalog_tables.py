@@ -360,7 +360,9 @@ def test_pinned_table_ids_carry_samples_only_for_pinned_tables_and_count_rows_sa
 
         # End-to-end /ai/agent/start on empty flow with send_values=True carries samples and counts rows_sampled.
         reader = ToolCall(id="r", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": pinned_id})
-        provider = _Scripted([[reader], "Added reader."])
+        preview = ToolCall(id="p", name="flowfile.schema.read_node_preview", arguments={"node_id": 1, "n_rows": 1})
+        schema = ToolCall(id="s", name="flowfile.schema.read_node_schema", arguments={"node_id": 1})
+        provider = _Scripted([[reader], [preview], [schema], "Added reader."])
         monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
 
         response = TestClient(main.app).post(
@@ -379,6 +381,13 @@ def test_pinned_table_ids_carry_samples_only_for_pinned_tables_and_count_rows_sa
         assert "11/20/2015" in first and "$162.84" in first
         events = _events(response.text)
         [complete] = [payload for name, payload in events if name == "complete"]
+        assert not any(name == "tool_call_rejected" for name, _ in events)
+        assert not complete["stopped_early"]
+        assert empty.get_node(1) is None and complete["op_count"] == 1
+        replies = {m.tool_call_id: m.content for m in provider.calls[-1] if m.role == "tool"}
+        assert "11/20/2015" in replies["p"] and "$162.84" in replies["p"]
+        assert "11/21/2015" not in replies["p"] and "OTHER_TABLE_VALUE_99" not in replies["p"]
+        assert "Date" in replies["s"] and "11/20/2015" not in replies["s"]
         assert complete["sent"]["level"] == "values"
         [pinned_src] = [s for s in complete["sent"]["sources"] if s.get("id") == pinned_id]
         assert pinned_src["rows_sampled"] == 2 and pinned_src["chosen"] is True
@@ -396,3 +405,143 @@ def test_pinned_table_ids_carry_samples_only_for_pinned_tables_and_count_rows_sa
         flow_file_handler._unregister_user_session(_USER.id, empty_id)
         sessions.clear_for_tests()
         diff.clear_for_tests()
+
+
+def test_virtual_table_is_offered_to_agent_staged_without_running_producer_and_respects_withheld(
+    opened, world, monkeypatch
+):
+    from flowfile_core.ai import node_policy
+    from flowfile_core.database.models import CatalogTable, CatalogTableReadLink, FlowRegistration
+    from flowfile_core.flowfile.flow_graph import catalog_resolution
+
+    with get_db_context() as db:
+        clean_view = CatalogTable(
+            name="biggest-sales-city",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "City", "dtype": "String"}, {"name": "total_sales", "dtype": "Float64"}]),
+            table_type="virtual",
+            column_count=2,
+        )
+        # producer flow reads orders (which gets a restricted column below)
+        producer = FlowRegistration(
+            name="restricted_orders_producer",
+            flow_path="/tmp/restricted_orders_producer.yaml",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+        )
+        db.add_all([clean_view, producer])
+        db.flush()
+        db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=producer.id))
+        from_restricted_source = CatalogTable(
+            name="orders_city_summary",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "region", "dtype": "String"}, {"name": "total", "dtype": "Float64"}]),
+            table_type="virtual",
+            producer_registration_id=producer.id,
+            column_count=2,
+        )
+        with_restricted_col = CatalogTable(
+            name="unlinked_card_view",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "card_number", "dtype": "String"}, {"name": "total", "dtype": "Float64"}]),
+            table_type="virtual",
+            column_count=2,
+        )
+        sql_from_restricted = CatalogTable(
+            name="sql_orders_view",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "region", "dtype": "String"}]),
+            table_type="virtual",
+            sql_query="SELECT region FROM orders",
+            column_count=1,
+        )
+        db.add_all([from_restricted_source, with_restricted_col, sql_from_restricted])
+        db.commit()
+        clean_id = clean_view.id
+        blocked_ids = (from_restricted_source.id, with_restricted_col.id, sql_from_restricted.id)
+        producer_id = producer.id
+
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    try:
+        # Never execute a virtual table during staging, menu building, or schema prediction.
+        from flowfile_core.flowfile.flow_graph.builders import catalog as catalog_builder
+
+        def _fail_resolve(*_a, **_kw):
+            raise AssertionError("virtual table producer must not run during AI staging")
+
+        monkeypatch.setattr(catalog_resolution, "_resolve_virtual_table", _fail_resolve)
+        monkeypatch.setattr(catalog_builder, "_resolve_virtual_table", _fail_resolve)
+
+        with get_db_context() as db:
+            menu = agent_menu(
+                db,
+                _USER,
+                "Add biggest-sales-city orders_city_summary unlinked_card_view sql_orders_view",
+                flow_id=_FLOW_ID,
+                table_ids=[clean_id, *blocked_ids],
+                send_values=True,
+                named_only=True,
+            )
+
+        listed_ids = {t["id"] for t in menu.tables}
+        assert clean_id in listed_ids
+        assert not (listed_ids & set(blocked_ids))
+        [clean_entry] = [t for t in menu.tables if t["id"] == clean_id]
+        assert clean_entry["virtual"] is True
+        assert "rows_sampled" not in clean_entry and "samples" not in clean_entry
+        assert f"{world.catalog}.sales.biggest-sales-city (catalog_table_id {clean_id}, virtual table)" in menu.text
+        assert "City (String), total_sales (Float64)" in menu.text
+
+        # catalog_read_check defaults to physical-only (for preview readers) and admits clean virtuals with virtual=True
+        clean_reader = input_schema.NodeCatalogReader(flow_id=_FLOW_ID, node_id=7, catalog_table_id=clean_id)
+        assert node_policy.catalog_read_check(clean_reader, _USER.id) is None
+        pinned_clean = node_policy.catalog_read_check(clean_reader, _USER.id, virtual=True)
+        assert pinned_clean is not None
+        assert pinned_clean.catalog_full_table_name == f"{world.catalog}.sales.biggest-sales-city"
+        for blocked_id in blocked_ids:
+            blocked_reader = input_schema.NodeCatalogReader(flow_id=_FLOW_ID, node_id=7, catalog_table_id=blocked_id)
+            assert node_policy.catalog_read_check(blocked_reader, _USER.id, virtual=True) is None
+
+        # End-to-end agent_complex run stages the virtual reader with its full name and predicted columns.
+        reader_call = ToolCall(
+            id="r", name="flowfile.graph.add_catalog_reader", arguments={"catalog_table_id": clean_id}
+        )
+        provider = _Scripted([[reader_call], "Added biggest-sales-city."])
+        monkeypatch.setattr(agent_routes, "resolve", lambda *_a, **_kw: provider)
+
+        response = TestClient(main.app).post(
+            "/ai/agent/start",
+            json={
+                "flow_id": _FLOW_ID,
+                "prompt": "This is not biggest-sales-city, add biggest-sales-city",
+                "surface": "agent_complex",
+            },
+        )
+        assert response.status_code == 200, response.text
+        events = _events(response.text)
+        assert not [p for name, p in events if name == "tool_call_rejected"], events
+        [complete] = [p for name, p in events if name == "complete"]
+        [addition] = complete["diff_payload"]["additions"]
+        assert addition["node_type"] == "catalog_reader"
+        assert addition["settings"]["catalog_table_id"] == clean_id
+        assert addition["settings"]["catalog_full_table_name"] == f"{world.catalog}.sales.biggest-sales-city"
+        assert addition["settings"]["catalog_table_name"] == "biggest-sales-city"
+        # Tool reply carried the virtual table's predicted columns without running its producer.
+        tool_replies = [m.content for m in provider.calls[-1] if m.role == "tool"]
+        assert any("City" in r and "total_sales" in r for r in tool_replies)
+        [src] = [s for s in complete["sent"]["sources"] if s.get("id") == clean_id]
+        assert src["chosen"] is True and src["virtual"] is True
+    finally:
+        with get_db_context() as db:
+            db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == producer_id).delete()
+            db.query(CatalogTable).filter(CatalogTable.id.in_([clean_id, *blocked_ids])).delete()
+            db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
+            db.commit()

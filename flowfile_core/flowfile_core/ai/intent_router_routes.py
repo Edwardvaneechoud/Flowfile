@@ -136,6 +136,8 @@ class RouteRequest(BaseModel):
     send_values: bool | None = None
     has_flow: bool | None = None  # None: not said, as before
     sources_in_context: int = Field(default=0, ge=0)
+    files_in_context: int = Field(default=0, ge=0)
+    flow_output_available: bool = False
     page: PageContext | None = None  # the chat's own page shape; only the kinds of its refs reach the model
     selected_nodes: int = Field(default=0, ge=0)  # how many nodes are selected in the Designer, a count only
     steps_addable: bool | None = None  # whether the agent can add steps to the open flow here; None: not said
@@ -256,6 +258,8 @@ async def route_message(
         usage=usage,
         has_flow=body.has_flow,
         sources_in_context=body.sources_in_context,
+        files_in_context=body.files_in_context,
+        flow_output_available=body.flow_output_available and not sharing_enabled(),
         page_name=page.name,
         page_kinds=page_kinds,
         selected_nodes=body.selected_nodes,

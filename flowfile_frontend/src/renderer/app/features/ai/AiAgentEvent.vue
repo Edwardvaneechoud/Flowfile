@@ -39,14 +39,17 @@ const _num = (payload: Record<string, unknown>, key: string): number | null => {
   return typeof v === "number" ? v : null;
 };
 
-// Core opens a stopped run's rationale with "Stopped early: <why>."; that sentence leads. A run that
-// staged nothing sends the why beside the model's own words (`stopped_reason`), which show under it.
-const stoppedEarlyText = (rationale: string, ops: number, staged: string, reason = ""): string => {
-  const why =
-    /^Stopped early: [^]*?\.(?=\s|$)/.exec(rationale)?.[0] ??
-    (reason ? `Stopped early: ${reason}.` : "Stopped early.");
-  return ops === 0 ? why : `${why} ${staged.charAt(0).toUpperCase()}${staged.slice(1)}.`;
-};
+// Older runs carry the reason only in the first sentence of the rationale.
+const stopped = computed(
+  () => props.event.kind === "complete" && props.event.payload.stopped_early === true,
+);
+const stopReason = computed(() => {
+  const p = props.event.payload;
+  const reason =
+    _str(p, "stopped_reason") || /^Stopped early: (.+?)\.(?:\s|$)/.exec(_str(p, "rationale"))?.[1];
+  if (!reason) return "";
+  return reason.charAt(0).toUpperCase() + reason.slice(1).replace(/[.]$/, "") + ".";
+});
 
 // Strip the dotted MCP prefix so summaries read "filter" not
 // "flowfile.graph.add_filter", and "pick_upstream" not
@@ -265,10 +268,8 @@ const summary = computed<string>(() => {
       return "Agent aborted.";
     case "complete": {
       const ops = _num(p, "op_count") ?? 0;
-      const staged = `${ops} ${ops === 1 ? "op" : "ops"} staged for review`;
-      if (p.stopped_early === true) {
-        return stoppedEarlyText(_str(p, "rationale"), ops, staged, _str(p, "stopped_reason"));
-      }
+      const staged = `${ops} ${ops === 1 ? "change" : "changes"} ready for review`;
+      if (stopped.value) return ops ? `Build stopped early · ${staged}` : "Build stopped early";
       const applied = Array.isArray(p.applied) ? p.applied.length : 0;
       if (ops === 0 && applied > 0) {
         return `Agent finished: ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
@@ -281,7 +282,7 @@ const summary = computed<string>(() => {
         if (!said) return "Agent finished: nothing to stage.";
         return props.wordsShown ? "Nothing to stage." : "Nothing to stage. The model says:";
       }
-      return `Agent finished: ${staged}.`;
+      return staged;
     }
     case "info": {
       const msg = _str(p, "message");
@@ -359,7 +360,11 @@ const shows = computed<boolean>(
     v-if="!isHidden && shows"
     :class="[
       `ai-agent-event ai-agent-event--${event.kind}`,
-      { 'ai-agent-event--words': speaks, 'ai-agent-event--look': looksOnly },
+      {
+        'ai-agent-event--partial': stopped,
+        'ai-agent-event--words': speaks,
+        'ai-agent-event--look': looksOnly,
+      },
     ]"
   >
     <!-- Rationale-primary tool_step rendering. -->
@@ -405,11 +410,13 @@ const shows = computed<boolean>(
       class="ai-agent-event__markdown"
       v-html="thinkingHtml"
     />
-    <template v-else-if="closingWordsHtml">
+    <template v-else-if="stopped || closingWordsHtml">
+      <i v-if="stopped" class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
       <span v-if="summary" class="ai-agent-event__summary">{{ summary }}</span>
+      <p v-if="stopped && stopReason" class="ai-agent-event__reason">{{ stopReason }}</p>
       <span v-if="wordsLabel" class="ai-agent-event__words-label">{{ wordsLabel }}</span>
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="ai-agent-event__markdown" v-html="closingWordsHtml" />
+      <div v-if="closingWordsHtml" class="ai-agent-event__markdown" v-html="closingWordsHtml" />
     </template>
     <span v-else class="ai-agent-event__summary">{{ summary }}</span>
   </div>
@@ -476,8 +483,31 @@ const shows = computed<boolean>(
 }
 
 .ai-agent-event--complete {
-  color: var(--color-success, #1a7f37);
-  border-left-color: var(--color-success, #1a7f37);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  background: transparent;
+  border: 0;
+  padding: var(--spacing-1) 0;
+}
+
+.ai-agent-event--partial {
+  background: color-mix(in srgb, var(--color-warning-light) 55%, transparent);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--border-radius-lg);
+}
+
+.ai-agent-event--partial .fa-triangle-exclamation {
+  color: var(--color-warning-dark);
+  margin-right: var(--spacing-2);
+}
+
+.ai-agent-event--partial .ai-agent-event__summary {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.ai-agent-event__reason {
+  margin: var(--spacing-1) 0 0;
+  color: var(--color-text-secondary);
 }
 
 /* stage_advanced events render as faint trail markers between the

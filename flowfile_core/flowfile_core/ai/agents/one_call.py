@@ -37,7 +37,7 @@ read it, by the workspace check a read node makes (``flowfile_frame.native._canv
 
 Where sharing is off (read at the time of the call) a canvas may hold Read from Catalog steps: that catalog has no
 grants, so the lookup a reader cell makes skips none. Such a canvas is taken only when every table its readers read is
-a physical table of this catalog of which the semantic model keeps nothing from AI, and that can be told
+a table of this catalog (physical or virtual) of which the semantic model keeps nothing from AI, and that can be told
 (:func:`_catalog_reads_refusal`); a masked name in the prompt could otherwise come back into a node through the
 rewritten script. The reply may carry a catalog read only as the canvas has it or as one of the calls the message
 offers, argument for argument (:func:`check_catalog_reads`). The offered calls are the session's catalog tables
@@ -197,7 +197,8 @@ def offered_reads(tables: list[dict[str, Any]], *, include_samples: bool = True)
             continue
         call = f"ff.read_catalog_table({json.dumps(table['name'])}, namespace_full_name={json.dumps(table['schema'])})"
         offered[code_build._statement_key(ast.parse(call, mode="eval").body)] = int(table["id"])
-        lines.append(f"- `{call}`: {table['description']}" if table.get("description") else f"- `{call}`")
+        head = f"- `{call}` (virtual table)" if table.get("virtual") else f"- `{call}`"
+        lines.append(f"{head}: {table['description']}" if table.get("description") else head)
         more = f", … ({table['more']} more)" if table.get("more") else ""
         lines.append(f"  columns: {', '.join(f'{name} ({dtype})' for name, dtype in table['columns'])}{more}")
         samples = table.get("samples") if include_samples else None
@@ -286,7 +287,8 @@ def _catalog_reads_refusal(readers: list[Any]) -> str | None:
                 return None
             rows = {row.id: row for row in db.query(CatalogTable).filter(CatalogTable.id.in_(table_ids)).all()}
             if len(rows) != len(table_ids) or any(
-                row.table_type != "physical" or row.storage_format == KEPT_ELSEWHERE_FORMAT for row in rows.values()
+                row.table_type not in ("physical", "virtual") or row.storage_format == KEPT_ELSEWHERE_FORMAT
+                for row in rows.values()
             ):
                 return CANNOT_TELL
             catalog = CatalogService(SQLAlchemyCatalogRepository(db))
@@ -299,7 +301,11 @@ def _catalog_reads_refusal(readers: list[Any]) -> str | None:
                     same = settings.catalog_namespace_id == row.namespace_id
                 if not same or settings.catalog_table_name != row.name:
                     return CANNOT_TELL
-            if data_rule.withheld_for(db, sorted(table_ids)):
+            physical_ids = sorted(row.id for row in rows.values() if row.table_type == "physical")
+            virtual_ids = sorted(row.id for row in rows.values() if row.table_type == "virtual")
+            if (physical_ids and data_rule.withheld_for(db, physical_ids)) or (
+                virtual_ids and data_rule.virtual_tables_withheld(db, virtual_ids)
+            ):
                 return KEPT_BACK
     except Exception:
         logger.warning("one call: what the catalog reads keep from AI could not be read", exc_info=True)
@@ -595,7 +601,7 @@ def _admitted_read(settings: dict[str, Any], prepared: Prepared, session: sessio
         raise refusal from None
     if not node_policy.one_call_adds_catalog_read(reader):
         raise refusal
-    pinned = node_policy.catalog_read_check(reader, session.user_id)
+    pinned = node_policy.catalog_read_check(reader, session.user_id, virtual=True)
     if pinned is None or pinned.catalog_table_id not in set(prepared.offered.values()):
         raise refusal
     return pinned.model_dump(mode="json")

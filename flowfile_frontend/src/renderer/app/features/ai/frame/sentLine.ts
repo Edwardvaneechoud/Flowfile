@@ -34,13 +34,16 @@ export interface SentSourceSummary {
   used?: string[];
   /** A failed step's error text went whole. */
   error?: boolean;
-  /** A catalog table's id, on a table the chat listed from the catalog or read from the page. */
+  /** A catalog table's id, on a table the chat listed from the catalog or read from the page; a
+   * registered flow's id on a flow the catalog listed. */
   id?: number;
   /** A table the chat was given as one it was about, drawn as a pill also when the catalog listed it
    * (`offered`); a reply's own only when `named` or `chosen`. */
   followed?: boolean;
   /** A `followed` table the reply names by its full name. */
   named?: boolean;
+  /** A virtual table, which a written reply can describe and an answer card says it cannot read. */
+  virtual?: boolean;
 }
 
 /** The facts about the data a request used: a table's description and what its semantic model holds. */
@@ -203,7 +206,11 @@ function looked(sent: Sent): string {
   const pickedNames = picked.map((s) => s.name);
   const chosen = picked.map((s) => itemName(s.kind, s.name, pickedNames));
   const where = first ? `, ${first}` : "";
-  const looked = `Looked at ${plural(offered.length, "table")}${where}`;
+  // the catalog's menu holds tables and, since it lists them, registered flows
+  const flows = offered.filter((s) => s.kind === "flow").length;
+  const tables = offered.length - flows;
+  const counted = [tables ? plural(tables, "table") : "", flows ? plural(flows, "flow") : ""];
+  const looked = `Looked at ${counted.filter(Boolean).join(" and ")}${where}`;
   return chosen.length > 0 ? `${looked}; chose ${andList(chosen)}.` : `${looked}.`;
 }
 

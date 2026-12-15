@@ -161,7 +161,7 @@ async def answer(provider: Any, request: ProfileRequest, *, user: Any, profiled:
     planned = _Plan()
     result = await asyncio.to_thread(sandbox.run, f"{ask.IMPORT}\n{source.line}\n", user.id, rows=1, plan=planned)
     if result.rows is None or result.rows.height != 1 or planned.schema is None:
-        unread = "worker_unreachable" if result.unreachable else "source_unreadable"
+        unread = ask._unread_reason(result)
         return p.abstain("timeout" if result.stopped else unread, result.refusal or result.error)
     row = result.rows.row(0, named=True)
     withheld = await asyncio.to_thread(ask.withheld_columns, [t.id for t in tables])

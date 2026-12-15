@@ -647,3 +647,120 @@ def test_a_run_that_only_adds_steps_with_a_step_selected_takes_one_call_and_name
     [addition] = staged["additions"]
     assert addition["insertion_context"]["upstream_node_ids"] == [2]
     assert not (staged["deletions"] or staged["modifications"] or staged["connections_removed"])
+
+
+def test_one_call_reads_and_builds_on_a_listed_virtual_table_without_running_its_producer(
+    client, opened, monkeypatch, world
+):
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable, CatalogTableReadLink, FlowRegistration
+    from flowfile_core.flowfile.flow_graph import catalog_resolution
+
+    with get_db_context() as db:
+        view = CatalogTable(
+            name="biggest-sales-city",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "City", "dtype": "String"}, {"name": "total_sales", "dtype": "Float64"}]),
+            table_type="virtual",
+            is_optimized=True,
+            column_count=2,
+        )
+        producer = FlowRegistration(
+            name="restricted_view_producer",
+            flow_path="/tmp/restricted_view_producer.yaml",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+        )
+        db.add_all([view, producer])
+        db.flush()
+        db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=producer.id))
+        restricted_view = CatalogTable(
+            name="restricted_orders_view",
+            namespace_id=world.sales_id,
+            owner_id=_USER.id,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "region", "dtype": "String"}]),
+            table_type="virtual",
+            producer_registration_id=producer.id,
+            column_count=1,
+        )
+        db.add(restricted_view)
+        db.commit()
+        view_id, restricted_view_id, producer_id = view.id, restricted_view.id, producer.id
+
+    try:
+        from flowfile_core.flowfile.flow_graph.builders import catalog as catalog_builder
+
+        def _fail_resolve(*_a, **_kw):
+            raise AssertionError("virtual table producer must not run during one-call planning")
+
+        monkeypatch.setattr(catalog_resolution, "_resolve_virtual_table", _fail_resolve)
+        monkeypatch.setattr(catalog_builder, "_resolve_virtual_table", _fail_resolve)
+
+        # 1. Empty flow: add virtual table and sort on its column in one call.
+        opened(FlowGraph(flow_settings=_settings(), name="empty"))
+        call = f'ff.read_catalog_table("biggest-sales-city", namespace_full_name="{world.catalog}.sales")'
+        script = (
+            f"```python\nimport flowfile as ff\ncities = {call}\n"
+            'top = cities.sort("total_sales", descending=True)\n```'
+        )
+        provider = _Scripted(_STRONG, lambda _messages: script)
+
+        events = _start(
+            client,
+            monkeypatch,
+            provider,
+            send_values=True,
+            prompt="Can you add biggest-sales-city to a flow and sort by total_sales?",
+        )
+        staged = _staged(events)
+        assert len(provider.calls) == 1 and f"`{call}` (virtual table)" in provider.calls[0][0][-1].content
+        additions = {a["node_type"]: a for a in staged["additions"]}
+        assert sorted(additions) == ["catalog_reader", "sort"]
+        reader = additions["catalog_reader"]["settings"]
+        assert reader["catalog_table_id"] == view_id
+        assert reader["catalog_full_table_name"] == f"{world.catalog}.sales.biggest-sales-city"
+
+        accepted = client.post(f"/ai/diff/{staged['diff_id']}/accept", json={"flow_id": _FLOW_ID})
+        assert accepted.status_code == 200, accepted.text
+
+        # 2. Existing flow holding a clean virtual table reader: follow-up edit also succeeds in one call.
+        provider2 = _Scripted(_STRONG, _editing(lambda b: f"{b}\nfirst_five = top.head(5)"))
+        events2 = _start(client, monkeypatch, provider2, send_values=True, prompt="Keep only the top 5")
+        staged2 = _staged(events2)
+        assert _closing(events2)["path"] == "one_call"
+        assert [a["node_type"] for a in staged2["additions"]] == ["sample"]
+
+        # 3. Existing flow holding a virtual table derived from a restricted table falls back with KEPT_BACK.
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        restricted_flow = FlowGraph(flow_settings=_settings(), name="restricted_virtual")
+        restricted_flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(
+                flow_id=_FLOW_ID,
+                node_id=1,
+                catalog_table_id=restricted_view_id,
+                catalog_table_name="restricted_orders_view",
+                catalog_namespace_id=world.sales_id,
+                catalog_full_table_name=f"{world.catalog}.sales.restricted_orders_view",
+            )
+        )
+        opened(restricted_flow)
+        session = sessions.AgentSession(
+            flow_id=_FLOW_ID,
+            user_id=_USER.id,
+            user_prompt="keep the west",
+            send_values=True,
+            provider_name="openai",
+            snapshot=sessions.capture_graph_snapshot(restricted_flow),
+        )
+        with pytest.raises(one_call.FallBack) as fell_back:
+            one_call.prepare(restricted_flow, session)
+        assert fell_back.value.reason == one_call.KEPT_BACK
+    finally:
+        with get_db_context() as db:
+            db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == producer_id).delete()
+            db.query(CatalogTable).filter(CatalogTable.id.in_([view_id, restricted_view_id])).delete()
+            db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
+            db.commit()

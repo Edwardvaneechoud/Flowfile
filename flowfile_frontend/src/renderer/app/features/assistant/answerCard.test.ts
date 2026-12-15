@@ -287,6 +287,7 @@ describe("decidedByReply", () => {
       "worker_unreachable",
       "source_unreadable",
       "kept_from_ai",
+      "virtual_table",
       "model_unavailable",
       "timeout",
     ]) {

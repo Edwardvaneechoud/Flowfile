@@ -179,14 +179,10 @@ def _chat_mode_footer_override(
     if chat_mode != "chat" or provider_name == LOCAL_PROVIDER_ID:
         return None
     return (
-        "MODE OVERRIDE — user is in CHAT-ONLY mode. The assist.md "
-        "footer mentions 'do it' / 'implement' as auto-switch words; "
-        "those WILL NOT WORK in chat-only mode (no auto-promotion is "
-        "running). When you reply to any 'add this node' / 'do X' "
-        "request, REPLACE the footer with this exact 2-line block:\n"
-        "> \"Chat mode can't change the flow. Switch the chat to "
-        "**agent** mode (toggle at the bottom of the drawer) and ask "
-        "again — I'll stage the steps for you there.\""
+        "MODE OVERRIDE — the user selected Ask (CHAT-ONLY mode). Ignore all earlier footer instructions. "
+        "Answer questions directly, without a footer. For a requested edit, briefly explain the steps "
+        "and say they can select Auto and describe the change to review it. Never claim to have edited "
+        "the flow, offer to do it here, or mention agent mode or a toggle."
     )
 
 
@@ -441,7 +437,7 @@ def _build_chat_messages(
             product,
             catalog_rule,
             follow_rule,
-            _no_flow_ending(page_rule, is_local),
+            _no_flow_ending(page_rule, is_local, ask_only=body.chat_mode == "chat"),
         )
         system_prompt = "\n\n".join(part for part in parts if part)
         messages = [
@@ -460,13 +456,19 @@ def _build_chat_messages(
     return messages, sent, catalog
 
 
-def _no_flow_ending(page_rule: str, is_local: bool) -> str:
-    """How a reply ends in a chat with no flow, joined last: where an ask can be made (sharing off, read per call) and
-    the model is not the on-device one, an offer to build what it describes as a new flow; else, when ``chat_page.md``
-    stands in for ``chat_no_flow.md``, that file's own ending; else nothing, as ``chat_no_flow.md`` says it."""
-    if not sharing_enabled() and not is_local:
+def _no_flow_ending(page_rule: str, is_local: bool, *, ask_only: bool) -> str:
+    """Only Auto can open a draft. Keep the read-only ending on other paths."""
+    can_draft = not sharing_enabled() and not is_local
+    if can_draft and not ask_only:
         return _load_prompt("chat_no_flow_build")
-    return _load_prompt("chat_no_flow_ending") if page_rule else ""
+    ending = _load_prompt("chat_no_flow_ending") if page_rule else ""
+    if can_draft and ask_only:
+        return ending + (
+            "\nThe user selected Ask. Never offer to build a flow here. For an explicit build request, "
+            "explain the steps briefly and say they can select Auto and describe the change to "
+            "create a draft for review."
+        )
+    return ending
 
 
 def _chat_request(body: ChatStreamRequest) -> dict:

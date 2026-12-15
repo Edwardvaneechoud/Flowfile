@@ -679,6 +679,24 @@ const _baseAgentSession = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("useAiAgentStore - reattach", () => {
+  it.each(["completed", "awaiting_user_input"])(
+    "resumes a %s session only for the same flow and execution policy",
+    async (status) => {
+      const store = useAiAgentStore();
+      mockSymbols.getAgentSession.mockResolvedValueOnce(
+        _baseAgentSession({ status, surface: "agent_live" }),
+      );
+      await store.refreshState("sess-reattach");
+      expect(store.sessionForFollowup(1, "agent_live")).toBe("sess-reattach");
+      expect(store.sessionForFollowup(1, "agent_staged")).toBeNull();
+      expect(store.sessionForFollowup(2, "agent_live")).toBeNull();
+      store.currentSurface = "agent_staged";
+      expect(store.sessionForFollowup(1, "agent_live")).toBeNull();
+      store.currentSurface = null;
+      expect(store.sessionForFollowup(1, "agent_staged")).toBeNull();
+    },
+  );
+
   it("no-ops when currentSessionId is null", async () => {
     const store = useAiAgentStore();
     expect(store.currentSessionId).toBeNull();
@@ -875,13 +893,18 @@ describe("useAiAgentStore - followup re-entry", () => {
     const store = useAiAgentStore();
     // The run started with the switch on; the person turned it off before this turn.
     mockSymbols.aiSettings.sendsData = false;
-    await store.resumeAfterMessage("sess-m", "filter on region");
+    await store.resumeAfterMessage("sess-m", "filter on region", {
+      selected_node_ids: [4],
+      table_ids: [9],
+    });
 
     const [sid, body] = mockSymbols.streamAgentFollowup.mock.calls[0];
     expect(sid).toBe("sess-m");
     expect(body).toEqual({
       action: "user_message",
       message: "filter on region",
+      selected_node_ids: [4],
+      table_ids: [9],
       send_values: false,
     });
     expect(store.status).toBe("completed");

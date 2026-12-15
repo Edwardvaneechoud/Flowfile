@@ -18,15 +18,20 @@ import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-as
 import type { AiVerdict } from "../../api/ai.api";
 import authService from "../../services/auth.service";
 import { MAX_AI_SOURCES, tableIdsQuery } from "../../views/DashboardsView/aiSourceScope";
-import { tablePageLocation } from "../../views/CatalogView/semantic/semanticFormat";
+import {
+  flowPageLocation,
+  tablePageLocation,
+} from "../../views/CatalogView/semantic/semanticFormat";
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import {
+  catalogFlows,
   catalogTables,
   dashboardPrompt,
   dashboardTables,
   offersNewFlow,
+  type CatalogFlowRow,
   type CatalogTableRow,
 } from "./catalogTables";
 import AiResultFrame from "./frame/AiResultFrame.vue";
@@ -96,6 +101,7 @@ const canHand = computed(
     !props.message.error &&
     props.message.agentRunAt === undefined &&
     !!props.message.content.trim() &&
+    aiStore.matchesReply(props.message) &&
     aiStore.handsToAgent,
 );
 
@@ -113,6 +119,7 @@ const canBuildNewFlow = computed(
     !canHand.value &&
     !props.answering &&
     props.message.agentRunAt === undefined &&
+    aiStore.matchesReply(props.message) &&
     aiStore.handsToNewFlow &&
     offersNewFlow(props.message.content),
 );
@@ -131,6 +138,13 @@ const addTable = (table: CatalogTableRow): void => {
 };
 const openTable = (table: CatalogTableRow): void => {
   void router.push(tablePageLocation(table.id));
+};
+// The registered flows a catalog reply named, each with Open.
+const flowRows = computed<CatalogFlowRow[]>(() =>
+  settled.value ? catalogFlows(props.message.sent) : [],
+);
+const openCatalogFlow = (flow: CatalogFlowRow): void => {
+  void router.push(flowPageLocation(flow.id));
 };
 
 // Under a reply to a message that asked for a dashboard, where the AI dashboard builder is offered.
@@ -258,6 +272,7 @@ const timeTooltip = computed<string>(() => {
         isAssistant
           ? {
               state: frameState,
+              compact: true,
               error: message.error ?? null,
               model: message.answeredBy ?? null,
               sent,
@@ -353,11 +368,33 @@ const timeTooltip = computed<string>(() => {
           <span>Build a dashboard with AI</span>
         </button>
       </div>
-      <template v-if="catalogRows.length > 0" #after>
-        <ul class="ai-message__tables" data-testid="chat-catalog-tables">
+      <template v-if="catalogRows.length > 0 || flowRows.length > 0" #after>
+        <ul v-if="flowRows.length > 0" class="ai-message__tables" data-testid="chat-catalog-flows">
+          <li v-for="flow in flowRows" :key="flow.id" class="ai-message__table">
+            <i class="fa-solid fa-diagram-project ai-message__table-icon" aria-hidden="true"></i>
+            <span class="ai-message__table-name" :title="flow.name">{{ flow.name }}</span>
+            <button
+              type="button"
+              class="ai-message__table-btn"
+              data-testid="chat-catalog-flow-open"
+              @click="openCatalogFlow(flow)"
+            >
+              Open
+            </button>
+          </li>
+        </ul>
+        <ul
+          v-if="catalogRows.length > 0"
+          class="ai-message__tables"
+          data-testid="chat-catalog-tables"
+        >
           <li v-for="table in catalogRows" :key="table.id" class="ai-message__table">
             <i class="fa-solid fa-table ai-message__table-icon" aria-hidden="true"></i>
-            <span class="ai-message__table-name" :title="table.name">{{ table.label }}</span>
+            <span
+              class="ai-message__table-name"
+              :title="table.virtual ? `${table.name} (a virtual table)` : table.name"
+              >{{ table.label }}{{ table.virtual ? " (virtual)" : "" }}</span
+            >
             <button
               v-if="canAddTables"
               type="button"
@@ -579,6 +616,7 @@ const timeTooltip = computed<string>(() => {
 }
 
 .ai-message__tables {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -593,6 +631,23 @@ const timeTooltip = computed<string>(() => {
   align-items: center;
   gap: 8px;
   font-size: 12px;
+}
+
+@container (max-width: 330px) {
+  .ai-message__table {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    justify-items: start;
+  }
+
+  .ai-message__table .ai-message__table-name {
+    grid-column: 2 / -1;
+    max-width: 100%;
+  }
+
+  .ai-message__table-btn:first-of-type {
+    grid-column: 2;
+  }
 }
 
 .ai-message__table-icon {

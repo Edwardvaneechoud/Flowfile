@@ -60,6 +60,33 @@ describe("AiAgentRun's closing line", () => {
     expect(text(el).split("df = flowfile_ctx.read_input()").length - 1).toBe(1);
   });
 
+  it("keeps a partial proposal visible and puts retry history inside the collapsed log", async () => {
+    const el = await mountIn(AiAgentRun, {
+      props: {
+        events: [
+          { kind: "retry", payload: { attempt: 1, max: 3 }, at: 100 },
+          {
+            kind: "complete",
+            payload: {
+              stopped_early: true,
+              op_count: 1,
+              stopped_reason: "the last step failed validation",
+            },
+            at: 200,
+          },
+        ],
+      },
+      pinia: createPinia(),
+    });
+    const status = el.querySelector(".ai-agent-event--partial");
+    expect(text(status)).toContain("Build stopped early · 1 change ready for review");
+    expect(text(status)).toContain("The last step failed validation.");
+    const log = el.querySelector("details.ai-frame__meta");
+    expect(log?.hasAttribute("open")).toBe(false);
+    expect(log?.contains(status)).toBe(false);
+    expect(text(log)).toContain("Retrying step");
+  });
+
   it("adds the model's words when nothing showed them, and says so plainly with none", async () => {
     const silent = await mountIn(AiAgentRun, {
       props: { events: [{ kind: "started", payload: {}, at: 100 }, ended(WORDS)] },

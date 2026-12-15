@@ -369,7 +369,7 @@ async def test_the_router_waits_longer_until_the_provider_has_answered_once(monk
     await classify_intent("what is a join?", provider=provider)
 
     assert (cold, after_a_timeout) == (intent_router.COLD_START_TIMEOUT_SECONDS, 20.0)
-    assert intent_router.time_limit(provider) == intent_router.DEFAULT_TIMEOUT_SECONDS == 5.0
+    assert intent_router.time_limit(provider) == intent_router.DEFAULT_TIMEOUT_SECONDS == 10.0
     assert intent_router.time_limit(on_device) == intent_router.ON_DEVICE_TIMEOUT_SECONDS == 30.0
 
 
@@ -615,3 +615,10 @@ def test_intent_classifier_surface_in_lockstep_across_providers() -> None:
     cmd_k_budget = ctx_budget.surface_budget("cmd_k")
     assert classifier_budget[0] <= cmd_k_budget[0]
     assert classifier_budget[1] <= cmd_k_budget[1]
+
+
+def test_conversation_rule_covers_follow_ups_pointing_at_a_named_table() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    assert "named or described particular tables" in prompt
+    assert 'user: "How many rows does this table have?"' in prompt
+    assert 'user: "Can you add it to a flow?"' in prompt

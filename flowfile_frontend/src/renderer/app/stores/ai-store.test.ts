@@ -53,11 +53,12 @@ const mockSymbols = vi.hoisted(() => {
       async (): Promise<Array<{ flow_id: number; name?: string; display_name?: string }>> => [],
     ),
     createFlow: vi.fn(async () => 42),
+    closeFlow: vi.fn<(id: number) => Promise<void>>().mockResolvedValue(undefined),
     nodeData: vi.fn(async (): Promise<Record<string, unknown> | null> => null),
     flowStoreState: {
       flowId: 1 as number | null,
       vueFlowInstance: null as unknown,
-      setFlowId: vi.fn(),
+      setFlowId: vi.fn<(id: number) => void>(),
     },
     flowSyncState: {
       rekeyedTo: null as { from: number; to: number } | null,
@@ -168,6 +169,7 @@ vi.mock("../api/flow.api", () => ({
     getFlowData: mockSymbols.flowData,
     getAllFlows: mockSymbols.allFlows,
     createFlow: mockSymbols.createFlow,
+    closeFlow: mockSymbols.closeFlow,
   },
 }));
 
@@ -283,7 +285,10 @@ beforeEach(() => {
   mockSymbols.flowData.mockResolvedValue({ node_inputs: [] });
   mockSymbols.createFlow.mockReset();
   mockSymbols.createFlow.mockResolvedValue(42);
-  mockSymbols.flowStoreState.setFlowId.mockReset();
+  mockSymbols.flowStoreState.setFlowId.mockReset().mockImplementation((id) => {
+    mockSymbols.flowStoreState.flowId = id;
+  });
+  mockSymbols.closeFlow.mockClear();
   mockSymbols.persistAiState.mockReset();
   mockSymbols.nodeData.mockReset();
   mockSymbols.nodeData.mockResolvedValue(null);
@@ -324,6 +329,181 @@ const _withProvider = (): ReturnType<typeof useAiStore> => {
   store.setPageContext(FLOW_CONTEXT);
   return store;
 };
+
+describe("assistant send context and cancellation", () => {
+  const agent = { verdict: "agent", reason: "a change", follow: false };
+  const table = { key: "picked:table:7", id: 7, label: "customers" };
+  const file = { name: "test.csv", path: "/uploads/test.csv" };
+
+  beforeEach(() => {
+    mockSymbols.desktop.on = true;
+  });
+
+  it("counts files without naming them to the router and pins sources in an existing flow", async () => {
+    const store = _withProvider();
+    const sources = useAssistantAskStore();
+    sources.addTable(table);
+    sources.files = [file];
+    mockSymbols.routeMessage.mockResolvedValue(agent);
+    await store.sendMessage("Join the attached sources");
+    const route = mockSymbols.routeMessage.mock.calls[0][0];
+    expect(route).toMatchObject({ sources_in_context: 2, files_in_context: 1 });
+    expect(JSON.stringify(route)).not.toContain(file.name);
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({
+      flow_id: 1,
+      table_ids: [7],
+      prompt: expect.stringContaining(file.path),
+      asked: "Join the attached sources",
+    });
+  });
+
+  it("uses the read-only ask for an explicit source when classification times out", async () => {
+    const store = _withProvider();
+    useAssistantAskStore().files = [file];
+    mockSymbols.routeMessage.mockResolvedValue({ kind: "chat", verdict: "chat", confidence: 0 });
+    mockSymbols.assistantAsk.mockRejectedValue(new Error("offline"));
+    await store.sendMessage("How many customers?");
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      files: [file.path],
+      find_tables: false,
+    });
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(store.streamingState).toBe("error");
+  });
+
+  it.each(["flow", "selection", "table", "file"])(
+    "stops a routed build after a change of %s",
+    async (change) => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(agent);
+      const send = store.sendMessage("Change this step");
+      if (change === "flow") store.setPageContext([{ ...FLOW_CONTEXT[0], flowId: 2 }]);
+      if (change === "selection")
+        store.setPageContext([
+          ...FLOW_CONTEXT,
+          { kind: "nodes", key: "nodes:1:4", label: "Filter", flowId: 1, nodeIds: [4] },
+        ]);
+      if (change === "table") useAssistantAskStore().addTable(table);
+      if (change === "file") useAssistantAskStore().files = [file];
+      await send;
+      expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+      expect(store.messages).toEqual([]);
+      expect(store.streamError).toContain("send again");
+    },
+  );
+
+  it("keeps a written reply and its table tied to the original flow", async () => {
+    const store = _withProvider();
+    const sources = useAssistantAskStore();
+    sources.addTable(table);
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk("Add a join");
+      handlers.onDone("stop");
+    });
+    await store.sendMessage("How would I join these?");
+    const reply = store.messages[1];
+    sources.removeTable(table.key);
+    sources.files = [file];
+    expect(store.matchesReply(reply)).toBe(false);
+    sources.files = [];
+    sources.addTable({ key: "picked:table:8", id: 8, label: "orders" });
+    expect(store.matchesReply(reply)).toBe(false);
+    sources.removeTable("picked:table:8");
+    store.setPageContext([{ ...FLOW_CONTEXT[0], flowId: 2 }]);
+    await store.handToAgent(reply.id);
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    store.setPageContext(FLOW_CONTEXT);
+    await store.handToAgent(reply.id);
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({
+      flow_id: 1,
+      table_ids: [7],
+    });
+  });
+
+  it("closes a cancelled draft before navigation or agent startup", async () => {
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValue(agent);
+    let resolve!: (id: number) => void;
+    mockSymbols.createFlow.mockReturnValue(
+      new Promise<number>((done) => {
+        resolve = done;
+      }),
+    );
+    const send = store.sendMessage("Build a flow");
+    await vi.waitFor(() => expect(mockSymbols.createFlow).toHaveBeenCalledOnce());
+    store.abortStream();
+    resolve(77);
+    await send;
+    expect(mockSymbols.closeFlow).toHaveBeenCalledWith(77);
+    expect(mockSymbols.flowStoreState.setFlowId).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(store.isStreaming).toBe(false);
+  });
+
+  it("aborts Simple build and ignores a late result while the next send is running", async () => {
+    const store = _withProvider();
+    mockSymbols.generateFlow.mockResolvedValue({
+      diffId: "late",
+      warnings: [],
+      opCount: 2,
+      answer: null,
+    });
+    const first = store.generateFlowFromComposer("build a flow");
+    const signal = mockSymbols.generateFlow.mock.lastCall?.at(-1);
+    store.abortStream();
+    expect(signal.aborted).toBe(true);
+    let finish!: () => void;
+    mockSymbols.streamChat.mockImplementation(
+      () =>
+        new Promise<void>((done) => {
+          finish = done;
+        }),
+    );
+    const next = store.sendMessage("Explain this");
+    await first;
+    expect(store.messages[1].content).toBe("[cancelled]");
+    expect(store.messages[1].buildDiffId).toBeUndefined();
+    await vi.waitFor(() => expect(mockSymbols.streamChat).toHaveBeenCalledOnce());
+    expect(store.isStreaming).toBe(true);
+    finish();
+    await next;
+  });
+
+  it("checks each destination's limit before creating a draft or sending a request", async () => {
+    const store = _withProvider();
+    store.setPageContext([]);
+    await store.sendMessage("a".repeat(10001));
+    expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
+    expect(store.streamError).toContain("10000");
+    mockSymbols.routeMessage.mockResolvedValueOnce(agent);
+    await store.sendMessage("b".repeat(5001));
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(store.streamError).toContain("5000");
+    mockSymbols.routeMessage.mockResolvedValueOnce({ verdict: "ask", profile: false });
+    await store.sendMessage("q".repeat(2001));
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(store.streamError).toContain("2000");
+    expect(store.messages).toEqual([]);
+  });
+
+  it("checks build prerequisites and counts attached paths in the Agent limit", () => {
+    const store = _withProvider();
+    store.setMode("agent");
+    store.setPageContext([]);
+    expect(store.validateComposer("Add a sort")).toBe(false);
+    expect(store.streamError).toContain("Designer");
+    store.setPageContext(FLOW_CONTEXT);
+    expect(store.validateComposer("a".repeat(5000))).toBe(true);
+    useAssistantAskStore().files = [file];
+    expect(store.validateComposer("a".repeat(5000))).toBe(false);
+    store.setMode("simple");
+    useAssistantAskStore().addTable(table);
+    expect(store.validateComposer("Add a join")).toBe(false);
+    expect(store.streamError).toContain("Switch to Auto to build");
+  });
+});
 
 describe("useAiStore - sendMessage with mode", () => {
   it("promotes to agent when verdict='agent'", async () => {
@@ -1210,12 +1390,11 @@ describe("useAiStore - a data question asks the data", () => {
     expect(JSON.stringify(mockSymbols.streamChat.mock.calls[0][0].page)).not.toMatch(/CANARY/);
   });
 
-  it("in Chat mode tells the router how many nodes are selected and the finder which flow is open, never from a removed chip", async () => {
+  it("in Chat mode tells the router how many nodes are selected and asks the user to narrow a multiple selection", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
     mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
     const store = _withProvider();
-    // in Auto-agent a question about the data in a flow adds steps instead
     store.setMode("chat");
     const nodes = {
       kind: "nodes" as const,
@@ -1226,25 +1405,21 @@ describe("useAiStore - a data question asks the data", () => {
     };
     store.setPageContext([...FLOW_CONTEXT, nodes]);
 
-    // In the Designer with no table and no file: the finder looks at this flow's tables first.
     mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
     await store.sendMessage("top 10 customers");
     const routed = mockSymbols.routeMessage.mock.calls[0][0];
     expect(routed.selected_nodes).toBe(2);
     expect(JSON.stringify(routed)).not.toMatch(/NODECANARY|4101|5202/);
-    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
-      table_ids: [],
-      find_tables: true,
-      near: { namespace_id: null, dashboard_id: null, flow_id: 1 },
-    });
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(store.streamError).toContain("Select one step");
 
     // Both chips removed: no nodes counted and nothing to look near.
     store.setPageContext([]);
     mockSymbols.routeMessage.mockResolvedValueOnce(route("ask"));
     await store.sendMessage("top 10 customers");
     expect(mockSymbols.routeMessage.mock.calls[1][0].selected_nodes).toBe(0);
-    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({ find_tables: true });
-    expect(mockSymbols.assistantAsk.mock.calls[1][0]).not.toHaveProperty("near");
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({ find_tables: true });
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).not.toHaveProperty("near");
   });
 
   // A written reply about the page's tables 7 and 9, which also looked through a menu holding 11.
@@ -1296,6 +1471,25 @@ describe("useAiStore - a data question asks the data", () => {
     ]);
   });
 
+  it("asks a follow-up over a virtual table of the reply above too, so the card can say it reads none", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
+    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
+    const store = _withProvider();
+    store.setPageContext([]);
+    const trail = replyAboutTables();
+    trail[1].sent!.sources[1] = { ...trail[1].sent!.sources[1], virtual: true };
+    store.messages = trail;
+    expect(store.followChips.map((c) => c.key)).toEqual(["follow:table:7", "follow:table:9"]);
+
+    mockSymbols.routeMessage.mockResolvedValueOnce(route("ask", true));
+    await store.sendMessage("How many records join?");
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      table_ids: [7, 9],
+      find_tables: false,
+    });
+  });
+
   it("reads the tables of the reply above for a follow-up, and finds tables for a new question", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
@@ -1327,9 +1521,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("opens a new draft flow and starts the staged agent over the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const push = vi.fn(async () => undefined);
     const app = createApp({});
-    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
     app.provide(routerKey, { push } as never);
     const pinia = createPinia();
     app.use(pinia);
@@ -1376,9 +1573,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("opens a new draft flow without prior tables or chat turns for a standalone build request", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const push = vi.fn(async () => undefined);
     const app = createApp({});
-    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
     app.provide(routerKey, { push } as never);
     const pinia = createPinia();
     app.use(pinia);
@@ -1407,6 +1607,48 @@ describe("useAiStore - a data question asks the data", () => {
     expect(startArg).not.toHaveProperty("table_ids");
   });
 
+  it("opens a new draft flow carrying a preceding virtual-table card's table id on a follow-up build", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const app = createApp({});
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    const askStore = useAssistantAskStore();
+    store.setPageContext([]);
+    askStore.tasks["vt-1"] = {
+      id: "vt-1",
+      kind: "ask",
+      status: "done",
+      outcome: "abstain",
+      reason: "virtual_table",
+      question: "How many rows does this table have?",
+      tables: [{ table_id: 9, name: "Samples.liquor-sales.biggest-sales-city" }],
+    } as never;
+    store.messages = [
+      { id: 1, role: "user", content: "How many rows does this table have?", createdAt: 1 },
+      { id: 2, role: "assistant", content: "", createdAt: 2, askTaskId: "vt-1" },
+    ];
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+    await store.sendMessage("Can you add it to a flow?");
+
+    expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
+    expect(mockSymbols.agentStoreStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        flow_id: 42,
+        table_ids: [9],
+      }),
+    );
+  });
+
   it("never swaps an open Designer flow for a new draft when its flow chip was removed: the build is a card", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
@@ -1429,6 +1671,24 @@ describe("useAiStore - a data question asks the data", () => {
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
     expect(mockSymbols.streamChat).not.toHaveBeenCalled();
     expect(mockSymbols.assistantAsk.mock.calls[0][0].question).toBe("Clean the data");
+  });
+
+  it("keeps an explicit build request read-only in Ask with no open flow", async () => {
+    mockSymbols.desktop.on = true;
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.setMode("chat");
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", false), kind: "build" });
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk?.("First, add a filter.");
+      handlers.onDone?.("stop");
+    });
+    await store.sendMessage("Build a flow that filters customers");
+    expect(store.handsToNewFlow).toBe(false);
+    expect(mockSymbols.streamChat.mock.calls[0][0].chat_mode).toBe("chat");
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
   });
 
   it("answers a build with no flow as a card on the on-device model, where no agent runs", async () => {
@@ -1531,12 +1791,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("handToNewFlow opens a draft flow and starts the staged agent with the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(77);
-    const push = vi.fn(async () => undefined);
     const app = createApp({});
-    app.provide(routeLocationKey, {
-      fullPath: "/main/dashboards/1",
-      name: "dashboard-edit",
-    } as never);
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
     app.provide(routerKey, { push } as never);
     const pinia = createPinia();
     app.use(pinia);
@@ -2151,6 +2411,8 @@ describe("useAiStore - Simple build in code mode", () => {
       "qwen3.5-4b",
       "code",
       true,
+      undefined,
+      expect.any(AbortSignal),
     );
     const reply = store.messages[store.messages.length - 1];
     expect(reply.buildDiffId).toBe("diff-2");
@@ -2179,6 +2441,8 @@ describe("useAiStore - Simple build in code mode", () => {
       "qwen3.5-4b",
       "simple",
       true,
+      undefined,
+      expect.any(AbortSignal),
     );
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(mockSymbols.persistAiSettings).toHaveBeenCalledWith(
@@ -2392,7 +2656,7 @@ describe("useAiStore - one conversation across pages, flow tabs, Save As and clo
   });
 });
 
-describe("useAiStore - in a flow a question about the data adds the steps", () => {
+describe("useAiStore - asking about flow data", () => {
   const dataRoute = (opts: { verdict?: "ask" | "chat"; follow?: boolean } = {}) => ({
     verdict: opts.verdict ?? "ask",
     kind: "data",
@@ -2419,14 +2683,25 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     mockSymbols.agentStoreStart.mockResolvedValue(undefined);
     const store = _withProvider();
     useAiSettingsStore().setSelectedAgentSurface("agent_live");
+    // a selected step does not turn the question into a card over its output
+    store.setPageContext([
+      ...FLOW_CONTEXT,
+      { kind: "nodes", key: "nodes", label: "Filter", flowId: 1, nodeIds: [7] },
+    ]);
 
     mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute());
     await store.sendMessage("How many currencies are there?");
 
+    expect(mockSymbols.routeMessage.mock.calls[0][0]).not.toHaveProperty("flow_output_available");
     expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
     expect(mockSymbols.streamChat).not.toHaveBeenCalled();
     const started = mockSymbols.agentStoreStart.mock.calls[0][0];
-    expect(started).toMatchObject({ flow_id: 1, surface: "agent_staged", adds_only: true });
+    expect(started).toMatchObject({
+      flow_id: 1,
+      surface: "agent_staged",
+      adds_only: true,
+      selected_node_ids: [7],
+    });
     expect(started.prompt).toBe(`How many currencies are there?\n\n${DATA_QUESTION_NOTE}`);
     expect(store.messages.find((m) => m.role === "user")?.dataQuestion).toBe(true);
     expect(store.promotionBanner).toMatchObject({ message: "How many currencies are there?" });
@@ -2441,13 +2716,51 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     expect(mockSymbols.streamChat).not.toHaveBeenCalled();
   });
 
-  it("answers from the data after Keep this as chat on a desktop, and in writing on a server", async () => {
+  it("in Ask mode asks the selected output directly and follows it until the selection changes", async () => {
+    mockSymbols.desktop.on = true;
+    const store = _withProvider();
+    store.setMode("chat");
+    mockSymbols.assistantAsk.mockResolvedValue({ id: "step", status: "queued" });
+    mockSymbols.assistantTask.mockResolvedValue({
+      ...answered("step"),
+      tables: [{ flow_id: 1, node_id: 7, name: "Filter #7" }],
+    });
+    const select = (id: number) =>
+      store.setPageContext([
+        ...FLOW_CONTEXT,
+        { kind: "nodes", key: "nodes", label: "Filter", flowId: 1, nodeIds: [id] },
+      ]);
+    select(7);
+    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute());
+    await store.sendMessage("How many currencies are there?");
+    expect(mockSymbols.routeMessage.mock.calls[0][0].flow_output_available).toBe(true);
+    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
+      flow_output: { flow_id: 1, node_id: 7 },
+      find_tables: false,
+      table_ids: [],
+    });
+    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ follow: true }));
+    await store.sendMessage("And per year?");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0].follows).toBe("step");
+    expect(mockSymbols.assistantAsk.mock.calls[1][0]).not.toHaveProperty("flow_output");
+    select(8);
+    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ follow: true }));
+    await store.sendMessage("And here?");
+    expect(mockSymbols.assistantAsk.mock.calls[2][0]).toMatchObject({
+      follows: null,
+      flow_output: { flow_id: 1, node_id: 8 },
+    });
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    expect(store.promotionBanner).toBeNull();
+  });
+
+  it("answers in writing after Keep this as chat, on a desktop and on a server, and asks nothing", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.agentStoreStart.mockResolvedValue(undefined);
     mockSymbols.agentStoreAbort.mockResolvedValue(undefined);
-    mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
-    mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk?.("Count distinct currencies.");
       handlers.onDone?.("stop");
     });
     const store = _withProvider();
@@ -2458,36 +2771,36 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     await store.undoPromotion();
 
     expect(mockSymbols.agentStoreAbort).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
-    expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
-      question: "How many currencies are there?",
-      find_tables: true,
-      near: { flow_id: 1 },
-    });
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(store.messages.filter((m) => m.role === "user")).toHaveLength(1);
-    expect(store.messages[store.messages.length - 1].askTaskId).toBe("t1");
+    expect(store.messages[store.messages.length - 1].content).toBe("Count distinct currencies.");
     expect(store.mode).toBe("auto");
 
-    // On a server no ask is answered, so the chat writes the reply.
+    // On a server the same, and the reply can be handed back.
     mockSymbols.desktop.on = false;
+    store.messages = [];
     mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ verdict: "chat" }));
     await store.sendMessage("But I mean in the input?");
     await store.undoPromotion();
-    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.streamChat.mock.calls[0][0]).toMatchObject({ chat_mode: "auto_agent" });
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat.mock.calls[1][0]).toMatchObject({ chat_mode: "auto_agent" });
+    const reply = store.messages[store.messages.length - 1];
+    expect(reply.content).toBe("Count distinct currencies.");
+    await store.handToAgent(reply.id);
+    expect(mockSymbols.agentStoreStart.mock.calls[2][0]).toMatchObject({
+      flow_id: 1,
+      surface: "agent_staged",
+      adds_only: true,
+      asked: "But I mean in the input?",
+      prompt: expect.stringContaining(DATA_QUESTION_NOTE),
+    });
   });
 
-  it("gives the agent the person's own words apart from the note, also for a reply handed over", async () => {
-    mockSymbols.desktop.on = true;
+  it("gives the agent the person's own words apart from the hand-off note", async () => {
+    mockSymbols.desktop.on = false;
     mockSymbols.agentStoreStart.mockResolvedValue(undefined);
     const store = _withProvider();
-
-    mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute());
-    await store.sendMessage("  How many currencies are there?  ");
-    const started = mockSymbols.agentStoreStart.mock.calls[0][0];
-    expect(started.prompt).toContain(DATA_QUESTION_NOTE);
-    expect(started.asked).toBe("How many currencies are there?");
-
     store.messages = [
       { id: 1, createdAt: 1, role: "user", content: "[Agent] Keep the USD rows" },
       {
@@ -2499,7 +2812,7 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
       },
     ];
     await store.handToAgent(2);
-    const handed = mockSymbols.agentStoreStart.mock.calls[1][0];
+    const handed = mockSymbols.agentStoreStart.mock.calls[0][0];
     expect(handed.prompt).toContain(HANDED_NOTE);
     expect(handed.asked).toBe("Keep the USD rows");
   });
@@ -2624,8 +2937,8 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
     mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute());
     await store.sendMessage("How many currencies are there?");
     expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
-      find_tables: true,
-      near: { flow_id: 1 },
+      find_tables: false,
+      flow_output: { flow_id: 1 },
     });
 
     store.setMode("auto");
@@ -2681,8 +2994,8 @@ describe("useAiStore - in a flow a question about the data adds the steps", () =
   });
 });
 
-describe("useAiStore - the flow chip stands for the tables its flow reads", () => {
-  it("hides the finder chip while the flow chip is in the row, finds the flow's tables whatever its removed state, and brings it back without the flow chip", async () => {
+describe("useAiStore - the flow chip stands for the current output", () => {
+  it("hides the finder chip while the flow chip is in the row, reads the output whatever its removed state, and brings it back without the flow chip", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
     mockSymbols.assistantTask.mockResolvedValue({ id: "t1", kind: "ask", status: "done" });
@@ -2703,8 +3016,8 @@ describe("useAiStore - the flow chip stands for the tables its flow reads", () =
     await store.sendMessage("How many currencies are there?");
     expect(mockSymbols.streamChat).not.toHaveBeenCalled();
     expect(mockSymbols.assistantAsk.mock.calls[0][0]).toMatchObject({
-      find_tables: true,
-      near: { namespace_id: null, dashboard_id: null, flow_id: 1 },
+      find_tables: false,
+      flow_output: { flow_id: 1 },
     });
 
     store.setPageContext([]);
@@ -2982,7 +3295,7 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     expect(store.messages.filter((m) => m.agentChange !== undefined)).toHaveLength(2);
   });
 
-  it("asks over the tables the flow reads while the flow chip is in the row, and finds them when they cannot be read", async () => {
+  it("never substitutes an input table for a filtered output", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
     mockSymbols.assistantTask.mockResolvedValue({ id: "t1", kind: "ask", status: "done" });
@@ -3010,17 +3323,15 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
     mockSymbols.routeMessage.mockResolvedValueOnce(dataQuestion);
     await store.sendMessage("How many currencies are there?");
     const asked = mockSymbols.assistantAsk.mock.calls[0][0];
-    expect(asked).toMatchObject({ table_ids: [7], files: [], find_tables: false });
-    expect(asked).not.toHaveProperty("near");
-    expect(mockSymbols.nodeData).toHaveBeenCalledWith(1, 1, false, false);
-
-    mockSymbols.flowData.mockRejectedValueOnce(new Error("gone"));
-    mockSymbols.routeMessage.mockResolvedValueOnce(dataQuestion);
-    await store.sendMessage("How many currencies are there?");
-    expect(mockSymbols.assistantAsk.mock.calls[1][0]).toMatchObject({
-      find_tables: true,
-      near: { flow_id: 1 },
+    expect(asked).toMatchObject({
+      table_ids: [],
+      files: [],
+      flow_output: { flow_id: 1 },
+      find_tables: false,
     });
+    expect(asked).not.toHaveProperty("near");
+    expect(mockSymbols.nodeData).not.toHaveBeenCalled();
+    expect(mockSymbols.flowData).not.toHaveBeenCalled();
   });
 });
 

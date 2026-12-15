@@ -16,8 +16,8 @@ out, and a description naming a kept-back column of any candidate is left out.
 tables the person may read, each catalog and schema they may see with its description and how many readable tables
 it holds, then the tables that may fit the question, each with its accepted description, its columns and the accepted
 metrics of its semantic model, by name and description. It is structure only, whatever values may go: never a row
-count, a field's examples, a metric's expression or filter, a join, a virtual table, a table of a catalog kept
-elsewhere or a hub's row. A catalog's or schema's description goes only for one the person may see and when it names
+count, a field's examples, a metric's expression or filter, a join, a table of a catalog kept elsewhere or a hub's
+row. A catalog's or schema's description goes only for one the person may see and when it names
 no kept-back column of any table under the catalogs shown, those they may not read included; a metric goes only when
 the person may read it and its name, expression, filter and time column name no such column, and its description
 only when it names none. :meth:`CatalogBlock.mark_named` marks ``chosen`` each listed table a reply names by its
@@ -32,6 +32,19 @@ a whole name before a part of one on a tie (glosslayer's own content words of at
 on both sides: a rule on names, never a list of words). A table only named on a ``tables:`` line that a reply names in
 full gets a source of its own from :meth:`CatalogBlock.mark_named`.
 
+The registered flows of this install the person may use are in the message too: a ``flows:`` line under each schema
+names them, within caps of their own, and up to a few that may fit the question are listed with their description,
+the tables they read and write and how their last run went (:func:`_fitting_flows`: a name holding words of the
+question first, then a flow that reads or writes a listed table, then one that reads or writes any, then the newest).
+A flow's steps are not read: the catalog keeps a flow's registration, not its file. A reply names a flow by its name
+between backticks or quotes (:func:`names_flow`), which marks its source ``chosen``.
+
+The chat's message and the agent's menu list virtual tables too (``candidate_tables(virtual=True)``; the ask finder
+keeps to physical tables, which the sandbox can read): marked ``(virtual)`` on a ``tables:`` line and
+``(a virtual table)`` where listed with columns, its source marked ``virtual``, and named among the tables its
+producer flow writes. Its columns come from other tables, so one whose name is kept back in any table under the
+catalogs shown is left out (:func:`_virtual_as_may_go`); never its query or plan.
+
 :func:`agent_menu` gives the canvas agent the few tables a run's request may need that its flow does not read yet,
 those named by the request, found by the search or beside the flow's own, each with its catalog id, and none of which
 anything is kept from AI.
@@ -43,16 +56,20 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from flowfile_core.ai.context.page import (
     _description,
     _name,
+    _named,
+    _ran,
     _Reader,
+    _source,
     dashboard_tiles,
     mark_named_sources,
     names_whole,
+    produced_views,
 )
 from flowfile_core.ai.data_rule import names_any, withheld_for
 
@@ -74,6 +91,12 @@ MAX_NAMES_PER_SCHEMA = 40
 MAX_NAME_CHARS = 3_000
 LOCAL_MAX_NAMES_PER_SCHEMA = 12
 LOCAL_MAX_NAME_CHARS = 700
+MAX_FLOWS = 8
+LOCAL_MAX_FLOWS = 4
+MAX_FLOW_NAMES_PER_SCHEMA = 12
+MAX_FLOW_NAME_CHARS = 1_500
+LOCAL_MAX_FLOW_NAMES_PER_SCHEMA = 6
+LOCAL_MAX_FLOW_NAME_CHARS = 400
 MIN_NAME_WORD = 3
 KEPT_BACK = "kept back from AI"
 _SEARCHED = ["dataset", "field", "metric"]
@@ -89,6 +112,7 @@ class TableSource:
     qualified_name: str | None
     namespace_id: int | None
     columns: list[tuple[str, str]] = field(default_factory=list)
+    virtual: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,13 +173,14 @@ def candidate_tables(
     near: Near | None = None,
     earlier: Sequence[str] = (),
     pinned: Sequence[int] = (),
+    virtual: bool = False,
 ) -> Candidates:
-    """The physical tables kept here that ``user`` may read, in one query: those ``near`` the question or ``pinned``
-    by id first, then those ``question`` names (:func:`_name_rank`), then those the ledger's search finds for
-    ``question`` and then for each of ``earlier`` (the person's own earlier messages, newest first), taking turns
-    with the other tables of the schemas the open flow's Catalog Readers read, so neither crowds the other out, then
-    by most recent update, cut at ``limit``; with the ids of those near (the first tier only), where they came from,
-    and the readable tables per namespace id, counted and listed."""
+    """The physical tables kept here (with ``virtual`` the virtual ones too) that ``user`` may read, in one query:
+    those ``near`` the question or ``pinned`` by id first, then those ``question`` names (:func:`_name_rank`), then
+    those the ledger's search finds for ``question`` and then for each of ``earlier`` (the person's own earlier
+    messages, newest first), taking turns with the other tables of the schemas the open flow's Catalog Readers read,
+    so neither crowds the other out, then by most recent update, cut at ``limit``; with the ids of those near (the
+    first tier only), where they came from, and the readable tables per namespace id, counted and listed."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -163,9 +188,10 @@ def candidate_tables(
     from flowfile_core.database.models import CatalogNamespace, CatalogTable
 
     access = AccessResolver(db, user)
-    query = db.query(CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id, CatalogTable.schema_json).filter(
-        CatalogTable.table_type == "physical", tables_kept_here()
-    )
+    kinds = ("physical", "virtual") if virtual else ("physical",)
+    query = db.query(
+        CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id, CatalogTable.schema_json, CatalogTable.table_type
+    ).filter(CatalogTable.table_type.in_(kinds), tables_kept_here())
     if access.restricted:
         query = query.filter(CatalogTable.id.in_(access.accessible_ids("catalog_table")))
     rows = query.order_by(CatalogTable.updated_at.desc(), CatalogTable.id.desc()).all()
@@ -200,7 +226,14 @@ def candidate_tables(
     nearby = {by_key[k].id for k in keys if by_key[k].id in beside and not held[k][0]}
     hits = {by_key[k].id for k in keys if k in found or k in said}
     tables = [
-        TableSource(by_key[k].id, by_key[k].name, k, by_key[k].namespace_id, _columns(by_key[k].schema_json))
+        TableSource(
+            by_key[k].id,
+            by_key[k].name,
+            k,
+            by_key[k].namespace_id,
+            _columns(by_key[k].schema_json),
+            by_key[k].table_type == "virtual",
+        )
         for k in keys
     ]
     counts: dict[int, int] = {}
@@ -208,7 +241,9 @@ def candidate_tables(
     for row in rows:
         counts[row.namespace_id] = counts.get(row.namespace_id, 0) + 1
         key = format_full_name(paths[row.namespace_id], row.name)
-        named.setdefault(row.namespace_id, []).append(TableSource(row.id, row.name, key, row.namespace_id))
+        named.setdefault(row.namespace_id, []).append(
+            TableSource(row.id, row.name, key, row.namespace_id, virtual=row.table_type == "virtual")
+        )
     return Candidates(tables, first, place, counts, named, by_name, nearby, hits)
 
 
@@ -406,23 +441,45 @@ class CatalogBlock:
     facts: dict[str, Any] = field(default_factory=dict)
     looked_first: dict[str, str] | None = None
     names_only: list[TableSource] = field(default_factory=list)
+    # The flows named on a ``flows:`` line and not listed with what they read and write: (registration id, name).
+    flow_names_only: list[tuple[int, str]] = field(default_factory=list)
 
     def mark_named(self, text: str) -> list[dict[str, Any]]:
         """Mark ``chosen`` each listed table ``text`` names by its qualified name as a whole name, never as the start
         of a longer one: ``shop.sales.orders`` is not named by ``shop.sales.orders_by_day``. Each table of
         ``names_only`` it names so gets a source of its own, ``offered`` and ``chosen`` with its catalog ``id`` and no
-        column sent; those are added to ``sources`` and answered, for the caller to add to what was sent."""
+        column sent; those are added to ``sources`` and answered, for the caller to add to what was sent. A flow is
+        named by its name between backticks or quotes (:func:`names_flow`): a listed one is marked ``chosen``, one
+        of ``flow_names_only`` gets a source of its own the same way."""
         from flowfile_core.ai.chart_routes import table_source
 
-        mark_named_sources(self.sources, text, "chosen")
+        mark_named_sources([s for s in self.sources if s.get("kind") != "flow"], text, "chosen")
+        for source in self.sources:
+            if source.get("kind") == "flow" and names_flow(source["name"], text):
+                source["chosen"] = True
         named = [t for t in self.names_only if t.qualified_name and names_whole(t.qualified_name, text)]
         self.names_only = [t for t in self.names_only if t not in named]
         added = [
-            {**table_source(t.qualified_name or t.name, 0, 0), "offered": True, "chosen": True, "id": t.id}
+            {
+                **table_source(t.qualified_name or t.name, 0, 0),
+                "offered": True,
+                "chosen": True,
+                "id": t.id,
+                **({"virtual": True} if t.virtual else {}),
+            }
             for t in named
         ]
+        flows = [entry for entry in self.flow_names_only if names_flow(entry[1], text)]
+        self.flow_names_only = [entry for entry in self.flow_names_only if entry not in flows]
+        added += [{**_source(name, "flow"), "offered": True, "chosen": True, "id": flow_id} for flow_id, name in flows]
         self.sources += added
         return added
+
+
+def names_flow(name: str, text: str) -> bool:
+    """Whether ``text`` names the flow ``name``: its name between backticks or quotes, as the catalog's rule file has
+    a reply write it. A flow's name is free text, so a bare match would take any reply using its words."""
+    return bool(name) and re.search(rf"[`\"“]{re.escape(name)}[`\"”]", text) is not None
 
 
 @dataclass
@@ -433,6 +490,8 @@ class _Overview:
     schemas: int
     kept_back: int
     named: list[TableSource] = field(default_factory=list)
+    # The flows a ``flows:`` line named, as (registration id, name as written).
+    flows: list[tuple[int, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -462,6 +521,8 @@ def _overview(
     named: Mapping[int, list[TableSource]],
     withheld: Any,
     names_cap: tuple[int, int],
+    flows: Mapping[int, list[Any]] | None = None,
+    flow_names_cap: tuple[int, int] = (MAX_FLOW_NAMES_PER_SCHEMA, MAX_FLOW_NAME_CHARS),
 ) -> _Overview:
     """Each catalog the person may see, reads a table in or sees a schema of (as the catalog tree keeps it), those
     holding readable tables first: a line for the catalog, one per schema holding readable tables with how many (most
@@ -471,8 +532,14 @@ def _overview(
     (:meth:`_Reader.kept`, one ``withheld_for`` call); a metric is checked against the same names.
 
     Under the line of a namespace holding readable tables (``named``) a ``tables:`` line names them, sorted by name,
-    each as the list of tables writes a table's name, those ``withheld`` keeps back whole left out, at most
-    ``names_cap[0]`` per namespace and ``names_cap[1]`` characters in all, then how many more."""
+    each as the list of tables writes a table's name, a virtual one followed by ``(virtual)``, those ``withheld``
+    keeps back whole left out, at most
+    ``names_cap[0]`` per namespace and ``names_cap[1]`` characters in all, then how many more.
+
+    ``flows``: the registered flows the person may use, by namespace id. A namespace holding any is shown with how
+    many, and a ``flows:`` line names them in quotes, sorted by name, each kept-back column name in a name masked,
+    within ``flow_names_cap`` (per namespace, characters in all). The tables they read and write are checked for
+    kept-back names with the tables under the catalogs shown."""
     from flowfile_core.database.models import CatalogNamespace, CatalogTable
 
     db = reader.db
@@ -487,21 +554,27 @@ def _overview(
         if ns.parent_id is not None:
             children.setdefault(ns.parent_id, []).append(ns)
 
+    flows = flows or {}
+
     def held(ns: Any) -> int:
         return counts.get(ns.id, 0)
+
+    def flows_in(ns: Any) -> list[Any]:
+        return flows.get(ns.id, [])
 
     shown: list[tuple[Any, list[Any], int]] = []
     for cat in namespaces:
         if cat.level != 0:
             continue
-        schemas = [s for s in children.get(cat.id, []) if held(s) or reader.may_see_namespace(s.id)]
+        schemas = [s for s in children.get(cat.id, []) if held(s) or flows_in(s) or reader.may_see_namespace(s.id)]
         total = held(cat) + sum(held(s) for s in schemas)
-        if total or schemas or reader.may_see_namespace(cat.id):
+        if total or schemas or flows_in(cat) or reader.may_see_namespace(cat.id):
             shown.append((cat, schemas, total))
     shown.sort(key=lambda entry: entry[2] == 0)
     under = [ns.id for cat, _schemas, _total in shown for ns in (cat, *children.get(cat.id, []))]
     ids = [row[0] for row in db.query(CatalogTable.id).filter(CatalogTable.namespace_id.in_(under))] if under else []
-    kept = reader.kept(ids)
+    lineage = [t.id for here in flows.values() for f in here for t in (*f.tables_read, *f.tables_produced)]
+    kept = reader.kept([*ids, *lineage])
     left_out = 0
 
     def described(ns: Any) -> str:
@@ -517,6 +590,9 @@ def _overview(
     per_namespace, room = names_cap
     written: list[TableSource] = []
 
+    def shown_name(t: TableSource) -> str:
+        return f"{t.name} (virtual)" if t.virtual else t.name
+
     def names(ns: Any) -> list[str]:
         nonlocal room
         tables = sorted(
@@ -526,28 +602,53 @@ def _overview(
             return []
         said: list[TableSource] = []
         for t in tables[:per_namespace]:
-            if len(t.name) + 2 > room:
+            if len(shown_name(t)) + 2 > room:
                 break
-            room -= len(t.name) + 2
+            room -= len(shown_name(t)) + 2
             said.append(t)
         written.extend(said)
         more = [f"… ({len(tables) - len(said)} more)"] if len(tables) > len(said) else []
-        return ["  tables: " + ", ".join([*(t.name for t in said), *more])]
+        return ["  tables: " + ", ".join([*(shown_name(t) for t in said), *more])]
+
+    flows_per_namespace, flow_room = flow_names_cap
+    flows_written: list[tuple[int, str]] = []
+
+    def flow_names(ns: Any) -> list[str]:
+        nonlocal flow_room
+        here = sorted(flows_in(ns), key=lambda f: f.name.casefold())
+        if not here:
+            return []
+        said: list[tuple[int, str]] = []
+        for f in here[:flows_per_namespace]:
+            name = one_line(_name(f.name, kept), NAME_CHARS)
+            if len(name) + 4 > flow_room:
+                break
+            flow_room -= len(name) + 4
+            said.append((f.id, name))
+        flows_written.extend(said)
+        more = [f"… ({len(here) - len(said)} more)"] if len(here) > len(said) else []
+        return ["  flows: " + ", ".join([*(f'"{name}"' for _id, name in said), *more])]
+
+    def holds(ns: Any) -> str:
+        parts = [_plural(held(ns), "table")] if held(ns) else []
+        return ", ".join([*parts, *([_plural(len(flows_in(ns)), "flow")] if flows_in(ns) else [])])
 
     lines: list[str] = []
     listed = hidden = 0
     for cat, schemas, _total in shown:
         lines.append(f"Catalog {cat.name}{described(cat)}")
         lines += names(cat)
+        lines += flow_names(cat)
         empty: list[str] = []
-        for schema in sorted(schemas, key=lambda s: (-held(s), s.name.casefold())):
+        for schema in sorted(schemas, key=lambda s: (-held(s), -len(flows_in(s)), s.name.casefold())):
             if listed >= cap:
                 hidden += 1
                 continue
             listed += 1
-            if held(schema):
-                lines.append(f"- {schema.name} ({_plural(held(schema), 'table')}){described(schema)}")
+            if held(schema) or flows_in(schema):
+                lines.append(f"- {schema.name} ({holds(schema)}){described(schema)}")
                 lines += names(schema)
+                lines += flow_names(schema)
             else:
                 empty.append(schema.name)
         if empty:
@@ -555,7 +656,72 @@ def _overview(
     if hidden:
         lines.append(f"{_plural(hidden, 'more schema')} not listed.")
     holding = sum(1 for _cat, schemas, _total in shown for schema in schemas if held(schema))
-    return _Overview(lines, kept, sum(1 for entry in shown if entry[2]), holding, left_out, written)
+    return _Overview(lines, kept, sum(1 for entry in shown if entry[2]), holding, left_out, written, flows_written)
+
+
+def _registered_flows(reader: _Reader) -> list[Any]:
+    """The registered flows of this install the person may use, as the catalog lists them to them, each with the
+    virtual tables it produces among those it writes; none when the listing cannot be read, so the tables still
+    go."""
+    try:
+        flows = reader.service.list_flows(reader.user_id)
+    except Exception:  # noqa: BLE001
+        logger.warning("the registered flows were not read for the catalog block", exc_info=True)
+        return []
+    flows = [f for f in flows if f.id > 0 and getattr(f, "source", "local") == "local"]
+    try:
+        views = produced_views(reader.db, [f.id for f in flows])
+    except Exception:  # noqa: BLE001
+        logger.warning("the virtual tables of the registered flows were not read", exc_info=True)
+        views = {}
+    return [
+        f.model_copy(update={"tables_produced": [*f.tables_produced, *views[f.id]]}) if f.id in views else f
+        for f in flows
+    ]
+
+
+def _virtual_as_may_go(o: Offered, kept: Any) -> Offered:
+    """A listed virtual table as it may go. Its columns come from other tables, so one whose name is kept back in
+    any table under the catalogs shown (``kept``) is left out and counted; when those names could not all be read,
+    none of its columns goes."""
+    if not o.table.virtual:
+        return o
+    if not kept.complete:
+        return replace(o, columns=[], more=0, kept=o.kept + len(o.columns) + o.more)
+    listed = [(n, d) for n, d in o.columns if n not in kept.names]
+    return replace(o, columns=listed, kept=o.kept + len(o.columns) - len(listed))
+
+
+def _fitting_flows(flows: list[Any], words: set[str], listed: set[int], cap: int) -> list[Any]:
+    """At most ``cap`` of ``flows`` for a question holding ``words``: a name holding its words first, the more the
+    earlier (:func:`_name_rank`), then a flow that reads or writes one of the ``listed`` tables, then one that reads
+    or writes any table, then the rest; the most recently changed first within each."""
+
+    def rank(flow: Any) -> tuple[int, int, bool]:
+        named = _name_rank(flow.name, words)
+        if named[0]:
+            return (0, *named)
+        touched = {t.id for t in (*flow.tables_read, *flow.tables_produced)}
+        return (1 if touched & listed else 2 if touched else 3, 0, False)
+
+    newest = sorted(flows, key=lambda f: (f.updated_at, f.id), reverse=True)
+    return sorted(newest, key=rank)[:cap]
+
+
+def _flow_lines(reader: _Reader, flow: Any, kept: Any) -> tuple[str, list[str]]:
+    """A registered flow as the catalog block lists it: its name as written, and its lines, the tables it reads and
+    writes each as the person reads them (:func:`flowfile_core.ai.context.page._named`)."""
+    name = one_line(_name(flow.name, kept), NAME_CHARS)
+    where = reader.schema_path(flow.namespace_id)
+    head = f'- "{name}"' + (f" in {where}" if where else "")
+    if description := _description(flow.description, kept):
+        head += f": {one_line(description, DESCRIPTION_CHARS)}"
+    return name, [
+        head,
+        f"  reads: {_named(reader, [t.id for t in flow.tables_read])}",
+        f"  writes: {_named(reader, [t.id for t in flow.tables_produced])}",
+        f"  last run: {_ran(flow.last_run_at, flow.last_run_success, flow.last_run_cancelled)}",
+    ]
 
 
 def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int) -> _Metrics:
@@ -668,8 +834,9 @@ def describe(
     )
     names_cap = (LOCAL_MAX_NAMES_PER_SCHEMA, LOCAL_MAX_NAME_CHARS) if local else (MAX_NAMES_PER_SCHEMA, MAX_NAME_CHARS)
     maybe_sync()
-    found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier)
+    found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier, virtual=True)
     readable = [t.id for listed_here in found.named.values() for t in listed_here]
+    virtual = sum(1 for listed_here in found.named.values() for t in listed_here if t.virtual)
     withheld = withheld_for(db, readable)
     words = _question_words(question)
     named = [t for t in found.tables if _name_rank(t.name, words)[0] and not withheld.whole_table(t.id)]
@@ -685,7 +852,20 @@ def describe(
         wide_columns=AGENT_MAX_COLUMNS,
     )
     reader = _Reader(db, user, values=False)
-    overview = _overview(reader, found.counts, schemas, found.named, withheld, names_cap)
+    flows = _registered_flows(reader)
+    flows_by_namespace: dict[int, list[Any]] = {}
+    for flow in flows:
+        if flow.namespace_id is not None:
+            flows_by_namespace.setdefault(flow.namespace_id, []).append(flow)
+    flow_names_cap = (
+        (LOCAL_MAX_FLOW_NAMES_PER_SCHEMA, LOCAL_MAX_FLOW_NAME_CHARS)
+        if local
+        else (MAX_FLOW_NAMES_PER_SCHEMA, MAX_FLOW_NAME_CHARS)
+    )
+    overview = _overview(
+        reader, found.counts, schemas, found.named, withheld, names_cap, flows_by_namespace, flow_names_cap
+    )
+    offered = [_virtual_as_may_go(o, overview.kept) for o in offered]
     listed = _listed_metrics(reader, offered, overview.kept, metrics)
     total = sum(found.counts.values())
     place = found.place if any(o.near for o in offered) else None
@@ -700,6 +880,16 @@ def describe(
         )
     else:
         lines.append("This person may read no tables in the catalog.")
+    if virtual:
+        lines.append(
+            f"Virtual tables among them: {virtual:,}, each marked (virtual). A virtual table stores no rows: its rows "
+            "are worked out from its flow or query when it is read. The mark is not part of its name."
+        )
+    if flows:
+        lines.append(
+            f'Registered flows they may use: {len(flows):,}. A flow holds steps, not rows; a "flows:" line under '
+            "its schema names it."
+        )
     if overview.lines:
         lines += ["", *overview.lines]
     if offered:
@@ -712,7 +902,8 @@ def describe(
     sources = []
     for o in offered:
         name = o.table.qualified_name or o.table.name
-        lines.append(f"- {name}: {o.description}" if o.description else f"- {name}")
+        head = f"- {name} (a virtual table)" if o.table.virtual else f"- {name}"
+        lines.append(f"{head}: {o.description}" if o.description else head)
         shown = ", ".join(f"{one_line(n, NAME_CHARS)} ({d})" for n, d in o.columns)
         more = f", … ({o.more} more)" if o.more else ""
         lines.append(f"  columns: {shown}{more}" if shown else "  columns: none listed")
@@ -722,6 +913,8 @@ def describe(
         if said:
             lines.append("  metrics: " + "; ".join(said) + (f"; … ({more_metrics} more)" if more_metrics else ""))
         marks = {"offered": True, "near": True} if o.near else {"offered": True}
+        if o.table.virtual:
+            marks["virtual"] = True
         if o.table.id in sent_tables:
             sent_tables[o.table.id].update(marks)
             sources.append(sent_tables[o.table.id])
@@ -730,6 +923,19 @@ def describe(
     whole = sum(1 for table_id in readable if withheld.whole_table(table_id))
     if whole:
         lines.append(f"{_plural(whole, 'more table')} {'is' if whole == 1 else 'are'} {KEPT_BACK} and not listed.")
+    fitting = _fitting_flows(flows, words, {o.table.id for o in offered}, LOCAL_MAX_FLOWS if local else MAX_FLOWS)
+    if fitting:
+        lines += [
+            "",
+            f"Flows that may fit the question ({len(fitting)} of {len(flows)}: those whose name holds words of the "
+            "question first, then those that read or write the tables listed above, then the newest):",
+        ]
+    detailed_flows: set[int] = set()
+    for flow in fitting:
+        name, flow_text = _flow_lines(reader, flow, overview.kept)
+        lines += flow_text
+        detailed_flows.add(flow.id)
+        sources.append({**_source(name, "flow"), "offered": True, "id": flow.id})
     facts = {
         "descriptions": sum(1 for o in offered if o.description and o.table.id not in sent_tables),
         "metrics": listed.names,
@@ -742,6 +948,7 @@ def describe(
         facts={key: value for key, value in facts.items() if value},
         looked_first=place,
         names_only=[t for t in overview.named if t.id not in detailed and t.id not in sent_tables],
+        flow_names_only=[entry for entry in overview.flows if entry[0] not in detailed_flows],
     )
 
 
@@ -813,37 +1020,49 @@ def agent_menu(
     named_only: bool = False,
 ) -> AgentMenu:
     """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
-    session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' physical tables kept here that the person may
-    read, only those explicitly named in ``table_ids``, named by a word of the question, found by the search, or that
-    sit in a schema of a table the flow reads, never the newest tables that fill the rest. With ``named_only`` (a run
-    on a flow that already has steps) only the first two kinds: a request to change a step gets no table the search
-    found for a column's name and no sibling of the flow's own tables, which it could only add by mistake.
-    Left out: the tables the
-    flow reads already, every table of which the semantic model keeps anything from AI (``read_withheld``, failing
-    closed), and every table holding a column named like one of ``kept`` (the flow's own kept-back names); a
-    description naming one of those is left out. Names, column types (up to ``AGENT_MAX_COLUMNS`` for a table named in
-    ``table_ids``, ``MAX_COLUMNS`` for any other, so the list stays within what the one-call path can send) and
-    accepted descriptions; when ``send_values`` holds (and the server allows values and nothing of the flow is kept
-    back), tables pinned by ``table_ids`` also carry a few scrubbed sample values per column, cached per table version
-    and time-bounded, never any other offered table."""
+    session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' tables kept here (physical and virtual) that the
+    person may read, only those explicitly named in ``table_ids``, named by a word of the question, found by the
+    search, or that sit in a schema of a table the flow reads, never the newest tables that fill the rest. With
+    ``named_only`` (a run on a flow that already has steps) only the first two kinds: a request to change a step gets
+    no table the search found for a column's name and no sibling of the flow's own tables, which it could only add by
+    mistake. Left out: the tables the flow reads already, every table of which the semantic model keeps anything from
+    AI (``read_withheld``, failing closed; for a virtual table also its upstream source tables and any kept-back
+    column name of a local table via :func:`~flowfile_core.ai.data_rule.virtual_tables_withheld`), and every table
+    holding a column named like one of ``kept`` (the flow's own kept-back names); a description naming one of those is
+    left out. Names, column types (up to ``AGENT_MAX_COLUMNS`` for a table named in ``table_ids``, ``MAX_COLUMNS`` for
+    any other, so the list stays within what the one-call path can send) and accepted descriptions; when
+    ``send_values`` holds (and the server allows values and nothing of the flow is kept back), physical tables pinned
+    by ``table_ids`` also carry a few scrubbed sample values per column, cached per table version and time-bounded,
+    never any virtual table or other offered table."""
+    from flowfile_core.ai import data_rule
     from flowfile_core.ai.context.builder import _PLAIN_COLUMN_NAME_RE, QUOTED_NAMES_NOTE
     from flowfile_core.ai.feature_flag import send_data_allowed
     from flowfile_core.catalog.semantic.service import maybe_sync
 
     maybe_sync()
     pinned = [tid for tid in dict.fromkeys(table_ids) if tid > 0]
-    found = candidate_tables(db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id), pinned=pinned)
+    found = candidate_tables(
+        db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id), pinned=pinned, virtual=True
+    )
     fitting = found.by_name | set(pinned)
     if not named_only:
         fitting |= found.beside | found.searched
     tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
     withheld = withheld_for(db, [t.id for t in tables])
+    virtual_ids = [t.id for t in tables if t.virtual]
+    local_kept: tuple[frozenset[str], bool] = (
+        data_rule.all_local_kept_names(db) if virtual_ids else (frozenset(), True)
+    )
+    blocked_virtual = (
+        data_rule.virtual_tables_withheld(db, virtual_ids, local_kept=local_kept) if virtual_ids else set()
+    )
     kept_names = set(kept)
     tables = [
         t
         for t in tables
         if not withheld.whole_table(t.id)
         and not withheld.columns.get(t.id)
+        and t.id not in blocked_virtual
         and not kept_names & {name for name, _ in t.columns}
     ]
     listed, named = tables[:AGENT_MAX_TABLES], set(pinned)
@@ -858,7 +1077,7 @@ def agent_menu(
     samples_by_table: dict[int, tuple[dict[str, list[str]], int]] = {}
     if may_sample:
         for o in offered:
-            if o.table.id in named:
+            if o.table.id in named and not o.table.virtual:
                 col_samples, row_count = _pinned_table_samples(o.table.id, user_id, o.columns)
                 if row_count > 0:
                     samples_by_table[o.table.id] = (col_samples, row_count)
@@ -872,10 +1091,17 @@ def agent_menu(
         lines.append(QUOTED_NAMES_NOTE)
     lines.append("")
     entries: list[dict[str, Any]] = []
+    virtual_desc_kept = list(kept_names | local_kept[0])
     for o in offered:
         name = o.table.qualified_name or o.table.name
-        description = o.description if o.description and not names_any(o.description, list(kept_names)) else None
-        head = f"- {name} (catalog_table_id {o.table.id})"
+        desc_kept = virtual_desc_kept if o.table.virtual else list(kept_names)
+        description = (
+            o.description
+            if o.description and (not o.table.virtual or local_kept[1]) and not names_any(o.description, desc_kept)
+            else None
+        )
+        kind = f"catalog_table_id {o.table.id}, virtual table" if o.table.virtual else f"catalog_table_id {o.table.id}"
+        head = f"- {name} ({kind})"
         lines.append(f"{head}: {description}" if description else head)
         shown = ", ".join(f"{one_line(n, NAME_CHARS)} ({d})" for n, d in o.columns)
         more = f", … ({o.more} more)" if o.more else ""
@@ -899,6 +1125,8 @@ def agent_menu(
             "more": o.more,
             "description": description,
         }
+        if o.table.virtual:
+            entry["virtual"] = True
         if row_count > 0:
             entry["rows_sampled"] = row_count
             entry["samples"] = col_samples

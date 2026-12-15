@@ -327,7 +327,9 @@ export function readingAsk(
   const asked = task.question?.trim() ?? "";
   const fits = asked !== "" && asked.length + 1 + option.length <= ASK_QUESTION_MAX;
   const { files, table_ids } = sourcesOf(task);
+  const usesOutput = task.tables.some((t) => t.flow_id !== undefined);
   return {
+    ...(usesOutput && pickedTableId === null ? { follows: task.id } : {}),
     question: fits ? `${asked}\n${option}` : option,
     files,
     table_ids: pickedTableId === null ? table_ids : [...table_ids, pickedTableId],
@@ -352,6 +354,7 @@ const NOT_DECIDED_BY_A_REPLY = new Set([
   "worker_unreachable",
   "source_unreadable",
   "kept_from_ai",
+  "virtual_table",
   "model_unavailable",
   "timeout",
 ]);

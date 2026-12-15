@@ -118,7 +118,7 @@ def _regex_fast_path_classify(
 SURFACE: str = "intent_classifier"
 
 
-DEFAULT_TIMEOUT_SECONDS: float = 5.0
+DEFAULT_TIMEOUT_SECONDS: float = 10.0
 
 
 ON_DEVICE_TIMEOUT_SECONDS: float = 30.0
@@ -653,6 +653,17 @@ _LLM_SYSTEM_PROMPT = (
     "'catalog' there too.\n"
     "  - a question about a table in view ('what is this table for?', 'whats in this table') follows the PROFILE "
     "RULE.\n"
+    "  - a question whether a table the person names by its name exists, is known or what it is, where the "
+    "conversation has not described that table and it is not in view ('do you know this one? "
+    "Samples.sales.returns', 'is there a table called returns?', 'what is the top_customers table?'), is 'catalog', "
+    "also right after a reply about other tables and with a flow open: the catalog names every table, virtual ones "
+    "included. A question for its numbers or rows stays 'data'.\n"
+    "  - a question about the flows saved in the catalog is 'catalog', since the catalog lists the registered flows "
+    "with the tables each reads and writes: which flows, workflows or pipelines there are or are available ('what "
+    "workflows are available?', 'which flows do we have?'), which flow writes or reads a table, or what a saved flow "
+    "the person names does ('what does the liquor sales flow do?'), with or without a flow open. With a flow open, a "
+    "question that says 'this flow' or 'the flow' and names none, or asks about its steps, stays 'chat', and an order "
+    "to build, run or change a flow is never 'catalog'.\n"
     "\"follow\" and \"profile\" are false with 'catalog'.\n\n"
     "Examples for this rule:\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
@@ -680,6 +691,11 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"what else could this be combined with?\"\n"
     "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"asks which other tables go with the data of the flow; the catalog lists them\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"what workflows are available?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which saved flows there are; the catalog lists them\"}\n\n"
     "DASHBOARD RULE. Flowfile has an AI dashboard builder. Return 'dashboard' when the person asks for a dashboard "
     "to be made, asks for ideas or a prompt for a dashboard, or asks whether or how one can be made, with or without "
     "AI, in any language, with or without a flow open and on any page. It wins over the 'how do I' line, the TEXT "
@@ -726,16 +742,19 @@ _LLM_SYSTEM_PROMPT = (
     "\n\n"
     "CONVERSATION RULE. The earlier turns come before the message. A written reply of the assistant may be left "
     "out; the person's earlier messages then say what the conversation was about. These lines are for the message "
-    "right after a written reply (not one of the app's lines) that described what to do with particular tables, "
-    "such as how to join, filter or add them up:\n"
+    "right after a written reply (not one of the app's lines) that named or described particular tables, or described "
+    "what to do with them (such as how to join, filter or add them up):\n"
     "  (a) With no flow open, a short message that asks to see, show, run or try what that reply described doing "
     "with the data ('can you show this?', 'run it for me', 'show me') is 'data' with \"follow\": true: the tables "
     "of that reply are read again. It wins over the PAGE LINE's reading of 'this' as what is in view.\n"
     "  (b) \"follow\" is also true with 'data' when the message is a question for a number, a list or rows that "
-    "only makes sense with that conversation ('how many records join' after a reply on joining two tables). A new "
-    "question that stands on its own stays \"follow\": false there.\n"
+    "points back at the table(s) the reply just named or described, or only makes sense with that conversation "
+    "('how many rows does this table have?', 'show me the top 10 from it', 'how many records join' after a reply on "
+    "joining two tables), also when no table is in view on the page. A new question that stands on its own stays "
+    "\"follow\": false there.\n"
     "  (c) With no flow open, a request to build, implement or do what the reply described ('implement it in a "
-    "flow', 'you do it', 'do it', 'build it'), or a request to clean, fix, convert, prepare or transform the data the "
+    "flow', 'you do it', 'do it', 'build it'), to add or use the table the conversation was about in a flow ('add "
+    "this table to a flow', 'put it in a flow'), or to clean, fix, convert, prepare or transform the data the "
     "conversation was about ('I think we first have to clean the data, can you do this?', 'can you fix these issues "
     "(date is not a date)?', 'clean this table for me', 'parse Date and Sale into proper types'), is 'build' with "
     "\"follow\": true, also when the reply was left out: the app then opens a new flow and stages the steps from the "
@@ -780,6 +799,18 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"can you fix these issues (date is not a date)?\"\n"
     "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"asks to fix column type issues in the table; the app opens a cleaning flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"Can you read top_orders?\"\n"
+    "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
+    "user: \"How many rows does this table have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks for the row count of the table the reply just named\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"Can you read top_orders?\"\n"
+    "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
+    "user: \"Can you add it to a flow?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to build a flow reading the table the chat just named\"}\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"How do I join sales to the regions?\"\n"
     "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
@@ -964,6 +995,8 @@ async def classify_intent(
     usage: dict[str, int] | None = None,
     has_flow: bool | None = None,
     sources_in_context: int = 0,
+    files_in_context: int = 0,
+    flow_output_available: bool = False,
     page_name: str | None = None,
     page_kinds: Sequence[str] = (),
     selected_nodes: int = 0,
@@ -1017,6 +1050,20 @@ async def classify_intent(
         page_line(page_name, page_kinds, selected_nodes),
     )
     context = "\n".join(line for line in lines if line)
+    if has_flow and flow_output_available and not sources_in_context:
+        context += (
+            "\nThe assistant can read the selected step or final flow output directly. This overrides the STEPS RULE. "
+            "Choose 'data' for questions about those rows, values or counts, even when steps cannot be added. "
+            "A follow-up changing a previous calculation is 'data' with follow true. "
+            "Only choose 'build' when the user asks to change the flow."
+        )
+    if files_in_context:
+        context += (
+            f"\nOf those sources, {files_in_context} are attached files. Only 'data' can read their schemas. "
+            "For a question about the columns, names or types of an attached file, including "
+            "'What columns does this file have?', choose 'data' with profile false. "
+            "For an overview of the whole file keep the profile rule. General how-to questions stay 'chat'."
+        )
     llm_messages: list[Message] = [
         Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
         *bounded_history,

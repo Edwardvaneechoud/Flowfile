@@ -116,6 +116,29 @@ describe("sentPills", () => {
     // none chosen: no pill, and the line only says how many; a follow-up keeps the mark without the line
     const none = sent({ sources: menu, looked_first: null });
     expect([sentPills(none).pills, sentPills(none).looked]).toEqual([[], "Looked at 13 tables."]);
+    // the catalog's registered flows are counted apart from its tables, and a chosen one is a pill
+    const flow = (name: string, chosen = false) =>
+      source({
+        name,
+        kind: "flow",
+        columns: 0,
+        offered: true,
+        id: 7,
+        ...(chosen ? { chosen } : {}),
+      });
+    const withFlows = sent({
+      sources: [...menu, flow("nightly orders load", true), flow("customer cleanup")],
+      looked_first: null,
+    });
+    expect(sentPills(withFlows).looked).toBe(
+      "Looked at 13 tables and 2 flows; chose nightly orders load.",
+    );
+    expect(sentPills(withFlows).pills.map((p) => [p.label, p.mark])).toEqual([
+      ["nightly orders load", "chosen"],
+    ]);
+    expect(sentPills(sent({ sources: [flow("customer cleanup")] })).looked).toBe(
+      "Looked at 1 flow.",
+    );
     const followed = sent({ turns: 1, sources: [source({ chosen: true })] });
     expect([labels(followed), sentPills(followed).looked]).toEqual([
       [["orders", "fa-table", "chosen"]],

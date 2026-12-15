@@ -15,6 +15,8 @@ export type AiResultState = "waiting" | "done" | "error" | "not-set-up";
 const props = withDefaults(
   defineProps<{
     state: AiResultState;
+    compact?: boolean;
+    detailsLabel?: string;
     recordId?: string | null;
     model?: { provider: string | null; model: string | null } | null;
     sent?: Sent | null;
@@ -35,6 +37,7 @@ const props = withDefaults(
     change?: "accepted" | null;
   }>(),
   {
+    detailsLabel: undefined,
     recordId: null,
     model: null,
     sent: null,
@@ -95,15 +98,27 @@ const hasThumbs = computed(() => Boolean(props.recordId || props.change));
     <footer
       v-if="shown === 'done' && ($slots.meta || modelText || sent || hasThumbs)"
       class="ai-frame__footer"
+      :class="{ 'ai-frame__footer--compact': compact }"
       data-testid="ai-frame-footer"
     >
-      <div v-if="$slots.meta || modelText || sent" class="ai-frame__meta">
+      <component
+        :is="compact ? 'details' : 'div'"
+        v-if="$slots.meta || modelText || sent"
+        class="ai-frame__meta"
+      >
+        <summary v-if="compact" class="ai-frame__disclosure">
+          <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          {{
+            detailsLabel ??
+            (sent && modelText ? "Sources and model" : modelText ? "Model details" : "Sources")
+          }}
+        </summary>
         <SentPills v-if="sent" :sent="sent" />
         <slot name="meta" />
         <span v-if="modelText" class="ai-frame__model" data-testid="ai-frame-model">{{
           modelText
         }}</span>
-      </div>
+      </component>
       <span
         v-if="change === 'accepted'"
         class="ai-frame__thumbs ai-frame__change"
@@ -164,5 +179,59 @@ const hasThumbs = computed(() => Boolean(props.recordId || props.change));
   gap: var(--spacing-1);
   color: var(--color-text-tertiary);
   font-size: var(--font-size-xs);
+}
+
+.ai-frame__footer--compact {
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-1) var(--spacing-2);
+  padding-top: var(--spacing-1);
+  border-top: 1px solid var(--color-border-primary);
+  margin-top: var(--spacing-1);
+}
+
+.ai-frame__footer--compact .ai-frame__meta {
+  display: block;
+  color: var(--color-text-secondary);
+  min-width: 0;
+}
+
+.ai-frame__footer--compact details[open] {
+  flex-basis: 100%;
+}
+
+.ai-frame__footer--compact .ai-frame__thumbs {
+  margin-left: auto;
+}
+
+.ai-frame__disclosure {
+  list-style: none;
+  padding: var(--spacing-1) 0;
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+}
+
+.ai-frame__disclosure::-webkit-details-marker {
+  display: none;
+}
+
+.ai-frame__disclosure i {
+  margin-right: var(--spacing-1);
+  font-size: 0.8em;
+  transform: rotate(-90deg);
+}
+
+details[open] > .ai-frame__disclosure i {
+  transform: none;
+}
+
+.ai-frame__disclosure:hover {
+  color: var(--color-text-primary);
+}
+
+.ai-frame__footer--compact .ai-frame__model {
+  display: block;
+  margin-top: var(--spacing-1);
 }
 </style>

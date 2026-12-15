@@ -3,7 +3,8 @@ assistant picks a table from a menu of names, types and accepted descriptions, a
 ask reads the table picked and says it was picked; a confidential table and a restricted column are not on the menu;
 when no table fits the ask ends without one; the tables near the page, and those the asker's open flow reads, come
 first on the menu, and a table the person named in an earlier message reaches it. The record counts the menu's tables,
-marks the one chosen and names where it looked first."""
+marks the one chosen and names where it looked first. A virtual table is never read: an ask or a profile over one, and
+a question the finder found no table for that names one, end saying so, with no model's words beside it."""
 
 import json
 
@@ -13,7 +14,7 @@ import pytest
 from flowfile_core import flow_file_handler
 from flowfile_core.assistant import find_tables
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.database.models import CatalogDashboard
+from flowfile_core.database.models import CatalogDashboard, CatalogTable
 from flowfile_core.schemas import input_schema
 from tests.ai.fake_providers import fake_litellm
 from tests.semantic.world import add_table, build_world, drop_world, say
@@ -91,7 +92,6 @@ def test_the_tables_near_the_page_come_first_and_a_near_that_is_gone_changes_not
         db.commit()
         dashboard_id, unreadable_id = dashboard.id, unreadable.id
     try:
-
         looked: list = []
 
         def first_on_menu(near: dict | None) -> str:
@@ -206,4 +206,62 @@ def test_a_table_the_person_named_earlier_reaches_the_menu_and_an_assistant_turn
         assert orders in menu([{"role": "user", "content": f"What is in {orders}?"}])
         assert orders not in menu([{"role": "assistant", "content": f"What is in {orders}?"}])
     finally:
+        drop_world(world)
+
+
+def test_a_virtual_table_is_never_read_and_the_card_says_that_it_is_one(client, monkeypatch):
+    world = build_world(owner_id=1)
+    with get_db_context() as db:
+        row = CatalogTable(
+            name="top_orders",
+            namespace_id=world.sales_id,
+            owner_id=1,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "total", "dtype": "Float64"}]),
+            table_type="virtual",
+        )
+        db.add(row)
+        db.commit()
+        view = row.id
+    key = f"{world.catalog}.sales.top_orders"
+    said = "This data cannot be read here because it is a virtual table."
+    try:
+        recorder = fake_litellm(monkeypatch, [])
+        asked = _ask(client, question="How many rows does it have?", table_ids=[view])
+        assert (asked["outcome"], asked["reason"], asked["message"]) == ("abstain", "virtual_table", said)
+        assert "top_orders" in asked["detail"] and "is a virtual table" in asked["detail"]
+        assert recorder.calls == []
+
+        started = client.post("/ai/assistant/profile", json={"provider": "openai", "table_id": view})
+        assert started.status_code == 200, started.text
+        profiled = client.get(f"/ai/assistant/tasks/{started.json()['id']}").json()
+        assert (profiled["outcome"], profiled["reason"]) == ("abstain", "virtual_table")
+        assert recorder.calls == []
+
+        # the finder's menu never holds a virtual table, so a question naming one is told why
+        fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "That table is not on the list."})])
+        found = _ask(client, question="How many rows does top_orders have?", find_tables=True)
+        assert (found["outcome"], found["reason"], found["message"]) == ("abstain", "virtual_table", said)
+        assert f"`{key}` is a virtual table" in found["detail"] and not found.get("model_said")
+
+        # an anaphoric follow-up ("this table") whose model refusal names the virtual table from the chat
+        # also ends as virtual_table with model_said cleared, never as no_table_found
+        turns = [
+            {"role": "user", "content": "Can you read top_orders?"},
+            {"role": "assistant", "content": f"Yes. {key} is a virtual table with column total."},
+        ]
+        none_why = f"The mentioned virtual table {key} is not on the available table list."
+        fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": none_why})])
+        follow = _ask(client, question="How many rows does this table have?", find_tables=True, turns=turns)
+        assert (follow["outcome"], follow["reason"], follow["message"]) == ("abstain", "virtual_table", said)
+        assert f"`{key}` is a virtual table" in follow["detail"] and not follow.get("model_said")
+
+        # an unrelated question with a virtual table mentioned earlier still ends as no_table_found
+        fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "No table holds rainfall."})])
+        none = _ask(client, question="How much did it rain last week?", find_tables=True, turns=turns)
+        assert none["reason"] == "no_table_found"
+    finally:
+        with get_db_context() as db:
+            db.query(CatalogTable).filter(CatalogTable.id == view).delete()
+            db.commit()
         drop_world(world)

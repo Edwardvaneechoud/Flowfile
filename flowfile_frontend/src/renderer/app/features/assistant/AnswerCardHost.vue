@@ -60,6 +60,11 @@ const pageSchemaId = computed<number | null>(() => {
   return null;
 });
 
+const output = computed(() => props.task.tables.find((source) => source.flow_id !== undefined));
+const canAddCalculation = computed(
+  () =>
+    output.value?.flow_id === aiStore.contextFlowId && aiStore.contextFlowId === flowStore.flowId,
+);
 const opening = ref(false);
 const rerunning = ref(false);
 const forgetting = ref(false);
@@ -83,6 +88,23 @@ const open = async (task: AssistantTask): Promise<void> => {
     await router.push({ name: "designer" });
   } catch (err) {
     error.value = failureLine(err, "The flow could not be opened.");
+  } finally {
+    opening.value = false;
+  }
+};
+
+const addCalculation = async (): Promise<void> => {
+  const task = props.task;
+  const flowId = output.value?.flow_id;
+  if (!flowId || !canAddCalculation.value || busy.value || task.added_node_ids?.length) return;
+  opening.value = true;
+  error.value = null;
+  try {
+    const { node_ids } = await AssistantApi.addCalculation(task.id, flowId);
+    emit("changed", { ...task, added_node_ids: node_ids });
+    if (flowStore.flowId === flowId) flowStore.requestReload();
+  } catch (err) {
+    error.value = failureLine(err, "The calculation could not be added.");
   } finally {
     opening.value = false;
   }
@@ -198,6 +220,8 @@ const askReading = (option: string): void => {
       :page-schema-id="pageSchemaId"
       :asked-again-with="askedAgain[task.id]?.name ?? null"
       :asked-reading="askedReading[task.id] ?? null"
+      :can-add-calculation="canAddCalculation"
+      @add="addCalculation"
       @open="open(task)"
       @rerun="rerun"
       @judged="judged"

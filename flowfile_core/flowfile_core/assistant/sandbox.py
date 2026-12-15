@@ -7,7 +7,8 @@ The desktop form. :func:`run` takes the code and the person it runs for and answ
 3. The built payload is checked before any graph exists: at most :data:`MAX_NODES` nodes, each of a type on
    :data:`ALLOWED_NODE_TYPES`; a file read names a local file as the AI node policy decides (``node_class``), never a
    URL or object storage; a catalog read names a table of this catalog read as it is now (no SQL, no changes), and
-   neither a virtual table, whose producer flow may run, nor a table another catalog keeps.
+   neither a virtual table, whose producer flow may run, nor a table another catalog keeps. A virtual table's
+   refusal is a :class:`VirtualTableRefusal`, so a result says ``virtual`` and a card can give that as its reason.
 4. The graph lives for the call (``ephemeral_graph._ephemeral_graph``: a fresh flow id, never handed to the flow
    handler, so no tab, feed event or run record), every node stamped with the person, in Performance mode on the
    default backend, and runs with ``commit_sources=False`` inside ``registry.acting_for``.
@@ -35,6 +36,7 @@ from pydantic import ValidationError
 
 from flowfile_core.ai import node_policy
 from flowfile_core.ai.local_model import code_build
+from flowfile_core.assistant import flow_output
 from flowfile_core.auth import sharing
 from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.errors import ComputeUnavailable
@@ -74,6 +76,11 @@ Plan = Callable[[pl.LazyFrame, pl.Schema], pl.LazyFrame]
 _ON_A_SERVER = "The assistant's sandbox runs on a desktop only"
 
 
+class VirtualTableRefusal(str):
+    """The refusal for a virtual table. Reading one runs its producer flow or its query, which may hold any step, so
+    the sandbox never does; a card words this refusal as a reason of its own."""
+
+
 @dataclass(frozen=True)
 class SandboxResult:
     """What a sandbox run answers: the rows, or why there are none.
@@ -81,7 +88,8 @@ class SandboxResult:
     ``rows`` holds at most the rows asked for and ``truncated`` says the result had more. ``refusal`` says why the
     code was not run or was stopped (a refused call, node type, file or table, too many nodes, the wall clock),
     ``error`` why it did not build or failed while it ran; ``line`` is the line of the code either names, when known.
-    ``stopped`` is set with the refusal when the wall clock stopped the run or the read. ``unreachable`` is set with
+    ``stopped`` is set with the refusal when the wall clock stopped the run or the read. ``virtual`` is set with the
+    refusal when a source is a virtual table. ``unreachable`` is set with
     the error when the run or the read failed because the compute backend could not be reached (a node's
     ``compute_error`` or the read's error is ``ComputeUnavailable``). ``flowfile_data`` is the built payload, set once
     it passed the payload check (also when the run then failed), and ``node_id`` the node the rows were read from.
@@ -96,6 +104,7 @@ class SandboxResult:
     flowfile_data: dict[str, Any] | None = None
     stopped: bool = False
     unreachable: bool = False
+    virtual: bool = False
 
 
 def run(
@@ -113,23 +122,40 @@ def run(
         code_build.prescan(code, REFUSED_FF_NAMES)
     except code_build.CodeBuildRefusal as refused:
         return SandboxResult(refusal=refused.message, line=refused.line)
+    output = flow_output.active()
+    if output and code.strip() == f"import flowfile as ff\n{output.line}":
+        return _run_graph(output.payload, output.node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan, limit)
     name = _last_assigned_name(code)
     if name is None:
         return SandboxResult(refusal="The code assigns no frame; assign the answer last")
-    built = code_build.interpret_script(code, user_id=user_id, flow_id=0, ceiling=0)
+    built = code_build.interpret_script(
+        code,
+        user_id=user_id,
+        flow_id=0,
+        ceiling=max(n["id"] for n in output.payload["nodes"]) if output else 0,
+        context=output.context() if output else None,
+    )
     if built.error:
         if built.kind == "error":
             return SandboxResult(error=built.error, line=built.line)
         return SandboxResult(refusal=built.error, line=built.line)
     refusal = _payload_refusal(built.flowfile_data.get("nodes") or [])
     if refusal is not None:
-        return SandboxResult(refusal=refusal)
+        return SandboxResult(refusal=refusal, virtual=isinstance(refusal, VirtualTableRefusal))
     node_id = next((node_id for node_id, bound in built.names.items() if bound == name), None)
     if node_id is None:
         refusal = f"`{name}` is not a frame; assign the answer last"
-        return SandboxResult(refusal=refusal, flowfile_data=built.flowfile_data)
-    result = _run_graph(built.flowfile_data, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan, limit)
-    return replace(result, node_id=node_id, flowfile_data=built.flowfile_data)
+        return SandboxResult(refusal=refusal, flowfile_data=None if output else built.flowfile_data)
+    payload = kept = built.flowfile_data
+    if output:
+        try:
+            payload, kept = output.attach(payload, node_id)
+        except (ValueError, code_build.CodeBuildRefusal) as exc:
+            return SandboxResult(refusal=str(exc))
+        if refusal := _payload_refusal(payload["nodes"]):
+            return SandboxResult(refusal=refusal, virtual=isinstance(refusal, VirtualTableRefusal))
+    result = _run_graph(payload, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan, limit)
+    return replace(result, node_id=node_id, flowfile_data=kept)
 
 
 def _last_assigned_name(code: str) -> str | None:
@@ -180,7 +206,10 @@ def _catalog_refusal(settings: dict[str, Any]) -> str | None:
     if not info.authorized or info.table_id is None:
         return f"The catalog table `{shown}` was not found"
     if info.table_type == "virtual":
-        return f"`{shown}` is a virtual table, which the sandbox does not read"
+        return VirtualTableRefusal(
+            f"`{shown}` is a virtual table. Reading it would run the flow or the query that produces it, and the "
+            "assistant runs neither."
+        )
     return None
 
 

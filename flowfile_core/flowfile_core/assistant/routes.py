@@ -27,11 +27,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import diff
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
+from flowfile_core.ai.local_model import oneshot
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
-from flowfile_core.assistant import ask, profile, tasks
+from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
 from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
@@ -132,6 +134,11 @@ class TurnIn(BaseModel):
     content: str
 
 
+class OutputIn(BaseModel):
+    flow_id: int
+    node_id: int | None = None
+
+
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
@@ -141,6 +148,7 @@ class AskIn(BaseModel):
     :data:`ask.TURN_CHARS` characters and an empty one dropped, never refused for their number or length."""
 
     question: str = Field(min_length=1, max_length=2000)
+    flow_output: OutputIn | None = None
     files: list[str] = Field(default_factory=list)
     table_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list)
     send_values: bool | None = None
@@ -187,16 +195,59 @@ def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
     return ask.TableSource(table.id, table.name, table.qualified_name, table.namespace_id, columns)
 
 
+def _output(user: Any, flow_id: int, node_id: int | None, signature: str | None = None) -> flow_output.FlowOutput:
+    flow = flow_file_handler.get_flow(flow_id, user.id)
+    if flow is None:
+        raise HTTPException(404, "Open the original flow in the Designer and ask again.")
+    output = flow_output.snapshot(flow, node_id, signature)
+    nodes = output.payload["nodes"]
+    refusal = sandbox._payload_refusal(nodes)
+    if isinstance(refusal, sandbox.VirtualTableRefusal):
+        raise HTTPException(422, f"{refusal} Select a step that reads no virtual table, or attach another table.")
+    if refusal:
+        raise HTTPException(
+            422, "This branch cannot run in a read-only answer. Select an earlier step or attach a table."
+        )
+    ids = []
+    for node in nodes:
+        settings = node.get("setting_input") or {}
+        if node["type"] == "catalog_reader":
+            if not (table_id := settings.get("catalog_table_id")):
+                raise HTTPException(422, "Choose a catalog table for the reader and ask again.")
+            ids.append(table_id)
+        if node["type"] == "read":
+            file = settings.get("received_file") or {}
+            checked_data_path(file.get("abs_file_path") or file["path"], user.id)
+    if ids:
+        with get_db_context() as db:
+            for table_id in ids:
+                _readable_table(db, user, table_id)
+        if ask.withheld_columns(ids):
+            raise HTTPException(403, "This branch uses data kept from AI. Select a different source.")
+    return output
+
+
+def _original_output(user: Any, source: dict) -> flow_output.FlowOutput:
+    return _output(user, source["flow_id"], source["node_id"], source["signature"])
+
+
 def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
     """The sources and the provider checked, and the task written, on one session closed before the model call. A
     follow-up naming no source takes the followed answer's, in their stored order."""
     found = _followed(user.id, body.follows) if body.follows is not None else None
     table_ids, paths = body.table_ids, body.files
+    output = None
+    if body.flow_output:
+        if table_ids or paths or body.find_tables or found:
+            raise HTTPException(422, "Ask about one step or choose files and tables separately.")
+        output = _output(user, body.flow_output.flow_id, body.flow_output.node_id)
     inherited = found is not None and not table_ids and not paths
     if found is not None and inherited:
         table_ids = [int(t["table_id"]) for t in found.tables if t.get("table_id") is not None]
         paths = [t["path"] for t in found.tables if t.get("path")]
-        if not table_ids and not paths:
+        if found.tables and "flow_id" in found.tables[0]:
+            output = _original_output(user, found.tables[0])
+        elif not table_ids and not paths:
             raise HTTPException(status_code=422, detail=_NO_SOURCE)
     with get_db_context() as db:
         tables = [_table_source(db, user, table_id) for table_id in table_ids]
@@ -206,6 +257,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
         request_kept = body.model_dump(exclude={"turns"})
         task = tasks.create_for(db, owner_id=user.id, kind="ask", request=request_kept, provider=provider)
         request = ask.AskRequest(
+            output=output,
             question=body.question,
             files=files,
             tables=tables,
@@ -234,7 +286,7 @@ async def ask_route(
     named and none kept with it · 409 not finished.
     """
     count = len(body.files) + len(body.table_ids)
-    if count == 0 and body.follows is None and not body.find_tables:
+    if count == 0 and body.follows is None and not body.find_tables and not body.flow_output:
         raise HTTPException(status_code=422, detail=_NO_SOURCE)
     if count > ask.MAX_SOURCES:
         raise HTTPException(status_code=422, detail=f"Ask about at most {ask.MAX_SOURCES} files and tables at once.")
@@ -320,6 +372,8 @@ def _open_draft(user: Any, task_uuid: str) -> int:
     """The answer's flow as an unregistered draft in the caller's session, its nodes laid out in layers since the built
     payload stacks them."""
     kept = _kept_flow(user.id, task_uuid)
+    if "calculation" in kept.payload:
+        raise HTTPException(409, "Add this calculation to its original flow instead.")
     info = _flowfile_data_to_flow_information(schemas.FlowfileData.model_validate(kept.payload))
     graph = _new_draft(user.id)
     flow_id = graph.flow_id
@@ -337,6 +391,53 @@ async def open_task_flow(task_id: str, current_user=Depends(get_current_active_u
     return {"flow_id": await asyncio.to_thread(_open_draft, current_user, task_id)}
 
 
+class AddCalculationIn(BaseModel):
+    flow_id: int
+
+
+@router.post("/tasks/{task_id}/add")
+def add_calculation(task_id: str, body: AddCalculationIn, current_user=Depends(get_current_active_user)) -> dict:
+    """Apply exactly the steps behind an answer as one undoable edit, with no second model call."""
+    user_id = current_user.id
+    flow = flow_file_handler.get_flow(body.flow_id, user_id)
+    if flow is None:
+        raise HTTPException(404, "Open the original flow and try again.")
+    with flow.edit_lock():
+        kept = _kept_flow(user_id, task_id)
+        spec = kept.payload.get("calculation")
+        if (
+            not spec
+            or not spec["nodes"]
+            or kept.outcome != "answer"
+            or kept.status != "done"
+            or not kept.tables
+            or kept.tables[0].get("flow_id") != body.flow_id
+        ):
+            raise HTTPException(409, "Choose a calculation answered from this flow.")
+        if kept.added:
+            return {"node_ids": kept.added}
+        _original_output(current_user, kept.tables[0])
+        try:
+            staged = oneshot._build_simple_diff(
+                flow=flow,
+                flow_id=body.flow_id,
+                user_id=user_id,
+                spec=spec,
+                rationale="Add answer calculation",
+                surface="assistant_ask",
+            )
+            change = diff.pop_diff(staged["diff_id"])
+            if not change or staged["warnings"] or len(change.additions) != len(spec["nodes"]):
+                raise HTTPException(422, "This calculation could not be added as steps.")
+            applied = diff.apply_diff(flow, change)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(422, "The calculation could not be added. Check the step and ask again.") from exc
+        tasks.mark_added(user_id, task_id, applied.applied_node_ids)
+        return {"node_ids": applied.applied_node_ids}
+
+
 def _rerun(user: Any, task_uuid: str) -> None:
     kept = _kept_flow(user.id, task_uuid)
     if kept.status != "done":
@@ -350,7 +451,11 @@ def _rerun(user: Any, task_uuid: str) -> None:
     if kept.metric_query is not None:
         ask.rerun_metric(kept, user)
     else:
-        ask.rerun(kept.task_id, user.id, kept.code, kept.tables, kept.question)
+        output = _original_output(user, kept.tables[0]) if "calculation" in kept.payload else None
+        if output:
+            output.schema = kept.payload["schema"]
+        with flow_output.using(output):
+            ask.rerun(kept.task_id, user.id, kept.code, kept.tables, kept.question)
 
 
 async def _read_or_404(owner_id: int, task_id: str) -> dict[str, Any]:

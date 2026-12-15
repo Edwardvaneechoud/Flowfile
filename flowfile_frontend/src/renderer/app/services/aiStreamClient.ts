@@ -407,7 +407,7 @@ export interface AgentStartRequest {
   asked?: string;
   /** The person's data switch. */
   send_values?: boolean;
-  /** Catalog table ids the conversation or sources row named, offered to the agent on a new flow. */
+  /** Catalog table ids the conversation or sources row named, offered to the agent for this request. */
   table_ids?: number[] | null;
 }
 
@@ -478,6 +478,7 @@ export interface AgentCompleteResult {
   diff_payload: Record<string, unknown> | null;
   /** The run ended before its work was done; the rationale opens with why. Absent from an older core. */
   stopped_early?: boolean;
+  stopped_reason?: string;
   /** What a Live run already put on the canvas. */
   applied?: { node_id: number; node_type: string; tool_name: string }[];
   /** The run's AI record; absent from an older core. */
@@ -714,6 +715,8 @@ export interface AgentFollowupRequest {
    * ``"user_message"`` — user typed a new message after a ``complete`` /
    * ``awaiting_user_input`` */
   action: AgentFollowupAction;
+  selected_node_ids?: number[];
+  table_ids?: number[];
   /** Free-text payload — user's rejection note (optional) for
    * ``rejected_diff``, the user's typed message (required) for
    * ``user_message``. */
@@ -834,8 +837,10 @@ export interface RouteRequestBody {
   send_values?: boolean;
   /** Whether the page's flow is in the chat's context. */
   has_flow?: boolean;
-  /** How many catalog tables are in the chat's context; their names never go. */
+  /** Total file and table count in the chat. The router gets counts only. */
   sources_in_context?: number;
+  files_in_context?: number;
+  flow_output_available?: boolean;
   page?: PageBody;
   /** How many nodes are selected in the Designer; never their ids or names. */
   selected_nodes?: number;

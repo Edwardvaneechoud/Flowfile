@@ -34,9 +34,9 @@ export const aiSettingsHelp: PageHelpContent = {
         },
         {
           icon: "fa-solid fa-diagram-project",
-          title: "Agent variant",
+          title: "Build mode",
           description:
-            "Live applies each step at once; Staged stages the change for you to accept; Single-shot gives a large model every tool.",
+            "Staged and Single-shot propose edits for review. Live applies changes immediately. Simple build generates a whole flow. Auto always uses review.",
         },
       ],
     },
@@ -54,7 +54,7 @@ export const aiSettingsHelp: PageHelpContent = {
           type: "warning",
           title: "On-device AI is for simple tasks",
           description:
-            "Chat, explanations and simple builds. No Agent (no tool calls), and rougher answers than a cloud model.",
+            "Use Ask for questions and explanations. Build generates a whole flow on this device.",
         },
         {
           type: "success",

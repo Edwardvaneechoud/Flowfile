@@ -51,6 +51,7 @@ def execute_tool_call(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    staged_samples: dict[int, dict[str, list[str]]] | None = None,
     send_values: bool = False,
     kept_columns: Collection[str] = (),
 ) -> ToolExecutionResult:
@@ -164,6 +165,8 @@ def execute_tool_call(
             flow=flow,
             session_id=session_id,
             user_id=user_id,
+            staged_schemas=extra_upstream_schemas,
+            staged_samples=staged_samples,
             send_values=send_values,
             kept_columns=kept_columns,
         )

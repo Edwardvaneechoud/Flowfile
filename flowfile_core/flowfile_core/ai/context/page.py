@@ -293,6 +293,8 @@ def _table(r: _Reader, table_id: int) -> _Item | None:
         lines.append(f"{_plural(kept_back, 'column')} {KEPT_BACK}.")
     rows = r.values and table.row_count is not None
     source = {**_source(name, "table", len(shown), kept_back), "id": table.id}
+    if table.table_type == "virtual":
+        source["virtual"] = True
     if rows:
         lines.append(f"Rows: {table.row_count}")
         source["row_count"] = True
@@ -345,9 +347,33 @@ def _named(r: _Reader, table_ids: Iterable[int | None]) -> str:
     return ", ".join(parts) or "none recorded"
 
 
+def produced_views(db: Any, registration_ids: Iterable[int]) -> dict[int, list[Any]]:
+    """The virtual tables each of the flows ``registration_ids`` produces, by flow, as table summaries. The catalog
+    keeps a virtual table's flow as its producer, so a flow's ``tables_produced`` does not hold it."""
+    from flowfile_core.database.models import CatalogTable
+    from flowfile_core.schemas.catalog_schema import CatalogTableSummary
+
+    ids = [i for i in dict.fromkeys(registration_ids) if i is not None]
+    if not ids:
+        return {}
+    rows = (
+        db.query(CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id, CatalogTable.producer_registration_id)
+        .filter(CatalogTable.table_type == "virtual", CatalogTable.producer_registration_id.in_(ids))
+        .order_by(CatalogTable.id)
+        .all()
+    )
+    out: dict[int, list[Any]] = {}
+    for row in rows:
+        out.setdefault(row.producer_registration_id, []).append(
+            CatalogTableSummary(id=row.id, name=row.name, namespace_id=row.namespace_id)
+        )
+    return out
+
+
 def _flow(r: _Reader, registration_id: int) -> _Item | None:
     flow = r.service.get_flow(registration_id, r.user_id)
-    read, written = [t.id for t in flow.tables_read], [t.id for t in flow.tables_produced]
+    views = produced_views(r.db, [flow.id]).get(flow.id, [])
+    read, written = [t.id for t in flow.tables_read], [t.id for t in (*flow.tables_produced, *views)]
     kept = r.kept([*read, *written])
     name = _name(flow.name, kept)
     lines = [f'Registered flow "{name}"', "It is a flow, not a table: it holds steps, not rows."]

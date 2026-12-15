@@ -8,7 +8,9 @@
    switch, left out meaning no, and ``send_data_allowed()``; the on-device model needs no yes from the person), up to
    :data:`SAMPLE_ROWS` sample rows (masked, each cell cut to :data:`SAMPLE_CHARS` characters). A source the sandbox
    cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
-   because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``.
+   because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``. A
+   virtual table is never read (``SandboxResult.virtual``): the ask abstains with ``virtual_table``, as it does when
+   the finder found no table for a question that names one (:func:`_virtual_named`).
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -164,7 +166,7 @@ from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.local_model import code_build, oneshot
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.semantic_answer import decide_intent
-from flowfile_core.assistant import contract, knowledge, model, render, sandbox, tasks
+from flowfile_core.assistant import contract, flow_output, knowledge, model, render, sandbox, tasks
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.catalog.semantic import notes as semantic_notes
 from flowfile_core.notebook import allowlist
@@ -210,6 +212,10 @@ REASONS: dict[str, tuple[str, str]] = {
     "kept_from_ai": (
         "A table is kept from AI by its confidentiality.",
         "Ask about another table, or ask a manager to review its confidentiality.",
+    ),
+    "virtual_table": (
+        "This data cannot be read here because it is a virtual table.",
+        "Ask about the tables it is made from, or open the table in the catalog to see its rows.",
     ),
     "model_unavailable": ("The model could not be reached.", "Check the provider in Settings → AI."),
     "timeout": ("The answer took too long.", "Ask a narrower question, or ask again."),
@@ -428,6 +434,7 @@ class AskRequest:
     find_tables: bool = False
     near: Near | None = None
     turns: list[Turn] = field(default_factory=list)
+    output: flow_output.FlowOutput | None = None
 
 
 @dataclass
@@ -529,6 +536,14 @@ class Outcome:
         return self
 
 
+def _unread_reason(result: sandbox.SandboxResult) -> str:
+    """Why a source gave no rows: it is a virtual table, the compute backend could not be reached, or it could not
+    be read."""
+    if result.virtual:
+        return "virtual_table"
+    return "worker_unreachable" if result.unreachable else "source_unreadable"
+
+
 @functools.cache
 def system_prompt() -> str:
     """``prompts/assistant_ask.md`` plus the dialect block of Simple build's code mode as the ask offers it: no
@@ -557,7 +572,11 @@ async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) 
 
 async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outcome | None = None) -> Outcome:
     """Answer ``request`` for ``user`` with ``provider``: a sentence written from the result, or why there is none."""
-    o = outcome or Outcome()
+    with flow_output.using(request.output):
+        return await _answer(provider, request, user, outcome or Outcome())
+
+
+async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> Outcome:
     o.follows = request.follows.task_id if request.follows is not None else None
     if request.follows is not None:
         o.sent.turns = 1
@@ -565,7 +584,13 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     share = may_send_values(request.send_values, provider)
     # what the finder kept from the chat for any candidate, the ask keeps from it too
     menu_kept: list[str] = []
-    if request.find_tables and not request.tables and not request.files and request.follows is None:
+    if (
+        request.find_tables
+        and not request.output
+        and not request.tables
+        and not request.files
+        and request.follows is None
+    ):
         found = await _find_tables(o, provider, request.question, user, request.near, request.turns, share)
         if found is None:
             return o
@@ -575,7 +600,7 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
-    if request.follows is None:
+    if request.follows is None and not request.output:
         o.checked_before = await asyncio.to_thread(_checked_before, user.id, request)
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
@@ -583,16 +608,20 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     for s in sources:
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
-            unread = "worker_unreachable" if probe.unreachable else "source_unreadable"
+            unread = _unread_reason(probe)
             return o.abstain("timeout" if probe.stopped else unread, probe.refusal or probe.error)
         _list_columns(s, probe.rows, withheld, share)
+        if request.output:
+            request.output.schema = [{"name": name, "data_type": kind} for name, kind in s.columns]
     about = await asyncio.to_thread(_semantic_facts, user, sources)
     header = "\n".join([IMPORT, *(s.line for s in sources)])
     block = _data_block(sources)
     o.sent.sources = [
         {
-            "name": (s.table.qualified_name or s.table.name) if s.table is not None else _file_name(s.shown["path"]),
-            "kind": "table" if s.table is not None else "file",
+            "name": s.shown["name"]
+            if request.output
+            else ((s.table.qualified_name or s.table.name) if s.table is not None else _file_name(s.shown["path"])),
+            "kind": "node" if request.output else "table" if s.table is not None else "file",
             "columns": len(s.columns[:MAX_LISTED_COLUMNS]),
             "rows_sampled": s.sample.height if s.sample is not None else 0,
             "columns_kept_back": len(s.kept),
@@ -609,7 +638,9 @@ async def answer(provider: Any, request: AskRequest, *, user: Any, outcome: Outc
     listed = [name for s in sources for name, _ in s.columns]
     text = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower() in _TEXT_TYPES)
     dated = frozenset(name for s in sources for name, kind in s.columns if str(kind).lower().startswith("date"))
-    examples = await asyncio.to_thread(_examples, user.id, request, sources, kept, share, text)
+    examples = (
+        [] if request.output else await asyncio.to_thread(_examples, user.id, request, sources, kept, share, text)
+    )
     o.examples_used = len(examples)
     if examples:
         o.sent.facts["examples"] = len(examples)
@@ -714,7 +745,7 @@ async def _find_tables(
     earlier = [t.content for t in reversed(turns_to_send(turns, values, ())) if t.role == "user"]
     menu = await asyncio.to_thread(find_tables.menu_for, user, question, provider, near, earlier)
     if not menu.offered:
-        o.abstain("no_table_found")
+        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, *earlier))
         return None
     o.offered = find_tables.sent_of(menu)
     sent = turns_to_send(turns, values, menu.kept)
@@ -734,10 +765,61 @@ async def _find_tables(
         return None
     if not picked.tables:
         o.model_said = picked.why
-        o.abstain("no_table_found")
+        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why))
         return None
     o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
     return picked.tables, list(menu.kept)
+
+
+def _none_found(o: Outcome, virtual: str | None) -> None:
+    """End an ask the finder found no table for: as ``virtual_table`` when the question (or the model's reason for
+    picking none) names one, which the menu never holds, else as ``no_table_found``."""
+    if virtual is None:
+        o.abstain("no_table_found")
+        return
+    # the reason is the app's own, so the model's why for picking nothing is not shown beside it
+    o.model_said = None
+    o.abstain(
+        "virtual_table",
+        f"`{virtual}` is a virtual table. Reading it would run the flow or the query that produces it, and the "
+        "assistant runs neither.",
+    )
+
+
+def _virtual_named(user: Any, *texts: str | None) -> str | None:
+    """The full name of a virtual table ``user`` may read that any of ``texts`` (checked in order) names, in full or
+    by the table's own name as a whole name; ``None`` when none is named or the catalog cannot be read."""
+    from flowfile_core.ai.context.page import names_whole
+    from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.catalog.validators import format_full_name
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable
+
+    checked = [t for t in texts if t]
+    if not checked:
+        return None
+    try:
+        with get_db_context() as db:
+            access = AccessResolver(db, user)
+            query = db.query(CatalogTable.id, CatalogTable.name, CatalogTable.namespace_id).filter(
+                CatalogTable.table_type == "virtual", tables_kept_here()
+            )
+            if access.restricted:
+                query = query.filter(CatalogTable.id.in_(access.accessible_ids("catalog_table")))
+            catalog = CatalogService(SQLAlchemyCatalogRepository(db))
+            views = [
+                (format_full_name(catalog.resolve_namespace_full_name(row.namespace_id), row.name), row.name)
+                for row in query.order_by(CatalogTable.id).all()
+            ]
+            for text in checked:
+                for full, short in views:
+                    if names_whole(full, text) or names_whole(short, text):
+                        return full
+    except Exception:  # noqa: BLE001
+        logger.warning("assistant ask: the virtual tables were not read", exc_info=True)
+    return None
 
 
 def _with_offered(sent: record.Sent, offered: record.Sent | None) -> record.Sent:
@@ -2545,6 +2627,8 @@ def _file_name(path: str) -> str:
 
 def sources_of(request: AskRequest) -> list[_Source]:
     """One variable and one source line per file and per table, in that order, as the model reads them."""
+    if request.output:
+        return [_Source(var="step", line=request.output.line, shown=request.output.source)]
     taken: set[str] = set()
     out = []
     for path in request.files:
@@ -3500,6 +3584,11 @@ def _keep(task_id: int, o: Outcome) -> None:
         **({"options": o.options} if o.options else {}),
         **tasks.reason_fields(REASONS, o.reason),
         "tables": o.tables,
+        **(
+            {"calculation_steps": len(o.payload["calculation"]["nodes"])}
+            if answered and o.payload and "calculation" in o.payload
+            else {}
+        ),
         "follows": o.follows,
         "changed": o.changed if answered else None,
         "metric": o.metric if answered else None,

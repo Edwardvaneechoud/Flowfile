@@ -13,6 +13,12 @@ export const tablePageLocation = (tableId: number) => ({
   query: { tab: "catalog", tableId: String(tableId) },
 });
 
+/** The catalog page of a registered flow (the location CatalogView.selectFlow pushes). */
+export const flowPageLocation = (registrationId: number) => ({
+  name: "catalog",
+  query: { tab: "catalog", flowId: String(registrationId) },
+});
+
 /** A schema's semantic model (the location CatalogView.selectSemanticModel pushes). */
 export const semanticModelLocation = (namespaceId: number) => ({
   name: "catalog",

@@ -810,6 +810,26 @@ def test_w49_followup_409_when_session_running(
     assert "followup-resumable" in response.json()["detail"]
 
 
+@pytest.mark.parametrize("selection", [[2], []])
+def test_followup_refreshes_the_selected_nodes_and_pinned_tables(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, selection: list[int]
+) -> None:
+    fake = _FakeProvider(tool_calls_per_step=[])
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
+    sess = _completed_session(status="completed")
+    sess.selected_node_ids = [1]
+    sess.catalog_table_ids = [3]
+    sessions.register_session(sess)
+    response = authed_client.post(
+        f"/ai/agent/{sess.session_id}/followup",
+        json={"action": "user_message", "message": "use this", "selected_node_ids": selection, "table_ids": [7, 7, -1]},
+    )
+    assert response.status_code == 200
+    updated = sessions.get_session(sess.session_id, user_id=1)
+    assert updated.selected_node_ids == selection
+    assert updated.catalog_table_ids == [7]
+
+
 def test_w49_followup_user_message_streams_sse(
     authed_client: TestClient,
     registered_flow: FlowGraph,

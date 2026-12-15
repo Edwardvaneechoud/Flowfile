@@ -91,9 +91,6 @@ const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
   }));
 });
 
-// With no provider the notice above says what to do, so the box keeps one prompt.
-const placeholder = "Ask about Flowfile or your data…";
-
 // User-facing provider label: the wire id stays "local"; users see "On-device AI".
 const providerLabel = (id: string): string =>
   id === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : id;
@@ -154,6 +151,7 @@ const canSend = computed(
     !aiStore.isStreaming &&
     !isAgentRunning.value &&
     !uploading.value &&
+    !currentMode.value.disabled &&
     aiSettings.hasConfiguredProvider &&
     composerText.value.trim().length > 0 &&
     aiSettings.selectedProvider !== null,
@@ -268,11 +266,6 @@ const handleModelChange = (event: Event): void => {
   aiSettings.setSelectedModel(target.value || null);
 };
 
-// --- Local model (offline) UI ---
-// The local 1.5B model can't drive the tool-calling agent, so when it's the
-// selected provider we replace the Chat/Auto-agent/Agent dropdown with a
-// simpler Chat / Generate toggle. "Generate" runs one-shot flow generation
-// (→ diff-review panel); "Chat" is plain offline Q&A.
 const isLocalSelected = computed(() => aiSettings.isLocalSelected);
 
 // Apply a Simple-build result onto the canvas (inline "Add to canvas" button).
@@ -288,18 +281,50 @@ const handleHandToNewFlow = (messageId: number): void => {
   void aiStore.handToNewFlow(messageId);
 };
 
+let sending: { text: string; ranAgent: boolean } | null = null;
+watch(
+  isAgentRunning,
+  (running) => {
+    if (sending && running) sending.ranAgent = true;
+  },
+  { flush: "sync" },
+);
+
+const restoreDraft = (): void => {
+  if (sending && !composerText.value) composerText.value = sending.text;
+  sending = null;
+};
+
 const handleSend = async (): Promise<void> => {
   if (!canSend.value) return;
-  const text = composerText.value;
+  const text = composerText.value.trim();
+  aiStore.streamError = null;
+  if (!aiStore.validateComposer(text)) return;
+  const draft = { text: composerText.value, ranAgent: false };
+  sending = draft;
   composerText.value = "";
   exitRecallMode();
-  // A table added to the row is for the next question: once a send has read it, it leaves the row.
-  const picked = askStore.pickedTables.map((t) => t.key);
+  const picked = [...askStore.pickedTables];
   const before = aiStore.messages.length;
+  let completed = false;
   try {
     await dispatchSend(text);
+    const last = aiStore.messages.at(-1);
+    const card = last?.askTaskId ? askStore.tasks[last.askTaskId] : undefined;
+    completed =
+      !aiStore.streamError &&
+      !last?.error &&
+      (!last?.askTaskId || (card?.status === "done" && !aiStore.askLines[last.askTaskId])) &&
+      !(draft.ranAgent && (agentStore.status === "failed" || agentStore.status === "aborted"));
   } finally {
-    if (aiStore.messages.length > before) picked.forEach((key) => askStore.removeTable(key));
+    if (sending === draft && !completed) restoreDraft();
+  }
+  if (sending !== draft) return;
+  sending = null;
+  if (aiStore.messages.length > before) {
+    for (const table of picked) {
+      if (askStore.pickedTables.includes(table)) askStore.removeTable(table.key);
+    }
   }
 };
 
@@ -323,43 +348,22 @@ const dispatchSend = async (text: string): Promise<void> => {
     aiStore.dismissPromotionBanner();
     const flowId = aiStore.contextFlowId;
     if (flowId === null) {
-      // Agent mode without the page's flow (outside the Designer, or its chip
+      // Build without the page's flow (outside the Designer, or its chip
       // removed) — surface the gap as a chat-side error rather than silently no-op'ing.
       aiStore.streamError = "Open a flow in the Designer first.";
       return;
     }
-    // Capture the user's typed prompt in the visible chat trail. The
-    // wire-level prompt is built server-side via
-    // ``render_prompt_context``; this synthetic message is purely
-    // cosmetic so the user sees what they asked alongside the
-    // streamed agent events.
+    const promptWithHistory = aiStore.agentPrompt(text);
     aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
-    // When the active session is followup-resumable (``completed`` or
-    // ``awaiting_user_input``), route the user's typed message
-    // through the followup endpoint rather than allocating a fresh
-    // session via ``start()``. This keeps the conversation history
-    // and avoids the ``── new agent run ──`` boundary insertion the
-    // chat trail uses to mark genuine new sessions.
-    const sid = agentStore.currentSessionId;
-    if (
-      sid !== null &&
-      agentStore.runFlowId === flowId &&
-      (agentStore.status === "completed" || agentStore.status === "awaiting_user_input")
-    ) {
-      await agentStore.resumeAfterMessage(sid, text);
+    const sid = agentStore.sessionForFollowup(flowId, aiSettings.selectedAgentSurface);
+    if (sid !== null) {
+      await agentStore.resumeAfterMessage(sid, aiStore.agentPrompt(text, undefined, false), {
+        selected_node_ids: [...aiStore.contextNodeIds],
+        table_ids: aiStore.chatSources.table_ids,
+      });
       return;
     }
-
-    // Fold prior chat history into the agent prompt the same way the
-    // auto-promotion path does. Without this, toggling the manual
-    // Agent checkbox after a chat assistant has laid out a plan and
-    // typing *"Implement the plan"* would forward a context-less
-    // message and the agent would reply *"I'm not sure which specific
-    // plan you'd like me to implement"*. ``buildAgentPromptWithHistory``
-    // returns ``text`` verbatim when no prior chat exists (no harm on
-    // the first-message-of-session case).
-    const promptWithHistory = aiStore.buildAgentPromptWithHistory(text);
 
     // The agent's own model (Settings, AI), else the main pick; a null model lets the
     // backend pick a tool-capable one from ``Provider.surface_models[surface]``.
@@ -381,6 +385,7 @@ const dispatchSend = async (text: string): Promise<void> => {
       // auto-correction round.
       verify_plan_completion: aiSettings.verifyPlanCompletion,
       selected_node_ids: aiStore.contextNodeIds.length ? aiStore.contextNodeIds : null,
+      table_ids: aiStore.chatSources.table_ids,
     });
     return;
   }
@@ -389,6 +394,7 @@ const dispatchSend = async (text: string): Promise<void> => {
 };
 
 const handleAbort = (): void => {
+  restoreDraft();
   if (agentStore.status === "running" || agentStore.status === "paused_drift") {
     void agentStore.abort();
     return;
@@ -407,19 +413,10 @@ const handleUndoPromotion = async (): Promise<void> => {
   await aiStore.undoPromotion();
 };
 
-// "Continue as agent": the run goes on and later promotions show no banner.
 const handleAcceptPromotion = (): void => {
   aiStore.acceptPromotion();
 };
 
-/** The banner's line: the variant the run uses and the router's reason, ending in one full stop. */
-const promotionLine = computed<string>(() => {
-  const banner = aiStore.promotionBanner;
-  if (banner === null) return "";
-  const reason = banner.reason.trim();
-  const stop = /[.!?]$/.test(reason) ? "" : ".";
-  return `Switched to the agent (${banner.variant}): ${reason}${stop}`;
-});
 const keepAsChatTitle = computed<string>(() =>
   aiStore.promotionBanner?.handed
     ? "Stops the agent and takes back what it staged; the written reply stays as it is."
@@ -434,32 +431,77 @@ const handleModeChange = (event: Event): void => {
   aiStore.setMode(target.value as AiMode);
 };
 
-const modeTooltip = computed<string>(() => {
-  switch (aiStore.mode) {
-    case "chat":
-      return "Chat: answers only, never changes the flow.";
-    case "agent":
-      return "Agent: every message proposes changes for review.";
-    case "simple":
-      return "Simple build: the model writes a whole flow; add it to the canvas in one click.";
-    case "auto":
-    default:
-      return "Auto-agent: chats, and switches to the agent when you ask for a change.";
+// The menu, keyboard shortcut, help and send guard use the same available actions.
+interface ModeOption {
+  value: AiMode;
+  label: string;
+  hint: string;
+  disabled?: boolean;
+}
+
+const simpleBuild = computed(() => isLocalSelected.value || aiSettings.simpleBuildPreferred);
+const liveBuild = computed(
+  () => !simpleBuild.value && aiSettings.selectedAgentSurface === "agent_live",
+);
+const modes = computed<ModeOption[]>(() => {
+  const options: ModeOption[] = [];
+  if (!isLocalSelected.value) {
+    options.push({
+      value: "auto",
+      label: "Auto",
+      hint: "Ask a question or describe a change to review.",
+    });
   }
+  options.push({
+    value: "chat",
+    label: "Ask",
+    hint: "Get an explanation or a data answer without changing the flow.",
+  });
+  const disabled = aiStore.contextFlowId === null;
+  options.push({
+    value: simpleBuild.value ? "simple" : "agent",
+    label: disabled ? "Build · open a flow" : liveBuild.value ? "Build · Live" : "Build",
+    hint: disabled
+      ? "Open a flow in the Designer and include it in the sources to use Build."
+      : simpleBuild.value
+        ? "Generate a whole flow, then choose whether to add it to the canvas."
+        : liveBuild.value
+          ? "Live applies changes to the canvas immediately, without review."
+          : "Describe the changes you want to review before applying them.",
+    disabled,
+  });
+  return options;
 });
 
-// Local can't run auto/agent (no tool-calling). If those modes were active
-// when the user switches to local, fall back to chat so the dropdown shows a
-// valid selection. Watcher (not computed) so it can call the store setter.
+// A provider change must never turn a Simple build into a Live edit.
 watch(
-  isLocalSelected,
-  (local) => {
-    if (local && (aiStore.mode === "auto" || aiStore.mode === "agent")) {
+  [isLocalSelected, simpleBuild],
+  ([local, simple]) => {
+    if (
+      (local && aiStore.mode === "auto") ||
+      (!simple && aiStore.mode === "simple" && liveBuild.value)
+    ) {
       aiStore.setMode("chat");
+    } else if (aiStore.mode === "simple" || aiStore.mode === "agent") {
+      aiStore.setMode(simple ? "simple" : "agent");
     }
   },
   { immediate: true },
 );
+
+const currentMode = computed(
+  () => modes.value.find((m) => m.value === aiStore.mode) ?? modes.value[0],
+);
+const appliesLive = computed(
+  () => aiStore.mode === "agent" && liveBuild.value && !currentMode.value.disabled,
+);
+const placeholder = computed(() => {
+  if (currentMode.value.disabled) return "Open a flow or switch modes…";
+  if (aiStore.mode === "simple") return "Describe a flow to generate…";
+  if (aiStore.mode === "agent") return "Describe a change to this flow…";
+  if (aiStore.mode === "auto") return "Ask a question or describe a change…";
+  return "Ask about Flowfile or your data…";
+});
 
 const toggleSettings = (): void => {
   settingsOpen.value = !settingsOpen.value;
@@ -526,9 +568,16 @@ const SUGGESTIONS = {
 } as const;
 
 const suggestionChips = computed<readonly string[]>(() => {
+  if (currentMode.value.disabled) return [];
+  if (aiStore.mode === "simple")
+    return ["Build a flow that reads a CSV and removes duplicate rows"];
+  if (aiStore.mode === "agent") return SUGGESTIONS.flow.slice(1);
   const shown = aiStore.contextTables.length + askStore.pickedTables.length + askStore.files.length;
   if (shown > 0) return SUGGESTIONS.data;
-  return aiStore.contextFlowId !== null ? SUGGESTIONS.flow : SUGGESTIONS.none;
+  if (aiStore.contextFlowId === null) return SUGGESTIONS.none;
+  return aiStore.mode === "chat"
+    ? [SUGGESTIONS.flow[0], ...SUGGESTIONS.data.slice(0, 2)]
+    : SUGGESTIONS.flow;
 });
 
 const handleSuggestionPick = (text: string): void => {
@@ -615,14 +664,9 @@ const tryRecall = (direction: 1 | -1): boolean => {
   return true;
 };
 
-// Cycle order matches the dropdown. On-device AI can't tool-call, so it only
-// toggles Chat ↔ Simple build; cloud providers cycle Chat → Auto-agent → Agent.
-const _MODE_CYCLE: ReadonlyArray<AiMode> = ["chat", "auto", "agent"];
-const _LOCAL_MODE_CYCLE: ReadonlyArray<AiMode> = ["chat", "simple"];
-
 const cycleMode = (): void => {
   if (aiStore.isStreaming || isAgentRunning.value) return;
-  const cycle = isLocalSelected.value ? _LOCAL_MODE_CYCLE : _MODE_CYCLE;
+  const cycle = modes.value.filter((m) => !m.disabled).map((m) => m.value);
   const idx = cycle.indexOf(aiStore.mode);
   const next = cycle[(idx + 1) % cycle.length];
   aiStore.setMode(next);
@@ -641,7 +685,7 @@ const handleComposerKeydown = (event: KeyboardEvent): void => {
   // before the composer's own Enter-to-send guard fires.
   if (mention.onKeyDown(event)) return;
 
-  // ⌘/Ctrl + Shift + M — cycle AI mode (Chat → Auto-agent → Agent → Chat).
+  // ⌘/Ctrl + Shift + M — cycle the available modes.
   // `event.code === "KeyM"` is layout-independent so the binding works on
   // non-QWERTY keyboards too.
   if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === "KeyM") {
@@ -684,8 +728,9 @@ const handleComposerInput = (): void => {
 
 const kbdHint = computed<string>(() => {
   if (aiStore.isStreaming || isAgentRunning.value) return "";
-  if (composerText.value.length > 0) return "↵ to send · ⇧↵ for newline";
-  if (hasHistory.value) return "↑ to recall · ↵ to send";
+  if (composerText.value.length > 0)
+    return appliesLive.value ? "↵ applies live" : "↵ to send · ⇧↵ for newline";
+  if (hasHistory.value) return appliesLive.value ? "↑ to recall" : "↑ to recall · ↵ to send";
   return "";
 });
 
@@ -873,32 +918,14 @@ const showStandaloneThinking = computed<boolean>(() => {
           </div>
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">Modes</h4>
-            <!-- On-device AI can't tool-call, so its modes differ from cloud
-                 providers (Chat / Simple build, no Auto-agent or Agent). -->
-            <template v-if="!isLocalSelected">
-              <ul class="ai-assistant__info-list">
-                <li><strong>Chat</strong>: answers only, never changes the canvas.</li>
-                <li>
-                  <strong>Auto-agent</strong> (default): chats, and switches to the agent when you
-                  describe a change.
-                </li>
-                <li><strong>Agent</strong>: every message proposes changes.</li>
-              </ul>
-              <p class="ai-assistant__info-note">
-                Agent variant: <strong>Settings → AI → Assistant</strong>.
-              </p>
-            </template>
-            <template v-else>
-              <ul class="ai-assistant__info-list">
-                <li><strong>Chat</strong>: answers only, never changes the canvas.</li>
-                <li>
-                  <strong>Simple build</strong>: a whole flow from one prompt, added in one click.
-                </li>
-              </ul>
-              <p class="ai-assistant__info-note">
-                On-device AI can't run Auto-agent or Agent (no tool calls).
-              </p>
-            </template>
+            <ul class="ai-assistant__info-list">
+              <li v-for="mode in modes" :key="mode.value">
+                <strong>{{ mode.label }}</strong> — {{ mode.hint }}
+              </li>
+            </ul>
+            <p class="ai-assistant__info-note">
+              Choose how Build works in <strong>Settings → AI → Assistant</strong>.
+            </p>
           </div>
           <div class="ai-assistant__info-section">
             <h4 class="ai-assistant__info-heading">On-device AI</h4>
@@ -927,13 +954,8 @@ const showStandaloneThinking = computed<boolean>(() => {
             <h4 class="ai-assistant__info-heading">Tips</h4>
             <ul class="ai-assistant__info-list">
               <li><kbd>↑</kbd> recalls your last prompt.</li>
-              <li v-if="!isLocalSelected">
-                <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles modes (Chat →
-                Auto-agent → Agent).
-              </li>
-              <li v-else>
-                <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> toggles modes (Chat ↔
-                Simple build).
+              <li>
+                <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles available modes.
               </li>
               <li>Your conversation stays open across pages, flows and reloads.</li>
               <li><strong>Clear</strong> empties the conversation; use it when you change task.</li>
@@ -1081,30 +1103,35 @@ const showStandaloneThinking = computed<boolean>(() => {
           </button>
         </div>
       </div>
-      <!-- Auto-promotion from chat to the agent; the agent always stages here. -->
-      <div v-if="aiStore.promotionBanner !== null" class="ai-assistant__promo-banner">
-        <p class="ai-assistant__promo-text">
-          <span class="ai-assistant__promo-icon">✨</span>
-          <span> {{ promotionLine }} </span>
-        </p>
-        <div class="ai-assistant__promo-actions">
-          <button
-            type="button"
-            class="ai-assistant__promo-accept"
-            title="Keeps this message with the agent, and later changes go to it without asking again."
-            @click="handleAcceptPromotion"
-          >
-            Continue as agent
-          </button>
-          <button
-            type="button"
-            class="ai-assistant__promo-undo"
-            :title="keepAsChatTitle"
-            @click="handleUndoPromotion"
-          >
-            Keep this as chat instead
-          </button>
-        </div>
+      <div v-if="aiStore.promotionBanner" class="ai-assistant__promotion">
+        <details :key="aiStore.promotionBanner.since">
+          <summary title="Why Auto chose to build">
+            <i class="fa-solid fa-code-branch" aria-hidden="true"></i>
+            Build for review
+            <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+          </summary>
+          <p>
+            {{ aiStore.promotionBanner.reason }}
+            <span>({{ aiStore.promotionBanner.variant }})</span>
+          </p>
+        </details>
+        <button
+          type="button"
+          class="ai-assistant__redirect"
+          :title="keepAsChatTitle"
+          @click="handleUndoPromotion"
+        >
+          {{ aiStore.promotionBanner.handed ? "Cancel build" : "Answer instead" }}
+        </button>
+        <button
+          type="button"
+          class="ai-assistant__dismiss"
+          title="Hide build notices for this conversation"
+          aria-label="Hide build notices for this conversation"
+          @click="handleAcceptPromotion"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
       </div>
       <!-- Post-agent_live layout-reorganize prompt. agent_live
            commits each step to the canvas live; on a multi-step run
@@ -1193,7 +1220,11 @@ const showStandaloneThinking = computed<boolean>(() => {
             class="ai-assistant__btn ai-assistant__btn--primary"
             @click="handleAgentResumeContinue"
           >
-            Continue against new state
+            {{
+              agentStore.currentSurface === "agent_live"
+                ? "Continue live"
+                : "Continue against new state"
+            }}
           </button>
         </div>
       </div>
@@ -1204,15 +1235,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         >
           <AiAvatar size="lg" />
           <h3 class="ai-assistant__empty-heading">What can I help you with?</h3>
-          <p class="ai-assistant__empty-subtitle">
-            <template v-if="aiStore.mode === 'agent'">
-              Describe a goal; I'll propose steps for review.
-            </template>
-            <template v-else-if="aiStore.mode === 'chat'">
-              I'll answer, but won't change the flow.
-            </template>
-            <template v-else> Ask about your data, or describe a change. </template>
-          </p>
+          <p class="ai-assistant__empty-subtitle">{{ currentMode.hint }}</p>
           <div class="ai-assistant__suggestions">
             <button
               v-for="chip in suggestionChips"
@@ -1301,30 +1324,37 @@ const showStandaloneThinking = computed<boolean>(() => {
           @hover="handleMentionHover"
         />
       </div>
+      <div
+        v-if="appliesLive || currentMode.disabled"
+        role="status"
+        class="ai-assistant__mode-notice"
+      >
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i> {{ currentMode.hint }}
+      </div>
       <div class="ai-assistant__actions">
-        <!-- Unified send-mode dropdown. Local hides Auto-agent/Agent (the local
-             model can't tool-call); both surfaces get Simple build. -->
         <select
           class="ai-assistant__mode-select"
+          aria-label="Assistant mode"
           :value="aiStore.mode"
           :disabled="isAgentRunning || aiStore.isStreaming"
-          :title="modeTooltip"
+          :title="currentMode.hint"
           @change="handleModeChange"
         >
-          <option value="chat">Chat</option>
-          <option v-if="!isLocalSelected" value="auto">Auto-agent</option>
-          <option v-if="!isLocalSelected" value="agent">Agent</option>
-          <option value="simple">Simple build</option>
+          <option
+            v-for="mode in modes"
+            :key="mode.value"
+            :value="mode.value"
+            :disabled="mode.disabled"
+          >
+            {{ mode.label }}
+          </option>
         </select>
-        <!-- Say plainly what the local model can't do, right where the missing
-             modes would have been. -->
         <span
           v-if="isLocalSelected"
           class="ai-assistant__local-chip"
-          title="Runs on this computer. Chat and simple builds only, no Agent; rougher answers than a cloud model."
+          title="Build generates a whole flow on this device."
         >
-          <i class="fa-solid fa-microchip" aria-hidden="true"></i>
-          On-device · chat &amp; simple build
+          <i class="fa-solid fa-microchip" aria-hidden="true"></i> On-device
         </span>
         <span v-if="kbdHint" class="ai-assistant__kbd-hint" aria-hidden="true">
           {{ kbdHint }}
@@ -1345,7 +1375,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           :title="uploading ? 'Waiting for the file to upload' : undefined"
           @click="handleSend"
         >
-          {{ aiStore.mode === "simple" ? "Build" : "Send" }}
+          {{ appliesLive ? "Apply live" : aiStore.mode === "simple" ? "Build" : "Send" }}
         </button>
       </div>
     </footer>
@@ -1671,7 +1701,12 @@ const showStandaloneThinking = computed<boolean>(() => {
 /* Conditional teaching cue — only shown when there's text to send.
    Sits between the mode dropdown and Send so it reads as "press this
    to do that". */
-/* Local-model limits, stated where Auto-agent / Agent would otherwise be. */
+.ai-assistant__mode-notice {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
 .ai-assistant__local-chip {
   display: inline-flex;
   align-items: center;
@@ -2054,68 +2089,83 @@ const showStandaloneThinking = computed<boolean>(() => {
    moved into the `AiAgentEvent` component's scoped block — the timeline
    now renders each item as its own component, not a `<li>` in a `<ul>`. */
 
-/* Chat → agent auto-promotion banner. Sits above the messages and
-   below the diff panel; visually distinct from the drift banner so
-   the two don't read as the same alert pattern. */
-.ai-assistant__promo-banner {
-  display: flex;
-  flex-direction: column;
-  padding: 8px 12px;
-  margin: 0 0 8px 0;
-  background-color: var(--color-info-light);
-  border: 1px solid var(--color-info, #6366f1);
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--color-info);
+.ai-assistant__promotion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: flex-start;
+  gap: var(--spacing-1);
+  padding: var(--spacing-1);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-secondary);
+  margin-bottom: var(--spacing-1);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
 }
 
-.ai-assistant__promo-text {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: baseline;
+.ai-assistant__promotion details {
+  grid-area: 1 / 1 / 2 / -1;
 }
 
-.ai-assistant__promo-icon {
-  flex-shrink: 0;
+.ai-assistant__promotion .ai-assistant__redirect {
+  grid-area: 1 / 2;
+  color: var(--color-accent-hover);
 }
 
-.ai-assistant__promo-actions {
-  display: flex;
-  gap: 12px;
+.ai-assistant__dismiss {
+  grid-area: 1 / 3;
+}
+
+.ai-assistant__promotion summary,
+.ai-assistant__promotion button {
+  display: inline-flex;
   align-items: center;
-  margin-top: 6px;
-  flex-wrap: wrap;
-}
-
-.ai-assistant__promo-accept {
-  padding: 4px 12px;
-  border: 1px solid var(--color-info, #6366f1);
-  background-color: var(--color-info, #6366f1);
-  color: var(--color-text-inverse, #ffffff);
-  border-radius: 4px;
+  justify-content: center;
+  gap: var(--spacing-2);
+  min-height: 28px;
+  padding: 0 var(--spacing-2);
   font: inherit;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.ai-assistant__promo-accept:hover {
-  background-color: var(--color-info-hover, #4f46e5);
-  border-color: var(--color-info-hover, #4f46e5);
-}
-
-.ai-assistant__promo-undo {
-  padding: 0;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.3;
+  color: inherit;
   border: none;
+  border-radius: var(--border-radius-md);
   background: transparent;
-  color: var(--color-info, #6366f1);
-  font: inherit;
-  text-decoration: underline;
   cursor: pointer;
 }
 
-.ai-assistant__promo-undo:hover {
-  text-decoration: none;
+.ai-assistant__promotion summary {
+  list-style: none;
+  color: var(--color-text-primary);
+  text-align: left;
+}
+
+.ai-assistant__promotion summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-assistant__promotion .fa-code-branch {
+  color: var(--color-accent);
+}
+
+.ai-assistant__promotion .fa-chevron-down {
+  color: var(--color-text-secondary);
+  font-size: 0.75em;
+}
+
+.ai-assistant__promotion details[open] .fa-chevron-down {
+  transform: rotate(180deg);
+}
+
+.ai-assistant__promotion p {
+  margin: var(--spacing-1) var(--spacing-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  max-height: 7em;
+  overflow: auto;
+}
+
+.ai-assistant__promotion button:hover,
+.ai-assistant__promotion summary:hover {
+  background: var(--color-background-primary);
 }
 </style>

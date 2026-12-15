@@ -92,6 +92,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   if (_seedSettings.simpleBuildOutput !== null) {
     simpleBuildOutput.value = _seedSettings.simpleBuildOutput;
   }
+  const simpleBuildPreferred = ref(_settings?.simpleBuildPreferred === true);
   if (_settings?.surfaceModels) surfaceModels.value = _settings.surfaceModels;
   // Older saves had one "simple tier" for these two tasks; carry it over as their own picks.
   const _legacyProvider = _seedSettings.simpleProvider ?? _seedSettings.selectedProvider;
@@ -108,6 +109,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     liveChosen: selectedAgentSurface.value === "agent_live",
     verifyPlanCompletion: verifyPlanCompletion.value,
     simpleBuildOutput: simpleBuildOutput.value,
+    simpleBuildPreferred: simpleBuildPreferred.value,
     surfaceModels: surfaceModels.value,
     shareData: shareData.value,
   });
@@ -136,6 +138,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
       selectedAgentSurface,
       verifyPlanCompletion,
       simpleBuildOutput,
+      simpleBuildPreferred,
       surfaceModels,
       shareData,
     ],
@@ -335,6 +338,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   };
 
   const setSelectedAgentSurface = (surface: PersistedAgentSurface): void => {
+    simpleBuildPreferred.value = false;
     selectedAgentSurface.value = surface;
   };
 
@@ -362,6 +366,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     aiDisabled,
     selectedProvider,
     selectedModel,
+    simpleBuildPreferred,
     simpleBuildOutput,
     surfaceModels,
     shareData,

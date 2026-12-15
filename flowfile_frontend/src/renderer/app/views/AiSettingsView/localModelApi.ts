@@ -260,16 +260,21 @@ export const generateFlow = async (
   mode: GenerateFlowMode = "code",
   sendValues?: boolean,
   maxTokens?: number | null,
+  signal?: AbortSignal,
 ): Promise<GenerateFlowResult> => {
-  const response = await axios.post<PyGenerateFlowResult>("/ai/generate", {
-    flow_id: flowId,
-    user_request: userRequest,
-    provider,
-    model,
-    mode,
-    max_tokens: maxTokens ?? null,
-    ...(sendValues === undefined ? {} : { send_values: sendValues }),
-  });
+  const response = await axios.post<PyGenerateFlowResult>(
+    "/ai/generate",
+    {
+      flow_id: flowId,
+      user_request: userRequest,
+      provider,
+      model,
+      mode,
+      max_tokens: maxTokens ?? null,
+      ...(sendValues === undefined ? {} : { send_values: sendValues }),
+    },
+    { signal },
+  );
   const raw = response.data;
   return {
     diffId: raw.diff_id,

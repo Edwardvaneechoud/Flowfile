@@ -28,7 +28,7 @@ REASONS: frozenset[str] = RENDER_REASONS | frozenset(
     {
         "source_unreadable", "kept_from_ai", "model_unavailable", "timeout", "no_code", "model_cannot", "not_built",
         "run_failed", "sandbox_refused", "no_summary", "code_check", "no_rows_match", "count_skips_empty",
-        "no_table_found", "worker_unreachable", "names_not_shown",
+        "no_table_found", "worker_unreachable", "names_not_shown", "virtual_table",
     }
 )  # fmt: skip
 """Why a task gave no answer: the renderer's reasons and the engine's. ``no_summary``: a profile whose model wrote
@@ -38,7 +38,8 @@ no answer (a count's 0 is). ``count_skips_empty``: a total count of a column tha
 counts, so it is not the number of rows. ``no_table_found``: a question that named no table, for which the assistant
 found no table that fits. ``worker_unreachable``: a source could not be read, or the model's flow not run, because
 the compute backend could not be reached. ``names_not_shown``: a reply in words from the names and types whose text
-held a number they do not, so none of it is shown."""
+held a number they do not, so none of it is shown. ``virtual_table``: a source is a virtual table, which the
+assistant never reads, since reading one runs its producer flow or its query."""
 
 NOTE_KINDS: frozenset[str] = frozenset(
     {"rows", "join", "fan_out", "retry", "period", "sheet", "ties", "metric_reading", "empty", "assumption", "shown"}

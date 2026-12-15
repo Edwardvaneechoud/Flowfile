@@ -53,6 +53,7 @@ const props = defineProps<{
   hideQuestion?: boolean;
   // Someone takes the question asked again with a picked table or one of the model's readings.
   canAskAgain?: boolean;
+  canAddCalculation?: boolean;
   // Whether anything in the chat is being answered.
   answering?: boolean;
   pageSchemaId?: number | null;
@@ -63,6 +64,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   (e: "open"): void;
+  (e: "add"): void;
   (e: "rerun"): void;
   (e: "judged", verdict: Verdict | null, note: string | null): void;
   (e: "ask", question: string): void;
@@ -90,6 +92,7 @@ const moreRows = computed(() => {
   return table.truncated ? "The result has more rows than were read." : "";
 });
 const metric = computed(() => metricText(props.task.metric));
+const output = computed(() => props.task.tables.find((source) => source.flow_id !== undefined));
 const hasFlow = computed(() => keptFlow(props.task));
 const rowsExpired = computed(
   () => props.task.outcome === "answer" && hasFlow.value && props.task.table === null,
@@ -224,6 +227,9 @@ const pickReading = async (option: string): Promise<void> => {
             >{{ label.text }}</span
           >
           <p class="answer-card__sentence" data-testid="answer-sentence">{{ task.sentence }}</p>
+          <p v-if="output" class="answer-card__uses" data-testid="answer-output">
+            Calculated from {{ output.name }}
+          </p>
           <p v-if="metric" class="answer-card__uses" data-testid="answer-metric">{{ metric }}</p>
           <ul v-if="notes.length > 0" class="answer-card__notes" data-testid="answer-notes">
             <li
@@ -540,8 +546,25 @@ const pickReading = async (option: string): Promise<void> => {
       </p>
 
       <div v-if="task.status === 'done' || failed" class="answer-card__actions">
+        <template v-if="output && task.outcome === 'answer' && task.calculation_steps">
+          <span v-if="task.added_node_ids?.length" data-testid="answer-added"
+            >Calculation added</span
+          >
+          <button
+            v-else-if="canAddCalculation"
+            type="button"
+            class="btn btn-sm btn-secondary assistant-btn"
+            data-testid="answer-add-calculation"
+            :disabled="busy || answering"
+            @click="emit('add')"
+          >
+            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            Add calculation to flow
+          </button>
+          <span v-else>Return to the original flow to add this calculation.</span>
+        </template>
         <button
-          v-if="task.status === 'done' && hasFlow"
+          v-if="task.status === 'done' && hasFlow && !output"
           type="button"
           class="btn btn-sm btn-secondary assistant-btn"
           data-testid="answer-open-flow"

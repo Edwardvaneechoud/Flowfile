@@ -758,6 +758,21 @@ def test_the_router_is_told_the_page_as_kinds_and_counts_never_a_name_or_an_id(
     assert "sales_orders_2024" not in told[1]
 
 
+def test_file_schema_questions_get_the_file_rule_only_with_files(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([_said("data"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for count in (1, 0):
+        response = authed_client.post(
+            "/ai/route",
+            json={"message": "What columns does this file have?", "sources_in_context": 1, "files_in_context": count},
+        )
+        assert response.status_code == 200
+        assert response.json()["verdict"] == ("ask" if count else "chat")
+        assert ("Only 'data' can read their schemas" in model.calls[-1][0].content) == bool(count)
+
+
 def test_profile_is_answered_only_with_ask(
     authed_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

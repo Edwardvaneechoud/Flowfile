@@ -9,12 +9,19 @@ A table the person named in an earlier message reaches the catalog's list; one a
 person may read is named under its schema, one kept back whole left out; a table the question names is listed with its
 columns however old; a table only named there that a reply names in full becomes a chosen source.
 The names keep to their caps; a name holding more words of the question comes first; with a flow open the other tables
-of its schemas take turns with the search's hits."""
+of its schemas take turns with the search's hits.
+The registered flows the person may use are named under their schema and the few that fit the question are listed with
+what they read and write, a kept-back column's name in a flow's name masked; a reply names a flow between backticks or
+quotes, which marks it chosen, also one only named on a ``flows:`` line.
+A virtual table is listed and marked as one, under its schema and with its columns, never a column whose name is kept
+back in another table; its producer flow is said to write it, a reply naming it gets a source marked virtual, and the
+finder's candidates leave it out."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import polars as pl
@@ -29,7 +36,7 @@ from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.catalog.semantic import host
 from flowfile_core.database.connection import get_db_context
-from flowfile_core.database.models import AssistantTask
+from flowfile_core.database.models import AssistantTask, CatalogTable, CatalogTableReadLink, FlowRegistration
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas
 from tests.semantic.world import add_table, build_world, drop_world, say
@@ -491,3 +498,184 @@ def test_first_three_name_matched_tables_list_up_to_forty_columns_while_fourth_s
     # On-device keeps LOCAL_MAX_COLUMNS (6) even for name-matched tables.
     local_first = _columns_line(blocks["local"], f"{world.catalog}.sales.liquor_retail_wholesale")
     assert "c05 (Int64), … (39 more)" in local_first and "c06" not in local_first
+
+
+@pytest.fixture
+def register_flow():
+    """Registers a flow as the catalog keeps one, with the tables it reads and writes; removed after the test."""
+    made: list[int] = []
+
+    def register(name: str, namespace_id: int, *, reads=(), writes=(), description: str | None = None) -> int:
+        with get_db_context() as db:
+            row = FlowRegistration(
+                name=name,
+                description=description,
+                flow_path=f"/tmp/{name}.yaml",
+                namespace_id=namespace_id,
+                owner_id=1,
+            )
+            db.add(row)
+            db.flush()
+            db.add_all([CatalogTableReadLink(table_id=table_id, registration_id=row.id) for table_id in reads])
+            db.query(CatalogTable).filter(CatalogTable.id.in_(list(writes))).update(
+                {CatalogTable.source_registration_id: row.id}, synchronize_session=False
+            )
+            db.commit()
+            made.append(row.id)
+            return row.id
+
+    try:
+        yield register
+    finally:
+        with get_db_context() as db:
+            db.query(CatalogTable).filter(CatalogTable.source_registration_id.in_(made)).update(
+                {CatalogTable.source_registration_id: None}, synchronize_session=False
+            )
+            db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id.in_(made)).delete(
+                synchronize_session=False
+            )
+            db.query(FlowRegistration).filter(FlowRegistration.id.in_(made)).delete(synchronize_session=False)
+            db.commit()
+
+
+def _flows_listed(block: str) -> str:
+    return block.split("Flows that may fit the question", 1)[1]
+
+
+def test_the_block_names_the_flows_under_their_schema_and_lists_those_that_fit_with_what_they_read_and_write(
+    client, world, register_flow, monkeypatch
+):
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording())
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    loader = register_flow(
+        "nightly orders load",
+        world.sales_id,
+        reads=[world.customers_id],
+        writes=[world.orders_id],
+        description="Loads the orders every night.",
+    )
+    register_flow("card_number audit", world.crm_id, description="Checks each card_number.")
+
+    block = _block(_messages(client, f"What workflows do we have for {world.catalog} orders?", catalog=True))
+
+    assert block is not None and "Registered flows they may use: " in block
+    overview = _section(block, world.catalog)
+    assert '\n- sales (1 table, 1 flow)\n  tables: orders\n  flows: "nightly orders load"' in overview
+    assert "- crm (1 table, 1 flow)" in overview
+    fitting = _flows_listed(block)
+    first = [line for line in fitting.splitlines() if line.startswith("- ")][0]
+    assert first == f'- "nightly orders load" in {world.catalog}.sales: Loads the orders every night.'
+    assert f"  reads: {world.key('customers')}\n  writes: {world.key('orders')}\n  last run: it has not run" in fitting
+    # a kept-back column's name never goes, in a flow's name or its description
+    assert "card_number" not in block and "Checks each" not in block
+
+    done = _chat(client, f"What workflows do we have for {world.catalog} orders?", catalog=True)
+    flows = {s["id"]: s for s in done["sent"]["sources"] if s["kind"] == "flow"}
+    assert flows[loader]["name"] == "nightly orders load" and flows[loader]["offered"] is True
+    assert not any(s.get("chosen") for s in flows.values())
+
+
+def test_a_reply_names_a_flow_between_backticks_or_quotes_and_one_only_named_on_a_flows_line_becomes_a_source(
+    client, world, register_flow, monkeypatch
+):
+    monkeypatch.setattr(catalog_context, "MAX_FLOWS", 1)
+    loader = register_flow("nightly orders load", world.sales_id, writes=[world.orders_id])
+    cleanup = register_flow("customer cleanup", world.crm_id)
+    question = f"What does the nightly orders load of {world.catalog} do?"
+
+    reply = "The nightly orders load writes your orders, and a customer cleanup runs beside it."
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+    done = _chat(client, question, catalog=True)
+    assert not [s for s in done["sent"]["sources"] if s["kind"] == "flow" and s.get("chosen")]
+
+    reply = 'The flow `nightly orders load` writes your orders; "customer cleanup" runs beside it.'
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=reply))
+    done = _chat(client, question, catalog=True)
+    chosen = {s["id"]: s["name"] for s in done["sent"]["sources"] if s["kind"] == "flow" and s.get("chosen")}
+    assert chosen == {loader: "nightly orders load", cleanup: "customer cleanup"}
+    assert not [s for s in done["sent"]["sources"] if s["kind"] == "table" and s.get("chosen")]
+
+
+def test_flows_fit_by_name_then_by_the_tables_listed_then_any_table_then_the_newest():
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    def flow(flow_id: int, name: str, read=(), written=(), day: int = 1):
+        tables = lambda ids: [SimpleNamespace(id=i) for i in ids]  # noqa: E731
+        return SimpleNamespace(
+            id=flow_id,
+            name=name,
+            tables_read=tables(read),
+            tables_produced=tables(written),
+            updated_at=datetime(2026, 1, day),
+        )
+
+    flows = [
+        flow(1, "untitled", day=9),
+        flow(2, "reads elsewhere", read=[70]),
+        flow(3, "feeds the listed table", written=[5]),
+        flow(4, "liquor sales flow"),
+        flow(5, "liquor stock"),
+        flow(6, "untitled older", day=2),
+    ]
+    words = catalog_context._question_words("what does the liquor sales flow do")
+
+    fitting = catalog_context._fitting_flows(flows, words, {5}, 5)
+
+    assert [f.id for f in fitting] == [4, 5, 3, 2, 1]
+
+
+def _add_virtual_table(world, schema_id: int, name: str, columns: list[tuple[str, str]], producer: int | None) -> int:
+    """A virtual table as the catalog keeps one: columns and a producer flow, no stored rows; dropped with the world."""
+    with get_db_context() as db:
+        row = CatalogTable(
+            name=name,
+            namespace_id=schema_id,
+            owner_id=1,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": n, "dtype": t} for n, t in columns]),
+            table_type="virtual",
+            producer_registration_id=producer,
+            column_count=len(columns),
+        )
+        db.add(row)
+        db.commit()
+        table_id = row.id
+    schema = "sales" if schema_id == world.sales_id else "crm"
+    world.extra.append((table_id, Path(f"/nonexistent/{world.catalog}_{name}"), f"{world.catalog}.{schema}.{name}"))
+    return table_id
+
+
+def test_a_virtual_table_is_listed_as_one_with_the_flow_that_produces_it_and_the_finder_leaves_it_out(
+    client, world, register_flow, monkeypatch
+):
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    producer = register_flow("top orders flow", world.sales_id, reads=[world.orders_id])
+    columns = [("card_number", "String"), ("total", "Float64")]
+    view = _add_virtual_table(world, world.sales_id, "top_orders", columns, producer)
+    key = f"{world.catalog}.sales.top_orders"
+    question = f"Do you know {key}?"
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: _Recording(reply=f"Yes: `{key}` is a virtual table."))
+
+    block = _block(_messages(client, question, catalog=True))
+
+    assert block is not None and "Virtual tables among them: 1, each marked (virtual)." in block
+    overview = _section(block, world.catalog)
+    assert (
+        '\n- sales (2 tables, 1 flow)\n  tables: orders, top_orders (virtual)\n  flows: "top orders flow"' in overview
+    )
+    # a column named as one kept back in another table is left out of a virtual table's columns
+    assert f"- {key} (a virtual table)\n  columns: total (Float64)\n  1 column kept back from AI." in block
+    assert "card_number" not in block
+    assert f"  reads: {world.key('orders')}\n  writes: {key}\n" in _flows_listed(block)
+
+    done = _chat(client, question, catalog=True)
+    source = next(s for s in done["sent"]["sources"] if s["name"] == key)
+    assert source["id"] == view and source["chosen"] is True and source["virtual"] is True
+    assert not any(s.get("virtual") for s in done["sent"]["sources"] if s["name"] != key)
+
+    with get_db_context() as db:
+        user = PydanticUser(id=1, username="local_user")
+        found = catalog_context.candidate_tables(db, user, question, limit=20)
+        assert view not in {t.id for t in found.tables}
+        assert view not in {t.id for tables in found.named.values() for t in tables}

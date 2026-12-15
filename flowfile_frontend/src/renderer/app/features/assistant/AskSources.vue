@@ -85,7 +85,7 @@ const profile = (): void => {
 const accept = ASK_SUFFIXES.join(",");
 
 // The flow chip stands for its tables too; "Any table" shows once it is removed.
-const FLOW_CHIP_TITLE = "This flow, and the tables it reads when you ask about the data";
+const FLOW_CHIP_TITLE = "Data questions use the selected step or the final output of this flow";
 
 const pickFile = (): void => fileInput.value?.click();
 

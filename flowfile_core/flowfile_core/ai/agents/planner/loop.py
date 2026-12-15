@@ -76,7 +76,12 @@ from .insertion import (
     _resolve_insertion_context,
 )
 from .llm_replies import _payload_node_id, _summarise_result_for_llm
-from .messages import _build_initial_messages, _history_for_call, _refresh_system_prompt_for_stage
+from .messages import (
+    _build_initial_messages,
+    _history_for_call,
+    _refresh_system_prompt_for_stage,
+    _staged_upstream_samples,
+)
 from .rationale import _arg_summary, _capture_rationale, _looks_like_question
 from .recovery import _recover_textual_tool_call
 from .staged_schemas import _collect_staged_upstream_schemas
@@ -423,7 +428,7 @@ def _retract_live_step(flow: FlowGraph, live_step: Any, node_id: int) -> None:
             flow.delete_node(node_id)
 
 
-_LAST_STEP_REFUSED = "the last step was refused and not put right"
+_LAST_STEP_REFUSED = "the last step failed validation"
 _ERROR_LEFT_OUT = "the error text is left out while sending data values is off"
 _ERROR_KEPT_OUT = "the error text is left out while the flow keeps columns back from AI"
 
@@ -488,6 +493,7 @@ def _finish(session: sessions.AgentSession, *, stopped_early: str | None = None)
             "rationale": rationale,
             "diff_payload": graph_diff.model_dump(mode="json"),
             "stopped_early": stopped_early is not None,
+            **({"stopped_reason": stopped_early} if stopped_early else {}),
             "applied": _applied_summary(session),
         },
     )
@@ -1192,6 +1198,17 @@ async def _run_planner_loop(
             # earlier in the same session.
             extra_upstream_schemas: dict[int, Any] | None = _collect_staged_upstream_schemas(session) or None
 
+            # A staged add has an id but no live node yet. Share only the masked values already
+            # offered for this session, never fetch a new table on the strength of a proposed id.
+            staged_samples = None
+            if op_kind == "schema":
+                staged_samples = {
+                    nid: _staged_upstream_samples(session, entry.staged_node_payload)
+                    for entry in session.staged_results
+                    if entry.tool_name.startswith(_ADD_PREFIX)
+                    and (nid := _payload_node_id(entry.staged_node_payload)) is not None
+                }
+
             # ``agent_live`` applies LIVE to the canvas
             # (mode="apply"), then runs a post-apply observation (real
             # subgraph run in Performance / schema-eval in Development)
@@ -1236,6 +1253,7 @@ async def _run_planner_loop(
                     staged_offset_index=staged_offset_index,
                     extra_upstream_positions=extra_upstream_positions,
                     extra_upstream_schemas=extra_upstream_schemas,
+                    staged_samples=staged_samples,
                     send_values=session.send_values,
                     kept_columns=session.kept_columns,
                 )

@@ -70,6 +70,7 @@ export interface ChatMessage {
   /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
    * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
   typedReply?: boolean;
+  replyTarget?: { sourceKey: string; flowId: number | null; nodes: number[]; tables: number[] };
   /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
    * shows under it. Stored with the chat. */
   dashboardReply?: boolean;
@@ -96,7 +97,7 @@ export const HANDED_NOTE =
   "The user pressed 'Do this in the flow' under the assistant's last reply. " +
   "Make the changes to this flow that the reply describes. " +
   "If it describes no change to the flow, change nothing and say so in one sentence.";
-// The banner's words when a question about the data, or a reply handed over, goes to the agent.
+// The banner's words when a question about the data goes to the agent.
 export const DATA_QUESTION_REASON =
   "a question about the data, so the steps that work it out go in this flow";
 export const HANDED_REASON = "you asked to do it in the flow";
@@ -119,8 +120,6 @@ export interface PromotionBanner {
   variant: string;
   /** A written reply handed to the agent, whose message already has its answer. */
   handed?: boolean;
-  /** The router's ask for a data question, which "Keep this as chat" asks instead. */
-  ask?: RoutedAsk;
   /** When the run started, so "Keep this as chat" can take back what it left. */
   since?: number;
   /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
@@ -210,6 +209,7 @@ export const SOURCES_COULD_NOT_ANSWER = new Set([
   "model_cannot",
   "source_unreadable",
   "kept_from_ai",
+  "virtual_table",
 ]);
 
 export const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
@@ -278,6 +278,8 @@ export function askTurnText(
 export interface ReplyTable {
   id: number;
   name: string;
+  /** A virtual table, which an ask answers by saying it cannot read one. */
+  virtual?: boolean;
 }
 
 /** A chip for a file or table a follow-up would read again. */
@@ -285,20 +287,11 @@ export interface FollowChip {
   key: string;
   label: string;
   title: string;
-  kind: "table" | "file";
+  kind: "table" | "file" | "node";
 }
 
 export type StreamingState = "idle" | "streaming" | "error";
 
-/** Unified send-mode enum that drives the drawer's Send dropdown.
- *   - ``"chat"`` — read-only chat. Send dispatches the chat path; the
- *     classifier never auto-promotes regardless of intent.
- *   - ``"auto"`` (default) — Send dispatches chat by default; the
- *     classifier auto-promotes to agent when an editing intent is
- *     detected.
- *   - ``"agent"`` — Send always dispatches the agent path with the
- *     configured surface. Sticky across sends instead of per-send.
- *   - ``"simple"`` — Send generates a whole flow in one model response
- *     (no validation/dry-run); the reply carries an inline "Add to canvas"
- *     button. Universal: works for local and cloud providers. */
+/** Stable per-tab IDs. Ask uses chat. Auto routes questions and stages explicit edits.
+ * Build uses agent with the configured execution policy, or simple for whole-flow generation. */
 export type AiMode = "chat" | "auto" | "agent" | "simple";

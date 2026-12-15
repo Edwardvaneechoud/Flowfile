@@ -1,4 +1,4 @@
-// The tables a chat reply named from the catalog, as the row under it offers them.
+// The tables and registered flows a chat reply named from the catalog, as the rows under it offer them.
 import { itemName, type Sent } from "./frame/sentLine";
 
 /** At most this many tables get a row under a reply. */
@@ -14,6 +14,8 @@ export interface CatalogTableRow {
   /** Its short name, as a pill shows it. */
   label: string;
   state: CatalogTableState;
+  /** A virtual table, which the row says: a written reply can describe it, an answer card cannot read it. */
+  virtual: boolean;
 }
 
 /**
@@ -25,21 +27,39 @@ export function catalogTables(
   inRow: number[],
   rowFull: boolean,
 ): CatalogTableRow[] {
-  const chosen: { id: number; name: string }[] = [];
+  const chosen: { id: number; name: string; virtual: boolean }[] = [];
   for (const source of sent?.sources ?? []) {
     const id = source.id;
     if (source.kind !== "table" || !source.chosen || typeof id !== "number") continue;
     if (chosen.some((t) => t.id === id)) continue;
-    chosen.push({ id, name: source.name });
+    chosen.push({ id, name: source.name, virtual: source.virtual === true });
   }
   const shown = chosen.slice(0, MAX_CATALOG_TABLES);
   const names = shown.map((t) => t.name);
-  return shown.map(({ id, name }) => ({
+  return shown.map(({ id, name, virtual }) => ({
     id,
     name,
     label: itemName("table", name, names),
     state: inRow.includes(id) ? "added" : rowFull ? "full" : "add",
+    virtual,
   }));
+}
+
+export interface CatalogFlowRow {
+  /** The flow's registration id, which its catalog page opens by. */
+  id: number;
+  name: string;
+}
+
+/** The registered flows a reply named from the catalog, each once, at most six. */
+export function catalogFlows(sent: Sent | null | undefined): CatalogFlowRow[] {
+  const chosen: CatalogFlowRow[] = [];
+  for (const source of sent?.sources ?? []) {
+    const id = source.id;
+    if (source.kind !== "flow" || !source.chosen || typeof id !== "number" || id <= 0) continue;
+    if (!chosen.some((f) => f.id === id)) chosen.push({ id, name: source.name });
+  }
+  return chosen.slice(0, MAX_CATALOG_TABLES);
 }
 
 /**

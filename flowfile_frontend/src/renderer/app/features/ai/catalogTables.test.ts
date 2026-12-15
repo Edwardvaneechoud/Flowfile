@@ -1,6 +1,12 @@
 // The row under a chat reply that named tables from the catalog: which tables, and what adding does.
 import { describe, expect, it } from "vitest";
-import { catalogTables, dashboardPrompt, dashboardTables, offersNewFlow } from "./catalogTables";
+import {
+  catalogFlows,
+  catalogTables,
+  dashboardPrompt,
+  dashboardTables,
+  offersNewFlow,
+} from "./catalogTables";
 import type { Sent, SentSourceSummary } from "./frame/sentLine";
 
 const table = (name: string, over: Partial<SentSourceSummary> = {}): SentSourceSummary => ({
@@ -18,6 +24,27 @@ const reply = (sources: SentSourceSummary[]): Sent => ({
   sources,
   facts: {},
   calls: ["chat"],
+});
+
+describe("catalogFlows", () => {
+  it("rows only the registered flows a reply chose, each once, never a table or the open flow", () => {
+    const flow = (name: string, over: Partial<SentSourceSummary> = {}): SentSourceSummary => ({
+      ...table(name, over),
+      kind: "flow",
+      columns: 0,
+    });
+    const sent = reply([
+      flow("nightly orders load", { id: 4, chosen: true }),
+      flow("nightly orders load", { id: 4, chosen: true }),
+      flow("customer cleanup", { id: 5 }),
+      { ...flow("Untitled flow", { chosen: true }), offered: false, open: true },
+      table("shop.sales.orders", { id: 1, chosen: true }),
+    ]);
+    expect(catalogFlows(sent)).toEqual([{ id: 4, name: "nightly orders load" }]);
+    expect(catalogFlows(null)).toEqual([]);
+    // a chosen flow is no table row
+    expect(catalogTables(sent, [], false).map((r) => r.id)).toEqual([1]);
+  });
 });
 
 describe("catalogTables", () => {
@@ -52,6 +79,17 @@ describe("catalogTables", () => {
     ]);
     expect(catalogTables(sent, [1], false).map((r) => r.state)).toEqual(["added", "add"]);
     expect(catalogTables(sent, [1, 7, 8], true).map((r) => r.state)).toEqual(["added", "full"]);
+  });
+
+  it("says which table is virtual, so its row can say so", () => {
+    const sent = reply([
+      table("shop.sales.orders", { id: 1, chosen: true }),
+      table("shop.sales.top_orders", { id: 2, chosen: true, virtual: true }),
+    ]);
+    expect(catalogTables(sent, [], false).map((r) => [r.label, r.virtual])).toEqual([
+      ["orders", false],
+      ["top_orders", true],
+    ]);
   });
 });
 

@@ -109,7 +109,17 @@ def _staged_upstream_samples(session: sessions.AgentSession, payload: dict[str, 
         or session.kept_columns
     ):
         return {}
+    from flowfile_core.ai.feature_flag import send_data_allowed
+
     settings = payload.get("settings") if isinstance(payload.get("settings"), dict) else {}
+    if (
+        not send_data_allowed()
+        or settings.get("source", "local") != "local"
+        or settings.get("sql_query")
+        or settings.get("delta_version") is not None
+        or settings.get("cdc_mode", "off") != "off"
+    ):
+        return {}
     table_id = settings.get("catalog_table_id")
     if not isinstance(table_id, int):
         return {}

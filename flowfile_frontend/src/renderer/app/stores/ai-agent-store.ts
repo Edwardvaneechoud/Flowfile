@@ -486,7 +486,22 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     });
   };
 
-  const resumeAfterMessage = async (sessionId: string, message: string): Promise<void> => {
+  // Follow-ups keep the original execution policy, even after a settings change.
+  const sessionForFollowup = (
+    flowId: number,
+    surface: AgentSessionState["surface"],
+  ): string | null =>
+    runFlowId.value === flowId &&
+    currentSurface.value === surface &&
+    (status.value === "completed" || status.value === "awaiting_user_input")
+      ? currentSessionId.value
+      : null;
+
+  const resumeAfterMessage = async (
+    sessionId: string,
+    message: string,
+    context: Pick<AgentFollowupRequest, "selected_node_ids" | "table_ids"> = {},
+  ): Promise<void> => {
     // Called from ``AiAssistant.handleSend`` when the active session
     // is ``completed`` or ``awaiting_user_input``. Routes the user's
     // typed message through the followup endpoint instead of
@@ -494,6 +509,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     await _resumeViaFollowup(sessionId, {
       action: "user_message",
       message,
+      ...context,
     });
   };
 
@@ -543,6 +559,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     try {
       const state = await getAgentSession(sessionId);
       currentSessionId.value = state.sessionId;
+      currentSurface.value = state.surface;
       if (typeof state.flowId === "number" && state.flowId > 0) {
         runFlowId.value = state.flowId;
       }
@@ -740,6 +757,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     resumeContinue,
     resumeDiscard,
     resumeAfterReject,
+    sessionForFollowup,
     resumeAfterMessage,
     abort,
     refreshState,

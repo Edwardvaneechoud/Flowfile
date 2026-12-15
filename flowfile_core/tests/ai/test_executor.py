@@ -356,6 +356,18 @@ def _preview(flow: FlowGraph, node_id: int, call_kwargs: dict[str, Any], **rule:
     )
 
 
+def test_staged_preview_respects_data_rule_and_unknown_ids(call_kwargs: dict[str, Any]) -> None:
+    flow = _flow_with_orders()
+    offered = {51: {"Date": ["11/20/2015"]}, 52: {}}
+    for rule in ({"send_values": False}, {"send_values": True, "kept_columns": ["secret"]}):
+        preview = _preview(flow, 51, call_kwargs, staged_samples=offered, **rule)
+        assert preview.status == "applied" and not preview.extra and preview.warnings
+    unsampled = _preview(flow, 52, call_kwargs, staged_samples=offered, send_values=True)
+    assert unsampled.status == "applied" and not unsampled.extra and "staged" in unsampled.warnings[0]
+    assert _preview(flow, 53, call_kwargs, staged_samples=offered, send_values=True).status == "rejected"
+    assert flow.get_node(51) is None
+
+
 def test_read_node_preview_gives_the_rows_a_run_left_and_only_where_values_may_go(call_kwargs: dict[str, Any]) -> None:
     """The preview tool answers a step's sample values from memory, masked and cut to the rows asked for, with the
     schema; without the run's ``send_values``, or with a column kept from AI, it answers the schema and why."""

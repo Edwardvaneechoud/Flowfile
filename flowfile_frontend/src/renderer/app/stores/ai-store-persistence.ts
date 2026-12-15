@@ -61,6 +61,7 @@ export interface PersistedAiSettings {
   verifyPlanCompletion: boolean | null;
   /** Simple build output. `null` → the store default (``code``). */
   simpleBuildOutput: PersistedSimpleBuildOutput | null;
+  simpleBuildPreferred?: boolean;
   /** A model picked for one task (keyed by surface, e.g. ``chart``). Absent → the main pick. */
   surfaceModels?: Record<string, SurfaceModel> | null;
   /** The user's choice to send data values to the AI. Absent → on. */
@@ -96,9 +97,7 @@ export const splitLegacySemanticPick = (
 
 export interface PersistedAiState {
   messages: ChatMessage[];
-  /** Conversation-scoped "Continue as agent" acceptance flag, set when the
-   * user clicks the promotion banner's primary button to lock subsequent
-   * sends into agent mode without re-classification. */
+  /** Hide the Auto build notice for this conversation. Every new message is still classified. */
   agentModeAccepted?: boolean | null;
   /** **DEPRECATED** — replaced by the `mode` enum in the runtime store.
    * Read on hydration ONLY for the one-shot migration shim in
@@ -255,6 +254,7 @@ const readSettingsFields = (payload: Record<string, unknown>): PersistedAiSettin
     : null,
   verifyPlanCompletion:
     typeof payload.verifyPlanCompletion === "boolean" ? payload.verifyPlanCompletion : null,
+  simpleBuildPreferred: payload.simpleBuildPreferred === true ? true : undefined,
   simpleBuildOutput: isSimpleBuildOutput(payload.simpleBuildOutput)
     ? payload.simpleBuildOutput
     : null,
@@ -557,7 +557,7 @@ export const persistAiState = (
       .slice(-MAX_PERSISTED_MESSAGES)
       .map((m) =>
         m.askTaskId === undefined
-          ? m
+          ? { ...m, typedReply: undefined, replyTarget: undefined }
           : askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
       ),
     agentModeAccepted: state.agentModeAccepted ?? null,

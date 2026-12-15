@@ -10,18 +10,18 @@ import {
   authHeaders,
   closeFlow,
   createFlow,
+  flowEdges,
   getAuthToken,
   nodeIdsByType,
 } from "./helpers/api";
 import { dismissTutorial, login, openFlow } from "./helpers/canvas";
-import { postEditor } from "./helpers/flows";
+import { buildSalaryFlow, postEditor, setFilterValue } from "./helpers/flows";
 
 // A data question typed in the assistant dock's chat, against the real router, answer engine and
 // worker. The model is a scripted OpenAI-compatible server on loopback, saved as the openai
 // provider through the API: the router's call is answered "data", the table pick names the table
 // seeded here (none for a question that names no city), the ask's call gets code that totals
-// the amounts per city, and the agent's one-call script sends the open flow back with a step
-// that does the same. A question about which data there is is answered "catalog" and the chat
+// the amounts per city or salaries in the current flow. A question about which data there is is answered "catalog" and the chat
 // streams a reply naming the table the catalog lists. With no flow open, a question on joining the
 // sales to a second table seeded here gets a written reply that ends as the chat's last ending rule
 // says; asked to build it, the ask joins the two tables, and a count that follows the reply joins
@@ -41,6 +41,8 @@ const UNPLACED = "Which place sold the most?";
 const WHICH_DATA = "What data do we have on sales?";
 // In a flow the agent finds no step to add for this one, so its run stages nothing.
 const NO_STEP = "Which city sold the most, in the sales table?";
+const TOTAL = "What is the sum of salary?";
+const MAXIMUM = "And the highest salary?";
 // The router reads this one as chat: the reply says how, in words.
 const JOIN_QUESTION = "How do I join sales to the regions?";
 // With no flow open the router reads this one as a request to build what the reply described.
@@ -201,7 +203,7 @@ function scriptedModel(
                     follow: true,
                     reason: "asks to build what the reply described",
                   }
-                : latest.includes(HOW_MANY_JOIN)
+                : latest.includes(HOW_MANY_JOIN) || latest.includes(MAXIMUM)
                   ? {
                       kind: "data",
                       confidence: 0.95,
@@ -242,13 +244,15 @@ function scriptedModel(
             `sales = ${salesCall}\n` +
             `regions = ${regionsCall}\n` +
             'joined = sales.join(regions, left_on="city", right_on="city", how="left")\n```';
-        } else {
+        } else if (prompt.includes(NO_STEP)) {
+          content = "```python\n# This flow reads no sales table.\n" + flow + "\n```";
+        } else if (prompt.includes(QUESTION)) {
           // the flow as it is, then a step that totals the amounts per city
           const last = [...flow.matchAll(/^(\w+) = /gm)].pop()?.[1] ?? "df";
           const step = `totals = ${last}.group_by(["city"]).agg(ff.col("amount").sum().alias("total"))`;
-          content = prompt.includes(NO_STEP)
-            ? "```python\n# This flow reads no sales table.\n" + flow + "\n```"
-            : "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
+          content = "```python\n# Totals the amounts per city.\n" + flow + "\n" + step + "\n```";
+        } else {
+          content = "```python\n" + flow + "\n```";
         }
       } else {
         hear("ask");
@@ -258,8 +262,9 @@ function scriptedModel(
         const sales = frames.find((v) => !v.endsWith("_regions")) ?? source;
         const regions = frames.find((v) => v.endsWith("_regions"));
         // the two tables joined, or the joined sales counted; else the amounts totalled per city
-        const code =
-          regions && question.includes(BUILD_IT)
+        const code = prompt.includes("# step is the FlowFrame")
+          ? `answer = step.group_by([]).agg(ff.col("salary").${question === MAXIMUM ? "max" : "sum"}().alias("salary_value"))`
+          : regions && question.includes(BUILD_IT)
             ? `answer = ${sales}.join(${regions}, on="city", how="left")`
             : regions && question.includes(HOW_MANY_JOIN)
               ? `answer = ${sales}.join(${regions}, on="city", how="inner")` +
@@ -389,6 +394,35 @@ test.describe("The assistant asks the data", () => {
     }
     if (model) await new Promise<void>((resolve) => model!.close(() => resolve()));
     if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a failed question keeps its draft and picked table for a retry", async ({ page }) => {
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+    await page.getByTestId("topbar-assistant").click();
+    const dock = page.getByTestId("assistant-dock");
+    await dock.getByTestId("chat-pick-table").click();
+    await dock.getByTestId("ask-table-option").filter({ hasText: tableName }).click();
+    await dock.getByTestId("ask-table-done").click();
+    await page.route(
+      "**/ai/assistant/ask",
+      (route) =>
+        route.fulfill({
+          status: 503,
+          json: { detail: "Try again." },
+        }),
+      { times: 1 },
+    );
+    await sendInDock(dock, QUESTION);
+    await expect(dock.locator(".ai-assistant__textarea")).toHaveValue(QUESTION);
+    await expect(dock.getByTestId("chat-source")).toContainText(tableName);
+    const sent = askSent(page);
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    expect((await sent).postDataJSON().table_ids).toEqual([tableId]);
+    await expect(dock.getByTestId("answer-sentence").last()).toContainText("Qorvath", {
+      timeout: 60000,
+    });
+    await expect(dock.getByTestId("chat-source")).toHaveCount(0);
   });
 
   test("on a table's page the answer card lands in the chat and names the table", async ({
@@ -874,6 +908,149 @@ test.describe("The assistant asks the data", () => {
     expect(prompt).toContain(`## The chat so far\n- The person: ${JOIN_QUESTION}`);
     expect(prompt).toContain("- The assistant: Read sales and regions");
     expect(prompt.indexOf("## The chat so far")).toBeLessThan(prompt.indexOf("## Question"));
+  });
+
+  test("Ask answers a build on Home and the keyboard skips unavailable Build", async ({ page }) => {
+    await dismissTutorial(page);
+    await login(page, token, "#/main/home");
+    await page.getByTestId("topbar-assistant").click();
+    const dock = page.getByTestId("assistant-dock");
+    const mode = dock.getByRole("combobox", { name: "Assistant mode" });
+    const field = dock.locator(".ai-assistant__textarea");
+    await expect(mode).toHaveValue("auto");
+    await expect(mode.locator("option[value=agent]")).toBeDisabled();
+    await field.press("Control+Shift+M");
+    await expect(mode).toHaveValue("chat");
+    const calls = seen.length;
+    const chat = page.waitForRequest(
+      (r) => r.method() === "POST" && r.url().endsWith("/ai/chat/stream"),
+    );
+    await sendInDock(dock, BUILD_IT);
+    expect((await chat).postDataJSON().chat_mode).toBe("chat");
+    await expect(dock.locator(".ai-message__markdown").last()).toBeVisible();
+    await expect(dock.getByTestId("chat-build-new-flow")).toHaveCount(0);
+    await expect(page).toHaveURL(/main\/home/);
+    expect(seen.slice(calls)).toEqual(["route", "chat"]);
+    await field.press("Control+Shift+M");
+    await expect(mode).toHaveValue("auto");
+  });
+
+  test("Build shows Live up front and preserves the draft when the flow goes away", async ({
+    page,
+    request,
+  }) => {
+    const name = "chat_modes_" + Date.now();
+    const id = await createFlow(request, token, name);
+    try {
+      await dismissTutorial(page);
+      await openFlow(page, token, id, name);
+      const designer = page.url();
+      await page.goto(new URL("#/main/ai?tab=assistant", designer).href);
+      const toggle = page.getByTestId("ai-card-toggle-card-flows");
+      if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+      const choice = (value: string) =>
+        page.locator('input[name="ai-agent-surface"][value="' + value + '"]');
+      await choice("agent_live").check();
+      await page.goto(designer);
+      await page.getByTestId("topbar-assistant").click();
+      const dock = page.getByTestId("assistant-dock");
+      const mode = dock.getByRole("combobox", { name: "Assistant mode" });
+      await expect(mode).toHaveValue("auto");
+      await mode.selectOption("agent");
+      await expect(mode.locator("option:checked")).toHaveText("Build · Live");
+      await expect(dock.getByText(/Live applies changes/).last()).toBeVisible();
+      const field = dock.locator(".ai-assistant__textarea");
+      await field.fill("Sort the rows");
+      await expect(dock.getByRole("button", { name: "Apply live" })).toBeEnabled();
+      await page.goto(new URL("#/main/ai?tab=assistant", designer).href);
+      await expect(mode.locator("option:checked")).toBeDisabled();
+      await expect(dock.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+      await field.press("Enter");
+      await expect(field).toHaveValue("Sort the rows");
+      if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+      await choice("simple").check();
+      await page.goto(designer);
+      await expect(mode).toHaveValue("simple");
+      await expect(dock.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
+      await expect(dock.getByRole("button", { name: "Apply live" })).toHaveCount(0);
+    } finally {
+      await closeFlow(request, token, id);
+    }
+  });
+
+  test("in Ask mode a flow question and its follow-up read the filtered output until Add calculation", async ({
+    page,
+    request,
+  }) => {
+    const name = `chat_output_${Date.now()}`;
+    const id = await createFlow(request, token, name);
+    try {
+      await buildSalaryFlow(request, token, id);
+      await dismissTutorial(page);
+      await openFlow(page, token, id, name);
+      await page.getByTestId("topbar-assistant").click();
+      const dock = page.getByTestId("assistant-dock");
+      await dock.getByRole("combobox", { name: "Assistant mode" }).selectOption("chat");
+      const calls = seen.length;
+      const sent = askSent(page);
+      await sendInDock(dock, TOTAL);
+      expect((await sent).postDataJSON().flow_output).toEqual({ flow_id: id });
+      await expect(dock.getByTestId("answer-sentence").first()).toContainText("230,000", {
+        timeout: 60000,
+      });
+      await expect(dock.getByTestId("answer-output")).toContainText("Filter #2");
+      const next = askSent(page);
+      await sendInDock(dock, MAXIMUM);
+      expect((await next).postDataJSON().follows).toBeTruthy();
+      await expect(dock.getByTestId("answer-sentence").last()).toContainText("90,000", {
+        timeout: 60000,
+      });
+      expect(await flowEdges(request, token, id)).toEqual(["1->2"]);
+      await expect(dock.getByTestId("ai-diff-panel")).toHaveCount(0);
+      await dock.getByTestId("answer-add-calculation").first().click();
+      await expect(dock.getByTestId("answer-added")).toBeVisible();
+      const ids = await nodeIdsByType(request, token, id);
+      expect(ids.group_by).toHaveLength(1);
+      expect(await flowEdges(request, token, id)).toContain(`2->${ids.group_by[0]}`);
+      expect(seen.slice(calls)).toEqual(["route", "ask", "route", "ask"]);
+    } finally {
+      await closeFlow(request, token, id);
+    }
+  });
+
+  test("in Ask mode a selected step takes precedence and an edited source blocks a stale addition", async ({
+    page,
+    request,
+  }) => {
+    const name = `chat_selected_${Date.now()}`;
+    const id = await createFlow(request, token, name);
+    try {
+      await buildSalaryFlow(request, token, id);
+      await dismissTutorial(page);
+      await openFlow(page, token, id, name);
+      await page.getByTestId("topbar-assistant").click();
+      const dock = page.getByTestId("assistant-dock");
+      await dock.getByRole("combobox", { name: "Assistant mode" }).selectOption("chat");
+      await page.locator(".vue-flow__node[data-id='1']").dispatchEvent("dblclick");
+      await expect(dock.getByTestId("assistant-chip")).toHaveCount(2);
+      const sent = askSent(page);
+      await sendInDock(dock, TOTAL);
+      expect((await sent).postDataJSON().flow_output).toEqual({ flow_id: id, node_id: 1 });
+      await expect(dock.getByTestId("answer-sentence").first()).toContainText("280,000", {
+        timeout: 60000,
+      });
+      await page.locator(".vue-flow__node[data-id='2']").dispatchEvent("dblclick");
+      await sendInDock(dock, TOTAL);
+      await expect(dock.getByTestId("answer-sentence").last()).toContainText("230,000", {
+        timeout: 60000,
+      });
+      await setFilterValue(request, token, id, "80000");
+      await dock.getByTestId("answer-add-calculation").last().click();
+      await expect(dock.getByTestId("answer-error")).toContainText("changed");
+      expect(await flowEdges(request, token, id)).toEqual(["1->2"]);
+    } finally {
+      await closeFlow(request, token, id);
+    }
   });
 
   /** A flow holding the sales as typed rows, with a model name the agent counts as strong, so it

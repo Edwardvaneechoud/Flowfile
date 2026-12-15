@@ -38,16 +38,8 @@ SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
             "Mirrors GET /node?get_data=false."
         ),
         long_description=(
-            "Read the schema (column names + types) of a *live* node — one that "
-            "already existed in the flow before this session began. The conversation "
-            "context already includes schemas for live nodes when known, so you "
-            "usually don't need to call this; reach for it only when the schema "
-            "shows 'schema: unknown' in the subgraph and you need real columns to "
-            "propose settings. Don't use this on nodes you staged earlier in this "
-            "session — those don't exist in the live graph yet. Their predicted "
-            "output schema arrives in the 'role=tool' reply on the call that "
-            "added them, under 'predicted columns:'. Read once and remember the "
-            "answer; repeat reads are wasted tokens."
+            "Read a live node's schema or a staged addition's predicted schema. "
+            "Reuse predicted columns from the add tool reply when already known."
         ),
         parameters=_schema(
             properties={
@@ -69,13 +61,14 @@ SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
             "says why there are no rows and returns the schema only."
         ),
         long_description=(
-            "Read the schema *and* sample rows from a live node. Use when the "
+            "Read a node's schema and available sample rows. Use when the "
             "schema alone isn't enough — e.g. you need to confirm a categorical "
             "column's actual values before writing a 'filter' predicate, or to "
             "inspect a date format before a cast. Don't use as a default schema "
             "lookup — 'read_node_schema' is cheaper and the columns are usually "
-            "what you need. Don't use on staged nodes (see 'read_node_schema' "
-            "guidance). Sample rows may be redacted to '<<redacted>>' or omitted "
+            "what you need. For a staged catalog reader, only samples already in the "
+            "catalog context are available. Reuse those directly when present. "
+            "Sample rows may be redacted to '<<redacted>>' or omitted "
             "entirely depending on the flow's samples_mode; never "
             "assume a particular value is present. When a transform step has not "
             "run yet, read the Read from Catalog or Read file step it gets its data from instead: "

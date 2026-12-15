@@ -97,7 +97,22 @@ router = APIRouter()
 MAX_TABLE_IDS = AGENT_MAX_TABLES
 
 
-class AgentStartRequest(BaseModel):
+class AgentContext(BaseModel):
+    selected_node_ids: list[int] | None = None
+    # Catalog tables the conversation or sources row named (by catalog id) so the run may offer them on any flow.
+    table_ids: list[int] | None = None
+
+    @field_validator("table_ids", mode="before")
+    @classmethod
+    def _table_ids(cls, ids: Any) -> list[int] | None:
+        """Positive integer ids, each once, at most :data:`MAX_TABLE_IDS`; anything else is dropped, never a 422."""
+        if not isinstance(ids, list):
+            return None
+        kept = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
+        return list(dict.fromkeys(kept))[:MAX_TABLE_IDS]
+
+
+class AgentStartRequest(AgentContext):
     """Body for ``POST /ai/agent/start``."""
 
     model_config = ConfigDict(extra="ignore")
@@ -113,24 +128,12 @@ class AgentStartRequest(BaseModel):
     max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=64, le=16_384)
     max_retries_per_step: int = Field(default=DEFAULT_MAX_RETRIES_PER_STEP, ge=1, le=8)
     session_id: sessions.SessionId | None = None
-    selected_node_ids: list[int] | None = None
     skip_plan: bool = False
     verify_plan_completion: bool = False
     # A question about the data: the run adds the steps that work it out and keeps every step there is.
     adds_only: bool = False
     # The person's own words, without what the app added after them: the record's question; the model gets ``prompt``.
     asked: str | None = Field(default=None, max_length=5_000)
-    # Catalog tables the conversation or sources row named (by catalog id) so the run may offer them on a new flow.
-    table_ids: list[int] | None = None
-
-    @field_validator("table_ids", mode="before")
-    @classmethod
-    def _table_ids(cls, ids: Any) -> list[int] | None:
-        """Positive integer ids, each once, at most :data:`MAX_TABLE_IDS`; anything else is dropped, never a 422."""
-        if not isinstance(ids, list):
-            return None
-        kept = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
-        return list(dict.fromkeys(kept))[:MAX_TABLE_IDS]
 
 
 class AgentResumeRequest(BaseModel):
@@ -138,7 +141,7 @@ class AgentResumeRequest(BaseModel):
     send_values: bool | None = None
 
 
-class AgentFollowupRequest(BaseModel):
+class AgentFollowupRequest(AgentContext):
     """Body for ``POST /ai/agent/{session_id}/followup``.
 
     Two action shapes feed the same re-entry path:
@@ -348,6 +351,7 @@ def _add_catalog_tables(
             "rows_sampled": sampled,
             "offered": True,
             "id": table["id"],
+            **({"virtual": True} if table.get("virtual") else {}),
         }
         sent.sources.append({**entry, "chosen": True} if table["id"] in read else entry)
     listed = {table["id"] for table in offered}
@@ -913,6 +917,11 @@ async def agent_followup(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     question = body.message if body.action == "user_message" else None
+    if question is not None:
+        if body.selected_node_ids is not None:
+            session.selected_node_ids = body.selected_node_ids
+        if body.table_ids is not None:
+            session.catalog_table_ids = body.table_ids
     await _take_data_rule(db, session, flow, body.send_values, provider, added, user=current_user, question=question)
 
     # Persist the updated message history before the SSE generator opens —

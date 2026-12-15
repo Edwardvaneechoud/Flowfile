@@ -39,7 +39,6 @@ import {
 } from "../views/AiSettingsView/localModelApi";
 import { acceptDiff, rejectDiff } from "../services/aiDiffClient";
 import { FlowApi } from "../api/flow.api";
-import { NodeApi } from "../api/node.api";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
@@ -254,6 +253,34 @@ export const useAiStore = defineStore("ai", () => {
   const contextTableIds = computed<number[]>(() => contextTables.value.map((t) => t.id));
   // What an ask from the chat reads: the files, the chips' tables and those picked by hand.
   const chatSources = computed<AskSources>(() => asks.sourcesWith(contextTables.value));
+  const sourceKey = () => JSON.stringify([page.value, chatSources.value.files]);
+  const target = () => ({
+    sourceKey: sourceKey(),
+    flowId: contextFlowId.value,
+    nodes: [...contextNodeIds.value],
+    tables: [...chatSources.value.table_ids],
+  });
+  const contextKey = () =>
+    JSON.stringify([
+      target(),
+      designerFlowId.value,
+      followOff.value,
+      findOff.value,
+      mode.value,
+      settings.isLocalSelected,
+    ]);
+  const matchesReply = (reply: ChatMessage): boolean => {
+    const origin = reply.replyTarget;
+    return (
+      !origin ||
+      (origin.flowId === contextFlowId.value &&
+        origin.sourceKey === sourceKey() &&
+        // A successful send consumes manually picked tables, but a new pick changes the target.
+        chatSources.value.table_ids.every((id) => origin.tables.includes(id)) &&
+        origin.nodes.length === contextNodeIds.value.length &&
+        origin.nodes.every((id) => contextNodeIds.value.includes(id)))
+    );
+  };
   const noSources = computed(
     () => chatSources.value.files.length + chatSources.value.table_ids.length === 0,
   );
@@ -301,11 +328,21 @@ export const useAiStore = defineStore("ai", () => {
     return near.namespace_id === null && near.dashboard_id === null ? null : near;
   };
 
+  const sameOutput = (task: AssistantTask): boolean => {
+    const source = task.tables[0];
+    return (
+      source?.flow_id === undefined ||
+      (source.flow_id === contextFlowId.value &&
+        (!contextNodeIds.value.length ||
+          (contextNodeIds.value.length === 1 && contextNodeIds.value[0] === source.node_id)))
+    );
+  };
+
   // The trail's last card, when a question could follow it and read its tables again.
   const followable = computed<AssistantTask | null>(() => {
     const last = messages.value[messages.value.length - 1];
     const task = last?.askTaskId ? asks.tasks[last.askTaskId] : undefined;
-    return isAnswer(task) && task.tables.length > 0 ? task : null;
+    return isAnswer(task) && task.tables.length > 0 && sameOutput(task) ? task : null;
   });
   // a new card brings its chips back; the send that follows a card leaves the choice as it was
   watch(
@@ -314,7 +351,7 @@ export const useAiStore = defineStore("ai", () => {
       if (id) followOff.value = false;
     },
   );
-  // Only Auto-agent and Chat send a question to the data, and only with a model for it.
+  // Only Auto and Ask send a question to the data, and only with a model for it.
   const asksData = computed(
     () =>
       (mode.value === "auto" || mode.value === "chat") &&
@@ -350,7 +387,8 @@ export const useAiStore = defineStore("ai", () => {
         const id = s.id;
         if (s.kind !== "table" || typeof id !== "number" || !Number.isInteger(id)) continue;
         if (id <= 0 || (s.offered && !s.chosen) || (s.followed && !s.named && !s.chosen)) continue;
-        if (!tables.some((t) => t.id === id)) tables.push({ id, name: s.name });
+        if (!tables.some((t) => t.id === id))
+          tables.push({ id, name: s.name, ...(s.virtual ? { virtual: true } : {}) });
       }
       if (tables.length > 0)
         return { id: m.id, tables: tables.slice(0, ASK_MAX_SOURCES), card: false };
@@ -363,7 +401,8 @@ export const useAiStore = defineStore("ai", () => {
     removedPageTables.value = ids;
   };
   /** The tables of `latestReply` a follow-up ask reads, as its chips show them: no card to follow, no
-   * source and no flow chip in the row; a table whose page chip was removed stays out. */
+   * source and no flow chip in the row; a table whose page chip was removed stays out. A virtual
+   * table stays in, so the card says it cannot read one instead of looking for another table. */
   const replyFollowTables = computed<ReplyTable[]>(() =>
     followable.value === null &&
     !followOff.value &&
@@ -406,6 +445,7 @@ export const useAiStore = defineStore("ai", () => {
       replySeen = id;
       followOff.value = false;
     },
+    { flush: "sync" },
   );
   /** The files and tables a follow-up would read again, as chips: while the row holds no source, the
    * last card's, answered or asked over them without an answer; else the tables the chat is about
@@ -421,6 +461,12 @@ export const useAiStore = defineStore("ai", () => {
         title: t.name,
         kind: "table",
       }));
+    }
+    const output = task.tables[0];
+    if (output?.flow_id !== undefined) {
+      if (contextNodeIds.value.length) return [];
+      const label = output.name ?? `Step #${output.node_id}`;
+      return [{ key: `follow:output:${task.id}`, label, title: label, kind: "node" }];
     }
     type Shown = AssistantTask["tables"][number];
     const kindOf = (t: Shown): FollowChip["kind"] => (t.path ? "file" : "table");
@@ -538,6 +584,20 @@ export const useAiStore = defineStore("ai", () => {
   const streamingState = ref<StreamingState>("idle");
   const streamError = ref<string | null>(null);
   let activeAbort: AbortController | null = null;
+  const refuseSend = (message: string): void => {
+    streamError.value = message;
+    streamingState.value = "error";
+  };
+  const contextChanged = () =>
+    refuseSend("The flow, selection or sources changed. Check them and send again.");
+  const tooLong = (text: string, limit: number, kind: string, optimisticText?: string): boolean => {
+    if (Array.from(text).length <= limit) return false;
+    // The composer restores rejected requests. Keep them out of the next turn's history.
+    const last = messages.value.at(-1);
+    if (last?.role === "user" && last.content === optimisticText) messages.value.pop();
+    refuseSend(`Shorten your ${kind} to ${limit} characters or fewer and send again.`);
+    return true;
+  };
   // The ask the chat is waiting on; Stop ends the wait, the task runs on in core.
   let activeAsk: { taskId: string | null; stopped: boolean } | null = null;
   // The waiting bubble while the router is asked; Stop takes it out of the trail.
@@ -569,7 +629,7 @@ export const useAiStore = defineStore("ai", () => {
   // (rather than after `_hydrated`) so it stays grouped with the other
   // top-level state refs.
   const mode = ref<AiMode>("auto");
-  // "Continue as agent" was pressed: later promotions in this chat show no banner.
+  // "Hide this notice" was pressed: later promotions in this chat show no banner.
   const agentModeAccepted = ref<boolean>(false);
   const promotionBanner = ref<PromotionBanner | null>(null);
 
@@ -705,6 +765,7 @@ export const useAiStore = defineStore("ai", () => {
       openFlows.value = next;
     }
     for (const m of messages.value) {
+      if (m.replyTarget?.flowId === from) m.replyTarget.flowId = to;
       if (m.agentFlowId === from) {
         m.agentFlowId = to;
         if (label) m.agentFlowName = label;
@@ -782,6 +843,7 @@ export const useAiStore = defineStore("ai", () => {
       }
       if (pending) {
         pending.pending = false;
+        pending.typedReply = false;
       }
     }
   };
@@ -819,21 +881,25 @@ export const useAiStore = defineStore("ai", () => {
   ): Promise<void> => {
     streamingState.value = "streaming";
     streamError.value = null;
-    activeAbort = new AbortController();
+    const controller = new AbortController();
+    activeAbort = controller;
     let sawErrorEvent = false;
     try {
       await run(
         {
           onChunk: (delta) => {
+            if (controller.signal.aborted) return;
             placeholder.content += delta;
           },
           onDone: (_finish, done) => {
+            if (controller.signal.aborted) return;
             placeholder.pending = false;
             keepRecord(placeholder, done);
             streamingState.value = "idle";
             onDone?.(placeholder.content);
           },
           onError: (message) => {
+            if (controller.signal.aborted) return;
             sawErrorEvent = true;
             placeholder.error = message;
             placeholder.pending = false;
@@ -841,12 +907,14 @@ export const useAiStore = defineStore("ai", () => {
             streamError.value = message;
           },
         },
-        activeAbort.signal,
+        controller.signal,
       );
+      if (controller.signal.aborted || activeAbort !== controller) return;
       // The stream closed without a `done` (a cut connection): the chat is usable again.
       placeholder.pending = false;
       if (streamingState.value === "streaming") streamingState.value = "idle";
     } catch (err) {
+      if (controller.signal.aborted) return;
       placeholder.pending = false;
       const failure = aiFailure(err);
       if (failure.kind === "abort") {
@@ -858,7 +926,7 @@ export const useAiStore = defineStore("ai", () => {
         streamError.value = failure.text;
       }
     } finally {
-      activeAbort = null;
+      if (activeAbort === controller) activeAbort = null;
     }
   };
 
@@ -892,7 +960,7 @@ export const useAiStore = defineStore("ai", () => {
       content: "",
       pending: true,
       answeredBy: { provider, model },
-      ...(opts.handable ? { typedReply: true } : {}),
+      ...(opts.handable ? { typedReply: true, replyTarget: target() } : {}),
     };
     messages.value.push(userMessage, assistantPlaceholder);
     // Re-read through the reactive Proxy so per-chunk mutations re-render.
@@ -1019,6 +1087,7 @@ export const useAiStore = defineStore("ai", () => {
       pending: true,
       answeredBy: { provider, model },
       typedReply: true,
+      replyTarget: target(),
       ...(opts.dashboard ? { dashboardReply: true } : {}),
     };
     messages.value.push(assistantPlaceholder);
@@ -1096,7 +1165,11 @@ export const useAiStore = defineStore("ai", () => {
   const _dispatchPromotedAgent = async (
     text: string,
     reason: string,
-    opts: { dataQuestion?: boolean; handed?: boolean; ask?: RoutedAsk } = {},
+    opts: {
+      dataQuestion?: boolean;
+      handed?: boolean;
+      tableIds?: number[];
+    } = {},
   ): Promise<void> => {
     const flowId = contextFlowId.value;
     if (flowId === null) {
@@ -1108,13 +1181,23 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     const note = opts.dataQuestion ? DATA_QUESTION_NOTE : opts.handed ? HANDED_NOTE : undefined;
-    const enrichedPrompt = _buildPromotedAgentPrompt(text, note);
-    // Auto-promotion always stages; Live runs only from the explicit Agent mode.
+    const enrichedPrompt = agentPrompt(text, note);
+    if (
+      tooLong(
+        enrichedPrompt,
+        _AGENT_PROMPT_CAP,
+        "build request including context",
+        opts.handed ? undefined : text,
+      )
+    )
+      return;
+    const tableIds = opts.tableIds ?? chatSources.value.table_ids;
+    // Auto-promotion always stages; Live runs only from the explicit Build mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"
         ? "agent_staged"
         : settings.selectedAgentSurface;
-    // After "Continue as agent" the banner does not ask again in that chat.
+    // After "Hide this notice" the banner does not ask again in that chat.
     promotionBanner.value = agentModeAccepted.value
       ? null
       : {
@@ -1123,7 +1206,6 @@ export const useAiStore = defineStore("ai", () => {
           variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
           since: Date.now(),
           ...(opts.handed ? { handed: true } : {}),
-          ...(opts.ask ? { ask: opts.ask } : {}),
         };
 
     // Skip the plan stage ONLY when the IMMEDIATELY-PREVIOUS
@@ -1153,6 +1235,7 @@ export const useAiStore = defineStore("ai", () => {
       skip_plan: skipPlan,
       verify_plan_completion: settings.verifyPlanCompletion,
       selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
+      ...(tableIds.length ? { table_ids: tableIds } : {}),
       // a question about the data adds steps and keeps every step there is
       ...(opts.dataQuestion ? { adds_only: true } : {}),
     });
@@ -1181,8 +1264,34 @@ export const useAiStore = defineStore("ai", () => {
   const _PROMOTED_AGENT_HISTORY_TURNS = 4;
   // Core refuses a longer prompt (AgentStartRequest.prompt).
   const _AGENT_PROMPT_CAP = 5_000;
+  const ROUTE_MESSAGE_MAX = 10_000;
   // A turn cut shorter than this says too little to keep.
   const _PROMOTED_AGENT_MIN_CUT = 100;
+  const validateComposer = (text: string): boolean => {
+    if (mode.value === "simple" || mode.value === "agent") {
+      if (contextFlowId.value === null) {
+        refuseSend("Open a flow in the Designer and include it in the sources.");
+        return false;
+      }
+      if (mode.value === "simple" && chatSources.value.table_ids.length) {
+        refuseSend(
+          settings.isLocalSelected
+            ? "Remove the catalog table or select Ask for table questions."
+            : "Switch to Auto to build with catalog tables.",
+        );
+        return false;
+      }
+      return (
+        mode.value === "simple" ||
+        !tooLong(
+          agentPrompt(text, undefined, false),
+          _AGENT_PROMPT_CAP,
+          "build request including context",
+        )
+      );
+    }
+    return !tooLong(text, ROUTE_MESSAGE_MAX, "message");
+  };
   const _cutTurn = (turn: string, room: number): string =>
     turn.length > room ? turn.slice(0, room - 3).trimEnd() + "..." : turn;
   /** The agent's prompt: the chat's last turns, the person's latest message and the app's `note`,
@@ -1233,18 +1342,35 @@ export const useAiStore = defineStore("ai", () => {
     return framed(kept);
   };
 
-  // Whether a new flow is being opened for a build; memory only.
-  let openingNewFlow = false;
+  const agentPrompt = (text: string, note?: string, history = true): string => {
+    const files = chatSources.value.files.filter((file) => !text.includes(file));
+    const extra = [note, files.length ? `Files in context: ${files.join(", ")}` : ""]
+      .filter(Boolean)
+      .join("\n\n");
+    if (history) return _buildPromotedAgentPrompt(text, extra);
+    return extra ? `${text}\n\n${extra}` : text;
+  };
 
   /** Catalog table ids for a new flow built without one open: the sources row's tables, plus the
-   * reply's and conversation's tables when the router says the request follows the chat. */
+   * reply's, conversation's and any immediately preceding virtual-table card's tables (a flow can
+   * read a virtual table even though an answer card cannot) when the router says the request
+   * follows the chat. */
   const _newFlowTableIds = (
     follow: boolean,
     replyTables: number[],
     aboutTables: number[],
+    previous?: ChatMessage,
   ): number[] => {
+    const virtualCard =
+      follow && previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
+    const virtualTables =
+      virtualCard?.reason === "virtual_table"
+        ? (virtualCard.tables ?? []).flatMap((t) =>
+            typeof t.table_id === "number" && t.table_id > 0 ? [t.table_id] : [],
+          )
+        : [];
     const raw = follow
-      ? [...chatSources.value.table_ids, ...replyTables, ...aboutTables]
+      ? [...chatSources.value.table_ids, ...replyTables, ...aboutTables, ...virtualTables]
       : [...chatSources.value.table_ids];
     const ids: number[] = [];
     for (const id of raw) {
@@ -1264,28 +1390,22 @@ export const useAiStore = defineStore("ai", () => {
     reason: string,
     opts: { follow: boolean; tableIds: number[]; handed?: boolean },
   ): Promise<void> => {
-    // one hand-off at a time: a second click or send while the draft is made starts nothing
-    if (openingNewFlow) return;
-    openingNewFlow = true;
-    try {
-      await _openNewFlowAndBuild(text, reason, opts);
-    } finally {
-      openingNewFlow = false;
-    }
-  };
-  const _openNewFlowAndBuild = async (
-    text: string,
-    reason: string,
-    opts: { follow: boolean; tableIds: number[]; handed?: boolean },
-  ): Promise<void> => {
-    let enrichedPrompt = opts.follow ? _buildPromotedAgentPrompt(text) : text;
-    if (chatSources.value.files.length > 0) {
-      const missingFiles = chatSources.value.files.filter((f) => !enrichedPrompt.includes(f));
-      if (missingFiles.length > 0) {
-        enrichedPrompt = `${enrichedPrompt}\n\nFiles in context: ${missingFiles.join(", ")}`;
-      }
-    }
-    // Auto-promotion always stages; Live runs only from explicit Agent mode.
+    if (isStreaming.value) return;
+    const enrichedPrompt = agentPrompt(text, undefined, opts.follow);
+    if (
+      tooLong(
+        enrichedPrompt,
+        _AGENT_PROMPT_CAP,
+        "build request including context",
+        opts.handed ? undefined : text,
+      )
+    )
+      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeAbort = controller;
+    const origin = contextKey();
+    // Auto-promotion always stages; Live runs only from explicit Build mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"
         ? "agent_staged"
@@ -1294,32 +1414,41 @@ export const useAiStore = defineStore("ai", () => {
     // Send and the hand-off buttons wait while the draft is made and the Designer opens.
     streamError.value = null;
     streamingState.value = "streaming";
-    let flowId: number;
+    let flowId: number | undefined;
     try {
       flowId = await FlowApi.createFlow(null, null, null, false, false);
-    } catch (err) {
-      const message = aiErrorText(err, "Could not create a new flow.");
-      streamError.value = message;
-      streamingState.value = "error";
-      return;
-    }
-
-    flowStore.setFlowId(flowId);
-    if (router !== null) {
-      const failure = await router.push({ name: "designer" });
-      // a navigation a leave guard refused: the run would go on where nobody sees it
-      if (
-        isNavigationFailure(
-          failure,
-          NavigationFailureType.aborted | NavigationFailureType.cancelled,
-        )
-      ) {
-        streamError.value = NEW_FLOW_NOT_OPENED;
-        streamingState.value = "error";
+      if (signal.aborted || contextKey() !== origin) {
+        if (!signal.aborted) contextChanged();
+        // This unpublished draft has never been displayed.
+        if (designerFlowId.value !== flowId) await FlowApi.closeFlow(flowId).catch(() => undefined);
         return;
       }
+      flowStore.setFlowId(flowId);
+      if (router !== null) {
+        const failure = await router.push({ name: "designer" });
+        if (signal.aborted) return;
+        if (
+          isNavigationFailure(
+            failure,
+            NavigationFailureType.aborted | NavigationFailureType.cancelled,
+          )
+        ) {
+          return refuseSend(NEW_FLOW_NOT_OPENED);
+        }
+      }
+      await nextTick();
+      if (signal.aborted) return;
+      if (router && designerFlowId.value !== flowId) return contextChanged();
+    } catch (error) {
+      if (!signal.aborted) {
+        const fallback =
+          flowId === undefined ? "Could not create a new flow." : NEW_FLOW_NOT_OPENED;
+        refuseSend(aiErrorText(error, fallback));
+      }
+      return;
+    } finally {
+      if (activeAbort === controller) activeAbort = null;
     }
-    await nextTick();
     void refreshOpenFlows();
     streamingState.value = "idle";
 
@@ -1412,6 +1541,7 @@ export const useAiStore = defineStore("ai", () => {
     return follow &&
       !followOff.value &&
       isAnswer(earlier) &&
+      sameOutput(earlier) &&
       followsAnswer(earlier, chatSources.value)
       ? earlier
       : null;
@@ -1432,7 +1562,7 @@ export const useAiStore = defineStore("ai", () => {
    * Asks the data for the message just sent, as a card in the trail whose task is followed by id, with
    * the chat before that message as its turns (`_askTurns`). It follows the card before it
    * (`_followedCard`), else reads the files and tables in the sources, else, with the flow chip in the
-   * row, the tables the flow's Read from Catalog steps read, else, for a follow-up, the tables of the
+   * row, the selected step or the flow's final output, else, for a follow-up, the tables of the
    * reply above shown as chips, else lets the assistant find a table, first near the page's schema,
    * dashboard or open flow. A follow-up of a card names no source: core takes the followed answer's. A
    * follow right after a card that ended without an answer asks that card's question again, as it was
@@ -1458,6 +1588,7 @@ export const useAiStore = defineStore("ai", () => {
           previous?.askTaskId ? asks.tasks[previous.askTaskId]?.question : null,
         )
       : text;
+    if (tooLong(question, ASK_QUESTION_MAX, "data question", text)) return true;
     // a retry with nothing in the row asks over what that card was asked over
     const askedOver = _retriedOver(follow, previous);
     const noneNamed =
@@ -1468,25 +1599,21 @@ export const useAiStore = defineStore("ai", () => {
     const flowChip = contextFlowId.value;
     // a follow-up about the reply above reads the tables its chips show
     const replyTables = noneNamed && flowChip === null && follow ? (ask.replyTables ?? []) : [];
-    // its chip removed, the chat answers instead; the flow chip stands for the tables the flow reads
     if (noneNamed && findOff.value && flowChip === null && replyTables.length === 0) return false;
-    let flowTables: number[] = [];
-    if (noneNamed && flowChip !== null) {
-      // Stop and a trail swap end this wait, and no second message starts meanwhile.
-      const reading: { taskId: string | null; stopped: boolean } = { taskId: null, stopped: false };
-      activeAsk = reading;
-      streamingState.value = "streaming";
-      flowTables = await _flowTables(flowChip);
-      if (reading.stopped) return true;
-      activeAsk = null;
+    const output = noneNamed && flowChip !== null;
+    if (output && contextNodeIds.value.length > 1) {
+      const last = messages.value.at(-1);
+      if (last?.role === "user" && last.content === text) messages.value.pop();
+      refuseSend("Select one step in the Designer to ask about its output.");
+      return true;
     }
-    const tables = flowTables.length > 0 ? flowTables : replyTables;
-    const findTables = noneNamed && tables.length === 0;
+    const findTables = noneNamed && !output && replyTables.length === 0;
     const near = findTables ? nearOnPage() : null;
     const body: AskBody = {
       question,
       ...(followed ? { files: [], table_ids: [] } : (askedOver ?? sources)),
-      ...(tables.length > 0 ? { files: [], table_ids: tables } : {}),
+      ...(replyTables.length > 0 ? { files: [], table_ids: replyTables } : {}),
+      ...(output ? { flow_output: { flow_id: flowChip, node_id: contextNodeIds.value[0] } } : {}),
       send_values,
       provider,
       model,
@@ -1496,28 +1623,6 @@ export const useAiStore = defineStore("ai", () => {
       ...(turns.length > 0 ? { turns } : {}),
     };
     return _cardFrom(() => AssistantApi.ask(body), "The question could not be sent.");
-  };
-
-  /** The catalog tables the flow's Read from Catalog steps read by id, at most six; none when they
-   * cannot be read, so the ask finds its tables instead, the flow's first. */
-  const _flowTables = async (flowId: number): Promise<number[]> => {
-    try {
-      const { node_inputs } = await FlowApi.getFlowData(flowId);
-      const readers = node_inputs.filter((n) => n.item === "catalog_reader");
-      const ids: number[] = [];
-      for (const reader of readers) {
-        const settings = (await NodeApi.getNodeData(flowId, reader.id, false, false))
-          ?.setting_input as { catalog_table_id?: unknown; source?: unknown } | undefined;
-        const id = settings?.catalog_table_id;
-        if ((settings?.source ?? "local") === "local" && typeof id === "number" && id > 0) {
-          ids.push(id);
-        }
-      }
-      return [...new Set(ids)].slice(0, ASK_MAX_SOURCES);
-    } catch (err) {
-      console.warn("ai-store: the flow's tables could not be read", err);
-      return [];
-    }
   };
 
   // The one file or table in the sources, as a profile names it; null for none or several.
@@ -1559,6 +1664,7 @@ export const useAiStore = defineStore("ai", () => {
   /** A question a profile suggests, asked over that profile's own source, without the router. */
   const askFromCard = async (body: AskBody): Promise<boolean> => {
     if (!authService.isInDesktopMode() || streamingState.value === "streaming") return false;
+    if (tooLong(body.question, ASK_QUESTION_MAX, "data question")) return false;
     let sent = false;
     const start = async (): Promise<{ id: string }> => {
       const started = await AssistantApi.ask(body);
@@ -1623,7 +1729,8 @@ export const useAiStore = defineStore("ai", () => {
     if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     const question = _tablesQuestion(messageId);
-    if (provider === null || !question) return;
+    if (provider === null || !question || tooLong(question, ASK_QUESTION_MAX, "data question"))
+      return;
     const turns = _askTurns(
       messages.value.findIndex((m) => m.id === messageId),
       send_values,
@@ -1753,6 +1860,7 @@ export const useAiStore = defineStore("ai", () => {
     const text = rawText.trim();
     if (!text) return;
     if (streamingState.value === "streaming") return;
+    if (tooLong(text, ROUTE_MESSAGE_MAX, "message")) return;
     const chatPick = settings.requestFor("chat");
     if (chatPick.provider === null) {
       streamError.value = "Pick a provider first.";
@@ -1811,6 +1919,7 @@ export const useAiStore = defineStore("ai", () => {
       routingId = waiting.id;
       streamingState.value = "streaming";
       streamError.value = null;
+      const origin = contextKey();
       const routing = new AbortController();
       activeAbort = routing;
       let result: Awaited<ReturnType<typeof routeMessage>> | null = null;
@@ -1824,17 +1933,23 @@ export const useAiStore = defineStore("ai", () => {
             history: classifierHistory.length > 0 ? classifierHistory : undefined,
             has_flow: hasFlow,
             sources_in_context: chatSources.value.files.length + chatSources.value.table_ids.length,
+            ...(chatSources.value.files.length
+              ? { files_in_context: chatSources.value.files.length }
+              : {}),
             page: page.value,
             selected_nodes: contextNodeIds.value.length,
-            // where steps cannot be added a question about a step's output is answered in writing
+            // where steps can be added a data question adds them, so no card reads the output
+            ...(hasFlow && noSources.value && authService.isInDesktopMode() && !agentPossible
+              ? { flow_output_available: true }
+              : {}),
             ...(hasFlow ? { steps_addable: agentPossible && noSources.value } : {}),
           },
           routing.signal,
         );
       } catch (err) {
-        // A failed call (network, 401, 503) is answered as chat, as core does with its own failures.
+        // Explicit sources need the read-only data path even when classification fails.
         if (!routing.signal.aborted) {
-          console.warn("ai-store: /ai/route failed, falling back to chat", err);
+          console.warn("ai-store: /ai/route failed", err);
         }
       }
       if (routing.signal.aborted) return;
@@ -1843,53 +1958,53 @@ export const useAiStore = defineStore("ai", () => {
       routingId = null;
       messages.value = messages.value.filter((m) => m.id !== waiting.id);
       streamingState.value = "idle";
-      const agentNow = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
-      if (result?.verdict === "agent" && agentNow) {
-        await _dispatchPromotedAgent(text, result.reason);
-        return;
+      if (origin !== contextKey()) {
+        messages.value = messages.value.filter((m) => m.id !== userMessage.id);
+        return contextChanged();
       }
-      // With no flow open in the Designer, a build opens a new draft flow and stages via the agent
-      // instead of running inside the read-only ask sandbox.
+      // A failed classifier cannot tell whether ordinary chat would drop an attachment.
       if (
-        result?.verdict === "agent" &&
-        !hasFlow &&
-        !designerFlowOpen &&
-        !settings.isLocalSelected &&
-        authService.isInDesktopMode()
+        (result === null || (result.kind === "chat" && result.confidence === 0)) &&
+        authService.isInDesktopMode() &&
+        (asks.files.length || asks.pickedTables.length)
       ) {
-        await _dispatchNewFlowAgent(text, result.reason, {
-          follow: result.follow,
-          tableIds: _newFlowTableIds(result.follow, replyTables, aboutTables),
-        });
-        return;
+        if (await _askFromChat(text, { follow: false, profile: false, previous })) return;
+        return refuseSend("Select a model for data questions and send again.");
       }
-      // Where no draft opens for it (the on-device model, a Designer flow whose chip was removed), a
-      // build with no flow is answered as a card, whose Open the flow opens what it built.
-      if (result?.verdict === "agent" && !hasFlow && authService.isInDesktopMode()) {
-        const answered = await _routedCard(text, {
-          follow: result.follow,
-          profile: false,
-          previous,
-          replyTables,
-        });
-        if (answered) return;
+      if (mode.value === "auto" && result?.verdict === "agent") {
+        if (agentPossible) {
+          await _dispatchPromotedAgent(text, result.reason);
+          return;
+        }
+        if (!hasFlow && authService.isInDesktopMode()) {
+          if (!designerFlowOpen && !settings.isLocalSelected) {
+            await _dispatchNewFlowAgent(text, result.reason, {
+              follow: result.follow,
+              tableIds: _newFlowTableIds(result.follow, replyTables, aboutTables, previous),
+            });
+            return;
+          }
+          // With a removed flow chip or an on-device model, offer the flow as a card.
+          const answered = await _routedCard(text, {
+            follow: result.follow,
+            profile: false,
+            previous,
+            replyTables,
+          });
+          if (answered) return;
+        }
       }
       // in a flow a data question adds steps, unless it follows or retries a card or names a source
       if (
         result?.dataQuestion &&
-        agentNow &&
+        agentPossible &&
         noSources.value &&
         _followedCard(result.follow, previous) === null &&
         _retriedOver(result.follow, previous) === null
       ) {
-        // kept so "Keep this as chat" can still answer it from the data
-        const ask =
-          result.verdict === "ask" && authService.isInDesktopMode()
-            ? { follow: result.follow, profile: result.profile, previous }
-            : undefined;
         const asked = messages.value.find((m) => m.id === userMessage.id);
         if (asked) asked.dataQuestion = true;
-        await _dispatchPromotedAgent(text, DATA_QUESTION_REASON, { dataQuestion: true, ask });
+        await _dispatchPromotedAgent(text, DATA_QUESTION_REASON, { dataQuestion: true });
         return;
       }
       // Core answers asks on a desktop only.
@@ -1901,6 +2016,7 @@ export const useAiStore = defineStore("ai", () => {
           replyTables,
         });
         if (answered) return;
+        if (hasFlow) return refuseSend("Select a model for data questions and send again.");
       }
     }
 
@@ -1955,7 +2071,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   const undoPromotion = async (): Promise<void> => {
-    // "Keep this as chat instead": that one message is answered as in Chat mode and the mode stays.
+    // "Keep this as chat instead": that one message is answered in writing and the mode stays.
     const banner = promotionBanner.value;
     if (banner === null) return;
     promotionBanner.value = null;
@@ -1976,19 +2092,17 @@ export const useAiStore = defineStore("ai", () => {
 
     // a reply handed to the agent already has its written answer
     if (banner.handed) return;
-    // a data question the router could ask gets its answer card, as in Chat mode
-    if (banner.ask && (await _routedCard(banner.message, banner.ask))) return;
     await _openChatStream();
   };
 
   const acceptPromotion = (): void => {
-    // "Continue as agent": the run keeps going and the banner does not ask again in this chat.
+    // "Hide this notice": the run keeps going and the banner does not ask again in this chat.
     if (promotionBanner.value === null) return;
     agentModeAccepted.value = true;
     promotionBanner.value = null;
   };
 
-  /** Whether a written reply can be handed to the agent: Auto-agent, the page's flow, not on-device. */
+  /** Whether a written reply can be handed to the agent: Auto, the page's flow, not on-device. */
   const handsToAgent = computed(
     () => mode.value === "auto" && contextFlowId.value !== null && !settings.isLocalSelected,
   );
@@ -1996,6 +2110,7 @@ export const useAiStore = defineStore("ai", () => {
   /** Whether a no-flow reply offering to build a new flow can open one via the staged agent. */
   const handsToNewFlow = computed(
     () =>
+      mode.value === "auto" &&
       designerFlowId.value === null &&
       contextFlowId.value === null &&
       !settings.isLocalSelected &&
@@ -2009,10 +2124,15 @@ export const useAiStore = defineStore("ai", () => {
     const agentStore = useAiAgentStore();
     if (agentStore.status === "running" || agentStore.status === "paused_drift") return;
     const at = messages.value.findIndex((m) => m.id === replyId);
-    if (at < 0 || messages.value[at].typedReply !== true) return;
+    if (at < 0 || messages.value[at].typedReply !== true || !matchesReply(messages.value[at]))
+      return;
     const text = questionOf(replyId);
     if (!text) return;
-    await _dispatchPromotedAgent(text, HANDED_REASON, { handed: true });
+    await _dispatchPromotedAgent(text, HANDED_REASON, {
+      handed: true,
+      dataQuestion: messages.value[at - 1]?.dataQuestion === true,
+      tableIds: messages.value[at].replyTarget?.tables,
+    });
   };
 
   /** "Build in a new flow" under a no-flow reply that offered to build a new flow: opens a fresh
@@ -2022,12 +2142,13 @@ export const useAiStore = defineStore("ai", () => {
     const agentStore = useAiAgentStore();
     if (agentStore.status === "running" || agentStore.status === "paused_drift") return;
     const at = messages.value.findIndex((m) => m.id === replyId);
-    if (at < 0 || messages.value[at].typedReply !== true) return;
+    if (at < 0 || messages.value[at].typedReply !== true || !matchesReply(messages.value[at]))
+      return;
     const reply = messages.value[at];
     const text = questionOf(replyId) || "Build this as a new flow";
     const tableIds = dashboardTables(
       reply.sent,
-      chatSources.value.table_ids,
+      reply.replyTarget?.tables ?? chatSources.value.table_ids,
       ASK_MAX_SOURCES,
       tablesOf(replyId),
     );
@@ -2219,15 +2340,20 @@ export const useAiStore = defineStore("ai", () => {
 
     streamingState.value = "streaming";
     streamError.value = null;
+    const controller = new AbortController();
+    activeAbort = controller;
     try {
       const result = await generateFlow(
         flowId,
-        text,
+        agentPrompt(text, undefined, false),
         provider,
         model,
         settings.simpleBuildOutput === "json" ? "simple" : "code",
         send_values,
+        undefined,
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       reactivePlaceholder.pending = false;
       reactivePlaceholder.recordId = result.recordId;
       if (result.sent) reactivePlaceholder.sent = result.sent;
@@ -2249,6 +2375,7 @@ export const useAiStore = defineStore("ai", () => {
       }
       reactivePlaceholder.content = lines.join("\n");
     } catch (err) {
+      if (controller.signal.aborted) return;
       reactivePlaceholder.pending = false;
       const rawDetail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data
         ?.detail;
@@ -2270,6 +2397,8 @@ export const useAiStore = defineStore("ai", () => {
       reactivePlaceholder.content = `Generation failed: ${detail}`;
       streamingState.value = "error";
       streamError.value = detail;
+    } finally {
+      if (activeAbort === controller) activeAbort = null;
     }
   };
 
@@ -2362,6 +2491,9 @@ export const useAiStore = defineStore("ai", () => {
     undoPromotion,
     wasWithdrawn,
     acceptPromotion,
+    matchesReply,
+    agentPrompt,
+    validateComposer,
     handsToAgent,
     handToAgent,
     handsToNewFlow,

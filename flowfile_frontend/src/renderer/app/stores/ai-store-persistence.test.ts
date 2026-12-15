@@ -111,6 +111,20 @@ describe("loadPersistedAiState", () => {
     expect(restored.wireContent).toBe('Help me fix this error in node "filter".');
   });
 
+  it("does not save a reply's handoff context or local paths", () => {
+    const storage = makeStorage();
+    const reply: ChatMessage = {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "Try a filter.",
+      typedReply: true,
+      replyTarget: { flowId: 1, nodes: [2], tables: [], sourceKey: "/uploads/private.csv" },
+    };
+    persistAiState({ messages: [reply] }, storage);
+    expect(storage._data.get(DEFAULT_KEY)).not.toMatch(/typedReply|replyTarget|private.csv/);
+  });
+
   it("keeps an answer card as its task id only, never the answer", () => {
     const storage = makeStorage();
     const card = {

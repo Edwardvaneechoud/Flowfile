@@ -1,6 +1,7 @@
 """On a shared server the chat reads the catalog as the person may read it: another person's private schema shows
 neither its tables nor their metrics, a public schema they hold no grant on is named with no tables, and a table
-shared with them is listed, and named under its schema with no table they may not read."""
+shared with them is listed, and named under its schema with no table they may not read. A registered flow shows only
+once it is shared with them."""
 
 from flowfile_core.ai import chat_routes
 from flowfile_core.database import models as db_models
@@ -41,6 +42,13 @@ def test_the_chat_reads_only_the_catalog_the_person_may_read(
             storage_format="delta",
             schema_json='[{"name": "rate", "dtype": "Float64"}]',
         )
+        flow_id = resource_factory(
+            db_models.FlowRegistration,
+            name="alice nightly load",
+            flow_path="/tmp/alice_nightly_load.yaml",
+            namespace_id=world.crm_id,
+            owner_id=alice,
+        )
         bob = client_for("bob")
 
         def sent_to_model() -> str:
@@ -58,6 +66,7 @@ def test_the_chat_reads_only_the_catalog_the_person_may_read(
         assert world.key("customers") not in text and "segment_count" not in text
         assert "No tables in its schema chat_catalog_open_shelf." in text and "open_shelf_rates" not in text
         assert "tables:" not in overview_of_world(text)
+        assert "alice nightly load" not in text and "flows:" not in overview_of_world(text)
 
         team = group_factory("chat-catalog-team", users["admin"].id, {alice: "owner", users["bob"].id: "member"})
         grant_factory("catalog_table", world.customers_id, team, granted_by=alice)
@@ -67,5 +76,15 @@ def test_the_chat_reads_only_the_catalog_the_person_may_read(
         assert world.key("orders") not in text and "alice_total" not in text
         assert "\n- crm (1 table)\n  tables: customers\n" in overview_of_world(text)
         assert "orders" not in overview_of_world(text)
+        assert "alice nightly load" not in text
+
+        grant_factory("flow", flow_id, team, granted_by=alice)
+        text = sent_to_model()
+
+        assert '\n- crm (1 table, 1 flow)\n  tables: customers\n  flows: "alice nightly load"\n' in overview_of_world(
+            text
+        )
+        # the flow's own line names its schema only for a person who may see that schema
+        assert '\n- "alice nightly load"\n  reads: none recorded\n' in text
     finally:
         drop_world(world)

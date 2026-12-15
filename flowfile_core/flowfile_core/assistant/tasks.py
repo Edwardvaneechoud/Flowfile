@@ -136,6 +136,16 @@ class TaskFlow:
     tables: list[dict[str, Any]]
     metric_query: dict[str, Any] | None = None
     question: str | None = None
+    outcome: str | None = None
+    added: list[int] = field(default_factory=list)
+
+
+def mark_added(owner_id: int, task_uuid: str, ids: list[int]) -> None:
+    with get_db_context() as db:
+        task = _own(db, owner_id, task_uuid)
+        if task is not None:
+            task.state_json = json.dumps({**json.loads(task.state_json or "{}"), "added_node_ids": ids})
+            db.commit()
 
 
 def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
@@ -149,9 +159,19 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
         if flow is None:
             return TaskFlow(task.id, task.status, None, None, [], question=question)
         payload = json.loads(flow.payload_json) if flow.payload_json else None
-        metric_query = json.loads(task.state_json or "{}").get("metric_query")
+        state = json.loads(task.state_json or "{}")
         tables = json.loads(flow.tables_json or "[]")
-        return TaskFlow(task.id, task.status, flow.code, payload, tables, metric_query, question)
+        return TaskFlow(
+            task.id,
+            task.status,
+            flow.code,
+            payload,
+            tables,
+            state.get("metric_query"),
+            question,
+            task.outcome,
+            state.get("added_node_ids", []),
+        )
 
 
 @dataclass(frozen=True)
@@ -185,7 +205,9 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
             assumptions=[a["text"] for a in state.get("assumptions") or [] if a.get("text")],
             # a metric answer's code is its SQL, no lines for a follow-up to change
             code=flow.code if flow is not None and not state.get("metric_query") else None,
-            tables=json.loads(flow.tables_json or "[]") if flow is not None else [],
+            tables=json.loads(flow.tables_json or "[]")
+            if flow is not None
+            else [t for t in state.get("tables") or [] if "flow_id" in t],
             picked=list(state.get("picked") or []),
         )
 

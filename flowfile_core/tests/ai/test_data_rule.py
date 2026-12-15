@@ -867,3 +867,72 @@ def test_the_record_says_values_stayed_on_the_computer_only_for_the_on_device_mo
         assert (shown["level"], shown["on_device"]) == ("values", True)
     for shown in kept["scripted"]:
         assert (shown["level"], shown["on_device"]) == ("structure", False)
+
+
+def test_kept_columns_covers_a_virtual_table_from_its_upstream_sources_and_local_kept_names() -> None:
+    from flowfile_core.database.models import CatalogTable, CatalogTableReadLink, FlowRegistration
+
+    world = build_world(owner_id=1)
+    flow_id = 9837
+    producer_id: int | None = None
+    view_ids: list[int] = []
+    try:
+        say(world.field("orders", "card_number"), "confidentiality", "restricted")
+        with get_db_context() as db:
+            producer = FlowRegistration(
+                name="orders_view_producer",
+                flow_path="/tmp/orders_view_producer.yaml",
+                namespace_id=world.sales_id,
+                owner_id=1,
+            )
+            db.add(producer)
+            db.flush()
+            producer_id = producer.id
+            db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=producer.id))
+            linked_view = CatalogTable(
+                name="linked_orders_view",
+                namespace_id=world.sales_id,
+                owner_id=1,
+                storage_format="delta",
+                schema_json=json.dumps(
+                    [{"name": "region", "dtype": "String"}, {"name": "card_number", "dtype": "String"}]
+                ),
+                table_type="virtual",
+                producer_registration_id=producer.id,
+            )
+            clean_view = CatalogTable(
+                name="clean_city_view",
+                namespace_id=world.sales_id,
+                owner_id=1,
+                storage_format="delta",
+                schema_json=json.dumps(
+                    [{"name": "City", "dtype": "String"}, {"name": "total_sales", "dtype": "Float64"}]
+                ),
+                table_type="virtual",
+            )
+            db.add_all([linked_view, clean_view])
+            db.commit()
+            view_ids = [linked_view.id, clean_view.id]
+
+        flow_linked = FlowGraph(flow_settings=_settings(flow_id), name="virtual_linked")
+        flow_linked.add_catalog_reader(
+            input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, catalog_table_id=view_ids[0])
+        )
+        flow_clean = FlowGraph(flow_settings=_settings(flow_id + 1), name="virtual_clean")
+        flow_clean.add_catalog_reader(
+            input_schema.NodeCatalogReader(flow_id=flow_id + 1, node_id=1, catalog_table_id=view_ids[1])
+        )
+        with get_db_context() as db:
+            assert "card_number" in data_rule.kept_columns(db, flow_linked)
+            assert data_rule.kept_columns(db, flow_clean) == frozenset()
+            assert data_rule.virtual_tables_withheld(db, view_ids) == {view_ids[0]}
+    finally:
+        with get_db_context() as db:
+            if producer_id is not None:
+                db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == producer_id).delete()
+            if view_ids:
+                db.query(CatalogTable).filter(CatalogTable.id.in_(view_ids)).delete()
+            if producer_id is not None:
+                db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
+            db.commit()
+        drop_world(world)

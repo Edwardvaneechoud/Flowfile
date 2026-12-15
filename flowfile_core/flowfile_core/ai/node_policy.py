@@ -239,10 +239,14 @@ def _catalog_row(db: Any, catalog: Any, settings: Any) -> Any:
         return None
 
 
-def catalog_read_check(settings: Any, user_id: int | None) -> Any | None:
-    """``settings`` (a ``NodeCatalogReader``) pinned to its table, when it reads one physical table of this catalog
-    plainly (source local, no SQL) that ``user_id`` may use and of which the semantic model keeps nothing from AI
+def catalog_read_check(settings: Any, user_id: int | None, *, virtual: bool = False) -> Any | None:
+    """``settings`` (a ``NodeCatalogReader``) pinned to its table, when it reads one table of this catalog plainly
+    (source local, no SQL) that ``user_id`` may use and of which the semantic model keeps nothing from AI
     (``read_withheld``, which fails closed); else ``None``, also when the catalog cannot be read.
+
+    By default only physical tables pass (so prompt-time preview readers never touch virtual tables); pass
+    ``virtual=True`` when staging or naming a Read from Catalog node for a flow, which checks a virtual table's
+    upstream sources and kept-back column names via :func:`~flowfile_core.ai.data_rule.virtual_tables_withheld`.
 
     The table resolves as a run resolves it, by id, else by name under the namespace. Pinned means its id, namespace,
     name and full name are written in. The one-call path asks it before it adds a Read from Catalog step, which that
@@ -256,15 +260,19 @@ def catalog_read_check(settings: Any, user_id: int | None) -> Any | None:
 
     if settings.source != "local" or settings.sql_query or _field(settings, "is_user_defined") is True:
         return None
+    allowed_types = ("physical", "virtual") if virtual else ("physical",)
     try:
         with get_db_context() as db:
             catalog = CatalogService(SQLAlchemyCatalogRepository(db))
             row = _catalog_row(db, catalog, settings)
             if row is None or not sharing.user_id_can_use(db, user_id, "catalog_table", row.id):
                 return None
-            if row.table_type != "physical" or row.storage_format == KEPT_ELSEWHERE_FORMAT:
+            if row.table_type not in allowed_types or row.storage_format == KEPT_ELSEWHERE_FORMAT:
                 return None
-            if data_rule.withheld_for(db, [row.id]):
+            if row.table_type == "virtual":
+                if data_rule.virtual_tables_withheld(db, [row.id]):
+                    return None
+            elif data_rule.withheld_for(db, [row.id]):
                 return None
             full_name = format_full_name(catalog.resolve_namespace_full_name(row.namespace_id), row.name)
             pins = dict(zip(_READ_PINS, (row.id, row.namespace_id, row.name, full_name), strict=True))
@@ -276,11 +284,12 @@ def catalog_read_check(settings: Any, user_id: int | None) -> Any | None:
 
 def named_catalog_read(settings: Any, user_id: int | None) -> Any:
     """``settings`` (a ``NodeCatalogReader``) with the id, namespace, name and full name of its table filled in where
-    they are missing, when :func:`catalog_read_check` can name the table; else ``settings`` as given.
+    they are missing, when :func:`catalog_read_check` can name the table (physical or virtual); else ``settings`` as
+    given.
 
     It refuses nothing and overwrites nothing: the executor's add handler calls it so a step an AI adds by the table's
     id alone names its table as a step a person adds does."""
-    pinned = catalog_read_check(settings, user_id)
+    pinned = catalog_read_check(settings, user_id, virtual=True)
     if pinned is None:
         return settings
     missing = {name: getattr(pinned, name) for name in _READ_PINS if getattr(settings, name) is None}

@@ -1207,6 +1207,9 @@ def test_chat_stream_cloud_chat_mode_keeps_footer_override(
     messages = _provider_messages(patch_get_configured_provider)
     assert messages[-1].role == "system"
     assert "MODE OVERRIDE" in messages[-1].content
+    assert "selected Ask" in messages[-1].content
+    assert "select Auto" in messages[-1].content
+    assert "**agent** mode" not in messages[-1].content
     assert "auto-switch to agent mode" in messages[0].content
     assert "Simple build" not in messages[0].content
     assert "## User request" not in messages[1].content
@@ -1310,6 +1313,11 @@ def test_a_chat_without_a_flow_never_points_at_agent_mode(
         assert len(systems) == 1, chat_mode
         assert "# How a reply in this chat ends" in systems[0]
         assert "never mention agent mode" in systems[0]
+        if chat_mode == "chat":
+            assert "selected Ask" in systems[0]
+            assert "build this as a new flow" not in systems[0]
+        else:
+            assert "build this as a new flow" in systems[0]
 
 
 def test_the_flow_chat_rule_keeps_the_chat_prompt_within_its_budget() -> None:

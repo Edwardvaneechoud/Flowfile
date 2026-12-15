@@ -253,7 +253,57 @@
         <h3 class="card-title">Building flows</h3>
       </button>
       <div v-show="isOpen('card-flows')" class="card-content">
-        <h4 class="block-title">Simple build</h4>
+        <h4 class="block-title">Build mode</h4>
+        <p class="hint-text models-intro">
+          Choose how Build changes an open flow. Auto always stages changes for review.
+        </p>
+        <p v-if="isLocalComplex" class="agent-note">
+          On-device AI uses Simple build. Select a cloud provider or Ollama for other options.
+        </p>
+        <div class="option-list">
+          <label
+            v-for="variant in AGENT_VARIANTS"
+            :key="variant.value"
+            class="option"
+            :class="{ 'option--disabled': isLocalComplex }"
+          >
+            <input
+              type="radio"
+              name="ai-agent-surface"
+              :value="variant.value"
+              :checked="
+                !isLocalComplex &&
+                !aiSettings.simpleBuildPreferred &&
+                aiSettings.selectedAgentSurface === variant.value
+              "
+              :disabled="isLocalComplex"
+              @change="aiSettings.setSelectedAgentSurface(variant.value)"
+            />
+            <span class="option__body">
+              <span class="option__name">{{ variant.name }}</span>
+              <span class="option__desc">{{ variant.description }}</span>
+            </span>
+          </label>
+          <label class="option">
+            <input
+              type="radio"
+              name="ai-agent-surface"
+              value="simple"
+              :checked="isLocalComplex || aiSettings.simpleBuildPreferred"
+              :disabled="isLocalComplex"
+              @change="aiSettings.simpleBuildPreferred = true"
+            />
+            <span class="option__body">
+              <span class="option__name">Simple build</span>
+              <span class="option__desc"
+                >Generate a whole flow in one reply and choose whether to add it to the
+                canvas.</span
+              >
+            </span>
+          </label>
+        </div>
+
+        <h4 class="block-title block-title--spaced">Simple build output</h4>
         <p class="hint-text models-intro">
           What the model writes for Simple build. Flowfile turns it into nodes without running it.
         </p>
@@ -273,43 +323,6 @@
           </label>
         </div>
 
-        <!-- Agent behaviour. Used whenever Send dispatches an agent run (Auto-agent
-             or Agent mode), including auto-promotion from chat. -->
-        <h4 class="block-title block-title--spaced">Agent</h4>
-        <p class="hint-text models-intro">How the agent works in Auto-agent and Agent mode.</p>
-        <!-- The agent can't run on the local model at all (no tool calling), so
-             its controls are greyed out rather than pretending to apply. -->
-        <p v-if="isLocalComplex" class="agent-note">
-          <i class="fa-solid fa-circle-info"></i>
-          Not available with On-device AI (no tool calls). Pick a cloud provider or Ollama above to
-          use these.
-        </p>
-
-        <span class="option-group__label">Agent variant</span>
-        <div class="option-list">
-          <label
-            v-for="variant in AGENT_VARIANTS"
-            :key="variant.value"
-            class="option"
-            :class="{ 'option--disabled': isLocalComplex }"
-          >
-            <input
-              type="radio"
-              name="ai-agent-surface"
-              :value="variant.value"
-              :checked="aiSettings.selectedAgentSurface === variant.value"
-              :disabled="isLocalComplex"
-              @change="aiSettings.setSelectedAgentSurface(variant.value)"
-            />
-            <span class="option__body">
-              <span class="option__name">{{ variant.name }}</span>
-              <span class="option__desc">{{ variant.description }}</span>
-            </span>
-          </label>
-        </div>
-
-        <!-- Verify completion is an orthogonal post-run check, not a fourth
-             variant — hence its own group. -->
         <span class="option-group__label option-group__label--spaced">Verification</span>
         <div class="option-list">
           <label class="option" :class="{ 'option--disabled': isLocalComplex }">
@@ -377,7 +390,7 @@ const AGENT_VARIANTS: ReadonlyArray<{
 }> = [
   {
     value: "agent_live",
-    name: "Live (REPL)",
+    name: "Live",
     description:
       "Applies each step to the canvas at once, runs it and retries on failure. Nothing is staged.",
   },
@@ -446,7 +459,7 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
       {
         surface: "intent_classifier",
         label: "Auto: chat or agent",
-        hint: "Tells a question from a change in Auto-agent.",
+        hint: "Tells a question from a change in Auto.",
       },
       {
         surface: "assistant_ask",

@@ -202,8 +202,19 @@ def test_a_registered_flow_is_described_as_a_flow_with_the_tables_it_reads_and_w
         db.flush()
         db.add(CatalogTableReadLink(table_id=world.orders_id, registration_id=flow.id))
         db.get(CatalogTable, world.customers_id).source_registration_id = flow.id
+        # a virtual table keeps its flow as its producer, not as the flow that wrote it
+        view = CatalogTable(
+            name="orders_view",
+            namespace_id=world.sales_id,
+            owner_id=1,
+            storage_format="delta",
+            schema_json="[]",
+            table_type="virtual",
+            producer_registration_id=flow.id,
+        )
+        db.add(view)
         db.commit()
-        flow_id = flow.id
+        flow_id, view_id = flow.id, view.id
     try:
         body = {
             "provider": "openai",
@@ -216,9 +227,10 @@ def test_a_registered_flow_is_described_as_a_flow_with_the_tables_it_reads_and_w
 
         assert 'Registered flow "Orders per customer"' in page and "It is a flow, not a table" in page
         assert f"Reads the tables: {world.key('orders')}" in page
-        assert f"Writes the tables: {world.key('customers')}" in page
+        assert f"Writes the tables: {world.key('customers')}, {world.catalog}.sales.orders_view" in page
     finally:
         with get_db_context() as db:
+            db.query(CatalogTable).filter(CatalogTable.id == view_id).delete()
             db.query(CatalogTableReadLink).filter(CatalogTableReadLink.registration_id == flow_id).delete()
             db.query(FlowRegistration).filter(FlowRegistration.id == flow_id).delete()
             db.commit()
@@ -229,7 +241,7 @@ def test_a_chat_with_no_flow_offers_to_build_a_new_flow_and_never_points_at_agen
     provider = _Recording()
     monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: provider)
     world = build_world(owner_id=1)
-    offer = "Say \"do it\" and I'll build this as a new flow."
+    offer = 'Say "do it" and I\'ll build this as a new flow.'
     try:
 
         def chat(chat_mode: str) -> dict[str, Any]:
@@ -247,7 +259,9 @@ def test_a_chat_with_no_flow_offers_to_build_a_new_flow_and_never_points_at_agen
             done = chat(chat_mode)
 
             ending = provider.seen[0].rsplit("# How a reply in this chat ends", 1)[1]
-            assert offer in ending and "never mention agent mode or the Agent toggle" in ending
+            assert (offer in ending) == (chat_mode == "auto_agent")
+            assert ("selected Ask" in ending) == (chat_mode == "chat")
+            assert "never mention agent mode or the Agent toggle" in ending
             assert provider.seen[-1] == "How do I join this to the customers?"
             assert not [m for m in provider.seen[1:] if "agent" in m.lower()]
             [table] = [s for s in done["sent"]["sources"] if s["kind"] == "table"]

@@ -28,6 +28,8 @@ def _handle_schema(
     flow,
     session_id: str,
     user_id: int,
+    staged_schemas: dict[int, Any] | None = None,
+    staged_samples: dict[int, dict[str, list[str]]] | None = None,
     send_values: bool = False,
     kept_columns: Collection[str] = (),
 ) -> ToolExecutionResult:
@@ -51,7 +53,8 @@ def _handle_schema(
         )
 
     node = flow.get_node(node_id)
-    if node is None:
+    # Presence in the planner's session map distinguishes an unsampled add from an unknown id.
+    if node is None and node_id not in (staged_samples or {}):
         return _reject_and_audit(
             tool_name=tool_name,
             tool_args=redacted_args,
@@ -64,7 +67,7 @@ def _handle_schema(
 
     if op == "read_node_schema":
         try:
-            schema = node.get_predicted_schema(force=False)
+            schema = node.get_predicted_schema(force=False) if node is not None else (staged_schemas or {}).get(node_id)
         except Exception as exc:
             return _reject_and_audit(
                 tool_name=tool_name,
@@ -93,16 +96,31 @@ def _handle_schema(
         )
 
     if op == "read_node_preview":
-        schema = _preview_schema(node)
         wanted = _coerce_to_int_or_none(tool_args.get("n_rows")) or PREVIEW_ROWS
-        samples, note = _preview_samples(
-            node,
-            user_id,
-            max(1, min(wanted, MAX_PREVIEW_ROWS)),
-            send_values=send_values,
-            kept_columns=kept_columns,
-            flow=flow,
-        )
+        limit = max(1, min(wanted, MAX_PREVIEW_ROWS))
+        if node is None:
+            schema = (staged_schemas or {}).get(node_id)
+            samples = {}
+            if not send_values:
+                note = VALUES_MAY_NOT_GO
+            elif kept_columns:
+                note = COLUMN_KEPT_BACK
+            else:
+                offered = (staged_samples or {}).get(node_id, {})
+                samples = {name: values[:limit] for name, values in offered.items()}
+                note = (
+                    None
+                    if samples
+                    else (
+                        "This step is staged. No rows are available until it runs. "
+                        "Use the predicted columns and any upstream samples already provided."
+                    )
+                )
+        else:
+            schema = _preview_schema(node)
+            samples, note = _preview_samples(
+                node, user_id, limit, send_values=send_values, kept_columns=kept_columns, flow=flow
+            )
         rows = max((len(values) for values in samples.values()), default=0)
         audit_row = _record_event(
             session_id=session_id,

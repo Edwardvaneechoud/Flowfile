@@ -19,14 +19,14 @@
           <template v-else-if="status && !status.anyModelInstalled">
             <span>A small model on this computer: offline, no key, no account.</span>
             <span class="separator">•</span>
-            <span class="muted">Chat and simple builds only, no Agent</span>
+            <span class="muted">Ask and Simple build only</span>
           </template>
           <template v-else-if="status">
             <span>{{ status.modelName }}</span>
             <span class="separator">•</span>
             <span>runs on this machine, offline, no key</span>
             <span class="separator">•</span>
-            <span class="muted">Chat and simple builds only, no Agent</span>
+            <span class="muted">Ask and Simple build only</span>
           </template>
         </div>
       </div>
