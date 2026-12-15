@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import pickle
+from datetime import UTC, datetime
 
 import polars as pl
 import pytest
@@ -24,6 +25,7 @@ from flowfile_core.database.models import (
     FlowRegistration,
     FlowRun,
 )
+from flowfile_core.schemas.catalog_schema import CatalogTableOut
 from flowfile_frame import (
     CatalogReference,
     FlowInput,
@@ -373,3 +375,123 @@ class TestSchemaReadCatalogTable:
         with pytest.raises(AttributeError, match="immutable"):
             table_schema.read_catalog_table = None
         assert pickle.loads(pickle.dumps(table_schema)) == table_schema
+
+
+def _table_row(name: str, **overrides) -> CatalogTableOut:
+    now = datetime.now(UTC)
+    fields = {
+        "id": 42,
+        "name": name,
+        "owner_id": 1,
+        "file_path": f"/tmp/{name}",
+        "row_count": 2,
+        "column_count": 2,
+        "size_bytes": 80,
+        "table_type": "physical",
+        "created_at": now,
+        "updated_at": now,
+    }
+    fields.update(overrides)
+    return CatalogTableOut(**fields)
+
+
+class TestSchemaGetTableRef:
+    """`get_table_ref` is what notebook autocomplete offers on an ff schema handle."""
+
+    def test_missing_name_is_a_lazy_handle(self, table_schema):
+        ref = table_schema.get_table_ref("sales-data")
+        from flowfile_frame import TableReference
+
+        assert isinstance(ref, TableReference)
+        assert ref.name == "sales-data"
+        assert ref.schema == table_schema
+        assert ref.id is None
+        assert ref.exists() is False
+        assert ref.file_path is None
+
+    def test_existing_table_matches_the_catalog_row(self, table_schema, monkeypatch):
+        from flowfile_frame import TableReference
+
+        row = _table_row("sales-data")
+        monkeypatch.setattr("flowfile_frame.catalog_reference._metadata.tables", lambda namespace_id: [row])
+        seen = {}
+
+        def fake_read(self, name, **kwargs):
+            seen["name"] = name
+            seen["delta_version"] = kwargs["delta_version"]
+            return "frame"
+
+        monkeypatch.setattr(SchemaReference, "read_table", fake_read)
+        ref = table_schema.get_table_ref("sales-data")
+        assert isinstance(ref, TableReference)
+        assert ref.exists() is True
+        assert ref.id == row.id
+        assert ref.file_path == row.file_path
+        assert ref.row_count == row.row_count
+        assert ref.column_count == row.column_count
+        assert ref.size_bytes == row.size_bytes
+        assert ref.table_type == row.table_type
+        assert ref.read(delta_version=3) == "frame"
+        assert seen == {"name": "sales-data", "delta_version": 3}
+        assert table_schema.get_table_ref("other").exists() is False
+
+    def test_write_on_a_lazy_handle_creates_the_table(self, table_schema, monkeypatch):
+        stored = {}
+
+        def tables(namespace_id):
+            return [stored["row"]] if "row" in stored else []
+
+        def fake_write(self, df, name, **kwargs):
+            stored["write"] = (df, name, kwargs["write_mode"], kwargs["description"])
+            stored["row"] = _table_row(name)
+
+        monkeypatch.setattr("flowfile_frame.catalog_reference._metadata.tables", tables)
+        monkeypatch.setattr(SchemaReference, "write_table", fake_write)
+        lazy = table_schema.get_table_ref("sales-data")
+        written = lazy.write("df", write_mode="append", description="rates")
+        assert stored["write"] == ("df", "sales-data", "append", "rates")
+        assert lazy.exists() is False
+        assert lazy.id is None
+        assert written is not lazy
+        assert written.exists() is True
+        assert written.name == "sales-data"
+        assert written.schema == table_schema
+        assert written.id == stored["row"].id
+
+    def test_refresh_sees_a_table_created_afterwards(self, table_schema, monkeypatch):
+        stored = {"rows": []}
+        monkeypatch.setattr("flowfile_frame.catalog_reference._metadata.tables", lambda namespace_id: stored["rows"])
+        lazy = table_schema.get_table_ref("sales-data")
+        stored["rows"] = [_table_row("sales-data", id=9)]
+        refreshed = lazy.refresh()
+        assert lazy.exists() is False
+        assert refreshed.exists() is True
+        assert refreshed.id == 9
+        assert refreshed.schema == table_schema
+
+    def test_read_of_a_missing_table_matches_read_table(self, table_schema):
+        ref = table_schema.get_table_ref("sales-data")
+        with pytest.raises(Exception) as direct:
+            table_schema.read_table("sales-data").collect()
+        with pytest.raises(type(direct.value)) as via_ref:
+            ref.read().collect()
+        assert str(via_ref.value) == str(direct.value)
+
+    def test_handle_stays_immutable(self, table_schema):
+        from flowfile_frame import TableReference
+
+        ref = table_schema.get_table_ref("sales-data")
+        assert isinstance(ref, TableReference)
+        with pytest.raises(AttributeError, match="immutable"):
+            ref.name = "other"
+        assert pickle.loads(pickle.dumps(ref)) == ref
+
+    def test_write_and_read_real_catalog_table(self, table_schema):
+        lazy = table_schema.get_table_ref("real_orders")
+        assert lazy.exists() is False
+        written = lazy.write(from_dict({"sku": ["a", "b"], "qty": [1, 2]}))
+        assert lazy.exists() is False
+        assert written.exists() is True
+        assert written.id is not None
+        assert written.read().collect().to_dict(as_series=False) == {"sku": ["a", "b"], "qty": [1, 2]}
+        assert lazy.refresh() == written

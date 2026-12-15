@@ -5,11 +5,14 @@ contains ``schema`` (level 1) namespaces, and tables live under schemas.
 Identifying a namespace requires the database autoincrement ``id``, which is
 not user-friendly: developers know catalog and schema names, not opaque IDs.
 
-This module exposes :class:`CatalogReference` and :class:`SchemaReference` as
-validated, hashable handles. Construction resolves the name against the
-backend (with optional auto-create) and stores the resolved ``id`` once. Pass
-the reference to :func:`flowfile_frame.read_catalog_table` (and friends) via
-``schema=...`` instead of remembering namespace IDs.
+This module exposes :class:`CatalogReference`, :class:`SchemaReference`, and
+:class:`TableReference` as validated, hashable handles. Constructing a
+:class:`CatalogReference` or :class:`SchemaReference` resolves the name against
+the backend (with optional auto-create) and stores the resolved ``id`` once;
+:meth:`SchemaReference.get_table_ref` resolves a table name and returns a
+:class:`TableReference` storing the snapshot metadata. Pass a schema reference
+to :func:`flowfile_frame.read_catalog_table` (and friends) via ``schema=...``
+instead of remembering namespace IDs.
 
 Example
 -------
@@ -290,6 +293,19 @@ class SchemaReference:
         """
         return _metadata.tables(self.id)
 
+    def get_table_ref(self, name: str) -> TableReference:
+        """Return a handle for the table ``name`` in this schema.
+
+        A name that is not registered yet still returns a handle with ``id=None``,
+        the same as ``flowfile_ctx``'s ``SchemaRef.get_table_ref``.
+        :meth:`TableReference.write` creates it; :meth:`TableReference.exists`
+        stays false on this handle until :meth:`TableReference.refresh`.
+        """
+        for table in self.list_tables():
+            if table.name == name:
+                return TableReference._from_row(self, table)
+        return TableReference(self, name)
+
     def get_flow(self, name: str) -> FlowRef:
         """Return the flow registered under ``name`` in this schema.
 
@@ -430,6 +446,214 @@ class SchemaReference:
             track_changes=track_changes,
             description=description,
         )
+
+
+class TableReference:
+    """Handle to a table name in a schema, whether or not that table exists yet.
+
+    Mirrors ``flowfile_ctx.TableRef``. ``id`` is ``None`` until a table with this
+    name is registered. The handle is immutable: :meth:`write` and :meth:`refresh`
+    return a new one.
+    """
+
+    __slots__ = (
+        "name",
+        "schema",
+        "id",
+        "file_path",
+        "row_count",
+        "column_count",
+        "size_bytes",
+        "table_type",
+    )
+
+    name: str
+    schema: SchemaReference
+    id: int | None
+    file_path: str | None
+    row_count: int | None
+    column_count: int | None
+    size_bytes: int | None
+    table_type: str
+
+    def __init__(
+        self,
+        schema: SchemaReference,
+        name: str,
+        *,
+        id: int | None = None,
+        file_path: str | None = None,
+        row_count: int | None = None,
+        column_count: int | None = None,
+        size_bytes: int | None = None,
+        table_type: str = "physical",
+    ) -> None:
+        object.__setattr__(self, "schema", schema)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "id", id)
+        object.__setattr__(self, "file_path", file_path)
+        object.__setattr__(self, "row_count", row_count)
+        object.__setattr__(self, "column_count", column_count)
+        object.__setattr__(self, "size_bytes", size_bytes)
+        object.__setattr__(self, "table_type", table_type)
+
+    @classmethod
+    def _from_row(cls, schema: SchemaReference, row: CatalogTableOut) -> TableReference:
+        instance = object.__new__(cls)
+        object.__setattr__(instance, "schema", schema)
+        object.__setattr__(instance, "name", row.name)
+        object.__setattr__(instance, "id", row.id)
+        object.__setattr__(instance, "file_path", row.file_path)
+        object.__setattr__(instance, "row_count", row.row_count)
+        object.__setattr__(instance, "column_count", row.column_count)
+        object.__setattr__(instance, "size_bytes", row.size_bytes)
+        object.__setattr__(instance, "table_type", row.table_type)
+        return instance
+
+    def __setattr__(self, key: str, value: object) -> None:
+        raise AttributeError(f"{type(self).__name__} is immutable")
+
+    def __delattr__(self, key: str) -> None:
+        raise AttributeError(f"{type(self).__name__} is immutable")
+
+    def __repr__(self) -> str:
+        return (
+            f"TableReference(schema={self.schema.catalog.name!r}.{self.schema.name!r}, "
+            f"name={self.name!r}, id={self.id})"
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, TableReference):
+            return NotImplemented
+        return (
+            self.schema == other.schema
+            and self.name == other.name
+            and self.id == other.id
+            and self.file_path == other.file_path
+            and self.row_count == other.row_count
+            and self.column_count == other.column_count
+            and self.size_bytes == other.size_bytes
+            and self.table_type == other.table_type
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                "TableReference",
+                self.schema,
+                self.name,
+                self.id,
+                self.file_path,
+                self.row_count,
+                self.column_count,
+                self.size_bytes,
+                self.table_type,
+            )
+        )
+
+    def __getstate__(self) -> tuple[object, ...]:
+        return (
+            self.schema,
+            self.name,
+            self.id,
+            self.file_path,
+            self.row_count,
+            self.column_count,
+            self.size_bytes,
+            self.table_type,
+        )
+
+    def __setstate__(self, state: tuple[object, ...]) -> None:
+        schema, name, table_id, file_path, row_count, column_count, size_bytes, table_type = state
+        object.__setattr__(self, "schema", schema)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "id", table_id)
+        object.__setattr__(self, "file_path", file_path)
+        object.__setattr__(self, "row_count", row_count)
+        object.__setattr__(self, "column_count", column_count)
+        object.__setattr__(self, "size_bytes", size_bytes)
+        object.__setattr__(self, "table_type", table_type)
+
+    def exists(self) -> bool:
+        """``True`` when this name is registered in the schema."""
+        return self.id is not None
+
+    def read(
+        self,
+        *,
+        delta_version: int | None = None,
+        scd2_view: Literal["active", "all", "active_at"] | None = None,
+        scd2_as_of: str | datetime | None = None,
+        changes_since: int | str | datetime | None = None,
+        changes_consumer: str | None = None,
+        changes_start: Literal["now", "beginning"] = "now",
+        include_change_preimage: bool = False,
+        description: str | None = None,
+        flow_graph: FlowGraph | None = None,
+    ) -> FlowFrame:
+        """Read this table as a :class:`FlowFrame`.
+
+        Same keywords as :meth:`SchemaReference.read_table`. A handle whose table
+        is not registered yet fails the same way that method does.
+        """
+        return self.schema.read_table(
+            self.name,
+            delta_version=delta_version,
+            scd2_view=scd2_view,
+            scd2_as_of=scd2_as_of,
+            changes_since=changes_since,
+            changes_consumer=changes_consumer,
+            changes_start=changes_start,
+            include_change_preimage=include_change_preimage,
+            description=description,
+            flow_graph=flow_graph,
+        )
+
+    def write(
+        self,
+        df: FlowFrame,
+        *,
+        write_mode: WriteMode = "overwrite",
+        merge_keys: list[str] | None = None,
+        partition_by: list[str] | None = None,
+        scd2_compare_columns: list[str] | None = None,
+        scd2_full_snapshot: bool = False,
+        scd2_surrogate_key_column: str = "sk",
+        scd2_valid_from_column: str = "valid_from",
+        scd2_valid_to_column: str = "valid_to",
+        scd2_is_current_column: str = "is_current",
+        scd2_partition_on_current: bool = True,
+        scd2_output_mode: Literal["input", "changed", "current"] = "input",
+        track_changes: bool = False,
+        description: str | None = None,
+    ) -> TableReference:
+        """Write ``df`` under this table name and return a fresh handle.
+
+        Same keywords as :meth:`SchemaReference.write_table`. The handle you
+        called ``write`` on is left unchanged.
+        """
+        self.schema.write_table(
+            df,
+            self.name,
+            write_mode=write_mode,
+            merge_keys=merge_keys,
+            partition_by=partition_by,
+            scd2_compare_columns=scd2_compare_columns,
+            scd2_full_snapshot=scd2_full_snapshot,
+            scd2_surrogate_key_column=scd2_surrogate_key_column,
+            scd2_valid_from_column=scd2_valid_from_column,
+            scd2_valid_to_column=scd2_valid_to_column,
+            scd2_is_current_column=scd2_is_current_column,
+            scd2_partition_on_current=scd2_partition_on_current,
+            scd2_output_mode=scd2_output_mode,
+            track_changes=track_changes,
+            description=description,
+        )
+        return self.schema.get_table_ref(self.name)
+
+    def refresh(self) -> TableReference:
+        """Return a new handle with the schema's current row for this name."""
+        return self.schema.get_table_ref(self.name)
 
 
 def get_catalog(name: str) -> CatalogReference:
