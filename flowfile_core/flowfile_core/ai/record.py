@@ -487,22 +487,58 @@ def activity_line(row: AssistantTask, username: str | None) -> dict[str, Any]:
     }
 
 
-def activity(limit: int = LISTED, before: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+_ACTIVITY_COLUMNS = (
+    AssistantTask.id,
+    AssistantTask.task_uuid,
+    AssistantTask.kind,
+    AssistantTask.status,
+    AssistantTask.outcome,
+    AssistantTask.owner_id,
+    AssistantTask.provider,
+    AssistantTask.model,
+    AssistantTask.state_json,
+    AssistantTask.error_code,
+    AssistantTask.error_message,
+    AssistantTask.created_at,
+    AssistantTask.started_at,
+)
+"""The columns :func:`activity_line` reads: never the request, a result or a case, which can be large."""
+
+
+@dataclass
+class Activity:
+    """A page of what AI read: its lines, whether older ones exist and how many requests are listed in all."""
+
+    lines: list[dict[str, Any]]
+    more: bool
+    total: int
+
+
+def activity(limit: int = LISTED, before: str | None = None) -> Activity:
     """Every person's unexpired requests, newest first, at most ``limit``, each as :func:`activity_line` reads it,
-    and whether older ones exist; with ``before`` (a row's uuid) only the rows older than that row. For an
-    administrator's read of a server; the caller checks who asks."""
+    whether older ones exist and how many there are; with ``before`` (a row's uuid) only the rows older than that row.
+    Keyset on the primary key, so every page costs the same. For an administrator's read of a server; the caller
+    checks who asks."""
+    from sqlalchemy.orm import load_only
+
     from flowfile_core.database.models import User
 
     with get_db_context() as db:
-        query = db.query(AssistantTask, User.username).outerjoin(User, User.id == AssistantTask.owner_id)
-        query = query.filter(AssistantTask.expires_at > _now())
+        live = AssistantTask.expires_at > _now()
+        total = db.query(func.count(AssistantTask.id)).filter(live).scalar() or 0
+        query = (
+            db.query(AssistantTask, User.username)
+            .options(load_only(*_ACTIVITY_COLUMNS))
+            .outerjoin(User, User.id == AssistantTask.owner_id)
+            .filter(live)
+        )
         if before is not None:
             edge = db.query(AssistantTask.id).filter(AssistantTask.task_uuid == before).scalar()
             if edge is None:
-                return [], False
+                return Activity([], False, total)
             query = query.filter(AssistantTask.id < edge)
         rows = query.order_by(AssistantTask.id.desc()).limit(limit + 1).all()
-        return [activity_line(row, username) for row, username in rows[:limit]], len(rows) > limit
+        return Activity([activity_line(row, username) for row, username in rows[:limit]], len(rows) > limit, total)
 
 
 def _sweep_due() -> bool:

@@ -153,14 +153,68 @@ const canSend = computed(
     aiSettings.selectedProvider !== null,
 );
 
+// Whether the trail follows its end; scrolling up to read lets go, scrolling back down picks it up.
+const STICK_DISTANCE_PX = 48;
+let stuckToBottom = true;
+
+const pinToBottom = (): void => {
+  const el = messageContainerRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+};
+
 const scrollToBottom = (): void => {
+  stuckToBottom = true;
   void nextTick(() => {
-    requestAnimationFrame(() => {
-      const el = messageContainerRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
+    requestAnimationFrame(pinToBottom);
   });
 };
+
+const onMessagesScroll = (): void => {
+  const el = messageContainerRef.value;
+  if (!el) return;
+  stuckToBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_DISTANCE_PX;
+};
+
+// Content that grows after it is drawn (a card's answer, a chart, an image) moves no store value.
+let trailResize: ResizeObserver | null = null;
+let trailChildren: MutationObserver | null = null;
+
+const stopObservingTrail = (): void => {
+  trailResize?.disconnect();
+  trailChildren?.disconnect();
+  trailResize = null;
+  trailChildren = null;
+};
+
+watch(
+  messageContainerRef,
+  (el, previous) => {
+    previous?.removeEventListener("scroll", onMessagesScroll);
+    stopObservingTrail();
+    if (!el || typeof ResizeObserver === "undefined") return;
+    el.addEventListener("scroll", onMessagesScroll, { passive: true });
+    const resize = new ResizeObserver(() => {
+      if (stuckToBottom) pinToBottom();
+    });
+    resize.observe(el);
+    for (const child of Array.from(el.children)) resize.observe(child);
+    const children = new MutationObserver((records) => {
+      for (const record of records) {
+        record.addedNodes.forEach((node) => {
+          if (node instanceof Element) resize.observe(node);
+        });
+        record.removedNodes.forEach((node) => {
+          if (node instanceof Element) resize.unobserve(node);
+        });
+      }
+      if (stuckToBottom) pinToBottom();
+    });
+    children.observe(el, { childList: true });
+    trailResize = resize;
+    trailChildren = children;
+  },
+  { flush: "post" },
+);
 
 watch(
   () => aiStore.messages.length,
@@ -248,6 +302,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  messageContainerRef.value?.removeEventListener("scroll", onMessagesScroll);
+  stopObservingTrail();
   document.removeEventListener("click", handleDocumentClick);
   document.removeEventListener("keydown", handleDocumentKeydown);
 });

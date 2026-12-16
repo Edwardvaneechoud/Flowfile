@@ -65,7 +65,10 @@
           <ProvidersPanel v-if="activeTab === 'providers'" />
           <AssistantPanel v-else-if="activeTab === 'assistant'" @navigate="handleTabClick" />
           <HistoryTab v-else-if="activeTab === 'history'" />
-          <ServerPanel v-else-if="activeTab === 'server' && showsServer" />
+          <ServerPanel
+            v-else-if="activeTab === 'server' && showsServer"
+            @navigate="handleTabClick"
+          />
         </template>
       </div>
     </div>

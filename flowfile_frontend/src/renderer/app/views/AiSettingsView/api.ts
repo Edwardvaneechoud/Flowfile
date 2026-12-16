@@ -224,12 +224,17 @@ export const saveServerAiPolicy = async (rules: AiPolicyRules): Promise<ServerAi
 
 /** What AI read on this server, newest first, for an administrator. */
 export const fetchAiActivity = async (
+  limit: number,
   before?: string,
-): Promise<{ requests: AiActivityLine[]; more: boolean }> => {
+): Promise<{ requests: AiActivityLine[]; more: boolean; total: number }> => {
   const { data } = await axios.get("/system/ai_activity", {
-    params: { limit: 50, ...(before ? { before } : {}) },
+    params: { limit, ...(before ? { before } : {}) },
   });
-  return { requests: data.requests ?? [], more: data.more === true };
+  return {
+    requests: data.requests ?? [],
+    more: data.more === true,
+    total: typeof data.total === "number" ? data.total : 0,
+  };
 };
 
 export { AI_DISABLED_DETAIL };

@@ -124,10 +124,11 @@ def put_ai_policy(
 
 
 class ActivityOut(BaseModel):
-    """AI requests on this server, newest first, and whether older ones exist."""
+    """AI requests on this server, newest first, whether older ones exist and how many are listed in all."""
 
     requests: list[dict[str, Any]]
     more: bool
+    total: int = 0
 
 
 @router.get("/ai_activity", response_model=ActivityOut, tags=["system"])
@@ -141,5 +142,5 @@ def get_ai_activity(
     users, where a person's records are theirs alone."""
     if not sharing_enabled():
         raise HTTPException(status_code=409, detail="Only a server with several users has an AI activity list.")
-    requests, more = record.activity(limit=limit, before=before)
-    return ActivityOut(requests=requests, more=more)
+    page = record.activity(limit=limit, before=before)
+    return ActivityOut(requests=page.lines, more=page.more, total=page.total)

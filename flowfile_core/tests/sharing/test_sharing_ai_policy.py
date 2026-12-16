@@ -225,6 +225,39 @@ def test_an_administrator_reads_what_ai_read_and_nobodys_words(client_for, users
     assert "SECRET" not in listed.text
 
 
+def test_what_ai_read_comes_in_pages_newest_first_with_a_total(client_for, users):
+    admin = client_for("admin")
+    before = admin.get("/system/ai_activity", params={"limit": 1}).json()["total"]
+    with get_db_context() as db:
+        for n in range(5):
+            db.add(
+                db_models.AssistantTask(
+                    kind="ask",
+                    status="done",
+                    owner_id=users["alice"].id,
+                    model=f"page-{n}",
+                    result_json=json.dumps({"rows": ["x" * 1000]}),
+                )
+            )
+        db.commit()
+
+    seen: list[str] = []
+    cursor = None
+    while True:
+        params = {"limit": 2, **({"before": cursor} if cursor else {})}
+        answer = admin.get("/system/ai_activity", params=params).json()
+        assert answer["total"] == before + 5
+        assert len(answer["requests"]) <= 2
+        seen += [r["model"] for r in answer["requests"]]
+        if not answer["more"]:
+            break
+        cursor = answer["requests"][-1]["id"]
+
+    ours = [m for m in seen if m and m.startswith("page-")]
+    assert ours == ["page-4", "page-3", "page-2", "page-1", "page-0"]
+    assert len(seen) == before + 5
+
+
 def test_a_servers_extension_sets_the_policy_and_the_provider_in_their_place(client_for, users, monkeypatch):
     admin, bob = client_for("admin"), client_for("bob")
     assert admin.put("/system/ai_policy", json={"providers": ["anthropic"]}).status_code == 200
