@@ -427,34 +427,15 @@ RefusalReason = Literal[
     "join_wire_invalid",
     "unrequested_wire_to_live",
     "writer_blocked",
+    "node_policy",
     "polars_code_import_forbidden",
     "polars_code_validation",
+    "formula_validation",
     "sql_query_validation",
     "db_query_change",
     "python_script_validation",
+    "no_change",
 ]
-
-
-# Node types the AI agent surfaces (``agent_staged`` /
-# ``agent_complex`` / ``agent_live``) are NOT allowed to stage. These
-# all WRITE TO EXTERNAL DESTINATIONS — files, databases, cloud
-# buckets, the catalog. The user always adds these manually so a
-# rogue / hallucinated agent run can't push to a production sink.
-#
-# ``explore_data`` is intentionally NOT in this set even though the
-# planner classifies it as a "sink" for upstream-attachment purposes
-# — it's a read-only viewer that renders sample data in the UI, no
-# external side-effects, so the agent can legitimately add it as a
-# debugging step at the end of a flow.
-AGENT_BLOCKED_NODE_TYPES: frozenset[str] = frozenset(
-    {
-        "output",
-        "database_writer",
-        "cloud_storage_writer",
-        "catalog_writer",
-        "python_script",
-    }
-)
 
 
 def validate_column_references(
@@ -562,8 +543,6 @@ __all__ = [
     "RefusalReason",
     "detect_network_egress",
     "validate_column_references",
-    # Agent writer-block policy
-    "AGENT_BLOCKED_NODE_TYPES",
     # Audit re-exports — kept stable; do not remove without a contract bump
     "MAX_ARGS_BYTES",
     "AuditEvent",

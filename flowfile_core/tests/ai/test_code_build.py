@@ -10,6 +10,7 @@ the repair round, the double failure, the answer escape hatch), the no-exec cont
 
 from __future__ import annotations
 
+import ast
 import asyncio
 from collections.abc import Iterator
 from typing import Any
@@ -18,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
-from flowfile_core.ai import diff
+from flowfile_core.ai import diff, record
 from flowfile_core.ai import generate_routes as generate_routes_module
 from flowfile_core.ai.context.budget import estimate_tokens
 from flowfile_core.ai.local_model import code_build, oneshot
@@ -27,7 +28,7 @@ from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.notebook import allowlist
 from flowfile_core.notebook.runner import install_notebook_runner
-from flowfile_core.schemas import schemas
+from flowfile_core.schemas import input_schema, schemas
 from tests.notebook.test_contract import recording_builtins
 
 IMPORT = "import flowfile as ff"
@@ -52,12 +53,16 @@ def fenced(code: str, lang: str = "python") -> str:
 
 
 class _Reply:
+    usage = None
+
     def __init__(self, content: str) -> None:
         self.content = content
 
 
 class StubProvider:
     """Answers each ``chat`` with the next scripted reply and records the messages it saw."""
+
+    name = "stub"
 
     def __init__(self, *replies: str) -> None:
         self.replies = list(replies)
@@ -89,7 +94,7 @@ def _generate(provider: StubProvider, flow: FlowGraph | None = None, request: st
     flow = flow or _empty_flow()
     return asyncio.run(
         code_build.generate_code_flow(
-            provider=provider, flow=flow, flow_id=flow.flow_id, user_id=1, user_request=request
+            provider=provider, flow=flow, flow_id=flow.flow_id, user_id=1, user_request=request, values=True
         )
     )
 
@@ -149,6 +154,40 @@ def test_dialect_block_offers_the_frame_methods_and_no_refused_call():
     assert "ff.read_csv" in block and "- .join(" in block and ".str.to_uppercase()" in block
     for refused in ("- .polars_code", "- .sql(", "ff.read_database", "- .write_csv", "- .collect"):
         assert refused not in block
+
+
+def test_the_dialect_block_is_simple_builds_when_a_surface_refuses_nothing_more():
+    assert code_build.render_dialect_block() == "\n".join(
+        [
+            "Readers and helpers: ff.read_csv, ff.read_excel, ff.scan_parquet, ff.from_raw_data, ff.col, ff.lit, ff.len, "
+            "ff.when",
+            "Types for cast: ff.Int64, ff.Float64, ff.String, ff.Boolean, ff.Date, ff.Datetime",
+            "Frame methods (each is one node):",
+            '- .filter(ff.col("a") > 1)',
+            '- .select(["a", "b"])',
+            '- .rename({"old": "new"})',
+            '- .drop(["a"])',
+            '- .with_columns(<expr>.alias("name"), ...)',
+            '- .group_by(["a"]).agg(<expr>.sum().alias("name"), ...)',
+            '- .sort(["a"], descending=[True])',
+            '- .unique(["a"])',
+            "- .head(n)",
+            "- .sample(n)",
+            '- .join(other, left_on="a", right_on="b", how="left")',
+            '- .pivot(on="col", index=["a"], values="v", aggregate_function="sum")',
+            '- .unpivot(on=["jan", "feb"], index=["region"])',
+            '- .text_to_rows("col", delimiter=",")',
+            '- .with_row_index("id")',
+            '- .data_cleansing(["a"], trim_whitespace=True)',
+            "Expression methods on ff.col(...): .alias(), .cast(), .is_in(), .is_null(), .is_not_null(), .fill_null(), "
+            ".round(), .sum(), .mean(), .min(), .max(), .count(), .n_unique(), .first(), .last(), .median(), .std(), "
+            ".abs(), .floor(), .ceil()",
+            "Text helpers: .str.to_uppercase(), .str.to_lowercase(), .str.to_titlecase(), .str.len_chars(), "
+            ".str.starts_with(), .str.ends_with()",
+            "Date helpers: .dt.year(), .dt.month(), .dt.day()",
+            code_build.REFUSED_CALLS_LINE,
+        ]
+    )
 
 
 def test_system_prompt_fits_a_small_context():
@@ -255,6 +294,18 @@ def test_generate_code_flow_builds_a_linear_flow():
     assert {n.node_type for n in flow.nodes} == {"read", "filter", "group_by", "sort"}
 
 
+def test_generate_code_flow_stages_its_nodes_as_the_person_who_asked():
+    flow = _empty_flow()
+    result = asyncio.run(
+        code_build.generate_code_flow(
+            provider=StubProvider(fenced(LINEAR)), flow=flow, flow_id=flow.flow_id, user_id=7, user_request="build"
+        )
+    )
+    graph_diff = diff.get_diff(result["diff_id"])
+    assert graph_diff is not None and graph_diff.user_id == 7
+    assert {addition.settings["user_id"] for addition in graph_diff.additions} == {7}
+
+
 def test_generate_code_flow_wires_a_join_and_numbers_above_the_canvas():
     flow = _empty_flow()
     first = _generate(StubProvider(fenced(LINEAR)), flow)
@@ -285,6 +336,25 @@ def test_generate_code_flow_repairs_once_with_the_line():
     assert [m.role for m in repair] == ["system", "user", "assistant", "user"]
     assert "line 2" in repair[-1].content and "ff.read_json" in repair[-1].content
     assert "needs a kernel" not in repair[-1].content
+
+
+def test_the_repair_round_quotes_no_line_of_a_file_the_script_names(tmp_path):
+    data = tmp_path / "sec.csv"
+    data.write_text("HEADERCANARY-17,x\n1,2\n")
+    failing = fenced(
+        f"{IMPORT}\nsec = ff.read_csv({str(data)!r})\n"
+        'totals = sec.group_by(["customer"]).agg(ff.col("amount").sum().alias("t"))'
+    )
+    for values in (False, True):
+        provider = StubProvider(failing, fenced(LINEAR))
+        asyncio.run(
+            code_build.generate_code_flow(
+                provider=provider, flow=_empty_flow(), flow_id=1, user_id=1, user_request="x", values=values
+            )
+        )
+        repair = provider.calls[1][-1].content
+        assert "HEADERCANARY" not in repair and "Resolved plan" not in repair
+        assert ('find column "customer"' in repair) is values and ("left out" in repair) is not values
 
 
 def test_generate_code_flow_gives_up_after_the_repair_round():
@@ -381,7 +451,7 @@ def _post(client: TestClient, flow_id: int, **body: Any):
 
 
 def test_route_code_mode_returns_the_code(registered_flow, client_for, monkeypatch):
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(LINEAR)))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(LINEAR)))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id, mode="code")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -390,7 +460,7 @@ def test_route_code_mode_returns_the_code(registered_flow, client_for, monkeypat
 
 def test_route_code_mode_failure_carries_line_and_code(registered_flow, client_for, monkeypatch):
     bad = fenced(f'{IMPORT}\nx = ff.read_csv("a.csv").collect()')
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(bad, bad))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(bad, bad))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id, mode="code")
     assert response.status_code == 422
     detail = response.json()["detail"]
@@ -400,23 +470,82 @@ def test_route_code_mode_failure_carries_line_and_code(registered_flow, client_f
 
 def test_route_default_mode_is_still_the_json_path(registered_flow, client_for, monkeypatch):
     spec = '{"nodes": [{"id": "a", "type": "manual_input", "settings": {"raw_data_format": {"columns": [{"name": "x", "data_type": "Int64"}], "data": [[1]]}}}], "edges": []}'
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(spec))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(spec))
     response = _post(client_for(PydanticUser(id=1, username="u")), registered_flow.flow_id)
     assert response.status_code == 200, response.text
     assert response.json()["rationale"] == "Generated flow (simple mode)"
 
 
 def test_route_refuses_a_flow_open_only_in_another_session(registered_flow, client_for, monkeypatch):
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(LINEAR)))
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(LINEAR)))
     response = _post(client_for(PydanticUser(id=3, username="other")), registered_flow.flow_id, mode="code")
     assert response.status_code == 422 and "not found" in response.json()["detail"]
 
 
-def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch):
+def test_route_code_mode_sends_no_canvas_when_values_may_not_go(registered_flow, client_for, monkeypatch):
+    registered_flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=registered_flow.flow_id,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")],
+                data=[["ROWCANARY-71"]],
+            ),
+        )
+    )
+    client = client_for(PydanticUser(id=1, username="u"))
+    for send_values, server_switch, name in ((False, "1", "stub"), (True, "0", "stub"), (True, "0", "local")):
+        monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", server_switch)
+        provider = StubProvider(fenced(LINEAR))
+        provider.name = name
+        monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, _stub=provider, **k: _stub)
+        response = _post(client, registered_flow.flow_id, mode="code", send_values=send_values)
+        assert response.status_code == 200, response.text
+        assert "ROWCANARY-71" not in "".join(m.content for call in provider.calls for m in call)
+        assert code_build.CANVAS_VALUES_OFF in response.json()["warnings"]
+        # no canvas went, so the reply shows no pill, and the record says the same
+        body = response.json()
+        assert body["sent"]["sources"] == [] and body["sent"]["level"] == "nothing"
+        assert body["sent"] == record.read(1, body["record_id"])["sent"]
+
+
+def test_route_code_mode_sends_the_canvas_to_the_on_device_model_with_the_switch_off(
+    registered_flow, client_for, monkeypatch
+):
+    registered_flow.add_manual_input(
+        input_schema.NodeManualInput(
+            flow_id=registered_flow.flow_id,
+            node_id=1,
+            raw_data_format=input_schema.RawData(
+                columns=[input_schema.MinimalFieldInfo(name="name", data_type="String")],
+                data=[["ROWCANARY-71"]],
+            ),
+        )
+    )
+    client = client_for(PydanticUser(id=1, username="u"))
+    monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", "1")
+    provider = StubProvider(fenced(LINEAR))
+    provider.name = "local"
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, _stub=provider, **k: _stub)
+    response = _post(client, registered_flow.flow_id, mode="code", send_values=False)
+    assert response.status_code == 200, response.text
+    assert "ROWCANARY-71" in "".join(m.content for call in provider.calls for m in call)
+    assert code_build.CANVAS_VALUES_OFF not in response.json()["warnings"]
+    # the canvas went, so the reply shows This flow, and the record says the same
+    body = response.json()
+    assert [(s["kind"], s.get("open")) for s in body["sent"]["sources"]] == [("flow", True)]
+    assert body["sent"]["on_device"] is True and body["sent"] == record.read(1, body["record_id"])["sent"]
+
+
+def test_route_code_mode_is_open_to_a_non_admin_in_docker_mode(registered_flow, client_for, monkeypatch, tmp_path):
     """The notebook's plan/push are admin-only outside electron; Simple build is not, because the pre-scan keeps
     every grant-less catalog lookup out of reach."""
+    from shared.storage_config import storage
+
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    monkeypatch.setattr(generate_routes_module, "get_configured_provider", lambda *a, **k: StubProvider(fenced(JOIN)))
+    monkeypatch.setenv("FLOWFILE_USER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(storage, "_user_data_dir", tmp_path)
+    monkeypatch.setattr(generate_routes_module, "resolve", lambda *a, **k: StubProvider(fenced(JOIN)))
     user = PydanticUser(id=2, username="plain", is_admin=False)
     response = _post(client_for(user), registered_flow.flow_id, mode="code")
     assert response.status_code == 200, response.text
@@ -525,7 +654,7 @@ def test_generate_code_flow_without_context_still_builds_from_scratch(monkeypatc
 def test_generate_code_flow_retries_without_context_when_a_canvas_cell_fails(monkeypatch):
     flow = _flow_with_table()
     broken = code_build.CanvasContext(cells=[("imports", IMPORT), ("cell-1", "source_1 = no_such_name")], block="x")
-    monkeypatch.setattr(code_build, "canvas_context", lambda flow: broken)
+    monkeypatch.setattr(code_build, "canvas_context", lambda flow, kept: broken)
     provider = StubProvider(fenced('only_hans = source_1.filter(ff.col("name") == "hans")'), fenced(LINEAR))
     result = _generate(provider, flow, "keep only hans")
     assert provider.calls[0][1].content.startswith("## Current flow")
@@ -600,7 +729,7 @@ def test_strip_echoed_drops_the_restated_context_lines_only():
     assert table_line.endswith("# columns: name")
     echoed = (
         f"{IMPORT}\n"
-        f"{code_build._HINT_RE.sub('', table_line)}\n"
+        f"{table_line.split('  # columns:')[0]}\n"
         f"{table_line}\n"
         'only_hans = source_1.filter(ff.col("name") == "hans")\n'
     )
@@ -617,3 +746,81 @@ def test_generate_code_flow_does_not_duplicate_an_echoed_table():
     result = _generate(StubProvider(fenced(echoed)), flow, "keep only hans")
     assert [c["type"] for c in result["created"]] == ["filter"]
     assert "from_raw_data" not in result["code"]
+
+
+SALES_READ = (
+    "sales = ff.scan_csv(\n"
+    '    "/data/sales.csv",\n'
+    '    separator=",",\n'
+    "    has_header=True,\n"
+    "    ignore_errors=False,\n"
+    '    encoding="utf8",\n'
+    "    skip_rows=0,\n"
+    ")"
+)
+SALES_CELLS = [
+    ("imports", IMPORT),
+    ("cell-1", SALES_READ),
+    ("cell-2", 'paid = sales.filter(ff.col("status") == "paid")'),
+    ("cell-3", 'by_region = paid.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'),
+    ("cell-4", 'result = by_region.sort(["total"], descending=[True])'),
+]
+
+
+def test_a_read_in_the_prompt_has_no_default_arguments():
+    assert code_build._prompt_form(SALES_READ) == 'sales = ff.scan_csv("/data/sales.csv")'
+    kept = SALES_READ.replace('separator=","', 'separator=";"')
+    assert code_build._prompt_form(kept) == 'sales = ff.scan_csv("/data/sales.csv", separator=";")'
+
+
+def test_strip_echoed_keeps_new_steps_and_leaves_python():
+    context = code_build.CanvasContext(cells=SALES_CELLS, block="\n".join(code for _, code in SALES_CELLS))
+    script = (
+        f"{IMPORT}\n"
+        'sales = ff.scan_csv("/data/sales.csv")\n'
+        f"{SALES_READ.replace('sales', 'customers', 1).replace('/data/sales.csv', '/data/customers.csv')}\n"
+        'paid = sales.filter(ff.col("status") == "paid")\n'
+        'big = paid.filter(ff.col("amount") > 100)\n'
+        'by_region = big.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))\n'
+        'result = by_region.sort(["total"], descending=[True])\n'
+    )
+    stripped = code_build.strip_echoed(script, context)
+    assert [ast.unparse(statement).split(" = ")[0] for statement in ast.parse(stripped).body] == [
+        "import flowfile as ff",
+        "customers",
+        "big",
+        "by_region",
+        "result",
+    ]
+    assert code_build.strip_echoed("x = (\n", context) == "x = (\n"
+    script_cell = '@ff.python_script(kernel="k1")\ndef cleaned(df):\n    return df\n\n\nout = cleaned(sales)'
+    decorated = code_build.CanvasContext(cells=[*SALES_CELLS, ("cell-9", script_cell)], block=script_cell)
+    echoed = f"{IMPORT}\n{script_cell}\n"
+    assert ast.unparse(ast.parse(code_build.strip_echoed(echoed, decorated))) == "import flowfile as ff"
+    new_step = code_build.strip_echoed(f'{echoed}big = out.filter(ff.col("amount") > 100)\n', decorated)
+    assert [ast.unparse(statement).split(" = ")[0] for statement in ast.parse(new_step).body] == [
+        "import flowfile as ff",
+        "big",
+    ]
+
+
+def test_code_mode_and_paste_place_what_the_node_policy_allows():
+    from flowfile_core.ai import node_policy
+    from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
+
+    for stored in ("database_reader", "catalog_reader", "kafka_source", "list_files", "apply_model"):
+        assert node_policy.refused_by_code_build(stored) and node_policy.refused_by_paste(stored)
+    assert not node_policy.refused_by_code_build("read", {"received_file": {"path": "orders.csv"}})
+    assert node_policy.refused_by_code_build("polars_code") and not node_policy.refused_by_paste("polars_code")
+    assert not node_policy.refused_by_paste("sql_query")
+    for refused in ("python_script", "output", "user_defined", "run_flow"):
+        assert node_policy.refused_by_paste(refused)
+    assert node_policy.refused_by_paste("polars_code", {"is_user_defined": True})
+    code_node = {"nodes": [{"id": 1, "type": "polars_code", "setting_input": {}}]}
+    assert code_build.spec_from_flowfile_data(code_node, allowed=code_build.CODE_NODE_TYPES)["nodes"]
+    with pytest.raises(code_build.CodeBuildRefusal):
+        code_build.spec_from_flowfile_data(code_node)
+    writer = {"nodes": [{"id": 1, "type": "output", "setting_input": {}}]}
+    with pytest.raises(code_build.CodeBuildRefusal):
+        code_build.spec_from_flowfile_data(writer, allowed=frozenset({"output"}))
+    assert code_build.CODE_NODE_TYPES | code_build.STORED_RESOURCE_NODE_TYPES <= set(NODE_TYPE_TO_SETTINGS_CLASS)

@@ -67,8 +67,11 @@ tiers share `prompts/base.md` as a common layer.
   (lives in `flow.nodes` right away) instead of staging, and includes an
   observation step. Every `agent_staged` gate in the planner code must also
   include `agent_live` (see the comment at `_internal.py:65-69`).
-- **`agent_complex`** — single-shot, full tool catalog (including codegen
-  helpers hidden from the staged surfaces). Requires a provider with
+- **`agent_complex`** — single-shot: the node tools and the graph and schema
+  tools, without the staged loop's step tools and without the
+  `flowfile.codegen.*` stubs (they write no code; a call to one stages
+  nothing). A step's `depending_on_ids` are its inputs
+  (`planner/insertion.py::_listed_inputs`). Requires a provider with
   `supports_tools=True`, or the route returns `422`.
 
 Planner contract, verified against `agents/planner/__init__.py`'s module

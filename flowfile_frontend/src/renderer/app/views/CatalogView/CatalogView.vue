@@ -690,7 +690,7 @@ import VisualizationEditor from "./VisualizationEditor.vue";
 import ShareDialog from "../../components/sharing/ShareDialog.vue";
 import { useResourceSharing } from "../../composables/useResourceSharing";
 import { useAuthStore } from "../../stores/auth-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
 import { MAX_AI_SOURCES, tableIdsQuery } from "../DashboardsView/aiSourceScope";
 import { useTablePicks } from "./tablePicks";
@@ -1049,7 +1049,7 @@ watch(
   () => tablePicks.clear(),
 );
 
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const aiDashboardStore = useAiDashboardStore();
 // The AI dashboard builder reads this machine's tables only, at most MAX_AI_SOURCES of them.
 const aiSourceIds = (ids: number[]) =>
@@ -1061,7 +1061,7 @@ const dashboardAi = computed(() => {
   const picked = pickedTableIds.value.length;
   const count = aiSourceIds(pickedTableIds.value).length;
   const leftOut = picked - count;
-  const shown = !aiStore.aiDisabled && aiDashboardStore.available;
+  const shown = !aiSettings.aiDisabled && aiDashboardStore.available;
   const title =
     count === 0
       ? "A hub's tables cannot be read by the AI dashboard builder"
@@ -2313,8 +2313,8 @@ onMounted(async () => {
   // tab renders first and the page visibly jumps once the data arrives.
   catalogStore.activeTab = routeTab();
   // The table menu offers the AI dashboard builder only once the providers say AI is set up.
-  if (!aiStore.providers.length && !aiStore.providersLoading) {
-    aiStore.loadProviders().catch(() => undefined);
+  if (!aiSettings.providers.length && !aiSettings.providersLoading) {
+    aiSettings.loadProviders().catch(() => undefined);
   }
   // A cached overview that holds the route's items shows them now; a stale one refreshes underneath.
   const appliedFromCache = cachedOverviewHoldsRoute();
@@ -3301,6 +3301,31 @@ onUnmounted(() => {
 }
 .catalog-tabs.is-compact .tab-group-label {
   display: inline;
+}
+
+/* Beside the open dock the bar is too narrow for every label: fold them as compact mode does. */
+@container catalog-tabs (max-width: 1100px) {
+  .catalog-tab {
+    gap: 0;
+    padding-left: var(--spacing-3);
+    padding-right: var(--spacing-3);
+  }
+  .tab-label {
+    display: inline-block;
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .catalog-tab.active .tab-label,
+  .tab-group:hover .tab-label {
+    max-width: 140px;
+    opacity: 1;
+    margin-left: var(--spacing-2);
+  }
+  .catalog-tab .tab-badge {
+    margin-left: var(--spacing-1-5);
+  }
 }
 
 .info-btn {

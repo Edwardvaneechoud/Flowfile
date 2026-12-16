@@ -13,7 +13,7 @@
     <template #header="{ titleId, titleClass }">
       <span class="tile-expand-header">
         <span :id="titleId" :class="titleClass">{{ title }}</span>
-        <TileNoteInfo v-if="note" :note="note" :label="title" />
+        <TileNoteInfo v-if="note" :note="note" :label="title" :model-written="modelWritten" />
       </span>
     </template>
     <div class="tile-expand-body" :style="bodyStyle">
@@ -31,6 +31,8 @@ defineProps<{
   title: string;
   /** The tile's note, shown behind an ⓘ beside the title as on the tile. */
   note?: string | null;
+  /** The AI builder wrote the note and no person has edited it since. */
+  modelWritten?: boolean;
   /** The tile's own background, so a coloured KPI keeps its colour. */
   bodyStyle?: Record<string, string>;
 }>();

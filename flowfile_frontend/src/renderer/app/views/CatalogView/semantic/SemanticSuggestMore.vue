@@ -53,7 +53,7 @@ const { describe } = useTaskModels();
 const buttonHint = computed(() => {
   if (!usable.value) return "The rules look for these from names, types and the data.";
   const model = describe(SEMANTIC_SUGGEST_SURFACE);
-  return `The rules look first, then the AI looks for what rules miss.${model ? ` ${model}.` : ""}`;
+  return `Rules first, then the AI for what they miss.${model ? ` ${model}.` : ""}`;
 });
 </script>
 

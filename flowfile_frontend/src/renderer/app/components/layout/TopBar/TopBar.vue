@@ -23,17 +23,34 @@
         <span class="app-topbar__brand-name" aria-hidden="true">Flowfile</span>
       </router-link>
     </div>
-    <button
-      type="button"
-      class="app-topbar__search"
-      aria-label="Search"
-      data-testid="topbar-search"
-      @click="globalSearch.open()"
-    >
-      <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-      <span class="app-topbar__search-label">Search</span>
-      <kbd class="app-topbar__search-keys">{{ searchShortcut }}</kbd>
-    </button>
+    <div class="app-topbar__center">
+      <button
+        type="button"
+        class="app-topbar__search"
+        aria-label="Search"
+        data-testid="topbar-search"
+        @click="globalSearch.open()"
+      >
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <span class="app-topbar__search-label">Search</span>
+        <kbd class="app-topbar__search-keys">{{ searchShortcut }}</kbd>
+      </button>
+      <el-tooltip :content="`Assistant (${assistantShortcut})`" placement="bottom">
+        <button
+          type="button"
+          class="app-topbar__button"
+          :class="{ 'is-on': editorStore.isAiOpen }"
+          aria-label="Assistant"
+          :aria-pressed="editorStore.isAiOpen"
+          data-testid="topbar-assistant"
+          @click="editorStore.toggleAiDrawer()"
+        >
+          <span class="material-icons app-topbar__assistant-icon" aria-hidden="true"
+            >auto_awesome</span
+          >
+        </button>
+      </el-tooltip>
+    </div>
     <div class="app-topbar__right">
       <el-tooltip v-if="currentPageHelp" content="Page info" placement="bottom">
         <button
@@ -194,11 +211,15 @@ import { desktop } from "../../../../lib/desktop";
 import { DISCUSSIONS_URL, DOCS_BASE_URL, ISSUES_URL, REPO_URL } from "../../../lib/docsLinks";
 import { openBugReport } from "../../../composables/useBugReport";
 import { useAuthStore } from "../../../stores/auth-store";
+import { useEditorStore } from "../../../stores/editor-store";
 import { useTheme } from "../../../composables/useTheme";
 import { useAppUpdate } from "../../../composables/useAppUpdate";
 import { useTutorialStore } from "../../../stores/tutorial-store";
 import { useGlobalSearchStore } from "../../../stores/global-search-store";
-import { globalSearchShortcutLabel } from "../../../features/search/globalSearchHotkey";
+import {
+  assistantShortcutLabel,
+  globalSearchShortcutLabel,
+} from "../../../features/search/globalSearchHotkey";
 import { IS_MAC } from "../../../utils/shortcuts";
 import { gettingStartedTutorial } from "../../tutorial/tutorials";
 import { designerHelp } from "../../../views/DesignerView/designerHelp";
@@ -216,6 +237,8 @@ const authStore = useAuthStore();
 const tutorialStore = useTutorialStore();
 const globalSearch = useGlobalSearchStore();
 const searchShortcut = globalSearchShortcutLabel(IS_MAC);
+const editorStore = useEditorStore();
+const assistantShortcut = assistantShortcutLabel(IS_MAC);
 const { isDark, toggleTheme } = useTheme();
 
 const foldLabel = computed(() => {
@@ -376,6 +399,13 @@ const handleLogout = async () => {
   white-space: nowrap;
 }
 
+.app-topbar__center {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+
 .app-topbar__search {
   display: flex;
   align-items: center;
@@ -450,6 +480,16 @@ const handleLogout = async () => {
   border-color: var(--color-accent);
   color: var(--color-text-primary);
   outline: none;
+}
+
+.app-topbar__button.is-on,
+.app-topbar__button.is-on:hover {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-dark);
+}
+
+.app-topbar__assistant-icon {
+  font-size: 16px;
 }
 
 @media (max-width: 640px) {

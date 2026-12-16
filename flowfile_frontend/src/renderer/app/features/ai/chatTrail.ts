@@ -1,0 +1,300 @@
+// The chat trail's shapes and the pure rules on it: what a message holds, and the lines later requests send.
+import type { AiVerdict } from "../../api/ai.api";
+import type { AssistantTask } from "../../api/assistant.api";
+import type { PageRefKind } from "../../services/aiStreamClient";
+import { answeredFromNames } from "../assistant/answerCard";
+import type { Sent } from "./frame/sentLine";
+
+export type ChatRole = "user" | "assistant";
+
+export interface ChatMessage {
+  id: number;
+  role: ChatRole;
+  content: string;
+  /** What a later request sends for this turn when the app wrote more on screen than a model may get,
+   * such as a failed run's whole error. Absent → ``content``. */
+  wireContent?: string;
+  /** ``Date.now()`` at push time. The chat timeline (AiAssistant.vue
+   * ``timelineItems``) sorts by this — ``id`` is a monotonic counter, not
+   * a wall-clock timestamp, so it can't be used to interleave messages
+   * with agent events (which carry ``Date.now()`` in their ``at`` field). */
+  createdAt: number;
+  /** Set on the assistant placeholder while the stream is open. */
+  pending?: boolean;
+  /** Reason why a message is in an error state, if any. */
+  error?: string | null;
+  /** Simple-build result: a registered GraphDiff awaiting the user's
+   * "Add to canvas" click. Carries the diff id + node count so the chat
+   * bubble can render the inline Add button. ``buildAdded`` flips true once
+   * applied so the button becomes a confirmation. */
+  buildDiffId?: string | null;
+  buildOpCount?: number;
+  buildAdded?: boolean;
+  /** Simple build in code mode: the FlowFrame script the nodes came from
+   * (shown collapsed in the bubble), or the script that failed, with
+   * ``buildCodeLine`` the 1-based line the failure names. */
+  buildCode?: string | null;
+  buildCodeLine?: number | null;
+  /** The provider and model asked for this reply, shown under it. */
+  answeredBy?: { provider: string | null; model: string | null } | null;
+  /** The reply's AI record, when core keeps one, and what it says was sent. */
+  recordId?: string | null;
+  sent?: Sent | null;
+  verdict?: AiVerdict | null;
+  verdictNote?: string | null;
+  /** A question the data answered: the ask's task, read by id and never kept on the message; null
+   * until the ask has started. Such a message holds no content. */
+  askTaskId?: string | null;
+  /** A card with no question of the chat above it (a profile, a card from History, a card carried
+   * along): it shows its task's own question. */
+  askShowsQuestion?: boolean;
+  /** An agent run's ending, kept in the trail so its pills outlive the run's events: the `at` of the
+   * event that ended it, and its staged change. Such a message shows no content; later requests get its
+   * `wireContent`, a line of what the run did. */
+  agentRunAt?: number;
+  agentDiffId?: string | null;
+  /** On a run's ending: what became of its change, the canvas id of the step whose rows answer a
+   * question about the data, and whether "Keep this as chat instead" took the run back. Stored, so the
+   * run reads the same after a reload or a restart; nothing about the data. */
+  agentChange?: "accepted" | "rejected";
+  agentAnswerStep?: number;
+  agentWithdrawn?: boolean;
+  /** The flow an agent run worked on, and its tab's name as shown when the run ended. */
+  agentFlowId?: number;
+  agentFlowName?: string | null;
+  /** The flow a Simple build staged its change on. */
+  buildFlowId?: number;
+  /** A question about the data that went to the agent, which adds the steps that work out the answer.
+   * Stored, so its run still says where the answer shows after a reload or a flow switch. */
+  dataQuestion?: boolean;
+  /** A written reply the chat streamed for a message the person typed, the only kind "Do this in the
+   * flow" hands on. Not stored, so a reply kept from before a reload offers no hand-over. */
+  typedReply?: boolean;
+  replyTarget?: { sourceKey: string; flowId: number | null; nodes: number[]; tables: number[] };
+  /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
+   * shows under it. Stored with the chat. */
+  dashboardReply?: boolean;
+  /** A reply whose request carried a reply written with data values, which it may repeat: later
+   * requests treat it as written with values, whatever its own record says. Stored with the chat. */
+  fromValues?: boolean;
+}
+
+// What a card in the trail says in place of an answer it cannot show.
+export const ANSWER_GONE = "This answer is no longer kept.";
+export const ANSWER_STOPPED = "Stopped waiting for this answer.";
+export const ANSWER_READING = "Reading the answer…";
+// What the router reads for an answer or a profile: never a table, a column or a value.
+export const ANSWERED_FROM_DATA = "I answered that from the data.";
+export const PROFILED_DATA = "I showed what the data holds.";
+// What later requests and the router read for an ask answered from the names and types alone.
+export const ANSWERED_FROM_NAMES = "I answered that from the names and types.";
+// What later requests and the router read for a card that ended without an answer: no name, no reason.
+export const NOT_ANSWERED = "I could not answer that from the data.";
+export const NOT_PROFILED = "I could not show what the data holds.";
+// What the agent is told after the person's words when a question about the data adds steps instead.
+export const DATA_QUESTION_NOTE =
+  "The user asked a question about the data. Add the steps to this flow that work out the answer, " +
+  "starting from the step that holds the data the question is about, rather than answering in words.";
+// What the agent is told after the person's words when a written reply is handed to the flow.
+export const HANDED_NOTE =
+  "The user pressed 'Do this in the flow' under the assistant's last reply. " +
+  "Make the changes to this flow that the reply describes. " +
+  "If it describes no change to the flow, change nothing and say so in one sentence.";
+// The banner's words when a question about the data goes to the agent.
+export const DATA_QUESTION_REASON =
+  "a question about the data, so the steps that work it out go in this flow";
+export const HANDED_REASON = "you asked to do it in the flow";
+export const NEW_FLOW_NOT_OPENED =
+  "A new flow was made, but the Designer could not be opened. Open the Designer to build it there.";
+// What the router said about an ask, and the trail's last item before the message it sorted.
+export interface RoutedAsk {
+  follow: boolean;
+  profile: boolean;
+  previous?: ChatMessage;
+  /** The tables of the reply above, shown as chips when the message was sent; a follow-up reads them. */
+  replyTables?: number[];
+}
+/** The banner over a run the router or "Do this in the flow" started from the chat. */
+export interface PromotionBanner {
+  reason: string;
+  /** The person's message the run works on. */
+  message: string;
+  /** The agent variant the run uses, by its name in Settings. */
+  variant: string;
+  /** A written reply handed to the agent, whose message already has its answer. */
+  handed?: boolean;
+  /** When the run started, so "Keep this as chat" can take back what it left. */
+  since?: number;
+  /** The run's session and the change it staged, once it ended: the banner goes when either moves on. */
+  sessionId?: string;
+  diffId?: string;
+}
+// A run from the chat always stages, so Live runs as Staged there.
+export const PROMOTED_VARIANT_NAMES: Record<string, string> = {
+  agent_staged: "Staged",
+  agent_complex: "Single-shot full",
+};
+// The marks some modes put before the person's words in the trail.
+export const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
+// The lines the app writes in the person's place when a staged change is accepted or rejected.
+export const DECISION_LINE = /^\[(Accepted|Rejected)\]/;
+
+/** Whether a message is the app's own line for an accepted or rejected change. */
+export const isDecisionLine = (message: Pick<ChatMessage, "role" | "content">): boolean =>
+  message.role === "user" && DECISION_LINE.test(message.content);
+
+// The longest question an ask takes (core's `AskIn.question`).
+export const ASK_QUESTION_MAX = 2_000;
+// How many earlier turns an ask reads (core keeps the last six).
+export const ASK_TURNS = 6;
+// How far back in the trail a written reply's tables stay at hand.
+export const REPLY_TABLES_WITHIN = 6;
+// How much of an agent run's own words a later request carries.
+export const ENDING_WORDS_CAP = 600;
+// How the line of a run that asked a question back begins.
+export const ASKED_BACK = "I asked:";
+
+/**
+ * What an agent run's ending says to later requests: what it did, in the app's words, naming the
+ * flow it worked on when known so a later turn on another flow is not read as about this one,
+ * then the run's own words. A run that staged nothing gives the app's sentence (`note`) first and
+ * then the model's reason, marked as the model's.
+ */
+export function agentEndingLine(end: Record<string, unknown>, flowName?: string | null): string {
+  const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+  const cap = (words: string): string =>
+    words.length > ENDING_WORDS_CAP
+      ? `${words.slice(0, ENDING_WORDS_CAP - 3).trimEnd()}...`
+      : words;
+  const named = text(flowName);
+  const flow = named ? `the flow "${named}"` : "the flow";
+  const question = text(end.question);
+  if (question) {
+    return named
+      ? `${ASKED_BACK} (about ${flow}) ${cap(question)}`
+      : `${ASKED_BACK} ${cap(question)}`;
+  }
+  const ops = typeof end.op_count === "number" ? end.op_count : 0;
+  const applied = Array.isArray(end.applied) ? end.applied.length : 0;
+  const did =
+    ops > 0 || text(end.diff_id)
+      ? `I staged a change to ${flow} for you to accept or reject.`
+      : applied > 0
+        ? `I changed ${flow}.`
+        : `I staged no change to ${flow}.`;
+  const said = text(end.rationale);
+  const note = text(end.note);
+  const words = cap(note && said ? `${note} The model says: ${said}` : said || note);
+  return words ? `${did} ${words}` : did;
+}
+
+/** Whether a run's ending kept in the trail is one that asked the person a question back. */
+export const endingAskedBack = (ending: ChatMessage): boolean =>
+  ending.wireContent?.startsWith(ASKED_BACK) === true;
+
+// What a page may name, as core reads it: these kinds, a positive id, at most eight.
+export const PAGE_REF_KINDS: ReadonlySet<string> = new Set<PageRefKind>([
+  "table",
+  "namespace",
+  "flow",
+  "schedule",
+  "artifact",
+  "dashboard",
+]);
+export const PAGE_REF_ID = /^[1-9]\d{0,8}$/;
+export const MAX_PAGE_REFS = 8;
+
+export const taskEnded = (task: AssistantTask): boolean =>
+  task.status === "done" || task.status === "failed";
+
+// Endings that say a card's own sources could not answer its question.
+export const SOURCES_COULD_NOT_ANSWER = new Set([
+  "model_cannot",
+  "source_unreadable",
+  "kept_from_ai",
+  "virtual_table",
+]);
+
+export const isAnswer = (task: AssistantTask | undefined): task is AssistantTask =>
+  !!task && task.kind === "ask" && task.status === "done" && task.outcome === "answer";
+
+export const isNotFound = (err: unknown): boolean =>
+  (err as { response?: { status?: number } } | null)?.response?.status === 404;
+
+/** Whether a task's sources kept no column back; a task that does not say counts as one that did. */
+export const keptNoColumnBack = (task: AssistantTask): boolean => {
+  const sources = task.sent?.sources;
+  if (!sources) return false;
+  return (task.sent?.columns_kept_back ?? 0) === 0 && sources.every((s) => !s.columns_kept_back);
+};
+
+/**
+ * Whether a card's ask or profile ended without an answer: it failed, abstained or was refused, or the
+ * person stopped the wait (`stopped`); not one still running, nor an ask answered from the names and
+ * types alone.
+ */
+export const endedWithoutAnswer = (task: AssistantTask, stopped: boolean): boolean =>
+  (task.kind === "ask" || task.kind === "profile") &&
+  !(task.status === "done" && task.outcome === "answer") &&
+  !answeredFromNames(task) &&
+  (taskEnded(task) || stopped);
+
+/**
+ * What a later request sends for a card: one value-free line naming the tables it read, and the
+ * answer's sentence or the profile's summary instead of it only when values may go to that model and
+ * no source kept a column back; to the router a line with no name. An ask answered from the names
+ * and types alone leaves a line saying so, naming its tables but to the router, never its words. A
+ * card that ended without an answer (`endedWithoutAnswer`) leaves one line with no name, no reason and
+ * no error, for both. Nothing for a card still running or without a task.
+ */
+export function askTurnText(
+  task: AssistantTask | undefined,
+  mayCarryValues: boolean,
+  forRouter: boolean,
+  stopped = false,
+): string {
+  if (!task || (task.kind !== "ask" && task.kind !== "profile")) return "";
+  const answer = task.kind === "ask";
+  const tableNames = (): string =>
+    (task.tables ?? []).flatMap((t) => (t.name ? [t.name] : [])).join(", ");
+  if (answeredFromNames(task)) {
+    const read = forRouter ? "" : tableNames();
+    return read ? `I answered that from the names and types of ${read}.` : ANSWERED_FROM_NAMES;
+  }
+  if (task.status !== "done" || task.outcome !== "answer") {
+    if (!endedWithoutAnswer(task, stopped)) return "";
+    return answer ? NOT_ANSWERED : NOT_PROFILED;
+  }
+  if (forRouter) return answer ? ANSWERED_FROM_DATA : PROFILED_DATA;
+  const withValues = mayCarryValues && keptNoColumnBack(task);
+  const names = tableNames();
+  if (answer) {
+    if (withValues && task.sentence) return task.sentence;
+    return names ? `I answered that from ${names}.` : ANSWERED_FROM_DATA;
+  }
+  const line = names ? `I showed what ${names} holds.` : PROFILED_DATA;
+  const summary = withValues ? task.summary?.text : undefined;
+  return summary ? `${line} ${summary}` : line;
+}
+
+/** A catalog table a written reply chose or read, by id and full name. */
+export interface ReplyTable {
+  id: number;
+  name: string;
+  /** A virtual table, which an ask answers by saying it cannot read one. */
+  virtual?: boolean;
+}
+
+/** A chip for a file or table a follow-up would read again. */
+export interface FollowChip {
+  key: string;
+  label: string;
+  title: string;
+  kind: "table" | "file" | "node";
+}
+
+export type StreamingState = "idle" | "streaming" | "error";
+
+/** Stable per-tab IDs. Ask uses chat. Auto routes questions and stages explicit edits.
+ * Build uses agent with the configured execution policy, or simple for whole-flow generation. */
+export type AiMode = "chat" | "auto" | "agent" | "simple";

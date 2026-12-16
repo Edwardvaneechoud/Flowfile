@@ -1,8 +1,4 @@
-import DOMPurify from "dompurify";
-import { Marked } from "marked";
-
-// Its own instance: `lib/markdown.ts` reconfigures the global `marked` for the whole session.
-const tileMarked = new Marked();
+import { renderPersonMarkdown, renderSafeMarkdown } from "../../lib/markdown";
 
 /**
  * A dashboard's Markdown as sanitised HTML: a text block's body and a tile's note both render
@@ -12,6 +8,14 @@ const tileMarked = new Marked();
 export const renderTileMarkdown = (md: string | null | undefined): string => {
   const text = md ?? "";
   if (!text.trim()) return "";
-  const raw = tileMarked.parse(text, { async: false }) as string;
-  return DOMPurify.sanitize(raw);
+  return renderPersonMarkdown(text, { breaks: false });
 };
+
+/**
+ * A tile's text block or note as HTML: text the AI builder wrote (`model_written`) goes through the
+ * restricted renderer until a person edits it, text a person wrote through `renderTileMarkdown`.
+ */
+export const renderDashboardMarkdown = (
+  md: string | null | undefined,
+  modelWritten = false,
+): string => (modelWritten ? renderSafeMarkdown(md) : renderTileMarkdown(md));

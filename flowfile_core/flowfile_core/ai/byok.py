@@ -48,6 +48,8 @@ from flowfile_core.ai.providers import (
     Provider,
     provider_factory,
 )
+from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.database import models as db_models
 
 # Per-provider env-var names that ``litellm`` reads when no api_key is passed.
 # Ollama is always considered "available" (no key required) — surface it as
@@ -62,16 +64,25 @@ _PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "ollama": (),  # no key required; falls into ``unconfigured`` until row saved.
 }
 
+_ADMIN_SETS_ADDRESS = "On a shared server only an administrator sets a provider's address."
+
 
 class ProviderNotConfiguredError(RuntimeError):
-    """Raised when no credential row exists and no env-var fallback is available."""
+    """Raised when no credential row exists and no env-var fallback is available.
 
-    def __init__(self, provider: str) -> None:
+    Also raised, with its own ``message`` (kept as ``.message``), for a stored ``api_base`` this server will not use.
+    """
+
+    def __init__(self, provider: str, message: str | None = None) -> None:
         super().__init__(
-            f"Provider {provider!r} is not configured. Save an API key via "
-            f"POST /ai/providers/{provider} or set the appropriate env var."
+            message
+            or (
+                f"Provider {provider!r} is not configured. Save an API key via "
+                f"POST /ai/providers/{provider} or set the appropriate env var."
+            )
         )
         self.provider = provider
+        self.message = message
 
 
 def detect_env_fallback(provider: str) -> bool:
@@ -104,6 +115,10 @@ def get_configured_provider(
     Raises :class:`ProviderNotConfiguredError` only when the provider is
     completely unset — no row, no env var, and not Ollama. The vast
     majority of well-configured calls return cleanly without ever raising.
+    Where sharing is on it also raises for a stored ``api_base`` whose owner
+    is not an administrator, before the key is decrypted, and for a caller who
+    is not one when no address is stored and the class default would be used
+    (Ollama's, on the server itself).
     """
     # Local pseudo-provider: no BYOK row, no key, no env var. The base URL is
     # the live llama-server port, resolved lazily inside ``LocalProvider.stream``
@@ -120,7 +135,20 @@ def get_configured_provider(
 
     cls = PROVIDERS.get(provider)
 
+    stored_base = cred.api_base if cred is not None else None
+    if not stored_base and cls is not None and cls.default_api_base and sharing_enabled():
+        caller = db.get(db_models.User, user_id)
+        if caller is None or not caller.is_admin:
+            raise ProviderNotConfiguredError(provider, _ADMIN_SETS_ADDRESS)
+
     if cred is not None:
+        if cred.api_base and sharing_enabled():
+            owner = db.get(db_models.User, cred.user_id)
+            if owner is None or not owner.is_admin:
+                raise ProviderNotConfiguredError(
+                    provider,
+                    f"{_ADMIN_SETS_ADDRESS} Delete {provider} in AI settings and add it again without an address.",
+                )
         api_key = decrypt_api_key(db, cred)
         api_base = cred.api_base
         if resolved_model is None and cred.default_model is not None:

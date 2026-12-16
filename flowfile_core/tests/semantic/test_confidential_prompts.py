@@ -18,7 +18,7 @@ from flowfile_core.ai import chart_routes, dashboard_routes
 from flowfile_core.ai.semantic_draft import PRIVATE_MARK
 from flowfile_core.catalog.semantic import confidentiality
 from flowfile_core.database.connection import get_db_context
-from tests.semantic.conftest import RecordingProvider
+from tests.ai.fake_providers import RecordingProvider
 from tests.semantic.world import CUSTOMERS, ORDERS, World, say
 
 SECRET_WORDS = ("SECRETDESC", "SECRETSYN", "SECRETLABEL", "SECRETTABLE", "SECRETMETRIC")
@@ -150,9 +150,10 @@ def _chart_answer(column: str) -> str:
 
 def test_chart_profile(world: World, case: Case, client, monkeypatch) -> None:
     provider = RecordingProvider(lambda _m: _chart_answer(case.shared or case.kept))
-    monkeypatch.setattr(chart_routes, "_resolve_provider", lambda *_a, **_k: provider)
+    monkeypatch.setattr(chart_routes, "resolve", lambda *_a, **_k: provider)
     response = client.post(
-        "/ai/generate_chart", json={"table_id": world.table_id(case.table), "prompt": "rows by value"}
+        "/ai/generate_chart",
+        json={"table_id": world.table_id(case.table), "prompt": "rows by value", "send_values": True},
     )
     assert response.status_code == 200, response.text
     _assert_nothing_kept_was_sent(provider.sent, case)
@@ -170,7 +171,7 @@ def _aggregate(column: str) -> dict:
 def test_dashboard_story(world: World, case: Case, client, monkeypatch) -> None:
     story = {"title": "Records", "summary": "A short story.", "charts": [{"id": "kept", "finding": "Something."}]}
     provider = RecordingProvider(lambda _m: story)
-    monkeypatch.setattr(dashboard_routes, "_resolve_provider", lambda *_a, **_k: provider)
+    monkeypatch.setattr(dashboard_routes, "resolve", lambda *_a, **_k: provider)
     table_id = world.table_id(case.table)
     bar = {"mark": "bar", "x": {"field": case.kept}, "y": {"field": "*", "aggregate": "count"}}
     charts = [{"id": "kept", "table_id": table_id, "title": "By kept", "chart": bar, "payload": _aggregate(case.kept)}]
@@ -187,7 +188,13 @@ def test_dashboard_story(world: World, case: Case, client, monkeypatch) -> None:
         )
     response = client.post(
         "/ai/dashboard_story",
-        json={"table_ids": [table_id], "prompt": "What stands out?", "title": "Records", "charts": charts},
+        json={
+            "table_ids": [table_id],
+            "prompt": "What stands out?",
+            "title": "Records",
+            "charts": charts,
+            "send_values": True,
+        },
     )
     assert response.status_code == 200, response.text
     evidence = {(e["id"], e["kind"]): e["status"] for e in response.json()["evidence"]}
@@ -223,7 +230,7 @@ def test_an_unreadable_ledger_sends_no_values_in_the_chart_profile(world: World,
 
     monkeypatch.setattr(glosslayer.visibility, "above", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("x")))
     provider = RecordingProvider(lambda _m: _chart_answer("region"))
-    monkeypatch.setattr(chart_routes, "_resolve_provider", lambda *_a, **_k: provider)
+    monkeypatch.setattr(chart_routes, "resolve", lambda *_a, **_k: provider)
     response = client.post("/ai/generate_chart", json={"table_id": world.orders_id, "prompt": "rows by region"})
     assert response.status_code == 200, response.text
     for value in [*ORDERS["region"], *ORDERS["card_number"]]:

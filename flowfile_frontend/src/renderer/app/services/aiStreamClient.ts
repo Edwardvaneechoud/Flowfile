@@ -11,15 +11,24 @@
 //   - `event: chunk\ndata: {"content_delta": "..."}\n\n`
 //   - `event: tool_call\nid: <call_id>\ndata: {...}\n\n`  (not emitted
 //     by the read-only chat surface but the parser handles them anyway).
-//   - `event: done\ndata: {"finish_reason": "stop"}\n\n`
+//   - `event: done\ndata: {"finish_reason": "stop", "record_id": "..."}\n\n`
 //   - `event: error\ndata: {"message": "..."}\n\n`
 
 import { flowfileCorebaseURL } from "../../config/constants";
+import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import authService from "./auth.service";
 
 export interface ChatMessageBody {
   role: "system" | "user" | "assistant";
   content: string;
+}
+
+export type PageRefKind = "table" | "namespace" | "flow" | "schedule" | "artifact" | "dashboard";
+
+/** The page a request is sent from: its route name and what it shows, by kind and catalog id; never a name. */
+export interface PageBody {
+  name: string | null;
+  refs: { kind: PageRefKind; id: number }[];
 }
 
 export interface ChatStreamRequest {
@@ -37,11 +46,24 @@ export interface ChatStreamRequest {
   // so chat is grounded in the whole graph by default.
   mentions?: string[] | null;
   chat_mode?: "chat" | "auto_agent" | null;
+  /** The person's data switch. */
+  send_values?: boolean;
+  page?: PageBody;
+  /** Whether the chat reads the catalog; left out, core reads it only with no flow and nothing on the page. */
+  catalog?: boolean;
+  /** The catalog tables of this install the chat was just about, by id; left out when there are none. */
+  follow_tables?: number[];
+}
+
+/** What a stream's last event says about the answer: its record, and what was sent, when core keeps them. */
+export interface StreamDone {
+  recordId: string | null;
+  sent: Sent | null;
 }
 
 export interface ChatStreamHandlers {
   onChunk?: (delta: string) => void;
-  onDone?: (finishReason: string) => void;
+  onDone?: (finishReason: string, done: StreamDone) => void;
   onError?: (message: string) => void;
 }
 
@@ -106,7 +128,10 @@ const dispatch = (parsed: ParsedEvent, handlers: ChatStreamHandlers): void => {
     }
     case "done": {
       const finish = typeof payload.finish_reason === "string" ? payload.finish_reason : "stop";
-      handlers.onDone?.(finish);
+      handlers.onDone?.(finish, {
+        recordId: typeof payload.record_id === "string" ? payload.record_id : null,
+        sent: isSent(payload.sent) ? payload.sent : null,
+      });
       break;
     }
     case "error": {
@@ -155,6 +180,7 @@ export interface ExplainRunFailureRequest {
   error_message?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export interface GenerateDocumentationRequest {
@@ -163,6 +189,7 @@ export interface GenerateDocumentationRequest {
   model?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export type InlineActionType = "explain" | "add_description" | "regenerate_code";
@@ -175,6 +202,7 @@ export interface InlineActionRequest {
   model?: string | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 export interface LineageQuestionRequest {
@@ -186,6 +214,7 @@ export interface LineageQuestionRequest {
   history_limit?: number | null;
   samples_mode?: "off" | "regex";
   max_tokens?: number | null;
+  send_values?: boolean;
 }
 
 const _consumeSseResponse = async (
@@ -371,6 +400,15 @@ export interface AgentStartRequest {
    * Default off because of the extra LLM round per run.
    */
   verify_plan_completion?: boolean;
+  /** A question about the data: the run adds the steps that work out the answer and keeps every
+   * step already in the flow. */
+  adds_only?: boolean;
+  /** The person's own words, without anything the app added after them; kept as the record's question. */
+  asked?: string;
+  /** The person's data switch. */
+  send_values?: boolean;
+  /** Catalog table ids the conversation or sources row named, offered to the agent for this request. */
+  table_ids?: number[] | null;
 }
 
 export interface AgentDriftDetail {
@@ -438,6 +476,28 @@ export interface AgentCompleteResult {
   op_count: number;
   rationale: string | null;
   diff_payload: Record<string, unknown> | null;
+  /** The run ended before its work was done; the rationale opens with why. Absent from an older core. */
+  stopped_early?: boolean;
+  stopped_reason?: string;
+  /** What a Live run already put on the canvas. */
+  applied?: { node_id: number; node_type: string; tool_name: string }[];
+  /** The run's AI record; absent from an older core. */
+  record_id?: string | null;
+  /** What the run was given, as its record keeps it; absent from an older core. */
+  sent?: Sent | null;
+  /** The path the run ended on; another than `started`'s after a fall-back. Absent from an older core. */
+  path?: AgentPath;
+  /** Why a run that began in one step went step by step, in one sentence. */
+  fallback_reason?: string | null;
+}
+
+/** How a staged run builds: the whole script in one model call, or node by node. */
+export type AgentPath = "one_call" | "staged";
+
+/** `started` event payload, sent before the first model call. */
+export interface AgentStarted {
+  path: AgentPath;
+  session_id?: string;
 }
 
 /** `stage_advanced` event payload. Emitted by the agent_staged planner
@@ -462,6 +522,7 @@ export interface AgentStageAdvanced {
 }
 
 export interface AgentSessionHandlers {
+  onStarted?: (payload: AgentStarted) => void;
   onThinking?: (text: string) => void;
   onToolCallProposed?: (tc: AgentToolCallProposed) => void;
   onToolCallStaged?: (entry: AgentToolCallStaged) => void;
@@ -496,6 +557,9 @@ const dispatchPlannerEvent = (parsed: ParsedEvent, handlers: AgentSessionHandler
   }
 
   switch (parsed.event) {
+    case "started":
+      handlers.onStarted?.(payload as unknown as AgentStarted);
+      break;
     case "thinking": {
       const text = typeof payload.text === "string" ? payload.text : "";
       if (text) handlers.onThinking?.(text);
@@ -651,6 +715,8 @@ export interface AgentFollowupRequest {
    * ``"user_message"`` — user typed a new message after a ``complete`` /
    * ``awaiting_user_input`` */
   action: AgentFollowupAction;
+  selected_node_ids?: number[];
+  table_ids?: number[];
   /** Free-text payload — user's rejection note (optional) for
    * ``rejected_diff``, the user's typed message (required) for
    * ``user_message``. */
@@ -658,6 +724,8 @@ export interface AgentFollowupRequest {
   /** Diff id the user just rejected; if omitted, the backend falls back to
    * ``session.diff_id``. Only relevant for ``action="rejected_diff"``. */
   rejected_diff_id?: string | null;
+  /** The person's data switch now, which the session takes for this turn. */
+  send_values?: boolean;
 }
 
 /** Emitted (instead of ``complete``) when a planner round ends with a
@@ -715,6 +783,7 @@ export const resumeAgentSessionStream = async (
   handlers: AgentSessionHandlers,
   signal?: AbortSignal,
   lastEventId?: string,
+  sendValues?: boolean,
 ): Promise<void> => {
   // Resume after drift via SSE. Body ``{action: "continue"}`` is the
   // SSE-stream form; ``"discard"`` is JSON-only and lives in
@@ -742,7 +811,7 @@ export const resumeAgentSessionStream = async (
   const response = await fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ action: "continue" }),
+    body: JSON.stringify({ action: "continue", send_values: sendValues }),
     signal,
     credentials: "include",
   });
@@ -765,10 +834,22 @@ export interface RouteRequestBody {
    * backend caps this at the configured turns budget; oversized history
    * is trimmed server-side. */
   history?: RouteHistoryEntry[];
+  send_values?: boolean;
+  /** Whether the page's flow is in the chat's context. */
+  has_flow?: boolean;
+  /** Total file and table count in the chat. The router gets counts only. */
+  sources_in_context?: number;
+  files_in_context?: number;
+  flow_output_available?: boolean;
+  page?: PageBody;
+  /** How many nodes are selected in the Designer; never their ids or names. */
+  selected_nodes?: number;
+  /** With the page's flow: whether the agent can add steps to it here (left out: not said). */
+  steps_addable?: boolean;
 }
 
-export type RouteVerdict = "chat" | "agent";
-export type RouteKind = "build" | "chat" | "ambiguous";
+export type RouteVerdict = "chat" | "agent" | "ask";
+export type RouteKind = "build" | "chat" | "ambiguous" | "data" | "catalog" | "dashboard";
 
 export interface RouteResponseBody {
   verdict: RouteVerdict;
@@ -778,6 +859,18 @@ export interface RouteResponseBody {
   /** End-to-end classifier latency in ms. Surfaced for telemetry; the
    * banner doesn't render it. */
   latencyMs: number;
+  /** With "ask": the message changes the data answer just given, or only makes sense with the
+   * conversation before it. With "agent": core says it only with no flow open, for a build of what
+   * the conversation described, which then takes that conversation and its tables into the new flow. */
+  follow: boolean;
+  /** With "ask": the message asks what a table or file in view holds as a whole. */
+  profile: boolean;
+  /** The model read it as a question the data answers, also where no ask is answered (a server). */
+  dataQuestion: boolean;
+  /** With "chat": the message asks which data there is, which the chat answers from the catalog. */
+  catalog: boolean;
+  /** With "chat": the message asks for a dashboard, or whether or how one can be made. */
+  dashboard: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -786,6 +879,11 @@ interface PyRouteResponseBody {
   confidence: number;
   reason: string;
   latency_ms: number;
+  follow?: boolean;
+  profile?: boolean;
+  data_question?: boolean;
+  catalog?: boolean;
+  dashboard?: boolean;
 }
 
 export const routeMessage = async (
@@ -826,6 +924,12 @@ export const routeMessage = async (
     confidence: raw.confidence,
     reason: raw.reason,
     latencyMs: raw.latency_ms,
+    follow: (raw.verdict === "ask" || raw.verdict === "agent") && raw.follow === true,
+    profile: raw.verdict === "ask" && raw.profile === true,
+    // a core from before the field: an ask is a data question
+    dataQuestion: raw.data_question ?? raw.verdict === "ask",
+    catalog: raw.verdict === "chat" && raw.catalog === true,
+    dashboard: raw.verdict === "chat" && raw.dashboard === true,
   };
 };
 

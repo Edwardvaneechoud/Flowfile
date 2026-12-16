@@ -268,7 +268,9 @@ def test_apply_diff_rolls_back_on_midbatch_failure(monkeypatch: pytest.MonkeyPat
                 audit_id=42,
             )
         ],
-        deletions=[diff.StagedDeletion(delete_node_id=1, audit_id=43)],
+        deletions=[
+            diff.StagedDeletion(delete_node_id=1, audit_id=43, settings_digest=flow.get_node(1).settings_digest())
+        ],
     )
     diff.register_diff(graph_diff)
 
@@ -467,7 +469,7 @@ def test_accept_route_flips_audit_actions(authed_client: TestClient, registered_
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "rationale": "filter EU rows",
             "staged_results": [
@@ -493,13 +495,13 @@ def test_accept_route_flips_audit_actions(authed_client: TestClient, registered_
     body = accept_response.json()
     assert body["status"] == "accepted"
     assert body["applied_node_ids"] == [2]
-    assert body["audit_ids_updated"] == [staged_filter.audit_id]
-
-    # Audit row flipped.
-    rows = audit.query_events(session_id="test-session-w41")
-    assert len(rows) >= 1
-    row = next(r for r in rows if r.id == staged_filter.audit_id)
+    # The stage replay wrote its own audit row and that one flipped; the id the client sent is ignored.
+    [replayed_id] = body["audit_ids_updated"]
+    assert replayed_id != staged_filter.audit_id
+    row = next(r for r in audit.query_events(session_id="session-s") if r.id == replayed_id)
     assert row.diff_action == "accepted"
+    sent = next(r for r in audit.query_events(session_id="test-session-w41") if r.id == staged_filter.audit_id)
+    assert sent.diff_action != "accepted"
 
     # Graph reflects the addition; diff is gone.
     assert registered_flow.get_node(2) is not None
@@ -519,7 +521,7 @@ def test_reject_route_no_mutation(authed_client: TestClient, registered_flow: Fl
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -536,12 +538,12 @@ def test_reject_route_no_mutation(authed_client: TestClient, registered_flow: Fl
     assert reject_response.status_code == 200, reject_response.text
     body = reject_response.json()
     assert body["status"] == "rejected"
-    assert body["audit_ids_updated"] == [staged_filter.audit_id]
-
-    # Audit row flipped.
-    rows = audit.query_events(session_id="test-session-w41")
-    row = next(r for r in rows if r.id == staged_filter.audit_id)
+    [replayed_id] = body["audit_ids_updated"]
+    assert replayed_id != staged_filter.audit_id
+    row = next(r for r in audit.query_events(session_id="session-s") if r.id == replayed_id)
     assert row.diff_action == "rejected"
+    sent = next(r for r in audit.query_events(session_id="test-session-w41") if r.id == staged_filter.audit_id)
+    assert sent.diff_action != "rejected"
 
     # Graph + history unchanged; diff popped.
     assert len(registered_flow.nodes) == pre_node_count
@@ -569,7 +571,7 @@ def test_route_409_drift(authed_client: TestClient, registered_flow: FlowGraph) 
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -599,15 +601,33 @@ def test_route_409_drift(authed_client: TestClient, registered_flow: FlowGraph) 
     assert diff.get_diff(diff_id) is not None
 
 
-# 9b. — 422 diff_inconsistent via the route
+def test_route_409_when_the_flow_is_busy(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flowfile_core.flowfile import flow_graph as flow_graph_module
+
+    result = _stage_filter(registered_flow)
+    entry = diff.StagedToolEntry(
+        tool_name=result.tool_name, audit_id=result.audit_id, staged_node_payload=result.staged_node_payload
+    )
+    staged = diff.bundle_staged_results([entry])
+    diff_id = diff.register_diff(staged.model_copy(update={"session_id": "busy", "flow_id": 1, "user_id": 1}))
+    monkeypatch.setattr(flow_graph_module, "EDIT_LOCK_TIMEOUT_SECONDS", 0.05)
+    registered_flow._edit_lock.acquire()
+    try:
+        accept = authed_client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": registered_flow.flow_id})
+    finally:
+        registered_flow._edit_lock.release()
+    assert accept.status_code == 409, accept.text
+    assert diff.get_diff(diff_id) is not None
 
 
-def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow: FlowGraph) -> None:
-    """Accept route returns 422 with a typed `diff_inconsistent`
-    detail when the staged diff carries a phantom connection endpoint,
-    and the diff stays in the store so the user can Reject and ask the
-    agent to retry.
-    """
+# 9b. Inconsistent connection endpoints: refused at stage, and at accept once an endpoint is gone
+
+
+def test_stage_refuses_a_phantom_connection_endpoint(authed_client: TestClient, registered_flow: FlowGraph) -> None:
+    """A staged diff carrying a phantom connection endpoint is refused when the stage route replays it through the
+    executor, so no diff is stored."""
     staged_filter = _stage_filter(registered_flow, node_id=2, upstream=1)
     phantom_connection = input_schema.NodeConnection.create_from_simple_input(
         from_id=1, to_id=77, input_type="input-0", output_handle="output-0"
@@ -616,7 +636,7 @@ def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow:
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -632,21 +652,97 @@ def test_route_422_diff_inconsistent(authed_client: TestClient, registered_flow:
             ],
         },
     )
-    assert stage_response.status_code == 200, stage_response.text
-    diff_id = stage_response.json()["diff_id"]
+    assert stage_response.status_code == 422, stage_response.text
+    assert "staged_results[1]" in stage_response.json()["detail"]
+    assert "node 77 does not exist" in stage_response.json()["detail"]
 
-    accept = authed_client.post(
-        f"/ai/diff/{diff_id}/accept",
-        json={"flow_id": registered_flow.flow_id},
+
+def test_accept_answers_422_diff_inconsistent_when_a_staged_connections_end_was_deleted(
+    authed_client: TestClient, registered_flow: FlowGraph
+) -> None:
+    """A connection staged between two live nodes whose target is deleted before accept: drift looks only at
+    additions, modifications and deletions, so accept answers it as inconsistent and keeps the diff for a Reject."""
+    registered_flow.add_node_promise(
+        input_schema.NodePromise(flow_id=registered_flow.flow_id, node_id=4, node_type="filter")
     )
-    assert accept.status_code == 422, accept.text
-    detail = accept.json()["detail"]
-    assert detail["error"] == "diff_inconsistent"
-    assert detail["missing_endpoints"] == [[77, "to"]]
-    assert detail["diff_id"] == diff_id
+    connection = input_schema.NodeConnection.create_from_simple_input(
+        from_id=1, to_id=4, input_type="input-0", output_handle="output-0"
+    ).model_dump(mode="json")
+    stage = authed_client.post(
+        "/ai/diff/stage",
+        json={
+            "session_id": "session-s",
+            "flow_id": registered_flow.flow_id,
+            "staged_results": [
+                {"tool_name": "flowfile.graph.connect", "staged_node_payload": {"connection": connection}}
+            ],
+        },
+    )
+    assert stage.status_code == 200, stage.text
+    diff_id = stage.json()["diff_id"]
 
-    # Diff stays in the store so the user can Reject and ask the agent to retry.
+    registered_flow.delete_node(4)
+    accept = authed_client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert accept.status_code == 422, accept.text
+    assert accept.json()["detail"] == {
+        "error": "diff_inconsistent",
+        "missing_endpoints": [[4, "to"]],
+        "diff_id": diff_id,
+    }
     assert diff.get_diff(diff_id) is not None
+
+
+def test_accept_refusals_carry_the_fields_the_diff_preview_reads(
+    authed_client: TestClient, registered_flow: FlowGraph
+) -> None:
+    """A node edited after staging answers 409 ``node_changed`` with core's sentence, and an operation the node policy
+    refuses answers 422 ``node_policy`` naming the node, its type and the operation: the fields the diff preview reads.
+    Both keep the diff and change nothing."""
+    registered_flow.add_filter(input_schema.NodeFilter(**_filter_settings_dump(2, 1, "[region]=='EU'")))
+    modified = execute_tool_call(
+        flow_id=registered_flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": _filter_settings_dump(2, 1, "[amount] > 50")},
+        insertion_context=InsertionContext(),
+        flow=registered_flow,
+        session_id="test-session-w41",
+        user_id=_user_id(),
+        mode="stage",
+    )
+    entry = diff.StagedToolEntry(tool_name=modified.tool_name, staged_node_payload=modified.staged_node_payload)
+    staged = diff.bundle_staged_results([entry])
+    changed_id = diff.register_diff(staged.model_copy(update={"session_id": "changed", "flow_id": 1, "user_id": 1}))
+    registered_flow.add_filter(input_schema.NodeFilter(**_filter_settings_dump(2, 1, "[amount] > 99")))
+
+    changed = authed_client.post(f"/ai/diff/{changed_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert changed.status_code == 409, changed.text
+    assert changed.json()["detail"] == {
+        "error": "node_changed",
+        "node_ids": [2],
+        "diff_id": changed_id,
+        "message": "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+    }
+    assert diff.get_diff(changed_id) is not None
+    assert registered_flow.get_node(2).setting_input.filter_input.advanced_filter == "[amount] > 99"
+
+    writer = diff.StagedAddition(
+        node_type="output",
+        settings={"flow_id": 1, "node_id": 3},
+        insertion_context=diff.StagedInsertionContext(upstream_node_ids=[1]),
+    )
+    refused_id = diff.register_diff(diff.GraphDiff(session_id="policy", flow_id=1, user_id=1, additions=[writer]))
+
+    refused = authed_client.post(f"/ai/diff/{refused_id}/accept", json={"flow_id": registered_flow.flow_id})
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == {
+        "error": "node_policy",
+        "refused": [{"node_id": 3, "node_type": "output", "operation": "add"}],
+        "diff_id": refused_id,
+    }
+    assert diff.get_diff(refused_id) is not None and registered_flow.get_node(3) is None
 
 
 # 10. 422 cross-flow mismatch
@@ -657,7 +753,7 @@ def test_route_422_cross_flow_mismatch(authed_client: TestClient, registered_flo
     stage_response = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "staged_results": [
                 {
@@ -689,7 +785,7 @@ def test_route_503_when_feature_flag_off(authed_client: TestClient) -> None:
     try:
         stage = authed_client.post(
             "/ai/diff/stage",
-            json={"session_id": "s", "flow_id": 1, "staged_results": []},
+            json={"session_id": "session-s", "flow_id": 1, "staged_results": []},
         )
         assert stage.status_code == 503
 
@@ -733,7 +829,7 @@ def test_end_to_end_stage_then_accept(authed_client: TestClient, registered_flow
     stage = authed_client.post(
         "/ai/diff/stage",
         json={
-            "session_id": "s",
+            "session_id": "session-s",
             "flow_id": registered_flow.flow_id,
             "rationale": "two-op compound diff",
             "staged_results": [
@@ -772,9 +868,9 @@ def test_end_to_end_stage_then_accept(authed_client: TestClient, registered_flow
     # Single undo point covers the whole apply.
     assert registered_flow.get_history_state().undo_count - pre_undo == 1
 
-    # Audit row flipped.
-    rows = audit.query_events(session_id="test-session-w41")
-    row = next(r for r in rows if r.id == staged_filter.audit_id)
+    # The replay's own audit row flipped.
+    [replayed_id] = accept_body["audit_ids_updated"]
+    row = next(r for r in audit.query_events(session_id="session-s") if r.id == replayed_id)
     assert row.diff_action == "accepted"
 
     # Diff popped.
@@ -784,11 +880,11 @@ def test_end_to_end_stage_then_accept(authed_client: TestClient, registered_flow
 
 
 @pytest.mark.parametrize(
-    ("output_handle", "target_id", "expected_error"),
+    ("output_handle", "target_id", "expected_error", "refused_at_stage"),
     [
-        ("output-1", 4, "Handle output-1 is not available on node 3"),
-        ("output-0", 2, "Handle input-0 already has a connection"),
-        ("output-0", 4, None),
+        ("output-1", 4, "Handle output-1 is not available on node 3", True),
+        ("output-0", 2, "Handle input-0 already has a connection", False),
+        ("output-0", 4, None, False),
     ],
     ids=["unavailable-output-free-input", "occupied-input", "valid-explicit-connection"],
 )
@@ -798,6 +894,7 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
     output_handle: str,
     target_id: int,
     expected_error: str | None,
+    refused_at_stage: bool,
 ) -> None:
     from flowfile_core.schemas.history_schema import in_scope_hash
 
@@ -814,7 +911,7 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
     ).model_dump(mode="json")
     before_hash = in_scope_hash(registered_flow.get_flowfile_data().model_dump())
     before_history = registered_flow.get_history_state()
-    before_settings = registered_flow.get_node(3).setting_input.model_dump()
+    before_settings = registered_flow.get_node(3).setting_input.model_dump(exclude={"user_id"})
     before_audit_action = next(
         row for row in audit.query_events(session_id="test-session-w41") if row.id == staged_filter.audit_id
     ).diff_action
@@ -836,6 +933,11 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
             ],
         },
     )
+    if refused_at_stage:
+        assert stage.status_code == 422, stage.text
+        assert expected_error in stage.json()["detail"]
+        assert in_scope_hash(registered_flow.get_flowfile_data().model_dump()) == before_hash
+        return
     assert stage.status_code == 200, stage.text
     diff_id = stage.json()["diff_id"]
     accept = authed_client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": registered_flow.flow_id})
@@ -851,11 +953,12 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
         assert diff.get_diff(diff_id) is None
     else:
         assert accept.status_code == 422, accept.text
-        assert accept.json()["detail"] == f"apply_diff failed: 422: {expected_error}"
+        assert accept.json()["detail"] == expected_error
         assert in_scope_hash(registered_flow.get_flowfile_data().model_dump()) == before_hash
         assert registered_flow.get_node(2) is None
         # Rollback may rebuild nodes: reacquire and compare state, not object identity.
-        assert registered_flow.get_node(3).setting_input.model_dump() == before_settings
+        # A rollback gives an ownerless node the session's owner; the rest of its settings is unchanged.
+        assert registered_flow.get_node(3).setting_input.model_dump(exclude={"user_id"}) == before_settings
         assert registered_flow.get_node(4).all_inputs == []
         after_history = registered_flow.get_history_state()
         assert after_history.undo_count == before_history.undo_count
@@ -866,7 +969,8 @@ def test_staged_connection_accept_enforces_ports_and_occupancy(
         assert retained.diff_id == diff_id
     rows = audit.query_events(session_id="test-session-w41")
     row = next(row for row in rows if row.id == staged_filter.audit_id)
-    assert row.diff_action == ("accepted" if expected_error is None else before_audit_action)
+    # The id the client sent is never flipped: the stage replay writes and flips its own rows.
+    assert row.diff_action == before_audit_action
 
 
 # modifications bucket
@@ -1139,7 +1243,7 @@ def test_apply_diff_deletes_node_before_rerouting(replace_node: bool) -> None:
                 insertion_context=diff.StagedInsertionContext(upstream_node_ids=[1]),
             ),
         ] if replace_node else [],
-        deletions=[diff.StagedDeletion(delete_node_id=2)],
+        deletions=[diff.StagedDeletion(delete_node_id=2, settings_digest=flow.get_node(2).settings_digest())],
         connections_added=[diff.StagedConnection(
             connection=input_schema.NodeConnection.create_from_simple_input(source_id, 3).model_dump(),
         )],
@@ -1208,7 +1312,9 @@ def test_apply_diff_modification_rolls_back_on_midbatch_failure(monkeypatch: pyt
                 audit_id=42,
             ),
         ],
-        deletions=[diff.StagedDeletion(delete_node_id=1, audit_id=43)],
+        deletions=[
+            diff.StagedDeletion(delete_node_id=1, audit_id=43, settings_digest=flow.get_node(1).settings_digest())
+        ],
     )
     diff.register_diff(graph_diff)
 
@@ -1262,3 +1368,98 @@ def test_apply_diff_modification_chained_after_addition() -> None:
     post_filter = flow.get_node(10).setting_input
     assert post_filter.filter_input.advanced_filter == "[amount] > 100"
     assert sum(1 for n in flow.nodes if n.node_type == "filter") == pre_filter_count + 1
+
+
+def test_accept_refuses_a_node_edited_after_staging_and_renumbers_a_taken_id() -> None:
+    flow = _flow_with_orders_and_filter()
+    modified = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": _filter_settings_dump(2, 1, "[amount] > 50")},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        session_id="test-session-w41",
+        user_id=_user_id(),
+        mode="stage",
+    )
+    added = _stage_filter(flow, node_id=3, upstream=1)
+    graph_diff = diff.bundle_staged_results(
+        [diff.StagedToolEntry(tool_name=r.tool_name, staged_node_payload=r.staged_node_payload) for r in (added, modified)]
+    )
+    flow.add_filter(input_schema.NodeFilter(**_filter_settings_dump(2, 1, "[amount] > 99")))
+
+    with pytest.raises(diff.DiffNodeChangedError) as changed:
+        diff.apply_diff(flow, graph_diff)
+    assert changed.value.node_ids == [2]
+    assert flow.get_node(2).setting_input.filter_input.advanced_filter == "[amount] > 99"
+    assert flow.get_node(3) is None
+
+    _add_orders_input(flow, node_id=3)
+    result = diff.apply_diff(flow, graph_diff.model_copy(update={"modifications": []}))
+    [new_id] = result.applied_node_ids
+    assert new_id == 4
+    assert flow.get_node(3).node_type == "manual_input"
+    assert [node.node_id for node in flow.get_node(new_id).all_inputs] == [1]
+
+    deleted = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.delete_node",
+        tool_args={"flow_id": 1, "node_id": 5},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        session_id="test-session-w41",
+        user_id=_user_id(),
+        mode="stage",
+    )
+    delete_diff = diff.bundle_staged_results(
+        [diff.StagedToolEntry(tool_name=deleted.tool_name, staged_node_payload=deleted.staged_node_payload)]
+    )
+    _add_orders_input(flow, node_id=5)
+    with pytest.raises(diff.DiffNodeChangedError) as taken:
+        diff.apply_diff(flow, delete_diff)
+    assert taken.value.node_ids == [5]
+    assert flow.get_node(5) is not None
+
+
+def test_recheck_accepts_a_staged_deletion_of_a_node_without_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    flow = _flow_with_orders_and_filter()
+    monkeypatch.setattr(flow.get_node(2), "settings_digest", lambda: None)
+    graph_diff = diff.GraphDiff(
+        session_id="s", flow_id=flow.flow_id, deletions=[diff.StagedDeletion(delete_node_id=2, settings_digest=None)]
+    )
+    diff.recheck_against_flow(flow, graph_diff)
+    with pytest.raises(diff.DiffNodeChangedError):
+        diff.recheck_against_flow(flow, graph_diff.model_copy(update={"deletions": [
+            diff.StagedDeletion(delete_node_id=1, settings_digest=None)
+        ]}))
+
+
+@pytest.mark.parametrize("change_description", [False, True])
+def test_an_accepted_change_keeps_a_move_a_regroup_and_a_note_made_after_staging(change_description: bool) -> None:
+    flow = _flow_with_orders_and_filter()
+    old = flow.get_node(2).setting_input.model_dump(mode="json")
+    new = {**_filter_settings_dump(node_id=2, depending_on_id=1, expr="[region]=='US'"), "pos_x": 10, "pos_y": 10}
+    new["description"] = "the model's note" if change_description else old["description"]
+    graph_diff = diff.GraphDiff(
+        session_id="s",
+        flow_id=1,
+        modifications=[
+            diff.StagedSettingsUpdate(
+                node_id=2,
+                node_type="filter",
+                old_settings=old,
+                new_settings=new,
+                settings_digest=flow.get_node(2).settings_digest(),
+            )
+        ],
+    )
+    flow.set_node_positions([schemas.NodePositionUpdate(node_id=2, pos_x=900, pos_y=700)])
+    group = flow.create_group("Checks", [2])
+    flow.get_node(2).setting_input.description = "typed after staging"
+
+    diff.apply_diff(flow, graph_diff)
+
+    after = flow.get_node(2).setting_input
+    assert after.filter_input.advanced_filter == "[region]=='US'"
+    assert (after.pos_x, after.pos_y, after.group_id) == (900, 700, group.id)
+    assert after.description == ("the model's note" if change_description else "typed after staging")

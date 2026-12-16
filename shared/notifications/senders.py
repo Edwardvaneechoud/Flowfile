@@ -5,11 +5,12 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-import socket
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+from shared.net import UnresolvedHost, resolved_addresses
 
 logger = logging.getLogger("flowfile.notifications")
 
@@ -61,20 +62,17 @@ def validate_webhook_url(url: str) -> str | None:
         return None
 
     try:
-        infos = socket.getaddrinfo(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
-    except socket.gaierror as e:
+        addresses = resolved_addresses(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except UnresolvedHost as e:
+        if e.address is not None:
+            return f"Webhook host resolved to an unusable address {e.address!r}"
         return f"Could not resolve webhook host {parsed.hostname!r}: {e}"
 
-    for info in infos:
-        address = info[4][0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            return f"Webhook host resolved to an unusable address {address!r}"
+    for ip in addresses:
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return f"Webhook host resolves to a non-public address ({address})"
+            return f"Webhook host resolves to a non-public address ({ip})"
         if ip.version == 4 and ip in CGNAT_NETWORK:
-            return f"Webhook host resolves to a non-public address ({address})"
+            return f"Webhook host resolves to a non-public address ({ip})"
     return None
 
 

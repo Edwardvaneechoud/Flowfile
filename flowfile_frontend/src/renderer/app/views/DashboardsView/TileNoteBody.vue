@@ -1,5 +1,5 @@
 <template>
-  <!-- eslint-disable vue/no-v-html -- html is renderTileMarkdown's DOMPurify-sanitised output -->
+  <!-- eslint-disable vue/no-v-html -- html is renderDashboardMarkdown's sanitised output -->
   <div class="tile-note-body" @click="openTileLink" v-html="html" />
   <!-- eslint-enable vue/no-v-html -->
 </template>
@@ -7,12 +7,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { openTileLink } from "./tileLinks";
-import { renderTileMarkdown } from "./tileMarkdown";
+import { renderDashboardMarkdown } from "./tileMarkdown";
 
 /** A tile note's Markdown, rendered as a text block renders its own; for the popover and the dialog's preview. */
-const props = defineProps<{ markdown: string }>();
+const props = defineProps<{ markdown: string; modelWritten?: boolean }>();
 
-const html = computed(() => renderTileMarkdown(props.markdown));
+const html = computed(() => renderDashboardMarkdown(props.markdown, props.modelWritten));
 </script>
 
 <style scoped>

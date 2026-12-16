@@ -278,6 +278,30 @@ def test_has_pending_steps() -> None:
     assert plan_ledger.has_pending_steps(session) is False
 
 
+def test_a_plan_that_names_no_operation_has_nothing_pending_until_an_op_lands() -> None:
+    session = _bare_session()
+    session.plan_steps = ["No node change — stop rather than edit polars_code#2, because the name is unverified."]
+    assert plan_ledger.names_an_operation(session.plan_steps) is False
+    assert plan_ledger.has_pending_steps(session) is False
+
+    # Steps the prompt's grammar does not cover still count once work has started.
+    session.plan_steps = ["Keep EU rows", "Keep EU rows again"]
+    assert plan_ledger.has_pending_steps(session) is False
+    session.plan_completed_ops = [
+        sessions.CompletedOpEntry(tool_name="flowfile.graph.add_filter", node_id=6, summary="x"),
+    ]
+    assert plan_ledger.has_pending_steps(session) is True
+
+
+def test_names_an_operation_reads_the_plan_prompts_grammar() -> None:
+    assert plan_ledger.names_an_operation(["filter — keep EU rows"]) is True
+    assert plan_ledger.names_an_operation(["`polars_code` — update the date format"]) is True
+    assert plan_ledger.names_an_operation(["(re-wire) — reconnect read#1 to sort#3"]) is True
+    assert plan_ledger.names_an_operation(["Nothing — the flow already does this"]) is False
+    assert plan_ledger.names_an_operation(["No change", "filter — keep EU rows"]) is True
+    assert plan_ledger.names_an_operation([]) is False
+
+
 def test_build_plan_progress_block() -> None:
     session = _bare_session()
     assert plan_ledger.build_plan_progress_block(session) is None  # no plan

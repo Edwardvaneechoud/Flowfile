@@ -5,7 +5,7 @@
 // "Staged filter (node 2)", "Rejected X: <detail>" — and render as
 // plain text. The exception is `thinking`, which carries the LLM's
 // free-form natural-language prose (markdown). Render that through
-// the same sanitised marked + DOMPurify pipeline that AiMessage.vue
+// the same restricted renderer (`renderSafeMarkdown`) that AiMessage.vue
 // uses for regular assistant chat.
 //
 // For ``tool_call_*`` events the renderer prefers the model's
@@ -21,10 +21,12 @@
 import { computed, ref } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
+import { agentWords } from "./agentWords";
 import { isAgentEventHidden } from "./argSummary";
-import { sanitiseMarkdown } from "./markdown";
+import { renderSafeMarkdown } from "../../lib/markdown";
 
-const props = defineProps<{ event: AgentEvent }>();
+// `wordsShown`: an earlier event of the run already showed the words this one carries.
+const props = defineProps<{ event: AgentEvent; wordsShown?: boolean }>();
 
 // Agent event payload accessors. Templates can't use TS type
 // assertions, so unwrap with helpers that return safe defaults.
@@ -36,6 +38,18 @@ const _num = (payload: Record<string, unknown>, key: string): number | null => {
   const v = payload?.[key];
   return typeof v === "number" ? v : null;
 };
+
+// Older runs carry the reason only in the first sentence of the rationale.
+const stopped = computed(
+  () => props.event.kind === "complete" && props.event.payload.stopped_early === true,
+);
+const stopReason = computed(() => {
+  const p = props.event.payload;
+  const reason =
+    _str(p, "stopped_reason") || /^Stopped early: (.+?)\.(?:\s|$)/.exec(_str(p, "rationale"))?.[1];
+  if (!reason) return "";
+  return reason.charAt(0).toUpperCase() + reason.slice(1).replace(/[.]$/, "") + ".";
+});
 
 // Strip the dotted MCP prefix so summaries read "filter" not
 // "flowfile.graph.add_filter", and "pick_upstream" not
@@ -73,7 +87,12 @@ const isToolStep = computed<boolean>(() => {
 // user-facing chat trail. Shared helper keeps this in lockstep with
 // the timeline-grouping filter in AiAssistant.vue (so meta-only
 // agent runs don't produce empty bubbles either).
-const isHidden = computed<boolean>(() => isAgentEventHidden(props.event.kind, props.event.payload));
+const isHidden = computed<boolean>(
+  () =>
+    isAgentEventHidden(props.event.kind, props.event.payload) ||
+    // core's note that a follow-up read the flow again is for the log, not the person
+    (props.event.kind === "info" && "previous_status" in (props.event.payload ?? {})),
+);
 
 // Rationale-primary headline for tool_call_* events.
 //
@@ -88,8 +107,20 @@ const isHidden = computed<boolean>(() => isAgentEventHidden(props.event.kind, pr
 // <reason>`). Falls back to `arg_summary` (server-generated from
 // settings) when the model skipped the preamble, then to a generic
 // short-tool-name label when neither is populated.
+// A read-only schema tool (read_node_schema) or a code tool comes through the staged events but stages nothing.
+const looksOnly = computed<boolean>(
+  () =>
+    (props.event.kind === "tool_call_staged" || props.event.kind === "tool_call_warned") &&
+    ["schema", "codegen"].includes(_str(props.event.payload ?? {}, "op_kind")),
+);
+
 const toolStepHeadline = computed<string>(() => {
   const name = _shortToolName(_str(props.event.payload ?? {}, "name"));
+  if (looksOnly.value) {
+    return _str(props.event.payload ?? {}, "op_kind") === "codegen"
+      ? "Drafted code for a step"
+      : "Looked at a step's columns";
+  }
   if (props.event.kind === "tool_call_proposed") {
     if (rationale.value.trim()) return rationale.value.trim();
     if (argSummary.value.trim()) return argSummary.value.trim();
@@ -97,7 +128,7 @@ const toolStepHeadline = computed<string>(() => {
   }
   if (props.event.kind === "tool_call_staged") return name ? `Staged ${name}` : "Staged a step";
   if (props.event.kind === "tool_call_warned")
-    return `${name ? `Staged ${name}` : "Staged a step"} — with warnings`;
+    return `${name ? `Staged ${name}` : "Staged a step"}, with warnings`;
   if (props.event.kind === "tool_call_rejected") {
     const detail = _str(props.event.payload ?? {}, "detail");
     return detail ? `Rejected ${name}: ${detail}` : `Rejected ${name}`;
@@ -179,13 +210,18 @@ const _renderStageAdvanced = (p: Record<string, unknown>): string => {
     ? upstreamRaw.filter((v): v is number => typeof v === "number")
     : [];
 
+  // A settings change that changed nothing sends the run back to pick another way.
+  if (_str(p, "op_kind_meta") === "no_change_pivot") {
+    return "That step already holds those settings. Looking for another way.";
+  }
+
   // Reset transitions (after a successful add or single-stage op):
   // ``to=classify`` with completed_op populated.
   if (to === "classify" && completedOp) {
     const shortName = completedOp.startsWith("flowfile.graph.add_")
       ? completedOp.slice("flowfile.graph.add_".length)
       : completedOp.replace(/^flowfile\.graph\./, "");
-    return `Staged ${shortName} — ready for the next step.`;
+    return `Staged ${shortName}.`;
   }
 
   // Forward transitions:
@@ -220,7 +256,7 @@ const summary = computed<string>(() => {
     case "thinking":
       return _str(p, "text") || "Thinking…";
     case "drift_detected":
-      return "Graph changed since the agent started — pausing.";
+      return "Graph changed since the agent started. Paused.";
     case "paused":
       return "Paused, waiting for your decision.";
     case "retry": {
@@ -232,9 +268,21 @@ const summary = computed<string>(() => {
       return "Agent aborted.";
     case "complete": {
       const ops = _num(p, "op_count") ?? 0;
-      return ops === 0
-        ? "Agent finished — nothing to stage."
-        : `Agent finished — ${ops} ${ops === 1 ? "op" : "ops"} staged for review.`;
+      const staged = `${ops} ${ops === 1 ? "change" : "changes"} ready for review`;
+      if (stopped.value) return ops ? `Build stopped early · ${staged}` : "Build stopped early";
+      const applied = Array.isArray(p.applied) ? p.applied.length : 0;
+      if (ops === 0 && applied > 0) {
+        return `Agent finished: ${applied} ${applied === 1 ? "change" : "changes"} applied to the canvas.`;
+      }
+      if (ops === 0) {
+        // the app's own words, when the model's script changed nothing
+        const note = _str(p, "note");
+        if (note) return `Nothing to stage. ${note}`;
+        const said = _str(p, "rationale");
+        if (!said) return "Agent finished: nothing to stage.";
+        return props.wordsShown ? "Nothing to stage." : "Nothing to stage. The model says:";
+      }
+      return staged;
     }
     case "info": {
       const msg = _str(p, "message");
@@ -248,6 +296,23 @@ const summary = computed<string>(() => {
 });
 
 const isThinking = computed(() => props.event.kind === "thinking");
+
+// The model's own words a run ends or answers with (a question back, an answer at the first stage, the
+// words under a run that staged nothing), rendered as a reply's text is, unless already shown above.
+const closingWordsHtml = computed<string>(() => {
+  if (props.event.kind === "thinking" || props.wordsShown) return "";
+  const words = agentWords(props.event);
+  return words ? renderSafeMarkdown(words) : "";
+});
+const speaks = computed(() => !!closingWordsHtml.value && props.event.kind !== "complete");
+// Under the app's sentence of a run that staged nothing, the model's reason is marked as the model's.
+const wordsLabel = computed<string>(() => {
+  const p = props.event.payload ?? {};
+  const appSpoke = !!_str(p, "note") || p.stopped_early === true;
+  return props.event.kind === "complete" && closingWordsHtml.value && appSpoke
+    ? "The model says:"
+    : "";
+});
 
 // The plan stage emits a ``stage_advanced`` event with
 // ``op_kind_meta="plan"`` carrying the LLM's structured markdown
@@ -267,7 +332,7 @@ const planHtml = computed<string>(() => {
   if (!isPlanStage.value) return "";
   const planText = _str(props.event.payload ?? {}, "plan");
   if (!planText.trim()) return "";
-  return sanitiseMarkdown(planText);
+  return renderSafeMarkdown(planText);
 });
 
 // Markdown for thinking events only. Other kinds are mechanical summaries
@@ -276,12 +341,32 @@ const planHtml = computed<string>(() => {
 const thinkingHtml = computed<string>(() => {
   if (!isThinking.value) return "";
   const text = _str(props.event.payload ?? {}, "text");
-  return sanitiseMarkdown(text);
+  return renderSafeMarkdown(text);
 });
+
+// An event with nothing to say draws no bar at all.
+const shows = computed<boolean>(
+  () =>
+    isToolStep.value ||
+    isPlanStage.value ||
+    isThinking.value ||
+    !!closingWordsHtml.value ||
+    !!summary.value.trim(),
+);
 </script>
 
 <template>
-  <div v-if="!isHidden" :class="`ai-agent-event ai-agent-event--${event.kind}`">
+  <div
+    v-if="!isHidden && shows"
+    :class="[
+      `ai-agent-event ai-agent-event--${event.kind}`,
+      {
+        'ai-agent-event--partial': stopped,
+        'ai-agent-event--words': speaks,
+        'ai-agent-event--look': looksOnly,
+      },
+    ]"
+  >
     <!-- Rationale-primary tool_step rendering. -->
     <template v-if="isToolStep">
       <div class="ai-agent-event__rationale">{{ toolStepHeadline }}</div>
@@ -325,6 +410,14 @@ const thinkingHtml = computed<string>(() => {
       class="ai-agent-event__markdown"
       v-html="thinkingHtml"
     />
+    <template v-else-if="stopped || closingWordsHtml">
+      <i v-if="stopped" class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span v-if="summary" class="ai-agent-event__summary">{{ summary }}</span>
+      <p v-if="stopped && stopReason" class="ai-agent-event__reason">{{ stopReason }}</p>
+      <span v-if="wordsLabel" class="ai-agent-event__words-label">{{ wordsLabel }}</span>
+      <!-- eslint-disable-next-line vue/no-v-html -->
+      <div v-if="closingWordsHtml" class="ai-agent-event__markdown" v-html="closingWordsHtml" />
+    </template>
     <span v-else class="ai-agent-event__summary">{{ summary }}</span>
   </div>
 </template>
@@ -369,6 +462,12 @@ const thinkingHtml = computed<string>(() => {
   border-left-color: var(--color-warning, #d4a72c);
 }
 
+/* after the staged rules so a read-only look never shows the staged colours */
+.ai-agent-event--look {
+  color: var(--color-text-muted, #6a737d);
+  border-left-color: var(--color-border-primary, #d0d7de);
+}
+
 /* agent_live applies show with the same accent colour as the
    live-mode surface chip so the canvas-mutation visual language is
    consistent. */
@@ -384,8 +483,31 @@ const thinkingHtml = computed<string>(() => {
 }
 
 .ai-agent-event--complete {
-  color: var(--color-success, #1a7f37);
-  border-left-color: var(--color-success, #1a7f37);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  background: transparent;
+  border: 0;
+  padding: var(--spacing-1) 0;
+}
+
+.ai-agent-event--partial {
+  background: color-mix(in srgb, var(--color-warning-light) 55%, transparent);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--border-radius-lg);
+}
+
+.ai-agent-event--partial .fa-triangle-exclamation {
+  color: var(--color-warning-dark);
+  margin-right: var(--spacing-2);
+}
+
+.ai-agent-event--partial .ai-agent-event__summary {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.ai-agent-event__reason {
+  margin: var(--spacing-1) 0 0;
+  color: var(--color-text-secondary);
 }
 
 /* stage_advanced events render as faint trail markers between the
@@ -411,6 +533,16 @@ const thinkingHtml = computed<string>(() => {
   color: var(--color-text-primary, #24292e);
   background-color: var(--color-background-secondary, #f8f9fa);
   border-left: 2px solid var(--color-accent-purple, #667eea);
+  padding: 8px 12px;
+}
+
+/* The model's own words for the person read like a thinking event's prose. */
+.ai-agent-event--words {
+  font-size: 12px;
+  font-style: normal;
+  color: var(--color-text-primary, #24292e);
+  background-color: var(--color-background-secondary, #f8f9fa);
+  border-left-color: var(--color-accent-purple, #667eea);
   padding: 8px 12px;
 }
 
@@ -464,6 +596,12 @@ const thinkingHtml = computed<string>(() => {
 .ai-agent-event__summary {
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ai-agent-event__words-label {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-muted, #6a737d);
 }
 
 /* Rationale-primary tool_step rendering. */

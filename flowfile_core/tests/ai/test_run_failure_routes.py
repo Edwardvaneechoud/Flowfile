@@ -22,7 +22,7 @@ Cases:
 * ``test_explain_run_failure_unknown_provider_returns_404`` — bogus
   ``provider`` → 404 with the supported-list detail (matches).
 * ``test_explain_run_failure_unconfigured_returns_409`` — no BYOK row +
-  no env var → 409 with the ``ProviderNotConfiguredError`` message.
+  no env var → 409 ``AI_NOT_SET_UP``.
 * ``test_explain_run_failure_disabled_returns_503`` — flipping
   ``FEATURE_FLAG_AI`` off short-circuits at's gate.
 * ``test_explain_run_failure_validates_required_fields`` — request
@@ -34,6 +34,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -42,6 +43,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import call, record
 from flowfile_core.ai import run_failure_routes as run_failure_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import StreamChunk
@@ -84,8 +86,8 @@ class FakeProvider:
         self.supports_tools = True
         self.supports_streaming = True
 
-    def stream(self, **kwargs: Any) -> AsyncIterator[StreamChunk]:
-        self.last_call_kwargs = kwargs
+    def stream(self, messages: Any, **kwargs: Any) -> AsyncIterator[StreamChunk]:
+        self.last_call_kwargs = {"messages": messages, **kwargs}
 
         async def _gen() -> AsyncIterator[StreamChunk]:
             for chunk in self.chunks:
@@ -101,7 +103,7 @@ def patch_get_configured_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[F
     def _factory(*_args: Any, **_kwargs: Any) -> FakeProvider:
         return fake
 
-    monkeypatch.setattr(run_failure_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(run_failure_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -208,6 +210,7 @@ def test_explain_run_failure_emits_provider_chunks(
             "flow_id": _FLOW_ID,
             "node_id": 2,
             "provider": "anthropic",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -216,7 +219,7 @@ def test_explain_run_failure_emits_provider_chunks(
     body = response.text
     assert 'event: chunk\ndata: {"content_delta": "Looks like "}' in body
     assert 'event: chunk\ndata: {"content_delta": "the column was renamed."}' in body
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in body
+    assert 'event: done\ndata: {"finish_reason": "stop"' in body
     assert body.index("Looks like ") < body.index("the column was renamed.") < body.index("done")
 
     captured = patch_get_configured_provider.last_call_kwargs["messages"]
@@ -233,6 +236,8 @@ def test_explain_run_failure_emits_provider_chunks(
     assert "read-only assist" in user_msg.content
 
     assert patch_get_configured_provider.last_call_kwargs.get("tools") is None
+    done = json.loads(body.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+    assert record.read(1, done["record_id"])["sent"]["sources"][0]["error"] is True
 
 
 # 2. Client-supplied error wins
@@ -251,6 +256,7 @@ def test_explain_run_failure_client_error_message_wins(
             "node_id": 2,
             "provider": "anthropic",
             "error_message": "freshly captured client-side error",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -274,6 +280,7 @@ def test_explain_run_failure_reads_latest_run_info(
             "flow_id": _FLOW_ID,
             "node_id": 2,
             "provider": "anthropic",
+            "send_values": True,
         },
     )
     assert response.status_code == 200
@@ -374,7 +381,7 @@ def test_explain_run_failure_unconfigured_returns_409(
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(run_failure_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/explain_run_failure",
@@ -386,7 +393,7 @@ def test_explain_run_failure_unconfigured_returns_409(
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 # 9. Feature flag off → 503
@@ -428,9 +435,8 @@ def test_explain_run_failure_disabled_returns_503(
     [
         ("flow_id", {"node_id": 2, "provider": "anthropic", "error_message": "x"}),
         ("node_id", {"flow_id": _FLOW_ID, "provider": "anthropic", "error_message": "x"}),
-        ("provider", {"flow_id": _FLOW_ID, "node_id": 2, "error_message": "x"}),
     ],
-    ids=["missing_flow_id", "missing_node_id", "missing_provider"],
+    ids=["missing_flow_id", "missing_node_id"],
 )
 def test_explain_run_failure_validates_required_fields(
     authed_client: TestClient, missing_field: str, payload: dict[str, Any]
@@ -488,6 +494,7 @@ def test_explain_run_failure_local_provider_takes_on_device_prompt(
     """``provider="local"`` renders the on-device assist suffix (no
     agent-mode footer a small model would parrot, one-line node
     reference); every other provider keeps the cloud prompt verbatim."""
+    patch_get_configured_provider.name = provider
     _attach_failure(registered_flow, node_id=2, error="ColumnNotFoundError: column 'regions' not in schema")
     response = authed_client.post(
         "/ai/explain_run_failure",

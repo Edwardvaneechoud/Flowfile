@@ -12,6 +12,7 @@ import type {
   AiProviderTestResult,
 } from "./aiProviderTypes";
 import { AI_DISABLED_DETAIL } from "./aiProviderTypes";
+import { isAiOff } from "../../features/ai/frame/aiError";
 
 const API_BASE_URL = "/ai/providers";
 // Admin feature-flag endpoint lives outside the gated /ai/* router so
@@ -98,12 +99,7 @@ export class AiDisabledError extends Error {
   }
 }
 
-const isAiDisabledError = (error: unknown): boolean => {
-  const detail = (error as { response?: { data?: { detail?: unknown }; status?: number } })
-    ?.response?.data?.detail;
-  const status = (error as { response?: { status?: number } })?.response?.status;
-  return status === 503 && typeof detail === "string" && detail === AI_DISABLED_DETAIL;
-};
+const isAiDisabledError = isAiOff;
 
 export const fetchAiProviders = async (): Promise<AiProvider[]> => {
   try {

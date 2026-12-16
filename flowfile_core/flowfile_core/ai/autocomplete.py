@@ -10,10 +10,9 @@ One pure-async function feeds the join-keys autocomplete endpoint:
 
 It:
 
-* Uses the :class:`RateLimitScheduler` for RPM tracking but with no
-  retries — autocomplete is fail-fast on a 3-second hard timeout.
-* Passes ``response_format={"type":"json_object"}`` to the provider so
-  the model is guided into JSON-mode where the provider supports it.
+* Asks the model through :func:`flowfile_core.ai.call.ask_json` (the
+  rate-limit scheduler, JSON mode, the one parser) with no repair round —
+  autocomplete is fail-fast on a 3-second hard timeout.
 * Degrades gracefully when an upstream node has no
   ``predicted_schema`` (cold flow → ``degraded=True`` rather than
   auto-fetching, which would blow the latency budget).
@@ -42,10 +41,9 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from flowfile_core.ai.json_payload import parse_json_payload as _parse_json_payload
+from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import (
@@ -88,6 +86,7 @@ class JoinKeySuggestionsResponse(BaseModel):
     key_pairs: list[JoinKeyPair] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 # Internal model: the JSON shape the LLM must emit. Separate from the public
@@ -183,47 +182,6 @@ def _build_join_keys_messages(
     ]
 
 
-# Provider call wrapper
-
-
-async def _call_provider_for_json(
-    *,
-    provider: Provider,
-    messages: list[Message],
-    timeout: float,
-    scheduler: RateLimitScheduler | None,
-    max_tokens: int,
-) -> tuple[str | None, str | None]:
-    """Invoke ``provider.chat`` with JSON-mode and a hard timeout.
-
-    Returns ``(content, error_reason)``. ``content`` is the LLM's raw
-    response string when successful; ``error_reason`` is non-None
-    when the call timed out or the provider raised. Retry/backoff is
-    intentionally bypassed — the scheduler is consulted only for RPM
-    tracking via ``acquire``.
-    """
-    sched = scheduler or default_scheduler()
-
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
-    try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        return None, "timeout"
-    except Exception as exc:  # noqa: BLE001 — we deliberately collapse to a single reason
-        logger.warning("autocomplete provider call failed: %s", exc, exc_info=False)
-        return None, "provider_error"
-    return content, None
-
-
 # Public API
 
 
@@ -235,15 +193,18 @@ async def suggest_join_keys(
     *,
     provider: Provider,
     max_pairs: int = MAX_JOIN_KEY_PAIRS,
-    scheduler: RateLimitScheduler | None = None,
+    user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> JoinKeySuggestionsResponse:
     """Propose ``(left_col, right_col)`` pairs for a join settings panel.
 
     Pairs whose ``left_col`` ∉ left schema or ``right_col`` ∉ right schema
     are dropped — both schemas are knowable when joins are configured. Returns
     a ``degraded`` response when either upstream schema is unavailable or a
-    node is missing from the flow.
+    node is missing from the flow. ``usage`` counts the model call and its tokens.
+    ``kept_columns`` (kept back from AI) are left out of both schemas.
     """
     started = time.monotonic()
     left_node = graph.get_node(left_node_id)
@@ -281,6 +242,8 @@ async def suggest_join_keys(
             degraded=True,
             reason="Upstream schema unknown — run the upstream nodes first.",
         )
+    left_columns = [name for name in left_columns if name not in kept_columns]
+    right_columns = [name for name in right_columns if name not in kept_columns]
 
     messages = _build_join_keys_messages(
         left_columns=left_columns,
@@ -289,35 +252,20 @@ async def suggest_join_keys(
         max_pairs=max_pairs,
     )
 
-    content, err = await _call_provider_for_json(
-        provider=provider,
-        messages=messages,
-        timeout=timeout,
-        scheduler=scheduler,
-        max_tokens=512,
-    )
-    if err is not None:
+    try:
+        payload = await ask_json(
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=512, timeout=timeout
+        )
+    except ModelUnavailable as exc:
         latency_ms = int((time.monotonic() - started) * 1000)
         record_autocomplete_call(
             surface=SURFACE,
             provider=provider.name,
             latency_ms=latency_ms,
             suggestion_count=0,
-            degraded_reason=err,
+            degraded_reason=exc.reason,
         )
-        return JoinKeySuggestionsResponse(key_pairs=[], degraded=True, reason=err)
-
-    payload, parse_err = _parse_json_payload(content)
-    if parse_err is not None:
-        latency_ms = int((time.monotonic() - started) * 1000)
-        record_autocomplete_call(
-            surface=SURFACE,
-            provider=provider.name,
-            latency_ms=latency_ms,
-            suggestion_count=0,
-            degraded_reason=parse_err,
-        )
-        return JoinKeySuggestionsResponse(key_pairs=[], degraded=True, reason=parse_err)
+        return JoinKeySuggestionsResponse(key_pairs=[], degraded=True, reason=exc.reason)
 
     try:
         parsed = _JoinKeyLLMOutput.model_validate(payload)

@@ -25,7 +25,6 @@ import { defineStore } from "pinia";
 import { ref } from "vue";
 
 import {
-  AiDisabledError,
   submitCommandPalette,
   type CommandPaletteDegradedReason,
   type CommandPaletteInsertionContext,
@@ -33,11 +32,10 @@ import {
   type CommandPaletteRequest,
   type CommandPaletteResponse,
 } from "../api/ai.api";
+import { aiFailure } from "../features/ai/frame/aiError";
 import { useAiDiffStore } from "./ai-diff-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { useEditorStore } from "./editor-store";
-
-const isAbortError = (err: unknown): boolean =>
-  err instanceof DOMException && err.name === "AbortError";
 
 export interface SubmitOptions {
   prompt: string;
@@ -46,6 +44,8 @@ export interface SubmitOptions {
   model?: string | null;
   selectedNodeIds?: number[];
   insertionContext?: CommandPaletteInsertionContext | null;
+  /** The person's data switch. */
+  sendValues?: boolean;
 }
 
 export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
@@ -53,7 +53,8 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
   const prompt = ref("");
   const loading = ref(false);
   const error = ref<string | null>(null);
-  const aiDisabled = ref(false);
+  // A 503 turns AI off for every surface (the one flag lives in the settings store).
+  const aiSettings = useAiSettingsStore();
   const degradedReason = ref<CommandPaletteDegradedReason | null>(null);
   const rationale = ref<string | null>(null);
   const refused = ref<CommandPaletteRefusal[]>([]);
@@ -82,7 +83,6 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
 
   const clearResult = (): void => {
     error.value = null;
-    aiDisabled.value = false;
     degradedReason.value = null;
     rationale.value = null;
     refused.value = [];
@@ -125,22 +125,19 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
       model: options.model ?? null,
       selectedNodeIds: options.selectedNodeIds,
       insertionContext: options.insertionContext ?? null,
+      ...(options.sendValues === undefined ? {} : { sendValues: options.sendValues }),
     };
 
     let response: CommandPaletteResponse | null = null;
     try {
       response = await submitCommandPalette(request, controller.signal);
+      aiSettings.aiDisabled = false;
     } catch (err) {
-      if (isAbortError(err)) {
-        // user-initiated cancel; leave state as-is for the next attempt.
-        return;
-      }
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        return;
-      }
-      error.value = err instanceof Error ? err.message : String(err);
+      const failure = aiFailure(err);
+      // A cancel leaves the state as it is for the next attempt.
+      if (failure.kind === "abort") return;
+      if (failure.kind === "off") aiSettings.aiDisabled = true;
+      error.value = failure.text;
       return;
     } finally {
       if (inflight === controller) inflight = null;
@@ -193,7 +190,6 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
     prompt,
     loading,
     error,
-    aiDisabled,
     degradedReason,
     rationale,
     refused,

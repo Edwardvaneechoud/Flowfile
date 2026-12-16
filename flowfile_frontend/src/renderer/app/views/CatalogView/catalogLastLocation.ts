@@ -25,7 +25,7 @@ export type CatalogSelectionKey = (typeof ID_KEYS)[number];
 
 // Ids are opaque and server-authorized; the length cap only stops a hand-edited entry
 // reaching the API as 1e20.
-const ID_PATTERN = /^\d{1,9}$/;
+export const ID_PATTERN = /^\d{1,9}$/;
 
 const ENUM_KEYS: Record<string, readonly string[]> = {
   kind: ["charts", "dashboards"],

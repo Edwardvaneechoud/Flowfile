@@ -13,20 +13,100 @@
 import { computed } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
+import { endingAskedBack, type ChatMessage } from "../../stores/ai-store";
+import { useAiDiffStore } from "../../stores/ai-diff-store";
 import AiAgentEvent from "./AiAgentEvent.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import type { GraphDiffPayload } from "./aiDiffTypes";
+import { agentWords } from "./agentWords";
+import { isAgentEventHidden } from "./argSummary";
+import { answerStep } from "./answerStep";
+import { runProgress, workingLine } from "./agentProgress";
+import AiResultFrame from "./frame/AiResultFrame.vue";
+import { isSent } from "./frame/sentLine";
 
-// `isRunning` lets the parent flag the *active* run so the thinking dots
-// render inside the card (at the end of the body) instead of as a
-// separate placeholder bubble below the card.
-const props = defineProps<{ events: AgentEvent[]; isRunning?: boolean }>();
+const props = withDefaults(
+  defineProps<{
+    events: AgentEvent[];
+    /** The active run: the thinking dots render inside the card, not as a bubble below it. */
+    isRunning?: boolean;
+    /** The run's ending kept in the chat trail, for a run whose events are gone. */
+    ending?: ChatMessage | null;
+    /** The run's ending as the chat keeps it while its events are here too. */
+    kept?: ChatMessage | null;
+    /** The run adds the steps that work out a question about the data. */
+    answersQuestion?: boolean;
+    /** "Keep this as chat instead" took the run's change back. */
+    withdrawn?: boolean;
+    /** The flow the Designer shows. */
+    designerFlowId?: number | null;
+    /** The tab name of the flow this run worked on, when known. */
+    flowName?: string | null;
+    /** Whether the run's flow is currently open in core (`null` while unchecked). */
+    flowOpen?: boolean | null;
+    /** A run of the Designer's flow is going. */
+    flowRunning?: boolean;
+    /** The chat could answer the run's question from the tables now (a desktop, its last item, idle). */
+    canAskTables?: boolean;
+  }>(),
+  {
+    ending: null,
+    kept: null,
+    designerFlowId: null,
+    flowName: null,
+    flowOpen: null,
+  },
+);
+const emit = defineEmits<{
+  (e: "show-answer", nodeId: number): void;
+  (e: "ask-tables"): void;
+  (e: "open-flow", flowId: number): void;
+}>();
+
+const RUN_ENDS: ReadonlySet<string> = new Set(["complete", "awaiting_user_input"]);
+// What the chat keeps of the run's ending, whether or not its events are here.
+const keptEnd = computed(() => props.ending ?? props.kept ?? null);
+const withdrawn = computed(() => props.withdrawn || keptEnd.value?.agentWithdrawn === true);
+// `started` only opens the card; the path it names shows in the working line below. A run taken
+// back says so in its own line instead of its ending.
+const shownEvents = computed(() =>
+  props.events.filter(
+    (event) => event.kind !== "started" && !(withdrawn.value && RUN_ENDS.has(event.kind)),
+  ),
+);
+const progress = computed(() => runProgress(props.events));
+
+// Per event, whether an earlier one already showed the words it carries, so they show once.
+const wordsShownAt = computed<boolean[]>(() => {
+  const seen = new Set<string>();
+  return shownEvents.value.map((event) => {
+    const words = agentWords(event);
+    const shown = !!words && event.kind !== "thinking" && seen.has(words);
+    if (words) seen.add(words);
+    return shown;
+  });
+});
+const working = computed(() => workingLine(progress.value));
+
+// Show the fallback sentence at the bottom only when no shown event already carries those words.
+const shownFallback = computed<string | null>(() => {
+  const line = progress.value.fallback;
+  if (!line) return null;
+  const repeated = shownEvents.value.some((event) => {
+    if (agentWords(event) === line) return true;
+    if (event.kind !== "info" || isAgentEventHidden(event.kind, event.payload)) return false;
+    const p = event.payload ?? {};
+    return !("previous_status" in p) && typeof p.message === "string" && p.message.trim() === line;
+  });
+  return repeated ? null : line;
+});
 
 // Display HH:MM derived from the run's first event timestamp. Locale-
 // aware via Intl.DateTimeFormat — ``hour: "numeric"`` + ``minute: "2-digit"``
 // produces "10:23 AM" / "10:23" depending on the user's locale.
 const startedAt = computed<number>(() => {
-  if (props.events.length === 0) return Date.now();
+  if (props.events.length === 0) return props.ending?.createdAt ?? Date.now();
   return props.events[0].at;
 });
 
@@ -40,6 +120,172 @@ const startedAtLabel = computed<string>(() => {
     return "";
   }
 });
+
+// The run's end (its change staged, or a question back): its AI record, the model it was started
+// with, what it was given, and whether its change was accepted.
+const diffStore = useAiDiffStore();
+const completed = computed(() => {
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const { kind, payload } = props.events[i];
+    if (kind === "complete" || kind === "awaiting_user_input") return payload;
+  }
+  return null;
+});
+// A failed attempt is history once the proposal is ready. Keep the outcome and warnings visible.
+const entries = computed(() => {
+  const end = completed.value;
+  const settled =
+    !props.isRunning &&
+    !withdrawn.value &&
+    (Number(end?.op_count) > 0 || end?.stopped_early === true);
+  const items = shownEvents.value.map((event, index) => ({
+    event,
+    key: event.kind + "-" + index + "-" + event.at,
+    repeated: wordsShownAt.value[index],
+    detail: settled && !RUN_ENDS.has(event.kind) && event.kind !== "tool_call_warned",
+  }));
+  return { main: items.filter((item) => !item.detail), log: items.filter((item) => item.detail) };
+});
+
+// What became of the run's change: the mark the chat keeps with its ending, else an accept this session.
+const changeOf = (diffId: string | null): "accepted" | "rejected" | null => {
+  if (!diffId) return null;
+  const kept = keptEnd.value;
+  if (kept?.agentDiffId === diffId && kept.agentChange) return kept.agentChange;
+  return diffStore.acceptedDiffIds.includes(diffId) ? "accepted" : null;
+};
+const accepted = (diffId: string | null) =>
+  changeOf(diffId) === "accepted" ? ("accepted" as const) : null;
+// Where the answer to a question about the data shows: before the change is in the flow, and when
+// the step it ends on cannot be told (a run kept from before its change was marked).
+const ANSWER_PENDING = "Accept the change to see the answer.";
+const ANSWER_UNTOLD =
+  "If you accepted the change, right-click the last step it added, choose View Data and press Fetch Data.";
+const WITHDRAWN = "Taken back: answered in the chat instead.";
+const FLOW_CLOSED = "This flow is no longer open.";
+
+const runFlowId = computed<number | null>(() => {
+  const end = completed.value;
+  const endDiff = end?.diff_payload as { flow_id?: unknown } | null | undefined;
+  if (typeof endDiff?.flow_id === "number" && endDiff.flow_id > 0) return endDiff.flow_id;
+  if (typeof end?.flow_id === "number" && end.flow_id > 0) return end.flow_id;
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const fid = props.events[i].payload.flow_id;
+    if (typeof fid === "number" && fid > 0) return fid;
+  }
+  const keptId = keptEnd.value?.agentFlowId;
+  return typeof keptId === "number" && keptId > 0 ? keptId : null;
+});
+
+const runFlowLabel = computed<string>(() => {
+  const explicit = props.flowName?.trim();
+  if (explicit) return explicit;
+  const kept = keptEnd.value?.agentFlowName?.trim();
+  if (kept) return kept;
+  const sentName = frame.value?.sent?.sources?.find((s) => s.kind === "flow" && s.name)?.name;
+  if (sentName) return sentName;
+  return runFlowId.value !== null ? `Flow ${runFlowId.value}` : "";
+});
+
+// Whether this run's flow is the one on screen in the Designer.
+const onScreen = computed<boolean>(
+  () =>
+    props.designerFlowId != null &&
+    (runFlowId.value === null || runFlowId.value === props.designerFlowId),
+);
+const notOnScreen = computed<boolean>(
+  () => runFlowId.value !== null && props.designerFlowId !== runFlowId.value,
+);
+const canGoToFlow = computed<boolean>(
+  () => notOnScreen.value && props.flowOpen === true && !props.isRunning && !withdrawn.value,
+);
+const flowClosed = computed<boolean>(
+  () => notOnScreen.value && props.flowOpen === false && !props.isRunning && !withdrawn.value,
+);
+const goToFlow = (): void => {
+  if (runFlowId.value !== null) emit("open-flow", runFlowId.value);
+};
+
+const frame = computed(() => {
+  const kept = props.ending;
+  if (kept) {
+    return {
+      recordId: kept.recordId ?? null,
+      model: kept.answeredBy ?? null,
+      sent: kept.sent ?? null,
+      change: accepted(kept.agentDiffId ?? null),
+    };
+  }
+  const end = completed.value;
+  if (!end) return null;
+  const by = end.answered_by as { provider?: string | null; model?: string | null } | undefined;
+  return {
+    recordId: typeof end.record_id === "string" ? end.record_id : null,
+    model: by ? { provider: by.provider ?? null, model: by.model ?? null } : null,
+    sent: isSent(end.sent) ? end.sent : null,
+    change: accepted(typeof end.diff_id === "string" ? end.diff_id : null),
+  };
+});
+
+/**
+ * A question about the data whose steps the run staged: a line until its change is in the flow, then
+ * the step that holds the answer, which the Designer on that flow opens; nothing once the change was
+ * rejected. With its events gone the run reads its change and step from its kept ending, and a run
+ * kept from before those were stored says nothing, as it did.
+ */
+const answer = computed<{ line: string } | { step: number } | null>(() => {
+  if (!props.answersQuestion || withdrawn.value) return null;
+  const end = completed.value;
+  const kept = keptEnd.value;
+  const diffId = end
+    ? typeof end.diff_id === "string"
+      ? end.diff_id
+      : null
+    : (kept?.agentDiffId ?? null);
+  const staged = end ? typeof end.op_count === "number" && end.op_count > 0 : diffId !== null;
+  if (!staged || diffId === null) return null;
+  if (diffStore.currentDiff?.diff_id === diffId) return { line: ANSWER_PENDING };
+  const change = changeOf(diffId);
+  if (change === "rejected" || (!end && change === null)) return null;
+  const diff = end?.diff_payload as Partial<GraphDiffPayload> | null | undefined;
+  const keptStep = kept?.agentDiffId === diffId ? kept.agentAnswerStep : undefined;
+  const step =
+    change === "accepted"
+      ? (keptStep ?? answerStep(diff, diffStore.appliedNodeIds?.[diffId]))
+      : null;
+  if (step !== null && onScreen.value) return { step };
+  if (notOnScreen.value && props.flowOpen !== null) return null;
+  return { line: ANSWER_UNTOLD };
+});
+const answerLine = computed(() =>
+  answer.value && "line" in answer.value ? answer.value.line : "",
+);
+const answerStepId = computed(() =>
+  answer.value && "step" in answer.value ? answer.value.step : null,
+);
+const showAnswer = (): void => {
+  if (answerStepId.value !== null && !props.flowRunning) emit("show-answer", answerStepId.value);
+};
+
+/** Whether the run ended having staged nothing and asked nothing back, from its events or its kept
+ * ending. */
+const stagedNothing = computed<boolean>(() => {
+  if (props.isRunning || withdrawn.value) return false;
+  for (let i = props.events.length - 1; i >= 0; i -= 1) {
+    const { kind, payload } = props.events[i];
+    if (kind === "awaiting_user_input") return false;
+    if (kind !== "complete") continue;
+    const ops = typeof payload.op_count === "number" ? payload.op_count : 0;
+    const applied = Array.isArray(payload.applied) ? payload.applied.length : 0;
+    return ops === 0 && applied === 0 && typeof payload.diff_id !== "string";
+  }
+  const kept = props.ending;
+  return !!kept && !kept.agentDiffId && !endingAskedBack(kept);
+});
+// A question about the data whose run found no steps to add can still be answered from the tables.
+const offersTables = computed(
+  () => props.answersQuestion === true && props.canAskTables === true && stagedNothing.value,
+);
 
 const startedAtTooltip = computed<string>(() => {
   try {
@@ -63,26 +309,95 @@ const startedAtTooltip = computed<string>(() => {
       </span>
       <AiAvatar size="md" />
       <span class="ai-agent-run__role">Agent</span>
+      <span
+        v-if="notOnScreen && runFlowLabel"
+        class="ai-agent-run__flow"
+        data-testid="agent-run-flow"
+      >
+        on {{ runFlowLabel }}
+      </span>
       <span v-if="startedAtLabel" class="ai-agent-run__sep" aria-hidden="true">·</span>
       <span v-if="startedAtLabel" class="ai-agent-run__time" :title="startedAtTooltip">
         {{ startedAtLabel }}
       </span>
-      <!-- Right-aligned quiet text link flips between "Show details" /
-           "Hide details" via CSS [open] selector so the affordance is
-           always explicit. aria-hidden because the chevron + native
-           <summary> already announce the toggle to screen readers. -->
-      <span class="ai-agent-run__toggle-hint" aria-hidden="true" />
     </summary>
-    <div class="ai-agent-run__body">
+    <AiResultFrame
+      class="ai-agent-run__body"
+      compact
+      :details-label="entries.log.length ? 'Build details' : undefined"
+      :state="frame ? 'done' : 'waiting'"
+      waiting-text=""
+      :record-id="frame?.recordId ?? null"
+      :model="frame?.model ?? null"
+      :sent="frame?.sent ?? null"
+      :change="frame?.change ?? null"
+      testid="agent-run"
+    >
       <AiAgentEvent
-        v-for="(event, idx) in events"
-        :key="`${event.kind}-${idx}-${event.at}`"
-        :event="event"
+        v-for="item in entries.main"
+        :key="item.key"
+        :event="item.event"
+        :words-shown="item.repeated"
       />
+      <template v-if="entries.log.length" #meta>
+        <AiAgentEvent
+          v-for="item in entries.log"
+          :key="item.key"
+          :event="item.event"
+          :words-shown="item.repeated"
+        />
+      </template>
       <div v-if="props.isRunning" class="ai-agent-run__thinking">
         <AiThinkingDots label="Agent is thinking" />
+        <span class="ai-agent-run__working" data-testid="agent-run-working">{{ working }}</span>
       </div>
-    </div>
+      <p v-else-if="shownFallback" class="ai-agent-run__fallback" data-testid="agent-run-fallback">
+        {{ shownFallback }}
+      </p>
+      <p v-if="withdrawn" class="ai-agent-run__hint" data-testid="agent-run-withdrawn">
+        {{ WITHDRAWN }}
+      </p>
+      <p v-if="answerLine" class="ai-agent-run__hint" data-testid="agent-run-answer-hint">
+        {{ answerLine }}
+      </p>
+      <button
+        v-if="answerStepId !== null"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-show-answer"
+        :disabled="props.flowRunning"
+        :title="
+          props.flowRunning
+            ? 'The flow is running. Try again when it is done.'
+            : 'Opens the step that holds the answer and fetches its rows.'
+        "
+        @click="showAnswer"
+      >
+        Show the answer
+      </button>
+      <button
+        v-if="canGoToFlow"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-go-to-flow"
+        @click="goToFlow"
+      >
+        Go to the flow
+      </button>
+      <p v-else-if="flowClosed" class="ai-agent-run__hint" data-testid="agent-run-flow-closed">
+        {{ FLOW_CLOSED }}
+      </p>
+      <button
+        v-if="offersTables"
+        type="button"
+        class="ai-agent-run__answer"
+        data-testid="agent-run-ask-tables"
+        title="Finds the tables that answer this question, this flow's first, and answers it in the chat."
+        @click="emit('ask-tables')"
+      >
+        Answer from the tables instead
+      </button>
+    </AiResultFrame>
   </details>
 </template>
 
@@ -150,35 +465,21 @@ const startedAtTooltip = computed<string>(() => {
   background-color: var(--color-background-secondary, #f8f9fa);
 }
 
-/* Quiet right-aligned text link, no border / pill. CSS ::before flips
-   the text via the [open] selector on the parent <details>. */
-.ai-agent-run__toggle-hint {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--color-text-tertiary, #a0aec0);
-  line-height: 1;
-  transition: color var(--transition-fast, 120ms ease);
-}
-
-.ai-agent-run__header:hover .ai-agent-run__toggle-hint {
-  color: var(--color-text-secondary, #4a5568);
-  text-decoration: underline;
-}
-
-.ai-agent-run > .ai-agent-run__header > .ai-agent-run__toggle-hint::before {
-  content: "Show details";
-}
-
-.ai-agent-run[open] > .ai-agent-run__header > .ai-agent-run__toggle-hint::before {
-  content: "Hide details";
-}
-
 .ai-agent-run__role {
   font-size: 11px;
   font-weight: 600;
   color: var(--color-text-secondary, #4a5568);
   line-height: 1;
+}
+
+.ai-agent-run__flow {
+  font-size: 11px;
+  color: var(--color-text-tertiary, #718096);
+  line-height: 1;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-agent-run__sep {
@@ -205,7 +506,48 @@ const startedAtTooltip = computed<string>(() => {
    slightly inset from the event-list so it reads as a footer of the
    card rather than another event row. */
 .ai-agent-run__thinking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 12px 2px;
   margin-top: 2px;
+}
+
+.ai-agent-run__working,
+.ai-agent-run__fallback {
+  font-size: 12px;
+  color: var(--color-text-secondary, #4a5568);
+}
+
+.ai-agent-run__fallback {
+  margin: 0;
+}
+
+.ai-agent-run__hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary, #4a5568);
+}
+
+.ai-agent-run__answer {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-accent, #7c3aed);
+  border-radius: 6px;
+  background-color: var(--color-background-primary, #ffffff);
+  color: var(--color-accent, #7c3aed);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ai-agent-run__answer:hover:not(:disabled) {
+  background-color: var(--color-background-secondary, #f8f9fa);
+}
+
+.ai-agent-run__answer:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

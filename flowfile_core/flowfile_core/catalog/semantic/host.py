@@ -8,6 +8,9 @@ The catalog hooks run after the catalog change is committed (a glosslayer write 
 uncommitted SQLite write waits for the lock and fails) and never inside ``apply_transaction``; ``sync()`` reconciles
 whatever a hook missed, except renames, which a pull sync can only see as drop + add, so a failed rename is an error.
 
+Building the ledger registers Flowfile's own kind of fact, a table's or a column's facts (``notes``), so every process
+that proposes through it knows the kind.
+
 Every ``glosslayer`` / ``glosslayer_flowfile`` import is function-local, so core imports without them.
 """
 
@@ -21,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flowfile_core.auth import sharing
+from flowfile_core.catalog.semantic import notes
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +95,7 @@ def _build(sharing_on: bool) -> _Host:
 
     from flowfile_core.database.connection import engine
 
+    notes.register()
     gloss = Gloss(SQLStore(engine), policy=policy_for(sharing=sharing_on))
     catalog = FlowfileCatalog(service=_CatalogPort(), name=CATALOG_NAME, complete=True)
     return _Host(gloss=gloss, catalog=catalog, embedded=Embedded(gloss, catalog), sharing=sharing_on)

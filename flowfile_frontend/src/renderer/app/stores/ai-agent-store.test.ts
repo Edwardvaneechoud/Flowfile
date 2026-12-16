@@ -8,6 +8,7 @@
 
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick, reactive } from "vue";
 
 import type { PersistedAgentState } from "./ai-agent-store-persistence";
 
@@ -59,6 +60,10 @@ const mockSymbols = vi.hoisted(() => {
     persistAgentState: vi.fn(),
     clearPersistedAgentState: vi.fn(),
     emptyHydrated,
+    // The one "AI is off" flag, which the store sets on a 503, and the person's data switch.
+    aiSettings: { aiDisabled: false, sendsData: true },
+    // Where a run's ending goes to outlive its events: the chat trail.
+    keepAgentEnding: vi.fn(),
   };
 });
 
@@ -91,31 +96,37 @@ vi.mock("./editor-store", () => ({
   }),
 }));
 
+vi.mock("./ai-settings-store", () => ({
+  useAiSettingsStore: () => mockSymbols.aiSettings,
+}));
+
+vi.mock("./ai-store", () => ({
+  useAiStore: () => ({ keepAgentEnding: mockSymbols.keepAgentEnding }),
+}));
+
+vi.mock("./aiStorageOwner", () => ({ aiStorageOwner: () => undefined }));
+
 vi.mock("./ai-agent-store-persistence", () => ({
   loadPersistedAgentState: mockSymbols.loadPersistedAgentState,
   persistAgentState: mockSymbols.persistAgentState,
   clearPersistedAgentState: mockSymbols.clearPersistedAgentState,
 }));
 
-// `start()` reads canvas selection via
-// `useFlowStore().vueFlowInstance`. Tests drive that read by mutating
-// ``flowStoreState.vueFlowInstance``; the default of ``null`` mirrors
-// the unmounted-canvas case (start() should resolve
-// ``selected_node_ids`` to ``null`` when no instance is available).
+// A canvas with a selection, which `start()` must not read.
 type FakeSelectedNodeRef = { id: string; data?: { id?: number | string } };
 type FakeVueFlowInstance = {
   getSelectedNodes: { value: FakeSelectedNodeRef[] };
 };
-const flowStoreState: { vueFlowInstance: FakeVueFlowInstance | null } = {
-  vueFlowInstance: null,
-};
+const flowStoreState = vi.hoisted(() => ({
+  vueFlowInstance: null as FakeVueFlowInstance | null,
+  flowId: undefined as number | undefined,
+  requestReload: vi.fn(),
+  requestLayoutReset: vi.fn(),
+}));
+const reactiveFlowStore = reactive(flowStoreState);
 
 vi.mock("./flow-store", () => ({
-  useFlowStore: () => ({
-    get vueFlowInstance() {
-      return flowStoreState.vueFlowInstance;
-    },
-  }),
+  useFlowStore: () => reactiveFlowStore,
 }));
 
 import { useAiAgentStore } from "./ai-agent-store";
@@ -135,9 +146,15 @@ beforeEach(() => {
   mockSymbols.loadPersistedAgentState.mockImplementation(() => mockSymbols.emptyHydrated());
   mockSymbols.persistAgentState.mockReset();
   mockSymbols.clearPersistedAgentState.mockReset();
+  mockSymbols.aiSettings.aiDisabled = false;
+  mockSymbols.aiSettings.sendsData = true;
   // Reset the flow-store mock so a prior test's selection doesn't
   // leak into the next case.
-  flowStoreState.vueFlowInstance = null;
+  reactiveFlowStore.vueFlowInstance = null;
+  reactiveFlowStore.flowId = undefined;
+  reactiveFlowStore.requestReload.mockReset();
+  reactiveFlowStore.requestLayoutReset.mockReset();
+  mockSymbols.keepAgentEnding.mockReset();
 });
 
 afterEach(() => {
@@ -184,6 +201,56 @@ describe("useAiAgentStore - start", () => {
     expect(mockSymbols.editorStoreOpenAiDrawer).toHaveBeenCalled();
   });
 
+  it("keeps a run's ending in the trail of the flow it ran on, not the one shown", async () => {
+    flowStoreState.flowId = 4;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onComplete?.({ session_id: "s-1", diff_id: "d-1" });
+    });
+
+    await useAiAgentStore().start({ ...startBody(), flow_id: 7 });
+    await vi.dynamicImportSettled();
+
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+      7,
+      expect.any(Number),
+      expect.anything(),
+    );
+  });
+
+  it("keeps a run's ending in its flow's chat trail, so what it was given outlives its events", async () => {
+    flowStoreState.flowId = 4;
+    const sent = {
+      level: "structure",
+      sources: [
+        {
+          name: "Daily",
+          kind: "flow",
+          columns: 2,
+          rows_sampled: 0,
+          columns_kept_back: 0,
+          open: true,
+        },
+      ],
+      facts: {},
+      calls: ["agent_complex"],
+    };
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onComplete?.({ session_id: "s-1", diff_id: "d-1", record_id: "r-1", sent });
+    });
+
+    const store = useAiAgentStore();
+    await store.start({ ...startBody(), flow_id: 4 });
+    await vi.dynamicImportSettled();
+
+    const ended = store.events.find((e) => e.kind === "complete");
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledTimes(1);
+    expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+      4,
+      ended?.at,
+      expect.objectContaining({ record_id: "r-1", diff_id: "d-1", sent }),
+    );
+  });
+
   it("captures drift_detected and freezes status at paused_drift", async () => {
     const drift = {
       missing_node_ids: [1],
@@ -228,7 +295,7 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start(startBody());
 
-    expect(store.aiDisabled).toBe(true);
+    expect(mockSymbols.aiSettings.aiDisabled).toBe(true);
     expect(store.status).toBe("failed");
   });
 
@@ -248,8 +315,7 @@ describe("useAiAgentStore - start", () => {
     expect(store.error).toBe(null);
   });
 
-  // Selection auto-attach on start.
-  it("auto-attaches canvas selection to selected_node_ids when omitted", async () => {
+  it("sends only the nodes its caller names, never the canvas selection", async () => {
     flowStoreState.vueFlowInstance = {
       getSelectedNodes: {
         value: [
@@ -273,7 +339,7 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start(startBody());
 
-    expect(capturedBody?.selected_node_ids).toEqual([2, 3]);
+    expect(capturedBody?.selected_node_ids).toBeUndefined();
   });
 
   it("preserves an explicit selected_node_ids on the body (caller override)", async () => {
@@ -295,28 +361,8 @@ describe("useAiAgentStore - start", () => {
     const store = useAiAgentStore();
     await store.start({ ...startBody(), selected_node_ids: [42] });
 
-    // Caller's explicit value wins over the canvas read.
+    // The caller's value is sent as given.
     expect(capturedBody?.selected_node_ids).toEqual([42]);
-  });
-
-  it("sends null selected_node_ids when no canvas instance is mounted", async () => {
-    flowStoreState.vueFlowInstance = null;
-    let capturedBody: { selected_node_ids?: number[] | null } | undefined;
-    mockSymbols.streamAgentSession.mockImplementation(async (body, handlers) => {
-      capturedBody = body;
-      handlers.onComplete?.({
-        session_id: "s-1",
-        diff_id: null,
-        op_count: 0,
-        rationale: null,
-        diff_payload: null,
-      });
-    });
-
-    const store = useAiAgentStore();
-    await store.start(startBody());
-
-    expect(capturedBody?.selected_node_ids).toBeNull();
   });
 });
 
@@ -339,6 +385,8 @@ describe("useAiAgentStore - resume", () => {
       "s-9",
       expect.any(Object),
       expect.any(Object),
+      undefined,
+      true,
     );
     expect(store.status).toBe("completed");
   });
@@ -633,6 +681,24 @@ const _baseAgentSession = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("useAiAgentStore - reattach", () => {
+  it.each(["completed", "awaiting_user_input"])(
+    "resumes a %s session only for the same flow and execution policy",
+    async (status) => {
+      const store = useAiAgentStore();
+      mockSymbols.getAgentSession.mockResolvedValueOnce(
+        _baseAgentSession({ status, surface: "agent_live" }),
+      );
+      await store.refreshState("sess-reattach");
+      expect(store.sessionForFollowup(1, "agent_live")).toBe("sess-reattach");
+      expect(store.sessionForFollowup(1, "agent_staged")).toBeNull();
+      expect(store.sessionForFollowup(2, "agent_live")).toBeNull();
+      store.currentSurface = "agent_staged";
+      expect(store.sessionForFollowup(1, "agent_live")).toBeNull();
+      store.currentSurface = null;
+      expect(store.sessionForFollowup(1, "agent_staged")).toBeNull();
+    },
+  );
+
   it("no-ops when currentSessionId is null", async () => {
     const store = useAiAgentStore();
     expect(store.currentSessionId).toBeNull();
@@ -810,11 +876,12 @@ describe("useAiAgentStore - followup re-entry", () => {
       action: "rejected_diff",
       message: "use the read node directly",
       rejected_diff_id: "diff-old",
+      send_values: true,
     });
     expect(store.status).toBe("completed");
   });
 
-  it("resumeAfterMessage calls streamAgentFollowup with user_message payload", async () => {
+  it("resumeAfterMessage sends the user_message and the data switch as it is now", async () => {
     mockSymbols.streamAgentFollowup.mockImplementation(async (_sid, _body, handlers) => {
       handlers.onComplete?.({
         session_id: "sess-m",
@@ -826,13 +893,21 @@ describe("useAiAgentStore - followup re-entry", () => {
     });
 
     const store = useAiAgentStore();
-    await store.resumeAfterMessage("sess-m", "filter on region");
+    // The run started with the switch on; the person turned it off before this turn.
+    mockSymbols.aiSettings.sendsData = false;
+    await store.resumeAfterMessage("sess-m", "filter on region", {
+      selected_node_ids: [4],
+      table_ids: [9],
+    });
 
     const [sid, body] = mockSymbols.streamAgentFollowup.mock.calls[0];
     expect(sid).toBe("sess-m");
     expect(body).toEqual({
       action: "user_message",
       message: "filter on region",
+      selected_node_ids: [4],
+      table_ids: [9],
+      send_values: false,
     });
     expect(store.status).toBe("completed");
   });
@@ -905,7 +980,7 @@ describe("useAiAgentStore - followup re-entry", () => {
     const store = useAiAgentStore();
     await store.resumeAfterMessage("sess-x", "hi");
 
-    expect(store.aiDisabled).toBe(true);
+    expect(mockSymbols.aiSettings.aiDisabled).toBe(true);
     expect(store.status).toBe("failed");
   });
 });
@@ -978,5 +1053,121 @@ describe("useAiAgentStore - clearLastResultDiffPayload", () => {
     expect(store.lastResult!.diff_id).toBe("d-keep");
     expect(store.lastResult!.op_count).toBe(3);
     expect(store.lastResult!.rationale).toBe("rationale stays");
+  });
+});
+
+describe("useAiAgentStore - runs belong to the conversation, not the active flow tab", () => {
+  it("does not swap state or abort an in-flight run when flowStore.flowId changes", async () => {
+    reactiveFlowStore.flowId = 1;
+    let release!: () => void;
+    let seenSignal: AbortSignal | undefined;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers, signal) => {
+      seenSignal = signal;
+      handlers.onStarted?.({ session_id: "sess-stay", path: "staged" });
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      handlers.onComplete?.({
+        session_id: "sess-stay",
+        diff_id: "d-stay",
+        op_count: 1,
+        rationale: "done on flow 1",
+        diff_payload: { diff_id: "d-stay", flow_id: 1, additions: [] },
+      });
+    });
+
+    const store = useAiAgentStore();
+    const pending = store.start({ ...startBody(), flow_id: 1 });
+    await Promise.resolve();
+    expect(store.status).toBe("running");
+    expect(store.runFlowId).toBe(1);
+
+    // User switches to another flow tab (and even closes / leaves the Designer) while the run streams.
+    reactiveFlowStore.flowId = 2;
+    await nextTick();
+    reactiveFlowStore.flowId = -1;
+    await nextTick();
+
+    expect(seenSignal?.aborted).toBe(false);
+    expect(store.status).toBe("running");
+    expect(store.runFlowId).toBe(1);
+    expect(store.events.some((e) => e.kind === "started")).toBe(true);
+
+    release();
+    await pending;
+
+    expect(store.status).toBe("completed");
+    expect(store.runFlowId).toBe(1);
+    expect(store.events.some((e) => e.kind === "complete" && e.payload.flow_id === 1)).toBe(true);
+    // Ending is recorded with the run's own flow id (1), never the switched-to flow.
+    await vi.waitFor(() => {
+      expect(mockSymbols.keepAgentEnding).toHaveBeenCalledWith(
+        1,
+        expect.any(Number),
+        expect.objectContaining({ diff_id: "d-stay", flow_id: 1 }),
+      );
+    });
+  });
+
+  it("reloads and resets the canvas only when the run's flow is the one on screen", async () => {
+    reactiveFlowStore.flowId = 1;
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onToolCallApplied?.({
+        id: "t1",
+        name: "flowfile.graph.add_filter",
+        node_id: 3,
+        node_type: "filter",
+      });
+      // Switch away to flow 2 before completion.
+      reactiveFlowStore.flowId = 2;
+      await nextTick();
+      handlers.onComplete?.({
+        session_id: "sess-live",
+        diff_id: null,
+        op_count: 0,
+        rationale: "applied live",
+        diff_payload: null,
+      });
+    });
+
+    const store = useAiAgentStore();
+    await store.start({ ...startBody(), flow_id: 1, surface: "agent_live" });
+    await nextTick();
+
+    // Reloaded once while flow 1 was on screen; NOT reloaded on complete after switching to flow 2.
+    expect(reactiveFlowStore.requestReload).toHaveBeenCalledTimes(1);
+
+    // Accepting layout reorganize while viewing flow 2 must NOT touch flow 2's canvas.
+    store.acceptLayoutReorganize();
+    expect(reactiveFlowStore.requestLayoutReset).not.toHaveBeenCalled();
+
+    // Switching back to flow 1 allows layout reorganize on flow 1.
+    reactiveFlowStore.flowId = 1;
+    store.liveLayoutPromptVisible = true;
+    store.acceptLayoutReorganize();
+    expect(reactiveFlowStore.requestLayoutReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("rekeyFlow moves runFlowId, event flow ids, and lastResult diff flow id", async () => {
+    mockSymbols.streamAgentSession.mockImplementation(async (_body, handlers) => {
+      handlers.onStarted?.({ session_id: "sess-rk", path: "staged" });
+      handlers.onComplete?.({
+        session_id: "sess-rk",
+        diff_id: "d-rk",
+        op_count: 1,
+        rationale: "staged",
+        diff_payload: { diff_id: "d-rk", flow_id: 10, additions: [] },
+      });
+    });
+
+    const store = useAiAgentStore();
+    await store.start({ ...startBody(), flow_id: 10 });
+    expect(store.runFlowId).toBe(10);
+
+    store.rekeyFlow(10, 55);
+
+    expect(store.runFlowId).toBe(55);
+    expect(store.events.every((e) => e.payload.flow_id === 55)).toBe(true);
+    expect((store.lastResult?.diff_payload as { flow_id?: number })?.flow_id).toBe(55);
   });
 });

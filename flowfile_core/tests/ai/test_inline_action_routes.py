@@ -23,7 +23,7 @@ Cases:
 * ``test_inline_action_unknown_provider_returns_404`` — bogus
   ``provider`` → 404 with the supported-list detail (matches /).
 * ``test_inline_action_unconfigured_returns_409`` — no BYOK row + no
-  env var → 409 with the ``ProviderNotConfiguredError`` message.
+  env var → 409 ``AI_NOT_SET_UP``.
 * ``test_inline_action_disabled_returns_503`` — flipping
   ``FEATURE_FLAG_AI`` off short-circuits at's gate.
 * ``test_inline_action_validates_required_fields`` — request validation
@@ -48,6 +48,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import call
 from flowfile_core.ai import inline_action_routes as inline_action_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import StreamChunk
@@ -90,8 +91,8 @@ class FakeProvider:
         self.supports_tools = True
         self.supports_streaming = True
 
-    def stream(self, **kwargs: Any) -> AsyncIterator[StreamChunk]:
-        self.last_call_kwargs = kwargs
+    def stream(self, messages: Any, **kwargs: Any) -> AsyncIterator[StreamChunk]:
+        self.last_call_kwargs = {"messages": messages, **kwargs}
 
         async def _gen() -> AsyncIterator[StreamChunk]:
             for chunk in self.chunks:
@@ -107,7 +108,7 @@ def patch_get_configured_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[F
     def _factory(*_args: Any, **_kwargs: Any) -> FakeProvider:
         return fake
 
-    monkeypatch.setattr(inline_action_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(inline_action_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -259,7 +260,7 @@ def test_inline_action_emits_provider_chunks(
     body = response.text
     assert 'event: chunk\ndata: {"content_delta": "This node "}' in body
     assert 'event: chunk\ndata: {"content_delta": "filters EU rows."}' in body
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in body
+    assert 'event: done\ndata: {"finish_reason": "stop"' in body
 
     captured = patch_get_configured_provider.last_call_kwargs["messages"]
     assert len(captured) == 2
@@ -431,7 +432,7 @@ def test_inline_action_unconfigured_returns_409(
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(inline_action_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/inline_action",
@@ -443,7 +444,7 @@ def test_inline_action_unconfigured_returns_409(
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 # 9. Feature flag off → 503
@@ -486,9 +487,8 @@ def test_inline_action_disabled_returns_503(
         ("flow_id", {"node_id": 2, "action": "explain", "provider": "anthropic"}),
         ("node_id", {"flow_id": _FILTER_FLOW_ID, "action": "explain", "provider": "anthropic"}),
         ("action", {"flow_id": _FILTER_FLOW_ID, "node_id": 2, "provider": "anthropic"}),
-        ("provider", {"flow_id": _FILTER_FLOW_ID, "node_id": 2, "action": "explain"}),
     ],
-    ids=["missing_flow_id", "missing_node_id", "missing_action", "missing_provider"],
+    ids=["missing_flow_id", "missing_node_id", "missing_action"],
 )
 def test_inline_action_validates_required_fields(
     authed_client: TestClient, missing_field: str, payload: dict[str, Any]
@@ -625,6 +625,7 @@ def test_inline_action_local_provider_takes_on_device_prompt(
     """``provider="local"`` renders the on-device assist suffix (no
     agent-mode footer a small model would parrot, one-line node
     reference); every other provider keeps the cloud prompt verbatim."""
+    patch_get_configured_provider.name = provider
     response = authed_client.post(
         "/ai/inline_action",
         json={"flow_id": _FILTER_FLOW_ID, "node_id": 2, "action": "explain", "provider": provider},

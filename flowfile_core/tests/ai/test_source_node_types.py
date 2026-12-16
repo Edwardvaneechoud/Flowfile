@@ -9,7 +9,7 @@ node it cannot add), and the static prompt files can't silently drift.
 from __future__ import annotations
 
 from flowfile_core.ai.context.builder import _PROMPTS_DIR
-from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+from flowfile_core.ai.node_policy import REFUSED_TYPES
 from flowfile_core.ai.tools.classification import _NODE_CLASS_MAP
 from flowfile_core.configs.node_store.nodes import get_source_node_types
 from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
@@ -46,7 +46,7 @@ def test_get_source_node_types_matches_registry():
 
 def test_source_nodes_are_ai_creatable():
     """Every source mentioned to the LLM must be a node the AI can actually add."""
-    creatable = set(NODE_TYPE_TO_SETTINGS_CLASS) - set(AGENT_BLOCKED_NODE_TYPES)
+    creatable = set(NODE_TYPE_TO_SETTINGS_CLASS) - set(REFUSED_TYPES)
     not_creatable = set(get_source_node_types()) - creatable
     assert not not_creatable, (
         f"source nodes not AI-creatable: {sorted(not_creatable)} — either expose them "

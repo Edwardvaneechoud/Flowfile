@@ -135,3 +135,32 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* A table's or a column's note for the AI: a quiet line under its description. */
+.ai-note {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.ai-note-label {
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.ai-note-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-note :deep(.inline-display) {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+  white-space: pre-line;
+}
+
+.ai-note :deep(.inline-display.empty) {
+  color: var(--color-text-muted);
+}

@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref } from "vue";
-import { useAiStore } from "../stores/ai-store";
+import { useAiSettingsStore } from "../stores/ai-settings-store";
 import {
   fetchLocalModelStatus,
   streamLocalModelInstall,
@@ -27,8 +27,8 @@ interface InstallOptions {
 
 /** Install, progress and re-attach logic for the on-device model, writing through the AI store. */
 export function useLocalModelInstall(onInstalled: () => void, options: InstallOptions = {}) {
-  const aiStore = useAiStore();
-  const status = computed(() => aiStore.localModelStatus);
+  const aiSettings = useAiSettingsStore();
+  const status = computed(() => aiSettings.localModelStatus);
   const loading = ref(false);
   const installing = ref(false);
   const installPhase = ref("");
@@ -92,7 +92,7 @@ export function useLocalModelInstall(onInstalled: () => void, options: InstallOp
         pollTimer = setTimeout(poll, INSTALL_POLL_MS);
         return;
       }
-      aiStore.applyLocalModelStatus(latest);
+      aiSettings.applyLocalModelStatus(latest);
       if (latest.install?.active) {
         applyProgress(latest);
         pollTimer = setTimeout(poll, INSTALL_POLL_MS);
@@ -108,10 +108,10 @@ export function useLocalModelInstall(onInstalled: () => void, options: InstallOp
     loading.value = true;
     try {
       const st = await fetchLocalModelStatus();
-      aiStore.applyLocalModelStatus(st);
+      aiSettings.applyLocalModelStatus(st);
       attach(st);
     } catch {
-      aiStore.applyLocalModelStatus(null);
+      aiSettings.applyLocalModelStatus(null);
     } finally {
       loading.value = false;
     }
@@ -150,7 +150,7 @@ export function useLocalModelInstall(onInstalled: () => void, options: InstallOp
     }
     try {
       if (options.refresh) await options.refresh();
-      else aiStore.applyLocalModelStatus(await fetchLocalModelStatus());
+      else aiSettings.applyLocalModelStatus(await fetchLocalModelStatus());
     } catch {
       /* the stream result below still decides success */
     }

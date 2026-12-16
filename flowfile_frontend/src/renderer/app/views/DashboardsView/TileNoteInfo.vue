@@ -36,7 +36,7 @@
       @pointerleave="onPointerLeave"
       @focusout="onFocusOut"
     >
-      <TileNoteBody :markdown="note" />
+      <TileNoteBody :markdown="note" :model-written="modelWritten" />
     </div>
   </el-popover>
 </template>
@@ -56,6 +56,8 @@ const props = defineProps<{
   note: string;
   /** The tile's title, for the button's accessible name. */
   label?: string;
+  /** The AI builder wrote the note and no person has edited it since. */
+  modelWritten?: boolean;
 }>();
 
 const noteId = `tile-note-${Math.random().toString(36).slice(2, 10)}`;

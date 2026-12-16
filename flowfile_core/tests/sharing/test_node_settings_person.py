@@ -17,7 +17,6 @@ from pydantic import BaseModel
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import diff as ai_diff
 from flowfile_core.configs import node_store
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.handler import FlowfileHandler
@@ -94,14 +93,6 @@ def flow_id(bob, users):
     flow_file_handler.get_flow(created.json()).flow_settings.execution_location = "local"
     yield created.json()
     flow_file_handler.delete_flow(created.json())
-
-
-@pytest.fixture
-def ai_enabled():
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
-    yield
-    FEATURE_FLAG_AI.set(original)
 
 
 @pytest.fixture
@@ -189,7 +180,7 @@ def _custom_node(client, flow_id, path, user_id):
 def _staged(client, flow_id, node_type: str, settings: dict):
     payload = {"node_type": node_type, "settings": settings, "insertion_context": {}}
     entry = {"tool_name": ai_diff._ADD_PREFIX + node_type, "staged_node_payload": payload}
-    staged = client.post("/ai/diff/stage", json={"session_id": "person", "flow_id": flow_id, "staged_results": [entry]})
+    staged = client.post("/ai/diff/stage", json={"session_id": "person-session", "flow_id": flow_id, "staged_results": [entry]})
     assert staged.status_code == 200, staged.text
     return client.post(f"/ai/diff/{staged.json()['diff_id']}/accept", json={"flow_id": flow_id})
 

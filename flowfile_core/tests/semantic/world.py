@@ -154,11 +154,11 @@ def drop_world(world: World) -> None:
 
 def reset_process_state() -> None:
     """What the semantic code keeps per process: the last sync, the known values and the Suggest runs."""
-    from flowfile_core.ai import chart_profile, semantic_routes
+    from flowfile_core.ai import chart_profile, semantic_ask_service
 
     service._last_sync = 0.0
     chart_profile.clear_cache()
-    semantic_routes._known_cache.clear()
+    semantic_ask_service._known_cache.clear()
     with activity._lock:
         activity._running.clear()
         activity._last.clear()

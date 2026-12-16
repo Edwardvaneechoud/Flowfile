@@ -847,6 +847,63 @@ output_df = input_df.filter(pl.col("name").str.contains("e"
     assert "syntax" in str(excinfo.value).lower(), "Expected error about syntax"
 
 
+CANNOT_RUN = [
+    ("lf = lf.with_columns(pl.col('a'))\nreturn lf", 1, "`lf` is read before the code assigns it"),
+    ("lf.with_columns(pl.col('a'))\nreturn lf", 1, "`lf` is not defined: its input is `input_df`"),
+    ("col = col('a')\noutput_df = input_df.select(col)", 1, "`col` is read before the code assigns it"),
+    ("count += 1\noutput_df = input_df.head(count)", 1, "`count` is read before the code assigns it"),
+    ("df = input_df.filter(pl.col('a') > 1)\ndf.select('a')", 1, "never assigns `output_df`"),
+    ("output_df = input_df.join(input_df_2, on='a')", 2, "its inputs are `input_df_1` and `input_df_2`"),
+    ("output_df = input_df_1.select('a')", 1, "`input_df_1` is not defined"),
+    ("output_df = input_df.select('a')", 0, "the node has no input"),
+    ("def transform(df):\n    return df.select(sum([1]))", 1, "`sum` is not defined"),
+    ("def transform(df):\n    out = out.select('a')\n    return out", 1, "`out` is read before the code assigns it"),
+    ("def transform(a, b):\n    return a.join(b, on='k')", 1, "takes 2 frames but the node has 1 input"),
+    ("def transform(df):\n    df.select('a')", None, "returns nothing"),
+]
+
+CAN_RUN = [
+    ("output_df = input_df.with_columns(pl.col('amount').cast(pl.Float64))", 1),
+    ("input_df.filter(pl.col('a') > 1)", 1),
+    ("df = input_df.filter(pl.col('a') > 1)\nreturn df", 1),
+    ("lf = input_df\nlf = lf.with_columns(pl.col('a'))\noutput_df = lf", 1),
+    ("output_df = input_df_1.join(input_df_2, on='a')", 2),
+    ("output_df = input_df_1.join(input_df_2, on='a')", None),
+    ("output_df = pl.LazyFrame({'a': [1]})", 0),
+    ("def transform(a, b):\n    return a.join(b, on='k')", None),
+    ("def transform(input_df: pl.LazyFrame) -> pl.LazyFrame:\n    return input_df", 1),
+    ("try:\n    output_df = input_df.select('a')\nexcept Exception:\n    output_df = input_df", 1),
+    ("output_df = input_df.with_columns([pl.col(c).cast(Float64) for c in ['a', 'b']])", 1),
+    ("output_df = input_df.select([c for c in ['a']])\nc = 1", 1),
+    ("output_df = input_df.map_rows(lambda col: col)\nx = col('a')", 1),
+    ("if True:\n    df = input_df\noutput_df = df", 1),
+    ("total = 0\ntotal += 1\noutput_df = input_df.head(total)", 1),
+    ("output_df = input_df.select(pl.col('no_such_column'))", 1),
+    ("output_df = input_df.filter(pl.col('a') >", 1),
+]
+
+
+@pytest.mark.parametrize(("code", "num_inputs", "says"), CANNOT_RUN)
+def test_contract_error_names_what_fails_for_certain(code, num_inputs, says):
+    assert says in polars_code_parser.contract_error(code, num_inputs)
+
+
+@pytest.mark.parametrize(("code", "num_inputs"), CAN_RUN)
+def test_contract_error_never_refuses_on_a_guess(code, num_inputs):
+    """Order and scope of assignments, a name only an ``except`` clause reads, a column name and code that does not
+    parse are none of its business."""
+    assert polars_code_parser.contract_error(code, num_inputs) is None
+
+
+@pytest.mark.parametrize(("code", "num_inputs", "says"), [case for case in CANNOT_RUN if case[1] is not None])
+def test_what_contract_error_refuses_does_fail_when_run(code, num_inputs, says):
+    """Each refusal is checked against the node itself: the same code raises when it is built or run."""
+    frames = [pl.LazyFrame({"a": [1], "k": [1]}) for _ in range(num_inputs)]
+    with pytest.raises(Exception):  # noqa: B017
+        result = polars_code_parser.get_executable(code, num_inputs)(*frames)
+        result.collect() if isinstance(result, pl.LazyFrame) else result
+
+
 def test_remove_comments_and_docstrings():
     test_cases = [
         (
@@ -1318,3 +1375,68 @@ def test_select_stale_rename_does_not_count_as_duplicate():
         renames=[transform_schema.SelectInput("gone", "b"), transform_schema.SelectInput("a")]
     )
     assert sorted(df.do_select(select_inputs, keep_missing=True).columns) == ["a", "b"]
+
+
+def test_polars_code_unknown_column_warnings_names_missing_and_nearest():
+    cols = ["Invoice/Item Number", "Date", "Sale (Dollars)", "Bottles Sold"]
+
+    warnings = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.with_columns(pl.col("~Sale ?Dollars?").str.replace_all(r"[^0-9.]", ""))',
+        cols,
+    )
+    assert len(warnings) == 1
+    assert "~Sale ?Dollars?" in warnings[0]
+    assert "Sale (Dollars)" in warnings[0]
+
+    bare_col = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.select(col("date"))',
+        cols,
+    )
+    assert len(bare_col) == 1
+    assert '"date"' in bare_col[0]
+    assert '"Date"' in bare_col[0]
+
+
+def test_polars_code_unknown_column_warnings_skips_selectors_and_created_columns():
+    cols = ["Date", "Sale (Dollars)"]
+
+    assert (
+        polars_code_parser.unknown_column_warnings(
+            """
+        df = input_df.with_columns(
+            pl.col("Date").str.to_date("%m/%d/%Y").alias("parsed_date"),
+            cleaned=pl.col("Sale (Dollars)").cast(pl.Float64, strict=False),
+        )
+        output_df = df.filter(pl.col("parsed_date").is_not_null()).select(
+            pl.col("*"),
+            pl.col("^Sale.*$"),
+            pl.col("cleaned"),
+        )
+        """,
+            cols,
+        )
+        == []
+    )
+
+    assert (
+        polars_code_parser.unknown_column_warnings(
+            """
+        output_df = (
+            input_df.rename({"Sale (Dollars)": "sale"})
+            .with_row_index("rn")
+            .filter(pl.col("sale").is_not_null() & (pl.col("rn") >= 0))
+        )
+        """,
+            cols,
+        )
+        == []
+    )
+
+    # Referencing a column before it is created still warns.
+    early = polars_code_parser.unknown_column_warnings(
+        'output_df = input_df.with_columns(pl.col("sale").alias("sale"))',
+        cols,
+    )
+    assert len(early) == 1
+    assert '"sale"' in early[0]
+    assert '"Sale (Dollars)"' in early[0]

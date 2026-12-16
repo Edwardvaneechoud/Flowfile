@@ -63,22 +63,24 @@
           >
             <li v-for="n in otherNotes" :key="n">{{ n }}</li>
           </ul>
-          <p v-if="answer.query" class="note">Answered by {{ answerModel }}.</p>
+          <AiResultFrame
+            v-if="answer.query"
+            state="done"
+            :record-id="askAnswer?.recordId ?? null"
+            :model="askAnswer?.model ?? null"
+            :sent="askAnswer?.sent ?? null"
+            testid="ask"
+          />
         </template>
       </template>
       <template v-else>
-        <LocalModelSetupCard
-          v-if="canOfferLocal || notSetUp"
-          title="Let AI on this computer answer questions"
-          @installed="notSetUp = false"
-          @open-settings="router.push({ name: 'ai' })"
-        />
+        <AiNotSetUp v-if="canOfferLocal || notSetUp" @installed="notSetUp = false" />
         <p class="note">Questions need AI. The controls below work without it.</p>
       </template>
     </section>
 
     <p v-if="metrics.length === 0" class="hint" data-testid="ask-empty">
-      A metric has to exist before you can ask for a number.
+      Asking for a number needs a metric.
       <a href="#" @click.prevent="emit('open-tab', 'metrics')">Add one in the Metrics tab.</a>
     </p>
 
@@ -299,11 +301,11 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import LocalModelSetupCard from "../../../components/ai/LocalModelSetupCard.vue";
+import AiNotSetUp from "../../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../../features/ai/frame/AiResultFrame.vue";
 import TaskModelPicker from "../../../components/ai/TaskModelPicker.vue";
-import { useSemanticAi } from "../../../composables/useSemanticAi";
+import { answerOf, useSemanticAi } from "../../../composables/useSemanticAi";
 import { SEMANTIC_ASK_SURFACE } from "../../../composables/useTaskModels";
 import { SemanticModelApi } from "../../../api/semanticModel.api";
 import { useSemanticModelStore } from "../../../stores/semantic-model-store";
@@ -343,18 +345,13 @@ const OPS: { op: MetricFilterOp; label: string }[] = [
 
 const EMPTY_FILTER = { field: "", op: "=" as MetricFilterOp, value: "", value2: "" };
 
-const router = useRouter();
 const { usable, canOfferLocal, pick } = useSemanticAi();
 const question = ref("");
 const asking = ref(false);
 const answer = ref<SemanticAskOut | null>(null);
 const notSetUp = ref(false);
 const aiReady = computed(() => usable.value && !notSetUp.value);
-const answerModel = computed(() => {
-  const a = answer.value;
-  if (!a) return "";
-  return a.model ? `${a.model} (${a.provider})` : a.provider;
-});
+const askAnswer = computed(() => (answer.value ? answerOf(answer.value) : null));
 
 const readAs = computed(() => answer.value?.notes.find((n) => n.startsWith("Read as:")) ?? "");
 const otherNotes = computed(() => (answer.value?.notes ?? []).filter((n) => n !== readAs.value));

@@ -80,3 +80,12 @@ Question: how did late fees develop per month in 2029
 Question: what is the average delivery time
 
 {"no_metric": true, "why": "No approved metric measures delivery time."}
+
+A menu with one metric that counts only part of what is asked is no match.
+
+Metrics:
+- active_member_count: The number of members with an active plan.
+
+Question: how many members do we have
+
+{"no_metric": true, "why": "The only member metric counts active members, not all members."}

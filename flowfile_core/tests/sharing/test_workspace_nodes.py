@@ -4,6 +4,7 @@ The conftest puts the process in docker mode with ``tmp_path`` as the user data 
 made for its person (``acting_for``); a scheduled or headless run has none, and its nodes carry the run's user.
 """
 
+import json
 import os
 
 import polars as pl
@@ -424,3 +425,30 @@ class TestTheCatalogStillWorks:
             assert reader.get_node(1).get_resulting_data().collect()["a"].to_list() == [1, 2]
         finally:
             catalog_cleanup()
+
+
+class TestFilesAnAiScriptNames:
+    def test_a_script_gets_no_columns_of_a_file_the_person_may_not_read(self, users, alice_file):
+        from flowfile_core.ai import diff
+        from flowfile_core.ai.local_model import code_build
+        from flowfile_core.notebook.runner import install_notebook_runner
+
+        install_notebook_runner()
+        own = workspace.workspace_of(users["bob"].id) / "mine.csv"
+        pl.DataFrame({"own_col": [1]}).write_csv(own)
+        graph = _graph()
+        staged = {}
+        try:
+            for name, path in (("own", own), ("alice", alice_file)):
+                script = (
+                    "import flowfile as ff\n"
+                    'names = ff.from_raw_data({"columns": [{"name": "n", "data_type": "String"}], "data": [["a"]]})\n'
+                    f"other = ff.read_csv({str(path)!r})\n"
+                    'both = names.join(other, how="cross")\n'
+                )
+                built = code_build.build_script(script, flow=graph, flow_id=graph.flow_id, user_id=users["bob"].id)
+                staged[name] = json.dumps(built["diff_payload"])
+        finally:
+            diff.clear_for_tests()
+        assert "own_col" in staged["own"]
+        assert "secret_col" not in staged["alice"]

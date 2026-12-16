@@ -98,6 +98,7 @@ class StreamChunk(BaseModel):
     ``tool_call_delta`` only once the call is structurally complete (id +
     name + parsable arguments) so downstream consumers don't have to
     re-implement the buffering. ``content_delta`` is plain-text streaming.
+    ``usage`` rides on the finish chunk when the provider reports it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -105,6 +106,7 @@ class StreamChunk(BaseModel):
     content_delta: str | None = None
     tool_call_delta: ToolCall | None = None
     finish_reason: str | None = None
+    usage: Usage | None = None
 
 
 @runtime_checkable

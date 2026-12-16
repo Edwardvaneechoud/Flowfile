@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Protocol
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
+from shared.path_utils import below
+
 if TYPE_CHECKING:
     from flowfile_core.ai.diff import GraphDiff
 
@@ -66,6 +68,10 @@ class DiffRepository(Protocol):
 
     def clear(self) -> None: ...
 
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        """Move every diff of ``old_flow_id`` to ``new_flow_id`` (a Save As); answer how many moved."""
+        ...
+
 
 # In-memory
 
@@ -92,6 +98,13 @@ class InMemoryDiffRepository:
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        with self._lock:
+            moving = [d for d in self._items.values() if d.flow_id == old_flow_id]
+            for diff in moving:
+                diff.flow_id = new_flow_id
+        return len(moving)
 
 
 # Disk
@@ -120,7 +133,7 @@ class DiskDiffRepository:
         return self._root / str(int(flow_id))
 
     def _diff_path(self, flow_id: int, session_id: str) -> Path:
-        return self._flow_dir(flow_id) / f"{session_id}.diff.json"
+        return Path(below(self._flow_dir(flow_id), f"{session_id}.diff.json"))
 
     @staticmethod
     def _lock_path(target: Path) -> str:
@@ -288,6 +301,28 @@ class DiskDiffRepository:
         with self._lock:
             self._index.pop(diff_id, None)
         return diff
+
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        old_dir = self._flow_dir(old_flow_id)
+        if not old_dir.is_dir():
+            return 0
+        moved = 0
+        for entry in list(old_dir.iterdir()):
+            if not entry.is_file() or not entry.name.endswith(".diff.json"):
+                continue
+            stored = self._read_file(entry)
+            if stored is None:
+                continue
+            diff = self._lru_get(stored.diff_id) or stored
+            diff.flow_id = new_flow_id
+            self.put(diff)
+            try:
+                with FileLock(self._lock_path(entry), timeout=_LOCK_TIMEOUT_SECONDS):
+                    entry.unlink(missing_ok=True)
+            except (OSError, FileLockTimeout):
+                logger.exception("DiskDiffRepository: move_flow could not remove %s", entry)
+            moved += 1
+        return moved
 
     def clear(self) -> None:
         with self._lock:

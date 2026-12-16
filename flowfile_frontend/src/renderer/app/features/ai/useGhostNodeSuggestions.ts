@@ -19,6 +19,7 @@ import { computed, onUnmounted } from "vue";
 
 import { NextNodeSuggestion } from "../../api/ai.api";
 import { useAiGhostNodeStore } from "../../stores/ai-ghost-node-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 
 // Rightward offset (flow coords) for the materialised node relative to its
 // source. Flows read left→right (outputs on the right, inputs on the left), so
@@ -34,6 +35,7 @@ export interface GhostNodeOptions {
 
 export const useGhostNodeSuggestions = (options: GhostNodeOptions = {}) => {
   const store = useAiGhostNodeStore();
+  const aiSettings = useAiSettingsStore();
 
   /** Fire the request once the user has typed (or skipped) their intent. */
   const submitIntent = (intent: string): void => {
@@ -89,7 +91,8 @@ export const useGhostNodeSuggestions = (options: GhostNodeOptions = {}) => {
       (store.awaitingIntent ||
         store.suggestions.length > 0 ||
         store.isLoading ||
-        store.degradedReason !== null),
+        store.degradedReason !== null ||
+        store.lastError !== null),
   );
 
   onUnmounted(() => {
@@ -102,8 +105,10 @@ export const useGhostNodeSuggestions = (options: GhostNodeOptions = {}) => {
     suggestions: computed(() => store.suggestions),
     anchor: computed(() => store.anchor),
     isLoading: computed(() => store.isLoading),
-    aiDisabled: computed(() => store.aiDisabled),
+    aiDisabled: computed(() => aiSettings.aiDisabled),
     degradedReason: computed(() => store.degradedReason),
+    lastError: computed(() => store.lastError),
+    answeredBy: computed(() => store.answeredBy),
     submitIntent,
     onViewportClick,
     acceptSuggestion,

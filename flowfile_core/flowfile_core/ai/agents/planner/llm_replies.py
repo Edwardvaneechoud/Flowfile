@@ -52,6 +52,25 @@ def _extract_staged_settings_for_reply(result: ToolExecutionResult) -> str | Non
     return rendered
 
 
+def _inputs_for_reply(result: ToolExecutionResult) -> str | None:
+    """Which nodes a just-staged ``add_*`` step reads from, for the LLM tool reply.
+
+    The settings echo does not say it for every node type, and a model that cannot tell reports a wired step as
+    unconnected, or never notices one that landed on another node than it meant. ``None`` for a step with no input
+    (a source) and for payloads that are no addition.
+    """
+    payload = result.staged_node_payload
+    context = payload.get("insertion_context") if isinstance(payload, dict) else None
+    if not isinstance(context, dict):
+        return None
+    right = context.get("right_input_node_id")
+    ids = [uid for uid in context.get("upstream_node_ids") or [] if isinstance(uid, int) and uid != right]
+    names = [f"node {uid}" for uid in ids]
+    if isinstance(right, int):
+        names.append(f"node {right} (right input)")
+    return f"reads from: {', '.join(names)}" if names else None
+
+
 def _summarise_result_for_llm(result: ToolExecutionResult) -> str:
     """Compact summary of a :class:`ToolExecutionResult` for the LLM tool message.
 
@@ -80,6 +99,9 @@ def _summarise_result_for_llm(result: ToolExecutionResult) -> str:
         if cols:
             parts.append(f"predicted columns: {cols}")
     if result.status in {"staged", "applied", "warned"}:
+        inputs = _inputs_for_reply(result)
+        if inputs is not None:
+            parts.append(inputs)
         settings_json = _extract_staged_settings_for_reply(result)
         if settings_json is not None:
             parts.append(f"settings: {settings_json}")

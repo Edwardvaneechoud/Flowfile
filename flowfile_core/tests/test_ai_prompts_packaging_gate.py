@@ -17,7 +17,15 @@ def test_every_loader_reads_the_bundled_dir():
     assert builder._PROMPTS_DIR.resolve() == PROMPTS_DIR
     assert code_build._PROMPT_PATH.parent == PROMPTS_DIR
     assert oneshot._PROMPT_PATH.parent == PROMPTS_DIR
-    for name in ("semantic_draft", "semantic_ask", "semantic_suggest"):
+    for name in (
+        "semantic_draft",
+        "semantic_ask",
+        "semantic_suggest",
+        "assistant_ask",
+        "assistant_find_tables",
+        "chat_no_flow",
+        "chat_page",
+    ):
         assert semantic_draft.system_prompt(name).strip()
 
 

@@ -129,9 +129,9 @@ def test_w47_update_node_settings_present_in_catalog() -> None:
         "flowfile.graph.propose_subgraph",
     }
     for surface, preset in SURFACE_PRESETS.items():
-        assert not (permanently_dropped & preset), (
-            f"surface {surface!r} contains a removed stub: {permanently_dropped & preset}"
-        )
+        assert not (
+            permanently_dropped & preset
+        ), f"surface {surface!r} contains a removed stub: {permanently_dropped & preset}"
 
 
 # Naming convention
@@ -236,26 +236,29 @@ def test_explain_surface_is_read_only() -> None:
         assert tool.name.startswith("flowfile.schema."), tool.name
 
 
-def test_agent_complex_surface_is_full_minus_writers() -> None:
-    """``agent_complex`` returns the full catalog minus the
-    writer-shaped node tools (output / database_writer /
-    cloud_storage_writer / catalog_writer). previously it was strictly
-    ``== full``; the writer-block policy intentionally trims those
-    four tools so the LLM never sees them.
+def test_agent_complex_surface_is_full_minus_writers_and_the_staged_steps() -> None:
+    """``agent_complex`` returns the full catalog minus the node tools the
+    policy refuses (the writers among them), minus the staged loop's
+    five step tools, whose handlers run on the staged and Live surfaces
+    only, and minus the ``flowfile.codegen.*`` stubs, which write no code.
     """
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai.node_policy import REFUSED_TYPES
 
     full = build_tool_catalog()
     agent_complex = build_tool_catalog(surface="agent_complex")
-    blocked_names = {f"flowfile.graph.add_{nt}" for nt in AGENT_BLOCKED_NODE_TYPES}
+    blocked_names = {f"flowfile.graph.add_{nt}" for nt in REFUSED_TYPES}
+    step_names = {tool.name for tool in META_OPS_TOOLS}
+    stub_names = {tool.name for tool in CODEGEN_OPS_TOOLS}
 
     full_names = {tool.name for tool in full}
     agent_names = {tool.name for tool in agent_complex}
-    assert full_names - agent_names == blocked_names, (
-        f"agent_complex must drop exactly the writer tools; got dropped="
+    assert full_names - agent_names == blocked_names | step_names | stub_names, (
+        f"agent_complex must drop exactly the refused node tools, the step tools and the code stubs; got dropped="
         f"{full_names - agent_names!r}"
     )
     assert blocked_names.isdisjoint(agent_names)
+    assert len(step_names) == 5
+    assert len(stub_names) == 3
 
 
 def test_unknown_surface_raises() -> None:
@@ -578,6 +581,8 @@ def test_w56v2_agent_payload_examples_only_for_divergent_nodes() -> None:
         # because the schema only constrains it as ``str``. Worked example
         # locks in the ``[column]`` shape.
         "formula",
+        # JSON Schema of one string field cannot teach the input_df/output_df names.
+        "polars_code",
         # — explore_data needs NO settings; example is the
         # empty-shape ``{}`` envelope so the LLM emits an empty inner
         # at fill_settings instead of fabricating GraphicWalkerInput
@@ -643,14 +648,7 @@ def test_w56v2_sidebar_labels_match_frontend() -> None:
     # Walk up from this test file to the repo root, then to the frontend.
     repo_root = Path(__file__).resolve().parents[3]
     palette_groups_path = (
-        repo_root
-        / "flowfile_frontend"
-        / "src"
-        / "renderer"
-        / "app"
-        / "views"
-        / "DesignerView"
-        / "usePaletteGroups.ts"
+        repo_root / "flowfile_frontend" / "src" / "renderer" / "app" / "views" / "DesignerView" / "usePaletteGroups.ts"
     )
     if not palette_groups_path.is_file():
         pytest.skip(f"frontend usePaletteGroups.ts not found at {palette_groups_path}")
@@ -838,3 +836,35 @@ def test_resolve_inner_input_field_handles_list_generic_alias() -> None:
     spec = build_staged_fill_tool_spec("sort")
     assert spec is not None
     assert spec.name == "flowfile.graph.add_sort"
+
+
+def test_polars_code_example_builds_and_runs() -> None:
+    """The polars_code payload example parses and executes via polars_code_parser."""
+    import json as _json
+
+    import polars as pl
+
+    from flowfile_core.ai.tools.node_docs import NODE_AGENT_PAYLOAD_EXAMPLES
+    from shared.polars_code_parser import polars_code_parser
+
+    data = _json.loads(NODE_AGENT_PAYLOAD_EXAMPLES["polars_code"])
+    code = data["polars_code_input"]["polars_code"]
+    fn = polars_code_parser.get_executable(code, 1)
+    result = fn(pl.LazyFrame({"amount": ["1.5", "2.0"]}))
+    df = result.collect() if isinstance(result, pl.LazyFrame) else result
+    assert df.schema["amount"] == pl.Float64
+    assert df["amount"].to_list() == [1.5, 2.0]
+
+
+def test_polars_code_docs_name_input_and_output_contract() -> None:
+    """Both add_polars_code and generate_polars_code docs name input_df, output_df, and input_df_1."""
+    from flowfile_core.ai.tools.node_docs import NODE_LONG_DESCRIPTIONS
+
+    long_desc = NODE_LONG_DESCRIPTIONS["polars_code"]
+    codegen_desc = next(
+        t.long_description for t in CODEGEN_OPS_TOOLS if t.name == "flowfile.codegen.generate_polars_code"
+    )
+    for body in (long_desc, codegen_desc):
+        assert "input_df" in body
+        assert "output_df" in body
+        assert "input_df_1" in body

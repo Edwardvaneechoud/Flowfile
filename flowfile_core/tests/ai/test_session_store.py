@@ -389,3 +389,18 @@ def test_iter_recent_files_ordering(tmp_path: Path) -> None:
 def _isolate(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Each test gets a fresh repo — no cross-test contamination."""
     yield
+
+
+def test_a_moved_flows_sessions_follow_it_on_disk(tmp_path: Path) -> None:
+    repo = DiskSessionRepository(root=tmp_path / "ai_sessions")
+    moving = _make_session(session_id="moving", flow_id=1, status="completed")
+    repo.put(moving)
+    repo.put(_make_session(session_id="staying", flow_id=2))
+
+    assert repo.move_flow(1, 7) == 1
+
+    fresh = DiskSessionRepository(root=tmp_path / "ai_sessions")
+    moved = fresh.get("moving")
+    assert (moved.flow_id, moved.snapshot.flow_id) == (7, 7)
+    assert fresh.get("staying").flow_id == 2
+    assert not (tmp_path / "ai_sessions" / "1" / "moving.json").exists()

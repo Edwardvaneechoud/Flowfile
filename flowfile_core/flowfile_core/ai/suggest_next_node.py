@@ -59,10 +59,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from flowfile_core.ai import safety
-from flowfile_core.ai.json_payload import parse_json_payload as _parse_json_payload
+from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 from flowfile_core.ai.tools.classification import is_predictable_via_mirror
 from flowfile_core.ai.tools.predictor import (
     collect_column_refs,
@@ -122,6 +121,7 @@ class NextNodeSuggestionsResponse(BaseModel):
     suggestions: list[NextNodeSuggestion] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class _LLMSuggestion(BaseModel):
@@ -302,45 +302,6 @@ def _build_messages(
     ]
 
 
-# Provider call wrapper
-
-
-async def _call_provider_for_json(
-    *,
-    provider: Provider,
-    messages: list[Message],
-    timeout: float,
-    scheduler: RateLimitScheduler | None,
-    max_tokens: int,
-) -> tuple[str | None, str | None]:
-    """Invoke ``provider.chat`` with JSON-mode and a hard timeout.
-
-    Returns ``(content, error_reason)`` — same contract the
-    autocomplete path follows. Retry/backoff is intentionally bypassed;
-    the scheduler is consulted only for RPM tracking via ``acquire``.
-    """
-    sched = scheduler or default_scheduler()
-
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
-    try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        return None, "timeout"
-    except Exception as exc:  # noqa: BLE001 — collapse to a single reason
-        logger.warning("suggest_next_node provider call failed: %s", exc, exc_info=False)
-        return None, "provider_error"
-    return content, None
-
-
 # Candidate validation
 
 
@@ -445,14 +406,18 @@ async def suggest_next_node(
     provider: Provider,
     intent: str | None = None,
     max_suggestions: int = MAX_SUGGESTIONS,
-    scheduler: RateLimitScheduler | None = None,
+    user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> NextNodeSuggestionsResponse:
     """Top-N schema-grounded next-node suggestions for an outgoing edge.
 
     See module docstring for invariants. Never raises — every failure mode
     becomes a ``degraded=True`` response with a stable ``reason`` string so
-    the frontend can hide the popover gracefully.
+    the frontend can hide the popover gracefully. ``usage`` counts the model
+    call and its tokens. ``kept_columns`` (kept back from AI) are neither
+    shown to the model nor taken from it.
     """
     started = time.monotonic()
 
@@ -490,7 +455,7 @@ async def suggest_next_node(
             reason="upstream_schema_unknown",
         )
 
-    upstream_columns = [col.column_name for col in upstream_columns_full]
+    upstream_columns = [col.column_name for col in upstream_columns_full if col.column_name not in kept_columns]
 
     # Cap on input + treat values <=0 as the default.
     effective_max = max(1, min(max_suggestions, MAX_SUGGESTIONS * 2))
@@ -502,35 +467,22 @@ async def suggest_next_node(
         max_suggestions=effective_max,
     )
 
-    content, err = await _call_provider_for_json(
-        provider=provider,
-        messages=messages,
-        timeout=timeout,
-        scheduler=scheduler,
-        max_tokens=MAX_TOKENS,
-    )
-    if err is not None:
+    try:
+        payload = await ask_json(
+            provider, messages, surface=SURFACE, user_id=user_id, usage=usage, max_tokens=MAX_TOKENS, timeout=timeout
+        )
+    except ModelUnavailable as exc:
+        # a JSON answer that is no object counts as unparsed here, as before
+        reason = "parse_error" if exc.reason == "validation_error" else exc.reason
         latency_ms = int((time.monotonic() - started) * 1000)
         record_autocomplete_call(
             surface=SURFACE,
             provider=provider.name,
             latency_ms=latency_ms,
             suggestion_count=0,
-            degraded_reason=err,
+            degraded_reason=reason,
         )
-        return NextNodeSuggestionsResponse(suggestions=[], degraded=True, reason=err)
-
-    payload, parse_err = _parse_json_payload(content)
-    if parse_err is not None:
-        latency_ms = int((time.monotonic() - started) * 1000)
-        record_autocomplete_call(
-            surface=SURFACE,
-            provider=provider.name,
-            latency_ms=latency_ms,
-            suggestion_count=0,
-            degraded_reason=parse_err,
-        )
-        return NextNodeSuggestionsResponse(suggestions=[], degraded=True, reason=parse_err)
+        return NextNodeSuggestionsResponse(suggestions=[], degraded=True, reason=reason)
 
     try:
         llm_output = _LLMOutput.model_validate(payload)

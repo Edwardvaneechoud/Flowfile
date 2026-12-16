@@ -5,14 +5,20 @@ export const CODE_DOCK_MAX_STRETCH = 48;
 /** The canvas keeps at least this much of the page. */
 const CANVAS_MIN_WIDTH = 360;
 
+/** A side pane's width: at least `minWidth`, and leaving the page beside it `pageMinWidth` where the room allows. */
+export const clampPaneWidth = (
+  width: number,
+  availableWidth: number,
+  minWidth: number,
+  pageMinWidth: number,
+): number =>
+  Math.round(
+    Math.min(Math.max(width, minWidth), Math.max(minWidth, availableWidth - pageMinWidth)),
+  );
+
 /** A width the pane may settle at: at least the minimum, even in a page too narrow for both. */
 export const clampDockWidth = (width: number, availableWidth: number): number =>
-  Math.round(
-    Math.min(
-      Math.max(width, CODE_DOCK_MIN_WIDTH),
-      Math.max(CODE_DOCK_MIN_WIDTH, availableWidth - CANVAS_MIN_WIDTH),
-    ),
-  );
+  clampPaneWidth(width, availableWidth, CODE_DOCK_MIN_WIDTH, CANVAS_MIN_WIDTH);
 
 /** How far the pane gives way when dragged `overshoot` px past its minimum. */
 export const stretch = (overshoot: number): number =>

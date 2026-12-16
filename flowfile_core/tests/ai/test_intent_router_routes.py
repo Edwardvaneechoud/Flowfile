@@ -21,6 +21,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -28,13 +29,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import audit, intent_router
+from flowfile_core.ai import audit, call, intent_router, record
 from flowfile_core.ai import intent_router_routes as routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.intent_router import IntentClassification
+from flowfile_core.ai.providers import LOCAL_PROVIDER_ID
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
+from flowfile_core.database.connection import get_db_context
+from tests.ai.fake_providers import ScriptedProvider
 
 
 # Fixtures
@@ -74,7 +78,7 @@ def patch_get_configured_provider(
     def _factory(*_args: Any, **_kwargs: Any) -> _FakeProvider:
         return fake
 
-    monkeypatch.setattr(routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(call, "get_configured_provider", _factory)
     yield fake
 
 
@@ -153,6 +157,63 @@ def test_route_returns_chat_verdict_for_question(
     assert payload["kind"] == "chat"
 
 
+def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_agent_on_a_desktop(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _post(kind: str, **extra: Any) -> dict[str, Any]:
+        patch_classify["result"] = IntentClassification(kind=kind, confidence=0.9, reason="-", follow=True)
+        response = authed_client.post("/ai/route", json={"message": "and by region?", "provider": "anthropic", **extra})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    asked = _post("data", has_flow=False, sources_in_context=1)
+    built_with_flow = _post("build", has_flow=True)
+    built_without_flow = _post("build", has_flow=False)
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    asked_on_server = _post("data", has_flow=False, sources_in_context=1)
+    built_on_server = _post("build", has_flow=False)
+
+    assert (asked["verdict"], asked["follow"]) == ("ask", True)
+    assert patch_classify["calls"][0]["kwargs"]["has_flow"] is False
+    assert patch_classify["calls"][0]["kwargs"]["sources_in_context"] == 1
+    assert (built_with_flow["verdict"], built_with_flow["follow"]) == ("agent", False)
+    assert (built_without_flow["verdict"], built_without_flow["kind"], built_without_flow["follow"]) == (
+        "agent",
+        "build",
+        True,
+    )
+    assert (asked_on_server["verdict"], asked_on_server["follow"]) == ("chat", False)
+    assert (built_on_server["verdict"], built_on_server["kind"], built_on_server["follow"]) == ("chat", "build", False)
+
+
+def test_a_data_question_says_so_also_on_a_server_where_it_is_no_ask(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _post(kind: str, confidence: float) -> dict[str, Any]:
+        patch_classify["result"] = IntentClassification(kind=kind, confidence=confidence, reason="-")
+        body = {"message": "how many currencies are there?", "provider": "anthropic", "has_flow": True}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    on_desktop = _post("data", 0.85)
+    unsure = _post("data", 0.4)
+    built = _post("build", 0.9)
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    on_server = _post("data", 0.85)
+
+    assert (on_desktop["verdict"], on_desktop["data_question"]) == ("ask", True)
+    assert (unsure["verdict"], unsure["data_question"]) == ("chat", False)
+    assert (built["verdict"], built["data_question"]) == ("agent", False)
+    assert (on_server["verdict"], on_server["kind"], on_server["data_question"]) == ("chat", "data", True)
+
+
 def test_route_low_confidence_build_falls_back_to_chat(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
@@ -193,6 +254,7 @@ def test_route_forwards_history_to_classifier(
         json={
             "message": "can you implement?",
             "provider": "anthropic",
+            "send_values": True,
             "history": [
                 {"role": "user", "content": "how do I count customers per city?"},
                 {"role": "assistant", "content": "Add a group_by node grouping on city ..."},
@@ -256,6 +318,7 @@ def test_route_promotes_pronoun_followup_after_build_shaped_prior_turn(
         json={
             "message": "Can you implement?",
             "provider": "anthropic",
+            "send_values": True,
             "history": [
                 {
                     "role": "user",
@@ -350,7 +413,7 @@ def test_route_unconfigured_returns_409(
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
     response = authed_client.post(
         "/ai/route",
         json={
@@ -359,7 +422,7 @@ def test_route_unconfigured_returns_409(
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 def test_route_disabled_returns_503(
@@ -398,12 +461,24 @@ def test_route_validates_message_present(authed_client: TestClient) -> None:
     assert response.status_code == 422
 
 
-def test_route_validates_provider_present(authed_client: TestClient) -> None:
+def test_route_without_provider_resolves_as_the_chat_does(
+    authed_client: TestClient,
+    patch_classify: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked: list[Any] = []
+
+    def _resolve(*_args: Any, provider: Any, **_kwargs: Any) -> _FakeProvider:
+        asked.append(provider)
+        return _FakeProvider()
+
+    monkeypatch.setattr(routes_module, "resolve", _resolve)
     response = authed_client.post(
         "/ai/route",
         json={"message": "add a sort node"},
     )
-    assert response.status_code == 422
+    assert response.status_code == 200, response.text
+    assert asked == [None]
 
 
 # Audit-event emission
@@ -466,6 +541,88 @@ def test_route_emits_audit_event(
     assert "group_by" in args["message_preview"]
 
 
+def test_route_writes_one_intent_record(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    patch_classify: dict[str, Any],
+) -> None:
+    patch_classify["result"] = IntentClassification(kind="build", confidence=0.85, reason="adds a node")
+    response = authed_client.post("/ai/route", json={"message": "add a sort node", "provider": "anthropic"})
+    assert response.status_code == 200, response.text
+
+    kept = record.read(1, response.json()["record_id"])
+
+    assert kept is not None
+    assert (kept["kind"], kept["status"], kept["outcome"], kept["provider"]) == ("intent", "done", "answered", "fake")
+    assert (kept["request"], kept["sent"]["level"]) == ({"message": "add a sort node"}, "nothing")
+
+
+def test_an_earlier_reply_goes_only_with_values_and_the_record_says_which(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[list[str]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        sent.append([m.role for m in history or []])
+        return IntentClassification(kind="chat", confidence=0.9, reason="a question")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    history = [
+        {"role": "user", "content": "how do I count customers?"},
+        {"role": "assistant", "content": "Add a group_by on city."},
+    ]
+    levels = []
+    for values in (None, False, True):
+        body = {"message": "and then?", "provider": "anthropic", "history": history}
+        if values is not None:
+            body["send_values"] = values
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        levels.append(record.read(1, response.json()["record_id"])["sent"]["level"])
+
+    assert sent == [["user"], ["user"], ["user", "assistant"]]
+    assert levels == ["nothing", "nothing", "values"]
+
+
+def test_with_values_off_the_apps_own_card_lines_still_go_and_any_other_reply_does_not(
+    authed_client: TestClient,
+    patch_get_configured_provider: _FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[list[tuple[str, str]]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        sent.append([(m.role, m.content) for m in history or []])
+        return IntentClassification(kind="data", confidence=0.9, reason="asks again")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    app_lines = (
+        "I answered that from the data.",
+        "I showed what the data holds.",
+        "I could not answer that from the data.",
+        "I could not show what the data holds.",
+        "I answered that from the names and types.",
+    )
+    history = [{"role": "user", "content": "what columns do I have?"}]
+    history += [{"role": "assistant", "content": line} for line in app_lines]
+    history += [
+        {"role": "assistant", "content": "I could not answer that from the data. Total was 5,817.25."},
+        {"role": "assistant", "content": " I answered that from the data."},
+        {"role": "assistant", "content": "I answered that from the names and types of shop.sales."},
+    ]
+    response = authed_client.post(
+        "/ai/route", json={"message": "try again", "provider": "anthropic", "history": history, "send_values": False}
+    )
+    assert response.status_code == 200, response.text
+
+    assert sent == [[("user", "what columns do I have?"), *(("assistant", line) for line in app_lines)]]
+    assert record.read(1, response.json()["record_id"])["sent"]["level"] == "nothing"
+
+
 def test_route_audit_failure_does_not_break_response(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
@@ -503,3 +660,212 @@ def test_lazy_litellm_contract_for_intent_router_routes() -> None:
     importlib.reload(intent_router)
     importlib.reload(routes_module)
     assert "litellm" not in sys.modules
+
+
+def test_an_earlier_reply_goes_to_the_on_device_model_with_the_switch_off_and_the_record_says_it_stayed(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[list[str]] = []
+
+    async def _asked(message: str, *, usage: Any, history: Any = None, **_kwargs: Any) -> IntentClassification:
+        usage["calls"] += 1
+        sent.append([m.role for m in history or []])
+        return IntentClassification(kind="chat", confidence=0.9, reason="a question")
+
+    monkeypatch.setattr(routes_module, "classify_intent", _asked)
+    history = [
+        {"role": "user", "content": "how do I count customers?"},
+        {"role": "assistant", "content": "Add a group_by on city."},
+    ]
+    kept = []
+    for name in (LOCAL_PROVIDER_ID, "anthropic"):
+        model = ScriptedProvider()
+        model.name = name
+        monkeypatch.setattr(routes_module, "resolve", lambda *_a, _model=model, **_k: _model)
+        body = {"message": "and then?", "provider": name, "history": history, "send_values": False}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        kept.append(record.read(1, response.json()["record_id"])["sent"])
+
+    assert sent == [["user", "assistant"], ["user"]]
+    assert [(k["level"], k["on_device"]) for k in kept] == [("values", True), ("nothing", False)]
+
+
+def _said(kind: str, **extra: Any) -> str:
+    return json.dumps({"kind": kind, "confidence": 0.9, "follow": False, "reason": "-", **extra})
+
+
+def test_a_build_with_no_flow_open_follows_the_chat_as_the_model_says_and_a_bare_confirmation_always_does(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("build", follow=True), _said("build", follow=False), _said("build", follow=True)])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    offered = [
+        {"role": "user", "content": "How do I join sales to the regions?"},
+        {"role": "assistant", "content": 'Join them on region_id. Say "do it" and I\'ll build this as a new flow.'},
+    ]
+
+    def _post(message: str, has_flow: bool) -> tuple[str, str, bool]:
+        body = {"message": message, "send_values": True, "history": offered, "has_flow": has_flow}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        answer = response.json()
+        return answer["verdict"], answer["kind"], answer["follow"]
+
+    answers = [
+        _post("Implement it in a flow", has_flow=False),
+        _post("Build a flow that counts customers per country from the customers table", has_flow=False),
+        _post("Implement it in a flow", has_flow=True),
+        _post("do it", has_flow=False),
+    ]
+
+    assert answers == [
+        ("agent", "build", True),
+        ("agent", "build", False),
+        ("agent", "build", False),
+        ("agent", "build", True),
+    ]
+    assert len(model.calls) == 3
+
+
+def test_the_router_is_told_the_page_as_kinds_and_counts_never_a_name_or_an_id(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    refs = [
+        {"kind": "table", "id": 4711},
+        {"kind": "table", "id": 4711},
+        {"kind": "table", "id": 4712},
+        {"kind": "namespace", "id": 9001},
+    ]
+    for page in ({"name": "catalog", "refs": refs}, {"name": "sales_orders_2024", "refs": []}):
+        body = {"message": "what is this?", "has_flow": False, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content for messages in model.calls]
+
+    assert told[0].endswith(
+        "Context: no flow is open; tables in the chat's context: 0.\n"
+        "Page: the catalog; in view: 2 catalog tables, 1 catalog or schema."
+    )
+    assert not any(value in told[0] for value in ("4711", "4712", "9001"))
+    assert told[1].endswith("Context: no flow is open; tables in the chat's context: 0.")
+    assert "sales_orders_2024" not in told[1]
+
+
+def test_file_schema_questions_get_the_file_rule_only_with_files(
+    authed_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedProvider([_said("data"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for count in (1, 0):
+        response = authed_client.post(
+            "/ai/route",
+            json={"message": "What columns does this file have?", "sources_in_context": 1, "files_in_context": count},
+        )
+        assert response.status_code == 200
+        assert response.json()["verdict"] == ("ask" if count else "chat")
+        assert ("Only 'data' can read their schemas" in model.calls[-1][0].content) == bool(count)
+
+
+def test_profile_is_answered_only_with_ask(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("data", profile=True), _said("chat", profile=True), _said("data", profile=True)])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    page = {"name": "catalog", "refs": [{"kind": "table", "id": 3}]}
+
+    def _post() -> dict[str, Any]:
+        body = {"message": "whats in this table", "sources_in_context": 1, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    asked, chatted = _post(), _post()
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    on_server = _post()
+
+    assert (asked["verdict"], asked["profile"]) == ("ask", True)
+    assert (chatted["verdict"], chatted["profile"]) == ("chat", False)
+    assert (on_server["verdict"], on_server["profile"]) == ("chat", False)
+
+
+def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat"), _said("chat")])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for page in ({"name": "designer", "refs": []}, {"name": "catalog", "refs": []}):
+        body = {"message": "what does this do?", "has_flow": True, "selected_nodes": 2, "page": page}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content for messages in model.calls]
+
+    assert told[0].endswith(
+        "Context: a flow is open; tables in the chat's context: 0.\n"
+        "Page: the Designer, 2 nodes selected; in view: no catalog item."
+    )
+    assert told[1].endswith("Page: the catalog; in view: no catalog item.")
+
+
+def test_a_catalog_or_dashboard_reading_is_answered_and_recorded_as_a_chat_with_its_flag(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([
+        json.dumps({"kind": "catalog", "confidence": 0.85, "follow": True, "profile": True, "reason": "-"}),
+        json.dumps({"kind": "dashboard", "confidence": 0.85, "follow": True, "profile": True, "reason": "-"}),
+        json.dumps({"kind": "catalog", "confidence": 0.5, "reason": "-"}),
+        json.dumps({"kind": "dashboard", "confidence": 0.5, "reason": "-"}),
+    ])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    answers, states = [], []
+    for _ in range(4):
+        body = {"message": "what data do we have on sales?", "has_flow": True, "steps_addable": True}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+        with get_db_context() as db:
+            states.append(json.loads(record.own_row(db, 1, response.json()["record_id"]).state_json))
+
+    flags = [
+        (a["verdict"], a["catalog"], a["dashboard"], a["data_question"], a["follow"], a["profile"]) for a in answers
+    ]
+    assert flags == [
+        ("chat", True, False, False, False, False),
+        ("chat", False, True, False, False, False),
+        ("chat", False, False, False, False, False),
+        ("chat", False, False, False, False, False),
+    ]
+    assert [(s["catalog"], s["dashboard"]) for s in states] == [(True, False), (False, True), (False, False), (False, False)]
+
+
+def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([_said("chat")] * 4)
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    for has_flow, addable in ((True, True), (True, False), (True, None), (False, False)):
+        body: dict[str, Any] = {"message": "how many rows come out of this filter", "has_flow": has_flow}
+        if addable is not None:
+            body["steps_addable"] = addable
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+
+    told = [messages[0].content.rsplit("\n", 1)[-1] for messages in model.calls]
+
+    assert told == [
+        "Context: a flow is open; tables in the chat's context: 0; steps can be added to the flow.",
+        "Context: a flow is open; tables in the chat's context: 0; steps cannot be added to the flow here.",
+        "Context: a flow is open; tables in the chat's context: 0.",
+        "Context: no flow is open; tables in the chat's context: 0.",
+    ]

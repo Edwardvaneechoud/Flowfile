@@ -700,6 +700,12 @@ def running_model_id() -> str | None:
         return _server.model_id if (is_running() and _server is not None) else None
 
 
+def running_url() -> str | None:
+    """The running server's base URL, whichever model it serves, or ``None``; never starts or recycles one."""
+    with _lock:
+        return f"http://127.0.0.1:{_server.port}/v1" if (is_running() and _server is not None) else None
+
+
 def ensure_running() -> str:
     """Start the selected model's server if needed and return its base URL.
 

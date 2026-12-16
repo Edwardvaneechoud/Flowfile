@@ -40,7 +40,6 @@ from flowfile_core.ai.chart_request import (
 )
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +143,8 @@ class DashboardPlan(BaseModel):
 class DashboardPlanResponse(BaseModel):
     """``plan`` is set on success; a degraded result carries ``reason`` and a ``message``.
 
-    ``provider`` and ``model`` are the ones the route resolved for the call.
+    ``provider`` and ``model`` are the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -158,6 +158,7 @@ class DashboardPlanResponse(BaseModel):
     attempts: int = 0
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -239,8 +240,8 @@ def _relation(raw: Any, source: PlanSource, title: str, warnings: list[str]) -> 
     names = [_resolve(p, by_name, "relation")[0] for p in pair]
     if None in names or names[0] == names[1] or any(by_name[n].type not in _NUMERIC for n in names):
         warnings.append(
-            f'The relation of "{title}" ({pair[0]}, {pair[1]}) does not name two different number columns '
-            f'of "{source.key}"; it is not measured.'
+            f'The relation of "{title}" ({pair[0]}, {pair[1]}) is not two different number columns of '
+            f'"{source.key}"; it is not measured.'
         )
         return None
     return PlannedRelation(x=names[0], y=names[1])
@@ -610,13 +611,14 @@ async def plan_dashboard(
     provider: Provider,
     user_id: int | None = None,
     warnings: Sequence[str] = (),
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> DashboardPlanResponse:
     """Turn a question over ``sources`` into the plan of a dashboard page.
 
     An answer with problems is sent back once. The last answer is taken with its valid items,
-    the lost ones named in ``warnings``. ``timeout`` covers both calls. Never raises.
+    the lost ones named in ``warnings``. ``timeout`` covers both calls, whose tokens are added
+    to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -651,10 +653,10 @@ async def plan_dashboard(
             provider=provider,
             messages=messages,
             timeout=remaining,
-            scheduler=scheduler,
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,
+            usage=usage,
         )
         if err is not None:
             if answer.plan is not None:

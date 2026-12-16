@@ -32,9 +32,14 @@ from starlette.concurrency import run_in_threadpool
 
 from flowfile_core import change_feed
 from flowfile_core import telemetry as core_telemetry
+from flowfile_core.ai import record as ai_record
 from flowfile_core.ai import router as ai_router
 from flowfile_core.ai.admin_routes import router as ai_admin_router
+from flowfile_core.ai.record_routes import router as ai_record_router
 from flowfile_core.artifacts import router as artifacts_router
+from flowfile_core.assistant.build_routes import router as assistant_build_router
+from flowfile_core.assistant.knowledge_routes import router as assistant_knowledge_router
+from flowfile_core.assistant.routes import router as assistant_router
 from flowfile_core.auth.jwt import shared_token_valid
 from flowfile_core.configs.access_log import install_access_log_redaction
 from flowfile_core.configs.settings import (
@@ -144,6 +149,16 @@ async def shutdown_handler(app: FastAPI):
             print(f"Removed {removed} expired log file(s)")
     except Exception:
         logging.getLogger(__name__).exception("Startup log retention sweep failed")
+
+    try:
+        closed = ai_record.close_interrupted()
+        if closed:
+            print(f"Closed {closed} AI record(s) a stopped process left running")
+        removed = ai_record.sweep()
+        if removed:
+            print(f"Removed or cleared {removed} expired AI record(s)")
+    except Exception:
+        logging.getLogger(__name__).exception("Startup AI record sweep failed")
 
     publish("app_started")
     stop_extension = server_extension.call("serving", "core", serving_port, app)
@@ -299,6 +314,10 @@ app.include_router(notebook_router, prefix="/notebook", tags=["notebook"])
 install_notebook_runner()
 app.include_router(telemetry_router)
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
+app.include_router(ai_record_router, prefix="/ai", tags=["ai"])
+app.include_router(assistant_router, prefix="/ai/assistant", tags=["ai"])
+app.include_router(assistant_build_router, prefix="/ai/assistant", tags=["ai"])
+app.include_router(assistant_knowledge_router, prefix="/ai/assistant", tags=["ai"])
 # On /system, not /ai or /lsp, so an admin can flip a feature gate without passing it first.
 app.include_router(ai_admin_router, prefix="/system", tags=["system"])
 app.include_router(lsp_admin_router, prefix="/system", tags=["system"])

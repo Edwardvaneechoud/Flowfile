@@ -40,7 +40,7 @@
           <SemanticInlineText
             class="ai-instructions"
             :value="model.ai_instructions ?? ''"
-            placeholder="Add instructions for the AI, such as which metric to prefer"
+            placeholder="Instructions for the AI"
             multiline
             data-testid="semantic-ai-instructions"
             @commit="saveModel({ ai_instructions: $event })"
@@ -114,16 +114,18 @@
         </div>
         <template v-if="warningsRun === activity.last?.finished_at">
           <p v-for="line in suggestWarnings" :key="line" class="note suggest-warning">{{ line }}</p>
+          <AiResultFrame
+            v-if="draftAnswer"
+            state="done"
+            :record-id="draftAnswer.recordId"
+            :model="draftAnswer.model"
+            :sent="draftAnswer.sent"
+            testid="draft"
+          />
         </template>
       </div>
 
-      <LocalModelSetupCard
-        v-if="canOfferLocal"
-        class="local-offer"
-        title="Let AI on this computer write the descriptions"
-        @installed="suggest(true)"
-        @open-settings="router.push({ name: 'ai' })"
-      />
+      <AiNotSetUp v-if="canOfferLocal" class="local-offer" @installed="suggest(true)" />
 
       <section v-if="isEmpty && !started" class="empty-state" data-testid="semantic-empty">
         <h3>What is a semantic model?</h3>
@@ -178,11 +180,11 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, type Component } from "vue";
-import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
-import LocalModelSetupCard from "../../components/ai/LocalModelSetupCard.vue";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import { SUGGEST_BUSY_TEXT, useSemanticActivity } from "../../composables/useSemanticActivity";
-import { useSemanticAi } from "../../composables/useSemanticAi";
+import { answerOf, useSemanticAi, type SemanticAnswer } from "../../composables/useSemanticAi";
 import { countsText, ruleCounts } from "../../composables/useSemanticSuggest";
 import { SEMANTIC_SUGGEST_SURFACE } from "../../composables/useTaskModels";
 import { useCatalogStore } from "../../stores/catalog-store";
@@ -222,8 +224,7 @@ const store = useSemanticModelStore();
 const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
 
-const router = useRouter();
-const { aiStore, usable, canOfferLocal, pick } = useSemanticAi();
+const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 
 const {
   activity,
@@ -241,6 +242,8 @@ const started = ref(false);
 const suggesting = ref(false);
 const suggestWarnings = ref<string[]>([]);
 const warningsRun = ref<string | null>(null);
+// The AI draft behind the last result: its record and the model that wrote it.
+const draftAnswer = ref<SemanticAnswer | null>(null);
 const statusText = computed(
   () => statusLine.value || (suggesting.value ? "Suggesting a model…" : ""),
 );
@@ -311,7 +314,7 @@ function summarize(out: SuggestOut): string {
 function warningsFor(out: SuggestOut | SemanticDraftOut): string[] {
   const lines: string[] = [];
   if (!out.stats_available) {
-    lines.push("Column statistics were not available, so roles come from names and types only.");
+    lines.push("No column statistics: roles come from names and types only.");
   }
   if ("table_outcomes" in out) {
     const failed = out.table_outcomes.filter((t) => !t.ok).map((t) => t.table);
@@ -329,6 +332,7 @@ async function suggest(withNewModel = false) {
   suggesting.value = true;
   suggestWarnings.value = [];
   warningsRun.value = null;
+  draftAnswer.value = null;
   const useAi = usable.value;
   try {
     const out = await track(async (): Promise<SuggestOut | SemanticDraftOut> => {
@@ -341,6 +345,7 @@ async function suggest(withNewModel = false) {
     });
     const ready = withNewModel ? ["AI on this computer is ready and wrote the descriptions."] : [];
     suggestWarnings.value = [...ready, ...warningsFor(out)];
+    draftAnswer.value = "provider" in out ? answerOf(out) : null;
     warningsRun.value = activity.last?.finished_at ?? null;
     if (!activity.last?.finished_at) ElMessage.success(summarize(out));
     openTab("review");
@@ -397,7 +402,7 @@ async function exportYaml() {
 }
 
 onMounted(() => {
-  void aiStore.loadProviders();
+  void aiSettings.loadProviders();
 });
 
 onUnmounted(detach);

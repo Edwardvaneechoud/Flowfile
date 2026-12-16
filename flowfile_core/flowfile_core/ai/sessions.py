@@ -30,11 +30,12 @@ import logging
 import threading
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry
+from flowfile_core import events
+from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry, get_diff_repo
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.session_store import (
     DiskSessionRepository,
@@ -65,6 +66,9 @@ SessionStatus = Literal[
 
 PlannerSurface = Literal["agent_complex", "agent_staged", "agent_live"]
 SamplesMode = Literal["off", "regex"]
+
+SessionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")]
+"""A session id a request may name; the stores make file names of it under ``ai_sessions``."""
 
 
 PlannerStage = Literal[
@@ -169,7 +173,13 @@ class AgentSession(BaseModel):
     user_id: int
     user_prompt: str
     surface: PlannerSurface = "agent_staged"
+    # The path that served the last run; None (an older session, another surface) follows up on the staged agent.
+    path: Literal["one_call", "staged"] | None = None
     samples_mode: SamplesMode = "off"
+    # Whether the flow's context may carry data values; every start, follow-up and resume sets it.
+    send_values: bool = False
+    # The columns kept back from AI (``data_rule.kept_columns``); every start, follow-up and resume sets them.
+    kept_columns: list[str] = Field(default_factory=list)
     provider_name: str
     model_name: str | None = None
     snapshot: GraphSnapshot
@@ -191,6 +201,10 @@ class AgentSession(BaseModel):
     staged_node_ids: list[int] = Field(default_factory=list)
     last_added_source: tuple[str, int] | None = None
     selected_node_ids: list[int] = Field(default_factory=list)
+    # The request only adds steps (a question about the data); no path changes, removes or disconnects a step there is.
+    adds_only: bool = False
+    # The person's own words for the run (their message, then each message they type after it); None on older sessions.
+    own_words: str | None = None
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None
@@ -206,12 +220,28 @@ class AgentSession(BaseModel):
     plan_markdown: str | None = None
     plan_steps: list[str] = Field(default_factory=list)
     plan_completed_ops: list[CompletedOpEntry] = Field(default_factory=list)
+    # The catalog tables the run may add (``context.catalog.agent_menu``), built per request where sharing is off.
+    catalog_menu: str | None = None
+    catalog_offered: list[dict[str, Any]] = Field(default_factory=list)
+    catalog_table_ids: list[int] = Field(default_factory=list)
+    # What the flow's context sent (``assist_stream.flow_sent``'s sources) and Live's rows shown since; for the record.
+    context_sources: list[dict[str, Any]] | None = None
+    rows_observed: int = 0
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     def touch(self) -> None:
         """Bump ``updated_at`` to the current UTC instant."""
         self.updated_at = datetime.now(UTC)
+
+    def person_words(self) -> str:
+        """What the person typed for this run, never earlier chat turns or the app's notes; the request itself on a
+        session from before the words were kept."""
+        return self.own_words if self.own_words is not None else self.user_prompt
+
+    def take_typed(self, text: str) -> None:
+        """A message the person typed after the start counts as their words too."""
+        self.own_words = "\n".join(part for part in (self.own_words, text) if part)
 
 
 def reset_stage_state(session: AgentSession) -> None:
@@ -487,9 +517,25 @@ def register_session(session: AgentSession) -> str:
     Idempotent on the same ``session_id`` — re-registering overwrites.
     Callers that need atomic-upsert semantics can use ``get_session`` first.
     """
+    install_flow_moves()
     repo = get_session_repo()
     repo.put(session)
     return session.session_id
+
+
+def move_flow(old_flow_id: int, new_flow_id: int) -> None:
+    """A Save As moved the flow to a new id: its staged changes and agent sessions go with it, so an Accept and a
+    follow-up find the flow under the id the browser now sends."""
+    diffs = get_diff_repo().move_flow(old_flow_id, new_flow_id)
+    moved = get_session_repo().move_flow(old_flow_id, new_flow_id)
+    if diffs or moved:
+        logger.info("ai: flow %s became %s; moved %d diffs, %d sessions", old_flow_id, new_flow_id, diffs, moved)
+
+
+def install_flow_moves() -> None:
+    """Follow ``flow_rekeyed`` on the event bus. Idempotent, also after ``events._reset_for_tests``."""
+    if move_flow not in events._handlers.get("flow_rekeyed", ()):
+        events.subscribe("flow_rekeyed", move_flow)
 
 
 def get_session(session_id: str, *, user_id: int | None = None) -> AgentSession | None:
@@ -566,3 +612,6 @@ __all__ = [
     "revalidate_staged_results_against_live",
     "set_session_repo",
 ]
+
+
+install_flow_moves()

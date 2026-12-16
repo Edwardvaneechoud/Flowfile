@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import chart_profile, dashboard_routes, node_codegen_routes
+from flowfile_core.ai import call, chart_profile
 from flowfile_core.ai import dashboard_plan as dp
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.chart_request import ColumnInfo
@@ -25,7 +25,7 @@ from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogNamespace, CatalogTable
-from tests.ai.test_chart_request import ScriptedProvider, _scheduler
+from tests.ai.test_chart_request import ScriptedProvider, _use_provider
 
 ORDERS = PlanSource(
     key="orders",
@@ -391,7 +391,6 @@ async def _run(provider: ScriptedProvider, **kwargs: Any):
         sources=SOURCES,
         provider=provider,
         user_id=7,
-        scheduler=_scheduler(),
         **kwargs,
     )
 
@@ -478,7 +477,7 @@ async def test_a_blank_prompt_and_unchartable_sources_make_no_call() -> None:
     provider = ScriptedProvider()
     assert (await _run(provider, prompt="  ")).reason == "empty_prompt"
     empty = PlanSource(key="blobs", table_id=1, columns=(ColumnInfo("payload", "other"),), profile_text="")
-    resp = await plan_dashboard(prompt="x", sources=[empty], provider=provider, scheduler=_scheduler())
+    resp = await plan_dashboard(prompt="x", sources=[empty], provider=provider)
     assert resp.reason == "no_columns"
     assert provider.calls == []
 
@@ -567,10 +566,6 @@ def authed_client() -> Iterator[TestClient]:
         main.app.dependency_overrides.pop(get_current_active_user, None)
 
 
-def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -> None:
-    monkeypatch.setattr(dashboard_routes, "_resolve_provider", lambda *_a, **_kw: provider)
-
-
 def _route_plan() -> str:
     return json.dumps(
         _plan(
@@ -601,7 +596,8 @@ def test_route_plans_over_every_selected_table(
     _use_provider(monkeypatch, provider)
     orders, customers = table_ids["plan_orders"], table_ids["plan_customers"]
     resp = authed_client.post(
-        "/ai/plan_dashboard", json={"table_ids": [orders, customers, orders], "prompt": "How are sales doing?"}
+        "/ai/plan_dashboard",
+        json={"table_ids": [orders, customers, orders], "prompt": "How are sales doing?", "send_values": True},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -705,7 +701,8 @@ def test_route_409_without_a_provider_and_503_when_ai_is_off(
         raise ProviderNotConfiguredError("anthropic")
 
     body = {"table_ids": list(table_ids.values()), "prompt": "x"}
-    monkeypatch.setattr(node_codegen_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "_local_status", lambda: (False, False))
     assert authed_client.post("/ai/plan_dashboard", json=body).status_code == 409
     original = core_settings.FEATURE_FLAG_AI.value
     core_settings.FEATURE_FLAG_AI.set(False)

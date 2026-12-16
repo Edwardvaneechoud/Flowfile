@@ -76,11 +76,11 @@ What fails goes back to the model once with the reasons; what still fails is lis
 
 ### The local model
 
-The default writer is the small model that runs on your own computer: nothing leaves it. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [AI in semantic models](../../../ai/index.md#ai-in-semantic-models).
+The default writer is the small model that runs on your own computer. When no AI is set up and the local model can be installed, the panel shows a card, **Let AI on this computer write the descriptions**, that downloads it in one click with progress; the Ask tab offers the same. Online providers are optional. See [AI in semantic models](../../../ai/index.md#ai-in-semantic-models).
 
 ### Which model does what
 
-Two choices in **Settings → AI → Assistant** decide which model runs: **Semantic model: questions** (the Ask tab's question box) and **Semantic model: suggestions** (Suggest a model, the tab buttons and the request box). Each can be **Same as main** or a provider and model of its own, and they are independent. The question box and the request box show the model they will use before you send, with a **Change** link that opens the same two selects in place and a link to all AI settings. With no choice of its own, a task uses the local model when it is installed, else your main provider and model. An earlier single **Semantic model** choice serves both until you change one. The choices are kept in your browser or desktop app.
+Two tasks in **Settings → AI → Assistant**, under **Models per task** in the **Semantic models** group, decide which model runs: **Questions** (the Ask tab's question box) and **Suggestions** (Suggest a model, the tab buttons and the request box). Each can be **Same as main** or a provider and model of its own, and they are independent. The question box and the request box show the model they will use before you send, with a **Change** link that opens the same two selects in place and a link to all AI settings. With no choice of its own, a task uses the local model when it is installed, else your main provider and model. An earlier single **Semantic model** choice serves both until you change one. The choices are kept in your browser or desktop app.
 
 !!! note "Test results"
     On the 2B local model, a set of twenty test questions on one sample data set was answered fully right in 10 and 8 of 20 (two runs), with 4 and 3 more answers that applied part of the question and said so. The questions are now checked only against the model and the data, not against wording rules, so the model's own reading decides more; earlier versions with wording rules scored higher on this one set. That is one data set, not a guarantee; Review shows each fact's source, and every answer shows how it was read.
@@ -100,6 +100,8 @@ The **Tables** tab lists each table of the schema with its columns. Click a tabl
 
 Under a column's description, **Also called…** holds other words people use for it, separated by commas ("turnover, sales" for `revenue`). The question box shows them to the model beside the column. They start empty; nothing fills them but you, or an AI suggestion you accept.
 
+Under a table's description, **Facts** lists what the assistant reads with that table, newest first, kept apart from the description, such as an assumption you kept from an [answer](../../../ai/assistant.md#keep-what-an-answer-teaches): each fact's words, the question it came from ("From: …") and the date it was kept. Remove one with its **×**, or type one in the field under the list and press Enter. The same fact twice is refused ("Already kept on table sales."), and a table or a column holds at most 50. A column with facts shows "2 facts" under its description; click it to see and change them the same way. Each change goes in as one edit of the whole list, which waits for review where review is on. In **Review** and **History** the list shows as "facts" ("3 facts, newest: …"). A table or a column that holds a note for the AI shows it under **For the AI**; click it to edit it, and clear it to take it away. In **Review** and **History** that note shows as "note for the AI" (the schema's own instructions as "instructions for the AI").
+
 A status chip appears next to a value only while it still needs a person: proposed and waiting for review, or stale.
 
 A table's own page shows the same columns under **Schema**, and you edit them there in the same way. **Open in semantic model** jumps to the table's card in the **Tables** tab.
@@ -108,7 +110,7 @@ A table or column description that is accepted is also written back to the catal
 
 ### Confidentiality
 
-Marking a column **Confidential** or **Restricted** keeps it from AI on every surface that reads catalog tables: the semantic draft and question box, the chart prompt bar, and the dashboard builder and its story. The model gets the column's name and type only, never a value, description or synonym. It applies as soon as the level is proposed, before anyone accepts it, and a table marked at that level covers all its columns. If the level cannot be read, values are withheld for that table.
+Marking a column **Confidential** or **Restricted** keeps it from every AI feature, whatever the **Send data values** switch says. The semantic draft and question box, the chart prompt bar, and the dashboard builder and its story get the column's name and type only, never a value, description or synonym. The assistant and the AI features that read a flow (chat, the agent, Simple build, the node actions) leave out its name too, and the name of every column a flow derives from it; see [Columns kept back](../../../ai/index.md#columns-kept-back). It applies as soon as the level is proposed, before anyone accepts it, and a table marked at that level covers all its columns. If the level cannot be read, values are withheld for that table.
 
 This does not hide anything from people who can open the schema; they still see every column and value.
 
@@ -229,6 +231,8 @@ The **Ask** tab computes a metric from its definition. To do it by hand, choose 
 
 **Ask** (the question box at the top of the tab, placeholder "Ask a question about your data", for example "What is the revenue?" or "revenue by country") fills the same controls from a sentence and runs them. The model chooses among your **approved** metrics and their listed dimensions; it never writes SQL, and a name it gets slightly wrong is matched to the closest listed one. The answer says which metric answered and who approved it, and which model chose it. When no approved metric fits, the answer is "No approved metric answers this. Propose one in the Metrics tab." and the Metrics tab opens. When the model's reply cannot be used, the box says so and the controls below still work. Without AI the box is replaced by an offer to install the local model; the manual controls need no AI.
 
+The [assistant](../../../ai/assistant.md#answers-from-an-approved-metric) answers a question over catalog tables from these approved metrics first, the same way, before it writes code of its own.
+
 A metric that is not accepted yet can be run as a preview by anyone who may write to the schema; the result is marked "not approved yet".
 
 The SQL is generated from the model. Dimensions and filters are checked against it and written as escaped values; free SQL comes only from a metric's expression. The query runs through the same path as the [SQL Editor](sql-editor.md), on the worker.
@@ -274,4 +278,5 @@ The model reads the question and writes a query; Flowfile checks it against the 
 
 - [SQL Editor](sql-editor.md) — the query path metrics run on.
 - [AI Assistant](../../../ai/index.md#ai-in-semantic-models) — what AI may and may not do in a model.
+- [The Assistant](../../../ai/assistant.md#keep-what-an-answer-teaches) — saving a fact or a join from a judged answer.
 - [Projects & Git](../../projects.md) — tables are saved one file each.

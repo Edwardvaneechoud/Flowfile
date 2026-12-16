@@ -33,7 +33,8 @@
               <span v-if="aiSuggesting">Asking AI…</span>
               <span v-else>✨ Suggest keys</span>
             </button>
-            <span v-if="aiSuggestNotice" class="suggest-keys-notice">
+            <AiNotSetUp v-if="aiSuggestNotSetUp" compact />
+            <span v-else-if="aiSuggestNotice" class="suggest-keys-notice">
               {{ aiSuggestNotice }}
             </span>
           </div>
@@ -127,6 +128,10 @@ import { ref, computed } from "vue";
 import { CodeLoader } from "vue-content-loader";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useAiAutocompleteStore } from "../../../../../stores/ai-autocomplete-store";
+import { useAiSettingsStore } from "../../../../../stores/ai-settings-store";
+import AiNotSetUp from "../../../../../features/ai/frame/AiNotSetUp.vue";
+import { AI_OFF_TEXT, aiErrorText, aiNotSetUp } from "../../../../../features/ai/frame/aiError";
+import { modelLine } from "../../../../../features/ai/frame/modelLine";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import { NodeData } from "../../../baseNode/nodeInterfaces";
 import { SelectInput } from "../../../baseNode/nodeInput";
@@ -152,10 +157,12 @@ const handleJoinTypeError = (error: string) => {
 const result = ref<NodeData | null>(null);
 const nodeStore = useNodeStore();
 const aiAutocompleteStore = useAiAutocompleteStore();
+const aiSettings = useAiSettingsStore();
 const dataLoaded = ref(false);
 const nodeJoin = ref<NodeJoin | null>(null);
 const aiSuggesting = ref(false);
 const aiSuggestNotice = ref<string>("");
+const aiSuggestNotSetUp = ref(false);
 
 // Missing join keys light the canvas dot via the backend settings validation;
 // the in-drawer banner (invalidJoinKeys) stays client-side.
@@ -231,6 +238,7 @@ const handleChange = (newValue: string, index: number, side: string) => {
 // rows the user has already filled are NEVER overwritten.
 const suggestJoinKeys = async () => {
   aiSuggestNotice.value = "";
+  aiSuggestNotSetUp.value = false;
   if (!nodeJoin.value || !result.value) return;
   const flowId = nodeStore.flow_id;
   const leftNodeId = result.value.main_input?.node_id;
@@ -249,9 +257,11 @@ const suggestJoinKeys = async () => {
       how: nodeJoin.value.join_input.how,
     });
     if (response === null) {
-      aiSuggestNotice.value = aiAutocompleteStore.aiDisabled
-        ? "AI is disabled — enable it in settings."
-        : "Couldn't reach the AI service.";
+      const failure = aiAutocompleteStore.lastError;
+      aiSuggestNotSetUp.value = aiNotSetUp(failure) !== null;
+      aiSuggestNotice.value = aiSettings.aiDisabled
+        ? AI_OFF_TEXT
+        : aiErrorText(failure, "Couldn't reach the AI service.");
       return;
     }
     if (response.degraded) {
@@ -281,7 +291,8 @@ const suggestJoinKeys = async () => {
       }
       filled += 1;
     }
-    aiSuggestNotice.value = `Filled ${filled} pair${filled === 1 ? "" : "s"}.`;
+    const by = modelLine(aiSettings.resolveSurface("settings_autocomplete"), "Suggested");
+    aiSuggestNotice.value = `Filled ${filled} pair${filled === 1 ? "" : "s"}.${by ? ` ${by}.` : ""}`;
   } finally {
     aiSuggesting.value = false;
   }

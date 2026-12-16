@@ -40,6 +40,7 @@ MAX_STEPS_HARD_CAP: int = 128
 
 
 PlannerEventName = Literal[
+    "started",
     "thinking",
     "tool_call_proposed",
     "tool_call_staged",
@@ -193,6 +194,7 @@ def _check_self_loop(
 def _op_count(graph_diff) -> int:
     return (
         len(graph_diff.additions)
+        + len(graph_diff.modifications)
         + len(graph_diff.connections_added)
         + len(graph_diff.deletions)
         + len(graph_diff.connections_removed)

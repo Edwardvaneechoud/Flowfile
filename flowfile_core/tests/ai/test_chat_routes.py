@@ -8,7 +8,7 @@ Cases:
 * ``test_chat_stream_unknown_provider_404`` — bogus provider name returns
   404 with the supported-list detail.
 * ``test_chat_stream_unconfigured_returns_409`` — no BYOK row + no env var
-  + not ollama → 409 with the ``ProviderNotConfiguredError`` message.
+  + not ollama → 409 ``AI_NOT_SET_UP``.
 * ``test_chat_stream_disabled_returns_503`` — ``FEATURE_FLAG_AI=False``
   short-circuits with's 503 (the gate inherited from ``ai_router``).
 * ``test_chat_stream_validates_messages_present`` — empty ``messages``
@@ -39,6 +39,7 @@ Cases:
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -47,6 +48,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import flow_file_handler, main
+from flowfile_core.ai import call
 from flowfile_core.ai import chat_routes as chat_routes_module
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import StreamChunk
@@ -96,8 +98,8 @@ class FakeProvider:
         self.supports_tools = True
         self.supports_streaming = True
 
-    def stream(self, **kwargs: Any) -> AsyncIterator[StreamChunk]:
-        self.last_call_kwargs = kwargs
+    def stream(self, messages: Any, **kwargs: Any) -> AsyncIterator[StreamChunk]:
+        self.last_call_kwargs = {"messages": messages, **kwargs}
 
         async def _gen() -> AsyncIterator[StreamChunk]:
             for chunk in self.chunks:
@@ -110,13 +112,13 @@ class FakeProvider:
 def patch_get_configured_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[FakeProvider]:
-    """Replace ``chat_routes.get_configured_provider`` with a fake."""
+    """Replace ``chat_routes.resolve`` with a fake."""
     fake = FakeProvider()
 
     def _factory(*_args: Any, **_kwargs: Any) -> FakeProvider:
         return fake
 
-    monkeypatch.setattr(chat_routes_module, "get_configured_provider", _factory)
+    monkeypatch.setattr(chat_routes_module, "resolve", _factory)
     yield fake
 
 
@@ -139,8 +141,32 @@ def test_chat_stream_emits_provider_chunks(
     body = response.text
     assert 'event: chunk\ndata: {"content_delta": "hello "}' in body
     assert 'event: chunk\ndata: {"content_delta": "world"}' in body
-    assert 'event: done\ndata: {"finish_reason": "stop"}' in body
+    assert 'event: done\ndata: {"finish_reason": "stop"' in body
     assert body.index('"hello "') < body.index('"world"') < body.index("done")
+
+
+def test_chat_stream_done_says_what_was_sent_also_without_a_record(
+    authed_client: TestClient, patch_get_configured_provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The browser sends an earlier reply only when its ``sent`` says no values went, so ``done`` carries it."""
+    import json
+
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    response = authed_client.post(
+        "/ai/chat/stream",
+        json={
+            "provider": "anthropic",
+            "send_values": False,
+            "catalog": False,
+            "messages": [{"role": "user", "content": "ping"}],
+        },
+    )
+    assert response.status_code == 200
+    done_line = response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0]
+    done = json.loads(done_line)
+    assert "record_id" not in done
+    assert done["sent"]["level"] == "nothing"
+    assert done["sent"]["calls"] == ["chat"]
 
 
 # ---------- 2. unknown provider ----------
@@ -165,7 +191,7 @@ def test_chat_stream_unconfigured_returns_409(authed_client: TestClient, monkeyp
     def _raise(*_args: Any, **_kwargs: Any) -> None:
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(chat_routes_module, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/chat/stream",
@@ -175,7 +201,7 @@ def test_chat_stream_unconfigured_returns_409(authed_client: TestClient, monkeyp
         },
     )
     assert response.status_code == 409
-    assert "anthropic" in response.json()["detail"]
+    assert response.json()["detail"]["code"] == "AI_NOT_SET_UP"
 
 
 # ---------- 4. feature flag off ----------
@@ -291,6 +317,7 @@ def test_chat_stream_prepends_assist_prompt_for_surface_explain(
         json={
             "provider": "anthropic",
             "surface": "explain",
+            "catalog": False,
             "messages": [{"role": "user", "content": "ping"}],
         },
     )
@@ -351,6 +378,7 @@ def test_chat_stream_falls_back_when_surface_unknown(
     messages = _provider_messages(patch_get_configured_provider)
     assert messages[0].role == "system"
     assert "# Assist mode" in messages[0].content
+    assert patch_get_configured_provider.last_call_kwargs["surface"] == "chat"
 
 
 def test_chat_stream_uses_copilot_prompt_for_surface_cmd_k(
@@ -390,6 +418,7 @@ def test_chat_stream_server_prompt_precedes_client_system_message(
         json={
             "provider": "anthropic",
             "surface": "explain",
+            "catalog": False,
             "messages": [
                 {"role": "system", "content": "respond only in haiku"},
                 {"role": "user", "content": "describe flowfile"},
@@ -539,6 +568,7 @@ def test_chat_stream_without_flow_id_uses_w26_identity_path(
         "/ai/chat/stream",
         json={
             "provider": "anthropic",
+            "catalog": False,
             "messages": [{"role": "user", "content": "what is flowfile?"}],
         },
     )
@@ -550,6 +580,25 @@ def test_chat_stream_without_flow_id_uses_w26_identity_path(
     assert system_msg.role == "system"
     assert user_msg.role == "user"
     assert user_msg.content == "what is flowfile?"
+
+
+def test_a_chat_without_a_flow_is_told_it_reads_no_data_and_a_flow_chat_is_not(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(**extra: Any) -> str:
+        body = {"provider": "anthropic", "messages": [{"role": "user", "content": "How much did we sell?"}], **extra}
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["messages"][0]["content"]
+
+    without_flow = _system()
+    with_flow = _system(flow_id=_W28_FLOW_ID)
+
+    assert "This chat was given no flow and no table" in without_flow
+    assert "Never tell the person to run an upstream node" in without_flow
+    assert "given no flow and no table" not in with_flow
 
 
 def test_chat_stream_flow_id_not_found_returns_422(
@@ -604,6 +653,12 @@ def test_chat_stream_selected_node_ids_reach_render_prompt_context(
     assert response.status_code == 200
     # Second positional arg is pinned_node_ids per's signature.
     assert captured_args["args"][1] == [2]
+    # The record names the open flow and the selected node, so the reply can show both as pills.
+    done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+    kinds = [(s["kind"], s.get("open", False)) for s in done["sent"]["sources"]]
+    assert kinds == [("flow", True), ("node", False)] and "turns" not in done["sent"]
+    # the node by the name its chip shows, never an internal one
+    assert done["sent"]["sources"][1]["name"] == "Filter data"
 
 
 def test_chat_stream_mentions_forwarded_to_render_prompt_context(
@@ -830,6 +885,7 @@ def test_chat_preview_returns_assembled_messages_as_json(
         "/ai/chat/preview",
         json={
             "provider": "anthropic",
+            "catalog": False,
             "messages": [{"role": "user", "content": "How do I count customers per city?"}],
         },
     )
@@ -1047,6 +1103,43 @@ def test_chat_stream_passes_samples_mode_off_explicitly(
     assert captured_kwargs.get("samples_mode") == "off", captured_kwargs
 
 
+def test_chat_stream_sends_sample_rows_and_run_errors_only_under_the_persons_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    """With the person's ``send_values`` the flow chat asks for the sample rows a run left in memory; without it the
+    mode stays ``off``. The node's own run error is asked for either way: the data rule cuts it to its class."""
+
+    captured: list[dict[str, Any]] = []
+
+    from flowfile_core.ai.context import render_prompt_context as _real
+
+    def _capturing(graph: Any, pinned: Any, **kwargs: Any) -> Any:
+        captured.append(kwargs)
+        return _real(graph, pinned, **kwargs)
+
+    monkeypatch.setattr(chat_routes_module, "render_prompt_context", _capturing)
+
+    for send_values in (True, False):
+        response = authed_client.post(
+            "/ai/chat/stream",
+            json={
+                "provider": "anthropic",
+                "flow_id": _W28_FLOW_ID,
+                "messages": [{"role": "user", "content": "ping"}],
+                "send_values": send_values,
+            },
+        )
+        assert response.status_code == 200
+
+    assert [(k["samples_mode"], k["send_values"], k["run_errors"]) for k in captured] == [
+        ("regex", True, True),
+        ("off", False, True),
+    ]
+
+
 # ---------- on-device chat: no parroted footer ----------
 
 
@@ -1069,6 +1162,7 @@ def test_chat_stream_local_chat_mode_has_no_footer_override(
     agent-mode wording anywhere in the system prompt, and the on-device
     suffix in its place. A 3B model repeats the last exact block it
     sees, and on-device has no agent mode to switch to."""
+    patch_get_configured_provider.name = "local"
     response = authed_client.post(
         "/ai/chat/stream",
         json={
@@ -1113,6 +1207,9 @@ def test_chat_stream_cloud_chat_mode_keeps_footer_override(
     messages = _provider_messages(patch_get_configured_provider)
     assert messages[-1].role == "system"
     assert "MODE OVERRIDE" in messages[-1].content
+    assert "selected Ask" in messages[-1].content
+    assert "select Auto" in messages[-1].content
+    assert "**agent** mode" not in messages[-1].content
     assert "auto-switch to agent mode" in messages[0].content
     assert "Simple build" not in messages[0].content
     assert "## User request" not in messages[1].content
@@ -1129,6 +1226,7 @@ def test_chat_preview_matches_stream_messages(
 ) -> None:
     """``/chat/preview`` returns exactly what ``/chat/stream`` sends —
     including the chat-mode override, which the preview used to omit."""
+    patch_get_configured_provider.name = provider
     body: dict[str, Any] = {
         "provider": provider,
         "chat_mode": "chat",
@@ -1138,3 +1236,165 @@ def test_chat_preview_matches_stream_messages(
         body["flow_id"] = _W28_FLOW_ID
     streamed, previewed = _stream_and_preview(authed_client, patch_get_configured_provider, body)
     assert previewed == streamed
+
+
+def test_a_flow_chat_where_the_agent_can_run_names_the_step_a_values_question_needs(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(provider: str = "anthropic", **extra: Any) -> str:
+        patch_get_configured_provider.name = provider
+        body = {
+            "provider": provider,
+            "messages": [{"role": "user", "content": "How many regions are there?"}],
+            **extra,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return response.json()["messages"][0]["content"]
+
+    heading = "# When a question needs the values in the flow's data"
+    in_auto_agent = _system(flow_id=_W28_FLOW_ID, chat_mode="auto_agent")
+    in_chat_mode = _system(flow_id=_W28_FLOW_ID, chat_mode="chat")
+    on_device = _system("local", flow_id=_W28_FLOW_ID, chat_mode="auto_agent")
+    without_flow = _system(chat_mode="auto_agent")
+
+    assert heading in in_auto_agent
+    assert "Do this in" in in_auto_agent
+    assert "Joined onto" not in in_auto_agent
+    assert heading not in in_chat_mode
+    assert heading not in on_device
+    assert heading not in without_flow
+
+
+def test_a_flow_chat_where_the_agent_can_run_points_at_the_button_instead_of_the_old_footer(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+    registered_flow_for_w28: FlowGraph,
+) -> None:
+    def _system(chat_mode: str) -> str:
+        body = {
+            "provider": "anthropic",
+            "messages": [{"role": "user", "content": "add a column with the amount times 100"}],
+            "flow_id": _W28_FLOW_ID,
+            "chat_mode": chat_mode,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return "\n".join(m["content"] for m in response.json()["messages"] if m["role"] == "system")
+
+    rule = "# How a reply in this chat ends"
+    in_auto_agent = _system("auto_agent")
+    in_chat_mode = _system("chat")
+
+    assert rule in in_auto_agent
+    assert "never write the lines" in in_auto_agent
+    assert rule not in in_chat_mode
+    assert "CHAT-ONLY mode" in in_chat_mode
+
+
+def test_a_chat_without_a_flow_never_points_at_agent_mode(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+) -> None:
+    def _systems(chat_mode: str) -> list[str]:
+        body = {
+            "provider": "anthropic",
+            "messages": [{"role": "user", "content": "add a filter for USD"}],
+            "chat_mode": chat_mode,
+        }
+        response = authed_client.post("/ai/chat/preview", json=body)
+        assert response.status_code == 200, response.text
+        return [m["content"] for m in response.json()["messages"] if m["role"] == "system"]
+
+    for chat_mode in ("auto_agent", "chat"):
+        systems = _systems(chat_mode)
+        assert len(systems) == 1, chat_mode
+        assert "# How a reply in this chat ends" in systems[0]
+        assert "never mention agent mode" in systems[0]
+        if chat_mode == "chat":
+            assert "selected Ask" in systems[0]
+            assert "build this as a new flow" not in systems[0]
+        else:
+            assert "build this as a new flow" in systems[0]
+
+
+def test_the_flow_chat_rule_keeps_the_chat_prompt_within_its_budget() -> None:
+    from flowfile_core.ai.context import assemble_system_prompt
+    from flowfile_core.ai.context.builder import _load_prompt
+
+    text = "\n\n".join((assemble_system_prompt("explain"), _load_prompt("chat_page"), _load_prompt("chat_in_flow")))
+    assert len(text) // 4 <= 12_000
+
+
+def test_flow_chat_shows_samples_for_unrun_catalog_reader_and_counts_rows_sampled(
+    authed_client: TestClient,
+    patch_get_configured_provider: FakeProvider,
+) -> None:
+    """In a new flow with only an unrun Read from Catalog step, the flow chat's prompt carries sample values for
+    columns like Date and Sale (Dollars) when ``send_values=True`` and counts them in ``rows_sampled``."""
+    import polars as pl
+
+    from flowfile_core.ai.context import catalog_samples
+    from tests.semantic.world import add_table, build_world, drop_world
+
+    catalog_samples.clear_cache()
+    world = build_world(owner_id=1)
+    flow_id = 9721
+    try:
+        tid = add_table(
+            world,
+            world.sales_id,
+            "liquor_chat_raw",
+            pl.DataFrame(
+                {
+                    "Date": ["11/20/2015", "11/21/2015"],
+                    "Sale (Dollars)": ["$162.84", "$45.10"],
+                }
+            ),
+            1,
+        )
+        flow = FlowGraph(
+            flow_settings=schemas.FlowSettings(
+                flow_id=flow_id,
+                name="liquor_chat",
+                execution_mode="Performance",
+                execution_location="local",
+                path="/tmp/test_chat_unrun_cat",
+            ),
+            name="liquor_chat",
+        )
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(flow_id=flow_id, node_id=1, catalog_table_id=tid, user_id=1)
+        )
+        flow.get_node(1).get_predicted_schema(force=True)
+        flow_file_handler._flows[flow_id] = flow
+        flow_file_handler._register_user_session(1, flow_id)
+        try:
+            resp = authed_client.post(
+                "/ai/chat/stream",
+                json={
+                    "provider": "anthropic",
+                    "flow_id": flow_id,
+                    "send_values": True,
+                    "messages": [{"role": "user", "content": "What date format is in Date?"}],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            prompt = "\n".join(m.content or "" for m in patch_get_configured_provider.last_call_kwargs["messages"])
+            assert "11/20/2015" in prompt and "$162.84" in prompt
+            done_lines = [
+                json.loads(line[len("data: ") :])
+                for block in resp.text.split("\n\n")
+                if "event: done" in block.splitlines()
+                for line in block.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert done_lines and done_lines[0]["sent"]["sources"][0]["rows_sampled"] == 2
+        finally:
+            flow_file_handler._flows.pop(flow_id, None)
+            flow_file_handler._unregister_user_session(1, flow_id)
+    finally:
+        catalog_samples.clear_cache()
+        drop_world(world)
