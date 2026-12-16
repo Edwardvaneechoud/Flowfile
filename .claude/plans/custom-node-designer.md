@@ -72,19 +72,13 @@ Use the configured name with the existing zero-based handle convention. Fall bac
 
 ### Before Apply · 1280 × 800
 
-![Reviewing Trim text beside the Node Designer assistant. The draft is still untitled and the proposal has passed static checks only.](custom-node-designer-review.png)
-
 The author has answered one question. The proposed form and Python preview occupy the main workspace so the code is readable. The draft still says **Untitled node**. The assistant stays open for revisions. Only **Apply to draft** changes the editor. The compact form here summarizes the controls. The editable form below uses their actual layout.
 
 ### After Apply · 1440 × 900
 
-![Trim text after Apply. Form shows the selected column picker, the inspector shows its properties, and the assistant offers Undo apply and Open Test.](custom-node-designer-form.png)
-
 The author picked Flowfile's **Data Cleansing** icon in review. The same blue icon now appears beside the title, on Trim text and in the assistant. **Manual Input → Trim text** is a working shortcut into the test setup. In this one-input example, **Add test data** opens its grid. Each additional port has its own connected source as specified in R3. Select **Trim text** to return to the last selected control. Neither action runs Python.
 
 ### Testing with Manual Input · 1680 × 900
-
-![Manual Input connected to Trim text. Four typed rows are editable beside the output. The output shows trimmed names and preserves the null.](custom-node-designer-test.png)
 
 Paste four rows, pick `name` and press **Run test**. Read the returned rows in the output table. Change **Both ends** to **Start only**. The last output stays visible, labelled **Out of date**. Run again and the first result changes from `"Ada"` to `"Ada "`. The author can ask how to test a null without sending the sample rows to the model.
 
