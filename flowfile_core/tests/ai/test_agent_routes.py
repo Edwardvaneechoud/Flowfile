@@ -830,6 +830,22 @@ def test_followup_refreshes_the_selected_nodes_and_pinned_tables(
     assert updated.catalog_table_ids == [7]
 
 
+@pytest.mark.parametrize("sent", [{}, {"table_ids": []}])
+def test_a_followup_that_names_no_table_keeps_the_tables_the_run_started_from(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, sent: dict
+) -> None:
+    fake = _FakeProvider(tool_calls_per_step=[])
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: fake)
+    sess = _completed_session(status="completed")
+    sess.catalog_table_ids = [31]
+    sessions.register_session(sess)
+    response = authed_client.post(
+        f"/ai/agent/{sess.session_id}/followup", json={"action": "user_message", "message": "try again", **sent}
+    )
+    assert response.status_code == 200
+    assert sessions.get_session(sess.session_id, user_id=1).catalog_table_ids == [31]
+
+
 def test_w49_followup_user_message_streams_sse(
     authed_client: TestClient,
     registered_flow: FlowGraph,

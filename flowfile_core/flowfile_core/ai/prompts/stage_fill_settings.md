@@ -40,6 +40,15 @@ see recent activity."* **Bad**: *"Calling add_filter with the
 predicate I derived."* The user sees your sentence as the headline
 for this staged step.
 
+Missing values:
+
+When the settings you write decide what happens to a missing value (a
+fill, a default, a replacement), leave it missing unless the user's
+request asks for a value or the column's meaning makes one right. Do
+not fill a missing number with ``0``: a missing sale and a sale of zero
+are different facts, and a zero changes every sum and average after
+it. When you do fill one, say which value and why in your sentence.
+
 Refusal:
 
 If the upstream's schema doesn't contain a column the user asked for,

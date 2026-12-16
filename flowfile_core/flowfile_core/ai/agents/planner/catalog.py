@@ -1,10 +1,12 @@
-"""Per-stage tool catalog selection + stage-transition logging.
+"""The tools a turn may use + stage-transition logging.
 
 The agent_staged surface narrows the LLM's tool catalog to one tool per
 stage so smaller models comply with the function-calling API rather
 than emitting text-JSON. ``pick_upstream`` and ``fill_settings`` need
 per-turn dynamic specs because their schemas depend on session state
-(upstream id enum, picked node type).
+(upstream id enum, picked node type). On every surface the flow's state
+then cuts the tools to those with something to work on
+(:mod:`flowfile_core.ai.tools.availability`).
 """
 
 from __future__ import annotations
@@ -12,11 +14,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from flowfile_core.ai import sessions
+from flowfile_core.ai.providers.base import ToolSpec
+from flowfile_core.ai.tools import availability
 from flowfile_core.ai.tools.meta_ops import build_pick_upstream_spec
-from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec
+from flowfile_core.ai.tools.registry import build_staged_fill_tool_spec, build_tool_catalog
 
 from ._internal import (
     _AGENT_STAGED_OP_TO_SURFACE,
+    _STAGED_STATE_MACHINE_SURFACES,
     _collect_live_node_ids,
     logger,
 )
@@ -73,53 +78,51 @@ def _resolve_current_surface(session: sessions.AgentSession) -> str:
     return "staged_classify"
 
 
-def _build_staged_tool_catalog(
-    session: sessions.AgentSession,
-    flow: FlowGraph,
-) -> tuple[list, str | None]:
-    """Build the per-turn tool catalog for ``agent_staged``.
+def flow_state(flow: FlowGraph, session: sessions.AgentSession) -> availability.FlowState:
+    """What ``session``'s run finds to work on in ``flow``: the steps on the canvas, the steps the run staged or
+    applied itself, and whether it only adds steps."""
+    return availability.FlowState(
+        live=len(_collect_live_node_ids(flow)),
+        own=len(session.staged_node_ids) + len(session.applied_results),
+        adds_only=session.adds_only,
+    )
 
-    Returns ``(tools, error_detail)``. Most stages dispatch through the
-    static ``SURFACE_PRESETS`` lookup; two stages need per-turn dynamic
-    specs because their schemas depend on session state:
 
-    * ``pick_upstream`` — the upstream-id enum is the union of currently-
-      live node ids and ids the agent has staged this session. Building
-      per-turn means a multi-node turn (filter → sort) sees the prior
-      add's id in the picker enum without history pruning.
-    * ``fill_settings`` — the single tool exposed is the
-      ``flowfile.graph.add_<picked_type>`` Pydantic schema with planner-
-      injected fields stripped. ``picked_node_type`` is set by the prior
-      stage; defensive ``None`` fallback returns an error string instead
-      of an empty catalog so the loop refuses cleanly.
+def turn_tools(session: sessions.AgentSession, flow: FlowGraph) -> tuple[list[ToolSpec], str | None]:
+    """The tools the next model call may use, and an error when none can be built.
+
+    The one selection for a turn: the provider gets these tools and the system prompt describes them
+    (:func:`flowfile_core.ai.tools.availability.documented`). The surface and stage pick the candidates, and the
+    flow's state (:func:`flow_state`) cuts them to what has something to work on. Two stages build their one tool
+    per turn because its schema depends on the session:
+
+    * ``pick_upstream`` — the upstream-id enum is the union of the live node ids and the ids the run staged, so a
+      multi-node turn (filter → sort) sees the prior add's id.
+    * ``fill_settings`` — the ``flowfile.graph.add_<picked_type>`` settings schema without the planner-injected
+      fields.
+
+    Raises ``KeyError`` for a surface the registry does not know.
     """
-    if session.stage == "fill_settings":
+    staged = session.surface in _STAGED_STATE_MACHINE_SURFACES
+    if staged and session.stage == "fill_settings":
         if not session.picked_node_type:
             return [], "agent_staged: stage=fill_settings without picked_node_type"
         spec = build_staged_fill_tool_spec(session.picked_node_type)
         if spec is None:
-            return [], (
-                f"agent_staged: picked_node_type {session.picked_node_type!r} "
-                "has no registered settings class"
-            )
+            return [], f"agent_staged: picked_node_type {session.picked_node_type!r} has no registered settings class"
         return [spec], None
 
-    if session.stage == "pick_upstream":
-        live_ids = _collect_live_node_ids(flow)
-        # Pass session.picked_node_type so the spec makes
-        # ``right_input_node_id`` REQUIRED for join-shaped node types
-        # (join / cross_join / fuzzy_match). Without this, cross_join
-        # could stage with only one upstream wire and the second input
-        # would dangle.
+    if staged and session.stage == "pick_upstream":
+        # ``picked_node_type`` makes the right input required for join-shaped types.
         spec = build_pick_upstream_spec(
-            live_ids,
+            _collect_live_node_ids(flow),
             list(session.staged_node_ids),
             picked_node_type=session.picked_node_type,
         )
         return [spec], None
 
-    # All other stages map to a static surface preset via _resolve_current_surface.
-    return [], None
+    tools = build_tool_catalog(surface=_resolve_current_surface(session))
+    return availability.available(tools, flow_state(flow, session)), None
 
 
 def _log_stage_transition(

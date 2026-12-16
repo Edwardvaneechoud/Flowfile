@@ -406,10 +406,9 @@ def build_pick_upstream_spec(
     failure mode where the LLM stages with only ``upstream_node_ids``
     populated and leaves the right input dangling.
 
-    Returns an empty-enum spec when no upstreams exist (truly cold
-    flow); callers handle this case as a refusal — the only valid
-    downstream action on a cold flow is adding a source node, which
-    doesn't need an upstream.
+    A flow with no step never gets here: it is offered source node
+    types only (:mod:`flowfile_core.ai.tools.availability`), and a
+    source needs no upstream.
     """
     seen: set[int] = set()
     ordered: list[int] = []

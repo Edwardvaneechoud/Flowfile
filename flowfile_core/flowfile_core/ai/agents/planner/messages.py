@@ -17,25 +17,56 @@ from flowfile_core.ai.tools.meta_ops import EMIT_PLAN_TOOL_NAME
 
 from . import plan_ledger
 from ._internal import _ADD_PREFIX, _STAGED_STATE_MACHINE_SURFACES
+from .catalog import flow_state, turn_tools
 
 if TYPE_CHECKING:
     from flowfile_core.flowfile.flow_graph import FlowGraph
+
+
+# Not "## Current flow": the one-call path opens its script of the canvas with that heading.
+CURRENT_FLOW_HEADING = "## The flow you are editing"
+_EMPTY_FLOW = (
+    "This flow is empty. There are no existing nodes, so there is nothing to read, change or connect yet.\n"
+    "Start by adding a source step. The tools that transform, join, change or inspect a step are offered as soon "
+    "as a source is staged, in this same run."
+)
+_FLOW_IS_THE_TARGET = (
+    "What is listed here is all this flow holds. A flow, table or step the conversation mentions is background "
+    "unless it is in this flow."
+)
+# What ``render_user_message`` writes for the ``@flow`` mention that pins every node: not a request of the person's.
+_FLOW_MENTION = "## User request\n@flow\n\n"
+_NO_NODES = "## Subgraph\n(empty)"
+
+
+def _current_flow(name: str, rendered: str, steps: int) -> str:
+    """The flow a run edits, as its message opens: the flow's name and what it holds, said as a fact. ``rendered``
+    is the flow as :func:`render_prompt_context` wrote it; an empty flow's ``(empty)`` gives way to what to do."""
+    body = rendered.removeprefix(_FLOW_MENTION)
+    if steps == 0 and body.strip() == _NO_NODES:
+        return f"{CURRENT_FLOW_HEADING}\n{name}\n{_EMPTY_FLOW}"
+    count = "1 step" if steps == 1 else f"{steps} steps"
+    return f"{CURRENT_FLOW_HEADING}\n{name} ({count}). {_FLOW_IS_THE_TARGET}\n\n{body}"
 
 
 def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> list[Message]:
     """Build ``[system, user]`` from the prompt context + the user's goal.
 
     The system block comes from ``assemble_system_prompt(surface)`` (via
-    ``render_prompt_context``) — ``base.md`` + ``planner.md``. The user
-    block is the deterministic subgraph snapshot, then the catalog tables
-    the run may add (``session.catalog_menu``) when there are any, then a
-    ``## Goal`` block.
+    ``render_prompt_context``) — ``base.md`` + ``planner.md``, with the
+    catalog of the tools this turn may use (:func:`turn_tools`). The user
+    block opens with the flow being edited (:func:`_current_flow`: its
+    name, then the deterministic subgraph snapshot, or for a flow with no
+    step that it is empty and starts with a source), then the catalog
+    tables the run may add (``session.catalog_menu``) when there are any,
+    then a ``## Goal`` block.
 
     Pass ``mentions="@flow"`` so the resolver expands to all current
     nodes — without that the user block would render as
     ``## Subgraph (empty)`` regardless of canvas state and the agent
     would refuse every cold-flow request even when nodes existed.
     """
+    offered, _ = turn_tools(session, flow)
     ctx = render_prompt_context(
         flow,
         [],
@@ -49,8 +80,10 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         stage=session.stage if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         picked_node_type=session.picked_node_type if session.surface in _STAGED_STATE_MACHINE_SURFACES else None,
         user_id=session.user_id,
+        offered_tools=offered,
     )
     from flowfile_core.ai.assist_stream import flow_sent
+    from flowfile_core.ai.place_record import flow_name
 
     name = getattr(flow.flow_settings, "name", None) or f"Flow {session.flow_id}"
     session.context_sources = flow_sent(
@@ -64,7 +97,8 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
     ).sources
     menu = f"\n\n{session.catalog_menu}" if session.catalog_menu else ""
     notes = "".join(f"\n\n{note}" for note in (_selected_note(flow, session), _adds_only_note(session)) if note)
-    user_text = f"{ctx.user}{menu}{notes}\n\n## Goal\n\n{session.user_prompt}".strip()
+    opening = _current_flow(flow_name(flow) or name, ctx.user, flow_state(flow, session).live)
+    user_text = f"{opening}{menu}{notes}\n\n## Goal\n\n{session.user_prompt}".strip()
     return [
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),
@@ -351,13 +385,19 @@ def _modifies_formula(session: sessions.AgentSession, flow: FlowGraph | None) ->
     return any(writes_formula(node) for node in getattr(flow, "nodes", None) or [])
 
 
-def _refresh_system_prompt_for_stage(session: sessions.AgentSession, flow: FlowGraph | None = None) -> None:
+def _refresh_system_prompt_for_stage(
+    session: sessions.AgentSession, flow: FlowGraph | None = None, offered: list[Any] | None = None
+) -> None:
     """Replace ``session.messages[0]`` with a freshly-rendered system
-    prompt for the current stage.
+    prompt for the current stage and the tools this turn may use
+    (``offered``, the loop's :func:`turn_tools`; worked out here from
+    ``flow`` when not passed).
 
-    No-op when the surface is not ``agent_staged`` or when the session
-    doesn't have a system message yet (the initial system prompt is built
-    by :func:`_build_initial_messages` on first entry to the loop).
+    No-op when the session doesn't have a system message yet (the
+    initial system prompt is built by :func:`_build_initial_messages` on
+    first entry to the loop). Single-shot full has no stages: only its
+    system prompt is refreshed, so its tool catalog grows from the
+    source steps of an empty flow to every tool once a source is staged.
 
     Stages have different suffix files and different catalog scopes, so
     the system prompt must be re-assembled when the stage changes.
@@ -374,17 +414,23 @@ def _refresh_system_prompt_for_stage(session: sessions.AgentSession, flow: FlowG
     locked in; keeping it bloats the prompt and confuses smaller models
     like llama-3.3-70b.
     """
-    if session.surface not in _STAGED_STATE_MACHINE_SURFACES:
-        return
     if not session.messages or session.messages[0].role != "system":
         return
     from flowfile_core.ai.context.builder import assemble_system_prompt
 
+    if offered is None and flow is not None:
+        offered, _ = turn_tools(session, flow)
+    if session.surface not in _STAGED_STATE_MACHINE_SURFACES:
+        new_system = assemble_system_prompt(session.surface, formula_reference=True, offered=offered)
+        if new_system != session.messages[0].content:
+            session.messages[0] = Message(role="system", content=new_system)
+        return
     new_system = assemble_system_prompt(
         session.surface,
         stage=session.stage,
         picked_node_type=session.picked_node_type,
         formula_reference=_modifies_formula(session, flow),
+        offered=offered,
     )
     session.messages[0] = Message(role="system", content=new_system)
 

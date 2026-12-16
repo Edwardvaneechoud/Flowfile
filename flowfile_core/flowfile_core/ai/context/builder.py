@@ -37,7 +37,7 @@ import json
 import logging
 import re
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -225,6 +225,7 @@ def render_prompt_context(
     kept_columns: frozenset[str] | set[str] | None = None,
     run_errors: bool = False,
     user_id: int | None = None,
+    offered_tools: Sequence[Any] | None = None,
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -258,6 +259,9 @@ def render_prompt_context(
     (:func:`flowfile_core.ai.data_rule.error_for_model`: whole only when
     values may go and nothing is kept back, else its exception class), so a
     chat or an agent run on the flow reads the failure the person sees.
+
+    ``offered_tools`` is the planner's tool selection for the call, which
+    the system prompt then describes (:func:`assemble_system_prompt`).
     """
 
     from flowfile_core.ai import data_rule
@@ -307,6 +311,7 @@ def render_prompt_context(
         picked_node_type=picked_node_type,
         local=local,
         formula_reference=_wants_formula_reference(surface, graph, formula_nodes),
+        offered=offered_tools,
     )
     messages = [
         Message(role="system", content=system),
@@ -446,6 +451,7 @@ def assemble_system_prompt(
     picked_node_type: str | None = None,
     local: bool = False,
     formula_reference: bool = False,
+    offered: Sequence[Any] | None = None,
 ) -> str:
     """Compose the layered system prompt for ``surface``.
 
@@ -482,6 +488,12 @@ def assemble_system_prompt(
     a catalog block that already holds it (``fill_settings`` for a
     ``formula`` node) is left as it is.
 
+    ``offered`` is the tool selection of the call this prompt is for (the
+    planner's :func:`~flowfile_core.ai.agents.planner.catalog.turn_tools`):
+    the catalog block then describes those tools and no other, and the
+    formula functions are left out when none of them can write a formula.
+    ``None`` describes every tool of the surface.
+
     Raises ``ValueError`` for unknown surfaces.
     """
 
@@ -500,9 +512,11 @@ def assemble_system_prompt(
         suffix_name = _LOCAL_ASSIST_PROMPT
     suffix = _load_prompt(suffix_name)
     live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
-    catalog = _build_catalog_block(surface, stage=stage, picked_node_type=picked_node_type, local=local)
+    catalog = _build_catalog_block(
+        surface, stage=stage, picked_node_type=picked_node_type, local=local, offered=offered
+    )
     formulas = ""
-    if formula_reference and _FORMULA_REFERENCE_HEADER not in catalog:
+    if formula_reference and _FORMULA_REFERENCE_HEADER not in catalog and _may_write_formula(offered):
         formulas = _build_formula_function_reference_block()
     blocks = [block for block in (base, suffix, live_only, catalog, formulas) if block]
     return "\n\n".join(blocks)
@@ -541,6 +555,7 @@ def _build_catalog_block(
     stage: str | None = None,
     picked_node_type: str | None = None,
     local: bool = False,
+    offered: Sequence[Any] | None = None,
 ) -> str:
     """Build the narrative block for ``surface``.
 
@@ -573,21 +588,26 @@ def _build_catalog_block(
       their decision space is already constrained by the
       function-calling enum.
 
+    ``offered`` is the call's own tool selection when the planner made
+    one: the agent surfaces then describe exactly those tools (at
+    ``pick_type`` the node types in the offered enum), so the prompt
+    never explains a tool the call cannot use. ``None`` describes every
+    tool of the surface.
+
     Lazy-imports ``tools.registry`` so the prompts package stays
     independently importable in tests that mock the catalog.
     """
 
+    from flowfile_core.ai.tools import availability
     from flowfile_core.ai.tools.registry import build_tool_catalog
 
     full_catalog = build_tool_catalog()
 
     if surface in ("agent_staged", "agent_live"):
         if stage == "pick_type":
-            from flowfile_core.ai.tools.meta_ops import PICKABLE_NODE_TYPES
-
-            # Only what this stage can pick: the node types in the pick_node_type enum.
-            pickable = {f"{_NODE_TYPE_TOOL_PREFIX}{nt}" for nt in PICKABLE_NODE_TYPES}
-            tools = [tool for tool in build_tool_catalog(surface="agent_complex") if tool.name in pickable]
+            # Only what this stage can pick: the node types in the pick_node_type enum of this call.
+            picker = offered if offered is not None else build_tool_catalog(surface="staged_pick_type")
+            tools = availability.documented(picker, build_tool_catalog(surface="agent_complex"))
             catalog_block = _render_tool_catalog(tools)
             # Append palette-label vs node_type disambiguation. Only
             # at pick_type (other stages don't pick types and don't
@@ -610,7 +630,7 @@ def _build_catalog_block(
         return ""
 
     if surface in _FULL_CATALOG_SURFACES:
-        tools = build_tool_catalog(surface="agent_complex")
+        tools = list(offered) if offered is not None else build_tool_catalog(surface="agent_complex")
         return _render_tool_catalog(tools)
     if surface in _PRESET_CATALOG_SURFACES:
         tools = build_tool_catalog(surface=surface)
@@ -774,6 +794,15 @@ def _build_formula_function_reference_block() -> str:
 
 
 _FORMULA_TEXT_NODE_TYPES: frozenset[str] = frozenset({"formula", "multi_field_formula"})
+_FORMULA_WRITING_TOOLS: frozenset[str] = frozenset(
+    {f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" for node_type in (*_FORMULA_TEXT_NODE_TYPES, "filter", "gate")}
+    | {"flowfile.graph.update_node_settings"}
+)
+
+
+def _may_write_formula(offered: Sequence[Any] | None) -> bool:
+    """Whether a call offered ``offered`` can write formula text; a call with no selection of its own may."""
+    return offered is None or any(tool.name in _FORMULA_WRITING_TOOLS for tool in offered)
 
 
 def writes_formula(node: Any) -> bool:

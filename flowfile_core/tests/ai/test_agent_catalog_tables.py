@@ -230,6 +230,45 @@ def test_only_a_named_table_lists_more_than_twelve_columns(world):
     assert (len(listed[found_id]["columns"]), listed[found_id]["more"]) == (12, 8)
 
 
+def test_the_tables_a_request_is_known_to_be_about_stop_the_search(world):
+    """Attached tables and tables the request names itself are the known sources: with any, nothing else is listed.
+    Only a request whose source is unknown gets the tables found for its words."""
+    lines = add_table(world, world.sales_id, "order_lines", pl.DataFrame({"order_id": [1], "qty": [2]}), _USER.id)
+    regions = add_table(
+        world, world.sales_id, "sales_by_region", pl.DataFrame({"region": ["n"], "total": [1.0]}), _USER.id
+    )
+    unknown = "clean it and total the lines per region"
+    names_two = f"join {world.catalog}.sales.order_lines with customers per region"
+
+    with get_db_context() as db:
+        found = agent_menu(db, _USER, unknown, flow_id=_FLOW_ID)
+        attached = agent_menu(db, _USER, unknown, flow_id=_FLOW_ID, table_ids=[world.customers_id])
+        named = agent_menu(db, _USER, names_two, flow_id=_FLOW_ID)
+        both = agent_menu(db, _USER, names_two, flow_id=_FLOW_ID, table_ids=[regions])
+        gone = agent_menu(db, _USER, unknown, flow_id=_FLOW_ID, table_ids=[987_654_321])
+
+    assert {lines, regions} <= {t["id"] for t in found.tables}
+    assert [t["id"] for t in gone.tables] == [t["id"] for t in found.tables]
+    assert [t["id"] for t in attached.tables] == [world.customers_id]
+    assert {t["id"] for t in named.tables} == {lines, world.customers_id}
+    assert {t["id"] for t in both.tables} == {lines, world.customers_id, regions}
+
+
+def test_the_list_opens_with_what_its_tables_are_to_the_flow(world):
+    with get_db_context() as db:
+        empty = agent_menu(db, _USER, "clean it", flow_id=_FLOW_ID, table_ids=[world.customers_id])
+        steps = agent_menu(db, _USER, "clean it", flow_id=_FLOW_ID, table_ids=[world.customers_id], named_only=True)
+
+    assert "This flow reads no data yet" in empty.text and "not read by this flow yet" not in empty.text
+    assert "it is the step the rest of the flow reads from" in empty.text
+    assert "not read by this flow yet" in steps.text
+    assert "Add one only when the request needs data this flow does not hold" in steps.text
+    for menu in (empty, steps):
+        assert menu.text.startswith(_HEADING)
+        assert 'flowfile.graph.add_catalog_reader with the settings {"catalog_table_id": <its id>}' in menu.text
+        assert "Names and column types only; no rows were read." in menu.text
+
+
 def test_table_ids_keep_positive_ids_once_and_no_more_than_a_run_offers():
     body = agent_routes.AgentStartRequest(
         flow_id=1, prompt="do it", provider="openai", table_ids=[3, 3, -1, True, "a", 4, 5, 6, 7, 8, 9]

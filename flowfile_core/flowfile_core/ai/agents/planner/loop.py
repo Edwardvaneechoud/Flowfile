@@ -24,6 +24,7 @@ from flowfile_core.ai import data_rule, node_policy, safety, sessions
 from flowfile_core.ai import diff as diff_module
 from flowfile_core.ai.call import ask_model
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
+from flowfile_core.ai.tools import availability
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache
 from flowfile_core.ai.tools.executor import (
@@ -35,13 +36,9 @@ from flowfile_core.ai.tools.meta_ops import (
     EMIT_PLAN_TOOL_NAME,
     PICK_NODE_TYPE_TOOL_NAME,
     PICK_UPSTREAM_TOOL_NAME,
-    PICKABLE_NODE_TYPES,
     VERIFY_COMPLETION_TOOL_NAME,
 )
-from flowfile_core.ai.tools.registry import (
-    build_tool_catalog,
-    get_staged_fill_inner_field_name,
-)
+from flowfile_core.ai.tools.registry import get_staged_fill_inner_field_name
 
 from . import plan_ledger
 from ._internal import (
@@ -64,9 +61,10 @@ from ._internal import (
     _op_count,
 )
 from .catalog import (
-    _build_staged_tool_catalog,
     _log_stage_transition,
     _resolve_current_surface,
+    flow_state,
+    turn_tools,
 )
 from .coercions import _coerce_formula_bare_string_args, _looks_like_outer_envelope_value
 from .insertion import (
@@ -249,10 +247,10 @@ _PICK_UPSTREAM_NAME = PICK_UPSTREAM_TOOL_NAME
 def _follow_plan_step(session: sessions.AgentSession, flow: FlowGraph) -> PlannerEvent | None:
     """Go straight to the plan's next add when its step names the node type, skipping classify and pick-type.
 
-    Only for a pending ``<node_type> — …`` step whose type is one the type enum holds, exactly as written, and that
-    no node on the canvas had when the run started: a step naming a type already there may be a change to that
-    node, so it goes through classify like every other step. Returns the ``stage_advanced`` event, or ``None`` when
-    the run stays at classify.
+    Only for a pending ``<node_type> — …`` step whose type is one the flow's state lets the run add now (on a flow
+    with no step yet: a source), exactly as written, and that no node on the canvas had when the run started: a step
+    naming a type already there may be a change to that node, so it goes through classify like every other step.
+    Returns the ``stage_advanced`` event, or ``None`` when the run stays at classify.
     """
     if session.surface not in _STAGED_STATE_MACHINE_SURFACES or session.stage != "classify":
         return None
@@ -260,7 +258,8 @@ def _follow_plan_step(session: sessions.AgentSession, flow: FlowGraph) -> Planne
     if found is None:
         return None
     step, node_type = found
-    if node_type not in PICKABLE_NODE_TYPES or node_type in session.snapshot.node_types.values():
+    addable = availability.node_types(flow_state(flow, session))
+    if node_type not in addable or node_type in session.snapshot.node_types.values():
         return None
     # The request message as the classify round would have sent it.
     _refresh_system_prompt_for_stage(session, flow)
@@ -752,6 +751,20 @@ async def _run_planner_loop(
 
         current_surface = _resolve_current_surface(session)
 
+        # The one tool selection of this turn: the provider gets it and the system prompt describes it.
+        try:
+            tool_catalog, dyn_err = turn_tools(session, flow)
+        except KeyError as exc:
+            session.status = "failed"
+            session.touch()
+            yield PlannerEvent(event="error", payload={"message": f"unknown surface: {exc}"})
+            return
+        if dyn_err is not None:
+            session.status = "failed"
+            session.touch()
+            yield PlannerEvent(event="error", payload={"message": dyn_err})
+            return
+
         # Refresh the system prompt for the current stage. The first
         # iteration's system prompt was set in ``_build_initial_messages``;
         # subsequent stage advances need a re-render so the LLM sees the
@@ -760,26 +773,7 @@ async def _run_planner_loop(
         # fill_settings to drop the full subgraph noise — passing
         # ``flow`` lets it resolve the picked upstream's predicted
         # schema for the focused mini-prompt.
-        await asyncio.to_thread(_refresh_system_prompt_for_stage, session, flow)
-
-        try:
-            if session.surface in _STAGED_STATE_MACHINE_SURFACES and session.stage in (
-                "pick_upstream",
-                "fill_settings",
-            ):
-                tool_catalog, dyn_err = _build_staged_tool_catalog(session, flow)
-                if dyn_err is not None:
-                    session.status = "failed"
-                    session.touch()
-                    yield PlannerEvent(event="error", payload={"message": dyn_err})
-                    return
-            else:
-                tool_catalog = build_tool_catalog(surface=current_surface)
-        except KeyError as exc:
-            session.status = "failed"
-            session.touch()
-            yield PlannerEvent(event="error", payload={"message": f"unknown surface: {exc}"})
-            return
+        await asyncio.to_thread(_refresh_system_prompt_for_stage, session, flow, tool_catalog)
 
         # --- Provider call ---
         # Pass surface/session_id/user_id through so the prompt log
@@ -1005,6 +999,31 @@ async def _run_planner_loop(
 
             # Inject planner-managed args for add_* dispatches
             tool_args: dict[str, Any] = dict(tc.arguments) if tc.arguments else {}
+            # A call the flow has nothing for yet (read per call: a source staged earlier in this reply counts).
+            unavailable = availability.refusal(tc.name, tool_args, flow_state(flow, session))
+            if unavailable is not None:
+                step_had_rejection = True
+                session.messages.append(
+                    Message(
+                        role="tool",
+                        tool_call_id=tc.id,
+                        name=tc.name,
+                        content=f"status: rejected | refusal: not_available | detail: {unavailable}",
+                    )
+                )
+                yield PlannerEvent(
+                    event="tool_call_rejected",
+                    payload={
+                        "id": tc.id,
+                        "name": tc.name,
+                        "reason": "not_available",
+                        "detail": unavailable,
+                        "op_kind": op_kind,
+                        "rationale": rationale,
+                        "arg_summary": arg_summary,
+                    },
+                )
+                continue
             # At fill_settings on agent_staged, the LLM-facing tool
             # spec exposes only the inner-input shape (e.g.
             # ``GroupByInput``: top-level ``agg_cols``) for single-input

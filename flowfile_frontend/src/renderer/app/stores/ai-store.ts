@@ -116,6 +116,10 @@ export type {
 
 const _AI_MODES: ReadonlyArray<AiMode> = ["chat", "auto", "agent", "simple"];
 
+/** What a request that follows the chat was about when it was sent: the reply's tables, the
+ * conversation's tables and the trail's last item before the message. */
+type FollowedSources = { replyTables: number[]; aboutTables: number[]; previous?: ChatMessage };
+
 /** Per-tab sessionStorage key for the user's send-mode preference.
  * Survives page refresh; resets fresh on tab close. Mirrors
  * ``flow-store.ts``'s sessionStorage idiom. */
@@ -801,6 +805,7 @@ export const useAiStore = defineStore("ai", () => {
       if (label) next[to] = label;
       openFlows.value = next;
     }
+    if (agentSources.value?.flowId === from) agentSources.value.flowId = to;
     for (const m of messages.value) {
       if (m.replyTarget?.flowId === from) m.replyTarget.flowId = to;
       if (m.agentFlowId === from) {
@@ -846,6 +851,7 @@ export const useAiStore = defineStore("ai", () => {
     messages.value = [];
     promotionBanner.value = null;
     withdrawals.value = [];
+    agentSources.value = null;
     // Clearing the chat resets the conversation-scoped accept; a fresh chat
     // shouldn't inherit the prior conversation's mode commitment.
     agentModeAccepted.value = false;
@@ -1224,48 +1230,62 @@ export const useAiStore = defineStore("ai", () => {
     );
   };
 
-  // Dispatch a freshly-promoted agent run. The caller
-  // (``sendMessage``) is responsible for pushing the user message into
-  // ``messages`` *before* invoking this helper — that's how the
-  // optimistic-push UX works, and skipping the push here also means
-  // the message can't accidentally duplicate when the caller already
-  // did it.
-  //
-  // The agent's ``prompt`` is *enriched* with the recent chat
-  // transcript (so the planner knows what to implement, e.g. when the
-  // user says *"Can you implement?"* after a chat turn that proposed
-  // concrete nodes). Per-turn payload is capped at 2 K chars to bound
-  // the first-call token cost.
-  const _dispatchPromotedAgent = async (
+  // The tables the conversation's last agent run started from and the flow it ran on: a later request
+  // on that flow starts from them too, so a draft opened for a build keeps its source.
+  const agentSources = ref<{ flowId: number; tables: number[] } | null>(null);
+
+  const noteAgentSources = (flowId: number, tables: number[]): void => {
+    agentSources.value = { flowId, tables: [...tables] };
+  };
+
+  /** The catalog tables an agent run on `flowId` starts from, resolved in one place for an open flow
+   * and for a draft still to be made (`null`): the tables attached to the request (`explicit`, else
+   * the sources row), then, when the request follows the chat, the tables of the reply, of the
+   * conversation and of a virtual-table card just above (a flow can read a virtual table even though
+   * an answer card cannot), then the tables the last run on this flow started from. */
+  const agentTables = (
+    flowId: number | null,
+    opts: { explicit?: number[]; follow?: FollowedSources } = {},
+  ): number[] => {
+    const { follow } = opts;
+    const card = follow?.previous?.askTaskId ? asks.tasks[follow.previous.askTaskId] : undefined;
+    const virtualTables =
+      card?.reason === "virtual_table"
+        ? (card.tables ?? []).flatMap((t) =>
+            typeof t.table_id === "number" && t.table_id > 0 ? [t.table_id] : [],
+          )
+        : [];
+    const carried =
+      flowId !== null && agentSources.value?.flowId === flowId ? agentSources.value.tables : [];
+    const raw = [
+      ...(opts.explicit ?? chatSources.value.table_ids),
+      ...(follow ? [...follow.replyTables, ...follow.aboutTables, ...virtualTables] : []),
+      ...carried,
+    ];
+    const ids: number[] = [];
+    for (const id of raw) {
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
+    }
+    return ids.slice(0, ASK_MAX_SOURCES);
+  };
+
+  /** Starts the chat's agent run on `flowId`, an open flow or a draft just made: the one place for
+   * its surface, its banner, its request and the tables it starts from. A run whose prompt carried
+   * data values has its ending marked as holding them. */
+  const _runAgent = async (
+    flowId: number,
     text: string,
     reason: string,
-    opts: {
+    run: {
+      prompt: string;
+      heldValues: boolean;
+      tableIds: number[];
+      skipPlan: boolean;
+      selected: number[] | null;
       dataQuestion?: boolean;
       handed?: boolean;
-      tableIds?: number[];
-    } = {},
+    },
   ): Promise<void> => {
-    const flowId = contextFlowId.value;
-    if (flowId === null) {
-      // Defensive — sendMessage gates on the page's flow before classifying, but we
-      // double-check so undoPromotion's fall-through logic is sound.
-      streamError.value = "Open a flow in the Designer first.";
-      streamingState.value = "error";
-      return;
-    }
-
-    const note = opts.dataQuestion ? DATA_QUESTION_NOTE : opts.handed ? HANDED_NOTE : undefined;
-    const { prompt: enrichedPrompt, heldValues } = _agentPrompt(text, note);
-    if (
-      tooLong(
-        enrichedPrompt,
-        _AGENT_PROMPT_CAP,
-        "build request including context",
-        opts.handed ? undefined : text,
-      )
-    )
-      return;
-    const tableIds = opts.tableIds ?? chatSources.value.table_ids;
     // Auto-promotion always stages; Live runs only from the explicit Build mode.
     const surface =
       settings.selectedAgentSurface === "agent_live"
@@ -1279,53 +1299,68 @@ export const useAiStore = defineStore("ai", () => {
           message: text,
           variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
           since: Date.now(),
-          ...(opts.handed ? { handed: true } : {}),
+          ...(run.handed ? { handed: true } : {}),
         };
-
-    // Skip the plan stage ONLY when the IMMEDIATELY-PREVIOUS
-    // interaction was a chat reply (i.e. there's fresh chat-mode
-    // reasoning the agent can lean on). A coarse "any assistant
-    // message in history" check would misfire in the common pattern:
-    // chat → "yes implement" → agent runs → user types follow-up.
-    // The old chat reply is still in messages, so the coarse check
-    // would return true and skip_plan would fire even though the most
-    // recent activity was the AGENT run (which leaves no chat
-    // reasoning in its wake) — making the agent jump straight to
-    // modify ops on a follow-up without re-planning.
-    //
-    // ``lastInteractionKind`` is the per-turn signal:
-    //   - ``"chat"``  → chat assistant reply just landed (skip plan)
-    //   - ``"agent"`` → agent run just completed (run plan)
-    //   - ``null``    → first message of session (run plan)
-    const skipPlan = lastInteractionKind.value === "chat";
-
+    noteAgentSources(flowId, run.tableIds);
+    const body = {
+      flow_id: flowId,
+      prompt: run.prompt,
+      asked: text,
+      surface,
+      ...agentPick(),
+      skip_plan: run.skipPlan,
+      verify_plan_completion: settings.verifyPlanCompletion,
+      selected_node_ids: run.selected,
+      ...(run.tableIds.length ? { table_ids: run.tableIds } : {}),
+      // a question about the data adds steps and keeps every step there is
+      ...(run.dataQuestion ? { adds_only: true } : {}),
+    };
     const agentStore = useAiAgentStore();
-    await _startAgent(
-      agentStore,
-      {
-        flow_id: flowId,
-        prompt: enrichedPrompt,
-        asked: text,
-        surface,
-        ...agentPick(),
-        skip_plan: skipPlan,
-        verify_plan_completion: settings.verifyPlanCompletion,
-        selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
-        ...(tableIds.length ? { table_ids: tableIds } : {}),
-        // a question about the data adds steps and keeps every step there is
-        ...(opts.dataQuestion ? { adds_only: true } : {}),
-      },
-      heldValues,
-    );
+    await (run.heldValues ? agentStore.start(body, { heldValues: true }) : agentStore.start(body));
   };
 
-  /** Starts a run; one whose prompt carried data values has its ending marked as holding them. */
-  const _startAgent = (
-    agentStore: ReturnType<typeof useAiAgentStore>,
-    body: Parameters<ReturnType<typeof useAiAgentStore>["start"]>[0],
-    heldValues: boolean,
-  ): Promise<void> =>
-    heldValues ? agentStore.start(body, { heldValues }) : agentStore.start(body);
+  /** An agent run on the page's flow for a message the chat already shows. Its prompt carries the
+   * recent chat turns, so the planner knows what "can you implement?" refers to. */
+  const _dispatchPromotedAgent = async (
+    text: string,
+    reason: string,
+    opts: {
+      dataQuestion?: boolean;
+      handed?: boolean;
+      tableIds?: number[];
+      follow?: FollowedSources;
+    } = {},
+  ): Promise<void> => {
+    const flowId = contextFlowId.value;
+    if (flowId === null) {
+      // sendMessage gates on the page's flow before classifying; undoPromotion relies on this too.
+      streamError.value = "Open a flow in the Designer first.";
+      streamingState.value = "error";
+      return;
+    }
+
+    const note = opts.dataQuestion ? DATA_QUESTION_NOTE : opts.handed ? HANDED_NOTE : undefined;
+    const { prompt, heldValues } = _agentPrompt(text, note);
+    if (
+      tooLong(
+        prompt,
+        _AGENT_PROMPT_CAP,
+        "build request including context",
+        opts.handed ? undefined : text,
+      )
+    )
+      return;
+    await _runAgent(flowId, text, reason, {
+      prompt,
+      heldValues,
+      tableIds: agentTables(flowId, { explicit: opts.tableIds, follow: opts.follow }),
+      // The plan stage is skipped only right after a chat reply, whose reasoning the run leans on.
+      skipPlan: lastInteractionKind.value === "chat",
+      selected: contextNodeIds.value.length ? contextNodeIds.value : null,
+      dataQuestion: opts.dataQuestion,
+      handed: opts.handed,
+    });
+  };
 
   // Assemble the enriched agent prompt. Returns ``text`` verbatim when
   // there's no prior chat history (first message of a session — the
@@ -1450,67 +1485,14 @@ export const useAiStore = defineStore("ai", () => {
   /** Whether `agentPrompt(text)` carries a chat turn that holds data values. */
   const agentPromptHoldsValues = (text: string): boolean => _agentPrompt(text).heldValues;
 
-  /** Catalog table ids for a new flow built without one open: the sources row's tables, plus the
-   * reply's, conversation's and any immediately preceding virtual-table card's tables (a flow can
-   * read a virtual table even though an answer card cannot) when the router says the request
-   * follows the chat. */
-  const _newFlowTableIds = (
-    follow: boolean,
-    replyTables: number[],
-    aboutTables: number[],
-    previous?: ChatMessage,
-  ): number[] => {
-    const virtualCard =
-      follow && previous?.askTaskId ? asks.tasks[previous.askTaskId] : undefined;
-    const virtualTables =
-      virtualCard?.reason === "virtual_table"
-        ? (virtualCard.tables ?? []).flatMap((t) =>
-            typeof t.table_id === "number" && t.table_id > 0 ? [t.table_id] : [],
-          )
-        : [];
-    const raw = follow
-      ? [...chatSources.value.table_ids, ...replyTables, ...aboutTables, ...virtualTables]
-      : [...chatSources.value.table_ids];
-    const ids: number[] = [];
-    for (const id of raw) {
-      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id);
-    }
-    return ids.slice(0, ASK_MAX_SOURCES);
-  };
-
-  /**
-   * With no flow open in the Designer, a build request opens a fresh unregistered draft flow in
-   * the Designer and runs the staged agent there in the same conversation so every node type
-   * (catalog readers, Formula, Polars Code, etc.) is available and staged for review instead of
-   * hitting the read-only ask sandbox.
-   */
-  const _dispatchNewFlowAgent = async (
-    text: string,
-    reason: string,
-    opts: { follow: boolean; tableIds: number[]; handed?: boolean },
-  ): Promise<void> => {
-    if (isStreaming.value) return;
-    const { prompt: enrichedPrompt, heldValues } = _agentPrompt(text, undefined, opts.follow);
-    if (
-      tooLong(
-        enrichedPrompt,
-        _AGENT_PROMPT_CAP,
-        "build request including context",
-        opts.handed ? undefined : text,
-      )
-    )
-      return;
+  /** Makes a fresh unregistered draft flow and opens it in the Designer; `null` when it was stopped,
+   * the page changed meanwhile or the Designer did not open it, each already said in the chat. Send
+   * and the hand-off buttons wait while it runs. */
+  const _openDraft = async (): Promise<number | null> => {
     const controller = new AbortController();
     const { signal } = controller;
     activeAbort = controller;
     const origin = contextKey();
-    // Auto-promotion always stages; Live runs only from explicit Build mode.
-    const surface =
-      settings.selectedAgentSurface === "agent_live"
-        ? "agent_staged"
-        : settings.selectedAgentSurface;
-
-    // Send and the hand-off buttons wait while the draft is made and the Designer opens.
     streamError.value = null;
     streamingState.value = "streaming";
     let flowId: number | undefined;
@@ -1520,65 +1502,76 @@ export const useAiStore = defineStore("ai", () => {
         if (!signal.aborted) contextChanged();
         // This unpublished draft has never been displayed.
         if (designerFlowId.value !== flowId) await FlowApi.closeFlow(flowId).catch(() => undefined);
-        return;
+        return null;
       }
       flowStore.setFlowId(flowId);
       if (router !== null) {
         const failure = await router.push({ name: "designer" });
-        if (signal.aborted) return;
+        if (signal.aborted) return null;
         if (
           isNavigationFailure(
             failure,
             NavigationFailureType.aborted | NavigationFailureType.cancelled,
           )
         ) {
-          return refuseSend(NEW_FLOW_NOT_OPENED);
+          refuseSend(NEW_FLOW_NOT_OPENED);
+          return null;
         }
       }
       await nextTick();
-      if (signal.aborted) return;
-      if (router && designerFlowId.value !== flowId) return contextChanged();
+      if (signal.aborted) return null;
+      if (router && designerFlowId.value !== flowId) {
+        contextChanged();
+        return null;
+      }
     } catch (error) {
       if (!signal.aborted) {
         const fallback =
           flowId === undefined ? "Could not create a new flow." : NEW_FLOW_NOT_OPENED;
         refuseSend(aiErrorText(error, fallback));
       }
-      return;
+      return null;
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
     void refreshOpenFlows();
     streamingState.value = "idle";
+    return flowId;
+  };
 
-    promotionBanner.value = agentModeAccepted.value
-      ? null
-      : {
-          reason,
-          message: text,
-          variant: PROMOTED_VARIANT_NAMES[surface] ?? PROMOTED_VARIANT_NAMES.agent_staged,
-          since: Date.now(),
-          ...(opts.handed ? { handed: true } : {}),
-        };
-
-    const agentStore = useAiAgentStore();
-    await _startAgent(
-      agentStore,
-      {
-        flow_id: flowId,
-        prompt: enrichedPrompt,
-        asked: text,
-        surface,
-        ...agentPick(),
-        // On an empty draft flow, run the plan stage when falling back from one-call so multi-step
-        // builds (e.g. Read from Catalog → Formula / Polars Code) stay tracked step by step.
-        skip_plan: false,
-        verify_plan_completion: settings.verifyPlanCompletion,
-        selected_node_ids: null,
-        ...(opts.tableIds.length > 0 ? { table_ids: opts.tableIds } : {}),
-      },
+  /**
+   * With no flow open in the Designer, a build request opens a fresh unregistered draft flow in
+   * the Designer and runs the staged agent there in the same conversation so every node type
+   * (catalog readers, Formula, Polars Code, etc.) is available and staged for review instead of
+   * hitting the read-only ask sandbox. The plan stage runs, so a multi-step build stays tracked
+   * step by step when the run falls back from the one-call path.
+   */
+  const _dispatchNewFlowAgent = async (
+    text: string,
+    reason: string,
+    opts: { follow: boolean; tableIds: number[]; handed?: boolean },
+  ): Promise<void> => {
+    if (isStreaming.value) return;
+    const { prompt, heldValues } = _agentPrompt(text, undefined, opts.follow);
+    if (
+      tooLong(
+        prompt,
+        _AGENT_PROMPT_CAP,
+        "build request including context",
+        opts.handed ? undefined : text,
+      )
+    )
+      return;
+    const flowId = await _openDraft();
+    if (flowId === null) return;
+    await _runAgent(flowId, text, reason, {
+      prompt,
       heldValues,
-    );
+      tableIds: opts.tableIds,
+      skipPlan: false,
+      selected: null,
+      handed: opts.handed,
+    });
   };
 
   /**
@@ -2076,15 +2069,17 @@ export const useAiStore = defineStore("ai", () => {
         return refuseSend("Select a model for data questions and send again.");
       }
       if (mode.value === "auto" && result?.verdict === "agent") {
+        // a request that follows the chat starts from the tables the chat was about
+        const follow = result.follow ? { replyTables, aboutTables, previous } : undefined;
         if (agentPossible) {
-          await _dispatchPromotedAgent(text, result.reason);
+          await _dispatchPromotedAgent(text, result.reason, { follow });
           return;
         }
         if (!hasFlow && authService.isInDesktopMode()) {
           if (!designerFlowOpen && !settings.isLocalSelected) {
             await _dispatchNewFlowAgent(text, result.reason, {
               follow: result.follow,
-              tableIds: _newFlowTableIds(result.follow, replyTables, aboutTables, previous),
+              tableIds: agentTables(null, { follow }),
             });
             return;
           }
@@ -2601,6 +2596,8 @@ export const useAiStore = defineStore("ai", () => {
     validateComposer,
     handsToAgent,
     handToAgent,
+    agentTables,
+    noteAgentSources,
     handsToNewFlow,
     handToNewFlow,
     questionOf,

@@ -956,24 +956,42 @@ AGENT_MAX_TABLES = 6
 AGENT_MAX_COLUMNS = 40
 AGENT_CANDIDATES = 24
 AGENT_MENU_HEADING = "## Catalog tables you can add"
-AGENT_MENU_WHEN = (
+_MENU_NO_ROWS = "Names and column types only; no rows were read."
+_MENU_SAMPLED = (
+    "Sample values are shown for the pinned tables this request starts from; no rows were read from any other table."
+)
+_MENU_READ = (
+    "To use one, add a Read from Catalog step: call flowfile.graph.add_catalog_reader with the settings "
+    '{"catalog_table_id": <its id>} and nothing else. The step has no input'
+)
+_MENU_WHEN_FLOW_HAS_STEPS = (
     " Add one only when the request needs data this flow does not hold. A request to change, clean, convert or check "
     "columns the flow already has is done with steps on the flow's own nodes: never read another table in their "
     "place, also not one that looks like a finished version of the flow's data, and never add a table only to look "
     "at its columns, since every step you add stays in the flow."
 )
-_AGENT_MENU_INTRO = (
-    "These tables of the catalog are not read by this flow yet and may fit the request. Names and column types only; "
-    "no rows were read. To use one, add a Read from Catalog step: call flowfile.graph.add_catalog_reader with the "
-    'settings {"catalog_table_id": <its id>} and nothing else. The step has no input; to combine it with the flow, '
-    "add a join that takes it as the right input."
-)
-_AGENT_MENU_INTRO_WITH_SAMPLES = (
-    "These tables of the catalog are not read by this flow yet and may fit the request. Sample values are shown for "
-    "the pinned tables this request starts from; no rows were read from any other table. To use one, add a Read from "
-    'Catalog step: call flowfile.graph.add_catalog_reader with the settings {"catalog_table_id": <its id>} and '
-    "nothing else. The step has no input; to combine it with the flow, add a join that takes it as the right input."
-)
+
+
+def _menu_intro(sampled: bool, flow_has_steps: bool) -> str:
+    """The sentences that open the agent's table list: what the tables are to this flow, what was read of them and
+    how one is added. A flow with steps is told when another table is wanted at all; an empty one that the table is
+    where it starts."""
+    rows = _MENU_SAMPLED if sampled else _MENU_NO_ROWS
+    if flow_has_steps:
+        return (
+            f"These tables of the catalog are not read by this flow yet and may fit the request. {rows} {_MENU_READ}; "
+            f"to combine it with the flow, add a join that takes it as the right input.{_MENU_WHEN_FLOW_HAS_STEPS}"
+        )
+    return (
+        f"This flow reads no data yet. These tables of the catalog are what the request starts from. {rows} "
+        f"{_MENU_READ}: it is the step the rest of the flow reads from. Add only the tables the request needs, never "
+        "one only to look at its columns, since every step you add stays in the flow."
+    )
+
+
+def _names_in_full(table: TableSource, text: str) -> bool:
+    """Whether ``text`` (in lower case) names ``table`` itself, by its full name or its own name as a whole name."""
+    return any(names_whole(name.lower(), text) for name in (table.qualified_name, table.name) if name)
 
 
 def _pinned_table_samples(
@@ -1021,11 +1039,16 @@ def agent_menu(
 ) -> AgentMenu:
     """The few catalog tables that may fit an agent run's ``question`` on the flow ``flow_id`` open in ``user``'s
     session: up to ``AGENT_MAX_TABLES`` of :func:`candidate_tables`' tables kept here (physical and virtual) that the
-    person may read, only those explicitly named in ``table_ids``, named by a word of the question, found by the
-    search, or that sit in a schema of a table the flow reads, never the newest tables that fill the rest. With
-    ``named_only`` (a run on a flow that already has steps) only the first two kinds: a request to change a step gets
-    no table the search found for a column's name and no sibling of the flow's own tables, which it could only add by
-    mistake. Left out: the tables the flow reads already, every table of which the semantic model keeps anything from
+    person may read, in one order of priority. The tables in ``table_ids`` (attached to the request, or carried over
+    from the conversation) and the tables the question names itself, by full name or by their own name as a whole
+    name, are the sources the request is known to be about: when there is any, only those are listed and nothing
+    is searched for. Only when the source is unknown the list is found: the tables a word of the question names,
+    those the search finds and those in a schema of a table the flow reads, never the newest tables that fill the
+    rest; with ``named_only`` (a run on a flow that already has steps) only the first of these, since a request to
+    change a step gets no table the search found for a column's name and no sibling of the flow's own tables, which
+    it could only add by mistake. The list's opening says what the tables are to the flow: where a flow with no step
+    starts, or for a flow with steps when another table is wanted at all (:func:`_menu_intro`).
+    Left out: the tables the flow reads already, every table of which the semantic model keeps anything from
     AI (``read_withheld``, failing closed; for a virtual table also its upstream source tables and any kept-back
     column name of a local table via :func:`~flowfile_core.ai.data_rule.virtual_tables_withheld`), and every table
     holding a column named like one of ``kept`` (the flow's own kept-back names); a description naming one of those is
@@ -1044,9 +1067,11 @@ def agent_menu(
     found = candidate_tables(
         db, user, question, limit=AGENT_CANDIDATES, near=Near(flow_id=flow_id), pinned=pinned, virtual=True
     )
-    fitting = found.by_name | set(pinned)
-    if not named_only:
-        fitting |= found.beside | found.searched
+    asked = question.lower()
+    # a table in ``table_ids`` that is gone, or no longer the person's to read, is no known source
+    fitting = {t.id for t in found.tables if t.id in pinned or _names_in_full(t, asked)}
+    if not fitting:
+        fitting = set(found.by_name) if named_only else found.by_name | found.beside | found.searched
     tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
     withheld = withheld_for(db, [t.id for t in tables])
     virtual_ids = [t.id for t in tables if t.virtual]
@@ -1081,8 +1106,7 @@ def agent_menu(
                 col_samples, row_count = _pinned_table_samples(o.table.id, user_id, o.columns)
                 if row_count > 0:
                     samples_by_table[o.table.id] = (col_samples, row_count)
-    intro = (_AGENT_MENU_INTRO_WITH_SAMPLES if samples_by_table else _AGENT_MENU_INTRO) + AGENT_MENU_WHEN
-    lines = [AGENT_MENU_HEADING, "", intro]
+    lines = [AGENT_MENU_HEADING, "", _menu_intro(bool(samples_by_table), flow_has_steps=named_only)]
     if any(
         _PLAIN_COLUMN_NAME_RE.fullmatch(name) is None
         for col_samples, _ in samples_by_table.values()

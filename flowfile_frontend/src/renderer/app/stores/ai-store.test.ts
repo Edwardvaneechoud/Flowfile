@@ -1573,6 +1573,51 @@ describe("useAiStore - a data question asks the data", () => {
     });
   });
 
+  it("keeps the tables a draft was built from for the next request on that flow, and for no other flow", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const app = createApp({});
+    const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+    await store.sendMessage("Implement it in a flow");
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({
+      flow_id: 42,
+      table_ids: [7, 9],
+    });
+
+    // The draft is open now, so the next request goes to the agent on it: no chat to follow, no chip.
+    store.setPageContext([{ ...FLOW_CONTEXT[0], flowId: 42 }]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent"), kind: "build" });
+    await store.sendMessage("That failed, try again");
+    expect(mockSymbols.agentStoreStart.mock.calls[1][0]).toMatchObject({
+      flow_id: 42,
+      asked: "That failed, try again",
+      table_ids: [7, 9],
+    });
+    expect(store.agentTables(42)).toEqual([7, 9]);
+    // A table attached to a request comes first; the run's own stay with it.
+    expect(store.agentTables(42, { explicit: [12, 7] })).toEqual([12, 7, 9]);
+
+    // Another flow starts from nothing of this one, and a cleared chat keeps none.
+    expect(store.agentTables(43)).toEqual([]);
+    store.rekeyFlow(42, 77);
+    expect(store.agentTables(77)).toEqual([7, 9]);
+    store.clearMessages();
+    expect(store.agentTables(77)).toEqual([]);
+  });
+
   it("opens a new draft flow without prior tables or chat turns for a standalone build request", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);

@@ -357,11 +357,14 @@ const dispatchSend = async (text: string): Promise<void> => {
     const heldValues = aiStore.agentPromptHoldsValues(text);
     aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
+    // the tables attached now, then those the last run on this flow started from
+    const tableIds = aiStore.agentTables(flowId);
+    aiStore.noteAgentSources(flowId, tableIds);
     const sid = agentStore.sessionForFollowup(flowId, aiSettings.selectedAgentSurface);
     if (sid !== null) {
       await agentStore.resumeAfterMessage(sid, aiStore.agentPrompt(text, undefined, false), {
         selected_node_ids: [...aiStore.contextNodeIds],
-        table_ids: aiStore.chatSources.table_ids,
+        table_ids: tableIds,
       });
       return;
     }
@@ -387,7 +390,7 @@ const dispatchSend = async (text: string): Promise<void> => {
         // auto-correction round.
         verify_plan_completion: aiSettings.verifyPlanCompletion,
         selected_node_ids: aiStore.contextNodeIds.length ? aiStore.contextNodeIds : null,
-        table_ids: aiStore.chatSources.table_ids,
+        table_ids: tableIds,
       },
       { heldValues },
     );

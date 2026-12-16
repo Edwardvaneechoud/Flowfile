@@ -924,7 +924,7 @@ async def agent_followup(
     if question is not None:
         if body.selected_node_ids is not None:
             session.selected_node_ids = body.selected_node_ids
-        if body.table_ids is not None:
+        if body.table_ids:
             session.catalog_table_ids = body.table_ids
     await _take_data_rule(db, session, flow, body.send_values, provider, added, user=current_user, question=question)
 
