@@ -301,7 +301,11 @@ class SchemaReference:
         :meth:`TableReference.write` creates it; :meth:`TableReference.exists`
         stays false on this handle until :meth:`TableReference.refresh`.
         """
-        for table in self.list_tables():
+        return self._get_table_ref(name)
+
+    def _get_table_ref(self, name: str, *, fresh: bool = False) -> TableReference:
+        rows = _metadata.tables(self.id, fresh=True) if fresh else self.list_tables()
+        for table in rows:
             if table.name == name:
                 return TableReference._from_row(self, table)
         return TableReference(self, name)
@@ -630,9 +634,12 @@ class TableReference:
         """Write ``df`` under this table name and return a fresh handle.
 
         Same keywords as :meth:`SchemaReference.write_table`. The handle you
-        called ``write`` on is left unchanged.
+        called ``write`` on is left unchanged. Outside notebook build mode, a
+        deferred input frame is materialised so the write completes before
+        re-querying metadata; in notebook build mode the writer node stays
+        deferred on the session graph.
         """
-        self.schema.write_table(
+        written = self.schema.write_table(
             df,
             self.name,
             write_mode=write_mode,
@@ -649,11 +656,20 @@ class TableReference:
             track_changes=track_changes,
             description=description,
         )
-        return self.schema.get_table_ref(self.name)
+        if getattr(written, "_deferred", False):
+            from flowfile_frame import notebook
+
+            if notebook.current() is None:
+                written.collect()
+        return self.schema._get_table_ref(self.name, fresh=True)
 
     def refresh(self) -> TableReference:
-        """Return a new handle with the schema's current row for this name."""
-        return self.schema.get_table_ref(self.name)
+        """Return a new handle with the schema's current row for this name.
+
+        Bypasses any per-operation session metadata cache so changes made
+        earlier in the same operation are visible.
+        """
+        return self.schema._get_table_ref(self.name, fresh=True)
 
 
 def get_catalog(name: str) -> CatalogReference:

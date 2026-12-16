@@ -76,11 +76,17 @@ class SessionLookup:
         self.transport = transport
         self.answers: dict[tuple[str, str], Any] = {}
 
+    def _key(self, kind: str, args: dict[str, Any]) -> tuple[str, str]:
+        return (kind, json.dumps(args, sort_keys=True, default=str))
+
     def __call__(self, kind: str, args: dict[str, Any]) -> Any:
-        key = (kind, json.dumps(args, sort_keys=True, default=str))
+        key = self._key(kind, args)
         if key not in self.answers:
             self.answers[key] = self.transport({"flow_id": self.flow_id, "kind": kind, "args": args})["result"]
         return self.answers[key]
+
+    def invalidate(self, kind: str, args: dict[str, Any]) -> None:
+        self.answers.pop(self._key(kind, args), None)
 
 
 @contextlib.contextmanager
@@ -105,10 +111,12 @@ def dumped(value: Any) -> Any:
     return value
 
 
-def _ask(kind: str, **args: Any) -> tuple[bool, Any]:
+def _ask(kind: str, *, fresh: bool = False, **args: Any) -> tuple[bool, Any]:
     hook = metadata_lookup.get()
     if hook is None:
         return False, None
+    if fresh and hasattr(hook, "invalidate"):
+        hook.invalidate(kind, args)
     return True, hook(kind, args)
 
 
@@ -207,12 +215,12 @@ def local_namespace_id_by_full_name(full_name: str, *, user_id: int) -> int | No
         return _service(db).resolve_namespace_id_by_full_name(full_name)
 
 
-def tables(namespace_id: int) -> list[CatalogTableOut]:
+def tables(namespace_id: int, *, fresh: bool = False) -> list[CatalogTableOut]:
     """The tables in a schema, as the catalog lists them for the user; a schema kept elsewhere's as its catalog has
     them now. A catalog page cell's runtime raises core's refusal as an HTTP status error; it is raised here as its
     sentence, as the catalog reader's lookup does."""
     try:
-        asked, answer = _ask("tables", namespace_id=namespace_id)
+        asked, answer = _ask("tables", fresh=fresh, namespace_id=namespace_id)
     except Exception as exc:
         from flowfile_core.flowfile.flow_graph.catalog_resolution import _core_refusal
 

@@ -204,11 +204,11 @@ Same keywords as `SchemaReference.read_table`. Reading a name that is not regist
 
 #### `write(df, *, write_mode="overwrite", ...) -> TableReference`
 
-Same keywords as `SchemaReference.write_table`. Returns a fresh handle for the table just written. The handle you called `write` on stays as it was.
+Same keywords as `SchemaReference.write_table`. Returns a fresh handle for the table just written. The handle you called `write` on stays as it was. Outside notebook build mode, a deferred input frame is materialised so the write completes before metadata is re-queried; in notebook build mode the writer node stays deferred on the session graph.
 
 #### `refresh() -> TableReference`
 
-Look the name up again and return a handle with the current catalog row. After another writer creates the table, `refresh()` is the handle whose `exists()` is true.
+Look the name up again, bypassing any per-operation session metadata cache, and return a handle with the current catalog row. After another writer creates, updates, or deletes the table, `refresh()` reflects the current catalog state.
 
 ## Module-level helpers
 

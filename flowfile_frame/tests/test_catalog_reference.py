@@ -438,7 +438,7 @@ class TestSchemaGetTableRef:
     def test_write_on_a_lazy_handle_creates_the_table(self, table_schema, monkeypatch):
         stored = {}
 
-        def tables(namespace_id):
+        def tables(namespace_id, *, fresh=False):
             return [stored["row"]] if "row" in stored else []
 
         def fake_write(self, df, name, **kwargs):
@@ -460,7 +460,9 @@ class TestSchemaGetTableRef:
 
     def test_refresh_sees_a_table_created_afterwards(self, table_schema, monkeypatch):
         stored = {"rows": []}
-        monkeypatch.setattr("flowfile_frame.catalog_reference._metadata.tables", lambda namespace_id: stored["rows"])
+        monkeypatch.setattr(
+            "flowfile_frame.catalog_reference._metadata.tables", lambda namespace_id, *, fresh=False: stored["rows"]
+        )
         lazy = table_schema.get_table_ref("sales-data")
         stored["rows"] = [_table_row("sales-data", id=9)]
         refreshed = lazy.refresh()
@@ -495,3 +497,105 @@ class TestSchemaGetTableRef:
         assert written.id is not None
         assert written.read().collect().to_dict(as_series=False) == {"sku": ["a", "b"], "qty": [1, 2]}
         assert lazy.refresh() == written
+
+    def test_write_materialises_deferred_input_in_script_mode(self, table_schema):
+        from flowfile_core.flowfile.flow_graph import add_connection
+        from flowfile_core.schemas import input_schema, transform_schema
+        from flowfile_frame.flow_frame import FlowFrame
+        from flowfile_frame.native import seed_deferred_node
+        from flowfile_frame.utils import generate_node_id
+
+        source = from_dict({"a": [1, 2, 3], "g": ["x", "x", "y"]})
+        node_id = generate_node_id()
+        graph = source.flow_graph
+        graph.add_node_promise(
+            input_schema.NodePromise(flow_id=graph.flow_id, node_id=node_id, node_type="polars_code")
+        )
+        add_connection(graph, input_schema.NodeConnection.create_from_simple_input(source.node_id, node_id))
+        graph.add_polars_code(
+            input_schema.NodePolarsCode(
+                flow_id=graph.flow_id,
+                node_id=node_id,
+                polars_code_input=transform_schema.PolarsCodeInput(
+                    polars_code="output_df = input_df.with_columns((pl.col('a') * 10).alias('a10'))"
+                ),
+                depending_on_ids=[source.node_id],
+                is_setup=True,
+            )
+        )
+        node = graph.get_node(node_id)
+        seed_deferred_node(node, {"output-0": node.get_predicted_schema() or []})
+        deferred_df = FlowFrame(
+            node.results.resulting_data.data_frame,
+            flow_graph=graph,
+            node_id=node_id,
+            parent_node_id=source.node_id,
+            deferred=True,
+        )
+
+        lazy = table_schema.get_table_ref("deferred_orders")
+        assert lazy.exists() is False
+        written = lazy.write(deferred_df)
+        assert written.exists() is True
+        assert written.id is not None
+        assert written.row_count == 3
+        assert written.read().collect().sort("a").to_dict(as_series=False) == {
+            "a": [1, 2, 3],
+            "g": ["x", "x", "y"],
+            "a10": [10, 20, 30],
+        }
+
+    def test_write_in_notebook_mode_keeps_writer_deferred(self, table_schema):
+        from flowfile_frame import notebook
+
+        with notebook.notebook_mode() as active:
+            lazy = table_schema.get_table_ref("notebook_orders")
+            result = lazy.write(from_dict({"sku": ["a"], "qty": [1]}))
+            writers = [node for node in active.graph.nodes if node.node_type == "catalog_writer"]
+            assert len(writers) == 1
+            assert writers[0].deferred_until_run is True
+            assert result.exists() is False
+            assert table_schema.list_tables() == []
+
+    def test_refresh_bypasses_session_metadata_cache(self, table_schema):
+        from flowfile_frame import _metadata
+
+        state: dict[str, list[dict[str, object]]] = {"rows": []}
+        calls = 0
+
+        def transport(payload: dict[str, object]) -> dict[str, object]:
+            nonlocal calls
+            assert payload["kind"] == "tables"
+            calls += 1
+            return {"result": state["rows"]}
+
+        with _metadata.installed(flow_id=1, transport=transport):
+            ref = table_schema.get_table_ref("cached_orders")
+            assert ref.exists() is False
+            assert calls == 1
+
+            # A second plain lookup uses the per-op SessionLookup cache.
+            assert table_schema.get_table_ref("cached_orders").exists() is False
+            assert calls == 1
+
+            # Table created in Core during the same operation: refresh() bypasses cache.
+            state["rows"] = [_table_row("cached_orders", id=11, row_count=3).model_dump(mode="json")]
+            created = ref.refresh()
+            assert calls == 2
+            assert created.exists() is True
+            assert created.id == 11
+            assert created.row_count == 3
+
+            # Table updated in Core: refresh() sees new metadata.
+            state["rows"] = [_table_row("cached_orders", id=11, row_count=7).model_dump(mode="json")]
+            updated = created.refresh()
+            assert calls == 3
+            assert updated.row_count == 7
+
+            # Table deleted in Core: refresh() sees it disappear.
+            state["rows"] = []
+            deleted = updated.refresh()
+            assert calls == 4
+            assert deleted.exists() is False
+            assert deleted.id is None
+            assert deleted.row_count is None
