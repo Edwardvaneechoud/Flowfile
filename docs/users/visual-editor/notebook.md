@@ -203,10 +203,10 @@ What a user can do with the notebook of their own flows depends on how Flowfile 
 |---|---|---|
 | View and edit cells | Everyone | Everyone |
 | Run cells while they match the canvas | Everyone | Everyone |
-| Sync edits to the canvas | Everyone | Admins only |
+| Sync edits to the canvas | Everyone | Everyone |
 | Run on a kernel | Yes | No |
 
-Outside the desktop app's mode, syncing needs an admin account because the catalog lookups a cell can reach do not check each user's access. Other users can still edit cells, but **Run** and **Run all** on edited cells, and **Push**, keep the edits in the notebook, and a banner says that syncing needs an admin. The notebook has no settings of its own.
+On a server with several users a cell reaches only what its author may use: a catalog table, schema, flow or connection of someone else's that was not shared with them reads as if it did not exist. The notebook has no settings of its own.
 
 ## Exporting the notebook
 

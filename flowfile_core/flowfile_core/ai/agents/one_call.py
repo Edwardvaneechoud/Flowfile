@@ -30,7 +30,7 @@ groups, which a proposed change cannot carry) before the notebook's exec-free in
 policy's one-call rule, :func:`~flowfile_core.ai.node_policy.refused_by_one_call`) or a cell the pre-scan refuses;
 the caller then takes the staged agent instead and says why. The cells may hold the canvas's own catalog reads and
 the offered ones (below); the runner makes their lookups as the person, so a table that is not theirs to use is not
-read. This path, like ``POST /ai/generate``, runs outside the notebook's ``require_notebook_sync`` gate. The pre-scan
+read. The pre-scan
 lets file reads through: the interpreter opens a file the script names to learn its columns only when the person may
 read it, by the workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
 
