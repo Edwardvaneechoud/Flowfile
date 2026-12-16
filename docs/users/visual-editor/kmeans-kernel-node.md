@@ -46,9 +46,9 @@ Open **Extend → Node Designer** from the side menu and click **New**.
 
 ### 1. Identity
 
-In the left **Node Settings** panel, under **Identity**:
+In **Node settings** on the right:
 
-- **Node Name** → `K-Means Clustering`
+- **Name** → `K-Means Clustering`
 - **Category** → `ML` (type it or pick it — this becomes the palette group)
 - **Node Icon** → pick anything that reads as clustering/ML.
 
@@ -83,13 +83,14 @@ On the **Form** tab, add a group. Give it the display title **Clustering** and t
 <details markdown="1">
 <summary>The Clustering group</summary>
 
-![Form tab with the Clustering group and its four controls](../../assets/images/guides/node-designer/kmeans-settings-form.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the Form pane with the Clustering group and its four controls. The shot below predates the one-screen layout. -->
+![Form with the Clustering group and its four controls](../../assets/images/guides/node-designer/kmeans-settings-form.png)
 
 </details>
 
 ### 4. The process logic
 
-Switch to the **Code** tab. The signature header is fixed — you write the **body only**. The **Form fields** panel on the left lists every control with its accessor path; click one to insert it.
+Move to **Code**, beside the form. The signature header is fixed — you write the **body only**. A control's properties have **Insert Variable**, which adds its accessor to the body.
 
 ```python
 from sklearn.cluster import KMeans
@@ -124,9 +125,9 @@ Two details in the body are worth a look:
 
 ### 5. Test it
 
-On the **Test** tab, pick your **ML kernel** from the **Kernel** selector — the dry run executes on that kernel, so this choice decides whether `from sklearn...` works. If the test fails with `ModuleNotFoundError: No module named 'sklearn'`, the selected kernel doesn't have scikit-learn: switch to the ML kernel from [Before you start](#before-you-start-a-kernel-with-scikit-learn).
+In the **Test** canvas at the bottom, click the **Output** node and pick your **ML kernel** from the **Kernel** selector in the result card — the dry run executes on that kernel, so this choice decides whether `from sklearn...` works. If the test fails with `ModuleNotFoundError: No module named 'sklearn'`, the selected kernel doesn't have scikit-learn: switch to the ML kernel from [Before you start](#before-you-start-a-kernel-with-scikit-learn).
 
-Then paste this sample — nine customers in three obvious groups — and click **Run test**:
+Then click the **Test data** node, paste this sample with **Paste CSV** — nine customers in three obvious groups — and click **Run test**:
 
 ```csv
 customer_id,age,annual_income_k,spending_score,segment
@@ -141,12 +142,13 @@ C008,60,68.5,22,saver
 C009,58,71.3,15,saver
 ```
 
-Set the feature columns to `age`, `annual_income_k`, and `spending_score`, and leave **k** at 3. The output grid gains a `cluster` column, and the three groups fall into three clusters that line up with the `segment` label — which the numeric picker leaves alone. You also get the schema, row count, and your `log_info` line in the **Logs** panel — the same execution path a real run uses. Tick **Save test setup with node** to keep the sample and settings in the file.
+Click your node on the canvas to open its settings preview, set the feature columns to `age`, `annual_income_k`, and `spending_score`, and leave **k** at 3. The output grid gains a `cluster` column, and the three groups fall into three clusters that line up with the `segment` label — which the numeric picker leaves alone. You also get the schema, row count, and your `log_info` line in the **Logs** panel — the same execution path a real run uses. Tick **Save test setup with node** to keep the sample and settings in the file.
 
 <details markdown="1">
-<summary>The Test tab: Kernel selector on the ML kernel, cluster column in the output</summary>
+<summary>The test: Kernel selector on the ML kernel, cluster column in the output</summary>
 
-![Test tab with the Kernel selector set to the ML kernel and the dry-run output grid showing the cluster column](../../assets/images/guides/node-designer/kmeans-test-tab.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the Test canvas unfolded with the Kernel selector on the ML kernel and the cluster column in the result. The shot below predates the one-screen layout. -->
+![Test with the Kernel selector set to the ML kernel and the dry-run output grid showing the cluster column](../../assets/images/guides/node-designer/kmeans-test-tab.png)
 
 </details>
 
@@ -250,7 +252,7 @@ class KMeansClusteringNode(nd.CustomNodeBase):
 ```
 
 !!! note "Not auto-tested"
-    Unlike the [greeting example](creating-custom-nodes.md#quick-start), this node isn't part of the docs test suite — it needs scikit-learn and a running kernel, which the test environment doesn't provide. Run it in the designer's Test tab instead.
+    Unlike the [greeting example](creating-custom-nodes.md#quick-start), this node isn't part of the docs test suite — it needs scikit-learn and a running kernel, which the test environment doesn't provide. Run it with **Run test** in the designer instead.
 
 ---
 

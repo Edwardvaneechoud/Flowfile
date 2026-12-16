@@ -53,6 +53,7 @@ export async function loadNodeForEdit(fileName: string): Promise<void> {
   store.sourceFile = data.file_name ?? fileName;
   store.fileHash = data.file_hash ?? null;
   store.markSaved(store.sourceFile, store.fileHash);
+  store.beginDraft();
   store.resetPreviewValues();
 }
 
@@ -70,6 +71,7 @@ export async function duplicateNode(fileName: string): Promise<void> {
   // discardDraft() the shared "__new__" slot, silently wiping an unrelated pending new-node draft.
   store.sourceFile = null;
   store.fileHash = null;
+  store.beginDraft();
 }
 
 export async function previewCode(): Promise<string> {

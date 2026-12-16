@@ -1,7 +1,4 @@
-// Shared Test-run state for the Node Designer. Held as a module singleton so the
-// Test tab and the Code-tab test dock (both mount a TestPanel) share one sample
-// dataset, one save toggle, and one dry-run result — el-tabs keeps both panes
-// mounted, so per-component state would diverge.
+// One test session for the Node Designer: the header, the graph and the Test dock share it.
 import { computed, effectScope, ref, watch } from "vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
 import type { FileColumn } from "../../../components/nodes/baseNode/nodeInterfaces";
@@ -15,6 +12,7 @@ import {
 } from "../sampleData";
 import { dryRunCustomNode, type DryRunBody } from "../../../api/nodeDesigner";
 import type { ExampleInput } from "../designerState";
+import { inputPorts } from "../inputPorts";
 import { KernelApi } from "@/api/kernel.api";
 import type { KernelInfo } from "@/types";
 import { useKernelMatch } from "@/composables/useKernelMatch";
@@ -33,9 +31,23 @@ function create() {
   // One SampleTable per input port, seeded from example_inputs when present.
   const tables = ref<SampleTable[]>([]);
   const activeInput = ref(0);
-  const saveWithNode = ref(store.designerState.example_inputs !== null);
+  // Only an explicit toggle or edit should write examples. Opening a node must
+  // never write the previous draft's test settings back into the new one.
+  const saveWithNode = computed({
+    get: () => store.designerState.example_inputs !== null,
+    set: (enabled: boolean) => {
+      if (enabled) persistExampleInputs();
+      else {
+        store.designerState.example_inputs = null;
+        store.designerState.example_settings = null;
+      }
+    },
+  });
 
   const inputCount = computed(() => Math.max(0, store.designerState.number_of_inputs));
+  const ports = computed(() =>
+    inputPorts(inputCount.value, store.designerState.input_labels, tables.value),
+  );
   const hasParameters = computed(() => store.sections.some((s) => s.components.length > 0));
 
   // Kernel-environment nodes run the test in a Docker kernel (which has their pip
@@ -104,7 +116,7 @@ function create() {
       next.push(example ? columnDataToTable(example.data) : emptyTable());
     }
     tables.value = next;
-    if (activeInput.value >= count) activeInput.value = 0;
+    selectInput(activeInput.value);
   }
 
   function snapshotSettings(): Record<string, Record<string, unknown>> {
@@ -112,21 +124,32 @@ function create() {
   }
 
   function persistExampleInputs() {
-    if (!saveWithNode.value) {
-      store.designerState.example_inputs = null;
-      return;
-    }
     const examples: ExampleInput[] = tables.value.map((t) => ({ data: tableToColumnData(t) }));
     store.designerState.example_inputs = examples;
     store.designerState.example_settings = snapshotSettings();
   }
 
-  function setTable(index: number, table: SampleTable) {
+  /** Stores a port's table; an edit from another draft or a removed port is dropped. */
+  function setTable(index: number, table: SampleTable, draftId = store.draftId) {
+    if (draftId !== store.draftId || index < 0 || index >= tables.value.length) return;
     tables.value[index] = table;
-    persistExampleInputs();
+    if (saveWithNode.value) persistExampleInputs();
   }
 
+  function selectInput(index: number) {
+    activeInput.value = Math.min(Math.max(0, index), Math.max(0, inputCount.value - 1));
+  }
+
+  // A kernel node cannot run in the worker, so it waits for a kernel to be chosen.
+  const canRun = computed(
+    () => !store.dryRun.running && !(isKernelEnv.value && !selectedKernelId.value),
+  );
+
   async function run() {
+    // Switching drafts replaces this object. Late responses belong only to the old draft.
+    const runState = store.dryRun;
+    if (runState.running) return;
+    store.resultOpen = true;
     // Typed RawData (not bare {col: values}) so the grid's dtypes survive the wire —
     // JSON can't distinguish 21 from 21.0, so a float column would otherwise arrive mixed.
     const sampleInputs = tables.value.map((t) => tableToRawData(t));
@@ -140,21 +163,22 @@ function create() {
     else body.designer_state = store.designerState;
     if (isKernelEnv.value) body.kernel_id = selectedKernelId.value;
 
-    store.dryRun.running = true;
-    store.dryRun.error = null;
+    runState.running = true;
+    runState.error = null;
     try {
       const result = await dryRunCustomNode(body);
-      store.dryRun.result = result;
+      if (store.dryRun !== runState) return;
+      runState.result = result;
       if (saveWithNode.value) persistExampleInputs();
     } catch (err: unknown) {
       const e = err as { response?: { data?: { detail?: string } }; message?: string };
-      store.dryRun.error = e.response?.data?.detail || e.message || "Dry run failed";
-      store.dryRun.result = null;
+      runState.error = e.response?.data?.detail || e.message || "Dry run failed";
+      runState.result = null;
     } finally {
-      store.dryRun.running = false;
+      runState.running = false;
       // The run may have started/warmed the kernel, so refresh the list — otherwise
       // the picker keeps showing the stale state from the initial load.
-      if (isKernelEnv.value) void refreshKernels();
+      if (store.dryRun === runState && isKernelEnv.value) void refreshKernels();
     }
   }
 
@@ -162,22 +186,24 @@ function create() {
   const scope = effectScope(true);
   scope.run(() => {
     seedTables();
-    // Re-seed when a different node is loaded (designerState is reassigned) or the
-    // input-port count changes.
-    watch(
-      () => store.designerState,
-      () => {
-        saveWithNode.value = store.designerState.example_inputs !== null;
-        seedTables();
-        if (isKernelEnv.value) {
-          const seed = store.environment.default_kernel_id;
-          if (seed) selectedKernelId.value = seed;
-          void refreshKernels();
-        }
-      },
-    );
-    watch(inputCount, seedTables);
-    watch(saveWithNode, persistExampleInputs);
+    // Re-seed only on a new definition. Resizing keeps existing ports intact.
+    watch([() => store.designerState, () => store.draftId], () => {
+      activeInput.value = 0;
+      selectedKernelId.value = store.environment.default_kernel_id ?? null;
+      seedTables();
+      if (isKernelEnv.value) {
+        void refreshKernels();
+      }
+    });
+    watch(inputCount, (count) => {
+      if (count === tables.value.length) return;
+      tables.value = Array.from(
+        { length: count },
+        (_, index) => tables.value[index] ?? emptyTable(),
+      );
+      selectInput(activeInput.value);
+      if (saveWithNode.value) persistExampleInputs();
+    });
     // Load kernels + match once a node needs one; re-seed the selection from the node's id.
     watch(
       isKernelEnv,
@@ -207,7 +233,9 @@ function create() {
 
   return {
     tables,
+    ports,
     activeInput,
+    selectInput,
     saveWithNode,
     inputCount,
     hasParameters,
@@ -215,6 +243,7 @@ function create() {
     paramColumnTypes,
     setTable,
     run,
+    canRun,
     isKernelEnv,
     kernels,
     kernelsLoading,

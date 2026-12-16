@@ -1,8 +1,5 @@
 <template>
   <div class="panel section-inspector">
-    <div class="panel-header">
-      <h3>Section</h3>
-    </div>
     <div class="panel-content">
       <div v-if="section" class="inspector-form">
         <div class="type-badge-row">
@@ -304,17 +301,23 @@ function setVisibleEquals(equals: boolean) {
 
 .ins-input {
   width: 100%;
-  padding: 0.5rem;
-  font-size: 0.875rem;
+  box-sizing: border-box;
+  padding: var(--spacing-1-5) var(--spacing-2-5);
+  font-size: var(--font-size-base);
   border: 1px solid var(--color-border-primary, #d1d5db);
   border-radius: var(--border-radius-md, 6px);
   background: var(--color-background-primary, #fff);
   color: var(--color-text-primary, #374151);
 }
 
+input.ins-input {
+  height: 32px;
+}
+
 .ins-input:focus {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-focus-ring-accent);
 }
 
 .ins-textarea {
