@@ -448,8 +448,9 @@ class TestSchemaGetTableRef:
         monkeypatch.setattr("flowfile_frame.catalog_reference._metadata.tables", tables)
         monkeypatch.setattr(SchemaReference, "write_table", fake_write)
         lazy = table_schema.get_table_ref("sales-data")
-        written = lazy.write("df", write_mode="append", description="rates")
-        assert stored["write"] == ("df", "sales-data", "append", "rates")
+        frame = from_dict({"sku": ["a"]})
+        written = lazy.write(frame, write_mode="append", description="rates")
+        assert stored["write"] == (frame, "sales-data", "append", "rates")
         assert lazy.exists() is False
         assert lazy.id is None
         assert written is not lazy
@@ -535,7 +536,16 @@ class TestSchemaGetTableRef:
 
         lazy = table_schema.get_table_ref("deferred_orders")
         assert lazy.exists() is False
-        written = lazy.write(deferred_df)
+        orig_collect = FlowFrame.collect
+
+        def fail_collect(self, *args, **kwargs):
+            raise AssertionError("TableReference.write must not collect deferred writer rows")
+
+        FlowFrame.collect = fail_collect
+        try:
+            written = lazy.write(deferred_df)
+        finally:
+            FlowFrame.collect = orig_collect
         assert written.exists() is True
         assert written.id is not None
         assert written.row_count == 3
@@ -599,3 +609,27 @@ class TestSchemaGetTableRef:
             assert deleted.exists() is False
             assert deleted.id is None
             assert deleted.row_count is None
+
+    def test_get_table_ref_rejects_dotted_name(self, table_schema):
+        with pytest.raises(ValueError, match=r"Table name 'a\.b' cannot contain '\.'"):
+            table_schema.get_table_ref("a.b")
+
+    def test_write_accepts_polars_dataframe_and_lazyframe(self, table_schema):
+        eager_lazy = table_schema.get_table_ref("polars_df_orders")
+        assert eager_lazy.exists() is False
+        written_df = eager_lazy.write(pl.DataFrame({"sku": ["a", "b"], "qty": [1, 2]}))
+        assert written_df.exists() is True
+        assert written_df.id is not None
+        assert written_df.read().collect().to_dict(as_series=False) == {"sku": ["a", "b"], "qty": [1, 2]}
+
+        lazy_handle = table_schema.get_table_ref("polars_lf_orders")
+        assert lazy_handle.exists() is False
+        written_lf = lazy_handle.write(pl.LazyFrame({"sku": ["c", "d"], "qty": [3, 4]}))
+        assert written_lf.exists() is True
+        assert written_lf.id is not None
+        assert written_lf.read().collect().to_dict(as_series=False) == {"sku": ["c", "d"], "qty": [3, 4]}
+
+    def test_write_rejects_non_frame_with_type_error(self, table_schema):
+        lazy = table_schema.get_table_ref("invalid_input_orders")
+        with pytest.raises(TypeError, match="FlowFrame"):
+            lazy.write({"sku": ["a"], "qty": [1]})

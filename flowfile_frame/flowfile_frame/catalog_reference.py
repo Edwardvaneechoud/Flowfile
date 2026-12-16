@@ -28,6 +28,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
+import polars as pl
+
 from flowfile_core.catalog import (
     CatalogService,
     NamespaceExistsError,
@@ -304,6 +306,7 @@ class SchemaReference:
         return self._get_table_ref(name)
 
     def _get_table_ref(self, name: str, *, fresh: bool = False) -> TableReference:
+        _reject_dot(name, "Table")
         rows = _metadata.tables(self.id, fresh=True) if fresh else self.list_tables()
         for table in rows:
             if table.name == name:
@@ -615,7 +618,7 @@ class TableReference:
 
     def write(
         self,
-        df: FlowFrame,
+        df: FlowFrame | pl.DataFrame | pl.LazyFrame,
         *,
         write_mode: WriteMode = "overwrite",
         merge_keys: list[str] | None = None,
@@ -633,14 +636,24 @@ class TableReference:
     ) -> TableReference:
         """Write ``df`` under this table name and return a fresh handle.
 
-        Same keywords as :meth:`SchemaReference.write_table`. The handle you
-        called ``write`` on is left unchanged. Outside notebook build mode, a
-        deferred input frame is materialised so the write completes before
-        re-querying metadata; in notebook build mode the writer node stays
-        deferred on the session graph.
+        Accepts a :class:`FlowFrame`, ``polars.DataFrame``, or ``polars.LazyFrame``,
+        with the same keywords as :meth:`SchemaReference.write_table`. The handle
+        you called ``write`` on is left unchanged. Outside notebook build mode, a
+        deferred input frame executes its writer lineage without collecting output
+        rows so the write completes before re-querying metadata; in notebook build
+        mode the writer node stays deferred on the session graph.
         """
+        from flowfile_frame.flow_frame import FlowFrame
+
+        if isinstance(df, pl.DataFrame | pl.LazyFrame):
+            frame = FlowFrame(df)
+        elif isinstance(df, FlowFrame):
+            frame = df
+        else:
+            raise TypeError(f"Expected a FlowFrame, polars.DataFrame, or polars.LazyFrame, got {type(df).__name__}")
+
         written = self.schema.write_table(
-            df,
+            frame,
             self.name,
             write_mode=write_mode,
             merge_keys=merge_keys,
@@ -660,7 +673,7 @@ class TableReference:
             from flowfile_frame import notebook
 
             if notebook.current() is None:
-                written.collect()
+                written._materialised_lazyframe()
         return self.schema._get_table_ref(self.name, fresh=True)
 
     def refresh(self) -> TableReference:

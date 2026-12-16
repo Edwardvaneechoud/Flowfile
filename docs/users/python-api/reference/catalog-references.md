@@ -115,7 +115,7 @@ Return tables registered in this schema. For a schema of a [catalog from elsewhe
 
 #### `get_table_ref(name) -> TableReference`
 
-Return a [`TableReference`](#tablereference) for `name` in this schema. The same call as `flowfile_ctx`'s `SchemaRef.get_table_ref`: a name that is not registered yet still returns a handle, with `id` unset, so a later `write` can create it.
+Return a [`TableReference`](#tablereference) for `name` in this schema. The lookup matches `flowfile_ctx`'s `SchemaRef.get_table_ref`: a name that is not registered yet still returns a handle, with `id` unset, so a later `write` can create it. Table names cannot contain `.`.
 
 ```python
 orders = schema.get_table_ref("sales-data")
@@ -204,7 +204,7 @@ Same keywords as `SchemaReference.read_table`. Reading a name that is not regist
 
 #### `write(df, *, write_mode="overwrite", ...) -> TableReference`
 
-Same keywords as `SchemaReference.write_table`. Returns a fresh handle for the table just written. The handle you called `write` on stays as it was. Outside notebook build mode, a deferred input frame is materialised so the write completes before metadata is re-queried; in notebook build mode the writer node stays deferred on the session graph.
+Accepts a `FlowFrame`, `polars.DataFrame`, or `polars.LazyFrame`, and the same keywords as `SchemaReference.write_table`. Returns a fresh handle for the table just written; the handle you called `write` on stays as it was. `write` works in scripts and in a flow's notebook; in a Catalog page notebook, write with `flowfile_ctx.get_catalog(...).get_schema(...).get_table_ref(...).write(...)` for now. Outside notebook build mode, a deferred input frame runs its writer lineage without collecting output rows before metadata is re-queried; in notebook build mode the writer node stays deferred on the session graph.
 
 #### `refresh() -> TableReference`
 
@@ -221,7 +221,7 @@ clean = ff.get_catalog("Demo").get_schema("sales").get_flow("Clean orders")
 ```
 
 !!! info "Same shape as `flowfile_ctx`"
-    Inside a kernel, `flowfile_ctx.get_catalog(name).get_schema(name)` navigates the catalog the same way, so code reads alike on both sides. `schema.get_table_ref(name)` is that shared call: a missing table comes back as a handle with `id` unset. The flow methods (`get_flow`, `list_flows`, `register_flow`) exist only in the Python API.
+    Inside a kernel, `flowfile_ctx.get_catalog(name).get_schema(name)` navigates the catalog the same way, so lookup code reads alike on both sides. `schema.get_table_ref(name)` shares that lookup shape: a missing table comes back as a handle with `id` unset. `TableReference.write` works in scripts and in a flow's notebook; in a Catalog page notebook, write with `flowfile_ctx.get_catalog(...).get_schema(...).get_table_ref(...).write(...)` for now. The flow methods (`get_flow`, `list_flows`, `register_flow`) exist only in the Python API.
 
 ### `list_catalogs() -> list[CatalogReference]`
 
