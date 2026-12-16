@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => {
     fetchNextNodeSuggestions: vi.fn(),
     fetchJoinKeySuggestions: vi.fn(),
     fetchAiProviders: vi.fn(async (): Promise<AiProvider[]> => []),
+    fetchMyAiPolicy: vi.fn(async (): Promise<unknown> => ({ applies: false, mayUse: true })),
     loadPersistedAiState: vi.fn((): Record<string, unknown> => ({ messages: [] })),
     loadPersistedAiSettings: vi.fn((): Record<string, unknown> | null => null),
     persistAiSettings: vi.fn(),
@@ -31,7 +32,10 @@ vi.mock("../api/ai.api", () => ({
 }));
 vi.mock("../api/flow.api", () => ({ FlowApi: {} }));
 vi.mock("axios", () => ({ default: { post: vi.fn() } }));
-vi.mock("../views/AiSettingsView/api", () => ({ fetchAiDataPolicy: vi.fn(async () => true) }));
+vi.mock("../views/AiSettingsView/api", () => ({
+  fetchAiDataPolicy: vi.fn(async () => true),
+  fetchMyAiPolicy: mocks.fetchMyAiPolicy,
+}));
 vi.mock("../views/AiSettingsView/localModelApi", () => ({
   LOCAL_PROVIDER_ID: "local",
   fetchLocalModelStatus: vi.fn(async () => null),
@@ -394,5 +398,67 @@ describe("useAiSettingsStore - loadProviders resets a saved model the provider n
     const store = useAiSettingsStore();
     await store.loadProviders();
     expect(store.selectedModel).toBe("meta-llama/llama-3.3-70b-instruct");
+  });
+});
+
+describe("useAiSettingsStore - a server's provider and policy", () => {
+  const _provider = (over: Partial<AiProvider>): AiProvider => ({
+    provider: "openai",
+    supportsTools: true,
+    supportsStreaming: true,
+    defaultModel: "gpt-default",
+    surfaces: {},
+    status: "unconfigured",
+    credential: null,
+    ...over,
+  });
+
+  it("counts a provider the server offers as configured and offers only the models its policy lists", async () => {
+    mocks.loadPersistedAiSettings.mockImplementation(() => null);
+    mocks.fetchMyAiPolicy.mockResolvedValue({ applies: true, mayUse: true, personalKeys: false });
+    mocks.fetchAiProviders.mockResolvedValue([
+      _provider({ provider: "anthropic", status: "configured", allowed: false }),
+      _provider({ status: "server", allowedModels: ["gpt-a", "gpt-b"] }),
+    ]);
+    const store = useAiSettingsStore();
+    await store.loadProviders();
+
+    expect(store.hasConfiguredProvider).toBe(true);
+    expect([store.selectedProvider, store.selectedModel]).toEqual(["openai", "gpt-a"]);
+    expect(store.modelsForProvider("openai")).toEqual(["gpt-a", "gpt-b"]);
+    expect(store.policy?.personalKeys).toBe(false);
+    expect(store.notAllowed).toBe(false);
+  });
+
+  it("offers the server provider's own default and models, never those of a row of the person's that is not used", async () => {
+    mocks.loadPersistedAiSettings.mockImplementation(() => null);
+    mocks.fetchMyAiPolicy.mockResolvedValue({ applies: true, mayUse: true, personalKeys: true });
+    const own = {
+      defaultModel: "my-old-model",
+      models: ["my-old-model"],
+    } as AiProvider["credential"];
+    mocks.fetchAiProviders.mockResolvedValue([
+      _provider({
+        status: "server",
+        defaultModel: "served",
+        servedModels: ["served-mini"],
+        credential: own,
+      }),
+    ]);
+    const store = useAiSettingsStore();
+    await store.loadProviders();
+
+    expect(store.selectedModel).toBe("served");
+    expect(store.modelsForProvider("openai")).toEqual(["served-mini", "served"]);
+  });
+
+  it("says when the policy leaves the person out", async () => {
+    mocks.fetchMyAiPolicy.mockResolvedValue({ applies: true, mayUse: false });
+    mocks.fetchAiProviders.mockRejectedValue(new Error("403"));
+    const store = useAiSettingsStore();
+    await store.loadProviders();
+
+    expect(store.notAllowed).toBe(true);
+    expect(store.providers).toEqual([]);
   });
 });

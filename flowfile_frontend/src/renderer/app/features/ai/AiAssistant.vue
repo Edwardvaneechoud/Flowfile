@@ -1007,10 +1007,12 @@ const showStandaloneThinking = computed<boolean>(() => {
                 v-for="provider in aiSettings.providers"
                 :key="provider.provider"
                 :value="provider.provider"
-                :disabled="provider.status === 'unconfigured'"
+                :disabled="provider.status === 'unconfigured' || provider.allowed === false"
               >
                 {{ providerLabel(provider.provider) }}
-                <template v-if="provider.status === 'env_fallback'"> (env)</template>
+                <template v-if="provider.allowed === false"> (not allowed here)</template>
+                <template v-else-if="provider.status === 'env_fallback'"> (env)</template>
+                <template v-else-if="provider.status === 'server'"> (this server's)</template>
                 <template v-else-if="provider.status === 'unconfigured'">
                   (not configured)
                 </template>

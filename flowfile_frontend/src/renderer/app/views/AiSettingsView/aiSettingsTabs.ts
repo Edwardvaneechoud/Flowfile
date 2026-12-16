@@ -3,7 +3,7 @@
 // Keep this file dependency-free (pure data) so it can be imported from the
 // sidebar without risking an import cycle.
 
-export const AI_SETTINGS_TAB_KEYS = ["providers", "assistant", "history"] as const;
+export const AI_SETTINGS_TAB_KEYS = ["providers", "assistant", "history", "server"] as const;
 
 export type AiSettingsTabKey = (typeof AI_SETTINGS_TAB_KEYS)[number];
 
@@ -36,5 +36,11 @@ export const aiSettingsTabs: AiSettingsTabDef[] = [
     key: "history",
     label: "History",
     icon: "fa-solid fa-clock-rotate-left",
+  },
+  {
+    // For an administrator of a server with several users: its AI policy and what AI read.
+    key: "server",
+    label: "Server",
+    icon: "fa-solid fa-server",
   },
 ];

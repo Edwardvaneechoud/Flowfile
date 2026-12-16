@@ -170,7 +170,7 @@ Every AI place decides what goes to a model by the same rule, and its result's f
 
 ### Send data values
 
-The **Send data values** switch (Settings → AI → Assistant, **Data sent to the AI**) applies to every AI place: the assistant, chat, the agent, Simple build, the node actions, lineage and documentation, the chart and dashboard builders and the semantic model's AI. It is on by default and kept per device. An administrator can turn it off for everyone with `FLOWFILE_AI_SEND_DATA=0`; the switch then shows as turned off on this server.
+The **Send data values** switch (Settings → AI → Assistant, **Data sent to the AI**) applies to every AI place: the assistant, chat, the agent, Simple build, the node actions, lineage and documentation, the chart and dashboard builders and the semantic model's AI. It is on by default and kept per device. An administrator can turn it off for everyone with `FLOWFILE_AI_SEND_DATA=0`, or on a server with several users in its [AI policy](providers.md#a-servers-own-provider-and-policy); the switch then shows as turned off on this server.
 
 | | Switch on | Switch off |
 |---|---|---|
@@ -212,7 +212,8 @@ Where Flowfile runs for several people (`FLOWFILE_MODE=docker` or `server`):
 - The assistant answers each person from what they may read: their own files, and the catalog tables they own or that were shared with them. A table, schema or flow of someone else's reads as if it did not exist, in an answer, in the tables the agent is told about and in a notebook cell.
 - An AI record is its owner's alone: nobody else lists, reads, judges or deletes it, an administrator included.
 - Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.
-- Each user's provider keys are their own.
+- Each user's provider keys are their own. An administrator can offer a provider to everyone, so nobody needs a key of their own, and sets what AI may do on the server: which providers and models may answer, whether a person's own key is used, whether data values may be sent, and who may use AI. See [A server's own provider and policy](providers.md#a-servers-own-provider-and-policy).
+- An administrator reads what AI read on the server (who asked, through which model, which tables and how many columns went with it), never a person's words, an answer or a row.
 
 ---
 

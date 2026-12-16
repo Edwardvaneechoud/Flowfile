@@ -47,10 +47,25 @@
           </div>
         </template>
 
+        <template v-else-if="aiSettings.notAllowed">
+          <div class="card mb-3">
+            <div class="card-content">
+              <div class="info-box" data-testid="ai-not-allowed">
+                <i class="fa-solid fa-circle-info"></i>
+                <div class="info-body">
+                  <p><strong>AI is not open to you on this server</strong></p>
+                  <p>An administrator has not given you access to AI on this server.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+
         <template v-else>
           <ProvidersPanel v-if="activeTab === 'providers'" />
           <AssistantPanel v-else-if="activeTab === 'assistant'" @navigate="handleTabClick" />
           <HistoryTab v-else-if="activeTab === 'history'" />
+          <ServerPanel v-else-if="activeTab === 'server' && showsServer" />
         </template>
       </div>
     </div>
@@ -67,6 +82,7 @@ import { useAuthStore } from "../../stores/auth-store";
 import AssistantPanel from "./AssistantPanel.vue";
 import HistoryTab from "./HistoryTab.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
+import ServerPanel from "./ServerPanel.vue";
 import { AI_DISABLED_DETAIL, setAiFeatureFlag } from "./api";
 import { AI_SETTINGS_TAB_ALIASES, AI_SETTINGS_TAB_KEYS, aiSettingsTabs } from "./aiSettingsTabs";
 import type { AiSettingsTabKey } from "./aiSettingsTabs";
@@ -79,7 +95,13 @@ const authStore = useAuthStore();
 const isAdmin = computed(() => authStore.isAdmin);
 const isEnablingFlag = ref(false);
 
-const tabs = aiSettingsTabs.map((t) => ({ key: t.key, label: t.label, icon: t.icon }));
+// The Server tab is an administrator's, on a server with several users.
+const showsServer = computed(() => isAdmin.value && aiSettings.policy?.applies === true);
+const tabs = computed(() =>
+  aiSettingsTabs
+    .filter((t) => t.key !== "server" || showsServer.value)
+    .map((t) => ({ key: t.key, label: t.label, icon: t.icon })),
+);
 
 const isTabKey = (value: unknown): value is AiSettingsTabKey =>
   typeof value === "string" && (AI_SETTINGS_TAB_KEYS as ReadonlyArray<string>).includes(value);
