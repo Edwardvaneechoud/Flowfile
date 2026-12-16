@@ -17,7 +17,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import dashboard_routes
 from flowfile_core.ai import dashboard_story as ds
 from flowfile_core.ai.chart_request import ChartRequest
 from flowfile_core.ai.dashboard_plan import PlannedKpi, PlannedRelation
@@ -27,7 +26,7 @@ from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import CatalogNamespace, CatalogTable
 from flowfile_core.schemas.catalog_schema import SqlQueryResult
-from tests.ai.test_chart_request import ScriptedProvider, _scheduler
+from tests.ai.test_chart_request import ScriptedProvider, _use_provider
 
 BAR = {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}}
 SCATTER = {"mark": "point", "x": {"field": "discount"}, "y": {"field": "quantity"}, "aggregate": False}
@@ -239,7 +238,6 @@ async def _write(provider: ScriptedProvider, **kwargs: Any):
         evidence=kwargs.pop("evidence", EVIDENCE),
         provider=provider,
         user_id=7,
-        scheduler=_scheduler(),
         **kwargs,
     )
 
@@ -422,10 +420,6 @@ def authed_client() -> Iterator[TestClient]:
         main.app.dependency_overrides.pop(get_current_active_user, None)
 
 
-def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -> None:
-    monkeypatch.setattr(dashboard_routes, "_resolve_provider", lambda *_a, **_kw: provider)
-
-
 def _body(table_id: int, **changes: Any) -> dict[str, Any]:
     body = {
         "table_ids": [table_id],
@@ -437,6 +431,7 @@ def _body(table_id: int, **changes: Any) -> dict[str, Any]:
             {"id": "c2", "table_id": table_id, "title": "Discount against quantity", "chart": SCATTER, "payload": RAW},
             {"id": "c3", "table_id": table_id, "title": "Revenue by category", "chart": BAR, "payload": None},
         ],
+        "send_values": True,
     }
     return {**body, **changes}
 
@@ -496,7 +491,9 @@ def test_route_reads_nothing_when_the_user_or_the_server_withholds_values(
     monkeypatch.setenv("FLOWFILE_AI_SEND_DATA", env)
     provider = ScriptedProvider(json.dumps(_story()))
     _use_provider(monkeypatch, provider)
-    resp = authed_client.post("/ai/dashboard_story", json=_body(table_id, send_values=send_values))
+    body = _body(table_id, send_values=send_values)
+    body["charts"][0]["chart"] = {**BAR, "filters": [{"field": "region", "oneOf": ["Zelgrove"]}]}
+    resp = authed_client.post("/ai/dashboard_story", json=body)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["degraded"], body["grounded"]) == (False, False)
@@ -504,7 +501,7 @@ def test_route_reads_nothing_when_the_user_or_the_server_withholds_values(
     assert (compute.payloads, compute.sql) == ([], [])
     user = provider.calls[0]["messages"][1].content
     assert "Data values are not shared. Nothing was measured." in user
-    assert "48210.5" not in user and "West" not in user
+    assert "48210.5" not in user and "West" not in user and "Zelgrove" not in user
 
 
 def test_route_marks_a_failed_query_not_measured_and_still_writes(

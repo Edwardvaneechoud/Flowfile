@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from typing import Final
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.providers.base import ToolSpec
-from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
 from flowfile_core.schemas.schemas import NODE_TYPE_TO_SETTINGS_CLASS
 
 JSON_SCHEMA_DIALECT: Final[str] = "https://json-schema.org/draft/2020-12/schema"
@@ -102,6 +102,11 @@ def _pick_node_type_disambiguation_text() -> str:
 
 
 _DISAMBIGUATION_TEXT: Final[str] = _pick_node_type_disambiguation_text()
+
+# The node types ``pick_node_type`` can pick: every registered type the node policy lets the agent add.
+PICKABLE_NODE_TYPES: Final[tuple[str, ...]] = tuple(
+    sorted(nt for nt in NODE_TYPE_TO_SETTINGS_CLASS.keys() if not node_policy.refused(nt, "add", {}))
+)
 
 
 META_OPS_TOOLS: Final[list[ToolSpec]] = [
@@ -350,11 +355,7 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                     # never stage one. Writers go to external
                     # destinations (files, DBs, cloud) and the user
                     # always adds them manually for safety.
-                    "enum": sorted(
-                        nt
-                        for nt in NODE_TYPE_TO_SETTINGS_CLASS.keys()
-                        if nt not in AGENT_BLOCKED_NODE_TYPES
-                    ),
+                    "enum": list(PICKABLE_NODE_TYPES),
                     "description": (
                         "The chosen node type. Must be one of Flowfile's registered "
                         "types — exactly as it appears in the enum (snake_case "
@@ -362,7 +363,10 @@ META_OPS_TOOLS: Final[list[ToolSpec]] = [
                         "Writer-shaped node types (output, database_writer, "
                         "cloud_storage_writer, catalog_writer) are intentionally "
                         "absent from the enum — those write to external destinations "
-                        "and must be added manually by the user.\n\n"
+                        "and must be added manually by the user. polars_code, sql_query, "
+                        "run_flow and train_model are in the enum, and the user reviews "
+                        "each one in the staged change before it is applied; "
+                        "python_script is absent.\n\n"
                         + _DISAMBIGUATION_TEXT
                     ),
                 },
@@ -402,10 +406,9 @@ def build_pick_upstream_spec(
     failure mode where the LLM stages with only ``upstream_node_ids``
     populated and leaves the right input dangling.
 
-    Returns an empty-enum spec when no upstreams exist (truly cold
-    flow); callers handle this case as a refusal — the only valid
-    downstream action on a cold flow is adding a source node, which
-    doesn't need an upstream.
+    A flow with no step never gets here: it is offered source node
+    types only (:mod:`flowfile_core.ai.tools.availability`), and a
+    source needs no upstream.
     """
     seen: set[int] = set()
     ordered: list[int] = []
@@ -567,6 +570,7 @@ __all__ = [
     "JOIN_SHAPED_NODE_TYPES",
     "META_OPS_TOOLS",
     "OP_KIND_NAMES",
+    "PICKABLE_NODE_TYPES",
     "PICK_NODE_TYPE_TOOL_NAME",
     "PICK_UPSTREAM_TOOL_NAME",
     "VERIFY_COMPLETION_TOOL_NAME",

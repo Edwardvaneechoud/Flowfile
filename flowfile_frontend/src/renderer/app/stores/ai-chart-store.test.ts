@@ -10,15 +10,18 @@ const mocks = vi.hoisted(() => {
       this.name = "AiDisabledError";
     }
   }
-  const aiStore = {
+  const aiSettings = {
     aiDisabled: false,
     hasConfiguredProvider: true,
+    get aiUsable(): boolean {
+      return !this.aiDisabled && this.hasConfiguredProvider;
+    },
     configuredProviders: [{ provider: "openai" }, { provider: "anthropic" }] as {
       provider: string;
     }[],
     resolveSurface: vi.fn(() => ({ provider: "openai", model: "gpt-test" }) as Record<string, any>),
   };
-  return { AiDisabledError, generateChart: vi.fn(), aiStore };
+  return { AiDisabledError, generateChart: vi.fn(), aiSettings };
 });
 
 vi.mock("../api/ai.api", () => ({
@@ -26,7 +29,7 @@ vi.mock("../api/ai.api", () => ({
   generateChart: mocks.generateChart,
 }));
 
-vi.mock("./ai-store", () => ({ useAiStore: () => mocks.aiStore }));
+vi.mock("./ai-settings-store", () => ({ useAiSettingsStore: () => mocks.aiSettings }));
 
 import { useAiChartStore } from "./ai-chart-store";
 
@@ -59,10 +62,10 @@ function pending() {
 beforeEach(() => {
   setActivePinia(createPinia());
   mocks.generateChart.mockReset();
-  mocks.aiStore.aiDisabled = false;
-  mocks.aiStore.hasConfiguredProvider = true;
-  mocks.aiStore.configuredProviders = [{ provider: "openai" }, { provider: "anthropic" }];
-  mocks.aiStore.resolveSurface.mockReturnValue({ provider: "openai", model: "gpt-test" });
+  mocks.aiSettings.aiDisabled = false;
+  mocks.aiSettings.hasConfiguredProvider = true;
+  mocks.aiSettings.configuredProviders = [{ provider: "openai" }, { provider: "anthropic" }];
+  mocks.aiSettings.resolveSurface.mockReturnValue({ provider: "openai", model: "gpt-test" });
 });
 
 describe("generate", () => {
@@ -78,7 +81,7 @@ describe("generate", () => {
     });
 
     expect(outcome).toEqual({ status: "ok", response: okResponse });
-    expect(mocks.aiStore.resolveSurface).toHaveBeenCalledWith("chart");
+    expect(mocks.aiSettings.resolveSurface).toHaveBeenCalledWith("chart");
     expect(mocks.generateChart.mock.calls[0][0]).toEqual({
       tableId: 7,
       prompt: "make it a line",
@@ -89,14 +92,14 @@ describe("generate", () => {
     expect(store.loading).toBe(false);
   });
 
-  it("targets the first configured provider, without the model, when the picked one has no key", async () => {
-    mocks.aiStore.resolveSurface.mockReturnValue({ provider: "groq", model: "llama" });
+  it("sends the provider and model the settings resolve for the chart task", async () => {
+    mocks.aiSettings.resolveSurface.mockReturnValue({ provider: "groq", model: "llama" });
     mocks.generateChart.mockResolvedValueOnce(okResponse);
     const store = useAiChartStore();
 
-    expect(store.target).toEqual({ provider: "openai", model: null });
+    expect(store.target).toEqual({ provider: "groq", model: "llama" });
     await store.generate({ tableId: 1, prompt: "x" });
-    expect(mocks.generateChart.mock.calls[0][0]).toMatchObject({ provider: "openai", model: null });
+    expect(mocks.generateChart.mock.calls[0][0]).toMatchObject({ provider: "groq", model: "llama" });
   });
 
   it("is busy while the request is out", async () => {
@@ -195,9 +198,7 @@ describe("generate", () => {
     );
 
     const noProvider = await store.generate({ tableId: 1, prompt: "x" });
-    expect(noProvider.status === "failed" && noProvider.message.text).toBe(
-      "No AI provider is set up. Add one under Settings → AI.",
-    );
+    expect(noProvider).toEqual({ status: "not-set-up", localAvailable: false });
   });
 });
 
@@ -206,12 +207,12 @@ describe("available", () => {
     expect(useAiChartStore().available).toBe(true);
 
     setActivePinia(createPinia());
-    mocks.aiStore.hasConfiguredProvider = false;
+    mocks.aiSettings.hasConfiguredProvider = false;
     expect(useAiChartStore().available).toBe(false);
 
     setActivePinia(createPinia());
-    mocks.aiStore.hasConfiguredProvider = true;
-    mocks.aiStore.aiDisabled = true;
+    mocks.aiSettings.hasConfiguredProvider = true;
+    mocks.aiSettings.aiDisabled = true;
     expect(useAiChartStore().available).toBe(false);
   });
 });

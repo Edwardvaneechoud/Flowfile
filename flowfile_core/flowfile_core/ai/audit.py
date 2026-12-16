@@ -122,17 +122,24 @@ def record_event(event: AuditEvent, db: Session | None = None) -> AiAuditEvent:
 def update_diff_action(
     audit_id: int,
     action: DiffAction,
+    *,
+    user_id: int,
     db: Session | None = None,
 ) -> AiAuditEvent | None:
-    """Set ``diff_action`` on a previously-recorded event.
+    """Set ``diff_action`` on a previously-recorded event of ``user_id``'s.
 
-    Returns the updated row, or ``None`` if no row matches ``audit_id`` —
+    Returns the updated row, or ``None`` if no row of that user matches ``audit_id`` —
     a stale handle (the event predates a DB reset, or the caller mixed up
-    a session id with a row id) shouldn't crash the diff-accept path.
+    a session id with a row id) shouldn't crash the diff-accept path, and
+    another person's row is never changed.
     """
 
     def _apply(session: Session) -> AiAuditEvent | None:
-        row = session.query(AiAuditEvent).filter(AiAuditEvent.id == audit_id).first()
+        row = (
+            session.query(AiAuditEvent)
+            .filter(AiAuditEvent.id == audit_id, AiAuditEvent.user_id == user_id)
+            .first()
+        )
         if row is None:
             return None
         row.diff_action = action

@@ -4,7 +4,6 @@ import { markRaw } from "vue";
 import NodeSettingsDrawer from "./NodeSettingsDrawer.vue";
 import LogViewer from "./LogViewer/LogViewer.vue";
 import FlowResults from "../../features/designer/editor/results.vue";
-import AiAssistant from "../../features/ai/AiAssistant.vue";
 import DataPreview from "../../features/designer/dataPreview.vue";
 import type { DrawerDef } from "../../types/drawer.types";
 import {
@@ -50,22 +49,6 @@ export const drawers: DrawerDef[] = [
         label: "Results",
         component: markRaw(FlowResults),
         visibleWhen: ({ editor }) => editor.showFlowResult,
-      },
-    ],
-  },
-  {
-    id: "aiDrawer",
-    side: "right",
-    initialWidth: 600,
-    heightBehaviour: "scale",
-    allowFullScreen: true,
-    onMinimize: ({ editor }) => editor.closeAiDrawer(),
-    tabs: [
-      {
-        id: "ai",
-        label: "AI Assistant",
-        component: markRaw(AiAssistant),
-        visibleWhen: ({ editor }) => editor.isAiOpen,
       },
     ],
   },

@@ -24,6 +24,14 @@ export async function login(page: Page, token: string, hash: string, flowId?: nu
   await page.waitForLoadState("load");
 }
 
+/** Keep the Getting Started tour and its banner closed on every page the test opens. */
+export async function dismissTutorial(page: Page) {
+  await page.addInitScript(() => {
+    localStorage.setItem("flowfile-tutorial-dismissed", "true");
+    localStorage.setItem("flowfile-tutorial-banner-dismissed", "true");
+  });
+}
+
 /**
  * The designer route drops the flow id and restores whichever tab was last active, so the
  * flow is also picked from the tab strip by its (unique) name.

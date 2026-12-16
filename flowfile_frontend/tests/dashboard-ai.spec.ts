@@ -421,7 +421,7 @@ test.describe("AI dashboard builder", () => {
       await login(page, token, "#/main/dashboards/new?ai=1");
       const builder = await pickTableAndAsk(page, seeded.tableName, "How are sales doing?");
       await expect(builder.getByTestId("dashboard-ai-data-line")).toContainText(
-        "The AI sees the column names and types only, no data values.",
+        "The AI sees column names and types only.",
       );
       await builder.getByTestId("dashboard-ai-build").click();
       await expect(builder.getByTestId("dashboard-ai-result")).toContainText(

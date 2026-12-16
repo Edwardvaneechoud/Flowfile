@@ -81,6 +81,55 @@ test.describe("Desktop CSP parity", () => {
     expect(header.replace(DEV_ONLY_SOURCES, "")).toBe(DESKTOP_CSP);
   });
 
+  test("an https image a person put in dashboard text is not blocked", async ({ page }) => {
+    const violations = await collectCspViolations(page);
+    await page.goto(`${BASE_URL}/`);
+    await page.waitForLoadState("load");
+
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const img = document.createElement("img");
+          img.onload = img.onerror = () => setTimeout(resolve, 500);
+          img.src = "https://example.com/flowfile-csp-probe.png";
+          document.body.appendChild(img);
+        }),
+    );
+
+    expect((await violations()).filter((v) => v.includes("flowfile-csp-probe.png"))).toEqual([]);
+  });
+
+  test("a Plotly figure in a sandboxed output frame may load plotly.js from its CDN", async ({
+    page,
+  }) => {
+    await page.goto(`${BASE_URL}/`);
+    await page.waitForLoadState("load");
+
+    // The kernel renders a Plotly figure with include_plotlyjs="cdn"; a srcdoc frame takes the page's policy.
+    const blocked = await page.evaluate(
+      () =>
+        new Promise<string[]>((resolve) => {
+          const seen: string[] = [];
+          window.addEventListener("message", (event) => {
+            if (event.data?.csp) seen.push(event.data.csp);
+            if (event.data?.done) setTimeout(() => resolve(seen), 500);
+          });
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          frame.srcdoc =
+            "<script>document.addEventListener('securitypolicyviolation', (e) => " +
+            "parent.postMessage({ csp: e.violatedDirective + ' ' + e.blockedURI }, '*'));</" +
+            "script><script src='https://cdn.plot.ly/plotly-2.35.2.min.js' " +
+            "onload='parent.postMessage({ done: 1 }, \"*\")' " +
+            "onerror='parent.postMessage({ done: 1 }, \"*\")'></" +
+            "script>";
+          document.body.appendChild(frame);
+        }),
+    );
+
+    expect(blocked).toEqual([]);
+  });
+
   test("designer and catalog load without CSP violations", async ({ page, request }) => {
     const token = await getAuthToken(request);
     const violations = await collectCspViolations(page);

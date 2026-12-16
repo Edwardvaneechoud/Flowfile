@@ -18,7 +18,7 @@ import {
   JoinKeyAutocompleteRequest,
   JoinKeySuggestionsResponse,
 } from "../api/ai.api";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 
 const isAbortError = (err: unknown): boolean => {
   if (err instanceof DOMException && err.name === "AbortError") return true;
@@ -34,9 +34,8 @@ export const useAiAutocompleteStore = defineStore("aiAutocomplete", () => {
   // Last error that wasn't a cancellation. Surfaced for debug; callers
   // treat these as "no AI suggestions this round" and fall back silently.
   const lastError = ref<unknown>(null);
-  // True iff the backend last returned 503 — surface so callers can render
-  // a one-time "AI disabled" badge without re-fetching.
-  const aiDisabled = ref(false);
+  // A 503 turns AI off for every surface; callers read the settings store's flag.
+  const aiSettings = useAiSettingsStore();
 
   const cancel = (): void => {
     if (inflight.value !== null) {
@@ -56,15 +55,17 @@ export const useAiAutocompleteStore = defineStore("aiAutocomplete", () => {
   // pin one. Join-key suggestions are a simple surface, so resolveSurface
   // routes them to the simple tier when split models is on (else the main
   // selection). ``Join.vue`` omits both, so this fills them.
-  const _withDefaults = <T extends { provider?: string; model?: string | null }>(
+  const _withDefaults = <
+    T extends { provider?: string; model?: string | null; sendValues?: boolean },
+  >(
     body: T,
   ): T => {
-    const aiStore = useAiStore();
-    const resolved = aiStore.resolveSurface("settings_autocomplete");
+    const resolved = aiSettings.resolveSurface("settings_autocomplete");
     return {
       ...body,
       provider: body.provider ?? resolved.provider ?? undefined,
       model: body.model ?? resolved.model ?? undefined,
+      sendValues: aiSettings.sendsData,
     };
   };
 
@@ -75,12 +76,12 @@ export const useAiAutocompleteStore = defineStore("aiAutocomplete", () => {
     try {
       const result = await fetchJoinKeySuggestions(_withDefaults(body), controller.signal);
       lastError.value = null;
-      aiDisabled.value = false;
+      aiSettings.aiDisabled = false;
       return result;
     } catch (error) {
       if (isAbortError(error)) return null;
       if (error instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         lastError.value = null;
         return null;
       }
@@ -94,7 +95,6 @@ export const useAiAutocompleteStore = defineStore("aiAutocomplete", () => {
   return {
     inflight,
     lastError,
-    aiDisabled,
     cancel,
     getJoinKeySuggestions,
   };

@@ -486,16 +486,31 @@ class CatalogBuildersMixin(GraphMixinBase):
                 row = (table.id, table.name, table.file_path, table.cdc_enabled, table.cdc_enabled_version)
             return self._read_table_changes(node_catalog_reader, *row, _reader_target)
 
-        def _cdc_schema_callback() -> list[FlowfileColumn]:
-            """Predicted schema of a change read: the table's own columns plus the three feed columns."""
-            columns = [
+        def _stored_schema_columns() -> list[FlowfileColumn]:
+            return [
                 FlowfileColumn.from_input(column_name=entry["name"], data_type=entry["dtype"])
                 for entry in json.loads(_table_schema_json or "[]")
             ]
+
+        def _cdc_schema_callback() -> list[FlowfileColumn]:
+            """Predicted schema of a change read: the table's own columns plus the three feed columns."""
+            columns = _stored_schema_columns()
             columns.extend(
                 FlowfileColumn.from_input(column_name=name, data_type=dtype) for name, dtype in _CDF_COLUMN_DTYPES
             )
             return columns
+
+        def _virtual_schema_callback() -> list[FlowfileColumn]:
+            """Predicted schema of a virtual table from its stored catalog metadata, without running its producer."""
+            return _stored_schema_columns()
+
+        has_stored_virtual_schema = False
+        if _table_type == "virtual" and _authorized and _table_schema_json:
+            try:
+                parsed_schema = json.loads(_table_schema_json)
+                has_stored_virtual_schema = isinstance(parsed_schema, list) and bool(parsed_schema)
+            except (TypeError, ValueError):
+                has_stored_virtual_schema = False
 
         def _func() -> FlowDataEngine:
             if not _authorized:
@@ -538,7 +553,13 @@ class CatalogBuildersMixin(GraphMixinBase):
             input_columns=[],
             node_type="catalog_reader",
             setting_input=node_catalog_reader,
-            schema_callback=_cdc_schema_callback if _cdc_mode != "off" else None,
+            schema_callback=(
+                _cdc_schema_callback
+                if _cdc_mode != "off"
+                else _virtual_schema_callback
+                if has_stored_virtual_schema
+                else None
+            ),
         )
         node = self.get_node(node_catalog_reader.node_id)
         self.add_node_to_starting_list(node)

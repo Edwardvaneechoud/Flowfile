@@ -1,32 +1,18 @@
-// Unit tests for the constrained markdown helper.
-//
-// `renderSafeMarkdown` is the renderer behind the diff preview's
-// rationale paragraph. The model emits markdown (bold, code, lists,
-// links, horizontal rules); the helper turns that into sanitised HTML
-// constrained to a small allow-list. Tests here cover both the happy
-// formatting path and the script-stripping safety guarantee.
-//
-// AiDiffPreview.vue's "renderer" surface is just `v-html` over this
-// helper's output — the meaningful logic lives here. Same posture
-// as the `aiDiffTypes.test.ts` extracts (vitest is node-only, no
-// jsdom, so component-level rendering tests would need a different
-// runner).
-//
-// dompurify reaches for `window.trustedTypes` in node and falls back
-// gracefully — no jsdom polyfill needed for these assertions.
+// @vitest-environment happy-dom
+// The nodeName fixture makes DOMPurify sanitise under happy-dom as it does in the app.
 
 import { describe, expect, it } from "vitest";
 
-import { renderSafeMarkdown } from "./markdown";
+import "../__fixtures__/domPurifyNodeName";
+import { renderPersonMarkdown, renderSafeMarkdown } from "./markdown";
 
 describe("renderSafeMarkdown — formatting (AC #6, #8)", () => {
-  it("renders bold, inline code, and links", () => {
+  it("renders bold, inline code, and a link as its text and URL", () => {
     const html = renderSafeMarkdown("**bold** and `code` and [link](https://example.com)");
     expect(html).toContain("<strong>bold</strong>");
     expect(html).toContain("<code>code</code>");
-    expect(html).toContain('href="https://example.com"');
-    expect(html).toContain('target="_blank"');
-    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("link (https://example.com)");
+    expect(html).not.toContain("<a");
     expect(html).not.toMatch(/\*\*bold\*\*/);
     expect(html).not.toMatch(/`code`/);
     expect(html).not.toMatch(/\[link\]/);
@@ -103,5 +89,45 @@ describe("renderSafeMarkdown — safety (AC #7)", () => {
   it("does not produce raw HTML images even via markdown image syntax", () => {
     const html = renderSafeMarkdown("![alt](https://example.com/x.png)");
     expect(html).not.toContain("<img");
+  });
+});
+
+describe("renderSafeMarkdown — hostile markdown", () => {
+  it("renders no image, link, form or style", () => {
+    const hostile = [
+      "![x](https://evil.example/a.png?d=secret)",
+      "![x][r]\n\n[r]: https://evil.example/b.png",
+      '<img src="https://evil.example/c.png">',
+      "[open](https://evil.example/d)",
+      "<https://evil.example/e>",
+      "see https://evil.example/f",
+      'a <a href="https://evil.example/g">g</a> b',
+      '<form action="https://evil.example/h"><input name="p"><button>Sign in</button></form>',
+      'a <span style="position:fixed;inset:0">overlay</span> b',
+      "<style>body { display: none }</style>",
+      "- [ ] task",
+    ].join("\n\n");
+    const host = document.createElement("div");
+    host.innerHTML = renderSafeMarkdown(hostile);
+
+    expect(
+      host.querySelector("img, a, form, input, button, style, [style], [href], [src], [action]"),
+    ).toBeNull();
+    expect(host.textContent).toContain("open (https://evil.example/d)");
+    expect(host.textContent).toContain("see https://evil.example/f");
+  });
+});
+
+describe("renderPersonMarkdown", () => {
+  it("keeps a person's images and links, breaks single lines and strips script", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderPersonMarkdown(
+      "![chart](https://example.com/c.png)\nsee [docs](https://example.com/d)\n\n<script>alert(1)</script>",
+    );
+
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("https://example.com/c.png");
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("https://example.com/d");
+    expect(host.querySelector("br")).not.toBeNull();
+    expect(host.querySelector("script")).toBeNull();
   });
 });

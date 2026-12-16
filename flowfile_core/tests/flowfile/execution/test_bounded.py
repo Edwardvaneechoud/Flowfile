@@ -6,6 +6,9 @@ statistics through the current execution context's backend that way. The embedde
 the worker backend at its transport boundary with stand-in tasks (no worker needed) and against a running worker.
 """
 
+import threading
+import time
+import uuid
 from types import SimpleNamespace
 
 import polars as pl
@@ -22,7 +25,9 @@ from flowfile_core.flowfile.execution.context import ExecutionContext, use_conte
 from flowfile_core.flowfile.execution.errors import ComputeError, ComputeUnavailable, PlanRejected, TaskFailed
 from flowfile_core.flowfile.execution.protocol import JobHandle, ResultRef, SubmitResult
 from flowfile_core.flowfile.flow_data_engine.bounded import (
+    CAPPED_ROWS_LIMIT,
     DEFERRED_HINTS,
+    capped_rows,
     count_rows,
     head_rows,
     single_row,
@@ -268,6 +273,56 @@ def test_the_embedded_worker_reads_only_the_row_a_single_row_asks_for():
     plan, _ = counting_source(10_000_000)
 
     assert single_row(EmbeddedWorkerBackend(), plan, EMPTY) == {"n": 0}
+
+
+# A capped read stops when cancelled by its result id
+
+
+def slow_source() -> pl.LazyFrame:
+    """A scan whose first row comes after a minute, so a read of it ends early only when it is stopped."""
+
+    def source(with_columns, predicate, n_rows, batch_size):
+        import time
+
+        time.sleep(60)
+        yield pl.DataFrame({"n": [0]})
+
+    return register_io_source(io_source=source, schema={"n": pl.Int64})
+
+
+def test_a_capped_read_clamps_and_stops_its_child_when_cancelled_by_its_result_id(backend, protocol_on, monkeypatch):
+    from flowfile_worker import spawner
+
+    monkeypatch.setattr(spawner, "in_process", False)  # a serving host: each job in a child
+    rows, more = capped_rows(backend, large_plan(), CAPPED_ROWS_LIMIT * 2, result_id=f"capped_{uuid.uuid4().hex}")
+    assert (rows.num_rows, more) == (CAPPED_ROWS_LIMIT, True)
+
+    handle = JobHandle(backend.id, f"capped_{uuid.uuid4().hex}")
+    outcome: list = []
+
+    def read():
+        try:
+            outcome.append(capped_rows(backend, slow_source(), 5, result_id=handle.job_id))
+        except ComputeError as error:
+            outcome.append(error)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            backend.status(handle)
+            break
+        except LookupError:
+            assert time.monotonic() < deadline, "the read never started"
+            time.sleep(0.05)
+
+    backend.cancel(handle)
+    reader.join(timeout=5)
+
+    assert not reader.is_alive(), "the read still runs 5 s after the cancel"
+    assert isinstance(outcome[0], ComputeError)
+    assert backend.status(handle).state == "cancelled"
 
 
 class StandInTask:

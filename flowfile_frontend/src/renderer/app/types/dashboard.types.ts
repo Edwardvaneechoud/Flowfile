@@ -99,6 +99,8 @@ export interface DashboardTile {
   text_md?: string | null;
   /** A chart, KPI, table or filter tile's note, Markdown shown behind an ⓘ; at most 4000 characters. */
   note_md?: string | null;
+  /** The AI builder wrote `text_md` or `note_md` and no person has edited it since. */
+  model_written?: boolean;
   /** CSS colors for text tiles. */
   bg_color?: string | null;
   text_color?: string | null;

@@ -44,7 +44,12 @@
           @dblclick="startTitleEdit"
           >{{ titleHidden ? "Title hidden" : headerTitle }}</span
         >
-        <TileNoteInfo v-if="note" :note="note" :label="menuTitle" />
+        <TileNoteInfo
+          v-if="note"
+          :note="note"
+          :label="menuTitle"
+          :model-written="tile.model_written"
+        />
       </span>
       <div class="tile-header-actions">
         <span v-if="lastError" class="tile-error" :title="lastError"
@@ -111,7 +116,7 @@
 
     <!-- Without a header the viewer's menu and the note's ⓘ float over the tile's corner. -->
     <div v-if="floatingNote && note" class="tile-note-float">
-      <TileNoteInfo :note="note" :label="menuTitle" />
+      <TileNoteInfo :note="note" :label="menuTitle" :model-written="tile.model_written" />
     </div>
     <TileActionsMenu
       v-if="floatingActions"
@@ -206,7 +211,7 @@
           :title="mode === 'edit' ? 'Double-click to edit' : undefined"
           @dblclick="enterTextEdit"
         />
-        <!-- eslint-disable vue/no-v-html -- renderedHtml is DOMPurify-sanitised marked output -->
+        <!-- eslint-disable vue/no-v-html -- renderedHtml is renderDashboardMarkdown's sanitised output -->
         <div
           v-else
           class="text-rendered"
@@ -234,6 +239,7 @@
               v-if="note && tileFilter"
               :note="note"
               :label="tileFilter.label || tileFilter.field_name"
+              :model-written="tile.model_written"
             />
           </span>
           <span
@@ -300,7 +306,7 @@
         @update:tile="emit('update:tile', $event)"
       >
         <template v-if="note" #label-after>
-          <TileNoteInfo :note="note" :label="menuTitle" />
+          <TileNoteInfo :note="note" :label="menuTitle" :model-written="tile.model_written" />
         </template>
       </KpiTile>
       <TableTile
@@ -369,6 +375,7 @@
       v-model="expandOpen"
       :title="menuTitle"
       :note="note"
+      :model-written="tile.model_written"
       :body-style="tileStyle"
     >
       <KpiTile
@@ -405,7 +412,13 @@
       :chart-filters="tileChart?.filters ?? []"
       :refresh-nonce="refreshNonce"
     />
-    <TileNoteDialog v-if="noteMounted" v-model="noteOpen" :note="note" @save="onNoteSave" />
+    <TileNoteDialog
+      v-if="noteMounted"
+      v-model="noteOpen"
+      :note="note"
+      :model-written="tile.model_written"
+      @save="onNoteSave"
+    />
     <ChartFormatDialog
       v-if="formatMounted"
       v-model="formatOpen"
@@ -608,7 +621,7 @@ import TileNoteDialog from "./TileNoteDialog.vue";
 import TileNoteInfo from "./TileNoteInfo.vue";
 import { noteMenuLabel, tileNote, withNote } from "./tileNote";
 import { openTileLink } from "./tileLinks";
-import { renderTileMarkdown } from "./tileMarkdown";
+import { renderDashboardMarkdown } from "./tileMarkdown";
 import TileRowsDialog from "./TileRowsDialog.vue";
 import { downloadChartCsv, downloadChartImage } from "./tileDownloads";
 import VueGraphicRenderer from "../../components/nodes/node-types/elements/exploreData/vueGraphicWalker/VueGraphicRenderer.vue";
@@ -938,12 +951,14 @@ watch(
   },
 );
 
-const renderedHtml = computed(() => renderTileMarkdown(props.tile.text_md));
+const renderedHtml = computed(() =>
+  renderDashboardMarkdown(props.tile.text_md, props.tile.model_written),
+);
 
 const commitText = () => {
   const next = textDraft.value;
   if (next !== (props.tile.text_md ?? "")) {
-    emit("update:tile", { ...props.tile, text_md: next });
+    emit("update:tile", { ...props.tile, text_md: next, model_written: false });
   }
   textEditing.value = false;
 };

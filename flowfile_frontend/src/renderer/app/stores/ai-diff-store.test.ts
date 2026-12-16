@@ -48,8 +48,14 @@ vi.mock("../services/aiDiffClient", () => ({
 // `requestReload()` after a successful accept, and the test asserts
 // that call.
 const mockRequestReload = vi.fn();
+const mockFlowStore = { flowId: undefined as number | undefined };
 vi.mock("./flow-store", () => ({
-  useFlowStore: () => ({ requestReload: mockRequestReload }),
+  useFlowStore: () => ({
+    get flowId() {
+      return mockFlowStore.flowId;
+    },
+    requestReload: mockRequestReload,
+  }),
 }));
 
 // `diff-store.reject()` coordinates with the agent store after a
@@ -90,9 +96,17 @@ vi.mock("./ai-agent-store", () => ({
 // so tests can assert push-shape without dragging the real ai-store
 // import chain (which transitively reaches ``auth.service`` and
 // touches ``window``).
-const mockAiStoreMessages = vi.hoisted(() => ({ messages: [] as Array<Record<string, unknown>> }));
+const mockAiStoreMessages = vi.hoisted(() => ({
+  messages: [] as Array<Record<string, unknown>>,
+  noteRunChange: vi.fn(),
+}));
 vi.mock("./ai-store", () => ({
-  useAiStore: () => ({ messages: mockAiStoreMessages.messages }),
+  useAiStore: () => ({
+    messages: mockAiStoreMessages.messages,
+    appendMessages: (...turns: Array<Record<string, unknown>>) =>
+      mockAiStoreMessages.messages.push(...turns),
+    noteRunChange: mockAiStoreMessages.noteRunChange,
+  }),
 }));
 
 import { useAiDiffStore } from "./ai-diff-store";
@@ -255,6 +269,54 @@ describe("ai-diff-store — accept", () => {
     expect(store.error).toBeNull();
   });
 
+  it("keeps the canvas ids an accept gave the added steps, as core answered them", async () => {
+    mockStage.mockResolvedValueOnce(stageOk("diff-1")).mockResolvedValueOnce(stageOk("diff-2"));
+    // the staged id 7 was taken before the accept, so core put the step on 12
+    mockAccept.mockResolvedValue({ ...acceptOk("diff-1"), applied_node_ids: [12] });
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    await store.accept();
+    // the next staged change clears the accept's answer, not the ids kept from it
+    await store.stage(sampleStageRequest());
+
+    expect(store.lastApplyResult).toBeNull();
+    expect(store.appliedNodeIds).toEqual({ "diff-1": [12] });
+  });
+
+  it("marks the run that staged the change with what became of it, and the step whose rows answer", async () => {
+    const add = (id: number, upstream: number[]) => ({
+      node_type: "filter",
+      settings: { node_id: id },
+      insertion_context: { upstream_node_ids: upstream, right_input_node_id: null },
+    });
+    const change = (diffId: string) => ({
+      diff_id: diffId,
+      session_id: "s-1",
+      flow_id: 5,
+      rationale: null,
+      additions: [add(7, [1]), add(8, [7])],
+      modifications: [],
+      connections_added: [],
+      deletions: [],
+      connections_removed: [],
+    });
+    // the second step reads the first, so it answers; core moved it from 8 to 12
+    mockAccept.mockResolvedValue({ ...acceptOk("d-1"), applied_node_ids: [7, 12] });
+    mockReject.mockResolvedValue(rejectOk("d-2"));
+
+    const store = useAiDiffStore();
+    store.setCurrentDiff(change("d-1") as never);
+    await store.accept();
+    store.setCurrentDiff(change("d-2") as never);
+    await store.reject();
+
+    expect(mockAiStoreMessages.noteRunChange.mock.calls).toEqual([
+      ["d-1", "accepted", 12],
+      ["d-2", "rejected", null],
+    ]);
+  });
+
   it("calls flowStore.requestReload() on accept-success so the canvas refreshes", async () => {
     mockStage.mockResolvedValue(stageOk("diff-1"));
     mockAccept.mockResolvedValue(acceptOk("diff-1"));
@@ -267,6 +329,38 @@ describe("ai-diff-store — accept", () => {
     // the VueFlow canvas didn't re-fetch — user accepted a diff and saw
     // no visible change.
     expect(mockRequestReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does NOT reload another flow's canvas when accepting a diff for an off-screen flow", async () => {
+    mockFlowStore.flowId = 99;
+    mockStage.mockResolvedValue(stageOk("diff-off"));
+    mockAccept.mockResolvedValue(acceptOk("diff-off"));
+
+    try {
+      const store = useAiDiffStore();
+      await store.stage(sampleStageRequest());
+      await store.accept();
+
+      expect(mockAccept).toHaveBeenCalledWith("diff-off", { flow_id: 42 }, expect.any(AbortSignal));
+      expect(mockRequestReload).not.toHaveBeenCalled();
+    } finally {
+      mockFlowStore.flowId = undefined;
+    }
+  });
+
+  it("rekeyFlow moves a staged diff's flow_id to the new id after Save As", async () => {
+    mockStage.mockResolvedValue(stageOk("diff-rk"));
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    expect(store.currentDiff?.flow_id).toBe(42);
+
+    store.rekeyFlow(42, 77);
+    expect(store.currentDiff?.flow_id).toBe(77);
+
+    // Unrelated rekey leaves the diff untouched.
+    store.rekeyFlow(99, 100);
+    expect(store.currentDiff?.flow_id).toBe(77);
   });
 
   it("does NOT call requestReload() on accept-409 drift (canvas is unchanged)", async () => {
@@ -380,7 +474,7 @@ describe("ai-diff-store — chat-trail decision messages", () => {
     expect(mockAiStoreMessages.messages).toHaveLength(1);
     const msg = mockAiStoreMessages.messages[0];
     expect(msg.role).toBe("user");
-    expect(msg.content).toBe("[Accepted] applied 1 node(s), 1 connection(s).");
+    expect(msg.content).toBe("[Accepted] 1 step added, 1 step removed, 1 connection added.");
   });
 
   it("does NOT push an [Accepted] message when accept fails", async () => {
@@ -458,7 +552,7 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     );
   });
 
-  it("hands off with null note when reject() is called without a note", async () => {
+  it("ends the run at the rejection when no reason was typed", async () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
     mockAgent.state.currentSessionId = "sess-42";
@@ -467,8 +561,11 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     const store = useAiDiffStore();
     await store.stage(sampleStageRequest());
     await store.reject();
+    await store.stage(sampleStageRequest());
+    await store.reject("   ");
 
-    expect(mockAgent.resumeAfterReject).toHaveBeenCalledWith("sess-42", null, "diff-w49");
+    expect(mockReject).toHaveBeenCalledTimes(2);
+    expect(mockAgent.resumeAfterReject).not.toHaveBeenCalled();
   });
 
   it("falls back to legacy clear-only when no agent session is active", async () => {
@@ -579,6 +676,38 @@ describe("ai-diff-store — drift detail parsing", () => {
     await store.accept();
 
     expect(store.error!.kind).toBe("http");
+  });
+});
+
+describe("ai-diff-store — accept refusals read as a sentence", () => {
+  it("shows core's sentence for an edited node and names a refused node type", async () => {
+    mockStage.mockResolvedValue(stageOk("diff-1"));
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+
+    mockAccept.mockRejectedValueOnce(
+      new AiDiffHttpError(409, {
+        error: "node_changed",
+        node_ids: [2],
+        diff_id: "diff-1",
+        message: "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+      }),
+    );
+    await store.accept();
+    expect(store.error!.message).toBe(
+      "Node 2 was edited after this change was staged. Rebuild on the current flow.",
+    );
+
+    mockAccept.mockRejectedValueOnce(
+      new AiDiffHttpError(422, {
+        error: "node_policy",
+        refused: [{ node_id: 4, node_type: "write_to_catalog", operation: "add" }],
+        diff_id: "diff-1",
+      }),
+    );
+    await store.accept();
+    expect(store.error!.message).toBe("The assistant may not add write_to_catalog (node 4).");
+    expect(store.currentDiff!.diff_id).toBe("diff-1");
   });
 });
 

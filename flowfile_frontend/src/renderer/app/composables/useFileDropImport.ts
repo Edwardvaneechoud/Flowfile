@@ -33,7 +33,7 @@ const MAX_FILES_PER_DROP = 10;
 const STAGGER_X = 40;
 const STAGGER_Y = 96;
 // WKWebView can swallow the terminal dragleave, so the hint self-clears.
-const DRAG_WATCHDOG_MS = 2000;
+export const DRAG_WATCHDOG_MS = 2000;
 const PANEL_SELECTOR = ".overlay";
 const CANVAS_SELECTOR = ".vue-flow";
 
@@ -86,7 +86,7 @@ export function formatBytes(bytes: number): string {
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
-function hasFiles(event: DragEvent): boolean {
+export function hasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
 }
 

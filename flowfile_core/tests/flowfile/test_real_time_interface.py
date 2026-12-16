@@ -269,7 +269,7 @@ def test_dangling_operator_gets_generic_copy():
 
 
 def test_parser_syntax_errors_pass_through():
-    result = check_expression_chain(CHAIN_SCHEMA, [entry("X", "upper([First]")])
+    result = check_expression_chain(CHAIN_SCHEMA, [entry("X", "uppercase([First]")])
     assert result.issues[0].kind == "parse"
     assert result.issues[0].message.startswith("Unbalanced parentheses")
 

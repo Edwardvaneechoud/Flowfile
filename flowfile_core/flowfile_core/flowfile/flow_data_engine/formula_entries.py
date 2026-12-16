@@ -8,6 +8,7 @@ reach the mechanism without importing that (very large) module.
 """
 
 import difflib
+import functools
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -168,14 +169,104 @@ def missing_column_detail(message: str, suggestion: ColumnSuggestion | None = No
     return f"column '{name}' not found{hint}"
 
 
+_FORMULA_KEYWORDS = frozenset({"if", "then", "else", "elseif", "endif", "and", "or", "not", "in"})
+_FUNCTION_CALL = re.compile(r"(?<![\w.])([A-Za-z_]\w*)\s*\(")
+_POLARS_SYNTAX = re.compile(r"[\w)\]]\s*\.\s*[A-Za-z_]\w*\s*\(")
+FORMULA_CASTS = ("to_integer", "to_float", "to_decimal", "to_string", "to_boolean", "to_date", "to_datetime")
+"""The formula language's type conversions, in the order a message lists them."""
+
+
+@functools.lru_cache(maxsize=1)
+def formula_function_names() -> tuple[str, ...]:
+    """Every function the formula language documents, sorted; empty when the library cannot say."""
+    try:
+        from polars_expr_transformer.function_overview import get_all_expressions
+
+        return tuple(sorted({str(name) for name in get_all_expressions() if isinstance(name, str) and name}))
+    except Exception:
+        return ()
+
+
+@functools.lru_cache(maxsize=1)
+def _callable_names() -> frozenset[str]:
+    """Every name the parser takes before a ``(``: the documented functions, its internal ones and the keywords."""
+    names = set(formula_function_names()) | _FORMULA_KEYWORDS
+    try:
+        from polars_expr_transformer.configs.settings import funcs
+
+        names |= {str(name) for name in funcs}
+    except Exception:
+        pass
+    return frozenset(names)
+
+
+def _outside_literals(expression: str) -> str | None:
+    """*expression* without its string literals and column references, or None when one of them is not closed."""
+    bare = _COLUMN_REF.sub("0", _STRING_LITERAL.sub("0", expression))
+    return None if any(mark in bare for mark in "\"'[]") else bare
+
+
+def unknown_function_detail(expression: str) -> str | None:
+    """Names the first function *expression* calls that the formula language does not have, or None.
+
+    The parser reports such a call as two values in a row, which names neither the function nor the
+    one that was meant. Silent when the function list is unavailable or a literal is not closed,
+    where a name before a ``(`` may be text.
+    """
+    documented = formula_function_names()
+    bare = _outside_literals(expression)
+    if not documented or bare is None:
+        return None
+    known = _callable_names()
+    for name in dict.fromkeys(_FUNCTION_CALL.findall(bare)):
+        if name in known:
+            continue
+        lowered = name.lower()
+        if lowered in documented:
+            return f"unknown function '{name}', function names are lowercase: '{lowered}'"
+        meant = _function_meant(lowered, documented)
+        if meant is not None:
+            return f"unknown function '{name}', did you mean '{meant}'?"
+        if lowered.startswith(("to_", "cast", "as_")):
+            return f"unknown function '{name}', the type conversions are {', '.join(FORMULA_CASTS)}"
+        return f"unknown function '{name}'"
+    return None
+
+
+def _function_meant(name: str, documented: Sequence[str]) -> str | None:
+    """The documented function a misnamed call most likely meant: ``to_int64`` and ``to_int`` mean ``to_integer``."""
+    stem = name.rstrip("0123456789_")
+    if stem in documented:
+        return stem
+    if len(stem) >= 3:
+        longer = [candidate for candidate in documented if candidate.startswith(stem)]
+        if len(longer) == 1:
+            return longer[0]
+    close = difflib.get_close_matches(name, documented, n=1, cutoff=0.8)
+    return close[0] if close else None
+
+
+def polars_syntax_detail(expression: str) -> str | None:
+    """Says that *expression* is written as Polars code (a method call such as ``.cast(...)``), or None."""
+    bare = _outside_literals(expression)
+    if bare is None or not _POLARS_SYNTAX.search(bare):
+        return None
+    return "this is Polars code, not a formula: write a column as [column name] and call a function around it"
+
+
 def parse_detail(expression: str, exc: Exception) -> str:
     """The one-line reason an expression did not parse.
 
-    The parser's own ``ExpressionSyntaxError`` messages are worth showing as they are. Anything
+    A call to a function the language does not have, and a Polars method call, are named first:
+    the parser's own message for both is about a count of values. The parser's other
+    ``ExpressionSyntaxError`` messages are worth showing as they are. Anything
     else is an internal failure whose text must not reach the user: the tokenizer raises a bare
     ``IndexError`` ("string index out of range") on an unclosed ``[``, and a dangling operator
     surfaces as a ``TypeError`` from Polars' operator overloads.
     """
+    named = unknown_function_detail(expression) or polars_syntax_detail(expression)
+    if named is not None:
+        return named
     if isinstance(exc, ExpressionSyntaxError):
         return first_line(str(exc))
     if expression.count("[") > expression.count("]"):

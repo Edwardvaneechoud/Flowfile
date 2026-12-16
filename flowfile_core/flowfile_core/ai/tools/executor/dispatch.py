@@ -8,9 +8,10 @@ refusal lands in a handler.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import node_policy, safety
 from flowfile_core.ai.tools.dry_run import DryRunCache
 
 from ._internal import (
@@ -21,7 +22,7 @@ from ._internal import (
     _reject_and_audit,
     _resolve_flow,
 )
-from .coercions import _unwrap_json_string_values
+from .coercions import _coerce_connection_id_to_flat, _unwrap_json_string_values
 from .handlers.add import _handle_add_node
 from .handlers.codegen import _handle_codegen
 from .handlers.connections import (
@@ -50,8 +51,14 @@ def execute_tool_call(
     staged_offset_index: int = 0,
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    staged_samples: dict[int, dict[str, list[str]]] | None = None,
+    send_values: bool = False,
+    kept_columns: Collection[str] = (),
 ) -> ToolExecutionResult:
     """Validate, predict, and dispatch a single LLM tool call.
+
+    ``send_values`` and ``kept_columns`` are the caller's data rule for this run
+    (:mod:`flowfile_core.ai.data_rule`); only ``read_node_preview`` reads them, and without them it answers no rows.
 
     ``flow`` is optional — if not provided, looked up via
     ``flow_file_handler.get_flow(flow_id, user_id)``. Tests can pass an explicit flow
@@ -158,6 +165,10 @@ def execute_tool_call(
             flow=flow,
             session_id=session_id,
             user_id=user_id,
+            staged_schemas=extra_upstream_schemas,
+            staged_samples=staged_samples,
+            send_values=send_values,
+            kept_columns=kept_columns,
         )
 
     if domain == "codegen":
@@ -192,6 +203,46 @@ def execute_tool_call(
     )
 
 
+def _planner_session(session_id: str, user_id: int):
+    """The planner session behind ``session_id``, or ``None`` outside one."""
+    from flowfile_core.ai import sessions
+
+    return sessions.get_session(session_id, user_id=user_id)
+
+
+def _person_words(session_id: str, user_id: int) -> str | None:
+    """The person's own words for the planner run behind ``session_id``, or ``None`` outside a planner session."""
+    session = _planner_session(session_id, user_id)
+    return session.person_words() if session is not None else None
+
+
+_CHANGES_A_STEP = frozenset({"update_node_settings", "delete_node", "delete_connection", "connect"})
+ADDS_ONLY_REFUSAL = (
+    "This request only adds steps: every step of the current flow stays exactly as it is. Node {node_id} is a step "
+    "of the current flow, so do not change, delete or disconnect it, and do not connect anything into it. Add each "
+    "new step as a new node that reads from the steps there are, and wire the new steps to each other."
+)
+
+
+def _existing_step_touched(op: str, tool_args: dict[str, Any], flow, session) -> int | None:
+    """The step of the canvas a call would change, delete or disconnect in a run that only adds steps, else ``None``.
+
+    A step this run applied itself (Live) is its own to change; a connection is the target's input, so wiring out of
+    a step that stays is fine, into one is not."""
+    if session is None or not session.adds_only or op not in _CHANGES_A_STEP:
+        return None
+    if op in ("connect", "delete_connection"):
+        raw = _coerce_connection_id_to_flat(tool_args).get("to_node_id")
+    else:
+        raw = tool_args.get("node_id")
+    try:
+        node_id = int(raw)
+    except (TypeError, ValueError):
+        return None
+    own = {record.node_id for record in session.applied_results}
+    return node_id if flow.get_node(node_id) is not None and node_id not in own else None
+
+
 def _handle_graph(
     *,
     op: str,
@@ -210,6 +261,38 @@ def _handle_graph(
     extra_upstream_positions: dict[int, tuple[float, float]] | None = None,
     extra_upstream_schemas: dict[int, Any] | None = None,
 ) -> ToolExecutionResult:
+    if (
+        op in _CHANGES_A_STEP
+        and (touched := _existing_step_touched(op, tool_args, flow, _planner_session(session_id, user_id))) is not None
+    ):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=ADDS_ONLY_REFUSAL.format(node_id=touched),
+        )
+    if (
+        mode == "apply"
+        and node_policy.live_choice(
+            flow, tool_name, tool_args, insertion_context, words=_person_words(session_id, user_id)
+        )
+        == "stage"
+    ):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=(
+                "Live applies transformations, manual inputs and local file reads at once; this step "
+                "goes into the change the user reviews. Stage it instead."
+            ),
+        )
     if op.startswith("add_"):
         node_type = op[len("add_") :]
         return _handle_add_node(

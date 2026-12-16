@@ -35,6 +35,8 @@ import {
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
+import { answerStep } from "../features/ai/answerStep";
+import { appliedText } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
 import { useFlowStore } from "./flow-store";
@@ -53,6 +55,29 @@ interface DiffInconsistentPayload {
   missing_endpoints?: Array<[number, string]>;
   diff_id?: string;
 }
+
+interface DiffRefusalPayload {
+  error?: string;
+  message?: string;
+  refused?: Array<{ node_id?: number; node_type?: string; operation?: string }>;
+}
+
+/** Core's accept refusals that carry no fields the preview lists, as one sentence. */
+const refusalSentence = (detail: DiffRefusalPayload): string | null => {
+  if (detail.error === "node_changed") {
+    return (
+      detail.message ??
+      "A node was edited after this change was staged. Rebuild on the current flow."
+    );
+  }
+  if (detail.error === "node_policy") {
+    const parts = (detail.refused ?? []).map(
+      (r) => `${r.operation ?? "change"} ${r.node_type ?? "node"} (node ${r.node_id ?? "?"})`,
+    );
+    return `The assistant may not ${parts.length ? parts.join(", ") : "make this change"}.`;
+  }
+  return null;
+};
 
 const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError => {
   // 404 from accept/reject means the staged diff is gone from the backend
@@ -73,7 +98,7 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
         return {
           kind: "drift",
           status: 409,
-          message: `Graph changed since this diff was staged — ${candidate.missing_node_ids.length} node id(s) no longer exist.`,
+          message: `The flow changed since this was staged: ${candidate.missing_node_ids.length} node id(s) are gone.`,
           missingNodeIds: candidate.missing_node_ids,
         };
       }
@@ -93,32 +118,39 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
         return {
           kind: "inconsistent",
           status: 422,
-          message:
-            "This proposed change is inconsistent — a connection references a node id that doesn't exist. Reject and ask the agent to retry.",
+          message: "A connection here names a node that does not exist. Reject it and ask again.",
           missingEndpoints,
         };
       }
     }
   }
+  const refusal =
+    detail !== null && typeof detail === "object"
+      ? refusalSentence(detail as DiffRefusalPayload)
+      : null;
   const message =
     typeof detail === "string"
       ? detail
-      : detail !== null && typeof detail === "object"
-        ? JSON.stringify(detail)
-        : `HTTP ${status}`;
+      : refusal !== null
+        ? refusal
+        : detail !== null && typeof detail === "object"
+          ? JSON.stringify(detail)
+          : `HTTP ${status}`;
   return { kind: "http", status, message };
 };
 
 const STALE_NOTICE_TIMEOUT_MS = 6000;
-const STALE_NOTICE_MESSAGE =
-  "This proposed change is no longer available — the backend lost track of it. " +
-  "Ask the agent again if you still want the change.";
+const STALE_NOTICE_MESSAGE = "This change is no longer available. Ask the agent again.";
 
 export const useAiDiffStore = defineStore("aiDiff", () => {
   const currentDiff = ref<GraphDiffPayload | null>(null);
   const loading = ref(false);
   const error = ref<DiffStoreError | null>(null);
   const lastApplyResult = ref<AcceptDiffResponse | null>(null);
+  // Changes accepted in this session, so the run that staged one says so instead of asking for a verdict.
+  const acceptedDiffIds = ref<string[]>([]);
+  // Per accepted change, the canvas ids of the steps it added, in the order of its additions.
+  const appliedNodeIds = ref<Record<string, number[]>>({});
   // Transient banner shown after the backend reports the diff is gone (404)
   // — auto-dismisses after ``STALE_NOTICE_TIMEOUT_MS`` so it doesn't
   // accumulate across sessions. The user can also dismiss it manually via
@@ -146,15 +178,23 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
   // uses for ``useAiAgentStore``.
   const _pushDecisionMessage = (content: string): void => {
     try {
-      const aiStore = useAiStore();
-      aiStore.messages.push({
-        id: Date.now(),
-        createdAt: Date.now(),
-        role: "user",
-        content,
-      });
+      useAiStore().appendMessages({ role: "user", content });
     } catch (err) {
       console.warn("ai-diff-store: useAiStore unavailable for decision message", err);
+    }
+  };
+
+  // What became of the change goes on the ending of the run that staged it, which the chat stores.
+  const _noteRunChange = (
+    diff: GraphDiffPayload,
+    change: "accepted" | "rejected",
+    applied: number[] | null,
+  ): void => {
+    try {
+      const step = applied === null ? null : answerStep(diff, applied);
+      useAiStore().noteRunChange(diff.diff_id, change, step);
+    } catch (err) {
+      console.warn("ai-diff-store: useAiStore unavailable to mark the run's change", err);
     }
   };
 
@@ -194,6 +234,14 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     currentDiff.value = diff;
     error.value = null;
     lastApplyResult.value = null;
+  };
+
+  /** Move a staged diff's flow id when its flow gets a new id (e.g. Save As). */
+  const rekeyFlow = (from: number, to: number): void => {
+    if (!from || !to || from === to || to <= 0) return;
+    if (currentDiff.value?.flow_id === from) {
+      currentDiff.value = { ...currentDiff.value, flow_id: to };
+    }
   };
 
   const _newController = (): AbortController => {
@@ -270,24 +318,33 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     error.value = null;
     try {
       const response = await acceptDiff(diff.diff_id, { flow_id: diff.flow_id }, controller.signal);
-      lastApplyResult.value = response;
+      // The route does not list changed steps; an accept applies the whole diff or nothing.
+      const applied: AcceptDiffResponse = {
+        ...response,
+        modified_node_ids:
+          response.modified_node_ids ?? diff.modifications.map((mod) => mod.node_id),
+      };
+      lastApplyResult.value = applied;
+      acceptedDiffIds.value = [...acceptedDiffIds.value, diff.diff_id];
+      // core may renumber an addition whose id was taken since staging; the answer has the ids it used
+      appliedNodeIds.value = {
+        ...appliedNodeIds.value,
+        [diff.diff_id]: response.applied_node_ids ?? [],
+      };
       currentDiff.value = null;
-      // Mirror the accept decision in the chat trail so the user can see the
-      // history of what they decided alongside the agent's outputs. Counts
-      // come straight from the apply response so the trail records actual
-      // mutation scope, not just *"accepted"*.
-      const nodeCount = response.applied_node_ids.length;
-      const connCount = response.applied_connection_count;
-      _pushDecisionMessage(`[Accepted] applied ${nodeCount} node(s), ${connCount} connection(s).`);
+      _noteRunChange(diff, "accepted", response.applied_node_ids ?? []);
+      // Mirror the accept decision in the chat trail, with what the apply changed.
+      _pushDecisionMessage(`[Accepted] ${appliedText(applied)}.`);
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload();
-      // The backend mutated the live FlowGraph via `apply_diff`. Signal
-      // the canvas to re-fetch so the new nodes/connections render —
-      // without this the user accepts a diff and sees no visible change
-      // until they manually reload the page.
+      // The backend mutated the live FlowGraph via `apply_diff`. Reload the
+      // canvas only when the mutated flow is the one loaded in the flow store.
       try {
-        useFlowStore().requestReload();
+        const flowStore = useFlowStore();
+        if (flowStore.flowId === undefined || flowStore.flowId === diff.flow_id) {
+          flowStore.requestReload();
+        }
       } catch (reloadErr) {
         // Pinia not registered (e.g. tests with no flow store mock) —
         // swallowing keeps the accept path successful even when the
@@ -319,10 +376,10 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     // agent session, this method:
     //
     // 1. Calls the backend reject route to mark the diff rejected.
-    // 2. Hands off to ``aiAgentStore.resumeAfterReject(sid, note)`` so
-    //    the agent re-enters the same session with a synthetic
-    //    rejection turn, rather than the user having to start a new
-    //    session and lose the conversation context.
+    // 2. When a reason was typed, hands off to
+    //    ``aiAgentStore.resumeAfterReject(sid, note)`` so the agent
+    //    re-enters the same session with a synthetic rejection turn.
+    //    Without a reason the run ends at the rejection.
     //
     // Falls back to the "just clear locally" path when no agent
     // session is active or the session is not in a followup-resumable
@@ -337,6 +394,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       const rejectedDiffId = diff.diff_id;
       currentDiff.value = null;
       lastApplyResult.value = null;
+      _noteRunChange(diff, "rejected", null);
       // Mirror the reject decision in the chat trail. The note is
       // load-bearing: it's the same string forwarded to the planner as
       // the synthetic followup user-turn, so showing it in the trail
@@ -367,12 +425,13 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
         const sid = agentStore.currentSessionId;
         const isResumable =
           agentStore.status === "completed" || agentStore.status === "awaiting_user_input";
-        if (sid !== null && isResumable) {
+        // Without a reason the run ends at the rejection; only a reason sends it back to work.
+        if (sid !== null && isResumable && trimmedNote.length > 0) {
           // Fire-and-forget — the SSE stream re-renders into agentStore.events.
           // ``await`` would serialise the next user click behind the resume
           // stream, but ``reject()`` is called from the AiDiffPanel's
           // synchronous click handler and we don't need the caller to block.
-          void agentStore.resumeAfterReject(sid, note ?? null, rejectedDiffId);
+          void agentStore.resumeAfterReject(sid, trimmedNote, rejectedDiffId);
         }
       }
     } catch (err) {
@@ -395,10 +454,13 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     loading,
     error,
     lastApplyResult,
+    acceptedDiffIds,
+    appliedNodeIds,
     staleNotice,
     // actions
     stage,
     setCurrentDiff,
+    rekeyFlow,
     accept,
     reject,
     clear,

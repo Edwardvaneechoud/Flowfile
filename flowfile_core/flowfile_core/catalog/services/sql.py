@@ -184,25 +184,21 @@ class SqlService:
         )
         return result["ipc_path"]
 
-    def save_sql_query_as_flow(
+    def sql_query_flow_data(
         self,
         query: str,
         name: str,
-        owner_id: int,
         namespace_id: int | None = None,
         description: str | None = None,
         used_tables: list[str] | None = None,
         accessible_table_ids: set[int] | None = None,
-    ) -> int:
-        """Create a registered flow from a SQL query.
-
-        Builds a flow JSON with catalog_reader nodes (one per used table)
-        connected to a single sql_query node, saves it, and registers it.
-        Returns the registration ID.
+    ) -> dict:
+        """The flow JSON ``save_sql_query_as_flow`` saves: catalog_reader nodes (one per used table) connected to a
+        single sql_query node, built and not saved.
 
         ``accessible_table_ids`` (multi-user mode) restricts the embedded reader
         nodes to tables the caller may read; references to other tables are
-        dropped so the saved flow can't read data the user has no access to.
+        dropped so the flow can't read data the user has no access to.
         """
         from flowfile_core.flowfile.utils import create_unique_id
 
@@ -264,6 +260,22 @@ class SqlService:
             },
             "nodes": nodes,
         }
+        return flow_data
+
+    def save_sql_query_as_flow(
+        self,
+        query: str,
+        name: str,
+        owner_id: int,
+        namespace_id: int | None = None,
+        description: str | None = None,
+        used_tables: list[str] | None = None,
+        accessible_table_ids: set[int] | None = None,
+    ) -> int:
+        """Create a registered flow from a SQL query: :meth:`sql_query_flow_data` saved and registered.
+        Returns the registration ID."""
+        flow_data = self.sql_query_flow_data(query, name, namespace_id, description, used_tables, accessible_table_ids)
+        flow_id = flow_data["flowfile_id"]
 
         # A server keeps the saved flow where it may run it; a desktop keeps the folder it always used.
         on_server = storage_config.is_server_mode()

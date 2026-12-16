@@ -2,10 +2,11 @@
 
 # ruff: noqa: E402
 
+import json
 import os
 import sys
 
-from sqlalchemy import inspect, text
+from sqlalchemy import DateTime, inspect, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -112,6 +113,37 @@ if sys.argv[1] == "populated":
     command.downgrade(cfg, "039")
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT run_type FROM flow_runs WHERE flow_name = 'sent'")) == "hub"
+    command.upgrade(cfg, "049")
+    given = {"verdict": "not_right", "note": "wrong year", "at": "2026-12-08T10:00:00"}
+    with engine.begin() as conn:
+        for task_uuid, state in (("judged-050", {"sentence": "Kept.", "verdict": given}), ("unjudged-050", {})):
+            conn.execute(
+                text(
+                    "INSERT INTO assistant_tasks (task_uuid, kind, status, owner_id, source, state_json, expires_at) "
+                    "VALUES (:u, 'ask', 'done', :o, 'app', :s, '2026-12-20 00:00:00')"
+                ),
+                {"u": task_uuid, "o": owner, "s": json.dumps(state)},
+            )
+    command.upgrade(cfg, "050")
+    judged_row = text(
+        "SELECT verdict, verdict_note, verdict_at, expires_at FROM assistant_tasks WHERE task_uuid = 'judged-050'"
+    ).columns(verdict_at=DateTime, expires_at=DateTime)
+    with engine.connect() as conn:
+        verdict, note, verdict_at, expires_at = conn.execute(judged_row).one()
+        assert conn.scalar(text("SELECT verdict FROM assistant_tasks WHERE task_uuid = 'unjudged-050'")) is None
+    assert (verdict, note) == ("not_right", "wrong year")
+    assert (expires_at - verdict_at).days == 365
+    assert not {"assistant_changes", "assistant_task_events"} & set(inspect(engine).get_table_names())
+    task_columns = {c["name"] for c in inspect(engine).get_columns("assistant_tasks")}
+    assert {"verdict", "diff_id", "flow_id", "case_json"} <= task_columns
+    assert not {"job", "registration_id", "idempotency_key", "heartbeat_at"} & task_columns
+    command.downgrade(cfg, "049")
+    assert {"assistant_changes", "assistant_task_events"} <= set(inspect(engine).get_table_names())
+    task_columns = {c["name"] for c in inspect(engine).get_columns("assistant_tasks")}
+    assert "verdict" not in task_columns and {"registration_id", "idempotency_key"} <= task_columns
+    with engine.connect() as conn:
+        state = json.loads(conn.scalar(text("SELECT state_json FROM assistant_tasks WHERE task_uuid = 'judged-050'")))
+    assert state["verdict"]["verdict"] == "not_right"
 
 migration.run_startup_migration()
 init_db()

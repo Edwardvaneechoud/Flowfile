@@ -1340,7 +1340,8 @@ class DashboardTile(BaseModel):
 
     ``note_md`` is an optional Markdown note a chart, KPI, table or filter tile shows behind
     an info icon (a definition or a caveat); it holds no machine-local id, so it travels in
-    a project as is.
+    a project as is. ``model_written`` marks a ``text_md`` or ``note_md`` the AI dashboard builder
+    wrote and no person has edited since; the frontend renders it without images or links.
 
     A KPI or table tile reads either a catalog table directly (``table_id``)
     or a saved chart's data source (``viz_id``, how a SQL source is reached),
@@ -1360,6 +1361,7 @@ class DashboardTile(BaseModel):
     chart_format: DashboardChartFormat | None = None
     text_md: str | None = None
     note_md: str | None = Field(default=None, max_length=4000)
+    model_written: bool = False
     bg_color: str | None = None
     text_color: str | None = None
     orientation: Literal["horizontal", "vertical"] = "horizontal"

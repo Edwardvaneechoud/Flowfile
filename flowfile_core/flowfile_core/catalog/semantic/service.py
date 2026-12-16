@@ -29,7 +29,7 @@ from flowfile_core.catalog.exceptions import (
     SemanticValueError,
 )
 from flowfile_core.catalog.repository import SQLAlchemyCatalogRepository
-from flowfile_core.catalog.semantic import data_rules, host
+from flowfile_core.catalog.semantic import data_rules, host, notes
 from flowfile_core.catalog.service import CatalogService
 from flowfile_core.schemas import semantic_schema as s
 
@@ -87,6 +87,18 @@ def _ledger_errors(user_id: int | None) -> Iterator[None]:
 
 def _clean(value: Any) -> Any:
     return None if isinstance(value, str) and not value.strip() else value
+
+
+def _shown_text(facts: dict[str, s.FactOut], attribute: str) -> str | None:
+    """The shown text of a subject's own ``attribute``, or None."""
+    fact = facts.get(attribute)
+    return fact.value if fact is not None and isinstance(fact.value, str) else None
+
+
+def _shown_notes(facts: dict[str, s.FactOut]) -> list[s.NoteOut]:
+    """A subject's own facts (``notes``) as shown, newest first."""
+    fact = facts.get(notes.ATTRIBUTE)
+    return [s.NoteOut.model_validate(e) for e in notes.entries(fact.value if fact is not None else None)]
 
 
 def _words(values: list[str] | None) -> list[str]:
@@ -295,17 +307,26 @@ class SemanticModelService:
             can_manage=self.can_manage(scope.path),
             review_mode="team" if host.host().sharing else "solo",
         )
+        for table in out.tables:
+            table.ai_instructions = _shown_text(table.facts, "ai_instructions")
+            table.notes = _shown_notes(table.facts)
+            for column in table.fields:
+                column.ai_instructions = _shown_text(column.facts, "ai_instructions")
+                column.notes = _shown_notes(column.facts)
         removable = [*(m for t in out.tables for m in t.metrics), *out.joins]
         allowed = self.view.can_withdraw(x.key for x in removable)
         for x in removable:
             x.can_remove = allowed.get(x.key, False)
         return out
 
-    def update_model(self, namespace_id: int, body: s.SemanticModelUpdate) -> s.SemanticModelOut:
+    def update_model(
+        self, namespace_id: int, body: s.SemanticModelUpdate, *, comment: str | None = None
+    ) -> s.SemanticModelOut:
+        """Propose the model's own facts; ``comment`` goes into each fact's history."""
         from glosslayer.ledger import Proposal
 
         _ns, path = self.namespace(namespace_id, writable=True)
-        props = [Proposal(f"model:{path}", attr, value) for attr, value in body if value is not None]
+        props = [Proposal(f"model:{path}", attr, value, comment=comment) for attr, value in body if value is not None]
         if props:
             with _ledger_errors(self.user_id):
                 self.view.propose_many(props)
@@ -368,6 +389,8 @@ class SemanticModelService:
                         raise SemanticValueError(f"{attribute!r} is read from the catalog and cannot be proposed")
                     if p.kind == "field" and attribute == data_rules.ATTRIBUTE and value:
                         note = data_rules.check_proposed(t, p.column, value)
+                    if attribute == notes.ATTRIBUTE and value:
+                        notes.validate(value)
                 if value is not None and value != []:
                     props.append(Proposal(str(sid), attribute, value, comment=note))
                 elif not ai_source:
@@ -833,14 +856,34 @@ class SemanticModelService:
         return s.MetricQueryResult(**answer, sql=compiled.sql, tables=list(compiled.tables), metric=metric)
 
     def save_metric_query_as_flow(self, namespace_id: int, body: s.MetricQuerySaveAsFlow) -> s.MetricQuerySaveAsFlowOut:
-        """Save the compiled query as a flow: one catalog reader per table into a SQL node.
+        """Save the compiled query as a flow: one catalog reader per table into a SQL node (:meth:`_flow_query`)."""
+        sql, names, target = self._flow_query(namespace_id, body.query, body.namespace_id)
+        flow_id = self._catalog_service().save_sql_query_as_flow(
+            query=sql,
+            name=body.name,
+            owner_id=self.user_id,
+            namespace_id=target,
+            description=body.description,
+            used_tables=names,
+        )
+        return s.MetricQuerySaveAsFlowOut(flow_id=flow_id, sql=sql)
+
+    def metric_flow_data(self, namespace_id: int, query: s.MetricQuery, name: str) -> tuple[dict, str]:
+        """The flow :meth:`save_metric_query_as_flow` saves for ``query`` in the model's schema, built and not saved,
+        with the SQL its SQL node runs."""
+        sql, names, target = self._flow_query(namespace_id, query, None)
+        return self._catalog_service().sql_query_flow_data(sql, name, target, used_tables=names), sql
+
+    def _flow_query(self, namespace_id: int, query: s.MetricQuery, target: int | None) -> tuple[str, list[str], int]:
+        """The query as a flow saved in ``target`` (default the model's schema) runs it: its SQL, the names of the
+        tables it reads and the schema.
 
         The SQL node names its inputs ``input_1``, ``input_2`` … in reader order, so the query is compiled a second
         time with those names. ``save_sql_query_as_flow`` finds each reader's table by name in the flow's schema,
         so every table the query reads must live in that schema.
         """
-        compiled, scope = self._compile_query(namespace_id, body.query)
-        target = body.namespace_id if body.namespace_id is not None else (scope.ns.id if scope.ns.level == 1 else None)
+        compiled, scope = self._compile_query(namespace_id, query)
+        target = target if target is not None else (scope.ns.id if scope.ns.level == 1 else None)
         if target is None:
             raise SemanticValueError("Choose the schema to save the flow in")
         by_key = {t.key: t for t in scope.all_tables.values()}
@@ -854,16 +897,8 @@ class SemanticModelService:
                 )
             names.append(info.name)
         renamed = {key: f"input_{i + 1}" for i, key in enumerate(compiled.tables)}
-        for_flow, _scope = self._compile_query(namespace_id, body.query, table_names=renamed)
-        flow_id = self._catalog_service().save_sql_query_as_flow(
-            query=for_flow.sql,
-            name=body.name,
-            owner_id=self.user_id,
-            namespace_id=target,
-            description=body.description,
-            used_tables=names,
-        )
-        return s.MetricQuerySaveAsFlowOut(flow_id=flow_id, sql=for_flow.sql)
+        for_flow, _scope = self._compile_query(namespace_id, query, table_names=renamed)
+        return for_flow.sql, names, target
 
 
 def tree_summaries(tree: list[Any]) -> None:

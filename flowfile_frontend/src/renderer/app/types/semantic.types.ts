@@ -1,5 +1,6 @@
 // The parts of flowfile_core/schemas/semantic_schema.py the app reads
 import { detailOf } from "../utils/apiDetail";
+import { aiNotSetUp } from "../features/ai/frame/aiError";
 
 export type SemanticFactStatus =
   | "proposed"
@@ -34,9 +35,20 @@ export interface SemanticFact {
   group: string | null;
 }
 
+/** One of a table's or a column's facts (core's `notes`): its text, and its question and ISO date when known. */
+export interface SemanticNote {
+  text: string;
+  question?: string | null;
+  at?: string | null;
+}
+
 export interface SemanticField {
   name: string;
   dtype: string | null;
+  /** The column's own note for the AI as shown (never its semantic type's). */
+  ai_instructions: string | null;
+  /** The column's facts as shown, newest first. */
+  notes: SemanticNote[];
   facts: Record<string, SemanticFact>;
   pending: SemanticFact[];
 }
@@ -134,6 +146,10 @@ export interface SemanticTable {
   key: string;
   name: string;
   description: string | null;
+  /** The table's own note for the AI as shown. */
+  ai_instructions: string | null;
+  /** The table's facts as shown, newest first. */
+  notes: SemanticNote[];
   fields: SemanticField[];
   metrics: SemanticMetric[];
   facts: Record<string, SemanticFact>;
@@ -303,6 +319,14 @@ export type SemanticSuggestKind = "join" | "metric" | "description" | "role" | "
 export interface SemanticModelPick {
   provider?: string;
   model?: string;
+  /** The person's data switch. */
+  send_values?: boolean;
+}
+
+/** An AI answer's record and what it says was sent; absent from an older core. */
+export interface SemanticAnswerRecord {
+  record_id?: string | null;
+  sent?: unknown;
 }
 
 export interface SemanticSuggestionProposed {
@@ -320,7 +344,7 @@ export interface SemanticSuggestionSkipped {
 }
 
 /** What the AI suggest route stored: every `proposed` entry waits for review. */
-export interface SemanticSuggestRequestOut {
+export interface SemanticSuggestRequestOut extends SemanticAnswerRecord {
   request: string | null;
   kinds: SemanticSuggestKind[] | null;
   provider: string;
@@ -336,7 +360,7 @@ export interface SemanticSuggestRequestOut {
   withheld_columns: number;
 }
 
-export interface SemanticDraftOut extends SuggestOut {
+export interface SemanticDraftOut extends SuggestOut, SemanticAnswerRecord {
   provider: string;
   model: string | null;
   table_outcomes: { table: string; ok: boolean }[];
@@ -353,7 +377,7 @@ export type SemanticAskReason =
   | "timeout"
   | "provider_error";
 
-export interface SemanticAskOut {
+export interface SemanticAskOut extends SemanticAnswerRecord {
   question: string;
   provider: string;
   model: string | null;
@@ -372,7 +396,7 @@ export interface SemanticAskOut {
 const codeOf = (e: unknown): string | undefined =>
   (e as { response?: { data?: { error_code?: string } } })?.response?.data?.error_code;
 
-export const isAiNotSetUp = (e: unknown): boolean => codeOf(e) === "AI_NOT_SET_UP";
+export const isAiNotSetUp = (e: unknown): boolean => aiNotSetUp(e) !== null;
 
 /** A Suggest route's 409 while another suggestion runs for the same model. */
 export const isSuggestRunning = (e: unknown): boolean => codeOf(e) === "SUGGEST_RUNNING";

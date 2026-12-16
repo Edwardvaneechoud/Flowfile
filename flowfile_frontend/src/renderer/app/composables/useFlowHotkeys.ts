@@ -6,7 +6,7 @@
 // live on document-level `copy`/`paste` listeners (see useFlowClipboard).
 //
 // Guarding is a per-shortcut policy, not a blanket rule: canvas-scoped keys
-// (select-all, open file, AI drawer) must not hijack typing in an input or
+// (select-all, open file) must not hijack typing in an input or
 // CodeMirror, while app-global actions (new/save/run/codegen/flow settings)
 // stay live even while editing — Cmd+S in the Formula editor must save the
 // flow, not fall through to the browser's save-page dialog.
@@ -24,7 +24,6 @@ export interface FlowHotkeyActions {
   toggleCodeGenerator: () => void;
   openFlowSettings: () => void;
   openFile: () => void;
-  toggleAiDrawer: () => void;
 }
 
 export const isEditableKeydownTarget = (target: EventTarget | null): boolean => {
@@ -132,14 +131,6 @@ export const createFlowHotkeysHandler = (actions: FlowHotkeyActions, isMac = IS_
         if (inEditable) return;
         event.preventDefault();
         actions.openFile();
-        return;
-      case "k":
-        // Toggles the AI assistant drawer (rewired from the command palette).
-        if (inEditable) return;
-        if (actions.flowId() > 0) {
-          event.preventDefault();
-          actions.toggleAiDrawer();
-        }
         return;
     }
   };

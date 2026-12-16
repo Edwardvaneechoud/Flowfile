@@ -199,45 +199,45 @@ def test_unknown_columns_refusal(call_kwargs: dict[str, Any]) -> None:
 # 3. Dynamic node dry-run cache
 
 
-def test_dynamic_node_dry_run_cache(call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]]) -> None:
+def test_dynamic_node_dry_run_cache(stub_kernel: list[dict[str, Any]]) -> None:
     flow = _flow_with_orders()
     cache = DryRunCache()
-    code = "main.select(['order_id', 'amount'])"
-    polars_settings = input_schema.NodePolarsCode(
+    upstream = {1: list(flow.get_node(1).get_predicted_schema())}
+
+    def run(node_id: int) -> list[Any]:
+        return dry_run_module.dry_run_code(
+            flow=flow,
+            node_id=node_id,
+            upstream_node_ids=[1],
+            code="output_df = input_df_1",
+            output_names=["main"],
+            cache=cache,
+            upstream_schemas=upstream,
+        )
+
+    assert run(10) and len(stub_kernel) == 1
+    assert run(11) and len(stub_kernel) == 1, "second identical call should hit cache"
+
+
+def test_polars_code_is_not_dry_run_on_a_kernel(call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]]) -> None:
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
         flow_id=1,
         node_id=10,
         depending_on_ids=[1],
-        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code="output_df = input_df"),
     )
-    args = polars_settings.model_dump(mode="json")
-
-    first = execute_tool_call(
+    result = execute_tool_call(
         flow_id=flow.flow_id,
         tool_name="flowfile.graph.add_polars_code",
-        tool_args=args,
+        tool_args=settings.model_dump(mode="json"),
         insertion_context=InsertionContext(upstream_node_ids=[1]),
         flow=flow,
-        dry_run_cache=cache,
-        mode="stage",  # avoid mutating the real graph for this assertion focus
-        **call_kwargs,
-    )
-    assert first.status == "staged"
-    assert first.predicted_output_schema is not None
-    assert len(stub_kernel) == 1
-
-    polars_settings_2 = polars_settings.model_copy(update={"node_id": 11})
-    second = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name="flowfile.graph.add_polars_code",
-        tool_args=polars_settings_2.model_dump(mode="json"),
-        insertion_context=InsertionContext(upstream_node_ids=[1]),
-        flow=flow,
-        dry_run_cache=cache,
         mode="stage",
         **call_kwargs,
     )
-    assert second.status == "staged"
-    assert len(stub_kernel) == 1, "second identical call should hit cache"
+    assert result.status == "staged" and stub_kernel == []
+    assert result.warnings == ["Its columns are known once it runs."]
 
 
 # 4. Source target via mirror-graph (no upstream needed)
@@ -288,6 +288,7 @@ def test_network_egress_refusal(call_kwargs: dict[str, Any], stub_kernel: list[d
         tool_args=settings.model_dump(mode="json"),
         insertion_context=InsertionContext(upstream_node_ids=[1]),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -328,6 +329,7 @@ def test_polars_code_with_import_refuses_with_guidance(
         tool_args=settings.model_dump(mode="json"),
         insertion_context=InsertionContext(upstream_node_ids=[1]),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -339,6 +341,158 @@ def test_polars_code_with_import_refuses_with_guidance(
     assert "``pl``" in detail or "`pl`" in detail
     assert len(stub_kernel) == 0, "import-rejected code must not reach the kernel"
     assert flow.get_node(20) is None
+
+
+def _preview(flow: FlowGraph, node_id: int, call_kwargs: dict[str, Any], **rule: Any) -> Any:
+    return execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": flow.flow_id, "node_id": node_id, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+        **rule,
+    )
+
+
+def test_staged_preview_respects_data_rule_and_unknown_ids(call_kwargs: dict[str, Any]) -> None:
+    flow = _flow_with_orders()
+    offered = {51: {"Date": ["11/20/2015"]}, 52: {}}
+    for rule in ({"send_values": False}, {"send_values": True, "kept_columns": ["secret"]}):
+        preview = _preview(flow, 51, call_kwargs, staged_samples=offered, **rule)
+        assert preview.status == "applied" and not preview.extra and preview.warnings
+    unsampled = _preview(flow, 52, call_kwargs, staged_samples=offered, send_values=True)
+    assert unsampled.status == "applied" and not unsampled.extra and "staged" in unsampled.warnings[0]
+    assert _preview(flow, 53, call_kwargs, staged_samples=offered, send_values=True).status == "rejected"
+    assert flow.get_node(51) is None
+
+
+def test_read_node_preview_gives_the_rows_a_run_left_and_only_where_values_may_go(call_kwargs: dict[str, Any]) -> None:
+    """The preview tool answers a step's sample values from memory, masked and cut to the rows asked for, with the
+    schema; without the run's ``send_values``, or with a column kept from AI, it answers the schema and why."""
+    flow = _flow_with_orders()
+    node = flow.get_node(1)
+    rows = [
+        {"order_id": 1, "region": "EU", "amount": 10.0},
+        {"order_id": 2, "region": "US", "amount": 20.0},
+        {"order_id": 3, "region": "EU", "amount": 30.0},
+    ]
+
+    class _Rows:
+        def to_pylist(self) -> list[dict[str, Any]]:
+            return rows
+
+    node.results.example_data_generator = lambda: _Rows()
+    node.node_stats.has_run_with_current_setup = True
+    node.node_stats.has_completed_last_run = True
+
+    shown = _preview(flow, 1, call_kwargs, send_values=True)
+    assert shown.status == "applied"
+    assert shown.extra["sample_rows"] == 2
+    assert shown.extra["sample_values"]["region"] == ["EU", "US"]
+    assert {col["name"] for col in shown.predicted_output_schema} >= {"order_id", "region", "amount"}
+    assert shown.warnings == []
+
+    for rule in ({}, {"send_values": False}, {"send_values": True, "kept_columns": ["region"]}):
+        withheld = _preview(flow, 1, call_kwargs, **rule)
+        assert withheld.status == "applied"
+        assert withheld.extra == {}
+        assert withheld.warnings and withheld.warnings[0].startswith("No sample rows:")
+        assert withheld.predicted_output_schema
+
+
+def test_read_node_preview_never_runs_a_step_to_read_its_rows(
+    call_kwargs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that has not run answers no rows and says so, instead of being run or refused as not implemented."""
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+
+    flow = _flow_with_orders_and_filter()
+    flow.get_node(2).node_schema.predicted_schema = None
+    ran: list[int | str] = []
+    monkeypatch.setattr(FlowNode, "_predicted_data_getter", lambda self: ran.append(self.node_id))
+
+    result = _preview(flow, 2, call_kwargs, send_values=True)
+    assert result.status == "applied"
+    assert result.extra == {}
+    assert "has not run yet" in result.warnings[0]
+    assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("code", "says"),
+    [
+        ("lf = lf.with_columns(pl.col('amount') * 2)\nreturn lf", "`lf` is read before the code assigns it"),
+        ("lf.with_columns(pl.col('amount') * 2)\nreturn lf", "`lf` is not defined"),
+        ("doubled = input_df.with_columns(pl.col('amount') * 2)\ndoubled.select('amount')", "never assigns `output_df`"),
+        ("output_df = input_df_1.select('amount')", "`input_df_1` is not defined"),
+        ("def transform(left, right):\n    return left.join(right, on='order_id')", "takes 2 frames"),
+    ],
+)
+def test_polars_code_that_cannot_give_an_output_is_refused_before_it_is_staged(
+    call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]], code: str, says: str
+) -> None:
+    """Code the sandbox accepts but that fails for certain once it runs (the input under another name, no
+    ``output_df``, a function that does not fit the inputs) is refused with what is wrong, so the model corrects it
+    in the same run instead of the person finding out from a failed run. Nothing is run to find it."""
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
+        flow_id=1,
+        node_id=20,
+        depending_on_ids=[1],
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+    )
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args=settings.model_dump(mode="json"),
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "rejected"
+    assert result.refusal_reason == "polars_code_validation"
+    assert says in (result.refusal_detail or "")
+    assert "`upstream_node_ids`" in (result.refusal_detail or "")
+    assert len(stub_kernel) == 0
+    assert flow.get_node(20) is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "output_df = input_df.with_columns(pl.col('amount') * 2)",
+        "input_df.filter(pl.col('amount') > 1)",
+        "doubled = input_df.with_columns(pl.col('amount') * 2)\nreturn doubled",
+        "def transform(orders: pl.LazyFrame) -> pl.LazyFrame:\n    return orders.select('amount')",
+        "output_df = input_df.with_columns([pl.col(c).cast(Float64) for c in ['amount']])",
+        "output_df = input_df.select(pl.col('no_such_column'))",
+    ],
+)
+def test_polars_code_the_static_check_cannot_fault_is_staged(
+    call_kwargs: dict[str, Any], stub_kernel: list[dict[str, Any]], code: str
+) -> None:
+    """The check refuses only what fails for certain: both accepted forms pass, and so does anything that depends
+    on the data, such as a column name, which it does not judge."""
+    flow = _flow_with_orders()
+    settings = input_schema.NodePolarsCode(
+        flow_id=1,
+        node_id=20,
+        depending_on_ids=[1],
+        polars_code_input=transform_schema.PolarsCodeInput(polars_code=code),
+    )
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args=settings.model_dump(mode="json"),
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "staged", result.refusal_detail
 
 
 # 6. Audit redacts secret refs
@@ -729,7 +883,8 @@ def test_connect_invalid_input_class_surfaces_tool_field_name(call_kwargs: dict[
 
 def test_connect_missing_required_field_is_refused(call_kwargs: dict[str, Any]) -> None:
     """Missing ``from_node_id`` / ``to_node_id`` produces a tool-shaped
-    refusal (rather than a KeyError leaking through)."""
+    refusal (rather than a KeyError leaking through). Staged, since the node
+    policy stages a connect with no live source before it reads the fields."""
     flow = _flow_with_orders_and_filter()
     result = execute_tool_call(
         flow_id=flow.flow_id,
@@ -737,6 +892,7 @@ def test_connect_missing_required_field_is_refused(call_kwargs: dict[str, Any]) 
         tool_args={"flow_id": flow.flow_id, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -764,6 +920,7 @@ def test_connect_string_node_ids_get_example_nudge(call_kwargs: dict[str, Any]) 
         },
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
     assert result.status == "rejected"
@@ -779,7 +936,8 @@ def test_connect_string_node_ids_get_example_nudge(call_kwargs: dict[str, Any]) 
 
 def test_delete_connection_accepts_flat_shape(call_kwargs: dict[str, Any]) -> None:
     """The flat-shape contract applies to ``flowfile.graph.delete_connection``
-    too — the executor copy-pastes the same construction path."""
+    too — the executor copy-pastes the same construction path. A removed
+    connection is always staged for review, never applied at once."""
     flow = _flow_with_orders_and_filter()
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
     assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
@@ -790,45 +948,50 @@ def test_delete_connection_accepts_flat_shape(call_kwargs: dict[str, Any]) -> No
         tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result.status == "applied", result.refusal_detail
-    assert flow.get_node(2).node_inputs.main_inputs == []
+    assert result.status == "staged", result.refusal_detail
+    staged = result.staged_node_payload["delete_connection"]
+    assert (staged["output_connection"]["node_id"], staged["input_connection"]["node_id"]) == (1, 2)
+    assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
 
 
 def test_delete_connection_idempotent_when_already_removed(call_kwargs: dict[str, Any]) -> None:
-    """calling delete_connection on a connection that's
-    already gone returns silently instead of raising 422. This makes
-    the AI diff applier tolerant of redundant ops produced by
-    update_node_settings's implicit rewire (audit log 2026-05-09).
+    """applying a staged delete_connection whose connection is already
+    gone is a silent no-op instead of a 422. This makes the AI diff
+    applier tolerant of redundant ops produced by update_node_settings's
+    implicit rewire (audit log 2026-05-09). The executor stages a removed
+    connection, so the tolerance lives in ``diff.apply_diff``.
     """
+    from flowfile_core.ai.diff import GraphDiff, StagedConnection, apply_diff
+
     flow = _flow_with_orders_and_filter()
     add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
     assert [n.node_id for n in flow.get_node(2).node_inputs.main_inputs] == [1]
 
-    result1 = execute_tool_call(
+    staged = execute_tool_call(
         flow_id=flow.flow_id,
         tool_name="flowfile.graph.delete_connection",
         tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result1.status == "applied"
+    assert staged.status == "staged", staged.refusal_detail
+    removal = GraphDiff(
+        session_id=call_kwargs["session_id"],
+        flow_id=flow.flow_id,
+        user_id=call_kwargs["user_id"],
+        connections_removed=[StagedConnection(connection=staged.staged_node_payload["delete_connection"])],
+    )
+
+    assert apply_diff(flow, removal).removed_connection_count == 1
     assert flow.get_node(2).node_inputs.main_inputs == []
 
-    result2 = execute_tool_call(
-        flow_id=flow.flow_id,
-        tool_name="flowfile.graph.delete_connection",
-        tool_args={"flow_id": flow.flow_id, "from_node_id": 1, "to_node_id": 2},
-        insertion_context=InsertionContext(),
-        flow=flow,
-        **call_kwargs,
-    )
-    assert result2.status == "applied", (
-        "deleting an already-absent connection must be a silent no-op, "
-        f"not a refusal; got status={result2.status} detail={result2.refusal_detail}"
-    )
+    again = apply_diff(flow, removal)
+    assert again.removed_connection_count == 0
     assert flow.get_node(2).node_inputs.main_inputs == []
 
 
@@ -871,13 +1034,15 @@ def test_delete_connection_accepts_arrow_id_shape(call_kwargs: dict[str, Any]) -
         tool_args={"flow_id": flow.flow_id, "connection_id": "1→2"},
         insertion_context=InsertionContext(),
         flow=flow,
+        mode="stage",
         **call_kwargs,
     )
-    assert result.status == "applied", (
+    assert result.status == "staged", (
         f"connection_id arrow shape must coerce to from/to_node_id; "
         f"got status={result.status} detail={result.refusal_detail}"
     )
-    assert flow.get_node(2).node_inputs.main_inputs == []
+    staged = result.staged_node_payload["delete_connection"]
+    assert (staged["output_connection"]["node_id"], staged["input_connection"]["node_id"]) == (1, 2)
 
 
 # 7-9. tiered handling
@@ -1761,6 +1926,32 @@ def test_update_node_settings_apply_mutates_live_node(call_kwargs: dict[str, Any
     assert flow.get_node(2).node_inputs.main_inputs[0].node_id == 1
 
 
+def test_an_update_keeps_the_fields_the_model_did_not_send_and_the_nodes_place(call_kwargs: dict[str, Any]) -> None:
+    flow = _flow_with_orders_and_filter()
+    live = flow.get_node(2).setting_input
+    live.description, live.cache_results, live.execution_location = "KEEP: signed off", True, "worker:gpu"
+    live.pos_x, live.pos_y = 300, 200
+
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args=_update_settings_args(
+            node_id=2,
+            settings={"filter_input": {"mode": "advanced", "advanced_filter": "[amount] > 50"}, "pos_x": 0, "pos_y": 0},
+        ),
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="apply",
+        **call_kwargs,
+    )
+
+    assert result.status in ("applied", "warned"), result.refusal_detail
+    post = flow.get_node(2).setting_input
+    assert post.filter_input.advanced_filter == "[amount] > 50"
+    kept = (post.description, post.cache_results, post.execution_location, post.pos_x, post.pos_y, post.group_id)
+    assert kept == ("KEEP: signed off", True, "worker:gpu", 300, 200, None)
+
+
 def test_update_node_settings_pydantic_refusal(call_kwargs: dict[str, Any]) -> None:
     """refusal stage 1 — bad Pydantic shape surfaces as
     ``settings_validation``. The enriched-detail message routes
@@ -1853,6 +2044,51 @@ def test_update_node_settings_unknown_columns_refusal(call_kwargs: dict[str, Any
     assert result.status == "rejected"
     assert result.refusal_reason == "unknown_columns"
     assert "not_a_real_column" in (result.refusal_detail or "")
+
+
+def test_update_node_settings_refuses_no_op_update(call_kwargs: dict[str, Any]) -> None:
+    """An update whose settings equal the node's current settings (ignoring layout/identity fields) is refused."""
+    flow = _flow_with_orders_and_filter()
+    current = flow.get_node(2).setting_input.model_dump(mode="json")
+
+    same = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": current},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert same.status == "rejected"
+    assert same.refusal_reason == "no_change"
+    assert "Nothing would change" in (same.refusal_detail or "")
+    assert same.staged_node_payload is None
+
+    moved_only = {**current, "pos_x": 999.0, "pos_y": 555.0}
+    still_same = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": moved_only},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert still_same.status == "rejected"
+    assert still_same.refusal_reason == "no_change"
+
+    desc_changed = {**current, "description": "only EU orders"}
+    changed = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"flow_id": 1, "node_id": 2, "settings": desc_changed},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert changed.status == "staged", changed.refusal_detail
 
 
 def test_update_node_settings_unknown_node_id(call_kwargs: dict[str, Any]) -> None:
@@ -2419,7 +2655,7 @@ def test_pick_node_type_enum_excludes_writers() -> None:
     / cloud_storage_writer / catalog_writer) so the LLM literally
     cannot pick one at stage 1. ``explore_data`` (read-only viewer)
     stays in the enum."""
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai.node_policy import REFUSED_TYPES
     from flowfile_core.ai.tools.meta_ops import (
         META_OPS_TOOLS,
         PICK_NODE_TYPE_TOOL_NAME,
@@ -2427,7 +2663,7 @@ def test_pick_node_type_enum_excludes_writers() -> None:
 
     spec = next(s for s in META_OPS_TOOLS if s.name == PICK_NODE_TYPE_TOOL_NAME)
     enum_values = spec.parameters["properties"]["node_type"]["enum"]
-    for blocked in AGENT_BLOCKED_NODE_TYPES:
+    for blocked in REFUSED_TYPES:
         assert blocked not in enum_values, (
             f"writer node_type {blocked!r} must be hidden from the "
             f"pick_node_type enum; got enum={enum_values!r}"
@@ -2592,3 +2828,166 @@ def test_add_formula_accepts_a_multi_entry_functions_list(call_kwargs: dict[str,
     entries = flow.get_node(51).setting_input.entries
     assert [e.field.name for e in entries] == ["net_amount", "rounded"]
     assert flow.get_node(51).setting_input.function is None, "two entries must not mirror onto `function`"
+
+
+def test_an_update_naming_a_node_that_is_not_on_the_canvas_says_to_change_the_step_that_adds_it(
+    call_kwargs: dict[str, Any],
+) -> None:
+    flow = _flow_with_orders()
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args={"node_id": 77, "settings": {"description": "x"}},
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert result.status == "rejected"
+    assert "change its settings in the step that adds it" in (result.refusal_detail or "")
+
+
+def test_polars_code_warns_without_blocking_on_unknown_column_literal(call_kwargs: dict[str, Any]) -> None:
+    """Staging or updating polars_code with an unknown pl.col literal warns with the nearest real column."""
+    flow = _flow_with_orders()
+    add_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args={
+            "flow_id": flow.flow_id,
+            "node_id": 20,
+            "depending_on_ids": [1],
+            "polars_code_input": {"polars_code": 'output_df = input_df.select(pl.col("amnt"))'},
+        },
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert add_res.status == "staged", add_res.refusal_detail
+    assert any('"amnt"' in w and '"amount"' in w for w in add_res.warnings), add_res.warnings
+
+    # Applying a real polars_code node, then updating it with an unknown column, also warns without rejecting.
+    flow.add_polars_code(
+        input_schema.NodePolarsCode(
+            flow_id=flow.flow_id,
+            node_id=20,
+            depending_on_ids=[1],
+            polars_code_input=transform_schema.PolarsCodeInput(
+                polars_code='output_df = input_df.select(pl.col("amount"))'
+            ),
+        )
+    )
+    add_connection(
+        flow,
+        input_schema.NodeConnection.create_from_simple_input(from_id=1, to_id=20, input_type="main"),
+    )
+    upd_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args=_update_settings_args(
+            node_id=20,
+            settings={
+                "flow_id": flow.flow_id,
+                "node_id": 20,
+                "depending_on_ids": [1],
+                "polars_code_input": {"polars_code": 'output_df = input_df.select(col("regin"))'},
+            },
+        ),
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert upd_res.status == "staged", upd_res.refusal_detail
+    assert any('"regin"' in w and '"region"' in w for w in upd_res.warnings), upd_res.warnings
+
+    # A valid created column and wildcard produce no unknown-column warning.
+    clean_res = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.add_polars_code",
+        tool_args={
+            "flow_id": flow.flow_id,
+            "node_id": 21,
+            "depending_on_ids": [1],
+            "polars_code_input": {
+                "polars_code": (
+                    'output_df = input_df.with_columns(pl.col("amount").alias("total"))'
+                    '.select(pl.col("*"), pl.col("total"))'
+                )
+            },
+        },
+        insertion_context=InsertionContext(upstream_node_ids=[1]),
+        flow=flow,
+        mode="stage",
+        **call_kwargs,
+    )
+    assert clean_res.status == "staged", clean_res.refusal_detail
+    assert not any("not in the input schema" in w for w in clean_res.warnings), clean_res.warnings
+
+
+def test_read_node_preview_reads_unrun_local_file_without_running_node(
+    tmp_path, monkeypatch, call_kwargs: dict[str, Any]
+) -> None:
+    """read_node_preview returns rows from an unrun local Read node without running the node or flow."""
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+
+    csv_path = tmp_path / "sales.csv"
+    csv_path.write_text('Date,"Sale (Dollars)"\n11/20/2015,$162.84\n11/21/2015,$48.00\n', encoding="utf-8")
+
+    flow = FlowGraph(flow_settings=schemas.FlowSettings(flow_id=1, execution_location="local"), name="read_preview")
+    flow.add_read(
+        input_schema.NodeRead(
+            flow_id=1,
+            node_id=1,
+            received_file=input_schema.ReceivedTable(
+                name="sales.csv",
+                path=str(csv_path),
+                file_type="csv",
+                table_settings=input_schema.InputCsvTable(delimiter=",", has_headers=True, encoding="utf-8"),
+            ),
+        )
+    )
+    read_node = flow.get_node(1)
+    assert read_node is not None
+    read_node.results.resulting_data = None
+    ran: list[str] = []
+
+    def _forbid_run(*_a, **_kw):
+        ran.append("ran")
+        raise AssertionError("node must not run for preview")
+
+    monkeypatch.setattr(FlowNode, "_predicted_data_getter", _forbid_run)
+    monkeypatch.setattr(read_node, "function", _forbid_run)
+
+    # Without send_values, rows are withheld.
+    denied = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": 1, "node_id": 1, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        send_values=False,
+        **call_kwargs,
+    )
+    assert denied.status == "applied"
+    assert denied.extra == {}
+    assert ran == []
+
+    # With send_values, rows are read straight from the file without running the node.
+    allowed = execute_tool_call(
+        flow_id=1,
+        tool_name="flowfile.schema.read_node_preview",
+        tool_args={"flow_id": 1, "node_id": 1, "n_rows": 2},
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="stage",
+        send_values=True,
+        **call_kwargs,
+    )
+    assert allowed.status == "applied"
+    assert allowed.extra.get("sample_rows") == 2
+    assert allowed.extra["sample_values"]["Date"] == ["11/20/2015", "11/21/2015"]
+    assert allowed.extra["sample_values"]["Sale (Dollars)"] == ["$162.84", "$48.00"]
+    assert ran == []

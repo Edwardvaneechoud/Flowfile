@@ -630,6 +630,30 @@ def test_render_user_message_handles_empty_subgraph() -> None:
     assert "(empty)" in text
 
 
+def test_unknown_schema_line_says_whose_schema_is_missing() -> None:
+    """A node with no columns of its own blames its upstream only when an input's schema is missing too."""
+    from flowfile_core.ai.context.builder import ColumnSnapshot, NodeSnapshot
+
+    known = [ColumnSnapshot(name="amount", data_type="Float64")]
+
+    def lines(*nodes: NodeSnapshot, edges: list[tuple[int, int]]) -> dict[str, str]:
+        text = render_user_message(SubgraphSnapshot(pinned_node_ids=[], nodes=list(nodes), edges=edges))
+        heads = [line for line in text.splitlines() if line.startswith(("### ", "schema: unknown"))]
+        return {a.split(" ")[1]: b for a, b in zip(heads, heads[1:], strict=False) if b.startswith("schema")}
+
+    reader = NodeSnapshot(node_id=1, name="reader", node_type="read", schema_columns=known, schema_status="known")
+    lookup = NodeSnapshot(node_id=3, name="lookup", node_type="read", schema_columns=known, schema_status="known")
+    cold = NodeSnapshot(node_id=1, name="cold", node_type="read")
+    code = NodeSnapshot(node_id=2, name="code", node_type="polars_code")
+
+    own = "schema: unknown — this node's own output columns are known once it runs. Its input columns are known: "
+    assert lines(reader, code, edges=[(1, 2)])["code"] == own + "they are listed under node 1 above."
+    assert lines(reader, lookup, code, edges=[(1, 2), (3, 2)])["code"] == own + "they are listed under nodes 1, 3 above."
+    upstream = "schema: unknown — upstream node has no predicted schema"
+    assert lines(cold, code, edges=[(1, 2)]) == {"cold": upstream, "code": upstream}
+    assert lines(code, edges=[])["code"] == upstream
+
+
 # 6b. — prospective schema resolution in
 
 
@@ -677,6 +701,10 @@ def test_render_prompt_context_leaves_dynamic_upstream_unknown(
     assert polars_snap.schema_status == "unknown"
     assert polars_snap.schema_columns is None
     assert "schema: unknown" in ctx.user
+    # Its input's schema is listed, so the line must not blame the upstream node.
+    assert "upstream node has no predicted schema" not in ctx.user
+    assert "this node's own output columns are known once it runs" in ctx.user
+    assert "listed under node 1 above" in ctx.user
     # The chat-surface helper must not have populated the cache for
     # dynamic types — that path lives in's executor.
     assert polars_node.node_schema.predicted_schema in (None, [])
@@ -1131,6 +1159,80 @@ def test_safe_get_sample_data_reads_from_example_data_generator(
     assert len(rows) == 2
     assert rows[0]["order_id"] == 1
     assert rows[1]["order_id"] == 2
+
+
+def test_safe_get_sample_data_reads_only_rows_already_in_memory(linear_flow: FlowGraph) -> None:
+    """A prompt is built on every chat and agent request, so sample rows never come from the compute backend or a
+    collect: none for a sample not read yet, a node with named outputs, or a sink."""
+
+    from flowfile_core.ai.context.builder import _safe_get_sample_data
+
+    node = linear_flow.get_node(3)
+    node.node_stats.has_run_with_current_setup = True
+    node.node_stats.has_completed_last_run = True
+    rows = [{"order_id": 1, "region": "EU"}]
+    read: list[int] = []
+
+    class _Rows:
+        def to_pylist(self) -> list[dict[str, Any]]:
+            return rows
+
+    def from_backend() -> Any:
+        read.append(1)
+        return _Rows()
+
+    from_backend.is_loaded = lambda: False
+    node.results.example_data_generator = from_backend
+    assert _safe_get_sample_data(node, 3) is None
+    assert read == [], "an unread sample must not be fetched for a prompt"
+
+    from_backend.is_loaded = lambda: True
+    assert _safe_get_sample_data(node, 3) == rows
+
+    node._named_outputs = {"output-1": object()}
+    assert _safe_get_sample_data(node, 3) is None
+    node._named_outputs = {}
+
+    node.results.example_data_generator = None
+    assert _safe_get_sample_data(node, 3) is None
+
+
+def test_run_errors_put_a_failed_nodes_own_error_under_it(linear_flow: FlowGraph) -> None:
+    """With ``run_errors`` a node that failed with its current settings shows the error, whole only where the data
+    rule allows values; a node whose error was cleared shows none, and without the flag nothing changes."""
+
+    error = "ColumnNotFoundError: unable to find column \"~Sale ?Dollars?\"; valid columns: [\"Sale (Dollars)\"]"
+    failed = linear_flow.get_node(3)
+    failed.results.errors = error
+
+    plain = render_prompt_context(linear_flow, [3], surface="explain")
+    assert "last run" not in plain.user
+
+    shown = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True)
+    assert f"last run: failed with this error:\n```\n{error}\n```" in shown.user
+    assert [n.node_id for n in shown.snapshot.nodes if n.run_error_whole] == [3]
+
+    cut = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True, send_values=False)
+    assert "Sale (Dollars)" not in cut.user
+    assert "The run failed with ColumnNotFoundError" in cut.user
+    assert not any(n.run_error_whole for n in cut.snapshot.nodes)
+
+    failed.results.errors = None
+    assert "last run" not in render_prompt_context(linear_flow, [3], surface="explain", run_errors=True).user
+
+
+def test_flow_sent_marks_the_source_when_an_errors_text_went_whole(linear_flow: FlowGraph) -> None:
+    from flowfile_core.ai.assist_stream import flow_sent
+
+    linear_flow.get_node(3).results.errors = "InvalidOperationError: conversion from `str` to `date` failed"
+    whole = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True)
+    sent = flow_sent(whole, name="flow", kind="flow", values=True, kept=(), nodes=[3], flow=linear_flow)
+    assert sent.sources[0]["error"] is True
+    assert [s.get("error") for s in sent.sources[1:]] == [True]
+
+    cut = render_prompt_context(linear_flow, [3], surface="explain", run_errors=True, send_values=False)
+    sent = flow_sent(cut, name="flow", kind="flow", values=False, kept=(), nodes=[3], flow=linear_flow)
+    assert all("error" not in s for s in sent.sources)
 
 
 def test_render_prompt_context_no_lazyframe_collect_on_random_split_upstream(
@@ -1737,31 +1839,56 @@ def test_pick_upstream_prompt_includes_worked_example_for_joins() -> None:
 
 
 def test_formula_fill_settings_prompt_includes_function_reference() -> None:
-    """at stage 3 ``fill_settings`` for ``formula`` ONLY,
-    the system prompt must carry a ``## Formula functions`` block
+    """at stage 3 ``fill_settings`` for a node that holds formula text,
+    the system prompt must carry the ``## Formula functions`` block
     listing the Flowfile expression library so the LLM can pick valid
     function names. Other node types must NOT carry this block — the
-    function list is long and irrelevant outside the formula tool.
+    function list is long and irrelevant outside a formula.
     """
-    formula_prompt = assemble_system_prompt(
-        "agent_staged", stage="fill_settings", picked_node_type="formula"
-    )
-    assert "Formula functions" in formula_prompt, (
-        "formula fill_settings prompt missing the function reference block"
-    )
+    header = "## Formula functions"
+    for node_type in ("formula", "multi_field_formula"):
+        prompt = assemble_system_prompt("agent_staged", stage="fill_settings", picked_node_type=node_type)
+        assert prompt.count(header) == 1, f"{node_type} fill_settings prompt missing the function reference block"
 
     group_by_prompt = assemble_system_prompt(
         "agent_staged", stage="fill_settings", picked_node_type="group_by"
     )
-    assert "Formula functions" not in group_by_prompt, (
+    assert header not in group_by_prompt, (
         "function reference block leaked into a non-formula fill_settings prompt"
     )
 
     pick_type_prompt = assemble_system_prompt("agent_staged", stage="pick_type")
-    assert "Formula functions" not in pick_type_prompt, (
+    assert header not in pick_type_prompt, (
         "function reference must not appear in the pick_type catalog "
         "(it would cost tokens on every pick_type round)"
     )
+
+
+def test_formula_reference_is_added_once_and_names_real_functions() -> None:
+    """``formula_reference`` ends a prompt with the function list, never twice, and the list holds the casts a
+    model gets wrong (``to_integer``, ``to_float``) and ``replace``, with the names that do not exist called out."""
+    header = "## Formula functions"
+    plain = assemble_system_prompt("explain")
+    assert header not in plain
+
+    with_list = assemble_system_prompt("explain", formula_reference=True)
+    assert with_list.count(header) == 1
+    block = with_list[with_list.index(header) :]
+    for name in ("``to_integer``", "``to_float``", "``replace``"):
+        assert name in block
+    assert "never ``to_int``, ``to_int64``, ``to_float64``" in block
+    assert "check every entry" in block
+
+    modify = assemble_system_prompt("agent_staged", stage="single_stage_op", formula_reference=True)
+    assert modify.count(header) == 1
+
+    fill = assemble_system_prompt(
+        "agent_staged", stage="fill_settings", picked_node_type="formula", formula_reference=True
+    )
+    assert fill.count(header) == 1, "the block must not be sent twice in one prompt"
+
+    assert assemble_system_prompt("agent_complex").count(header) == 0
+    assert assemble_system_prompt("agent_complex", formula_reference=True).count(header) == 1
 
 
 def test_polars_code_doc_says_pl_is_already_available() -> None:
@@ -2015,3 +2142,183 @@ def test_first_sentence_keeps_abbreviations_and_caps_length() -> None:
     assert _first_sentence("Rename with a rule, e.g. `[name]`. Second sentence.") == "Rename with a rule, e.g. `[name]`."
     assert _first_sentence("A " * 200).endswith("…")
     assert len(_first_sentence("A " * 200)) <= 160
+
+
+def test_unrun_catalog_reader_samples_reach_context_cached_bounded_and_under_data_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrun plain Read from Catalog step carries cached, bounded preview rows into ``render_prompt_context``
+    and ``_upstream_samples`` under the data rule without running any node; a slow or failing read and an event-loop
+    call degrade cleanly to no rows."""
+    import asyncio
+    import threading
+    import time
+
+    import polars as pl
+
+    from flowfile_core.ai import sessions
+    from flowfile_core.ai.agents.planner.messages import _upstream_samples
+    from flowfile_core.ai.context import catalog_samples
+    from flowfile_core.catalog.service import CatalogService
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable
+    from flowfile_core.flowfile.flow_node.flow_node import FlowNode
+    from tests.semantic.world import add_table, build_world, drop_world, say
+
+    catalog_samples.clear_cache()
+    world = build_world(owner_id=1)
+    try:
+        table_id = add_table(
+            world,
+            world.sales_id,
+            "liquor_raw",
+            pl.DataFrame(
+                {
+                    "Date": ["11/20/2015", "11/21/2015", "11/22/2015", "11/23/2015"],
+                    "Sale (Dollars)": ["$162.84", "$45.10", "$19.99", "$8.00"],
+                }
+            ),
+            1,
+        )
+        flow = FlowGraph(
+            flow_settings=schemas.FlowSettings(
+                flow_id=9711, execution_mode="Performance", execution_location="local", path="/tmp/test_unrun_cat"
+            ),
+            name="unrun_cat",
+        )
+        flow.add_catalog_reader(
+            input_schema.NodeCatalogReader(
+                flow_id=9711,
+                node_id=1,
+                catalog_table_id=table_id,
+                catalog_table_name="liquor_raw",
+            )
+        )
+        flow.get_node(1).get_predicted_schema(force=True)
+        assert not flow.get_node(1).node_stats.has_run_with_current_setup
+
+        # Count real get_table_preview reads and prove _predicted_data_getter never runs.
+        reads: list[int] = []
+        original_preview = CatalogService.get_table_preview
+
+        def _counting_preview(self: CatalogService, tid: int, *args: Any, **kwargs: Any) -> Any:
+            reads.append(tid)
+            return original_preview(self, tid, *args, **kwargs)
+
+        ran_getter: list[int | str] = []
+        monkeypatch.setattr(CatalogService, "get_table_preview", _counting_preview)
+        monkeypatch.setattr(FlowNode, "_predicted_data_getter", lambda self: ran_getter.append(self.node_id))
+
+        ctx = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "11/20/2015" in ctx.user and "$162.84" in ctx.user
+        assert '"Sale (Dollars)": String' in ctx.user
+        assert ran_getter == []
+        assert reads == [table_id]
+
+        # Second render and _upstream_samples hit the version cache (still 1 read).
+        ctx2 = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "11/20/2015" in ctx2.user
+        sess = sessions.AgentSession(
+            flow_id=9711,
+            user_id=1,
+            user_prompt="convert date",
+            provider_name="openai",
+            samples_mode="regex",
+            send_values=True,
+            snapshot=sessions.capture_graph_snapshot(flow),
+        )
+        up_samples = _upstream_samples(sess, flow.get_node(1))
+        assert up_samples["Date"][0] == "11/20/2015" and up_samples["Sale (Dollars)"][0] == "$162.84"
+        assert reads == [table_id]
+
+        # Writing a new Delta commit bumps the version token and invalidates the cache.
+        with get_db_context() as db:
+            row = db.get(CatalogTable, table_id)
+            assert row is not None and row.file_path
+            pl.DataFrame({"Date": ["12/31/2020"], "Sale (Dollars)": ["$999.00"]}).write_delta(
+                row.file_path, mode="overwrite"
+            )
+        ctx_new = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+        )
+        assert "12/31/2020" in ctx_new.user and "$999.00" in ctx_new.user
+        assert reads == [table_id, table_id]
+
+        # Data rule: send_values=False or a kept-back column yields no rows.
+        ctx_off = render_prompt_context(
+            flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=False, user_id=1
+        )
+        assert "12/31/2020" not in ctx_off.user
+        ctx_kept = render_prompt_context(
+            flow,
+            [1],
+            surface="explain",
+            samples_mode="regex",
+            sample_rows=3,
+            send_values=True,
+            kept_columns={"Date"},
+            user_id=1,
+        )
+        assert "$999.00" not in ctx_kept.user
+
+        # Event-loop guard: never reads on a running event loop.
+        catalog_samples.clear_cache()
+
+        async def _on_loop() -> list[dict[str, Any]]:
+            return catalog_samples.table_preview_rows(table_id, 1, 3, checked=True)
+
+        assert asyncio.run(_on_loop()) == []
+        assert len(reads) == 2
+
+        # Slow preview times out cleanly and prompt still renders without rows.
+        gate = threading.Event()
+
+        def _slow_preview(*_a: Any, **_k: Any) -> Any:
+            gate.wait(timeout=2.0)
+            raise RuntimeError("too late")
+
+        monkeypatch.setattr(CatalogService, "get_table_preview", _slow_preview)
+        monkeypatch.setattr(catalog_samples, "CATALOG_PREVIEW_TIMEOUT_SECONDS", 0.05)
+        try:
+            started = time.monotonic()
+            ctx_slow = render_prompt_context(
+                flow, [1], surface="explain", samples_mode="regex", sample_rows=3, send_values=True, user_id=1
+            )
+            elapsed = time.monotonic() - started
+            assert elapsed < 1.0
+            assert "12/31/2020" not in ctx_slow.user and '"Sale (Dollars)": String' in ctx_slow.user
+        finally:
+            gate.set()
+
+        # Table with a withheld column stays without rows even when flow kept_columns is empty.
+        catalog_samples.clear_cache()
+        monkeypatch.setattr(CatalogService, "get_table_preview", original_preview)
+        monkeypatch.setattr(catalog_samples, "CATALOG_PREVIEW_TIMEOUT_SECONDS", 2.0)
+        say(f"field:{world.catalog}.sales.liquor_raw/Date", "confidentiality", "restricted")
+        assert catalog_samples.catalog_reader_rows(flow.get_node(1), 1, 3) == []
+    finally:
+        catalog_samples.clear_cache()
+        drop_world(world)
+
+
+def test_a_catalog_reader_with_an_scd2_view_gets_no_sample_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from flowfile_core.ai import node_policy
+    from flowfile_core.ai.context import catalog_samples
+
+    monkeypatch.setattr(node_policy, "catalog_read_check", lambda settings, user_id: settings)
+    monkeypatch.setattr(catalog_samples, "table_preview_rows", lambda *args, **kwargs: [{"city": "OLD-A"}])
+
+    def rows(**settings: Any) -> list[dict[str, Any]]:
+        reader = input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=7, **settings)
+        node = SimpleNamespace(node_type="catalog_reader", setting_input=reader)
+        return catalog_samples.catalog_reader_rows(node, 1, 3)
+
+    assert rows() == rows(scd2_view="all") == [{"city": "OLD-A"}]
+    assert rows(scd2_view="active") == []
+    assert rows(scd2_view="active_at", scd2_as_of="2025-06-01T00:00:00Z") == []

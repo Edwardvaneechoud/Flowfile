@@ -1,7 +1,7 @@
 """Tests for blocking python_script from AI agent
 
 Covers:
-- ``python_script`` is in ``AGENT_BLOCKED_NODE_TYPES`` (blocked at add time)
+- ``python_script`` is in ``node_policy.REFUSED_TYPES`` (blocked at add time)
 - ``python_script_validation`` is a valid ``RefusalReason``
 - AST validator rejects ``__import__("re"+"quests")`` in python_script code
 """
@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from typing import get_args
 
-from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES, RefusalReason
+from flowfile_core.ai.node_policy import REFUSED_TYPES
+from flowfile_core.ai.safety import RefusalReason
 from flowfile_core.ai.tools.executor.handlers.add import _validate_python_script_body_or_reject
 
 
@@ -18,7 +19,7 @@ class TestPythonScriptBlocked:
     """Verify python_script is blocked from AI agent access."""
 
     def test_python_script_in_blocked_node_types(self) -> None:
-        assert "python_script" in AGENT_BLOCKED_NODE_TYPES
+        assert "python_script" in REFUSED_TYPES
 
     def test_python_script_validation_in_refusal_reason(self) -> None:
         assert "python_script_validation" in get_args(RefusalReason)

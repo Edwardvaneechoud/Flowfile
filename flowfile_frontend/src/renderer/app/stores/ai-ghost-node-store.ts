@@ -32,7 +32,7 @@ import {
 } from "../api/ai.api";
 import { FlowApi } from "../api/flow.api";
 import type { NodeConnection } from "../types/canvas.types";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 
 const isAbortError = (err: unknown): boolean => {
   if (err instanceof DOMException && err.name === "AbortError") return true;
@@ -59,8 +59,11 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
   const anchor = ref<GhostNodeAnchor | null>(null);
   const isLoading = ref(false);
   const lastError = ref<unknown>(null);
-  const aiDisabled = ref(false);
+  // A 503 turns AI off for every surface; readers use the settings store's flag.
+  const aiSettings = useAiSettingsStore();
   const degradedReason = ref<string | null>(null);
+  // The provider and model the shown suggestions were asked of.
+  const answeredBy = ref<{ provider: string | null; model: string | null } | null>(null);
   // True between the deliberate trigger (right-click → begin) and the intent
   // submit — the popover shows its inline "what do you want?" input.
   const awaitingIntent = ref(false);
@@ -93,7 +96,6 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
     suggestions.value = [];
     degradedReason.value = null;
     lastError.value = null;
-    aiDisabled.value = false;
     anchor.value = anchorPos;
     flowId.value = flowIdArg;
     awaitingIntent.value = true;
@@ -121,19 +123,22 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
     // model when the caller didn't pin them. Without the provider fill the
     // backend defaults to anthropic and 409s for users on any other provider
     // (e.g. OpenRouter-only).
-    const aiStore = useAiStore();
-    const resolved = aiStore.resolveSurface("ghost_node");
+    const resolved = aiSettings.resolveSurface("ghost_node");
     const usingCaller = body.provider !== undefined;
     const enriched: SuggestNextNodeRequest = {
       ...body,
       provider: (usingCaller ? body.provider : resolved.provider) ?? undefined,
       model: (usingCaller ? body.model : resolved.model) ?? undefined,
+      sendValues: aiSettings.sendsData,
     };
+    answeredBy.value = null;
+    lastError.value = null;
 
     try {
       const result = await fetchNextNodeSuggestions(enriched, controller.signal);
       lastError.value = null;
-      aiDisabled.value = false;
+      aiSettings.aiDisabled = false;
+      answeredBy.value = { provider: enriched.provider ?? null, model: enriched.model ?? null };
       suggestions.value = result.suggestions;
       degradedReason.value = result.degraded ? (result.reason ?? "degraded") : null;
       return result;
@@ -142,13 +147,13 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
         return null;
       }
       if (error instanceof AiDisabledError) {
-        aiDisabled.value = true;
+        aiSettings.aiDisabled = true;
         lastError.value = null;
         anchor.value = null;
         return null;
       }
+      // Kept open: the popover says why in one sentence, or offers to set AI up.
       lastError.value = error;
-      anchor.value = null;
       return null;
     } finally {
       if (inflight.value === controller) {
@@ -237,8 +242,8 @@ export const useAiGhostNodeStore = defineStore("aiGhostNode", () => {
     anchor,
     isLoading,
     lastError,
-    aiDisabled,
     degradedReason,
+    answeredBy,
     awaitingIntent,
     flowId,
     cancel,

@@ -205,7 +205,7 @@ def run_case(
         current, fallback = previous, False
         if index > 0 and current is None:
             current, fallback = step.get("fallback_current"), True
-        body: dict[str, Any] = {"table_id": table_id, "prompt": step["prompt"]}
+        body: dict[str, Any] = {"table_id": table_id, "prompt": step["prompt"], "send_values": True}
         if current is not None:
             body["current_chart"] = current
         if provider:

@@ -28,7 +28,11 @@
       />
       <div class="note-preview" data-testid="tile-note-preview">
         <div class="note-preview-label">Preview</div>
-        <TileNoteBody v-if="draft.trim()" :markdown="draft" />
+        <TileNoteBody
+          v-if="draft.trim()"
+          :markdown="draft"
+          :model-written="modelWritten && draft === note"
+        />
         <div v-else class="note-preview-empty">No note</div>
       </div>
     </div>
@@ -49,6 +53,8 @@ import { NOTE_MAX_LENGTH } from "./tileNote";
 const props = defineProps<{
   modelValue: boolean;
   note: string | null;
+  /** The AI builder wrote the note; its preview stays restricted until the draft changes. */
+  modelWritten?: boolean;
 }>();
 
 const emit = defineEmits<{

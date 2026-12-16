@@ -2,7 +2,9 @@
 
 Codegen tools are LLM-facing proposals — the LLM should call
 ``flowfile.graph.add_polars_code`` etc. directly with its generated
-code. This stub returns a friendly hint.
+code. This stub answers with a hint and stages nothing: its result
+carries no ``staged_node_payload``, so it never becomes a step of the
+diff, which takes ``flowfile.graph.*`` steps only.
 """
 
 from __future__ import annotations
@@ -30,16 +32,14 @@ def _handle_codegen(
         result_status="success",
     )
     return ToolExecutionResult(
-        status="staged",
+        status="applied",
         tool_name=tool_name,
         audit_id=audit_row.id if audit_row is not None else None,
         executed_args=redacted_args,
-        staged_node_payload={
-            "codegen_op": op,
+        extra={
             "hint": (
-                "Codegen tools are not directly executed. Generate the code "
-                f"yourself and call flowfile.graph.add_{op.replace('generate_', '').replace('_code', '_code')} "
-                "with the proposed snippet."
+                "Nothing was added to the flow. This tool writes no code and stages no step: write the code "
+                f"yourself and call flowfile.graph.add_{op.removeprefix('generate_')} with it."
             ),
         },
     )

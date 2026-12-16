@@ -4,37 +4,67 @@
 // without jsdom. Two buckets, both in `localStorage` so state survives
 // Electron app restart / browser close:
 //
-//   1. Per-flow chat trail: `flowfile.ai.chat.v1.{flow_id}` for a real
-//      flow id, `flowfile.ai.chat.v1.unscoped` for entry paths that open
-//      the chat without a flow context. The store's flow_id watcher swaps
-//      buckets on flow switch so the trail stays bound to its conversation.
-//      Bare `PERSISTENCE_KEY` is exported as the versioned prefix so a
-//      future schema bump can orphan a whole generation of entries.
+//   1. Conversation chat trail: `flowfile.ai.chat.v2.{conversationId}`
+//      (defaulting to `"default"`), scoped by base path via `scopedKey`.
+//      One conversation across every page and flow; the suffix leaves room
+//      for multiple conversations later without changing the key shape.
+//      On first load, any legacy per-flow `flowfile.ai.chat.v1.*` buckets
+//      under the same base path are merged in time order, carry duplicates
+//      dropped, capped at `MAX_PERSISTED_MESSAGES`, written to v2, and
+//      removed only once the v2 write succeeds. Where people sign in the key
+//      names the user (`flowfile.ai.chat.v2.user.<name>.default`) and the
+//      user-less buckets are removed, never migrated.
 //   2. Device-wide AI settings: `flowfile.ai.settings.v1` — provider/model
 //      choice, the simple-tier split and the agent behaviour toggles. These
-//      are preferences, not conversation state, so they live in one bucket
-//      regardless of which flow is open. Older builds stored them inside
-//      the per-flow blob; `loadPersistedAiState` still reads those legacy
-//      fields so the store can migrate them once, but `persistAiState` no
-//      longer writes them.
+//      are preferences, not conversation state, so they live in one bucket.
+//      Older builds stored them inside the v1 chat blob; `loadPersistedAiState`
+//      still reads those legacy fields so the store can migrate them once,
+//      but `persistAiState` no longer writes them.
 //
 // `StorageLike` is the injection seam so the vitest suite stays
 // node-only and the same call sites can target an in-memory mock for
 // per-test isolation.
 
 import { scopedKey } from "../../config/basePath";
+import { isSent } from "../features/ai/frame/sentLine";
 import type { ChatMessage } from "./ai-store";
 
-export const PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v1");
+export const DEFAULT_CONVERSATION_ID = "default";
+export const PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v2");
+export const LEGACY_V1_PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v1");
 export const SETTINGS_PERSISTENCE_KEY = "flowfile.ai.settings.v1";
 export const MAX_PERSISTED_MESSAGES = 200;
 
-/** Flow-scoped storage key. `null` flow_id (no flow open) maps to the
- * `unscoped` bucket so chat opened from entry paths without a flow
- * context still has somewhere to land — and round-trips correctly when
- * the user later opens a flow and then comes back. */
-export const chatPersistenceKey = (flowId: number | null): string =>
-  `${PERSISTENCE_KEY}.${flowId === null ? "unscoped" : flowId}`;
+/**
+ * Whose conversation a bucket is: `undefined` on the single-user desktop (the device's own key), the
+ * signed-in user's name where people sign in, `null` while no one is signed in there (nothing kept).
+ */
+export type StorageOwner = string | null | undefined;
+
+/** Conversation-scoped storage key under the active base path, per user where people sign in. */
+export const chatPersistenceKey = (
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: string,
+): string =>
+  owner === undefined
+    ? `${PERSISTENCE_KEY}.${conversationId}`
+    : `${PERSISTENCE_KEY}.user.${encodeURIComponent(owner)}.${conversationId}`;
+
+/** On an install with a sign-in, the buckets kept before chats were per user belong to no one: removed. */
+const removeUserlessBuckets = (store: StorageLike): void => {
+  const v1 = `${LEGACY_V1_PERSISTENCE_KEY}.`;
+  const v2 = `${PERSISTENCE_KEY}.`;
+  const userKeys = `${PERSISTENCE_KEY}.user.`;
+  for (const key of listStorageKeys(store)) {
+    if (key.startsWith(v1) || (key.startsWith(v2) && !key.startsWith(userKeys))) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // best effort
+      }
+    }
+  }
+};
 
 export type PersistedAgentSurface = "agent_complex" | "agent_staged" | "agent_live";
 
@@ -52,12 +82,15 @@ export interface PersistedAiSettings {
   splitModels?: boolean | null;
   simpleProvider?: string | null;
   simpleModel?: string | null;
-  /** User-selected agent surface. `null` → the store default (``agent_live``). */
+  /** User-selected agent surface. `null` → the store default (``agent_staged``). */
   selectedAgentSurface: PersistedAgentSurface | null;
+  /** ``agent_live`` was picked since staging became the default; without it a stored Live is dropped once. */
+  liveChosen?: boolean;
   /** Opt-in verify-completion gate. `null` → off. */
   verifyPlanCompletion: boolean | null;
   /** Simple build output. `null` → the store default (``code``). */
   simpleBuildOutput: PersistedSimpleBuildOutput | null;
+  simpleBuildPreferred?: boolean;
   /** A model picked for one task (keyed by surface, e.g. ``chart``). Absent → the main pick. */
   surfaceModels?: Record<string, SurfaceModel> | null;
   /** The user's choice to send data values to the AI. Absent → on. */
@@ -93,9 +126,7 @@ export const splitLegacySemanticPick = (
 
 export interface PersistedAiState {
   messages: ChatMessage[];
-  /** Conversation-scoped "Continue as agent" acceptance flag, set when the
-   * user clicks the promotion banner's primary button to lock subsequent
-   * sends into agent mode without re-classification. */
+  /** Hide the Auto build notice for this conversation. Every new message is still classified. */
   agentModeAccepted?: boolean | null;
   /** **DEPRECATED** — replaced by the `mode` enum in the runtime store.
    * Read on hydration ONLY for the one-shot migration shim in
@@ -132,10 +163,12 @@ const isAgentSurface = (value: unknown): value is PersistedAgentSurface =>
 const isSimpleBuildOutput = (value: unknown): value is PersistedSimpleBuildOutput =>
   value === "code" || value === "json";
 
-interface StorageLike {
+export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  readonly length?: number;
+  key?(index: number): string | null;
 }
 
 const resolveStorage = (storage?: StorageLike | null): StorageLike | null => {
@@ -162,6 +195,9 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
   // counter, but at least monotonic) so the timeline still has *some*
   // ordering signal. New messages always carry ``createdAt`` (Date.now).
   const createdAt = typeof obj.createdAt === "number" ? obj.createdAt : obj.id;
+  if (obj.askTaskId === null || (typeof obj.askTaskId === "string" && obj.askTaskId)) {
+    return askCard(obj.id, createdAt, obj.askTaskId, obj.error, obj.askShowsQuestion === true);
+  }
   // A pending message means the stream was open at persist time. On
   // hydration the stream is gone, so resurrect it as a non-pending message
   // (with the partial content) rather than a stuck spinner.
@@ -170,9 +206,69 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
     createdAt,
     role: obj.role,
     content: obj.content,
+    ...(typeof obj.wireContent === "string" ? { wireContent: obj.wireContent } : {}),
     pending: false,
     error: typeof obj.error === "string" ? obj.error : null,
+    ...answerFields(obj),
   };
+};
+
+/** An answer card as stored: its task id and nothing of the answer, which is read again by id. */
+const askCard = (
+  id: number,
+  createdAt: number,
+  askTaskId: string | null,
+  error: unknown,
+  showsQuestion?: boolean,
+): ChatMessage => ({
+  id,
+  createdAt,
+  role: "assistant",
+  content: "",
+  pending: false,
+  error: typeof error === "string" ? error : null,
+  askTaskId,
+  ...(showsQuestion ? { askShowsQuestion: true } : {}),
+});
+
+/** Which model answered, what was sent and the AI record of a reply, an agent run's ending with what
+ * became of its change, its answer's step and whether it was taken back, the mark of a question
+ * about the data that went to the agent and of a reply to one asking for a dashboard, kept when they
+ * are well formed. */
+const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
+  const out: Partial<ChatMessage> = {};
+  const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
+  if (by && typeof by === "object") {
+    out.answeredBy = {
+      provider: typeof by.provider === "string" ? by.provider : null,
+      model: typeof by.model === "string" ? by.model : null,
+    };
+  }
+  if (typeof obj.recordId === "string") out.recordId = obj.recordId;
+  if (isSent(obj.sent)) out.sent = obj.sent;
+  if (typeof obj.agentRunAt === "number") out.agentRunAt = obj.agentRunAt;
+  if (typeof obj.agentDiffId === "string") out.agentDiffId = obj.agentDiffId;
+  if (obj.agentChange === "accepted" || obj.agentChange === "rejected") {
+    out.agentChange = obj.agentChange;
+  }
+  if (Number.isInteger(obj.agentAnswerStep)) out.agentAnswerStep = obj.agentAnswerStep as number;
+  if (obj.agentWithdrawn === true) out.agentWithdrawn = true;
+  if (
+    typeof obj.agentFlowId === "number" &&
+    Number.isInteger(obj.agentFlowId) &&
+    obj.agentFlowId > 0
+  ) {
+    out.agentFlowId = obj.agentFlowId;
+  }
+  if (typeof obj.agentFlowName === "string" && obj.agentFlowName.trim().length > 0) {
+    out.agentFlowName = obj.agentFlowName;
+  }
+  if (obj.dataQuestion === true) out.dataQuestion = true;
+  if (obj.dashboardReply === true) out.dashboardReply = true;
+  if (obj.fromValues === true) out.fromValues = true;
+  if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
+  if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
+  return out;
 };
 
 /** Pick the settings fields out of a parsed payload, validating each one.
@@ -188,11 +284,13 @@ const readSettingsFields = (payload: Record<string, unknown>): PersistedAiSettin
     : null,
   verifyPlanCompletion:
     typeof payload.verifyPlanCompletion === "boolean" ? payload.verifyPlanCompletion : null,
+  simpleBuildPreferred: payload.simpleBuildPreferred === true ? true : undefined,
   simpleBuildOutput: isSimpleBuildOutput(payload.simpleBuildOutput)
     ? payload.simpleBuildOutput
     : null,
   surfaceModels: readSurfaceModels(payload.surfaceModels),
   shareData: typeof payload.shareData === "boolean" ? payload.shareData : null,
+  liveChosen: payload.liveChosen === true ? true : undefined,
 });
 
 /** Parse one JSON entry into a plain object, scrubbing a corrupt entry so
@@ -222,14 +320,245 @@ const readJsonObject = (store: StorageLike, key: string): Record<string, unknown
   return parsed as Record<string, unknown>;
 };
 
+/** Enumerate all keys in `store` via the standard `Storage` length/key API. */
+const listStorageKeys = (store: StorageLike): string[] => {
+  if (typeof store.length !== "number" || typeof store.key !== "function") return [];
+  const keys: string[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    try {
+      const k = store.key(i);
+      if (typeof k === "string") keys.push(k);
+    } catch {
+      // Storage enumeration quirks — skip unreadable slot.
+    }
+  }
+  return keys;
+};
+
+/** Stable dedup key for merging legacy v1 buckets without keeping copies carryToFlow / _storedTrail made. */
+const legacyMessageKey = (m: ChatMessage): string => {
+  if (typeof m.askTaskId === "string" && m.askTaskId.length > 0) return `card:${m.askTaskId}`;
+  if (typeof m.agentRunAt === "number") return `run:${m.agentRunAt}`;
+  const kind = m.askTaskId === null ? "failed-ask" : m.role;
+  return `msg:${m.createdAt}:${kind}:${m.content}`;
+};
+
+/** Combine two copies of the same carried message, keeping whichever copy retained richer metadata. */
+const mergeMessageCopy = (kept: ChatMessage, incoming: ChatMessage): ChatMessage => {
+  const merged: ChatMessage = { ...kept };
+  if (merged.wireContent === undefined && incoming.wireContent !== undefined) {
+    merged.wireContent = incoming.wireContent;
+  }
+  if (!merged.answeredBy && incoming.answeredBy) merged.answeredBy = incoming.answeredBy;
+  if (!merged.recordId && incoming.recordId) merged.recordId = incoming.recordId;
+  if (!merged.sent && incoming.sent) merged.sent = incoming.sent;
+  if (!merged.verdict && incoming.verdict) merged.verdict = incoming.verdict;
+  if (!merged.verdictNote && incoming.verdictNote) merged.verdictNote = incoming.verdictNote;
+  if (!merged.agentDiffId && incoming.agentDiffId) merged.agentDiffId = incoming.agentDiffId;
+  if (!merged.agentChange && incoming.agentChange) merged.agentChange = incoming.agentChange;
+  if (merged.agentAnswerStep === undefined && incoming.agentAnswerStep !== undefined) {
+    merged.agentAnswerStep = incoming.agentAnswerStep;
+  }
+  if (!merged.agentWithdrawn && incoming.agentWithdrawn) merged.agentWithdrawn = true;
+  if (merged.agentFlowId === undefined && incoming.agentFlowId !== undefined) {
+    merged.agentFlowId = incoming.agentFlowId;
+  }
+  if (!merged.agentFlowName && incoming.agentFlowName)
+    merged.agentFlowName = incoming.agentFlowName;
+  if (!merged.dataQuestion && incoming.dataQuestion) merged.dataQuestion = true;
+  if (!merged.dashboardReply && incoming.dashboardReply) merged.dashboardReply = true;
+  if (!merged.fromValues && incoming.fromValues) merged.fromValues = true;
+  if (merged.askShowsQuestion && !incoming.askShowsQuestion) delete merged.askShowsQuestion;
+  return merged;
+};
+
+/**
+ * One-time migration from per-flow `flowfile.ai.chat.v1.*` buckets to the single v2 conversation.
+ * Merges every readable v1 bucket in time order, drops copies carry/open made, caps at
+ * `MAX_PERSISTED_MESSAGES`, assigns fresh ids, writes v2 first, and removes the v1 keys only once
+ * the v2 write succeeds. A corrupt v1 bucket is skipped rather than aborting the merge.
+ */
+const migrateLegacyV1Buckets = (store: StorageLike, targetKey: string): PersistedAiState | null => {
+  const prefix = `${LEGACY_V1_PERSISTENCE_KEY}.`;
+  const v1Keys = listStorageKeys(store)
+    .filter((k) => k.startsWith(prefix))
+    .sort((a, b) => {
+      const sa = a.slice(prefix.length);
+      const sb = b.slice(prefix.length);
+      if (sa === "unscoped" && sb !== "unscoped") return -1;
+      if (sb === "unscoped" && sa !== "unscoped") return 1;
+      const na = /^[1-9]\d*$/.test(sa) ? Number(sa) : null;
+      const nb = /^[1-9]\d*$/.test(sb) ? Number(sb) : null;
+      if (na !== null && nb !== null) return na - nb;
+      return sa.localeCompare(sb);
+    });
+  if (v1Keys.length === 0) return null;
+
+  const collected: { msg: ChatMessage; order: number }[] = [];
+  let order = 0;
+  let agentModeAccepted: boolean | null = null;
+  let autoPromote: boolean | null = null;
+  const legacySettings: PersistedAiSettings = {
+    selectedProvider: null,
+    selectedModel: null,
+    splitModels: null,
+    simpleProvider: null,
+    simpleModel: null,
+    selectedAgentSurface: null,
+    verifyPlanCompletion: null,
+    simpleBuildOutput: null,
+    surfaceModels: null,
+    shareData: null,
+  };
+
+  for (const key of v1Keys) {
+    let raw: string | null;
+    try {
+      raw = store.getItem(key);
+    } catch {
+      continue;
+    }
+    if (raw === null) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+    const payload = parsed as Record<string, unknown>;
+
+    if (payload.agentModeAccepted === true) agentModeAccepted = true;
+    else if (payload.agentModeAccepted === false && agentModeAccepted === null) {
+      agentModeAccepted = false;
+    }
+    if (typeof payload.autoPromote === "boolean" && autoPromote === null) {
+      autoPromote = payload.autoPromote;
+    }
+    const fields = readSettingsFields(payload);
+    if (legacySettings.selectedProvider === null && fields.selectedProvider !== null) {
+      legacySettings.selectedProvider = fields.selectedProvider;
+    }
+    if (legacySettings.selectedModel === null && fields.selectedModel !== null) {
+      legacySettings.selectedModel = fields.selectedModel;
+    }
+    if (legacySettings.splitModels === null && fields.splitModels !== null) {
+      legacySettings.splitModels = fields.splitModels;
+    }
+    if (legacySettings.simpleProvider === null && fields.simpleProvider !== null) {
+      legacySettings.simpleProvider = fields.simpleProvider;
+    }
+    if (legacySettings.simpleModel === null && fields.simpleModel !== null) {
+      legacySettings.simpleModel = fields.simpleModel;
+    }
+    if (legacySettings.selectedAgentSurface === null && fields.selectedAgentSurface !== null) {
+      legacySettings.selectedAgentSurface = fields.selectedAgentSurface;
+    }
+    if (legacySettings.verifyPlanCompletion === null && fields.verifyPlanCompletion !== null) {
+      legacySettings.verifyPlanCompletion = fields.verifyPlanCompletion;
+    }
+    if (legacySettings.simpleBuildOutput === null && fields.simpleBuildOutput !== null) {
+      legacySettings.simpleBuildOutput = fields.simpleBuildOutput;
+    }
+
+    const suffix = key.slice(prefix.length);
+    const bucketFlowId = /^[1-9]\d*$/.test(suffix) ? Number(suffix) : null;
+    const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+    for (const rawMsg of rawMessages) {
+      const msg = sanitizeMessage(rawMsg);
+      if (msg === null) continue;
+      if (msg.agentRunAt !== undefined && msg.agentFlowId === undefined && bucketFlowId !== null) {
+        msg.agentFlowId = bucketFlowId;
+        if (!msg.agentFlowName) {
+          const flowSrc = msg.sent?.sources?.find((s) => s.kind === "flow" && s.name);
+          if (flowSrc?.name) msg.agentFlowName = flowSrc.name;
+        }
+      }
+      collected.push({ msg, order });
+      order += 1;
+    }
+  }
+
+  collected.sort((a, b) => a.msg.createdAt - b.msg.createdAt || a.order - b.order);
+
+  const deduped: ChatMessage[] = [];
+  const seen = new Map<string, number>();
+  for (const { msg } of collected) {
+    const k = legacyMessageKey(msg);
+    const existingIdx = seen.get(k);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = mergeMessageCopy(deduped[existingIdx], msg);
+    } else {
+      seen.set(k, deduped.length);
+      deduped.push(msg);
+    }
+  }
+
+  const messages = deduped
+    .slice(-MAX_PERSISTED_MESSAGES)
+    .map((m, idx) =>
+      m.askTaskId === undefined
+        ? { ...m, id: idx + 1 }
+        : askCard(idx + 1, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
+    );
+
+  const toWrite: PersistedAiState = {
+    messages,
+    agentModeAccepted,
+    ...(autoPromote !== null ? { autoPromote } : {}),
+  };
+
+  let written = false;
+  try {
+    store.setItem(targetKey, JSON.stringify(toWrite));
+    written = true;
+  } catch {
+    // Write failed (e.g. quota): keep legacy v1 buckets intact so nothing is lost.
+  }
+
+  if (written) {
+    for (const key of v1Keys) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Best-effort cleanup after v2 is durable.
+      }
+    }
+  }
+
+  return {
+    messages,
+    agentModeAccepted,
+    autoPromote,
+    ...legacySettings,
+  };
+};
+
 export const loadPersistedAiState = (
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): PersistedAiState => {
   const store = resolveStorage(storage);
-  if (!store) return { ...EMPTY_STATE, messages: [] };
+  if (!store || owner === null) return { ...EMPTY_STATE, messages: [] };
+  if (owner !== undefined) removeUserlessBuckets(store);
 
-  const payload = readJsonObject(store, chatPersistenceKey(flowId));
+  const key = chatPersistenceKey(conversationId, owner);
+  let raw: string | null;
+  try {
+    raw = store.getItem(key);
+  } catch {
+    return { ...EMPTY_STATE, messages: [] };
+  }
+  if (raw === null) {
+    if (conversationId === DEFAULT_CONVERSATION_ID && owner === undefined) {
+      const migrated = migrateLegacyV1Buckets(store, key);
+      if (migrated !== null) return migrated;
+    }
+    return { ...EMPTY_STATE, messages: [] };
+  }
+
+  const payload = readJsonObject(store, key);
   if (payload === null) return { ...EMPTY_STATE, messages: [] };
 
   const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
@@ -247,17 +576,24 @@ export const loadPersistedAiState = (
 export const persistAiState = (
   state: PersistedAiState,
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
 
   // Cap before serialization so the JSON payload itself is bounded. Keeps
   // the most recent N messages — chat history is most useful at the tail.
   // Only conversation state is written; the legacy settings fields and the
   // deprecated `autoPromote` drop off the entry on the next save.
   const trimmed: PersistedAiState = {
-    messages: state.messages.slice(-MAX_PERSISTED_MESSAGES),
+    messages: state.messages
+      .slice(-MAX_PERSISTED_MESSAGES)
+      .map((m) =>
+        m.askTaskId === undefined
+          ? { ...m, typedReply: undefined, replyTarget: undefined }
+          : askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
+      ),
     agentModeAccepted: state.agentModeAccepted ?? null,
   };
 
@@ -269,7 +605,7 @@ export const persistAiState = (
   }
 
   try {
-    store.setItem(chatPersistenceKey(flowId), payload);
+    store.setItem(chatPersistenceKey(conversationId, owner), payload);
   } catch {
     // QuotaExceededError or storage disabled — fail silent. The chat
     // continues to work in-memory; the user just loses refresh-survival.
@@ -278,12 +614,13 @@ export const persistAiState = (
 
 export const clearPersistedAiState = (
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
   try {
-    store.removeItem(chatPersistenceKey(flowId));
+    store.removeItem(chatPersistenceKey(conversationId, owner));
   } catch {
     // ignore
   }

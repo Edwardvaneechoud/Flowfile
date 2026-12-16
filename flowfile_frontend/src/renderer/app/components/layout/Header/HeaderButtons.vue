@@ -231,6 +231,7 @@ import AlteryxImportDialog from "../../../features/designer/components/AlteryxIm
 import HubPublishDialog from "../../../features/designer/components/HubPublishDialog.vue";
 import type { HubPublishResult } from "../../../api/hubFlows.api";
 import { useNodeStore } from "../../../stores/column-store";
+import { useAiStore } from "../../../stores/ai-store";
 import { useFlowStore } from "../../../stores/flow-store";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useTutorialStore } from "../../../stores/tutorial-store";
@@ -282,8 +283,10 @@ const handleHubMerged = async () => {
 };
 
 const handleHubPublished = async (result: HubPublishResult) => {
-  if (result.flow_id && result.flow_id !== nodeStore.flow_id) {
+  const previousFlowId = nodeStore.flow_id;
+  if (result.flow_id && result.flow_id !== previousFlowId) {
     const previousPath = flowSettings.value?.path ?? null;
+    if (previousFlowId > 0) useAiStore().rekeyFlow(previousFlowId, result.flow_id);
     nodeStore.setFlowId(result.flow_id);
     emit("refreshFlow");
     projectStore.onSourceChanged();
@@ -473,8 +476,10 @@ const openDialogRef = ref<{
 const handleSaveDialogComplete = async (flowId: number) => {
   modalVisibleForSave.value = false;
   const previousPath = flowSettings.value?.path ?? null;
-  if (flowId && flowId !== nodeStore.flow_id) {
-    // "Save As" produced a new flow identity — switch to it
+  const previousFlowId = nodeStore.flow_id;
+  if (flowId && flowId !== previousFlowId) {
+    // "Save As" produced a new flow identity — rekey AI references and switch to it
+    if (previousFlowId > 0) useAiStore().rekeyFlow(previousFlowId, flowId);
     nodeStore.setFlowId(flowId);
     emit("refreshFlow");
   } else {

@@ -123,6 +123,8 @@ def _sample_on_read(backend: ComputeBackend, ref: ResultRef, n: int) -> Callable
             table = _arrow_table(backend.sample(ref, n))
         return table
 
+    # lets a caller that must not reach the backend tell whether the rows are in memory yet
+    read.is_loaded = lambda: table is not None
     return read
 
 
@@ -137,6 +139,8 @@ ExternalTaskHandle = (
 
 # Fields the layout and group routes own, plus the server-stamped owner: a settings drawer never edits them.
 SETTINGS_FINGERPRINT_EXCLUDE = frozenset({"pos_x", "pos_y", "group_id", "user_id"})
+# What a node does, the same in every session: no flow id, layout, group, owner or description.
+SETTINGS_DIGEST_EXCLUDE = frozenset({"flow_id", "pos_x", "pos_y", "group_id", "user_id", "description"})
 
 
 def kernel_block_reason(node: "FlowNode", include_self: bool) -> str | None:
@@ -2715,10 +2719,22 @@ class FlowNode:
         Layout, group membership and the owner are left out (``SETTINGS_FINGERPRINT_EXCLUDE``): a drag
         or a group move while the drawer is open is not a conflict. ``None`` for a node without settings.
         """
+        digest = self._settings_hash(SETTINGS_FINGERPRINT_EXCLUDE)
+        return digest[:16] if digest is not None else None
+
+    def settings_digest(self) -> str | None:
+        """A digest of what the node does, comparable across sessions: its settings without the flow id, position,
+        group, owner or description (``SETTINGS_DIGEST_EXCLUDE``). An AI change stages it for each node it modifies
+        or deletes, and accepting the change refuses a node whose digest moved since. ``None`` without settings.
+        """
+        return self._settings_hash(SETTINGS_DIGEST_EXCLUDE)
+
+    def _settings_hash(self, exclude: frozenset[str]) -> str | None:
+        """The sha256 of the settings' JSON without ``exclude``; ``None`` for a node without settings."""
         settings = self.setting_input
         if settings is None or not hasattr(settings, "model_dump_json"):
             return None
-        return hashlib.sha256(settings.model_dump_json(exclude=SETTINGS_FINGERPRINT_EXCLUDE).encode()).hexdigest()[:16]
+        return hashlib.sha256(settings.model_dump_json(exclude=exclude).encode()).hexdigest()
 
     def get_node_data(
         self,

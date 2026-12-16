@@ -7,7 +7,8 @@ until the user explicitly calls ``/local-model/install`` then
 matching the "install only when wanted" contract.
 
 The server is a single shared process (not per-user); install / start / stop
-are global. Chat + one-shot generation route through
+are global, so where sharing is on only an administrator may call them (403).
+Chat + one-shot generation route through
 :class:`~flowfile_core.ai.providers.local.LocalProvider` directly (the local
 model isn't a BYOK provider, so it never touches ``get_configured_provider``).
 """
@@ -28,10 +29,17 @@ from flowfile_core.ai.streaming import (
     make_streaming_response,
 )
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.auth.sharing import require_admin_when_shared
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+def _require_change(current_user=Depends(get_current_active_user)):
+    return require_admin_when_shared(
+        current_user, "On a shared server only an administrator can change the on-device model."
+    )
 
 
 @router.get("/local-model/status", tags=["ai"])
@@ -43,7 +51,7 @@ def local_model_status(current_user=Depends(get_current_active_user)) -> dict:
 @router.post("/local-model/install", tags=["ai"])
 async def local_model_install(
     model_id: str | None = None,
-    current_user=Depends(get_current_active_user),
+    current_user=Depends(_require_change),
 ):
     """Download + install the shared binary and one catalog model, streaming SSE.
 
@@ -101,7 +109,7 @@ class LocalSelectRequest(BaseModel):
 @router.post("/local-model/select", tags=["ai"])
 async def local_model_select(
     body: LocalSelectRequest,
-    current_user=Depends(get_current_active_user),
+    current_user=Depends(_require_change),
 ) -> dict:
     """Make an already-installed model the active one (recycles a running
     server onto it). 409 if the model isn't installed yet."""
@@ -121,7 +129,7 @@ class LocalCtxSizeRequest(BaseModel):
 @router.post("/local-model/ctx-size", tags=["ai"])
 async def local_model_set_ctx_size(
     body: LocalCtxSizeRequest,
-    current_user=Depends(get_current_active_user),
+    current_user=Depends(_require_change),
 ) -> dict:
     """Set the llama-server context window (clamped to the allowed range). If a
     server is running, it's stopped so the next use boots with the new size."""
@@ -132,7 +140,7 @@ async def local_model_set_ctx_size(
 
 
 @router.post("/local-model/start", tags=["ai"])
-async def local_model_start(current_user=Depends(get_current_active_user)) -> dict:
+async def local_model_start(current_user=Depends(_require_change)) -> dict:
     """Boot the selected model's server (idempotent). Returns the updated status."""
     try:
         await asyncio.to_thread(manager.ensure_running)
@@ -146,7 +154,7 @@ async def local_model_start(current_user=Depends(get_current_active_user)) -> di
 
 
 @router.post("/local-model/stop", tags=["ai"])
-async def local_model_stop(current_user=Depends(get_current_active_user)) -> dict:
+async def local_model_stop(current_user=Depends(_require_change)) -> dict:
     """Stop the local server (idempotent). Returns the updated status."""
     await asyncio.to_thread(manager.stop)
     return manager.status()
@@ -155,7 +163,7 @@ async def local_model_stop(current_user=Depends(get_current_active_user)) -> dic
 @router.delete("/local-model", tags=["ai"])
 async def local_model_delete(
     model_id: str | None = None,
-    current_user=Depends(get_current_active_user),
+    current_user=Depends(_require_change),
 ) -> dict:
     """Remove one model's GGUF (``model_id`` query param) or, when omitted, the
     whole runtime (binary + every model)."""

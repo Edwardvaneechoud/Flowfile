@@ -1,4 +1,5 @@
 import { mkdirSync } from "fs";
+import { createServer, type AddressInfo } from "net";
 import { join } from "path";
 import { expect, test, type Page } from "@playwright/test";
 import { API_URL, BASE_URL, authHeaders, getAuthToken } from "./helpers/api";
@@ -6,8 +7,8 @@ import { login } from "./helpers/canvas";
 import { seedCharts, type SeededCharts } from "./helpers/charts";
 
 // The chart builder's AI prompt bar (`ChartPromptBar.vue`) in the real builder with live data
-// from the worker. `/ai/providers` and `/ai/generate_chart` are stubbed, except in the one test
-// that sends a real request to core. Without a worker the builder cannot load the table's
+// from the worker. `/ai/providers` and `/ai/generate_chart` are stubbed, except in the two tests
+// that send a real request to core. Without a worker the builder cannot load the table's
 // columns, so the tests skip (they do not pass).
 //
 // CHART_AI_SCREENS=<dir> also writes the screenshots of the bar's states into that folder.
@@ -113,6 +114,25 @@ const getViz = async (request: Parameters<typeof getAuthToken>[0], token: string
 const shelf = (fields: { fid: string; aggName?: string }[]) =>
   fields.map((f) => (f.aggName ? `${f.aggName}(${f.fid})` : f.fid));
 
+/** Core's own OpenAI row in `/ai/providers`: its status and its saved credential, if any. */
+const savedOpenAi = async (request: Parameters<typeof getAuthToken>[0], token: string) => {
+  const response = await request.get(`${API_URL}/ai/providers`, { headers: authHeaders(token) });
+  expect(response.ok(), await response.text()).toBe(true);
+  type Provider = { provider: string; status: string; credential: unknown };
+  return ((await response.json()) as Provider[]).find((p) => p.provider === "openai");
+};
+
+/** A local port that was free a moment ago and has nothing listening on it now. */
+const closedPort = () =>
+  new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo;
+      server.close(() => resolve(port));
+    });
+  });
+
 test.describe("Chart builder AI prompt", () => {
   test.describe.configure({ mode: "serial" });
 
@@ -169,7 +189,7 @@ test.describe("Chart builder AI prompt", () => {
     const input = page.getByTestId("chart-prompt-input");
     await expect(input).toHaveAttribute("placeholder", "Describe a chart");
     await expect(page.getByTestId("chart-prompt-sends")).toHaveText(
-      "The AI sees the column names and types, summary statistics and some of the values.",
+      "The AI sees column names and types, statistics and some values.",
     );
 
     await generate(page, "revenue by region");
@@ -351,22 +371,28 @@ test.describe("Chart builder AI prompt", () => {
     await expect(page.getByTestId("chart-prompt-bar")).toHaveCount(0);
   });
 
-  test("the real route's answer without a reachable provider is shown and changes nothing", async ({
+  test("the real route's refusal without a provider says AI is not set up and changes nothing", async ({
     page,
+    request,
   }) => {
+    const openai = await savedOpenAi(request, token);
+    test.skip(
+      openai?.status !== "unconfigured",
+      "this core has OpenAI set up, so the route answers",
+    );
     // Only the provider list is stubbed, so the bar shows; the request goes to the real core.
     await stubProviders(page, true);
     await openNewChart(page, token, seeded.tableId);
     const response = page.waitForResponse(/\/ai\/generate_chart(\?|$)/, { timeout: 120000 });
     await generate(page, "revenue by region");
-    const body = await (await response).json();
-    expect(body).toMatchObject({ degraded: true, reason: "provider_error", chart: null });
+    const refused = await response;
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).detail).toMatchObject({ code: "AI_NOT_SET_UP" });
 
-    const message = page.getByTestId("chart-prompt-message");
-    await expect(message).toContainText(
-      "The AI provider could not be reached or returned an error",
-    );
-    await expect(message).toContainText("Check it under Settings → AI and try again.");
+    const notice = page.getByTestId("chart-prompt-not-set-up");
+    await expect(notice).toContainText("AI is not set up yet.");
+    await expect(notice.getByTestId("ai-not-set-up-settings")).toBeVisible();
+    await expect(page.getByTestId("chart-prompt-message")).toHaveCount(0);
     await expect(page.getByTestId("chart-prompt-input")).toHaveAttribute(
       "placeholder",
       "Describe a chart",
@@ -375,7 +401,53 @@ test.describe("Chart builder AI prompt", () => {
       mkdirSync(SCREENS, { recursive: true });
       await page
         .locator(".el-dialog")
-        .screenshot({ path: join(SCREENS, "real-route-provider-error-light-1440.png") });
+        .screenshot({ path: join(SCREENS, "real-route-not-set-up-light-1440.png") });
+    }
+  });
+
+  test("the real route's answer from a provider nothing listens for is shown and changes nothing", async ({
+    page,
+    request,
+  }) => {
+    const headers = authHeaders(token);
+    const openai = await savedOpenAi(request, token);
+    test.skip(
+      openai?.credential != null,
+      "this core has an OpenAI provider saved; it would be replaced",
+    );
+    const saved = await request.post(`${API_URL}/ai/providers/openai`, {
+      headers,
+      data: {
+        api_key: "sk-unreachable",
+        api_base: `http://127.0.0.1:${await closedPort()}/v1`,
+        default_model: "gpt-test",
+      },
+    });
+    expect(saved.ok(), await saved.text()).toBe(true);
+    try {
+      await openNewChart(page, token, seeded.tableId);
+      const response = page.waitForResponse(/\/ai\/generate_chart(\?|$)/, { timeout: 120000 });
+      await generate(page, "revenue by region");
+      const body = await (await response).json();
+      expect(body).toMatchObject({ degraded: true, reason: "provider_error", chart: null });
+
+      const message = page.getByTestId("chart-prompt-message");
+      await expect(message).toContainText(
+        "The AI provider could not be reached or returned an error",
+      );
+      await expect(message).toContainText("Check it in Settings → AI.");
+      await expect(page.getByTestId("chart-prompt-input")).toHaveAttribute(
+        "placeholder",
+        "Describe a chart",
+      );
+      if (SCREENS) {
+        mkdirSync(SCREENS, { recursive: true });
+        await page
+          .locator(".el-dialog")
+          .screenshot({ path: join(SCREENS, "real-route-provider-error-light-1440.png") });
+      }
+    } finally {
+      await request.delete(`${API_URL}/ai/providers/openai`, { headers });
     }
   });
 

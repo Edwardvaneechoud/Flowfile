@@ -34,7 +34,7 @@
           />
         </el-select>
         <p v-if="isUnconfigured(pick?.provider ?? null)" class="task-model__warn">
-          This provider has no API key, so these calls will fail.
+          Not set up, so this task uses the main model until it is.
         </p>
         <template v-if="pick">
           <label class="task-model__label" :for="`task-model-model-${surface}`">Model</label>
@@ -66,7 +66,7 @@ const props = defineProps<{ surface: string; label: string }>();
 
 const router = useRouter();
 const {
-  aiStore,
+  aiSettings,
   providerOptions,
   isUnconfigured,
   ownPick,
@@ -78,9 +78,7 @@ const {
 const open = ref(false);
 
 const pick = computed(() => ownPick(props.surface));
-const line = computed(() =>
-  !aiStore.aiDisabled && aiStore.hasConfiguredProvider ? describe(props.surface) : null,
-);
+const line = computed(() => (aiSettings.aiUsable ? describe(props.surface) : null));
 
 function openSettings() {
   open.value = false;
@@ -88,7 +86,7 @@ function openSettings() {
 }
 
 onMounted(() => {
-  if (!aiStore.providers.length && !aiStore.providersLoading) void aiStore.loadProviders();
+  void aiSettings.ensureLoaded();
 });
 </script>
 

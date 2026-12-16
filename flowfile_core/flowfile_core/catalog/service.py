@@ -1773,6 +1773,15 @@ class CatalogService:
             query, name, owner_id, namespace_id, description, used_tables, accessible_table_ids=accessible
         )
 
+    def sql_query_flow_data(
+        self, query: str, name: str, namespace_id: int | None = None, used_tables: list[str] | None = None
+    ) -> dict:
+        """The flow :meth:`save_sql_query_as_flow` saves, built and not saved, so no namespace need be writable."""
+        accessible = self.access.accessible_ids("catalog_table") if self._restricted else None
+        return self._sql.sql_query_flow_data(
+            query, name, namespace_id, used_tables=used_tables, accessible_table_ids=accessible
+        )
+
     # Visualizations
 
     def list_visualizations_for_table(self, table_id: int, user_id: int | None = None) -> list[VisualizationOut]:

@@ -232,7 +232,7 @@ def test_update_diff_action_round_trip(local_user_id: int) -> None:
     row = record_event(_make_event(local_user_id, diff_action=None))
     assert row.diff_action is None
 
-    updated = update_diff_action(row.id, "accepted")
+    updated = update_diff_action(row.id, "accepted", user_id=local_user_id)
     assert updated is not None
     assert updated.diff_action == "accepted"
 
@@ -241,7 +241,7 @@ def test_update_diff_action_round_trip(local_user_id: int) -> None:
 
 
 def test_update_diff_action_missing_id(local_user_id: int) -> None:
-    assert update_diff_action(999_999, "accepted") is None
+    assert update_diff_action(999_999, "accepted", user_id=local_user_id) is None
 
 
 # ---------- metrics ----------

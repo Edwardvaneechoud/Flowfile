@@ -379,6 +379,9 @@ def create_directory(new_directory: input_schema.NewDirectory, current_user=Depe
 def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_current_active_user)) -> int:
     """Registers a new flow session with the application for the current user.
 
+    The settings ``/flow_settings`` keeps server-owned start from their defaults here, whatever was posted; only the
+    name, path and save location are taken (the paths checked on a server).
+
     Args:
         flow_data: The `FlowSettings` for the new flow.
 
@@ -386,6 +389,14 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
         The ID of the newly registered flow.
     """
     user_id = current_user.id if current_user else None
+    fields = schemas.FlowSettings.model_fields
+    flow_data = flow_data.model_copy(
+        update={
+            name: fields[name].get_default(call_default_factory=True)
+            for name in _SERVER_OWNED_FLOW_SETTINGS
+            if name not in ("name", "path", "save_location")
+        }
+    )
     if is_server_mode():
         for path in {flow_data.path, flow_data.save_location} - {None, ""}:
             workspace.checked_flow_path(path, user_id)
