@@ -12,7 +12,7 @@ The AI integration is organised in five layers: **routes** translate HTTP into P
 flowfile_core/flowfile_core/ai/
 ├── routes.py                     # Aggregates all sub-routers; flag gate; GET /ai/data_policy
 ├── feature_flag.py               # FEATURE_FLAG_AI dependency, send_data_allowed()
-├── admin_routes.py               # POST /system/feature_flags/ai
+├── admin_routes.py               # POST /system/feature_flags/ai, a server's AI policy and activity
 │
 ├── call.py                       # resolve, ask_model, ask_json, stream_model; AiNotSetUp (409)
 ├── data_rule.py                  # may_send_values, withheld_for, kept_columns, settings_without_values
@@ -189,6 +189,18 @@ Every AI place — the `KINDS` in `ai/record.py`, from the assistant's ask to th
 
 Nothing calls a provider any other way, and the only call into litellm stays in `providers/_litellm_base.py`, imported lazily.
 
+### A server's provider and policy: `ai/policy.py`, `ai/byok.py`
+
+Only where `sharing_enabled()`. A desktop has neither, and `policy.effective()` answers `None` there.
+
+- **A provider for everyone.** `ai_provider_credentials.for_everyone` (migration 051) marks a row an administrator offers to everyone; only an administrator sets it (`POST /ai/providers/{name}`, a 422 otherwise) and it counts only while its owner is one (`credentials.server_credential`). `byok.server_provider(db, name)` is what the server offers: what its extension answers (`ai_provider`), else that row. `get_configured_provider` takes the person's own row when it has a key (any row for Ollama) and the policy lets personal keys be used, else the server's provider whole (key, address, default model, models), else the environment variable. The key stays encrypted under the administrator who saved it, and `GET /ai/providers` answers `status: "server"` with the provider's `default_model` and `served_models`, never the key or the address.
+- **The policy.** `AiPolicy` is `providers` (`None` for any; `local` is the on-device model), `models` per provider (an empty list for any), `personal_keys`, `send_values` and `groups` (`None` for everyone). `policy.effective()` is the one the server's extension answers (`ai_policy`), else the one row of `ai_server_policy`, kept two seconds per process, else one that narrows nothing; an extension's answer core cannot read lets no provider answer and sends no values.
+- **What holds a request to it.** `policy.require_ai_allowed` (who may use AI: a dependency on every AI and assistant router beside `require_ai_enabled`, a 403 with one sentence; `/ai/health`, `/ai/data_policy` and `/ai/policy` stay outside it), `call.resolve` (a named provider or model the policy does not allow is a 403 with `policy.refusal`'s sentence, a provider it does not allow is skipped when none is named, and an unnamed model outside a listed set becomes the first listed, `policy.model_for`; models compare without the provider's litellm prefix), `byok.own_credential` (personal keys) and `feature_flag.send_data_allowed` (`policy.sends_values()` after the environment switch, so every caller of the data rule follows it). No refusal is a 401, which the browser reads as an expired session. An administrator is held to the providers, models and data rule and is never refused AI as a whole or a key of their own.
+- **Routes.** `GET /ai/policy` answers what applies to the caller (also for a person the policy leaves out); `GET`/`PUT /system/ai_policy` are the administrator's (`admin_routes.py`; the `PUT` is a 409 off a server and when the extension sets the policy); `GET /system/ai_activity` lists every person's AI requests through `record.activity`: who, when, kind, provider, model, outcome, the level sent, tokens, and each source's name and column counts, never `request_json`, a sentence or a row. A person's own record stays readable only by them.
+- **The hooks.** `ai_policy()` and `ai_provider(name)` in `shared/server_extension.py::HOOKS`, with `ai_policy_set_by` as the words that say who sets it. Neither is stored, and the key of an answered provider is returned by no route.
+
+Tests: `tests/sharing/test_sharing_ai_policy.py`, which also sends a Manual Input value and a filter literal through chat, the agent and Simple build with the policy's data switch off.
+
 ### The data rule: `ai/data_rule.py`
 
 The one place that decides whether data values go to a model and which columns are kept back.
@@ -308,6 +320,9 @@ So every AI endpoint inherits the gate without per-route boilerplate. The Mutabl
 | `/ai/providers/{name}` | DELETE | — | `204` | `byok_routes.py` |
 | `/ai/providers/{name}/test` | POST | — | `ProviderTestResult` | `byok_routes.py` |
 | `/system/feature_flags/ai` | POST/GET | `FeatureFlagState` | `FeatureFlagState` | `admin_routes.py` |
+| `/system/ai_policy` | GET/PUT | `AiPolicy` | `PolicyState` | `admin_routes.py` |
+| `/system/ai_activity` | GET | `limit`, `before` | `ActivityOut` | `admin_routes.py` |
+| `/ai/policy` | GET | — | `MyPolicy` | `policy_routes.py` |
 | `/ai/data_policy` | GET | — | `{send_data_allowed}` | `routes.py` |
 | `/ai/records` | GET | — | `RecordsOut` | `record_routes.py` |
 | `/ai/records/{id}` | GET | — | `RecordOut` | `record_routes.py` |

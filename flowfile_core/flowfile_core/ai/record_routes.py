@@ -15,9 +15,10 @@ from pydantic import BaseModel, Field, field_validator
 
 from flowfile_core.ai import record
 from flowfile_core.ai.feature_flag import require_ai_enabled
+from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.auth.jwt import get_current_active_user
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai_allowed)])
 
 LISTED_KINDS: tuple[str, ...] = ("ask", "profile", "agent", "simple_build", "paste_flow", "fix_run")
 """What ``GET /ai/records`` lists: answers, profiles and the places that change a flow."""

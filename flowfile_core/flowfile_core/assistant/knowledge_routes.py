@@ -32,6 +32,7 @@ from flowfile_core.ai import call, record
 from flowfile_core.ai.data_rule import withheld_for
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.place_record import write_after
+from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.assistant import knowledge, tasks
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.catalog.access import AccessResolver
@@ -41,7 +42,7 @@ from flowfile_core.routes.catalog import handle_catalog_exceptions
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai_allowed)])
 
 
 class JoinOut(BaseModel):

@@ -454,6 +454,57 @@ def read(owner_id: int, record_uuid: str) -> dict[str, Any] | None:
         }
 
 
+def activity_line(row: AssistantTask, username: str | None) -> dict[str, Any]:
+    """One request as an administrator reads it: who, when, where, which model, how it ended, the tokens, the level
+    sent and each source by name with how much of it went. Never the person's words, an answer or a row."""
+    state = _loaded(row.state_json)
+    sent, usage = state.get("sent") or {}, state.get("usage") or {}
+    return {
+        "id": row.task_uuid,
+        "at": row.created_at.isoformat() if row.created_at else None,
+        "user_id": row.owner_id,
+        "username": username,
+        "kind": row.kind,
+        "provider": row.provider,
+        "model": row.model,
+        "status": status_of(row)[0],
+        "outcome": row.outcome,
+        "level": sent.get("level"),
+        "on_device": bool(sent.get("on_device")),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+        "calls": int(usage.get("calls") or 0),
+        "sources": [
+            {
+                "name": source.get("name"),
+                "kind": source.get("kind"),
+                "columns": source.get("columns"),
+                "rows_sampled": source.get("rows_sampled"),
+                "columns_kept_back": source.get("columns_kept_back"),
+            }
+            for source in sent.get("sources") or []
+            if isinstance(source, dict)
+        ],
+    }
+
+
+def activity(limit: int = LISTED, before: str | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """Every person's unexpired requests, newest first, at most ``limit``, each as :func:`activity_line` reads it,
+    and whether older ones exist; with ``before`` (a row's uuid) only the rows older than that row. For an
+    administrator's read of a server; the caller checks who asks."""
+    from flowfile_core.database.models import User
+
+    with get_db_context() as db:
+        query = db.query(AssistantTask, User.username).outerjoin(User, User.id == AssistantTask.owner_id)
+        query = query.filter(AssistantTask.expires_at > _now())
+        if before is not None:
+            edge = db.query(AssistantTask.id).filter(AssistantTask.task_uuid == before).scalar()
+            if edge is None:
+                return [], False
+            query = query.filter(AssistantTask.id < edge)
+        rows = query.order_by(AssistantTask.id.desc()).limit(limit + 1).all()
+        return [activity_line(row, username) for row, username in rows[:limit]], len(rows) > limit
+
+
 def _sweep_due() -> bool:
     """Whether an hour has passed since the last sweep; claims the next one when it has."""
     global _last_sweep

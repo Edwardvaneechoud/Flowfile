@@ -33,6 +33,7 @@ from flowfile_core.ai.call import resolve
 from flowfile_core.ai.chart_routes import _readable_table
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.local_model import oneshot
+from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
 from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
 from flowfile_core.auth.jwt import get_current_active_user
@@ -44,7 +45,7 @@ from flowfile_core.flowfile.manage.io_flowfile import (
 )
 from flowfile_core.schemas import schemas
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai_allowed)])
 
 
 class StartedOut(BaseModel):

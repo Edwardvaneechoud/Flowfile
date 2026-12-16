@@ -12,7 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from flowfile_core.ai.byok import detect_env_fallback, get_configured_provider
+from flowfile_core.ai import policy
+from flowfile_core.ai.byok import detect_env_fallback, get_configured_provider, server_provider, uses_own
 from flowfile_core.ai.credentials import (
     ProviderCredentialInput,
     ProviderCredentialPublic,
@@ -53,20 +54,27 @@ def get_providers(
 
     Each entry carries class-level metadata (default model, surface map,
     capability flags) plus a ``status`` of ``configured`` (row + key, or
-    Ollama row), ``env_fallback`` (no row but a recognised env var is set),
-    or ``unconfigured`` (neither). The credential snapshot is included
-    when a row exists.
+    Ollama row), ``server`` (no key of the caller's own answers, and the
+    server offers the provider to everyone), ``env_fallback`` (a recognised
+    env var is set), or ``unconfigured`` (none of them). The credential
+    snapshot is included when a row exists. ``allowed`` and
+    ``allowed_models`` say what the server's AI policy lets the provider
+    answer with (any model when the list is empty). For ``server`` the
+    ``default_model`` and ``served_models`` are those of the provider the
+    server offers, never its key or address.
     """
     user_creds = {c.provider: c for c in list_provider_credentials(db, current_user.id)}
+    own_keys = policy.personal_keys(current_user, db)
     items: list[ProviderListItem] = []
     for name in list_supported_providers():
         cls = PROVIDERS[name]
         cred = user_creds.get(name)
-        if cred is not None and (cred.api_key_secret_id is not None or name == "ollama"):
+        served = None
+        if own_keys and uses_own(cred, name):
             status = "configured"
-        elif cred is not None and cred.api_key_secret_id is None and detect_env_fallback(name):
-            status = "env_fallback"
-        elif cred is None and detect_env_fallback(name):
+        elif (served := server_provider(db, name, with_key=False)) is not None:
+            status = "server"
+        elif detect_env_fallback(name):
             status = "env_fallback"
         else:
             status = "unconfigured"
@@ -75,10 +83,13 @@ def get_providers(
                 provider=name,
                 supports_tools=cls.supports_tools,
                 supports_streaming=cls.supports_streaming,
-                default_model=cls.default_model,
+                default_model=(served.default_model if served else None) or cls.default_model,
                 surfaces=dict(cls.surface_models),
                 status=status,
                 credential=to_public(cred) if cred is not None else None,
+                allowed=policy.provider_allowed(name, db),
+                allowed_models=policy.allowed_models(name, db),
+                served_models=list(served.models) if served else [],
             )
         )
     return items
@@ -98,9 +109,24 @@ def upsert_provider(
     this handler doesn't need to re-check.
 
     Where sharing is on, only an administrator sets an ``api_base`` (422
-    otherwise), and it must not resolve to a link-local or metadata address.
+    otherwise), and it must not resolve to a link-local or metadata address;
+    only an administrator sets ``for_everyone`` (422 otherwise), which offers
+    the row to every person on the server who has no key of their own; and a
+    person whose own key the server's policy leaves unused is refused (403).
+    Off a server ``for_everyone`` is ignored.
     """
     _ensure_known_provider(name)
+    if not policy.personal_keys(current_user, db):
+        raise HTTPException(status_code=403, detail=policy.PERSONAL_KEYS_OFF)
+    if payload.for_everyone is not None:
+        if not sharing_enabled():
+            payload = payload.model_copy(update={"for_everyone": None})
+        else:
+            require_admin_when_shared(
+                current_user,
+                "On a shared server only an administrator can offer a provider to everyone.",
+                status_code=422,
+            )
     if payload.api_base and sharing_enabled():
         require_admin_when_shared(
             current_user, "On a shared server only an administrator can set a provider's address.", status_code=422
@@ -142,6 +168,9 @@ async def test_provider(
     fetch errors specially.
     """
     _ensure_known_provider(name)
+    not_allowed = policy.refusal(name, None, db)
+    if not_allowed is not None:
+        return ProviderTestResult(ok=False, error=not_allowed)
     try:
         provider = get_configured_provider(db, current_user.id, name)
     except UnknownProviderError as exc:
