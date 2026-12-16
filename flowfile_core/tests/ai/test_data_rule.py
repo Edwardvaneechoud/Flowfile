@@ -637,6 +637,14 @@ def test_with_values_off_a_double_slash_comment_and_dollar_quoted_text_stay_out(
     assert "CANARY" not in database and database.count("<value>") == 3
 
 
+def test_an_unclosed_dollar_quote_masks_the_rest_of_a_database_query() -> None:
+    query = "select a, $t$UNCLOSEDCANARY Jane from t where id = 3"
+    assert data_rule.mask_code(query, "database") == "select a, <value>"
+    # Each unclosed opener used to rescan to the end, so this took seconds.
+    many = "select " + " ".join(f"$t{i}$" for i in range(20_000))
+    assert data_rule.mask_code(many, "database") == "select <value>"
+
+
 def test_a_kept_column_with_an_everyday_name_leaves_the_settings_keys_alone() -> None:
     settings = {"columns": [{"name": "name", "data_type": "String"}, {"name": "region", "data_type": "String"}]}
     assert data_rule.without_names(settings, {"name"}) == {

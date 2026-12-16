@@ -103,7 +103,7 @@ _SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
 _SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 _SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
 _DATABASE_LITERAL = re.compile(
-    rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?\$(?P=tag)\$|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
+    rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
 )
 _PYTHON_LITERAL = re.compile(
     r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
