@@ -24,7 +24,6 @@ import {
   type ProfileBody,
 } from "../api/assistant.api";
 import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClient";
-import authService from "../services/auth.service";
 import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
 import { isSent, itemName } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
@@ -1753,13 +1752,13 @@ export const useAiStore = defineStore("ai", () => {
 
   /** "What's in this table?" from the chat: the profile's card in the trail, without the router. */
   const profileFromChat = async (source: Pick<ProfileBody, "file" | "table_id">): Promise<void> => {
-    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
+    if (streamingState.value === "streaming") return;
     await _profileCard(source, { showsQuestion: true });
   };
 
   /** A question a profile suggests, asked over that profile's own source, without the router. */
   const askFromCard = async (body: AskBody): Promise<boolean> => {
-    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return false;
+    if (streamingState.value === "streaming") return false;
     if (tooLong(body.question, ASK_QUESTION_MAX, "data question")) return false;
     let sent = false;
     const start = async (): Promise<{ id: string }> => {
@@ -1822,7 +1821,7 @@ export const useAiStore = defineStore("ai", () => {
    * without the router.
    */
   const answerFromTables = async (messageId: number, flowId: number | null): Promise<void> => {
-    if (!authService.isInDesktopMode() || streamingState.value === "streaming") return;
+    if (streamingState.value === "streaming") return;
     const { provider, model, send_values } = settings.requestFor("assistant_ask");
     const question = _tablesQuestion(messageId);
     if (provider === null || !question || tooLong(question, ASK_QUESTION_MAX, "data question"))
@@ -1863,7 +1862,6 @@ export const useAiStore = defineStore("ai", () => {
 
   /** An earlier answer from History, put in the trail as its last message and read by id. */
   const showAnswer = (taskId: string): void => {
-    if (!authService.isInDesktopMode()) return;
     messages.value.push(_shownCard(taskId));
     void readAskAgain(taskId);
   };
@@ -1974,12 +1972,9 @@ export const useAiStore = defineStore("ai", () => {
     // chat trail while the classifier round-trip is in flight (~800 ms
     // p50 / ~1500 ms p95). Without optimistic push the user sees their
     // input vanish during the routing await — feels like a UI glitch.
-    // The router is asked only where its answer can change what happens: an ask, or the agent.
     const hasFlow = contextFlowId.value !== null;
     const agentPossible = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
-    const wantsClassification =
-      (mode.value === "auto" || mode.value === "chat") &&
-      (authService.isInDesktopMode() || agentPossible);
+    const wantsClassification = mode.value === "auto" || mode.value === "chat";
     // The routing question runs on its own task's model (Settings, AI), else the main pick.
     const routePick = settings.requestFor("intent_classifier");
     const classifierHistory: RouteHistoryEntry[] = wantsClassification
@@ -2036,7 +2031,7 @@ export const useAiStore = defineStore("ai", () => {
             page: page.value,
             selected_nodes: contextNodeIds.value.length,
             // where steps can be added a data question adds them, so no card reads the output
-            ...(hasFlow && noSources.value && authService.isInDesktopMode() && !agentPossible
+            ...(hasFlow && noSources.value && !agentPossible
               ? { flow_output_available: true }
               : {}),
             ...(hasFlow ? { steps_addable: agentPossible && noSources.value } : {}),
@@ -2062,7 +2057,6 @@ export const useAiStore = defineStore("ai", () => {
       // A failed classifier cannot tell whether ordinary chat would drop an attachment.
       if (
         (result === null || (result.kind === "chat" && result.confidence === 0)) &&
-        authService.isInDesktopMode() &&
         (asks.files.length || asks.pickedTables.length)
       ) {
         if (await _askFromChat(text, { follow: false, profile: false, previous })) return;
@@ -2075,7 +2069,7 @@ export const useAiStore = defineStore("ai", () => {
           await _dispatchPromotedAgent(text, result.reason, { follow });
           return;
         }
-        if (!hasFlow && authService.isInDesktopMode()) {
+        if (!hasFlow) {
           if (!designerFlowOpen && !settings.isLocalSelected) {
             await _dispatchNewFlowAgent(text, result.reason, {
               follow: result.follow,
@@ -2106,8 +2100,7 @@ export const useAiStore = defineStore("ai", () => {
         await _dispatchPromotedAgent(text, DATA_QUESTION_REASON, { dataQuestion: true });
         return;
       }
-      // Core answers asks on a desktop only.
-      if (result?.verdict === "ask" && authService.isInDesktopMode()) {
+      if (result?.verdict === "ask") {
         const answered = await _routedCard(text, {
           follow: result.follow,
           profile: result.profile,
@@ -2212,8 +2205,7 @@ export const useAiStore = defineStore("ai", () => {
       mode.value === "auto" &&
       designerFlowId.value === null &&
       contextFlowId.value === null &&
-      !settings.isLocalSelected &&
-      authService.isInDesktopMode(),
+      !settings.isLocalSelected,
   );
 
   /** "Do this in the flow" under a reply the chat wrote for a typed message: that message goes to the

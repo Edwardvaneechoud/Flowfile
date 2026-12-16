@@ -15,7 +15,6 @@ import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
-import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
 import AiAgentRun from "./AiAgentRun.vue";
@@ -46,9 +45,6 @@ defineSlots<{
   // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
 }>();
-
-// History shows on a desktop, where core writes the records it lists.
-const assistantRoutes = computed(() => authService.isInDesktopMode());
 
 // "What's in this table?": its card goes into the trail.
 const profile = (source: ProfileSource): void => {
@@ -829,9 +825,8 @@ const isLastTurn = (idx: number): boolean =>
     .slice(idx + 1)
     .every((item) => item.kind === "message" && isDecisionLine(item.data));
 
-// "Answer from the tables instead" under such a run: on a desktop, as the chat's last turn, while idle.
+// "Answer from the tables instead" under such a run: as the chat's last turn, while idle.
 const canAskTables = (idx: number): boolean =>
-  assistantRoutes.value &&
   isLastTurn(idx) &&
   !aiStore.isStreaming &&
   !isAgentRunning.value &&
@@ -1056,7 +1051,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         </div>
       </div>
       <button
-        v-if="assistantRoutes && aiSettings.hasConfiguredProvider && !isDisabledByFlag"
+        v-if="aiSettings.hasConfiguredProvider && !isDisabledByFlag"
         type="button"
         class="ai-assistant__clear"
         aria-label="History"

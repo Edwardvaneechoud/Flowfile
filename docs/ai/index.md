@@ -193,7 +193,7 @@ A column marked **Confidential** or **Restricted** in a [semantic model](../user
 
 ### What Flowfile keeps
 
-On a single-user install (the desktop app, `flowfile run ui`), every AI request writes one record into the catalog database, `flowfile_catalog.db` (under `~/.flowfile/database/` unless `FLOWFILE_STORAGE_DIR` or `FLOWFILE_DB_PATH` says otherwise):
+Every AI request writes one record into the catalog database, `flowfile_catalog.db` (under `~/.flowfile/database/` unless `FLOWFILE_STORAGE_DIR` or `FLOWFILE_DB_PATH` says otherwise):
 
 | What | Kept for |
 |---|---|
@@ -209,8 +209,8 @@ The assistant's chat history and the AI settings (models, the data switch, the a
 
 Where Flowfile runs for several people (`FLOWFILE_MODE=docker` or `server`):
 
-- The assistant does not answer from your data: a question about data is answered as chat, or in *Auto-agent* with a flow open in the Designer by the agent staging the steps that work it out. What's in this table?, Paste SQL or Python, Explain and fix, History and saving a fact from an answer are not available. The panel holds the chat, Simple build and the agent, and the chat still reads what is on the page and the catalog you may read, as you.
-- No AI record is written, so results show no **Right** / **Not right**. The AI audit log of agent tool calls and semantic-model AI calls is kept as before.
+- The assistant answers each person from what they may read: their own files, and the catalog tables they own or that were shared with them. A table, schema or flow of someone else's reads as if it did not exist, in an answer, in the tables the agent is told about and in a notebook cell.
+- An AI record is its owner's alone: nobody else lists, reads, judges or deletes it, an administrator included.
 - Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.
 - Each user's provider keys are their own.
 

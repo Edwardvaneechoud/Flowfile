@@ -33,7 +33,6 @@ export const aiSettingsTabs: AiSettingsTabDef[] = [
     icon: "fa-solid fa-wand-magic-sparkles",
   },
   {
-    // Shown on a desktop only, where core keeps the records it lists.
     key: "history",
     label: "History",
     icon: "fa-solid fa-clock-rotate-left",

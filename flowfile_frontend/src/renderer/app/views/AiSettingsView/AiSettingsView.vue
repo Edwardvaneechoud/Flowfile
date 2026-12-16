@@ -64,7 +64,6 @@ import { ElButton, ElMessage } from "element-plus";
 import SettingsTabBar from "../../components/settings/SettingsTabBar.vue";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
-import authService from "../../services/auth.service";
 import AssistantPanel from "./AssistantPanel.vue";
 import HistoryTab from "./HistoryTab.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
@@ -80,20 +79,14 @@ const authStore = useAuthStore();
 const isAdmin = computed(() => authStore.isAdmin);
 const isEnablingFlag = ref(false);
 
-// History shows on a desktop, where core writes the records it lists.
-const shown = (key: AiSettingsTabKey): boolean =>
-  key !== "history" || authService.isInDesktopMode();
-
-const tabs = aiSettingsTabs
-  .filter((t) => shown(t.key))
-  .map((t) => ({ key: t.key, label: t.label, icon: t.icon }));
+const tabs = aiSettingsTabs.map((t) => ({ key: t.key, label: t.label, icon: t.icon }));
 
 const isTabKey = (value: unknown): value is AiSettingsTabKey =>
   typeof value === "string" && (AI_SETTINGS_TAB_KEYS as ReadonlyArray<string>).includes(value);
 
 // Accepts current keys plus retired aliases (``local`` → providers).
 const resolveTab = (value: unknown): AiSettingsTabKey | null => {
-  if (isTabKey(value)) return shown(value) ? value : null;
+  if (isTabKey(value)) return value;
   if (typeof value === "string" && value in AI_SETTINGS_TAB_ALIASES) {
     return AI_SETTINGS_TAB_ALIASES[value];
   }
