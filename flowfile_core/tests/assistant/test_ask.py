@@ -109,6 +109,22 @@ def test_with_the_data_switch_off_no_cell_reaches_a_prompt_even_through_a_failed
         assert task["sentence"] == REFERENCE
 
 
+def test_a_file_reaches_the_prompt_by_its_name_only_while_the_script_reads_its_path(client, monkeypatch, tmp_path):
+    folder = tmp_path / "Clients" / "AcmeCorp-confidential"
+    folder.mkdir(parents=True)
+    path = folder / "sales.csv"
+    SALES.write_csv(path)
+    echoed = "sales = ff.read_csv('sales.csv')"
+    recorder = fake_litellm(monkeypatch, [f"```python\n{echoed}\n{BAD_PART}\n```", GOOD.replace("python\n", f"python\n{echoed}\n")])
+
+    task = _ask(client, question="Which city sold the most?", files=[str(path)], send_values=False)
+
+    assert len(recorder.calls) == 2 and task["sentence"] == REFERENCE
+    assert f"{echoed}  # columns:" in recorder.first_prompt()
+    assert "AcmeCorp" not in recorder.sent and "Clients" not in recorder.sent
+    assert repr(str(path)) in task["code"] and task["code"].count("read_csv") == 1
+
+
 def test_a_restricted_column_of_a_catalog_table_reaches_no_prompt(client, monkeypatch):
     world = build_world(owner_id=1)
     try:
@@ -509,6 +525,25 @@ def test_a_used_column_counts_only_for_the_sources_its_step_ran_on():
         listed = {s.var: {name for name, _ in s.columns} for s in sources}
         ask._with_used(sent, sources, ask._columns_used(part, listed))
         assert [source.get("used") for source in sent.sources] == used
+
+
+def test_a_select_drop_or_rename_before_a_join_decides_whose_column_a_name_is():
+    listed = {"orders": {"store_id", "amount", "region"}, "stores": {"store_id", "region", "manager"}}
+    grouped = '\nanswer = joined.group_by(["region"]).agg(ff.col("amount").sum().alias("total"))'
+    joined = 'joined = slim.join(stores, on="store_id", how="left")'
+    expected = {
+        'slim = orders.select(["store_id", "amount"])': {"orders": ["store_id", "amount"]},
+        'slim = orders.drop("region")': {"orders": ["store_id", "amount"]},
+        'slim = orders.rename({"region": "area"})': {"orders": ["store_id", "amount"]},
+        'slim = orders.select("store_id", "amount", ff.col("region").alias("zone"))': {
+            "orders": ["store_id", "amount", "region"]
+        },
+        "slim = orders": {"orders": ["store_id", "region", "amount"]},
+    }
+    for step, used in expected.items():
+        found = ask._columns_used(f"{step}\n{joined}{grouped}", listed)
+        assert sorted(found["orders"]) == sorted(used["orders"]), step
+        assert found["stores"] == (["store_id", "region"] if step != "slim = orders" else ["store_id"]), step
 
 
 def test_columns_named_as_text_in_a_pivot_a_top_k_and_a_unique_are_used():

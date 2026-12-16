@@ -45,7 +45,7 @@ class FixRunOut(BaseModel):
     agent: dict[str, Any] | None = None
 
 
-def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]:
+def _prepare(user: Any, body: FixRunIn) -> tuple[tasks.Opened, str, Any, fix_run.Failure]:
     """The flow, its failure and the provider checked, and the task written, on sessions closed before the call."""
     flow = flow_file_handler.get_flow(body.flow_id, user.id)
     if flow is None:
@@ -67,7 +67,7 @@ def _prepare(user: Any, body: FixRunIn) -> tuple[int, str, Any, fix_run.Failure]
             "model": body.model,
         }
         task = tasks.create_for(db, owner_id=user.id, kind=fix_run.KIND, request=request, provider=provider)
-        return task.id, task.task_uuid, provider, failure
+        return tasks.opened(task), task.task_uuid, provider, failure
 
 
 @router.post("/fix_run", response_model=FixRunOut)
@@ -110,7 +110,7 @@ class PasteOut(BaseModel):
     code: str | None = None
 
 
-def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
+def _prepare_paste(user: Any, body: PasteIn) -> tuple[tasks.Opened, str, Any, Any]:
     """The provider and the flow checked and the task written on one session closed before the call; a new draft
     when the body names no flow."""
     flow = None
@@ -133,7 +133,7 @@ def _prepare_paste(user: Any, body: PasteIn) -> tuple[int, str, Any, Any]:
     try:
         with get_db_context() as db:
             task = tasks.create_for(db, owner_id=user.id, kind=paste_flow.KIND, request=request, provider=provider)
-            task_id, task_uuid = task.id, task.task_uuid
+            task_id, task_uuid = tasks.opened(task), task.task_uuid
     except Exception:
         if flow is None:
             flow_file_handler.delete_flow(target.flow_id, user.id)

@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai import record
+from flowfile_core.ai.place_record import Opened
 from flowfile_core.assistant import contract, model
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantScratchFlow, AssistantTask
@@ -63,12 +64,17 @@ def create_for(db: Session, *, owner_id: int, kind: str, request: dict[str, Any]
     return create(db, owner_id=owner_id, kind=kind, request=request, provider=name, model=chosen)
 
 
-def start(task_id: int) -> None:
-    record.start(task_id)
+def opened(task: AssistantTask) -> Opened:
+    """The task as its later writes name it: its id and its uuid."""
+    return Opened(task.id, task.task_uuid)
+
+
+def start(task: Opened) -> None:
+    record.start(task.id, task.uuid)
 
 
 def finish(
-    task_id: int,
+    task: Opened,
     *,
     outcome: str,
     state: dict[str, Any],
@@ -86,7 +92,8 @@ def finish(
     _checked(state.get("reason"), contract.REASONS, "reason")
     flow = (code, payload, tables) if payload is not None and code is not None else None
     record.finish(
-        task_id,
+        task.id,
+        task.uuid,
         outcome=outcome,
         state=state,
         sent=sent or record.Sent(),
@@ -97,9 +104,9 @@ def finish(
     )
 
 
-def fail(task_id: int, error_code: str, message: str) -> None:
+def fail(task: Opened, error_code: str, message: str) -> None:
     _checked(error_code, contract.ERROR_CODES, "error code")
-    record.fail(task_id, error_code, message)
+    record.fail(task.id, task.uuid, error_code, message)
 
 
 def _own(db: Session, owner_id: int, task_uuid: str) -> AssistantTask | None:
@@ -138,6 +145,11 @@ class TaskFlow:
     question: str | None = None
     outcome: str | None = None
     added: list[int] = field(default_factory=list)
+    task_uuid: str = ""
+
+    @property
+    def task(self) -> Opened:
+        return Opened(self.task_id, self.task_uuid)
 
 
 def mark_added(owner_id: int, task_uuid: str, ids: list[int]) -> None:
@@ -157,7 +169,7 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
         question = json.loads(task.request_json or "{}").get("question")
         flow = _scratch(db, task.id)
         if flow is None:
-            return TaskFlow(task.id, task.status, None, None, [], question=question)
+            return TaskFlow(task.id, task.status, None, None, [], question=question, task_uuid=task.task_uuid)
         payload = json.loads(flow.payload_json) if flow.payload_json else None
         state = json.loads(task.state_json or "{}")
         tables = json.loads(flow.tables_json or "[]")
@@ -171,6 +183,7 @@ def flow_of(owner_id: int, task_uuid: str) -> TaskFlow | None:
             question,
             task.outcome,
             state.get("added_node_ids", []),
+            task.task_uuid,
         )
 
 
@@ -213,32 +226,37 @@ def followed(owner_id: int, task_uuid: str) -> Followed | None:
 
 
 def keep_rerun(
-    task_id: int,
+    task: Opened,
     *,
     outcome: str,
     state: dict[str, Any],
     result: dict[str, Any] | None,
     notes: Sequence[dict[str, str]] = (),
     replaces: frozenset[str] = frozenset({"empty"}),
+    flow: tuple[str, dict[str, Any]] | None = None,
 ) -> None:
     """A rerun's sentence and rows written over the task's, the rows kept for 24 hours from now. A verdict stays, and
     the state says it was given before this run (``judged_before_rerun``). The notes of the kinds this run counts
-    again (``replaces``) are this run's (``notes``): those an earlier run wrote are replaced, the other notes stay."""
+    again (``replaces``) are this run's (``notes``): those an earlier run wrote are replaced, the other notes stay.
+    ``flow`` (code, built payload), when this run ran other code than the first, is written over the kept flow's."""
     _checked(outcome, contract.OUTCOMES, "outcome")
     _checked(state.get("reason"), contract.REASONS, "reason")
     with get_db_context() as db:
-        task = db.get(AssistantTask, task_id)
-        if task is None:
+        row = db.query(AssistantTask).filter_by(id=task.id, task_uuid=task.uuid).one_or_none()
+        if row is None:
             return
-        kept = json.loads(task.state_json or "{}")
+        kept = json.loads(row.state_json or "{}")
         kept.update(state)
         if notes or "notes" in kept:
             kept["notes"] = [*notes, *(n for n in kept.get("notes") or [] if n.get("kind") not in replaces)]
-        if task.verdict is not None:
+        if row.verdict is not None:
             kept["judged_before_rerun"] = True
-        task.outcome, task.state_json = outcome, json.dumps(kept)
-        task.result_json = json.dumps(result) if result is not None else None
-        task.result_expires_at = _now() + timedelta(hours=RESULT_HOURS) if result is not None else None
+        row.outcome, row.state_json = outcome, json.dumps(kept)
+        row.result_json = json.dumps(result) if result is not None else None
+        row.result_expires_at = _now() + timedelta(hours=RESULT_HOURS) if result is not None else None
+        scratch = _scratch(db, row.id) if flow is not None else None
+        if scratch is not None:
+            scratch.code, scratch.payload_json = flow[0], json.dumps(flow[1], default=str)
         db.commit()
 
 

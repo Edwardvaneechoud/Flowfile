@@ -153,7 +153,7 @@
                   >
                     <el-option value="" label="Same as main" />
                     <el-option
-                      v-for="opt in providerOptions"
+                      v-for="opt in providerOptionsFor(task.surface)"
                       :key="opt.value"
                       :value="opt.value"
                       :label="opt.label"
@@ -187,7 +187,9 @@
                       :label="m"
                     />
                   </el-select>
-                  <span v-else class="task-follows">{{ mainModelText }}</span>
+                  <span v-else class="task-follows">{{
+                    sameAsMainText(task.surface) ?? mainModelText
+                  }}</span>
                 </div>
               </div>
             </template>
@@ -410,6 +412,8 @@ const AGENT_VARIANTS: ReadonlyArray<{
 const {
   providerLabel,
   providerOptions,
+  providerOptionsFor,
+  sameAsMainText,
   isUnconfigured,
   ownPick,
   taskModels,

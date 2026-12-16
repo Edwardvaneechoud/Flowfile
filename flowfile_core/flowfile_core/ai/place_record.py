@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Opened:
-    """A written record: ``id`` for the writes after, ``uuid`` for the browser."""
+    """A written record: ``id`` and ``uuid`` for the writes after, which change nothing once the record was forgotten
+    (its id may be another record's then), ``uuid`` for the browser."""
 
     id: int
     uuid: str
@@ -84,7 +85,7 @@ def open_record(
         with get_db_context() as db:
             opened = write_record(db, owner_id=owner_id, kind=kind, request=request, provider=provider, flow_id=flow_id)
         if opened is not None:
-            record.start(opened.id)
+            record.start(opened.id, opened.uuid)
         return opened
     except Exception:  # noqa: BLE001
         logger.exception("Could not write the %s record", kind)
@@ -108,6 +109,7 @@ def close_record(
     try:
         record.finish(
             opened.id,
+            opened.uuid,
             outcome=outcome,
             state=state or {},
             sent=sent,
@@ -125,7 +127,7 @@ def fail_record(opened: Opened | None, error_code: str, message: str) -> None:
     if opened is None:
         return
     try:
-        record.fail(opened.id, error_code, message)
+        record.fail(opened.id, opened.uuid, error_code, message)
     except Exception:  # noqa: BLE001
         logger.exception("Could not close the failed AI record %s", opened.id)
 
@@ -156,11 +158,17 @@ def _write(
             db.commit()
             row_id = row.id
         if failed is not None:
-            record.fail(row_id, *failed)
+            record.fail(row_id, record_uuid, *failed)
         else:
             usage_counts = record.Usage(usage)
             record.finish(
-                row_id, outcome=outcome or "answered", state=state or {}, sent=sent, usage=usage_counts, diff_id=diff_id
+                row_id,
+                record_uuid,
+                outcome=outcome or "answered",
+                state=state or {},
+                sent=sent,
+                usage=usage_counts,
+                diff_id=diff_id,
             )
     except Exception:  # noqa: BLE001
         logger.exception("Could not write the %s record", kind)

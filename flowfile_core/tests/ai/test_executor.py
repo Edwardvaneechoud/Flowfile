@@ -1926,6 +1926,32 @@ def test_update_node_settings_apply_mutates_live_node(call_kwargs: dict[str, Any
     assert flow.get_node(2).node_inputs.main_inputs[0].node_id == 1
 
 
+def test_an_update_keeps_the_fields_the_model_did_not_send_and_the_nodes_place(call_kwargs: dict[str, Any]) -> None:
+    flow = _flow_with_orders_and_filter()
+    live = flow.get_node(2).setting_input
+    live.description, live.cache_results, live.execution_location = "KEEP: signed off", True, "worker:gpu"
+    live.pos_x, live.pos_y = 300, 200
+
+    result = execute_tool_call(
+        flow_id=flow.flow_id,
+        tool_name="flowfile.graph.update_node_settings",
+        tool_args=_update_settings_args(
+            node_id=2,
+            settings={"filter_input": {"mode": "advanced", "advanced_filter": "[amount] > 50"}, "pos_x": 0, "pos_y": 0},
+        ),
+        insertion_context=InsertionContext(),
+        flow=flow,
+        mode="apply",
+        **call_kwargs,
+    )
+
+    assert result.status in ("applied", "warned"), result.refusal_detail
+    post = flow.get_node(2).setting_input
+    assert post.filter_input.advanced_filter == "[amount] > 50"
+    kept = (post.description, post.cache_results, post.execution_location, post.pos_x, post.pos_y, post.group_id)
+    assert kept == ("KEEP: signed off", True, "worker:gpu", 300, 200, None)
+
+
 def test_update_node_settings_pydantic_refusal(call_kwargs: dict[str, Any]) -> None:
     """refusal stage 1 — bad Pydantic shape surfaces as
     ``settings_validation``. The enriched-detail message routes

@@ -132,7 +132,7 @@ def source_name(request: ProfileRequest) -> str:
     return re.split(r"[\\/]", request.file or "")[-1]
 
 
-async def run_task(task_id: int, user: Any, provider: Any, request: ProfileRequest) -> None:
+async def run_task(task_id: tasks.Opened, user: Any, provider: Any, request: ProfileRequest) -> None:
     """Run a profile task under the ask's wall clock and keep what it came to; anything unexpected fails the task."""
     try:
         await asyncio.to_thread(tasks.start, task_id)
@@ -481,7 +481,7 @@ def _line(p: Profiled) -> str:
     return f"{p.name} has {rows} and {columns}. {off}"
 
 
-def _keep(task_id: int, p: Profiled) -> None:
+def _keep(task_id: tasks.Opened, p: Profiled) -> None:
     profiled = p.outcome == "answer" and p.rows is not None
     state = {
         "sentence": _line(p) if profiled else None,

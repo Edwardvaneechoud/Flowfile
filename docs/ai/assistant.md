@@ -188,7 +188,7 @@ When you ask a question again over the same sources, and you marked an earlier a
 
 With one file or table in the sources row, **What's in this table?** (or **What's in this file?**) profiles it, and its card goes into the chat; asking "what's in this table?" or "describe this table" does the same. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as **The model wrote** and **Ask next, as the model suggests**; a click on a question asks it over that table or file.
 
-A column kept back from AI shows in the table with a lock and is not put in the prompt. The counts and values are kept for 24 hours.
+A column kept back from AI shows in the table with a lock and is not put in the prompt. The counts and values per column are kept for 24 hours. The card's sentence, the model's summary and questions, and the lines on what looks off, which hold counts too, are kept with the record for 30 days, or a year from a verdict.
 
 ## Paste SQL or Python
 

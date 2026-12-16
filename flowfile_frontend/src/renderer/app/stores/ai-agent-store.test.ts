@@ -104,6 +104,8 @@ vi.mock("./ai-store", () => ({
   useAiStore: () => ({ keepAgentEnding: mockSymbols.keepAgentEnding }),
 }));
 
+vi.mock("./aiStorageOwner", () => ({ aiStorageOwner: () => undefined }));
+
 vi.mock("./ai-agent-store-persistence", () => ({
   loadPersistedAgentState: mockSymbols.loadPersistedAgentState,
   persistAgentState: mockSymbols.persistAgentState,

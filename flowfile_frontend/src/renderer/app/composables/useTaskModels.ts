@@ -41,11 +41,17 @@ export function useTaskModels() {
     })),
   );
 
+  /** The providers a task may pick: the Agent is not offered the on-device model, which cannot call tools. */
+  const providerOptionsFor = (surface: string) =>
+    surface === "agent"
+      ? providerOptions.value.filter((o) => o.value !== LOCAL_PROVIDER_ID)
+      : providerOptions.value;
+
   const isUnconfigured = (name: string | null): boolean =>
     name !== null &&
     aiSettings.providers.some((p) => p.provider === name && p.status === "unconfigured");
 
-  const ownPick = (surface: string) => aiSettings.surfaceModels[surface] ?? null;
+  const ownPick = (surface: string) => aiSettings.ownPick(surface);
 
   const taskModels = (surface: string): string[] => {
     const pick = ownPick(surface);
@@ -115,10 +121,21 @@ export function useTaskModels() {
     return `Uses ${p.model} (${providerLabel(p.provider)})`;
   }
 
+  /** What a task with no pick of its own uses when that is not the main model (the on-device model of a
+   * semantic task), else null. */
+  function sameAsMainText(surface: string): string | null {
+    if (ownPick(surface)) return null;
+    return plan(surface).provider === LOCAL_PROVIDER_ID && LOCAL_FIRST.has(surface)
+      ? describe(surface)
+      : null;
+  }
+
   return {
     aiSettings,
     providerLabel,
     providerOptions,
+    providerOptionsFor,
+    sameAsMainText,
     isUnconfigured,
     ownPick,
     taskModels,

@@ -318,6 +318,8 @@ async def accept_diff(
       node the diff modifies or deletes edited since staging), or the
       flow is busy with another edit. Diff stays in the store so the
       user can fix the underlying graph and retry.
+      An accept claims the diff before applying it, so a second accept of the same diff is the unknown diff's
+      ``404`` while the first holds it or after it applied; an apply that fails puts the diff back.
     * ``422`` — body ``flow_id`` doesn't match the stored diff's
       ``flow_id``; staged-diff inconsistency (a staged connection
       references a node id that's neither live nor in this diff's
@@ -335,9 +337,15 @@ async def accept_diff(
 
     flow = _resolve_flow(graph_diff.flow_id, current_user.id)
 
+    # Claimed before it is applied, so a second accept finds it decided; an apply that fails puts it back.
+    graph_diff = diff.pop_diff(diff_id)
+    if graph_diff is None:
+        raise HTTPException(status_code=404, detail=f"Unknown diff_id {diff_id!r}")
+    applied = False
     try:
         # Synchronous graph work under the flow's edit lock, which must never be taken on the event loop.
         result = await asyncio.to_thread(diff.apply_diff, flow, graph_diff)
+        applied = True
     except diff.DiffDriftError as exc:
         raise HTTPException(
             status_code=409,
@@ -383,10 +391,12 @@ async def accept_diff(
             status_code=422,
             detail=f"apply_diff failed: {exc}",
         ) from exc
+    finally:
+        if not applied:
+            diff.register_diff(graph_diff)
 
     updated = _flip_audit_actions(result.audit_ids, "accepted", current_user.id)
     await asyncio.to_thread(record.note_change, diff_id, "accepted")
-    diff.pop_diff(diff_id)
     return AcceptDiffResponse(
         diff_id=diff_id,
         applied_node_ids=result.applied_node_ids,

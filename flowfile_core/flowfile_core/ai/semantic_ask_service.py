@@ -19,7 +19,7 @@ from fastapi import HTTPException
 from flowfile_core.schemas import semantic_schema as s
 
 _KNOWN_TTL = 300.0
-_known_cache: dict[tuple[int | None, int], tuple[float, dict[tuple[str, str], list[str]]]] = {}
+_known_cache: dict[tuple[int | None, int, bool], tuple[float, dict[tuple[str, str], list[str]]]] = {}
 _TEXT_TYPES = ("str", "utf8", "bool", "cat", "enum")
 
 
@@ -41,19 +41,23 @@ def on_service(user: Any, work: Callable[[Any], Any]) -> Any:
 class Menu:
     """The accepted metrics as menu items, narrowed to ``MAX_MENU`` by glosslayer's keyword search.
 
-    A column kept from AI stays on the menu by name only: no label or synonyms, no known values read.
+    A column kept from AI stays on the menu by name only: no label or synonyms, no known values read. With
+    ``physical_only`` (the assistant's ask, which never reads a virtual table) a virtual table's metrics are left off
+    and its columns read as unknown, so no value of one is read and no dimension on one is offered.
     """
 
-    def __init__(self, service: Any, namespace_id: int, question: str) -> None:
+    def __init__(self, service: Any, namespace_id: int, question: str, *, physical_only: bool = False) -> None:
         from flowfile_core.ai.semantic_ask import MAX_MENU, MenuItem
         from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
         self.snap, _scope = service.snapshot(namespace_id, accepted_only=True)
         self.withheld = read_withheld(service.db, [t.uid for t in self.snap.tables])
         self.withheld_count = sum(len(self.withheld.names(t.uid, [c.name for c in t.fields])) for t in self.snap.tables)
+        self.physical_only = physical_only
+        self.virtual = _virtual_uids(service.db, [t.uid for t in self.snap.tables]) if physical_only else frozenset()
         told = self.snap.value("ai_instructions")
         self.instructions = told if isinstance(told, str) and told.strip() else None
-        metrics = self.snap.metrics
+        metrics = [m for m in self.snap.metrics if self.snap.table(m.table).uid not in self.virtual]
         if len(metrics) > MAX_MENU:
             from glosslayer.ids import SubjectId
 
@@ -86,9 +90,11 @@ class Menu:
         return (t.key, column) if t is not None else None
 
     def column(self, ref: tuple[str, str] | None) -> Any | None:
-        """The column, unless it is unknown or kept from AI."""
+        """The column, unless it is unknown, kept from AI or, with ``physical_only``, of a virtual table."""
         t = self.snap.table(ref[0]) if ref else None
-        return t.column(ref[1]) if t is not None and not self.withheld.blocks(t.uid, ref[1]) else None
+        if t is None or t.uid in self.virtual or self.withheld.blocks(t.uid, ref[1]):
+            return None
+        return t.column(ref[1])
 
     def column_words(self, m: Any, dimension: str) -> list[str]:
         """A dimension's label and synonyms as the model holds them, for matching the question's words."""
@@ -127,7 +133,7 @@ class Menu:
         this process per caller; a failed read is an empty map. A column kept from AI is never asked for, and filtered
         out of a cached answer too, so a level raised since counts at once.
         """
-        key = (service.user_id, namespace_id)
+        key = (service.user_id, namespace_id, self.physical_only)
         hit = _known_cache.get(key)
         if hit is None or time.monotonic() - hit[0] >= _KNOWN_TTL:
             wanted = []
@@ -140,6 +146,17 @@ class Menu:
                         wanted.append(ref)
             hit = _known_cache[key] = (time.monotonic(), service.known_values(wanted))
         return {ref: values for ref, values in hit[1].items() if self.column(ref) is not None}
+
+
+def _virtual_uids(db: Any, uids: list[Any]) -> frozenset[Any]:
+    """Which of the catalog tables ``uids`` are virtual tables."""
+    from flowfile_core.database.models import CatalogTable
+
+    ids = {int(u): u for u in uids if u is not None and str(u).isdigit()}
+    if not ids:
+        return frozenset()
+    rows = db.query(CatalogTable.id).filter(CatalogTable.id.in_(list(ids)), CatalogTable.table_type == "virtual").all()
+    return frozenset(ids[row.id] for row in rows)
 
 
 def query(user: Any, namespace_id: int, q: s.MetricQuery) -> s.MetricQueryResult:

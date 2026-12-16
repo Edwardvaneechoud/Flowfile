@@ -47,6 +47,8 @@ import {
   loadPersistedAiState,
   persistAiState,
 } from "./ai-store-persistence";
+import { aiStorageOwner } from "./aiStorageOwner";
+import { onSessionEnd } from "./sessionScoped";
 import {
   ASK_MAX_SOURCES,
   followsAnswer,
@@ -162,6 +164,8 @@ const nextMessageId = (): number => {
 // deltas into ~4 saves/sec instead of one per token. One conversation
 // lives in `localStorage` across every page, flow and Electron restart.
 const PERSIST_THROTTLE_MS = 250;
+// How many cards of a restored trail are read at once.
+const TRAIL_READS_AT_ONCE = 4;
 
 export const useAiStore = defineStore("ai", () => {
   const editorStore = useEditorStore();
@@ -522,31 +526,55 @@ export const useAiStore = defineStore("ai", () => {
     return line ?? (message.pending ? "" : ANSWER_READING);
   };
 
-  /** Reads a card's task again by id, following it until it ends; a task core no longer has is gone. */
-  const readAskAgain = async (taskId: string): Promise<void> => {
+  // Moves when the signed-in user changes, so a read started for the one before lands nowhere.
+  let session = 0;
+
+  /** Reads a card's task once by id; true while it still runs. A task core no longer has is gone. */
+  const _readTaskOnce = async (taskId: string): Promise<boolean> => {
     const rest = { ...askLines.value };
     delete rest[taskId];
     askLines.value = rest;
     const known = asks.tasks[taskId];
-    if (known && taskEnded(known)) return;
+    if (known && taskEnded(known)) return false;
+    const mine = session;
     let task: AssistantTask;
     try {
       task = await AssistantApi.task(taskId);
     } catch (err) {
+      if (mine !== session) return false;
       setAskLine(
         taskId,
         isNotFound(err) ? ANSWER_GONE : aiErrorText(err, "The answer could not be read."),
       );
-      return;
+      return false;
     }
+    if (mine !== session) return false;
     asks.putTask(task);
-    if (taskEnded(task)) return;
+    return !taskEnded(task);
+  };
+
+  const _followAsk = async (taskId: string): Promise<void> => {
     const failed = await asks.followTask(taskId);
     if (failed) setAskLine(taskId, failed);
   };
 
+  /** Reads a card's task again by id, following it until it ends. */
+  const readAskAgain = async (taskId: string): Promise<void> => {
+    if (await _readTaskOnce(taskId)) await _followAsk(taskId);
+  };
+
+  /** Reads a restored trail's cards a few at a time; a task still running is then followed. */
   const readTrailAgain = (list: ChatMessage[]): void => {
-    for (const m of list) if (typeof m.askTaskId === "string") void readAskAgain(m.askTaskId);
+    const ids = list.flatMap((m) => (typeof m.askTaskId === "string" ? [m.askTaskId] : []));
+    const mine = session;
+    let next = 0;
+    const reader = async (): Promise<void> => {
+      while (next < ids.length && mine === session) {
+        const id = ids[next++];
+        if (await _readTaskOnce(id)) void _followAsk(id);
+      }
+    };
+    for (let i = 0; i < Math.min(TRAIL_READS_AT_ONCE, ids.length); i++) void reader();
   };
 
   /** A card's answer forgotten for good: the card says so in its place. */
@@ -686,17 +714,21 @@ export const useAiStore = defineStore("ai", () => {
   // ----- Hydrate from localStorage -----
   // Order matters: hydrate refs BEFORE wiring the watch so the initial
   // assignment doesn't trigger a redundant write of what we just read.
-  const _hydrated = loadPersistedAiState();
-  if (_hydrated.messages.length > 0) {
-    messages.value = _hydrated.messages;
+  // Whose conversation is kept: the device's on the desktop, else the signed-in user's.
+  let storageOwner = aiStorageOwner();
+  const _hydrate = (state: ReturnType<typeof loadPersistedAiState>): void => {
+    if (state.messages.length === 0) return;
+    messages.value = state.messages;
     // Bump the module-scoped counter past any persisted ids so the next
     // `nextMessageId()` call doesn't collide with a hydrated message.
-    const persistedMax = highestPersistedMessageId(_hydrated.messages);
+    const persistedMax = highestPersistedMessageId(state.messages);
     if (persistedMax > _messageCounter) {
       _messageCounter = persistedMax;
     }
-    readTrailAgain(_hydrated.messages);
-  }
+    readTrailAgain(state.messages);
+  };
+  const _hydrated = loadPersistedAiState(undefined, undefined, storageOwner);
+  _hydrate(_hydrated);
   // Seed ``mode`` from sessionStorage (per-tab, fresh on tab close);
   // fall back to the legacy ``autoPromote`` from the localStorage blob
   // when no sessionStorage value is present (migration shim).
@@ -724,10 +756,15 @@ export const useAiStore = defineStore("ai", () => {
     saveTimer = setTimeout(
       () => {
         saveTimer = null;
-        persistAiState({
-          messages: messages.value,
-          agentModeAccepted: agentModeAccepted.value,
-        });
+        persistAiState(
+          {
+            messages: messages.value,
+            agentModeAccepted: agentModeAccepted.value,
+          },
+          undefined,
+          undefined,
+          storageOwner,
+        );
       },
       isStreaming ? PERSIST_THROTTLE_MS : 0,
     );
@@ -813,6 +850,30 @@ export const useAiStore = defineStore("ai", () => {
     // shouldn't inherit the prior conversation's mode commitment.
     agentModeAccepted.value = false;
   };
+
+  /** The user changed: drop the chat in memory and show the next user's own, if they kept one. */
+  const _resetForSession = (): void => {
+    session++;
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    storageOwner = aiStorageOwner();
+    clearMessages();
+    streamingState.value = "idle";
+    streamError.value = null;
+    lastInteractionKind.value = null;
+    askLines.value = {};
+    followOff.value = false;
+    findOff.value = false;
+    removedPageTables.value = [];
+    openFlows.value = {};
+    openFlowsLoaded.value = false;
+    const next = loadPersistedAiState(undefined, undefined, storageOwner);
+    _hydrate(next);
+    if (next.agentModeAccepted) agentModeAccepted.value = true;
+  };
+  onSessionEnd(_resetForSession);
 
   const abortStream = (): void => {
     if (activeAbort !== null) {
@@ -976,9 +1037,10 @@ export const useAiStore = defineStore("ai", () => {
     );
   };
 
-  /** A reply whose own record says no data values went, whichever model wrote it. A trail kept from
-   * before replies carried a record has none, so it stays out. */
-  const _writtenWithoutValues = (m: ChatMessage): boolean => !!m.sent && m.sent.level !== "values";
+  /** A reply that may hold data values: written with them, or from a request that carried one that
+   * was (`fromValues`). A reply kept from before replies carried a record counts as holding them. */
+  const _holdsValues = (m: ChatMessage): boolean =>
+    !m.sent || m.sent.level === "values" || m.fromValues === true;
 
   /** The earlier turns a request may carry, as it sends them, of the trail before position `end`:
    * settled, non-empty ones; of the replies, one written with values only when values may go to that
@@ -992,24 +1054,34 @@ export const useAiStore = defineStore("ai", () => {
     provider: string | null,
     forRouter = false,
     end = messages.value.length,
-  ): { role: ChatRole; content: string }[] => {
+  ): { role: ChatRole; content: string }[] =>
+    _trailTurns(sendValues, provider, forRouter, end).map(({ role, content }) => ({
+      role,
+      content,
+    }));
+
+  /** `_trailFor`'s turns, each marked when it may carry data values. */
+  const _trailTurns = (
+    sendValues: boolean,
+    provider: string | null,
+    forRouter = false,
+    end = messages.value.length,
+  ): { role: ChatRole; content: string; values: boolean }[] => {
     const mayCarryValues = _mayCarryValues(sendValues, provider);
-    const turns: { role: ChatRole; content: string }[] = [];
+    const turns: { role: ChatRole; content: string; values: boolean }[] = [];
     for (const m of messages.value.slice(0, end)) {
       if (m.pending) continue;
       const isCard = m.askTaskId !== undefined;
-      if (!isCard && !mayCarryValues && m.role === "assistant" && !_writtenWithoutValues(m)) {
-        continue;
-      }
+      const holds = !isCard && m.role === "assistant" && _holdsValues(m);
+      if (holds && !mayCarryValues) continue;
+      const task = m.askTaskId ? asks.tasks[m.askTaskId] : undefined;
       const content = isCard
-        ? askTurnText(
-            m.askTaskId ? asks.tasks[m.askTaskId] : undefined,
-            mayCarryValues,
-            forRouter,
-            _waitStopped(m),
-          )
+        ? askTurnText(task, mayCarryValues, forRouter, _waitStopped(m))
         : _wireText(m);
-      if (content.trim().length > 0) turns.push({ role: m.role, content });
+      const values = isCard
+        ? content !== askTurnText(task, false, forRouter, _waitStopped(m))
+        : holds;
+      if (content.trim().length > 0) turns.push({ role: m.role, content, values });
     }
     return turns;
   };
@@ -1102,7 +1174,9 @@ export const useAiStore = defineStore("ai", () => {
     //     backend's `min_length=1` validator and 422s the whole request).
     // Empty-content user messages can't happen (the composer trims + early
     // returns) but the same filter catches them defensively.
-    const wireMessages: ChatMessageBody[] = _trailFor(send_values, provider);
+    const trail = _trailTurns(send_values, provider);
+    const wireMessages: ChatMessageBody[] = trail.map(({ role, content }) => ({ role, content }));
+    if (trail.some((t) => t.values)) reactivePlaceholder.fromValues = true;
 
     // Pass the page's flow so the backend can build a rich
     // PromptContext (subgraph + schemas). Null outside the Designer or
@@ -1181,7 +1255,7 @@ export const useAiStore = defineStore("ai", () => {
     }
 
     const note = opts.dataQuestion ? DATA_QUESTION_NOTE : opts.handed ? HANDED_NOTE : undefined;
-    const enrichedPrompt = agentPrompt(text, note);
+    const { prompt: enrichedPrompt, heldValues } = _agentPrompt(text, note);
     if (
       tooLong(
         enrichedPrompt,
@@ -1226,20 +1300,32 @@ export const useAiStore = defineStore("ai", () => {
     const skipPlan = lastInteractionKind.value === "chat";
 
     const agentStore = useAiAgentStore();
-    await agentStore.start({
-      flow_id: flowId,
-      prompt: enrichedPrompt,
-      asked: text,
-      surface,
-      ...agentPick(),
-      skip_plan: skipPlan,
-      verify_plan_completion: settings.verifyPlanCompletion,
-      selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
-      ...(tableIds.length ? { table_ids: tableIds } : {}),
-      // a question about the data adds steps and keeps every step there is
-      ...(opts.dataQuestion ? { adds_only: true } : {}),
-    });
+    await _startAgent(
+      agentStore,
+      {
+        flow_id: flowId,
+        prompt: enrichedPrompt,
+        asked: text,
+        surface,
+        ...agentPick(),
+        skip_plan: skipPlan,
+        verify_plan_completion: settings.verifyPlanCompletion,
+        selected_node_ids: contextNodeIds.value.length ? contextNodeIds.value : null,
+        ...(tableIds.length ? { table_ids: tableIds } : {}),
+        // a question about the data adds steps and keeps every step there is
+        ...(opts.dataQuestion ? { adds_only: true } : {}),
+      },
+      heldValues,
+    );
   };
+
+  /** Starts a run; one whose prompt carried data values has its ending marked as holding them. */
+  const _startAgent = (
+    agentStore: ReturnType<typeof useAiAgentStore>,
+    body: Parameters<ReturnType<typeof useAiAgentStore>["start"]>[0],
+    heldValues: boolean,
+  ): Promise<void> =>
+    heldValues ? agentStore.start(body, { heldValues }) : agentStore.start(body);
 
   // Assemble the enriched agent prompt. Returns ``text`` verbatim when
   // there's no prior chat history (first message of a session — the
@@ -1297,10 +1383,13 @@ export const useAiStore = defineStore("ai", () => {
   /** The agent's prompt: the chat's last turns, the person's latest message and the app's `note`,
    * within core's cap. The oldest turns go first, then the oldest left is cut; the message and the
    * note stay whole. */
-  const _buildPromotedAgentPrompt = (text: string, note?: string): string => {
+  const _buildPromotedAgentPrompt = (
+    text: string,
+    note?: string,
+  ): { prompt: string; heldValues: boolean } => {
     const ending = note ? `\n\n${note}` : "";
     const { provider, send_values } = agentPick();
-    const visible = _trailFor(send_values, provider);
+    const visible = _trailTurns(send_values, provider);
     const trailing = visible[visible.length - 1];
     const transcriptSource =
       trailing !== undefined && trailing.role === "user" && trailing.content === text
@@ -1339,17 +1428,27 @@ export const useAiStore = defineStore("ai", () => {
           ? [_cutTurn(kept[0], room), ...kept.slice(1)]
           : kept.slice(1);
     }
-    return framed(kept);
+    const heldValues = recent.slice(recent.length - kept.length).some((t) => t.values);
+    return { prompt: framed(kept), heldValues };
   };
 
-  const agentPrompt = (text: string, note?: string, history = true): string => {
+  /** The agent's prompt, and whether the chat turns it carries hold data values. */
+  const _agentPrompt = (
+    text: string,
+    note?: string,
+    history = true,
+  ): { prompt: string; heldValues: boolean } => {
     const files = chatSources.value.files.filter((file) => !text.includes(file));
     const extra = [note, files.length ? `Files in context: ${files.join(", ")}` : ""]
       .filter(Boolean)
       .join("\n\n");
     if (history) return _buildPromotedAgentPrompt(text, extra);
-    return extra ? `${text}\n\n${extra}` : text;
+    return { prompt: extra ? `${text}\n\n${extra}` : text, heldValues: false };
   };
+  const agentPrompt = (text: string, note?: string, history = true): string =>
+    _agentPrompt(text, note, history).prompt;
+  /** Whether `agentPrompt(text)` carries a chat turn that holds data values. */
+  const agentPromptHoldsValues = (text: string): boolean => _agentPrompt(text).heldValues;
 
   /** Catalog table ids for a new flow built without one open: the sources row's tables, plus the
    * reply's, conversation's and any immediately preceding virtual-table card's tables (a flow can
@@ -1391,7 +1490,7 @@ export const useAiStore = defineStore("ai", () => {
     opts: { follow: boolean; tableIds: number[]; handed?: boolean },
   ): Promise<void> => {
     if (isStreaming.value) return;
-    const enrichedPrompt = agentPrompt(text, undefined, opts.follow);
+    const { prompt: enrichedPrompt, heldValues } = _agentPrompt(text, undefined, opts.follow);
     if (
       tooLong(
         enrichedPrompt,
@@ -1463,19 +1562,23 @@ export const useAiStore = defineStore("ai", () => {
         };
 
     const agentStore = useAiAgentStore();
-    await agentStore.start({
-      flow_id: flowId,
-      prompt: enrichedPrompt,
-      asked: text,
-      surface,
-      ...agentPick(),
-      // On an empty draft flow, run the plan stage when falling back from one-call so multi-step
-      // builds (e.g. Read from Catalog → Formula / Polars Code) stay tracked step by step.
-      skip_plan: false,
-      verify_plan_completion: settings.verifyPlanCompletion,
-      selected_node_ids: null,
-      ...(opts.tableIds.length > 0 ? { table_ids: opts.tableIds } : {}),
-    });
+    await _startAgent(
+      agentStore,
+      {
+        flow_id: flowId,
+        prompt: enrichedPrompt,
+        asked: text,
+        surface,
+        ...agentPick(),
+        // On an empty draft flow, run the plan stage when falling back from one-call so multi-step
+        // builds (e.g. Read from Catalog → Formula / Polars Code) stay tracked step by step.
+        skip_plan: false,
+        verify_plan_completion: settings.verifyPlanCompletion,
+        selected_node_ids: null,
+        ...(opts.tableIds.length > 0 ? { table_ids: opts.tableIds } : {}),
+      },
+      heldValues,
+    );
   };
 
   /**
@@ -1826,6 +1929,7 @@ export const useAiStore = defineStore("ai", () => {
       answeredBy: end.answered_by
         ? { provider: end.answered_by.provider ?? null, model: end.answered_by.model ?? null }
         : null,
+      ...(end.from_values === true ? { fromValues: true } : {}),
     };
     messages.value.push(ending);
     if (!resolvedName) {
@@ -2493,6 +2597,7 @@ export const useAiStore = defineStore("ai", () => {
     acceptPromotion,
     matchesReply,
     agentPrompt,
+    agentPromptHoldsValues,
     validateComposer,
     handsToAgent,
     handToAgent,
@@ -2508,6 +2613,7 @@ export const useAiStore = defineStore("ai", () => {
     // *"I'm not sure which specific plan you'd like me to implement?"*
     // — the prior chat assistant has laid out the plan but the agent
     // never saw it.
-    buildAgentPromptWithHistory: _buildPromotedAgentPrompt,
+    buildAgentPromptWithHistory: (text: string, note?: string): string =>
+      _buildPromotedAgentPrompt(text, note).prompt,
   };
 });

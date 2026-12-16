@@ -129,7 +129,7 @@ class Staged:
             diff_module.pop_diff(late["diff_id"])
 
 
-async def run(task_id: int, provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
+async def run(task_id: tasks.Opened, provider: Any, text: str, *, flow: Any, user_id: int) -> Staged:
     """Stage ``text`` on ``flow`` as the task ``task_id`` under the wall clock and keep what it came to on the task."""
     await asyncio.to_thread(tasks.start, task_id)
     staged = Staged()
@@ -315,7 +315,7 @@ def _listed(code: str, built: dict[str, Any]) -> list[str]:
     return lines[:MAX_LISTED]
 
 
-def _keep(task_id: int, staged: Staged, flow: Any) -> None:
+def _keep(task_id: tasks.Opened, staged: Staged, flow: Any) -> None:
     state: dict[str, Any] = {"flow_id": flow.flow_id, "flow_name": place_record.flow_name(flow), "code": staged.code}
     if staged.built is not None:
         count = int(staged.built.get("op_count") or 0)

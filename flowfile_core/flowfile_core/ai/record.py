@@ -179,9 +179,14 @@ def create(
     return row
 
 
-def start(record_id: int) -> None:
+def _this(record_id: int, record_uuid: str) -> Any:
+    """The filter for one record: its id and its uuid, since a forgotten row's id may be another row's now."""
+    return (AssistantTask.id == record_id) & (AssistantTask.task_uuid == record_uuid)
+
+
+def start(record_id: int, record_uuid: str) -> None:
     with get_db_context() as db:
-        db.query(AssistantTask).filter(AssistantTask.id == record_id).update(
+        db.query(AssistantTask).filter(_this(record_id, record_uuid)).update(
             {AssistantTask.status: "running", AssistantTask.started_at: _now()}, synchronize_session=False
         )
         db.commit()
@@ -189,6 +194,7 @@ def start(record_id: int) -> None:
 
 def finish(
     record_id: int,
+    record_uuid: str,
     *,
     outcome: str,
     state: dict[str, Any],
@@ -201,11 +207,12 @@ def finish(
     """The record done with its outcome; ``sent`` and ``usage`` are kept in its state, the result rows for 24 hours,
     and ``flow`` (code, built payload, sources), the flow behind an answer, on the record's clock."""
     full = {**state, "sent": sent.as_dict(), "usage": Usage(usage).as_dict()}
-    finish_state(record_id, outcome=outcome, state=full, result=result, diff_id=diff_id, flow=flow)
+    finish_state(record_id, record_uuid, outcome=outcome, state=full, result=result, diff_id=diff_id, flow=flow)
 
 
 def finish_state(
     record_id: int,
+    record_uuid: str,
     *,
     outcome: str,
     state: dict[str, Any],
@@ -217,7 +224,7 @@ def finish_state(
     (code, built payload, sources) is the flow behind an answer, kept on the record's clock and in the same write."""
     _checked(outcome, OUTCOMES, "outcome")
     with get_db_context() as db:
-        row = db.get(AssistantTask, record_id)
+        row = db.query(AssistantTask).filter(_this(record_id, record_uuid)).one_or_none()
         if row is None:
             return
         sent = state.get("sent")
@@ -246,9 +253,9 @@ def finish_state(
         db.commit()
 
 
-def fail(record_id: int, error_code: str, message: str) -> None:
+def fail(record_id: int, record_uuid: str, error_code: str, message: str) -> None:
     with get_db_context() as db:
-        db.query(AssistantTask).filter(AssistantTask.id == record_id).update(
+        db.query(AssistantTask).filter(_this(record_id, record_uuid)).update(
             {
                 AssistantTask.status: "failed",
                 AssistantTask.error_code: error_code,

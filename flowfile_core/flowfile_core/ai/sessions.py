@@ -34,7 +34,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry
+from flowfile_core import events
+from flowfile_core.ai.diff import AppliedNodeRecord, StagedToolEntry, get_diff_repo
 from flowfile_core.ai.providers.base import Message
 from flowfile_core.ai.session_store import (
     DiskSessionRepository,
@@ -200,8 +201,10 @@ class AgentSession(BaseModel):
     staged_node_ids: list[int] = Field(default_factory=list)
     last_added_source: tuple[str, int] | None = None
     selected_node_ids: list[int] = Field(default_factory=list)
-    # The request only adds steps (a question about the data); the one-call path keeps every step as it is.
+    # The request only adds steps (a question about the data); no path changes, removes or disconnects a step there is.
     adds_only: bool = False
+    # The person's own words for the run (their message, then each message they type after it); None on older sessions.
+    own_words: str | None = None
     pinned_node_ids: list[int] = Field(default_factory=list)
     stage: PlannerStage = "plan"
     picked_op_kind: PlannerOpKind | None = None
@@ -230,6 +233,15 @@ class AgentSession(BaseModel):
     def touch(self) -> None:
         """Bump ``updated_at`` to the current UTC instant."""
         self.updated_at = datetime.now(UTC)
+
+    def person_words(self) -> str:
+        """What the person typed for this run, never earlier chat turns or the app's notes; the request itself on a
+        session from before the words were kept."""
+        return self.own_words if self.own_words is not None else self.user_prompt
+
+    def take_typed(self, text: str) -> None:
+        """A message the person typed after the start counts as their words too."""
+        self.own_words = "\n".join(part for part in (self.own_words, text) if part)
 
 
 def reset_stage_state(session: AgentSession) -> None:
@@ -505,9 +517,25 @@ def register_session(session: AgentSession) -> str:
     Idempotent on the same ``session_id`` — re-registering overwrites.
     Callers that need atomic-upsert semantics can use ``get_session`` first.
     """
+    install_flow_moves()
     repo = get_session_repo()
     repo.put(session)
     return session.session_id
+
+
+def move_flow(old_flow_id: int, new_flow_id: int) -> None:
+    """A Save As moved the flow to a new id: its staged changes and agent sessions go with it, so an Accept and a
+    follow-up find the flow under the id the browser now sends."""
+    diffs = get_diff_repo().move_flow(old_flow_id, new_flow_id)
+    moved = get_session_repo().move_flow(old_flow_id, new_flow_id)
+    if diffs or moved:
+        logger.info("ai: flow %s became %s; moved %d diffs, %d sessions", old_flow_id, new_flow_id, diffs, moved)
+
+
+def install_flow_moves() -> None:
+    """Follow ``flow_rekeyed`` on the event bus. Idempotent, also after ``events._reset_for_tests``."""
+    if move_flow not in events._handlers.get("flow_rekeyed", ()):
+        events.subscribe("flow_rekeyed", move_flow)
 
 
 def get_session(session_id: str, *, user_id: int | None = None) -> AgentSession | None:
@@ -584,3 +612,6 @@ __all__ = [
     "revalidate_staged_results_against_live",
     "set_session_repo",
 ]
+
+
+install_flow_moves()

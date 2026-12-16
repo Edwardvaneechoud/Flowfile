@@ -385,6 +385,8 @@ def inject_followup_message(
     else:
         raise ValueError(f"unknown followup action: {action!r}")
 
+    if action == "user_message":
+        session.take_typed(content)
     msg = Message(role="user", content=content)
     session.messages.append(msg)
     return msg
@@ -1220,7 +1222,7 @@ async def _run_planner_loop(
             dispatch_mode: str = (
                 "apply"
                 if session.surface == "agent_live"
-                and node_policy.live_choice(flow, tc.name, tool_args, insertion_context, words=session.user_prompt)
+                and node_policy.live_choice(flow, tc.name, tool_args, insertion_context, words=session.person_words())
                 == "apply"
                 else "stage"
             )

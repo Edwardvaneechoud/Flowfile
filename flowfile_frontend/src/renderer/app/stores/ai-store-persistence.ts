@@ -11,7 +11,9 @@
 //      On first load, any legacy per-flow `flowfile.ai.chat.v1.*` buckets
 //      under the same base path are merged in time order, carry duplicates
 //      dropped, capped at `MAX_PERSISTED_MESSAGES`, written to v2, and
-//      removed only once the v2 write succeeds.
+//      removed only once the v2 write succeeds. Where people sign in the key
+//      names the user (`flowfile.ai.chat.v2.user.<name>.default`) and the
+//      user-less buckets are removed, never migrated.
 //   2. Device-wide AI settings: `flowfile.ai.settings.v1` — provider/model
 //      choice, the simple-tier split and the agent behaviour toggles. These
 //      are preferences, not conversation state, so they live in one bucket.
@@ -33,9 +35,36 @@ export const LEGACY_V1_PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v1");
 export const SETTINGS_PERSISTENCE_KEY = "flowfile.ai.settings.v1";
 export const MAX_PERSISTED_MESSAGES = 200;
 
-/** Conversation-scoped storage key under the active base path. */
-export const chatPersistenceKey = (conversationId: string = DEFAULT_CONVERSATION_ID): string =>
-  `${PERSISTENCE_KEY}.${conversationId}`;
+/**
+ * Whose conversation a bucket is: `undefined` on the single-user desktop (the device's own key), the
+ * signed-in user's name where people sign in, `null` while no one is signed in there (nothing kept).
+ */
+export type StorageOwner = string | null | undefined;
+
+/** Conversation-scoped storage key under the active base path, per user where people sign in. */
+export const chatPersistenceKey = (
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: string,
+): string =>
+  owner === undefined
+    ? `${PERSISTENCE_KEY}.${conversationId}`
+    : `${PERSISTENCE_KEY}.user.${encodeURIComponent(owner)}.${conversationId}`;
+
+/** On an install with a sign-in, the buckets kept before chats were per user belong to no one: removed. */
+const removeUserlessBuckets = (store: StorageLike): void => {
+  const v1 = `${LEGACY_V1_PERSISTENCE_KEY}.`;
+  const v2 = `${PERSISTENCE_KEY}.`;
+  const userKeys = `${PERSISTENCE_KEY}.user.`;
+  for (const key of listStorageKeys(store)) {
+    if (key.startsWith(v1) || (key.startsWith(v2) && !key.startsWith(userKeys))) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // best effort
+      }
+    }
+  }
+};
 
 export type PersistedAgentSurface = "agent_complex" | "agent_staged" | "agent_live";
 
@@ -236,6 +265,7 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   }
   if (obj.dataQuestion === true) out.dataQuestion = true;
   if (obj.dashboardReply === true) out.dashboardReply = true;
+  if (obj.fromValues === true) out.fromValues = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
   return out;
@@ -337,6 +367,7 @@ const mergeMessageCopy = (kept: ChatMessage, incoming: ChatMessage): ChatMessage
     merged.agentFlowName = incoming.agentFlowName;
   if (!merged.dataQuestion && incoming.dataQuestion) merged.dataQuestion = true;
   if (!merged.dashboardReply && incoming.dashboardReply) merged.dashboardReply = true;
+  if (!merged.fromValues && incoming.fromValues) merged.fromValues = true;
   if (merged.askShowsQuestion && !incoming.askShowsQuestion) delete merged.askShowsQuestion;
   return merged;
 };
@@ -506,11 +537,13 @@ const migrateLegacyV1Buckets = (store: StorageLike, targetKey: string): Persiste
 export const loadPersistedAiState = (
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): PersistedAiState => {
   const store = resolveStorage(storage);
-  if (!store) return { ...EMPTY_STATE, messages: [] };
+  if (!store || owner === null) return { ...EMPTY_STATE, messages: [] };
+  if (owner !== undefined) removeUserlessBuckets(store);
 
-  const key = chatPersistenceKey(conversationId);
+  const key = chatPersistenceKey(conversationId, owner);
   let raw: string | null;
   try {
     raw = store.getItem(key);
@@ -518,7 +551,7 @@ export const loadPersistedAiState = (
     return { ...EMPTY_STATE, messages: [] };
   }
   if (raw === null) {
-    if (conversationId === DEFAULT_CONVERSATION_ID) {
+    if (conversationId === DEFAULT_CONVERSATION_ID && owner === undefined) {
       const migrated = migrateLegacyV1Buckets(store, key);
       if (migrated !== null) return migrated;
     }
@@ -544,9 +577,10 @@ export const persistAiState = (
   state: PersistedAiState,
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
 
   // Cap before serialization so the JSON payload itself is bounded. Keeps
   // the most recent N messages — chat history is most useful at the tail.
@@ -571,7 +605,7 @@ export const persistAiState = (
   }
 
   try {
-    store.setItem(chatPersistenceKey(conversationId), payload);
+    store.setItem(chatPersistenceKey(conversationId, owner), payload);
   } catch {
     // QuotaExceededError or storage disabled — fail silent. The chat
     // continues to work in-memory; the user just loses refresh-survival.
@@ -581,11 +615,12 @@ export const persistAiState = (
 export const clearPersistedAiState = (
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
   try {
-    store.removeItem(chatPersistenceKey(conversationId));
+    store.removeItem(chatPersistenceKey(conversationId, owner));
   } catch {
     // ignore
   }

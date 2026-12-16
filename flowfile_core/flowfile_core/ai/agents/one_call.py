@@ -637,7 +637,7 @@ def _changed_settings(flow: Any, session: sessions.AgentSession, prepared: Prepa
     node = flow.get_node(node_id)
     old = node.setting_input.model_dump(mode="json")
     new = {**op.settings, "user_id": session.user_id}
-    for key in ("pos_x", "pos_y", "group_id", "node_reference"):
+    for key in ("pos_x", "pos_y", "group_id", "node_reference", "cache_results", "execution_location"):
         if key in old:
             new[key] = old[key]
     settings_class = get_settings_class_for_node_type(op.node_type)

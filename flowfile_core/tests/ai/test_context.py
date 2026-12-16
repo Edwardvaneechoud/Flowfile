@@ -2303,3 +2303,22 @@ def test_unrun_catalog_reader_samples_reach_context_cached_bounded_and_under_dat
     finally:
         catalog_samples.clear_cache()
         drop_world(world)
+
+
+def test_a_catalog_reader_with_an_scd2_view_gets_no_sample_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from flowfile_core.ai import node_policy
+    from flowfile_core.ai.context import catalog_samples
+
+    monkeypatch.setattr(node_policy, "catalog_read_check", lambda settings, user_id: settings)
+    monkeypatch.setattr(catalog_samples, "table_preview_rows", lambda *args, **kwargs: [{"city": "OLD-A"}])
+
+    def rows(**settings: Any) -> list[dict[str, Any]]:
+        reader = input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=7, **settings)
+        node = SimpleNamespace(node_type="catalog_reader", setting_input=reader)
+        return catalog_samples.catalog_reader_rows(node, 1, 3)
+
+    assert rows() == rows(scd2_view="all") == [{"city": "OLD-A"}]
+    assert rows(scd2_view="active") == []
+    assert rows(scd2_view="active_at", scd2_as_of="2025-06-01T00:00:00Z") == []

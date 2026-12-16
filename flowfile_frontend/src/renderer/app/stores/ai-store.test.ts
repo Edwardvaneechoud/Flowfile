@@ -83,6 +83,7 @@ const mockSymbols = vi.hoisted(() => {
     loadPersistedAiSettings: vi.fn((): Record<string, unknown> | null => null),
     persistAiSettings: vi.fn(),
     desktop: { on: false },
+    signedIn: { user: null as string | null },
     assistantAsk: vi.fn(),
     assistantTask: vi.fn(),
     assistantProfile: vi.fn(),
@@ -111,6 +112,7 @@ vi.mock("../services/auth.service", () => {
     getToken: vi.fn(async () => null),
     logout: vi.fn(),
     isInDesktopMode: () => mockSymbols.desktop.on,
+    signedInUsername: () => mockSymbols.signedIn.user,
     setModeFromBackend: vi.fn(),
     initialize: vi.fn(async () => false),
     hasValidToken: () => false,
@@ -252,6 +254,7 @@ import {
   type ChatMessage,
 } from "./ai-store";
 import { useAssistantAskStore } from "./assistant-ask-store";
+import { endSession } from "./sessionScoped";
 import type { AssistantTask } from "../api/assistant.api";
 import { chatTimeline } from "../features/ai/chatTimeline";
 import type { AgentEvent } from "./ai-agent-store";
@@ -3768,5 +3771,132 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
       expect(store.tablesOf(2)).toEqual([]);
       expect(store.tablesOf(99)).toEqual([]);
     });
+  });
+});
+
+describe("useAiStore - a reply written from a trail with values holds them too", () => {
+  it("marks the on-device reply and leaves it out of a later cloud request with the switch off", async () => {
+    const store = _withProvider();
+    store.setMode("chat");
+    const settings = useAiSettingsStore();
+    settings.setShareData(false);
+    settings.selectedProvider = "local";
+    settings.selectedModel = "qwen-4b";
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: "It holds ROWCANARY-71 and 42.",
+        answeredBy: { provider: "local", model: "qwen-4b" },
+        sent: { level: "values", sources: [], facts: {}, calls: [] },
+      },
+    ];
+    mockSymbols.streamChat.mockImplementationOnce(async (_body, handlers) => {
+      handlers.onChunk("As I said, it holds ROWCANARY-71 and 42.");
+      handlers.onDone("stop", {
+        recordId: null,
+        sent: { level: "structure", sources: [], facts: {}, calls: ["chat"], turns: 2 },
+      });
+    });
+    await store.sendMessage("say that again");
+    expect(store.messages.at(-1)?.fromValues).toBe(true);
+
+    settings.selectedProvider = "anthropic";
+    settings.selectedModel = "claude-sonnet-4-6";
+    mockSymbols.streamChat.mockImplementationOnce(async (_body, handlers) => {
+      handlers.onDone?.("stop", {});
+    });
+    await store.sendMessage("what next?");
+    const texts = mockSymbols.streamChat.mock.calls[1][0].messages.map(
+      (m: { content: string }) => m.content,
+    );
+    expect(texts.some((t: string) => t.includes("ROWCANARY"))).toBe(false);
+  });
+
+  it("marks an agent run whose prompt carried such a reply, and its ending", async () => {
+    const store = _withProvider();
+    const settings = useAiSettingsStore();
+    settings.setShareData(true);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "Explain node 2." },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: "It holds 42.",
+        sent: { level: "values", sources: [], facts: {}, calls: [] },
+      },
+    ];
+    mockSymbols.routeMessage.mockResolvedValue({
+      verdict: "agent",
+      kind: "build",
+      confidence: 0.9,
+      reason: "a change",
+      latencyMs: 5,
+      follow: false,
+    });
+    mockSymbols.agentStoreStart.mockResolvedValue(undefined);
+    await store.sendMessage("add a filter on amount > 5");
+    expect(mockSymbols.agentStoreStart.mock.calls[0][1]).toEqual({ heldValues: true });
+
+    store.keepAgentEnding(1, 10, { from_values: true });
+    expect(store.messages.at(-1)?.fromValues).toBe(true);
+  });
+});
+
+describe("useAiStore - a restored trail reads its cards a few at a time", () => {
+  it("reads at most four tasks at once and every one in the end", async () => {
+    const cards: ChatMessage[] = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      createdAt: i + 1,
+      role: "assistant" as const,
+      content: "",
+      askTaskId: `task-${i}`,
+    }));
+    mockSymbols.loadPersistedAiState.mockImplementation(
+      () => ({ messages: cards, autoPromote: null }) as never,
+    );
+    const pending: Array<() => void> = [];
+    mockSymbols.assistantTask.mockImplementation(
+      (id: string) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve({ id, status: "done" }));
+        }),
+    );
+    useAiStore();
+    expect(mockSymbols.assistantTask).toHaveBeenCalledTimes(4);
+    while (pending.length > 0) {
+      pending.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(mockSymbols.assistantTask).toHaveBeenCalledTimes(10);
+  });
+});
+
+describe("useAiStore - a new user starts with an empty chat", () => {
+  it("drops the chat, the agent banner and the asks in memory when the session ends", async () => {
+    const store = _withProvider();
+    const asks = useAssistantAskStore();
+    store.appendMessages({ role: "user", content: "alice: why is ACME-SECRET low?" });
+    asks.putTask({ id: "alice-task", status: "done" } as AssistantTask);
+    asks.addTable({ key: "picked:table:3", id: 3, label: "orders" });
+
+    endSession();
+
+    expect(store.messages).toEqual([]);
+    expect(asks.tasks).toEqual({});
+    expect(asks.pickedTables).toEqual([]);
+    mockSymbols.streamChat.mockImplementationOnce(async (_body, handlers) => {
+      handlers.onDone?.("stop", {});
+    });
+    store.setMode("chat");
+    await store.sendMessage("bob: hello");
+    const sent = mockSymbols.streamChat.mock.calls[0][0].messages.map(
+      (m: { content: string }) => m.content,
+    );
+    expect(sent).toEqual(["bob: hello"]);
   });
 });

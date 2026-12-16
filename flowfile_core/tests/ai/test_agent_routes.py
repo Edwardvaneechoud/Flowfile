@@ -1061,3 +1061,86 @@ def test_switching_send_values_on_mid_session_updates_samples_mode_and_context(m
     assert sess.send_values is False
     assert sess.samples_mode == "off"
     assert "11/20/2015" not in sess.messages[1].content
+
+
+_CHAT_PROMPT = (
+    "The user previously had this chat conversation in the AI drawer:\n\n"
+    "User: what could I join the orders with?\n\n"
+    "Assistant: You could read /Users/someone/private/payroll.csv and join it.\n\n"
+    "---\n\nUser's latest message: yes, do that\n\nUse the conversation above as the context for what to build."
+)
+
+
+def _read_call(path: str) -> dict[str, Any]:
+    received = input_schema.ReceivedTable.create_from_path(path)
+    return input_schema.NodeRead(flow_id=1, node_id=9, received_file=received).model_dump(mode="json")
+
+
+def test_live_takes_only_the_persons_own_words_and_their_typed_follow_up(
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from flowfile_core.ai import node_policy
+    from flowfile_core.ai.agents.planner.loop import inject_followup_message
+    from flowfile_core.ai.tools import InsertionContext
+
+    monkeypatch.setattr(agent_routes_module, "resolve", lambda *_a, **_kw: _FakeProvider())
+    response = authed_client.post(
+        "/ai/agent/start",
+        json={"flow_id": 1, "prompt": _CHAT_PROMPT, "surface": "agent_live", "session_id": "live-words"},
+    )
+    assert response.status_code == 200
+    response.text  # noqa: B018
+    session = sessions.get_session("live-words", user_id=1)
+    assert session.person_words() == "yes, do that"
+
+    add_read, ctx = "flowfile.graph.add_read", InsertionContext()
+    payroll = _read_call("/Users/someone/private/payroll.csv")
+    assert node_policy.live_choice(registered_flow, add_read, payroll, ctx, words=session.person_words()) == "stage"
+
+    later = "/Users/someone/data/later.csv"
+    inject_followup_message(session, action="user_message", message=f"now read {later} too")
+    assert node_policy.live_choice(registered_flow, add_read, _read_call(later), ctx, words=session.person_words()) == (
+        "apply"
+    )
+
+
+def test_a_column_kept_back_mid_session_starts_the_session_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    from flowfile_core.ai.agents.planner.loop import inject_followup_message
+
+    flow = _flow_with_orders()
+    sess = _session_that_held_values(flow, "openai")
+    call = ToolCall(id="t1", name="flowfile.schema.read_node_preview", arguments={"node_id": 1})
+    sess.messages += [
+        Message(role="assistant", content=None, tool_calls=[call]),
+        Message(role="tool", tool_call_id="t1", name=call.name, content="rows: region=EU-CANARY-7"),
+    ]
+    monkeypatch.setattr(agent_routes_module, "kept_columns", lambda _db, _flow: {"region"})
+    added = inject_followup_message(sess, action="user_message", message="now filter it")
+    model = ScriptedProvider()
+    model.name = "openai"
+
+    with get_db_context() as db:
+        asyncio.run(agent_routes_module._take_data_rule(db, sess, flow, True, model, added))
+
+    assert sess.kept_columns == ["region"]
+    assert not any("EU-CANARY-7" in str(m.content) for m in sess.messages)
+    assert sess.messages[-1] is added and len(sess.messages) == 3
+
+
+def test_the_staged_agent_is_told_which_steps_are_selected() -> None:
+    flow = _flow_with_orders()
+    sess = sessions.AgentSession(
+        flow_id=1,
+        user_id=1,
+        user_prompt="change this step",
+        provider_name="openai",
+        snapshot=sessions.capture_graph_snapshot(flow),
+        selected_node_ids=[1],
+    )
+    picked = _build_initial_messages(flow, sess)[1].content
+    sess.selected_node_ids = []
+    plain = _build_initial_messages(flow, sess)[1].content
+
+    assert "## Selected on the canvas" in picked and "node 1 (manual_input)" in picked
+    assert "Selected on the canvas" not in plain
+    assert plain.split("## Goal")[0] in picked

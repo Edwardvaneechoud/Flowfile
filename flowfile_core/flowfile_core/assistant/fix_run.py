@@ -141,7 +141,7 @@ def agent_prompt(failure: Failure, explanation: str) -> str:
     return "\n\n".join(parts)
 
 
-async def explain(task_id: int, failure: Failure, provider: Any, user_id: int) -> dict[str, Any] | None:
+async def explain(task_id: tasks.Opened, failure: Failure, provider: Any, user_id: int) -> dict[str, Any] | None:
     """Explain the failure on the task; answer the staged agent's start body, or ``None`` when the model failed or
     outlasted the clock."""
     await asyncio.to_thread(tasks.start, task_id)
@@ -172,7 +172,7 @@ async def explain(task_id: int, failure: Failure, provider: Any, user_id: int) -
 
 
 def _finish(
-    task_id: int,
+    task_id: tasks.Opened,
     outcome: str,
     state: dict[str, Any],
     result: dict[str, Any] | None,

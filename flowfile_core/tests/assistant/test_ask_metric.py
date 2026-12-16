@@ -6,6 +6,7 @@ named only by closeness and a count of nothing under a filter fall through, the 
 no rows named; a metric by month reads its periods as months, run again too; a metric the code does not follow is the
 model's claim."""
 
+import json
 from datetime import date
 from pathlib import Path
 
@@ -15,7 +16,9 @@ import pytest
 from flowfile_core import flow_file_handler
 from tests.ai.fake_providers import fake_litellm
 from tests.assistant.test_ask import GOOD, SALES, _ask, _proposed, _py
-from tests.semantic.world import add_table, build_world, drop_world, say
+from flowfile_core.database.connection import get_db_context
+from flowfile_core.database.models import CatalogTable
+from tests.semantic.world import _tables_root, add_table, build_world, drop_world, reset_process_state, say
 
 REVENUE = '{"metric": "revenue", "dimensions": [], "filters": []}'
 
@@ -120,6 +123,78 @@ def test_a_metric_answer_opens_as_readers_into_one_sql_node_and_runs_again_witho
     assert again.status_code == 200, again.text
     assert (again.json()["sentence"], again.json()["metric"]["name"]) == ("revenue is 50.00.", "revenue")
     assert len(recorder.calls) == 1
+
+
+def test_run_again_on_a_metric_answer_keeps_the_sql_and_flow_that_produced_the_new_result(client, monkeypatch, world):
+    fake_litellm(monkeypatch, [REVENUE])
+    task = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+    assert task["sentence"] == "revenue is 40.00." and "* 2" not in task["code"]
+    metric = {"kind": "metric", "table_id": world.orders_id, "name": "revenue", "expression": "SUM(amount) * 2"}
+    _proposed(client, world.sales_id, {**metric, "edit": True})
+
+    again = client.post(f"/ai/assistant/tasks/{task['id']}/rerun")
+
+    assert again.status_code == 200, again.text
+    assert again.json()["sentence"] == "revenue is 80.00." and "SUM(amount) * 2" in again.json()["code"]
+    opened = client.post(f"/ai/assistant/tasks/{task['id']}/open")
+    assert opened.status_code == 200, opened.text
+    flow = flow_file_handler.get_flow(opened.json()["flow_id"], 1)
+    try:
+        [sql] = [node for node in flow.nodes if node.node_type == "sql_query"]
+        assert sql.setting_input.sql_query_input.sql_code == again.json()["code"]
+    finally:
+        saved = Path(flow.flow_settings.path)
+        flow_file_handler.delete_flow(flow.flow_id, 1)
+        saved.unlink(missing_ok=True)
+
+
+def _virtual_with_metric(client, world) -> int:
+    from flowfile_core.catalog.semantic import service
+
+    with get_db_context() as db:
+        row = CatalogTable(
+            name="top_orders",
+            namespace_id=world.sales_id,
+            owner_id=1,
+            storage_format="delta",
+            schema_json=json.dumps([{"name": "region", "dtype": "String"}, {"name": "total", "dtype": "Float64"}]),
+            table_type="virtual",
+            sql_query=f"SELECT region, amount AS total FROM {world.catalog}.sales.orders",
+            column_count=2,
+        )
+        db.add(row)
+        db.commit()
+        view = row.id
+    world.extra.append((view, _tables_root() / "does_not_exist", f"{world.catalog}.sales.top_orders"))
+    service.maybe_sync(force=True)
+    _proposed(client, world.sales_id, {"kind": "metric", "table_id": view, "name": "top_total", "expression": "SUM(total)"})
+    say(f"field:{world.catalog}.sales.top_orders/region", "role", "category")
+    return view
+
+
+def test_an_ask_never_reads_a_virtual_table_through_an_approved_metric(client, monkeypatch, world):
+    from flowfile_core.catalog.services.sql import SqlService
+
+    view = _virtual_with_metric(client, world)
+    read: list[int] = []
+    real = SqlService._materialise_virtual_for_sql
+
+    def spy(self, virtual_id, user_id):
+        read.append(virtual_id)
+        return real(self, virtual_id, user_id)
+
+    monkeypatch.setattr(SqlService, "_materialise_virtual_for_sql", spy)
+    reset_process_state()
+    fake_litellm(monkeypatch, ['{"metric": "top_total", "dimensions": [], "filters": []}'])
+    selected = _ask(client, question="What is the top total?", table_ids=[view])
+    reset_process_state()
+    recorder = fake_litellm(monkeypatch, [REVENUE])
+    beside = _ask(client, question="What is our revenue?", table_ids=[world.orders_id])
+
+    assert (selected["outcome"], selected["reason"], selected["table"]) == ("abstain", "virtual_table", None)
+    assert (beside["outcome"], beside["sentence"]) == ("answer", "revenue is 40.00.")
+    assert "top_total" not in recorder.first_prompt()
+    assert read == []
 
 
 def test_a_metric_name_matched_only_by_closeness_falls_through_to_the_code(client, monkeypatch, world):

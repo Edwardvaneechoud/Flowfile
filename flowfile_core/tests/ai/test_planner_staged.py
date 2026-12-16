@@ -1687,6 +1687,7 @@ def test_agent_live_undoes_failed_step_and_retries(monkeypatch: pytest.MonkeyPat
     # Three consecutive fill attempts will all observe-fail; the
     # planner should auto-undo each time and exhaust the retry
     # budget on the third failure.
+    # A known column: the static formula check refuses a missing one before anything is applied.
     fill_attempts = [
         _Step(
             tool_calls=[
@@ -1696,7 +1697,7 @@ def test_agent_live_undoes_failed_step_and_retries(monkeypatch: pytest.MonkeyPat
                     arguments={
                         "filter_input": {
                             "filter_type": "advanced",
-                            "advanced_filter": "[amout]=='EU'",
+                            "advanced_filter": "[region]=='EU'",
                         }
                     },
                 )

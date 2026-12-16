@@ -41,6 +41,8 @@ import {
 } from "./ai-agent-store-persistence";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
+import { aiStorageOwner } from "./aiStorageOwner";
+import { onSessionEnd } from "./sessionScoped";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
 
@@ -177,17 +179,20 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   // stream is dead post-refresh; there's no re-attach route).
   // `paused_drift` survives so the user can still hit the resume
   // buttons via `currentSessionId`.
-  const _hydrated = loadPersistedAgentState();
-  if (_hydrated.events.length > 0) events.value = _hydrated.events;
-  if (_hydrated.currentSessionId) currentSessionId.value = _hydrated.currentSessionId;
-  status.value = _hydrated.status;
-  driftDetail.value = _hydrated.driftDetail;
-  lastResult.value = _hydrated.lastResult;
-  if (_hydrated.error) error.value = _hydrated.error;
-  runFlowId.value =
-    _hydrated.runFlowId ??
-    _flowIdFromEvents(_hydrated.events) ??
-    _flowIdFromResult(_hydrated.lastResult);
+  // Whose events are kept: the device's on the desktop, else the signed-in user's.
+  let storageOwner = aiStorageOwner();
+  const _hydrate = (state: ReturnType<typeof loadPersistedAgentState>): void => {
+    if (state.events.length > 0) events.value = state.events;
+    if (state.currentSessionId) currentSessionId.value = state.currentSessionId;
+    status.value = state.status;
+    driftDetail.value = state.driftDetail;
+    lastResult.value = state.lastResult;
+    if (state.error) error.value = state.error;
+    runFlowId.value =
+      state.runFlowId ?? _flowIdFromEvents(state.events) ?? _flowIdFromResult(state.lastResult);
+  };
+  const _hydrated = loadPersistedAgentState(undefined, undefined, storageOwner);
+  _hydrate(_hydrated);
 
   // Also rehydrate the diff store from `lastResult.diff_payload`.
   // The agent-store persistence restores `lastResult`, but without this
@@ -217,15 +222,20 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     saveTimer = setTimeout(
       () => {
         saveTimer = null;
-        persistAgentState({
-          events: events.value,
-          currentSessionId: currentSessionId.value,
-          status: status.value,
-          driftDetail: driftDetail.value,
-          lastResult: lastResult.value,
-          error: error.value,
-          runFlowId: runFlowId.value,
-        });
+        persistAgentState(
+          {
+            events: events.value,
+            currentSessionId: currentSessionId.value,
+            status: status.value,
+            driftDetail: driftDetail.value,
+            lastResult: lastResult.value,
+            error: error.value,
+            runFlowId: runFlowId.value,
+          },
+          undefined,
+          undefined,
+          storageOwner,
+        );
       },
       isStreaming ? AGENT_PERSIST_THROTTLE_MS : 0,
     );
@@ -299,6 +309,8 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
   // The provider and model the current run was started with, stamped on the event that ends it.
   let runPick: { provider: string | null; model: string | null } | null = null;
+  // Whether the current run's prompt carried chat turns holding data values, stamped on its ending.
+  let runHeldValues = false;
 
   const _appendEvent = (kind: AgentEvent["kind"], payload: Record<string, unknown>): void => {
     const ends = kind === "complete" || kind === "awaiting_user_input";
@@ -309,6 +321,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     }
     if (ends && runPick) {
       stamped = { ...stamped, answered_by: runPick };
+    }
+    if (ends && runHeldValues) {
+      stamped = { ...stamped, from_values: true };
     }
     const at = Date.now();
     events.value = [...events.value, { kind, payload: stamped, at }];
@@ -364,9 +379,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       setCurrentDiff: (payload) => useAiDiffStore().setCurrentDiff(payload as unknown as never),
     });
 
-  const start = async (body: AgentStartRequest): Promise<void> => {
+  const start = async (
+    body: AgentStartRequest,
+    opts: { heldValues?: boolean } = {},
+  ): Promise<void> => {
     const controller = _newController();
     runPick = { provider: body.provider, model: body.model ?? null };
+    runHeldValues = opts.heldValues === true;
     runFlowId.value = _scopedFlowId(body.flow_id);
     currentSessionId.value = body.session_id ?? null;
     // Keep prior runs' events visible — the chat trail accumulates across
@@ -644,7 +663,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     }
   };
 
-  const clear = (): void => {
+  const _clearInMemory = (): void => {
     if (activeAbort) {
       try {
         activeAbort.abort();
@@ -668,10 +687,28 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     currentSurface.value = null;
     liveAppliedCount.value = 0;
     liveLayoutPromptVisible.value = false;
+  };
+
+  const clear = (): void => {
+    _clearInMemory();
     // Also wipe the persisted copy so a fresh refresh doesn't
     // resurrect the cleared state from sessionStorage.
-    clearPersistedAgentState();
+    clearPersistedAgentState(undefined, undefined, storageOwner);
   };
+
+  /** The user changed: drop the run and its events in memory and show the next user's own. */
+  const _resetForSession = (): void => {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    storageOwner = aiStorageOwner();
+    runPick = null;
+    runHeldValues = false;
+    _clearInMemory();
+    _hydrate(loadPersistedAgentState(undefined, undefined, storageOwner));
+  };
+  onSessionEnd(_resetForSession);
 
   /** Move the flow id kept on this session, its events and its last diff after a Save As rekey. */
   const rekeyFlow = (from: number, to: number): void => {

@@ -19,14 +19,19 @@ import { scopedKey } from "../../config/basePath";
 import type { AgentDriftDetail } from "../api/ai.api";
 import type { AgentCompleteResult } from "../services/aiStreamClient";
 import type { AgentEvent, AgentStoreStatus } from "./ai-agent-store";
-import { DEFAULT_CONVERSATION_ID } from "./ai-store-persistence";
+import { DEFAULT_CONVERSATION_ID, type StorageOwner } from "./ai-store-persistence";
 
 /** Versioned prefix for the conversation's agent events in sessionStorage. */
 export const AGENT_PERSISTENCE_KEY = scopedKey("flowfile.ai.agent.v2");
 
 /** Conversation-scoped storage key for the AI agent store, mirroring `chatPersistenceKey`. */
-export const agentPersistenceKey = (conversationId: string = DEFAULT_CONVERSATION_ID): string =>
-  `${AGENT_PERSISTENCE_KEY}.${conversationId}`;
+export const agentPersistenceKey = (
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: string,
+): string =>
+  owner === undefined
+    ? `${AGENT_PERSISTENCE_KEY}.${conversationId}`
+    : `${AGENT_PERSISTENCE_KEY}.user.${encodeURIComponent(owner)}.${conversationId}`;
 
 export const MAX_PERSISTED_AGENT_EVENTS = 200;
 
@@ -168,11 +173,19 @@ const normaliseStatus = (raw: unknown): AgentStoreStatus => {
 export const loadPersistedAgentState = (
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): PersistedAgentState => {
   const store = resolveStorage(storage);
-  if (!store) return { ...EMPTY_STATE, events: [] };
+  if (!store || owner === null) return { ...EMPTY_STATE, events: [] };
+  if (owner !== undefined) {
+    try {
+      store.removeItem(agentPersistenceKey(conversationId));
+    } catch {
+      // best effort
+    }
+  }
 
-  const key = agentPersistenceKey(conversationId);
+  const key = agentPersistenceKey(conversationId, owner);
   let raw: string | null;
   try {
     raw = store.getItem(key);
@@ -222,9 +235,10 @@ export const persistAgentState = (
   state: PersistedAgentState,
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
 
   const trimmed: PersistedAgentState = {
     events: state.events.slice(-MAX_PERSISTED_AGENT_EVENTS),
@@ -244,7 +258,7 @@ export const persistAgentState = (
   }
 
   try {
-    store.setItem(agentPersistenceKey(conversationId), payload);
+    store.setItem(agentPersistenceKey(conversationId, owner), payload);
   } catch {
     // QuotaExceededError or storage disabled — fail silent.
   }
@@ -253,11 +267,12 @@ export const persistAgentState = (
 export const clearPersistedAgentState = (
   storage?: StorageLike | null,
   conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
   try {
-    store.removeItem(agentPersistenceKey(conversationId));
+    store.removeItem(agentPersistenceKey(conversationId, owner));
   } catch {
     // ignore
   }

@@ -789,6 +789,23 @@ def apply_diff(flow, diff: GraphDiff) -> ApplyResult:
         return _apply_checked(flow, diff)
 
 
+def _with_live_layout(flow, mod: StagedSettingsUpdate) -> dict[str, Any]:
+    """``mod``'s new settings with the live node's position and group, which a move or a regroup after staging may
+    have changed and the settings digest leaves out; and its live description unless the change is to it."""
+    live = flow.get_node(mod.node_id)
+    live_settings = getattr(live, "setting_input", None)
+    if live_settings is None:
+        return mod.new_settings
+    new = dict(mod.new_settings)
+    keys = ["pos_x", "pos_y", "group_id"]
+    if new.get("description") == mod.old_settings.get("description"):
+        keys.append("description")
+    for key in keys:
+        if hasattr(live_settings, key):
+            new[key] = getattr(live_settings, key)
+    return new
+
+
 def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
     """The batch itself, one transaction; :func:`apply_diff` checks the diff first."""
     description = f"AI diff: {diff.rationale}" if diff.rationale else f"AI diff ({diff.op_count} ops)"
@@ -821,7 +838,7 @@ def _apply_checked(flow, diff: GraphDiff) -> ApplyResult:
             settings_cls = get_settings_class_for_node_type(mod.node_type)
             if settings_cls is None:
                 raise ValueError(f"unknown node type: {mod.node_type!r}")
-            settings = settings_cls.model_validate(mod.new_settings)
+            settings = settings_cls.model_validate(_with_live_layout(flow, mod))
             _apply_update_node_settings(flow, mod.node_type, settings)
             modified_node_ids.append(int(mod.node_id))
 

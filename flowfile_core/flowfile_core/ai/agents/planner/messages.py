@@ -63,11 +63,37 @@ def _build_initial_messages(flow: FlowGraph, session: sessions.AgentSession) -> 
         flow=flow,
     ).sources
     menu = f"\n\n{session.catalog_menu}" if session.catalog_menu else ""
-    user_text = f"{ctx.user}{menu}\n\n## Goal\n\n{session.user_prompt}".strip()
+    notes = "".join(f"\n\n{note}" for note in (_selected_note(flow, session), _adds_only_note(session)) if note)
+    user_text = f"{ctx.user}{menu}{notes}\n\n## Goal\n\n{session.user_prompt}".strip()
     return [
         Message(role="system", content=ctx.system),
         Message(role="user", content=user_text),
     ]
+
+
+ADDS_ONLY_NOTE = (
+    "## Keep every step\n\n"
+    "This request only adds steps. A request to add, show or work out something new keeps every step of the current "
+    "flow exactly as it is: do not change a step's settings, delete a step, or remove or add a connection into a step "
+    "that is there. Add each new step as a new node that reads from the steps there are."
+)
+
+
+def _adds_only_note(session: sessions.AgentSession) -> str:
+    """The section telling the model every step there is stays, for a run that only adds steps."""
+    return ADDS_ONLY_NOTE if session.adds_only else ""
+
+
+def _selected_note(flow: FlowGraph, session: sessions.AgentSession) -> str:
+    """The section naming the steps the person selected on the canvas by id and node type, or ``""``."""
+    picked = []
+    for node_id in session.selected_node_ids:
+        node = flow.get_node(node_id)
+        if node is not None:
+            picked.append(f"node {node_id} ({node.node_type})")
+    if not picked:
+        return ""
+    return f"## Selected on the canvas\n\nThe person has selected on the canvas: {'; '.join(picked)}."
 
 
 def _upstream_samples(session: sessions.AgentSession, node: Any) -> dict[str, list[str]]:

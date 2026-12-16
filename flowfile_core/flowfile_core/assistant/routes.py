@@ -231,7 +231,7 @@ def _original_output(user: Any, source: dict) -> flow_output.FlowOutput:
     return _output(user, source["flow_id"], source["node_id"], source["signature"])
 
 
-def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
+def _prepare(user: Any, body: AskIn) -> tuple[tasks.Opened, str, Any, ask.AskRequest]:
     """The sources and the provider checked, and the task written, on one session closed before the model call. A
     follow-up naming no source takes the followed answer's, in their stored order."""
     found = _followed(user.id, body.follows) if body.follows is not None else None
@@ -271,7 +271,7 @@ def _prepare(user: Any, body: AskIn) -> tuple[int, str, Any, ask.AskRequest]:
             ),
             turns=[ask.Turn(t.role, t.content) for t in body.turns],
         )
-        return task.id, task.task_uuid, provider, request
+        return tasks.opened(task), task.task_uuid, provider, request
 
 
 @router.post("/ask", response_model=StartedOut)
@@ -305,7 +305,7 @@ class ProfileIn(BaseModel):
     model: str | None = None
 
 
-def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile.ProfileRequest]:
+def _prepare_profile(user: Any, body: ProfileIn) -> tuple[tasks.Opened, str, Any, profile.ProfileRequest]:
     """The source and the provider checked, and the task written, as :func:`_prepare` does for an ask."""
     with get_db_context() as db:
         if body.table_id is not None:
@@ -317,7 +317,7 @@ def _prepare_profile(user: Any, body: ProfileIn) -> tuple[int, str, Any, profile
         task = tasks.create_for(
             db, owner_id=user.id, kind="profile", request={**body.model_dump(), "question": question}, provider=provider
         )
-        return task.id, task.task_uuid, provider, request
+        return tasks.opened(task), task.task_uuid, provider, request
 
 
 @router.post("/profile", response_model=StartedOut)
@@ -455,7 +455,7 @@ def _rerun(user: Any, task_uuid: str) -> None:
         if output:
             output.schema = kept.payload["schema"]
         with flow_output.using(output):
-            ask.rerun(kept.task_id, user.id, kept.code, kept.tables, kept.question)
+            ask.rerun(kept.task, user.id, kept.code, kept.tables, kept.question)
 
 
 async def _read_or_404(owner_id: int, task_id: str) -> dict[str, Any]:

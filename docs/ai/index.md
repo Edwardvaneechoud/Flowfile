@@ -197,8 +197,8 @@ On a single-user install (the desktop app, `flowfile run ui`), every AI request 
 
 | What | Kept for |
 |---|---|
-| Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict; for a flow change, the flow's name and the steps it added as Flowfile names them | 30 days from the request |
-| The result rows, a reply's text, a profile's counts | 24 hours |
+| Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict; for a flow change, the flow's name and the steps it added as Flowfile names them; an answer's sentence with the values it states and the model's own words; a profile's sentence, the model's summary and questions, and the lines on what looks off, which hold counts | 30 days from the request |
+| The result rows, a chat reply's text, a profile's counts and values per column | 24 hours |
 | An answer, profile, pasted flow or fixed run in the dock marked **Right** or **Not right**, with the flow behind it | A year from the verdict |
 
 [History](assistant.md#history) in the assistant panel lists your own answers, profiles and flow changes from these records. Taking a verdict back puts the record on the 30-day clock again; **Forget this** deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.

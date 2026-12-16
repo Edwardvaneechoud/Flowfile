@@ -212,3 +212,19 @@ def test_clear_wipes_disk_subtree(tmp_path: Path) -> None:
 
 def test_schema_version_constant() -> None:
     assert SCHEMA_VERSION == "ai_diff.v1"
+
+
+@pytest.mark.parametrize("kind", ["memory", "disk"])
+def test_a_moved_flows_diffs_follow_it(tmp_path: Path, kind: str) -> None:
+    def make() -> InMemoryDiffRepository | DiskDiffRepository:
+        return DiskDiffRepository(root=tmp_path / "ai_sessions")
+
+    repo = make() if kind == "disk" else InMemoryDiffRepository()
+    repo.put(_make_diff(diff_id="moving", session_id="a", flow_id=1))
+    repo.put(_make_diff(diff_id="staying", session_id="b", flow_id=2))
+
+    assert repo.move_flow(1, 7) == 1
+
+    read = make() if kind == "disk" else repo
+    assert read.get("moving").flow_id == 7
+    assert read.get("staying").flow_id == 2

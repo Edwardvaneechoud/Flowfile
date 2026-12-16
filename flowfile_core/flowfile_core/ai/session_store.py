@@ -89,6 +89,10 @@ class SessionRepository(Protocol):
     def clear(self) -> None:
         """Tests-only — wipe in-memory cache and any disk subtree owned."""
 
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        """Move every active session of ``old_flow_id`` to ``new_flow_id`` (a Save As); answer how many moved.
+        Archived sessions stay where they are."""
+
 
 # In-memory repository
 
@@ -132,6 +136,18 @@ class InMemorySessionRepository:
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
+
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        with self._lock:
+            moving = [s for s in self._items.values() if s.flow_id == old_flow_id]
+            for session in moving:
+                _rekey(session, new_flow_id)
+        return len(moving)
+
+
+def _rekey(session: AgentSession, new_flow_id: int) -> None:
+    session.flow_id = new_flow_id
+    session.snapshot = session.snapshot.model_copy(update={"flow_id": new_flow_id})
 
 
 # Disk repository
@@ -395,6 +411,29 @@ class DiskSessionRepository:
                 out.append(session)
         out.sort(key=lambda s: s.updated_at, reverse=True)
         return out
+
+    def move_flow(self, old_flow_id: int, new_flow_id: int) -> int:
+        old_dir = self._flow_dir(old_flow_id)
+        if not old_dir.is_dir():
+            return 0
+        moved = 0
+        for entry in list(old_dir.iterdir()):
+            name = entry.name
+            if not entry.is_file() or not name.endswith(".json") or name.endswith(".diff.json") or ".tmp" in name:
+                continue
+            stored = self._read_file(entry)
+            if stored is None:
+                continue
+            session = self._lru_get(stored.session_id) or stored
+            _rekey(session, new_flow_id)
+            self.put(session)
+            try:
+                with FileLock(self._lock_path(entry), timeout=_LOCK_TIMEOUT_SECONDS):
+                    entry.unlink(missing_ok=True)
+            except (OSError, FileLockTimeout):
+                logger.exception("DiskSessionRepository: move_flow could not remove %s", entry)
+            moved += 1
+        return moved
 
     def clear(self) -> None:
         """Wipe the LRU mirror and remove the on-disk subtree."""

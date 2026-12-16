@@ -147,6 +147,28 @@ describe("useAiSettingsStore - split model tiers (resolveSurface)", () => {
     expect(store.resolveSurface("node_code")).toEqual({ provider: "openrouter", model: null });
   });
 
+  it("a pick of the on-device model never becomes another provider when no local model is listed", () => {
+    const store = _seed();
+    store.setSelectedProvider("local");
+    store.setSurfaceModel("chart", { provider: "local", model: null });
+    store.applyLocalModelStatus(null);
+    expect(store.providers.map((p) => p.provider)).toEqual(["openrouter"]);
+    expect(store.requestFor("chat").provider).toBe("local");
+    expect(store.requestFor("chart").provider).toBe("local");
+
+    store.setSelectedProvider("openrouter");
+    expect(store.requestFor("chart").provider).toBe("local");
+  });
+
+  it("the Agent's own pick of the on-device model is ignored for the main pick", () => {
+    const store = _seed();
+    store.setSurfaceModel("agent", { provider: "local", model: null });
+    expect(store.ownPick("agent")).toBeNull();
+    expect(store.resolveSurface("agent").provider).toBe("openrouter");
+    store.setSurfaceModel("chat", { provider: "local", model: null });
+    expect(store.resolveSurface("chat").provider).toBe("local");
+  });
+
   it("changing the main provider leaves a task's own pick intact", () => {
     const store = _seed();
     store.setSurfaceModel("cron", { provider: "local", model: null });

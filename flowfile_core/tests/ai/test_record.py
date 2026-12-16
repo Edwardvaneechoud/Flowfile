@@ -27,7 +27,7 @@ def _record(owner_id: int, *, kind: str = "ask", done: bool = True, **finished) 
         row = record.create(db, owner_id=owner_id, kind=kind, request={"question": "?"}, provider=None, model=None)
         row_id, row_uuid = row.id, row.task_uuid
     if done:
-        record.finish_state(row_id, outcome="answer", state=finished.pop("state", {}), **finished)
+        record.finish_state(row_id, row_uuid, outcome="answer", state=finished.pop("state", {}), **finished)
     return row_id, row_uuid
 
 
@@ -202,3 +202,28 @@ def test_an_agent_run_past_the_request_clock_but_within_its_own_still_reads_as_r
     with get_db_context() as db:
         assert db.get(AssistantTask, agent_id).status == "running"
         assert db.get(AssistantTask, ask_id).error_code == "interrupted"
+
+
+def test_a_late_write_for_a_forgotten_record_changes_nothing_on_the_record_that_took_its_id(admin_client):
+    from flowfile_core.ai import place_record
+    from flowfile_core.assistant import tasks
+
+    gone_id, gone = _record(1, done=False)
+    assert admin_client.delete(f"/ai/records/{gone}").status_code == 204
+    new_id, new = _record(1, state={"sentence": "the new answer"})
+    with get_db_context() as db:
+        db.query(AssistantTask).filter_by(id=new_id).update({AssistantTask.id: gone_id})
+        db.commit()
+    late = place_record.Opened(gone_id, gone)
+
+    record.start(gone_id, gone)
+    record.finish_state(gone_id, gone, outcome="abstain", state={"sentence": "late"}, diff_id="late", flow=("x", {}, []))
+    place_record.close_record(late, outcome="abstain", sent=record.Sent(), usage={})
+    place_record.fail_record(late, "internal", "late")
+    tasks.keep_rerun(late, outcome="abstain", state={"sentence": "late rerun"}, result={"rows": []})
+
+    with get_db_context() as db:
+        row = db.get(AssistantTask, gone_id)
+        assert (row.task_uuid, row.status, row.outcome, row.diff_id) == (new, "done", "answer", None)
+        assert json.loads(row.state_json)["sentence"] == "the new answer" and row.result_json is None
+        assert db.query(AssistantScratchFlow).filter_by(task_id=gone_id).count() == 0

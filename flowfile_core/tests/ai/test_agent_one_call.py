@@ -15,7 +15,7 @@ from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import agent_routes, diff, record, sessions
 from flowfile_core.ai.agents import one_call
 from flowfile_core.ai.local_model import code_build
-from flowfile_core.ai.providers.base import ChatResponse, Usage
+from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
@@ -764,3 +764,132 @@ def test_one_call_reads_and_builds_on_a_listed_virtual_table_without_running_its
             db.query(CatalogTable).filter(CatalogTable.id.in_([view_id, restricted_view_id])).delete()
             db.query(FlowRegistration).filter(FlowRegistration.id == producer_id).delete()
             db.commit()
+
+
+class _Tooled(_Scripted):
+    """The staged agent's replies: each a list of tool calls or a closing text, in order, whenever tools are offered."""
+
+    def __init__(self, model: str, steps: list[Any]) -> None:
+        super().__init__(model, lambda _messages: "Nothing to add.")
+        self.steps = list(steps)
+
+    async def chat(self, messages, **kwargs) -> ChatResponse:  # type: ignore[no-untyped-def]
+        if not kwargs.get("tools"):
+            return await super().chat(messages, **kwargs)
+        self.calls.append((list(messages), kwargs))
+        step = self.steps.pop(0) if self.steps else "Done."
+        calls = step if isinstance(step, list) else []
+        return ChatResponse(
+            model=self.model,
+            content=None if calls else step,
+            tool_calls=calls,
+            finish_reason="tool_calls" if calls else "stop",
+            usage=Usage(),
+        )
+
+
+def _classify(kind: str) -> list[ToolCall]:
+    return [ToolCall(id=f"c-{kind}", name="flowfile.meta.classify_intent", arguments={"op_kind": kind, "rationale": kind})]
+
+
+@pytest.mark.parametrize(
+    ("model", "body"),
+    [(_STRONG, {}), ("openai/gpt-4o-mini", {"send_values": True}), (_STRONG, {"surface": "agent_complex"})],
+    ids=["values_off_falls_back", "small_model", "single_shot_full"],
+)
+def test_a_data_question_on_the_staged_agent_stages_no_removal_of_a_step(client, opened, monkeypatch, model, body):
+    flow = opened(_plain_canvas())
+    delete = [ToolCall(id="d", name="flowfile.graph.delete_node", arguments={"flow_id": _FLOW_ID, "node_id": 3})]
+    steps = (
+        [delete, "Removed the sort."]
+        if body.get("surface") == "agent_complex"
+        else [_classify("delete"), delete, _classify("other"), "Removed the sort."]
+    )
+    provider = _Tooled(model, steps)
+
+    complete = _closing(_start(client, monkeypatch, provider, adds_only=True, skip_plan=True, **body))
+
+    assert not (complete.get("diff_payload") or {}).get("deletions")
+    session = sessions.get_session(complete["session_id"])
+    refusals = [m.content for m in session.messages if m.role == "tool" and m.name == "flowfile.graph.delete_node"]
+    assert refusals and "only adds steps" in refusals[0]
+    assert "## Keep every step" in session.messages[1].content
+    assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3]
+
+
+def test_a_data_question_on_the_staged_agent_stages_no_settings_change(client, opened, monkeypatch):
+    flow = opened(_plain_canvas())
+    new = flow.get_node(2).setting_input.model_dump(mode="json")
+    new["filter_input"]["advanced_filter"] = "[amount] > 5"
+    update = [
+        ToolCall(
+            id="u",
+            name="flowfile.graph.update_node_settings",
+            arguments={"flow_id": _FLOW_ID, "node_id": 2, "settings": new},
+        )
+    ]
+    provider = _Tooled(_STRONG, [_classify("modify"), update, _classify("other"), "Changed the filter."])
+
+    complete = _closing(_start(client, monkeypatch, provider, adds_only=True, skip_plan=True))
+
+    assert not (complete.get("diff_payload") or {}).get("modifications")
+    assert flow.get_node(2).setting_input.filter_input.advanced_filter == "[amount] > 1"
+
+
+def test_one_call_keeps_the_cache_and_backend_of_a_changed_step(client, opened, monkeypatch):
+    flow = opened(_plain_canvas())
+    flow.get_node(2).setting_input.cache_results = True
+    flow.get_node(2).setting_input.execution_location = "worker:gpu"
+    provider = _Scripted(_STRONG, _editing(lambda b: b.replace('ff.col("amount") > 1', 'ff.col("amount") > 5')))
+
+    staged = _staged(_start(client, monkeypatch, provider, send_values=True))
+
+    [mod] = staged["modifications"]
+    assert (mod["new_settings"]["cache_results"], mod["new_settings"]["execution_location"]) == (True, "worker:gpu")
+
+
+def test_a_second_accept_of_one_diff_finds_it_decided_and_a_failed_accept_leaves_it(client, opened, monkeypatch):
+    flow = opened(_plain_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\ntop = ordered_3.head(1)"))
+    diff_id = _staged(_start(client, monkeypatch, provider, send_values=True))["diff_id"]
+
+    def failing(_flow, _diff):
+        raise diff.DiffDriftError([99])
+
+    with monkeypatch.context() as patched:
+        patched.setattr(diff, "apply_diff", failing)
+        assert client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": _FLOW_ID}).status_code == 409
+    assert diff.get_diff(diff_id) is not None
+
+    real = diff.apply_diff
+    answers: list[int] = []
+
+    def accept_during(flow_, diff_):
+        answers.append(client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": _FLOW_ID}).status_code)
+        return real(flow_, diff_)
+
+    monkeypatch.setattr(diff, "apply_diff", accept_during)
+    assert client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": _FLOW_ID}).status_code == 200
+    assert answers == [404]
+    assert client.post(f"/ai/diff/{diff_id}/accept", json={"flow_id": _FLOW_ID}).status_code == 404
+    assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3, 4]
+
+
+def test_a_save_as_moves_the_staged_change_and_the_session_to_the_new_flow_id(client, opened, monkeypatch):
+    flow = opened(_plain_canvas())
+    provider = _Scripted(_STRONG, _editing(lambda b: f"{b}\ntop = ordered_3.head(1)"))
+    complete = _closing(_start(client, monkeypatch, provider, send_values=True))
+    new_id = _FLOW_ID + 1
+    try:
+        flow.flow_id = new_id
+        flow_file_handler.rekey_flow(_FLOW_ID, new_id, _USER.id)
+
+        assert diff.get_diff(complete["diff_id"]).flow_id == new_id
+        session = sessions.get_session(complete["session_id"])
+        assert (session.flow_id, session.snapshot.flow_id) == (new_id, new_id)
+        accepted = client.post(f"/ai/diff/{complete['diff_id']}/accept", json={"flow_id": new_id})
+        assert accepted.status_code == 200, accepted.text
+        assert sorted(n.node_id for n in flow.nodes) == [1, 2, 3, 4]
+    finally:
+        flow_file_handler._flows.pop(new_id, None)
+        flow_file_handler._unregister_user_session(_USER.id, new_id)

@@ -23,7 +23,7 @@ def _task(owner_id: int, question: str, *, code: str | None = None, payload: dic
     with get_db_context() as db:
         request = {"question": question}
         task = tasks.create(db, owner_id=owner_id, kind="ask", request=request, provider=None, model=None)
-        task_id, task_uuid = task.id, task.task_uuid
+        task_id, task_uuid = tasks.opened(task), task.task_uuid
     tasks.finish(
         task_id,
         outcome="answer",
@@ -129,7 +129,7 @@ def test_run_again_keeps_a_verdict_and_says_it_was_given_before_the_run(admin_cl
     assert tasks.set_verdict(1, judged, "right", None)
     with get_db_context() as db:
         rows = db.query(AssistantTask).filter(AssistantTask.task_uuid.in_([judged, unjudged])).all()
-        ids = {row.task_uuid: row.id for row in rows}
+        ids = {row.task_uuid: tasks.opened(row) for row in rows}
     for task_uuid in (judged, unjudged):
         tasks.keep_rerun(ids[task_uuid], outcome="answer", state={"sentence": "amount is 12."}, result=None)
 
@@ -145,7 +145,7 @@ def test_a_paste_task_reads_back_the_parts_it_did_not_translate(admin_client):
     with get_db_context() as db:
         request = {"question": "Make a flow from: SELECT 1"}
         task = tasks.create(db, owner_id=1, kind="paste_flow", request=request, provider=None, model=None)
-        task_id, task_uuid = task.id, task.task_uuid
+        task_id, task_uuid = tasks.opened(task), task.task_uuid
     left_out = ["the nightly refresh by the report job; schedule the flow for it"]
     state = {"message": "Staged 2 nodes for review.", "not_translated": left_out}
     tasks.finish(task_id, outcome="proposed", state=state, result=None)
@@ -164,7 +164,7 @@ def test_a_kind_an_outcome_or_a_reason_the_contract_does_not_list_is_refused_bef
         assert db.query(AssistantTask).count() == before
     task_uuid = _task(1, "Kept as it was?")
     with get_db_context() as db:
-        task_id = db.query(AssistantTask.id).filter_by(task_uuid=task_uuid).scalar()
+        task_id = tasks.opened(db.query(AssistantTask).filter_by(task_uuid=task_uuid).one())
     with pytest.raises(ValueError, match="outcome"):
         tasks.finish(task_id, outcome="answered", state={}, result=None)
     with pytest.raises(ValueError, match="reason"):

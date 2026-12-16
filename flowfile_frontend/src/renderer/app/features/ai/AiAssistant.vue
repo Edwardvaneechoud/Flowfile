@@ -354,6 +354,7 @@ const dispatchSend = async (text: string): Promise<void> => {
       return;
     }
     const promptWithHistory = aiStore.agentPrompt(text);
+    const heldValues = aiStore.agentPromptHoldsValues(text);
     aiStore.appendMessages({ role: "user", content: `[Agent] ${text}` });
 
     const sid = agentStore.sessionForFollowup(flowId, aiSettings.selectedAgentSurface);
@@ -368,25 +369,28 @@ const dispatchSend = async (text: string): Promise<void> => {
     // The agent's own model (Settings, AI), else the main pick; a null model lets the
     // backend pick a tool-capable one from ``Provider.surface_models[surface]``.
     const agentPick = aiSettings.requestFor("agent");
-    await agentStore.start({
-      flow_id: flowId,
-      prompt: promptWithHistory,
-      asked: text.trim(),
-      // Surface is user-selectable under Settings → AI → Assistant.
-      // Default is ``agent_staged`` (multi-stage planner with batched diff).
-      // ``agent_live`` (REPL-style; applies each step live) and
-      // ``agent_complex`` (single-shot full catalog) are opt-ins.
-      surface: aiSettings.selectedAgentSurface,
-      provider: agentPick.provider ?? "anthropic",
-      model: agentPick.model,
-      send_values: agentPick.send_values,
-      // Opt-in verify-completion gate. Default off; toggled on the same
-      // settings page so a multi-step plan that ends prematurely gets one
-      // auto-correction round.
-      verify_plan_completion: aiSettings.verifyPlanCompletion,
-      selected_node_ids: aiStore.contextNodeIds.length ? aiStore.contextNodeIds : null,
-      table_ids: aiStore.chatSources.table_ids,
-    });
+    await agentStore.start(
+      {
+        flow_id: flowId,
+        prompt: promptWithHistory,
+        asked: text.trim(),
+        // Surface is user-selectable under Settings → AI → Assistant.
+        // Default is ``agent_staged`` (multi-stage planner with batched diff).
+        // ``agent_live`` (REPL-style; applies each step live) and
+        // ``agent_complex`` (single-shot full catalog) are opt-ins.
+        surface: aiSettings.selectedAgentSurface,
+        provider: agentPick.provider ?? "anthropic",
+        model: agentPick.model,
+        send_values: agentPick.send_values,
+        // Opt-in verify-completion gate. Default off; toggled on the same
+        // settings page so a multi-step plan that ends prematurely gets one
+        // auto-correction round.
+        verify_plan_completion: aiSettings.verifyPlanCompletion,
+        selected_node_ids: aiStore.contextNodeIds.length ? aiStore.contextNodeIds : null,
+        table_ids: aiStore.chatSources.table_ids,
+      },
+      { heldValues },
+    );
     return;
   }
 

@@ -1432,3 +1432,34 @@ def test_recheck_accepts_a_staged_deletion_of_a_node_without_settings(monkeypatc
         diff.recheck_against_flow(flow, graph_diff.model_copy(update={"deletions": [
             diff.StagedDeletion(delete_node_id=1, settings_digest=None)
         ]}))
+
+
+@pytest.mark.parametrize("change_description", [False, True])
+def test_an_accepted_change_keeps_a_move_a_regroup_and_a_note_made_after_staging(change_description: bool) -> None:
+    flow = _flow_with_orders_and_filter()
+    old = flow.get_node(2).setting_input.model_dump(mode="json")
+    new = {**_filter_settings_dump(node_id=2, depending_on_id=1, expr="[region]=='US'"), "pos_x": 10, "pos_y": 10}
+    new["description"] = "the model's note" if change_description else old["description"]
+    graph_diff = diff.GraphDiff(
+        session_id="s",
+        flow_id=1,
+        modifications=[
+            diff.StagedSettingsUpdate(
+                node_id=2,
+                node_type="filter",
+                old_settings=old,
+                new_settings=new,
+                settings_digest=flow.get_node(2).settings_digest(),
+            )
+        ],
+    )
+    flow.set_node_positions([schemas.NodePositionUpdate(node_id=2, pos_x=900, pos_y=700)])
+    group = flow.create_group("Checks", [2])
+    flow.get_node(2).setting_input.description = "typed after staging"
+
+    diff.apply_diff(flow, graph_diff)
+
+    after = flow.get_node(2).setting_input
+    assert after.filter_input.advanced_filter == "[region]=='US'"
+    assert (after.pos_x, after.pos_y, after.group_id) == (900, 700, group.id)
+    assert after.description == ("the model's note" if change_description else "typed after staging")

@@ -40,7 +40,7 @@ def _task(
 ) -> str:
     with get_db_context() as db:
         task = tasks.create(db, owner_id=owner_id, kind="ask", request={"question": question}, provider=None, model=None)
-        task_id, task_uuid = task.id, task.task_uuid
+        task_id, task_uuid = tasks.opened(task), task.task_uuid
     tasks.finish(
         task_id,
         outcome="answer",

@@ -192,3 +192,18 @@ describe("ai-agent-store-persistence", () => {
     expect(loaded.runFlowId).toBe(9);
   });
 });
+
+describe("agent events per signed-in user", () => {
+  it("keeps each user's events under their own key and drops the user-less one", () => {
+    const storage = new MockStorage();
+    const ran = (at: number) => minimalState({ events: [{ kind: "started", payload: {}, at }] });
+    persistAgentState(ran(1), storage);
+    persistAgentState(ran(2), storage, undefined, "alice");
+    expect(agentPersistenceKey(undefined, "alice")).not.toBe(agentPersistenceKey());
+
+    expect(loadPersistedAgentState(storage, undefined, "bob").events).toEqual([]);
+    expect(storage.getItem(agentPersistenceKey())).toBeNull();
+    expect(loadPersistedAgentState(storage, undefined, "alice").events[0].at).toBe(2);
+    expect(loadPersistedAgentState(storage, undefined, null).events).toEqual([]);
+  });
+});

@@ -5,6 +5,7 @@ import { AssistantApi, type AssistantTask } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { failureLine } from "./assistant-requests";
+import { onSessionEnd } from "./sessionScoped";
 
 export interface AskFile {
   name: string;
@@ -179,6 +180,15 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     files.value = [];
     pickedTables.value = [];
   };
+
+  /** The user changed: no task, answer or source of the one before stays. */
+  const reset = (): void => {
+    tokens.clear();
+    tasks.value = {};
+    forgotten.value = [];
+    clearAdded();
+  };
+  onSessionEnd(reset);
 
   return {
     tasks,

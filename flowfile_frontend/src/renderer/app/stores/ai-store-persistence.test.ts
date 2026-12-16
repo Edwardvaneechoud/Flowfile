@@ -530,6 +530,47 @@ describe("chatPersistenceKey", () => {
   });
 });
 
+describe("a conversation per signed-in user", () => {
+  const turn = (content: string): ChatMessage[] => [{ id: 1, createdAt: 1, role: "user", content }];
+
+  it("keeps each user's chat under their own key, removes the user-less buckets and keeps nothing signed out", () => {
+    const storage = makeStorage();
+    storage.setItem(
+      `${LEGACY_V1_PERSISTENCE_KEY}.5`,
+      JSON.stringify({ messages: turn("from flow 5") }),
+    );
+    persistAiState({ messages: turn("before chats were per user") }, storage);
+
+    expect(loadPersistedAiState(storage, DEFAULT_CONVERSATION_ID, "alice").messages).toEqual([]);
+    expect(Array.from(storage._data.keys())).toEqual([]);
+
+    persistAiState({ messages: turn("alice's") }, storage, DEFAULT_CONVERSATION_ID, "alice");
+    persistAiState({ messages: turn("bob's") }, storage, DEFAULT_CONVERSATION_ID, "bob");
+    expect(chatPersistenceKey(DEFAULT_CONVERSATION_ID, "alice")).not.toBe(DEFAULT_KEY);
+    const read = (owner?: string | null) =>
+      loadPersistedAiState(storage, DEFAULT_CONVERSATION_ID, owner).messages.map((m) => m.content);
+    expect(read("alice")).toEqual(["alice's"]);
+    expect(read("bob")).toEqual(["bob's"]);
+    expect(read(null)).toEqual([]);
+
+    persistAiState({ messages: turn("nobody's") }, storage, DEFAULT_CONVERSATION_ID, null);
+    expect(storage._data.size).toBe(2);
+  });
+
+  it("keeps a reply marked as written from values across a reload", () => {
+    const storage = makeStorage();
+    const reply: ChatMessage = {
+      id: 2,
+      createdAt: 2,
+      role: "assistant",
+      content: "It holds 42.",
+      fromValues: true,
+    };
+    persistAiState({ messages: [reply] }, storage);
+    expect(loadPersistedAiState(storage).messages[0].fromValues).toBe(true);
+  });
+});
+
 describe("migration from legacy v1 per-flow buckets", () => {
   const v1 = (suffix: string) => `${LEGACY_V1_PERSISTENCE_KEY}.${suffix}`;
 

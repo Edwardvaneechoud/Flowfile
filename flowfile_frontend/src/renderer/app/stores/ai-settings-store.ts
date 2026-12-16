@@ -284,12 +284,19 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     }
   };
 
-  /** What a surface sends: its own pick, else the main one; a null model takes core's preset. */
-  /** Whether a provider can answer here; every provider counts until the list has loaded. */
+  /** Whether a provider can answer here; every provider counts until the list has loaded. A pick of
+   * the on-device model always does: it never falls to another provider, core refuses it instead. */
   const isSetUp = (provider: string | null): boolean =>
     provider !== null &&
-    (providers.value.length === 0 ||
+    (provider === LOCAL_PROVIDER_ID ||
+      providers.value.length === 0 ||
       configuredProviders.value.some((p) => p.provider === provider));
+
+  /** A task's own pick; the Agent's pick of the on-device model, which cannot call tools, is none. */
+  const ownPick = (surface: string): SurfaceModel | null => {
+    const own = surfaceModels.value[surface] ?? null;
+    return own && surface === "agent" && own.provider === LOCAL_PROVIDER_ID ? null : own;
+  };
 
   /**
    * What a task's request names: its own pick while that provider is set up, else the main pick while
@@ -297,7 +304,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
    * that is not set up, so a stale pick never reaches it.
    */
   const resolveSurface = (surface: string): { provider: string | null; model: string | null } => {
-    const own = surfaceModels.value[surface];
+    const own = ownPick(surface);
     if (own && isSetUp(own.provider)) return { provider: own.provider, model: own.model };
     if (selectedProvider.value === null || isSetUp(selectedProvider.value)) {
       return { provider: selectedProvider.value, model: selectedModel.value };
@@ -387,6 +394,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     modelsForProvider,
     setSelectedProvider,
     setSelectedModel,
+    ownPick,
     resolveSurface,
     requestFor,
     setSurfaceModel,

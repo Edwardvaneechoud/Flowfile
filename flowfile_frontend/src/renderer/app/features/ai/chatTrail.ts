@@ -74,6 +74,9 @@ export interface ChatMessage {
   /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
    * shows under it. Stored with the chat. */
   dashboardReply?: boolean;
+  /** A reply whose request carried a reply written with data values, which it may repeat: later
+   * requests treat it as written with values, whatever its own record says. Stored with the chat. */
+  fromValues?: boolean;
 }
 
 // What a card in the trail says in place of an answer it cannot show.

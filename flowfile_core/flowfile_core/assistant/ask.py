@@ -447,6 +447,7 @@ class _Source:
     kept: list[str] = field(default_factory=list)
     sample: pl.DataFrame | None = None
     facts: list[str] = field(default_factory=list)
+    prompt_line: str | None = None
 
 
 @dataclass
@@ -554,7 +555,7 @@ def system_prompt() -> str:
     return f"{text}\n\n## Available calls\n\n{calls}\n"
 
 
-async def run_task(task_id: int, user: Any, provider: Any, request: AskRequest) -> None:
+async def run_task(task_id: tasks.Opened, user: Any, provider: Any, request: AskRequest) -> None:
     """Run an ask task under its wall clock and keep what it came to; anything unexpected fails the task."""
     try:
         await asyncio.to_thread(tasks.start, task_id)
@@ -602,6 +603,9 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         return o.abstain("kept_from_ai")
     if request.follows is None and not request.output:
         o.checked_before = await asyncio.to_thread(_checked_before, user.id, request)
+    virtual = await asyncio.to_thread(_virtual_selected, request.tables)
+    if virtual is not None:
+        return o.abstain("virtual_table", _virtual_detail(virtual))
     if request.tables and not request.files and request.follows is None:
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
@@ -718,7 +722,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
             messages = [
                 *messages,
                 Message(role="assistant", content=content),
-                Message(role="user", content=f"{without_names(feedback, kept)}\n{_REWRITE}"),
+                Message(role="user", content=f"{without_names(_without_paths(feedback, sources), kept)}\n{_REWRITE}"),
             ]
     o.outcome, o.reason = ("refused" if failure == "sandbox_refused" else "abstain"), failure
     if o.rows is not None and o.rows.height and o.code is not None:
@@ -779,11 +783,30 @@ def _none_found(o: Outcome, virtual: str | None) -> None:
         return
     # the reason is the app's own, so the model's why for picking nothing is not shown beside it
     o.model_said = None
-    o.abstain(
-        "virtual_table",
-        f"`{virtual}` is a virtual table. Reading it would run the flow or the query that produces it, and the "
-        "assistant runs neither.",
+    o.abstain("virtual_table", _virtual_detail(virtual))
+
+
+def _virtual_detail(name: str) -> str:
+    return (
+        f"`{name}` is a virtual table. Reading it would run the flow or the query that produces it, and the "
+        "assistant runs neither."
     )
+
+
+def _virtual_selected(tables: Sequence[TableSource]) -> str | None:
+    """The name of the first of ``tables`` that is a virtual table, refused before anything reads it (the approved
+    metric path included); ``None`` when none is."""
+    from flowfile_core.database.connection import get_db_context
+    from flowfile_core.database.models import CatalogTable
+
+    if not tables:
+        return None
+    with get_db_context() as db:
+        rows = db.query(CatalogTable.id).filter(
+            CatalogTable.id.in_([t.id for t in tables]), CatalogTable.table_type == "virtual"
+        )
+        virtual = {row.id for row in rows.all()}
+    return next((t.qualified_name or t.name for t in tables if t.id in virtual), None)
 
 
 def _virtual_named(user: Any, *texts: str | None) -> str | None:
@@ -954,7 +977,8 @@ def _owners(
 ) -> dict[str, tuple[str, str]]:
     """Each column name a frame holds from a source, with that source's variable and its own name for the column,
     followed back like :func:`_held`: a join keeps its left side's names, a right-side name the left side also has
-    takes the join's ``suffix`` (``_right`` unless given), and a semi or anti join keeps none of the right side's."""
+    takes the join's ``suffix`` (``_right`` unless given), and a semi or anti join keeps none of the right side's; a
+    ``select``, ``drop`` or ``rename`` before it changes the names held as Polars does (:func:`_reshaped`)."""
     left = [4 * len(body) + 8]
 
     def walk(node: ast.expr, at: int) -> dict[str, tuple[str, str]]:
@@ -969,6 +993,9 @@ def _owners(
         elif (j := _bound_at(body, at, base.id)) is not None:
             owners = walk(body[j].value, j)
         for call in calls:
+            if call.func.attr in ("select", "drop", "rename"):
+                owners = _reshaped(call, owners, assigned)
+                continue
             other = _join_other(call) if call.func.attr == "join" else None
             if other is None or _join_how(call, assigned) in ("semi", "anti"):
                 continue
@@ -980,6 +1007,50 @@ def _owners(
         return owners
 
     return walk(frame, before)
+
+
+def _reshaped(
+    call: ast.Call, owners: dict[str, tuple[str, str]], assigned: dict[str, ast.expr]
+) -> dict[str, tuple[str, str]]:
+    """The owners after a ``select``, ``drop`` or ``rename``: a select keeps the columns it names as they are and a
+    column it only renames, a drop takes out the columns it names, a rename with a literal mapping renames them; a
+    column a select makes is no source's. What it cannot tell (a name behind a variable, every column, a pattern)
+    leaves the owners as they were."""
+    attr = call.func.attr
+    if attr == "drop":
+        named = [_column_names(_followed(a, assigned)) for a in call.args]
+        if any(n is None for n in named):
+            return owners
+        gone = {name for names in named for name in names}
+        return {name: owner for name, owner in owners.items() if name not in gone}
+    if attr == "rename":
+        mapping = _followed(call.args[0], assigned) if len(call.args) == 1 else None
+        if not isinstance(mapping, ast.Dict) or not all(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) for n in [*mapping.keys, *mapping.values]
+        ):
+            return owners
+        renames = {k.value: v.value for k, v in zip(mapping.keys, mapping.values, strict=True)}
+        return {renames.get(name, name): owner for name, owner in owners.items()}
+    kept: dict[str, tuple[str, str]] = {}
+    for name, expr in _items(call, assigned):
+        wide = expr is not None and any(
+            isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "ff"
+            and n.attr in ("all", "exclude", "selectors")
+            for n in ast.walk(expr)
+        )  # fmt: skip
+        if name is None or wide or name == "*" or name.startswith("^"):
+            return owners
+        source = name if expr is None else _renamed_column(expr)
+        if source in owners:
+            kept[name] = owners[source]
+    return kept
+
+
+def _renamed_column(expr: ast.expr) -> str | None:
+    """The column ``expr`` only renames: ``ff.col("x")`` or ``ff.col("x").alias("y")``."""
+    if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute) and expr.func.attr == "alias":
+        expr = expr.func.value
+    return _plain_column(expr)
 
 
 def _with_used(sent: record.Sent, sources: list[_Source], used: dict[str, list[str]]) -> None:
@@ -1155,7 +1226,9 @@ def _metric_menu(
     those metrics and how many facts were kept back; ``None`` when no schema has one, or more than one does."""
     found = []
     for namespace_id in sorted({t.namespace_id for t in request.tables if t.namespace_id is not None}):
-        work = functools.partial(semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question)
+        work = functools.partial(
+            semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question, physical_only=True
+        )
         try:
             menu = semantic_ask_service.on_service(user, work)
         except Exception:  # noqa: BLE001
@@ -2635,7 +2708,8 @@ def sources_of(request: AskRequest) -> list[_Source]:
         stem = _file_name(path).rsplit(".", 1)[0]
         reader = _READERS[next(s for s in FILE_SUFFIXES if path.lower().endswith(s))]
         var = _var_name(stem, taken)
-        out.append(_Source(var=var, line=f"{var} = ff.{reader}({path!r})", shown={"path": path}))
+        line, shown_line = f"{var} = ff.{reader}({path!r})", f"{var} = ff.{reader}({_file_name(path)!r})"
+        out.append(_Source(var=var, line=line, shown={"path": path}, prompt_line=shown_line))
     for table in request.tables:
         var = _var_name(table.name, taken)
         namespace, _, name = (table.qualified_name or "").rpartition(".")
@@ -3052,8 +3126,18 @@ def _data_block(sources: list[_Source]) -> str:
     for s in sources:
         shown = [f"{one_line(n, NAME_CHARS)} ({t})" for n, t in s.columns[:MAX_LISTED_COLUMNS]]
         more = len(s.columns) - MAX_LISTED_COLUMNS
-        lines.append(f"{s.line}  # columns: {', '.join(shown)}{f', … ({more} more)' if more > 0 else ''}")
+        line = s.prompt_line or s.line
+        lines.append(f"{line}  # columns: {', '.join(shown)}{f', … ({more} more)' if more > 0 else ''}")
     return "\n".join(lines)
+
+
+def _without_paths(text: str, sources: list[_Source]) -> str:
+    """``text`` with each file source's path written as its file name, as the prompt shows the file."""
+    for s in sources:
+        path = s.shown.get("path")
+        if s.prompt_line is not None and path:
+            text = text.replace(path, _file_name(path))
+    return text
 
 
 def _user_message(
@@ -3493,7 +3577,7 @@ def _json_table(rows: pl.DataFrame, truncated: bool) -> dict[str, Any]:
 
 
 def rerun(
-    task_id: int, user_id: int, code: str, tables: Sequence[dict[str, Any]] = (), question: str | None = None
+    task_id: tasks.Opened, user_id: int, code: str, tables: Sequence[dict[str, Any]] = (), question: str | None = None
 ) -> None:
     """Run an answer's kept code again in the sandbox and write the sentence from today's rows; no model is called.
     Whenever rows are kept, this run's counts are written again in place of the first run's: the step that left no
@@ -3520,11 +3604,12 @@ def rerun(
 
 
 def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
-    """Run a metric answer's approved metric again and write the sentence from today's rows; no model is called."""
+    """Run a metric answer's approved metric again and write the sentence from today's rows; no model is called. The
+    task's code and flow become the SQL compiled from the metric as it is approved today, the one that ran."""
     from flowfile_core.schemas.semantic_schema import MetricQuery
 
     asked = kept.metric_query
-    rows, rendered, metric, truncated, reason = None, None, None, False, "run_failed"
+    rows, rendered, metric, truncated, reason, flow = None, None, None, False, "run_failed", None
     try:
         query = MetricQuery.model_validate(asked["query"])
         result = semantic_ask_service.query(user, asked["namespace_id"], query)
@@ -3533,12 +3618,16 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
     else:
         detail = result.error
     if result is not None and result.error is None:
+        payload, sql = semantic_ask_service.on_service(
+            user, lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name)
+        )
+        flow = (sql, payload)
         rows = _metric_rows(result)
         truncated = _metric_cut(result, query, decide_intent(query))
         if query.filters and not truncated and _nothing_counted(rows):
             reason = "no_rows_match"
         else:
-            rendered = render.render(rows, truncated=truncated, node=_sql_node(kept.payload), grain=query.grain)
+            rendered = render.render(rows, truncated=truncated, node=_sql_node(payload), grain=query.grain)
             metric = {"name": result.metric.name, "version": result.metric.version}
     answered = rendered is not None and rendered.sentence is not None
     reason = None if answered else rendered.reason if rendered is not None else reason
@@ -3548,7 +3637,11 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
         "metric": metric if answered else None,
     }
     tasks.keep_rerun(
-        kept.task_id, outcome="answer" if answered else "abstain", state=state, result=_result(rows, truncated, detail)
+        kept.task,
+        outcome="answer" if answered else "abstain",
+        state=state,
+        result=_result(rows, truncated, detail),
+        flow=flow,
     )
 
 
@@ -3572,7 +3665,7 @@ def _result(rows: pl.DataFrame | None, truncated: bool, detail: str | None) -> d
     return result
 
 
-def _keep(task_id: int, o: Outcome) -> None:
+def _keep(task_id: tasks.Opened, o: Outcome) -> None:
     answered = o.outcome == "answer" and o.rendered is not None
     state = {
         **_state(o.rendered if answered else None),

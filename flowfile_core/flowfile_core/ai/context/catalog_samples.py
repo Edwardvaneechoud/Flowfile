@@ -207,13 +207,16 @@ def catalog_reader_rows(
     *,
     timeout: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Preview rows for a plain Read from Catalog step (current version, no change feed); ``[]`` for any other step."""
+    """Preview rows for a plain Read from Catalog step (current version, no change feed, no SCD2 view but all rows);
+    ``[]`` for any other step."""
     from flowfile_core.ai import node_policy
 
     settings = getattr(node, "setting_input", None)
     if getattr(node, "node_type", None) != "catalog_reader" or settings is None or n <= 0:
         return []
     if getattr(settings, "delta_version", None) is not None or getattr(settings, "cdc_mode", "off") != "off":
+        return []
+    if getattr(settings, "scd2_view", None) not in (None, "all"):
         return []
     pinned = node_policy.catalog_read_check(settings, user_id)
     if pinned is None or pinned.catalog_table_id is None:

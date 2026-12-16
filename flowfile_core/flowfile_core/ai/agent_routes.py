@@ -568,11 +568,14 @@ async def _take_data_rule(
     before and may not now, whatever the reason (the switch, the server, the model), the session starts over: its
     request becomes the person's own message without the chat turns it was asked after, its history the flow message
     rebuilt under the rule plus ``added``, the follow-up just put in, so no earlier tool reply, sample row or chat
-    turn goes again. The plan stays."""
+    turn goes again. The plan stays. A column kept back since the messages were built starts the session over the
+    same way, since earlier tool replies may name it or hold its values."""
     allowed_before = session.send_values
+    kept_before = set(session.kept_columns)
     session.send_values = may_send_values(send_values, provider)
     session.samples_mode = "regex" if session.send_values else "off"
     session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    newly_kept = bool(set(session.kept_columns) - kept_before)
     if question is not None:
         await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids, flow=flow)
     elif session.send_values != allowed_before and session.catalog_table_ids:
@@ -583,7 +586,7 @@ async def _take_data_rule(
         elif not session.send_values:
             # the list may hold sample values and cannot be built again without the person
             session.catalog_menu, session.catalog_offered = None, []
-    if allowed_before and not session.send_values:
+    if (allowed_before and not session.send_values) or newly_kept:
         session.user_prompt = _latest_message(session.user_prompt)
         if session.messages:
             rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
@@ -716,6 +719,7 @@ async def agent_start(
         "snapshot": snapshot,
         "selected_node_ids": list(body.selected_node_ids or []),
         "adds_only": body.adds_only,
+        "own_words": body.asked or _latest_message(body.prompt),
         "catalog_table_ids": [tid for tid in (body.table_ids or ()) if tid > 0],
     }
     if body.max_steps is not None:
@@ -1003,6 +1007,7 @@ def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRe
         if not request:
             raise ValueError("user_message followup requires a non-empty message")
         session.adds_only = False
+        session.take_typed(request)
     else:
         note = (body.message or "").strip().rstrip(".") or "none given"
         request = (

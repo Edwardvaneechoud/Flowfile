@@ -201,6 +201,8 @@ def _handle_update_node_settings(
             refusal_detail_short=for_model,
         )
 
+    settings_payload = keep_unsent_fields(settings_payload, old_settings_dict)
+
     # --- Refusal stage 1: Pydantic shape ---
     try:
         # The node acts as the caller, whatever user its arguments name.
@@ -524,6 +526,18 @@ class MarkMoved(ValueError):
             "moved: keep each mark, and the text around it, exactly where it was shown, or tell the person this "
             "change needs their data's values."
         )
+
+
+_KEPT_WHEN_UNSENT = ("description", "cache_results", "execution_location")
+_LAYOUT_FIELDS = ("pos_x", "pos_y", "group_id")
+
+
+def keep_unsent_fields(new: dict[str, Any], live: dict[str, Any]) -> dict[str, Any]:
+    """``new`` with the live node's description, cache and backend where the model sent none (it may not have been
+    shown the description), and always the live node's position and group, which the canvas owns."""
+    kept = {key: live[key] for key in _KEPT_WHEN_UNSENT if key not in new and key in live}
+    layout = {key: live[key] for key in _LAYOUT_FIELDS if key in live}
+    return {**new, **kept, **layout}
 
 
 def put_back_marks(new: Any, live: Any, shown: Any = None) -> tuple[Any, list[tuple[Place, str]]]:
