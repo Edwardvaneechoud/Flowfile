@@ -202,14 +202,22 @@ def test_a_person_left_out_still_removes_their_own_key_and_records(client_for, u
 
 
 def test_testing_a_provider_pings_a_model_the_policy_allows(client_for, users, monkeypatch):
-    from flowfile_core.ai.providers.openai import OpenAIProvider
+    from flowfile_core.ai import byok_routes
 
     pinged: list[str] = []
+    resolve = byok_routes.within_policy
 
-    async def _chat(self, *args, **kwargs):
-        pinged.append(self.model)
+    def _within_policy(*args, **kwargs):
+        provider = resolve(*args, **kwargs)
 
-    monkeypatch.setattr(OpenAIProvider, "chat", _chat)
+        async def _chat(*_args, **_kwargs):
+            pinged.append(provider.model)
+
+        provider.chat = _chat
+        return provider
+
+    # on the instance the route built: tests/ai/test_providers.py re-imports the provider modules
+    monkeypatch.setattr(byok_routes, "within_policy", _within_policy)
     admin, bob = client_for("admin"), client_for("bob")
     assert bob.post("/ai/providers/openai", json={"api_key": "sk-bob"}).status_code == 200
     served = {"api_key": "sk-server", "default_model": "gpt-server", "for_everyone": True}
