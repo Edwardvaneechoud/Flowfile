@@ -1,5 +1,5 @@
-"""``/ai/assistant``: the assistant's routes that stage a change, behind ``FEATURE_FLAG_AI`` (503 when off) and
-answering 404 where sharing is on, for a signed-in person. No trailing slashes, and never a 401 of their own.
+"""``/ai/assistant``: the assistant's routes that stage a change, behind ``FEATURE_FLAG_AI`` (503 when off),
+for a signed-in person, in every mode. No trailing slashes, and never a 401 of their own.
 
 ``POST /fix_run`` explains why a flow's last run failed and answers the body that starts the staged agent on the
 failing node (``POST /ai/agent/start``), whose run ends in the diff preview. ``POST /paste_flow`` turns a pasted query
@@ -20,11 +20,11 @@ from flowfile_core.ai import place_record
 from flowfile_core.ai.call import resolve
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.assistant import fix_run, paste_flow, tasks
-from flowfile_core.assistant.routes import TaskOut, _desktop_only, _new_draft
+from flowfile_core.assistant.routes import TaskOut, _new_draft
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_only)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
 
 class FixRunIn(BaseModel):
@@ -75,8 +75,7 @@ async def fix_run_route(body: FixRunIn, current_user=Depends(get_current_active_
     """Explain the failed run and answer ``{task, agent}``: ``agent`` is the staged agent's start body, ``None`` when
     the model could not explain it.
 
-    404 unknown provider or flow · 409 no failed node in the last run, or ``AI_NOT_SET_UP`` · 503 AI off ·
-    404 where sharing is on.
+    404 unknown provider or flow · 409 no failed node in the last run, or ``AI_NOT_SET_UP`` · 503 AI off.
     """
     task_id, task_uuid, provider, failure = await asyncio.to_thread(_prepare, current_user, body)
     try:
@@ -149,8 +148,7 @@ async def paste_flow_route(body: PasteIn, current_user=Depends(get_current_activ
     ``flow_id`` is the flow it is staged on, a new unregistered draft when the body named none, which is closed again
     when nothing was staged; ``not_translated`` lists in plain words what did not become a node of its own.
 
-    404 unknown provider or flow · 409 ``AI_NOT_SET_UP`` · 422 an empty or too long paste · 503 AI off ·
-    404 where sharing is on.
+    404 unknown provider or flow · 409 ``AI_NOT_SET_UP`` · 422 an empty or too long paste · 503 AI off.
     """
     task_id, task_uuid, provider, flow = await asyncio.to_thread(_prepare_paste, current_user, body)
     new_flow = body.flow_id is None

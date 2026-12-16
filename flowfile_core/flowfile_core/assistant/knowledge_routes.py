@@ -1,6 +1,6 @@
 """``/ai/assistant/tasks/{id}``: what a judged answer adds to the semantic model, behind ``FEATURE_FLAG_AI`` (503 when
-off) and answering 404 where sharing is on, for a signed-in person and their own answers only (another person's reads
-as missing). No trailing slashes, and never a 401 of their own.
+off), for a signed-in person and their own answers only (another person's reads as missing). No trailing slashes,
+and never a 401 of their own.
 
 ``GET …/knowledge`` answers whether the answer can keep a fact, the joins its code made, the measures it worked out and
 where a fact can go. ``POST …/fact/draft`` has the model word a fact from the person's reason in one call, and answers
@@ -33,7 +33,6 @@ from flowfile_core.ai.data_rule import withheld_for
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.place_record import write_after
 from flowfile_core.assistant import knowledge, tasks
-from flowfile_core.assistant.routes import _desktop_only
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.semantic.service import SemanticModelService
@@ -42,7 +41,7 @@ from flowfile_core.routes.catalog import handle_catalog_exceptions
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_only)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
 
 class JoinOut(BaseModel):

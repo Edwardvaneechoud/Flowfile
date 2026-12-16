@@ -2,8 +2,7 @@
 one, behind ``FEATURE_FLAG_AI`` (503 when off).
 
 A signed-in person lists, reads, judges or deletes only their own rows, in every mode; another person's row answers
-404 like a missing one. Where sharing is on no record is written and the list is empty. No trailing slashes, and never
-a 401 of their own.
+404 like a missing one. No trailing slashes, and never a 401 of their own.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ from pydantic import BaseModel, Field, field_validator
 from flowfile_core.ai import record
 from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
 
 router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
@@ -99,9 +97,7 @@ async def list_records(
     current_user=Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """The caller's own answers, profiles and flow changes, newest first; with ``before``, only those older than that
-    record (one not theirs lists nothing). Empty where sharing is on."""
-    if sharing_enabled():
-        return {"records": [], "more": False}
+    record (one not theirs lists nothing)."""
     lines, more = await asyncio.to_thread(record.listed, current_user.id, LISTED_KINDS, limit=limit, before=before)
     return {"records": lines, "more": more}
 

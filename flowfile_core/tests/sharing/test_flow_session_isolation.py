@@ -19,7 +19,6 @@ from pydantic import BaseModel
 from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import chat_routes
 from flowfile_core.ai import diff as ai_diff
-from flowfile_core.assistant.routes import _desktop_only
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.notebook import gate as notebook_gate
 from flowfile_core.routes.notebook import require_notebook_sync
@@ -242,15 +241,9 @@ def notebook_gates_open(monkeypatch):
     monkeypatch.setitem(main.app.dependency_overrides, require_notebook_sync, get_current_active_user)
 
 
-@pytest.fixture
-def assistant_gate_open(monkeypatch):
-    """Lift the assistant's desktop-only gate (404 wherever sharing is on) so the lookups behind it run."""
-    monkeypatch.setitem(main.app.dependency_overrides, _desktop_only, lambda: None)
-
-
 @pytest.mark.parametrize(("method", "path"), SCOPED_ROUTES, ids=[f"{m} {p}" for m, p in SCOPED_ROUTES])
 def test_route_resolves_flow_for_caller(
-    method, path, users, flows, lookups, ai_enabled, notebook_gates_open, assistant_gate_open
+    method, path, users, flows, lookups, ai_enabled, notebook_gates_open
 ):
     """Pointing any one flow-id slot at alice's flow (the rest at bob's own) never reaches alice's flow."""
     route = FLOW_ID_ROUTES[(method, path)]

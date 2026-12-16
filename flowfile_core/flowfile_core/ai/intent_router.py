@@ -1115,9 +1115,9 @@ def verdict_for(
 
     ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
     promotes to ``agent`` when a flow is open (or unspecified), and when
-    ``has_flow`` is false while ``may_ask`` (desktop, where the browser opens a
-    new draft flow and runs the staged agent over its catalog tables); where
-    sharing is on (``may_ask=False``) a no-flow build stays ``chat``.
+    ``has_flow`` is false while ``may_ask`` (the browser opens a new draft flow
+    and runs the staged agent over its catalog tables); with ``may_ask=False``
+    a no-flow build stays ``chat``.
     ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
     else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, or low confidence)
     stays as chat — the safe default.

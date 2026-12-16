@@ -187,34 +187,39 @@ def test_the_executor_names_the_table_of_a_reader_added_by_id_and_refuses_none(o
     assert settings["catalog_namespace_id"] == world.crm_id
 
 
-def test_where_sharing_is_on_no_catalog_tables_are_listed(opened, world, monkeypatch):
-    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+def _menu_on_a_server(opened, user, question: str, table_ids=None) -> sessions.AgentSession:
     session = sessions.AgentSession(
         flow_id=_FLOW_ID,
-        user_id=_USER.id,
-        user_prompt="join with orders",
+        user_id=user.id,
+        user_prompt=question,
         provider_name="openai",
         snapshot=sessions.capture_graph_snapshot(opened),
     )
-
     with get_db_context() as db:
-        asyncio.run(agent_routes._take_catalog_menu(db, session, _USER, "join with orders"))
-    assert session.catalog_menu is None and session.catalog_offered == []
+        asyncio.run(agent_routes._take_catalog_menu(db, session, user, question, table_ids=table_ids))
+    return session
 
 
-def test_where_sharing_is_on_a_named_table_is_not_listed_either(opened, world, monkeypatch):
+def test_where_sharing_is_on_the_tables_a_person_may_read_are_listed(opened, world, monkeypatch):
     monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    session = sessions.AgentSession(
-        flow_id=_FLOW_ID,
-        user_id=_USER.id,
-        user_prompt="do it",
-        provider_name="openai",
-        snapshot=sessions.capture_graph_snapshot(opened),
-    )
 
-    with get_db_context() as db:
-        asyncio.run(agent_routes._take_catalog_menu(db, session, _USER, "do it", table_ids=[world.orders_id]))
-    assert session.catalog_menu is None and session.catalog_offered == []
+    found = _menu_on_a_server(opened, _USER, "join with orders")
+    named = _menu_on_a_server(opened, _USER, "do it", table_ids=[world.orders_id])
+
+    assert _HEADING in found.catalog_menu and world.key("orders") in found.catalog_menu
+    assert [t["id"] for t in named.catalog_offered] == [world.orders_id]
+
+
+def test_where_sharing_is_on_another_persons_table_is_not_listed_even_when_named(opened, world, monkeypatch):
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    stranger = PydanticUser(id=10**9, username="stranger")
+
+    found = _menu_on_a_server(opened, stranger, "join with orders")
+    named = _menu_on_a_server(opened, stranger, "do it", table_ids=[world.orders_id])
+
+    for session in (found, named):
+        assert world.key("orders") not in (session.catalog_menu or "")
+        assert world.orders_id not in [t.get("id") for t in session.catalog_offered]
 
 
 def test_only_a_named_table_lists_more_than_twelve_columns(world):

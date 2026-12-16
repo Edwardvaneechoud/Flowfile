@@ -1,5 +1,6 @@
-"""``/ai/assistant``: the assistant's routes, behind ``FEATURE_FLAG_AI`` (503 when off) and answering 404 where
-sharing is on, for a signed-in person. No trailing slashes, and never a 401 of their own.
+"""``/ai/assistant``: the assistant's routes, behind ``FEATURE_FLAG_AI`` (503 when off), for a signed-in person, in
+every mode: a file, a table, a flow or a task that is not the caller's answers as the route says for a missing one.
+No trailing slashes, and never a 401 of their own.
 
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
@@ -34,7 +35,6 @@ from flowfile_core.ai.feature_flag import require_ai_enabled
 from flowfile_core.ai.local_model import oneshot
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
 from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
-from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.fileExplorer.workspace import checked_data_path
@@ -44,14 +44,7 @@ from flowfile_core.flowfile.manage.io_flowfile import (
 )
 from flowfile_core.schemas import schemas
 
-
-def _desktop_only() -> None:
-    """Every assistant route answers 404 where sharing is on, read per request."""
-    if sharing.sharing_enabled():
-        raise HTTPException(status_code=404, detail="Not Found")
-
-
-router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(_desktop_only)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
 
 class StartedOut(BaseModel):
@@ -201,7 +194,7 @@ def _output(user: Any, flow_id: int, node_id: int | None, signature: str | None 
         raise HTTPException(404, "Open the original flow in the Designer and ask again.")
     output = flow_output.snapshot(flow, node_id, signature)
     nodes = output.payload["nodes"]
-    refusal = sandbox._payload_refusal(nodes)
+    refusal = sandbox._payload_refusal(nodes, user.id)
     if isinstance(refusal, sandbox.VirtualTableRefusal):
         raise HTTPException(422, f"{refusal} Select a step that reads no virtual table, or attach another table.")
     if refusal:
@@ -281,8 +274,8 @@ async def ask_route(
     """Start an ask; answers ``{id, status}`` and runs the ask after the response.
 
     422 no source without ``find_tables`` or ``follows``, more than six, or a file that is not CSV, Excel or Parquet ·
-    404 unknown provider or table · 403 a table or file the caller may not read · 409 ``AI_NOT_SET_UP`` · 503 AI off ·
-    404 where sharing is on. With ``follows``: 404 no such answer of the caller's · 422 not an answer, or no source
+    404 unknown provider or table · 403 a table or file the caller may not read · 409 ``AI_NOT_SET_UP`` · 503 AI off.
+    With ``follows``: 404 no such answer of the caller's · 422 not an answer, or no source
     named and none kept with it · 409 not finished.
     """
     count = len(body.files) + len(body.table_ids)

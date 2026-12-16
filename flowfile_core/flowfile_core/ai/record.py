@@ -7,8 +7,8 @@ the sets below do not list before anything is written; both are plain strings, n
 A row expires ``ASSISTANT_CONTENT_DAYS`` after it was written and its result rows after :data:`RESULT_HOURS`. A verdict
 is kept on any row; on a row of one of :data:`VERDICT_KEEPS`, the assistant's own kinds, whose verdicts are read back,
 it also keeps the row :data:`KEPT_DAYS` after the verdict, with the flow behind it. A verdict taken back puts the
-expiry back to what an unjudged row has. Its owner may delete a row with its flow (:func:`forget`). Where sharing is on
-no AI place writes a record: :func:`create` answers ``None``. Every reader treats a row past ``expires_at`` as gone;
+expiry back to what an unjudged row has. Its owner may delete a row with its flow (:func:`forget`). A row is
+its owner's in every mode: no reader answers another person's. Every reader treats a row past ``expires_at`` as gone;
 :func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
 :func:`close_interrupted` closes the rows a stopped process left queued or running, once they are older than every
 clock (:data:`STALE_AFTER`), so a second core on the same database leaves the first one's requests alone.
@@ -33,7 +33,6 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai.providers.local import is_on_device
-from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask
 
@@ -151,12 +150,9 @@ def create(
     provider: str | None,
     model: str | None,
     flow_id: int | None = None,
-) -> AssistantTask | None:
-    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed.
-    ``None``, with nothing written, where sharing is on."""
+) -> AssistantTask:
+    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed."""
     _checked(kind, KINDS, "kind")
-    if sharing_enabled():
-        return None
     row = AssistantTask(
         kind=kind,
         status="queued",
