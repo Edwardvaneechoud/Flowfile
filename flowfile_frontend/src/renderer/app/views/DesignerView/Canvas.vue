@@ -56,6 +56,7 @@ import { connectionPortError } from "../../utils/connectionPorts";
 import { useStaleModifierGuard } from "../../composables/useStaleModifierGuard";
 import { isMultiSelectClick } from "./multiSelect";
 import { viewportStorageKey } from "./flowSessionState";
+import { useRevealNode } from "./useRevealNode";
 import NodeList from "./NodeList.vue";
 import { useAiStore } from "../../stores/ai-store";
 import { useNodeStore } from "../../stores/column-store";
@@ -325,6 +326,7 @@ const nodes = ref<Node[]>([]);
 const edges = ref([]);
 const instance = useVueFlow();
 const mainContainerRef = ref<HTMLElement | null>(null);
+const revealNode = useRevealNode(mainContainerRef, instance, () => flowStore.flowId);
 const {
   onDrop,
   onDragOver,
@@ -754,6 +756,7 @@ const switchNodeSettings = async (nodeId: number): Promise<boolean> => {
     itemStore.bringToFront("rightDrawer");
     drawerStore.setActiveTab("rightDrawer", "settings");
     useTutorialStore().notify({ type: "node-settings-opened", nodeId });
+    revealNode(nodeId);
     return true;
   }
   if (!(await editorStore.saveDrawerBeforeLeave())) return false;
@@ -769,6 +772,7 @@ const switchNodeSettings = async (nodeId: number): Promise<boolean> => {
   itemStore.bringToFront("rightDrawer");
   drawerStore.setActiveTab("rightDrawer", "settings");
   useTutorialStore().notify({ type: "node-settings-opened", nodeId });
+  revealNode(nodeId);
   return true;
 };
 
@@ -784,6 +788,7 @@ const openNodeData = (nodeId: number) => {
   }
   drawerStore.setActiveTab("bottomDock", "data");
   nextTick().then(() => itemStore.bringToFront("bottomDock"));
+  revealNode(nodeId);
 };
 
 /**
