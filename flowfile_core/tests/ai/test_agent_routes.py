@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1093,7 +1094,7 @@ def _read_call(path: str) -> dict[str, Any]:
 
 
 def test_live_takes_only_the_persons_own_words_and_their_typed_follow_up(
-    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch
+    authed_client: TestClient, registered_flow: FlowGraph, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from flowfile_core.ai import node_policy
     from flowfile_core.ai.agents.planner.loop import inject_followup_message
@@ -1113,7 +1114,8 @@ def test_live_takes_only_the_persons_own_words_and_their_typed_follow_up(
     payroll = _read_call("/Users/someone/private/payroll.csv")
     assert node_policy.live_choice(registered_flow, add_read, payroll, ctx, words=session.person_words()) == "stage"
 
-    later = "/Users/someone/data/later.csv"
+    # Absolute on every OS, so the resolved path the read carries is the one typed.
+    later = str(tmp_path / "later.csv")
     inject_followup_message(session, action="user_message", message=f"now read {later} too")
     assert node_policy.live_choice(registered_flow, add_read, _read_call(later), ctx, words=session.person_words()) == (
         "apply"
