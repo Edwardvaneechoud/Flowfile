@@ -47,6 +47,11 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   const policy = ref<MyAiPolicy | null>(null);
   /** The policy leaves this person out of AI on this server. */
   const notAllowed = computed(() => policy.value?.applies === true && !policy.value.mayUse);
+  /** Whether the server's policy lets the on-device model answer; always where no policy applies. */
+  const localAllowed = computed(() => {
+    const held = policy.value;
+    return !held?.applies || held.providers === null || held.providers.includes(LOCAL_PROVIDER_ID);
+  });
 
   // The on-device model, listed as a synthetic "local" provider once a model is installed.
   const localModelStatus = ref<LocalModelStatus | null>(null);
@@ -55,7 +60,10 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
 
   // The platform can run a local model but none is installed: the no-account way to get going.
   const canSetupLocal = computed(
-    () => localModelStatus.value?.available === true && !localModelStatus.value?.anyModelInstalled,
+    () =>
+      localAllowed.value &&
+      localModelStatus.value?.available === true &&
+      !localModelStatus.value?.anyModelInstalled,
   );
 
   // The agent's variant: staged by default; Settings → AI → Assistant picks Live or complex.
@@ -154,7 +162,9 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
 
   // ----- derived -----
   const configuredProviders = computed(() =>
-    providers.value.filter((p) => p.status !== "unconfigured" && p.allowed !== false),
+    notAllowed.value
+      ? []
+      : providers.value.filter((p) => p.status !== "unconfigured" && p.allowed !== false),
   );
 
   const hasConfiguredProvider = computed(() => configuredProviders.value.length > 0);
@@ -173,6 +183,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
       defaultModel: status.selectedModelId,
       surfaces: {},
       status: "configured",
+      allowed: localAllowed.value,
       credential: {
         provider: LOCAL_PROVIDER_ID,
         hasKey: false,
@@ -298,7 +309,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
    * the on-device model always does: it never falls to another provider, core refuses it instead. */
   const isSetUp = (provider: string | null): boolean =>
     provider !== null &&
-    (provider === LOCAL_PROVIDER_ID ||
+    ((provider === LOCAL_PROVIDER_ID && localAllowed.value) ||
       providers.value.length === 0 ||
       configuredProviders.value.some((p) => p.provider === provider));
 

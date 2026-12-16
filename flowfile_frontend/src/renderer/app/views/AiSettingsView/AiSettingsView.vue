@@ -57,8 +57,23 @@
                   <p>An administrator has not given you access to AI on this server.</p>
                 </div>
               </div>
+              <div v-if="ownKeys.length" class="own-keys" data-testid="ai-not-allowed-keys">
+                <p>Keys you saved earlier stay stored until you remove them.</p>
+                <div v-for="provider in ownKeys" :key="provider.provider" class="own-key">
+                  <span>{{ provider.provider }}</span>
+                  <el-button
+                    size="small"
+                    :loading="removingKey === provider.provider"
+                    :data-testid="`ai-not-allowed-remove-${provider.provider}`"
+                    @click="removeOwnKey(provider.provider)"
+                  >
+                    Remove key
+                  </el-button>
+                </div>
+              </div>
             </div>
           </div>
+          <HistoryTab />
         </template>
 
         <template v-else>
@@ -86,7 +101,8 @@ import AssistantPanel from "./AssistantPanel.vue";
 import HistoryTab from "./HistoryTab.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
 import ServerPanel from "./ServerPanel.vue";
-import { AI_DISABLED_DETAIL, setAiFeatureFlag } from "./api";
+import { AI_DISABLED_DETAIL, deleteAiProvider, setAiFeatureFlag } from "./api";
+import { LOCAL_PROVIDER_ID } from "./localModelApi";
 import { AI_SETTINGS_TAB_ALIASES, AI_SETTINGS_TAB_KEYS, aiSettingsTabs } from "./aiSettingsTabs";
 import type { AiSettingsTabKey } from "./aiSettingsTabs";
 
@@ -97,6 +113,23 @@ const authStore = useAuthStore();
 
 const isAdmin = computed(() => authStore.isAdmin);
 const isEnablingFlag = ref(false);
+
+// A person the policy leaves out may still remove the keys they saved before.
+const ownKeys = computed(() =>
+  aiSettings.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID && p.credential !== null),
+);
+const removingKey = ref<string | null>(null);
+const removeOwnKey = async (provider: string): Promise<void> => {
+  removingKey.value = provider;
+  try {
+    await deleteAiProvider(provider);
+    await aiSettings.loadProviders();
+  } catch {
+    ElMessage.error(`Could not remove the ${provider} key`);
+  } finally {
+    removingKey.value = null;
+  }
+};
 
 // The Server tab is an administrator's, on a server with several users.
 const showsServer = computed(() => isAdmin.value && aiSettings.policy?.applies === true);
@@ -172,6 +205,17 @@ const handleEnableFlag = async () => {
 <style src="./aiSettingsShared.css"></style>
 
 <style scoped>
+.own-keys {
+  margin-top: var(--spacing-3);
+}
+
+.own-key {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-2);
+}
+
 .ai-settings-view {
   display: flex;
   flex-direction: column;

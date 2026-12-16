@@ -39,10 +39,9 @@ from flowfile_core.ai.suggest_next_node_routes import router as suggest_next_nod
 from flowfile_core.auth.jwt import get_current_active_user
 
 router = APIRouter(dependencies=[Depends(require_ai_enabled)])
-# Every place that asks a model, or keeps a person's AI settings, is also held to who may use AI on this server; the
-# liveness probe and the data switch below are not.
+# Every place that asks a model is held to who may use AI here; byok holds its own routes (a key's delete stays open).
 _places = APIRouter(dependencies=[Depends(require_ai_allowed)])
-_places.include_router(byok_router)
+router.include_router(byok_router)
 _places.include_router(chat_router)
 _places.include_router(run_failure_router)
 _places.include_router(autocomplete_router)

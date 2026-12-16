@@ -5,6 +5,10 @@ endpoints require an authenticated user via
 ``Depends(get_current_active_user)``. The feature-flag dependency
 sits on the parent ``ai_router``; it's intentionally not enforced
 per-route here so each route module stays independently testable.
+
+Saving and testing a key are held to who may use AI on a server
+(``policy.require_ai_allowed``); listing the caller's providers and deleting
+their own key are not, so a person the policy leaves out can still remove it.
 """
 
 from __future__ import annotations
@@ -13,19 +17,27 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai import policy
-from flowfile_core.ai.byok import detect_env_fallback, get_configured_provider, server_provider, uses_own
+from flowfile_core.ai.byok import (
+    detect_env_fallback,
+    get_configured_provider,
+    offered_by_server,
+    own_credential,
+    server_provider,
+    uses_own,
+)
+from flowfile_core.ai.call import within_policy
 from flowfile_core.ai.credentials import (
     ProviderCredentialInput,
     ProviderCredentialPublic,
     ProviderListItem,
     ProviderTestResult,
     delete_provider_credential,
-    get_provider_credential,
     list_provider_credentials,
     to_public,
     update_test_status,
     upsert_provider_credential,
 )
+from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.providers import PROVIDERS, Message, UnknownProviderError, list_supported_providers
 from flowfile_core.ai.providers.endpoints import api_base_refusal
 from flowfile_core.auth.jwt import get_current_active_user
@@ -95,7 +107,12 @@ def get_providers(
     return items
 
 
-@router.post("/providers/{name}", response_model=ProviderCredentialPublic, tags=["ai"])
+@router.post(
+    "/providers/{name}",
+    response_model=ProviderCredentialPublic,
+    tags=["ai"],
+    dependencies=[Depends(require_ai_allowed)],
+)
 def upsert_provider(
     name: str,
     payload: ProviderCredentialInput,
@@ -153,7 +170,12 @@ def remove_provider(
     delete_provider_credential(db, current_user.id, name)
 
 
-@router.post("/providers/{name}/test", response_model=ProviderTestResult, tags=["ai"])
+@router.post(
+    "/providers/{name}/test",
+    response_model=ProviderTestResult,
+    tags=["ai"],
+    dependencies=[Depends(require_ai_allowed)],
+)
 async def test_provider(
     name: str,
     current_user=Depends(get_current_active_user),
@@ -173,13 +195,12 @@ async def test_provider(
         return ProviderTestResult(ok=False, error=not_allowed)
     try:
         provider = get_configured_provider(db, current_user.id, name)
+        provider = within_policy(db, current_user.id, name, provider, model=None, surface=None)
     except UnknownProviderError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 — surface any setup failure to the UI
         result = ProviderTestResult(ok=False, error=str(exc))
-        cred = get_provider_credential(db, current_user.id, name)
-        if cred is not None:
-            update_test_status(db, cred.id, ok=False, error=result.error)
+        _note_own_test(db, current_user.id, name, ok=False, error=result.error)
         return result
 
     try:
@@ -191,10 +212,15 @@ async def test_provider(
     except Exception as exc:  # noqa: BLE001 — provider-side errors surfaced to UI
         ok, error = False, str(exc)[:512]
 
-    cred = get_provider_credential(db, current_user.id, name)
-    if cred is not None:
-        update_test_status(db, cred.id, ok=ok, error=error)
+    _note_own_test(db, current_user.id, name, ok=ok, error=error)
     return ProviderTestResult(ok=ok, error=error)
+
+
+def _note_own_test(db: Session, user_id: int, name: str, *, ok: bool, error: str | None) -> None:
+    """Keep a test's outcome on the caller's own row, unless the provider the server offers answered in its place."""
+    cred = own_credential(db, user_id, name)
+    if cred is not None and (uses_own(cred, name) or not offered_by_server(db, name)):
+        update_test_status(db, cred.id, ok=ok, error=error)
 
 
 __all__ = ["router"]

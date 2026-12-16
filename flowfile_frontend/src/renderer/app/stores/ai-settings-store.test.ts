@@ -59,6 +59,8 @@ vi.mock("./node-store", () => ({ useNodeStore: () => ({}) }));
 import { useAiAutocompleteStore } from "./ai-autocomplete-store";
 import { useAiGhostNodeStore } from "./ai-ghost-node-store";
 import { useAiSettingsStore } from "./ai-settings-store";
+import { fetchLocalModelStatus } from "../views/AiSettingsView/localModelApi";
+import type { LocalModelStatus } from "../views/AiSettingsView/localModelApi";
 
 const anchor = { upstreamNodeId: "3", screenX: 0, screenY: 0, nodeX: 0, nodeY: 0 };
 
@@ -450,6 +452,35 @@ describe("useAiSettingsStore - a server's provider and policy", () => {
 
     expect(store.selectedModel).toBe("served");
     expect(store.modelsForProvider("openai")).toEqual(["served-mini", "served"]);
+  });
+
+  it("does not offer the on-device model when the policy leaves it out", async () => {
+    mocks.loadPersistedAiSettings.mockImplementation(() => ({
+      selectedProvider: "local",
+      selectedModel: "small",
+    }));
+    mocks.fetchMyAiPolicy.mockResolvedValue({
+      applies: true,
+      mayUse: true,
+      personalKeys: true,
+      providers: ["openai"],
+      models: {},
+    });
+    mocks.fetchAiProviders.mockResolvedValue([_provider({ status: "server" })]);
+    vi.mocked(fetchLocalModelStatus).mockResolvedValueOnce({
+      available: true,
+      installed: true,
+      anyModelInstalled: true,
+      selectedModelId: "small",
+      models: [{ id: "small", installed: true }],
+    } as unknown as LocalModelStatus);
+    const store = useAiSettingsStore();
+    await store.loadProviders();
+
+    expect(store.providers.find((p) => p.provider === "local")?.allowed).toBe(false);
+    expect(store.configuredProviders.map((p) => p.provider)).toEqual(["openai"]);
+    expect(store.resolveSurface("chat").provider).toBe("openai");
+    expect(store.canSetupLocal).toBe(false);
   });
 
   it("says when the policy leaves the person out", async () => {

@@ -145,8 +145,8 @@ def _bare(name: str, model: str | None) -> str | None:
     return model
 
 
-def _within_policy(
-    db: Session, user_id: int, name: str, found: Provider, *, model: str | None, surface: str
+def within_policy(
+    db: Session, user_id: int, name: str, found: Provider, *, model: str | None, surface: str | None
 ) -> Provider:
     """``found`` as the server's policy lets it answer: with the model the request named when that is allowed (a 403
     with one sentence when it is not), else with a model the policy lists for the provider."""
@@ -187,14 +187,14 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
         if why is not None:
             raise HTTPException(status_code=403, detail=why)
         if provider == LOCAL_PROVIDER_ID:
-            return _within_policy(db, user_id, provider, _on_device(model, may_start), model=model, surface=surface)
+            return within_policy(db, user_id, provider, _on_device(model, may_start), model=model, surface=surface)
         if provider == "ollama" and not _configured(db, user_id, provider):
             raise AiNotSetUp(_local_offer(may_start))
         try:
             found = get_configured_provider(db, user_id, provider, surface=surface, model=model)
         except ProviderNotConfiguredError as exc:
             raise AiNotSetUp(_local_offer(may_start), exc.message or NOT_SET_UP) from None
-        return _within_policy(db, user_id, provider, found, model=model, surface=surface)
+        return within_policy(db, user_id, provider, found, model=model, surface=surface)
     for name in PROVIDERS:
         if not policy.provider_allowed(name, db) or not _configured(db, user_id, name):
             continue
@@ -204,12 +204,12 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
             found = get_configured_provider(db, user_id, name, surface=surface, model=model)
         except ProviderNotConfiguredError:
             continue
-        return _within_policy(db, user_id, name, found, model=model, surface=surface)
+        return within_policy(db, user_id, name, found, model=model, surface=surface)
     installed, available = _local_status()
     local_allowed = policy.provider_allowed(LOCAL_PROVIDER_ID, db)
     if local_allowed and installed and (may_start or _local_running()):
         found = LocalProvider(model=model, may_start=may_start)
-        return _within_policy(db, user_id, LOCAL_PROVIDER_ID, found, model=model, surface=surface)
+        return within_policy(db, user_id, LOCAL_PROVIDER_ID, found, model=model, surface=surface)
     raise AiNotSetUp(available and may_start and local_allowed)
 
 
@@ -372,4 +372,5 @@ __all__ = [
     "ask_model",
     "resolve",
     "stream_model",
+    "within_policy",
 ]

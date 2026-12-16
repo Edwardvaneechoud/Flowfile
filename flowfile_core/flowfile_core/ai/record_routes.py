@@ -2,7 +2,8 @@
 one, behind ``FEATURE_FLAG_AI`` (503 when off).
 
 A signed-in person lists, reads, judges or deletes only their own rows, in every mode; another person's row answers
-404 like a missing one. No trailing slashes, and never a 401 of their own.
+404 like a missing one. These are the person's own rows, so a person the server's AI policy leaves out still reads and
+forgets them. No trailing slashes, and never a 401 of their own.
 """
 
 from __future__ import annotations
@@ -15,10 +16,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from flowfile_core.ai import record
 from flowfile_core.ai.feature_flag import require_ai_enabled
-from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.auth.jwt import get_current_active_user
 
-router = APIRouter(dependencies=[Depends(require_ai_enabled), Depends(require_ai_allowed)])
+router = APIRouter(dependencies=[Depends(require_ai_enabled)])
 
 LISTED_KINDS: tuple[str, ...] = ("ask", "profile", "agent", "simple_build", "paste_flow", "fix_run")
 """What ``GET /ai/records`` lists: answers, profiles and the places that change a flow."""

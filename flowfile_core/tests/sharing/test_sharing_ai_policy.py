@@ -174,13 +174,55 @@ def test_only_the_named_groups_use_ai_and_an_administrator_always(client_for, us
     team = group_factory("ai-users", users["admin"].id, {users["carol"].id: "member"})
     assert admin.put("/system/ai_policy", json={"groups": [team]}).status_code == 200
 
-    left_out = bob.get("/ai/providers")
+    left_out = bob.post("/ai/providers/openai", json={"api_key": "sk-bob"})
     assert (left_out.status_code, left_out.json()["detail"]) == (403, policy.NOT_ALLOWED)
-    assert bob.get("/ai/records").status_code == 403
+    assert bob.post("/ai/providers/openai/test").status_code == 403
     assert bob.get("/ai/assistant/tasks").status_code == 403
     assert bob.get("/ai/policy").json()["may_use"] is False
     assert carol.get("/ai/providers").status_code == 200
     assert admin.get("/ai/providers").status_code == 200
+
+
+def test_a_person_left_out_still_removes_their_own_key_and_records(client_for, users, group_factory):
+    admin, bob = client_for("admin"), client_for("bob")
+    assert bob.post("/ai/providers/openai", json={"api_key": "sk-bob"}).status_code == 200
+    team = group_factory("ai-users-only", users["admin"].id, {})
+    assert admin.put("/system/ai_policy", json={"groups": [team]}).status_code == 200
+
+    listed = bob.get("/ai/providers")
+    assert listed.status_code == 200
+    assert next(p for p in listed.json() if p["provider"] == "openai")["credential"] is not None
+    assert bob.get("/ai/records").json() == {"records": [], "more": False}
+    assert bob.delete("/ai/records/no-such-record").status_code == 404
+    assert bob.delete("/ai/providers/openai").status_code == 204
+    with get_db_context() as db:
+        assert (
+            db.query(db_models.AiProviderCredential).filter_by(user_id=users["bob"].id, provider="openai").first()
+        ) is None
+
+
+def test_testing_a_provider_pings_a_model_the_policy_allows(client_for, users, monkeypatch):
+    from flowfile_core.ai.providers.openai import OpenAIProvider
+
+    pinged: list[str] = []
+
+    async def _chat(self, *args, **kwargs):
+        pinged.append(self.model)
+
+    monkeypatch.setattr(OpenAIProvider, "chat", _chat)
+    admin, bob = client_for("admin"), client_for("bob")
+    assert bob.post("/ai/providers/openai", json={"api_key": "sk-bob"}).status_code == 200
+    served = {"api_key": "sk-server", "default_model": "gpt-server", "for_everyone": True}
+    assert admin.post("/ai/providers/openai", json=served).status_code == 200
+    rules = {"models": {"openai": ["gpt-a"]}, "personal_keys": False}
+    assert admin.put("/system/ai_policy", json=rules).status_code == 200
+
+    assert bob.post("/ai/providers/openai/test").json() == {"ok": True, "error": None}
+    assert pinged == ["openai/gpt-a"]
+    # the server's key answered, so bob's own unused row keeps no test outcome
+    with get_db_context() as db:
+        own = db.query(db_models.AiProviderCredential).filter_by(user_id=users["bob"].id, provider="openai").one()
+        assert own.last_test_status is None
 
 
 def test_an_administrator_reads_what_ai_read_and_nobodys_words(client_for, users):
