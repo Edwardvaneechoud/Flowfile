@@ -3,8 +3,31 @@
  * Uses design tokens from the main styling system
  */
 
+/* One horizontal gutter for every pane edge, one inset inside the side panels. */
+.node-designer-container > * {
+  --nd-gutter: var(--spacing-4);
+  --nd-inset: var(--spacing-3);
+  --nd-section-gap: var(--spacing-4);
+  --nd-form-width: 880px;
+}
+
+@container node-designer (max-width: 819px) {
+  .node-designer-container > * {
+    --nd-gutter: var(--spacing-3);
+    --nd-section-gap: var(--spacing-3);
+  }
+}
+
+/* The one card every part of the workbench puts its content in. */
+.node-designer-container .nd-card {
+  box-sizing: border-box;
+  background: var(--color-background-primary);
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--border-radius-lg);
+}
+
 /* Panel styles - specific to Node Designer */
-.panel {
+.node-designer-container .panel {
   background: var(--card-bg);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-lg);
@@ -14,7 +37,7 @@
   min-height: 0;
 }
 
-.panel-header {
+.node-designer-container .panel-header {
   display: flex;
   align-items: center;
   min-height: 40px;
@@ -24,14 +47,14 @@
   background-color: var(--color-background-secondary);
 }
 
-.panel-header h3 {
+.node-designer-container .panel-header h3 {
   margin: 0;
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
   color: var(--color-text-primary);
 }
 
-.panel-content {
+.node-designer-container .panel-content {
   padding: var(--spacing-4);
   overflow-y: auto;
   flex: 1;
@@ -40,7 +63,7 @@
 }
 
 /* Component row inside the WYSIWYG form canvas / drawer */
-.component-item {
+.node-designer-container .component-item {
   display: flex;
   align-items: center;
   gap: var(--spacing-2);
@@ -52,10 +75,10 @@
   transition: background-color var(--transition-fast);
 }
 
-.component-item:hover {
+.node-designer-container .component-item:hover {
   background-color: var(--color-background-hover);
 }
 
-.component-item:last-child {
+.node-designer-container .component-item:last-child {
   border-bottom: none;
 }

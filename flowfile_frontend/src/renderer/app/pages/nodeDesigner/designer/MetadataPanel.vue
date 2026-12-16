@@ -1,85 +1,74 @@
 <template>
   <div class="panel metadata-panel">
-    <div class="panel-header">
-      <h3>Node Settings</h3>
-    </div>
     <div class="panel-content">
-      <CollapsibleSection
-        title="Identity"
-        icon="fa-solid fa-id-card"
-        persist-key="nd-meta-identity"
-      >
-        <template v-if="nodeMetadata.node_name" #actions>
-          <span class="name-pill" :title="nodeMetadata.node_name">{{
-            nodeMetadata.node_name
-          }}</span>
-        </template>
-        <div class="form-stack">
-          <div class="form-field">
-            <label for="node-name">Node Name *</label>
-            <input
-              id="node-name"
-              v-model="nodeMetadata.node_name"
-              type="text"
-              class="form-input"
-              placeholder="My Custom Node"
-            />
-          </div>
-          <div class="form-field">
-            <label for="node-category">Category *</label>
-            <el-select
-              id="node-category"
-              v-model="nodeMetadata.node_category"
-              class="category-select"
-              data-testid="node-category-select"
-              filterable
-              allow-create
-              default-first-option
-              placeholder="Pick or type a category"
-            >
-              <el-option-group label="Standard">
-                <el-option
-                  v-for="category in STANDARD_CATEGORIES"
-                  :key="category"
-                  :label="category"
-                  :value="category"
-                />
-              </el-option-group>
-              <el-option-group v-if="customCategories.length > 0" label="Your categories">
-                <el-option
-                  v-for="category in customCategories"
-                  :key="category"
-                  :label="category"
-                  :value="category"
-                />
-              </el-option-group>
-            </el-select>
-            <p class="field-hint">Becomes the node's group in the palette.</p>
-          </div>
-          <div class="form-field">
-            <IconSelector v-model="nodeMetadata.node_icon" />
-          </div>
+      <div class="form-stack">
+        <div class="form-field">
+          <label for="node-name">Name *</label>
+          <input
+            id="node-name"
+            v-model="nodeMetadata.node_name"
+            type="text"
+            class="form-input"
+            placeholder="My Custom Node"
+          />
         </div>
-      </CollapsibleSection>
+        <div class="form-field">
+          <label for="node-category">Category *</label>
+          <el-select
+            id="node-category"
+            v-model="nodeMetadata.node_category"
+            class="category-select"
+            data-testid="node-category-select"
+            filterable
+            allow-create
+            default-first-option
+            placeholder="Pick or type a category"
+          >
+            <el-option-group label="Standard">
+              <el-option
+                v-for="category in STANDARD_CATEGORIES"
+                :key="category"
+                :label="category"
+                :value="category"
+              />
+            </el-option-group>
+            <el-option-group v-if="customCategories.length > 0" label="Your categories">
+              <el-option
+                v-for="category in customCategories"
+                :key="category"
+                :label="category"
+                :value="category"
+              />
+            </el-option-group>
+          </el-select>
+          <p class="field-hint">Becomes the node's group in the palette.</p>
+        </div>
+        <div class="form-field">
+          <IconSelector v-model="nodeMetadata.node_icon" />
+        </div>
+      </div>
 
       <CollapsibleSection
-        title="I/O"
+        ref="portsSection"
+        title="Inputs & outputs"
         icon="fa-solid fa-arrow-right-arrow-left"
         persist-key="nd-meta-io"
       >
         <div class="form-stack">
           <div class="form-field">
-            <label for="node-inputs">Number of Inputs</label>
+            <label for="node-inputs">Number of inputs</label>
             <el-input-number
               id="node-inputs"
-              v-model="nodeMetadata.number_of_inputs"
+              :key="inputCountKey"
+              :model-value="nodeMetadata.number_of_inputs"
               :min="0"
               :max="10"
               size="small"
+              @update:model-value="setInputCount"
             />
           </div>
           <div v-if="showInputLabels" class="form-field">
-            <label>Input Names</label>
+            <label>Input names</label>
             <div class="output-names-list">
               <div
                 v-for="index in nodeMetadata.number_of_inputs"
@@ -102,7 +91,7 @@
             </p>
           </div>
           <div class="form-field">
-            <label for="node-outputs">Number of Outputs</label>
+            <label for="node-outputs">Number of outputs</label>
             <el-input-number
               id="node-outputs"
               v-model="nodeMetadata.number_of_outputs"
@@ -113,7 +102,7 @@
             />
           </div>
           <div v-if="showOutputNames" class="form-field">
-            <label>Output Names</label>
+            <label>Output names</label>
             <div class="output-names-list">
               <div
                 v-for="(name, index) in nodeMetadata.output_names"
@@ -264,15 +253,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import axios from "axios";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
 import { useCommunityNodesStore } from "@/stores/community-nodes-store";
+import { ElMessageBox } from "element-plus";
 import IconSelector from "../IconSelector.vue";
+import { useDryRunTest } from "../composables/useDryRunTest";
+import { populatedPortsBeyond } from "../inputPorts";
 import ExecutionEnvironmentPicker from "./ExecutionEnvironmentPicker.vue";
 import CollapsibleSection from "../../../components/common/CollapsibleSection/CollapsibleSection.vue";
 
 const store = useNodeDesignerStore();
+const portsSection = ref<InstanceType<typeof CollapsibleSection>>();
+
+async function focusField(id: "node-name" | "node-inputs") {
+  if (id === "node-inputs") portsSection.value?.expand();
+  await nextTick();
+  const field = document.getElementById(id);
+  field?.focus();
+  field?.scrollIntoView({ block: "nearest" });
+}
+defineExpose({ focusField });
 const communityStore = useCommunityNodesStore();
 const nodeMetadata = store.nodeMetadata;
 
@@ -364,6 +366,49 @@ function updateOutputName(index: number, value: string) {
   nodeMetadata.output_names[index] = value;
 }
 
+const { ports } = useDryRunTest();
+const inputCountKey = ref(0);
+let confirming = false;
+
+/** Removing ports that hold test data asks first; keeping them leaves everything as it was. */
+async function setInputCount(value: number | null | undefined) {
+  const next = Math.min(10, Math.max(0, Math.round(value ?? 0)));
+  const current = nodeMetadata.number_of_inputs;
+  if (confirming || next === current) return;
+  const losing = populatedPortsBeyond(ports.value, next);
+  if (losing.length) {
+    confirming = true;
+    const remove = await confirmRemoval(losing.map((port) => port.name));
+    confirming = false;
+    if (!remove) {
+      inputCountKey.value++;
+      await nextTick();
+      document.getElementById("node-inputs")?.focus();
+      return;
+    }
+  }
+  nodeMetadata.number_of_inputs = next;
+}
+
+function confirmRemoval(names: string[]): Promise<boolean> {
+  const one = names.length === 1;
+  const listed = one ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return ElMessageBox.confirm(
+    `${listed} ${one ? "has" : "have"} test data. Removing ${one ? "the input" : "these inputs"} also removes ${one ? "its table" : "their tables"}.`,
+    one ? `Remove ${names[0]}?` : `Remove ${names.length} inputs?`,
+    {
+      confirmButtonText: one ? "Remove input" : "Remove inputs",
+      cancelButtonText: one ? "Keep input" : "Keep inputs",
+      type: "warning",
+      // The Enter that committed the count must not also press Remove.
+      autofocus: false,
+    },
+  ).then(
+    () => true,
+    () => false,
+  );
+}
+
 // Rows are driven by number_of_inputs, so pad the sparse array and drop a
 // trailing run of blanks rather than persisting empty strings. A draft saved
 // before the field existed arrives without the array at all.
@@ -388,26 +433,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.name-pill {
-  display: inline-block;
-  max-width: 140px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
-  padding: 0.125rem 0.625rem;
-  border-radius: var(--border-radius-full);
-  background: var(--color-background-tertiary);
-  color: var(--color-text-secondary);
-  font-size: var(--font-size-xs);
-  font-weight: var(--font-weight-medium);
-}
-
 .form-stack {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  padding: 0.25rem 0.125rem;
+  gap: var(--spacing-3);
+  padding: var(--spacing-1) 0;
 }
 
 .form-field {
@@ -437,7 +467,8 @@ onMounted(() => {
 }
 
 .form-input {
-  padding: 0.5rem;
+  box-sizing: border-box;
+  padding: 0 var(--spacing-2-5);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-sm);
   background: var(--color-background-primary);
@@ -445,12 +476,18 @@ onMounted(() => {
   font-size: var(--font-size-base);
 }
 
+input.form-input {
+  height: 32px;
+}
+
 .form-input:focus {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-focus-ring-accent);
 }
 
 .intro-textarea {
+  padding-block: var(--spacing-2);
   resize: vertical;
   font-family: inherit;
 }

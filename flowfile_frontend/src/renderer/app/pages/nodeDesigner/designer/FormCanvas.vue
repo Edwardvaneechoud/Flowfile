@@ -1,24 +1,18 @@
 <template>
   <div class="form-canvas">
     <div class="form-canvas-inner">
-      <EmptyState
-        v-if="store.sections.length === 0"
-        icon="fa-solid fa-puzzle-piece"
-        title="Build a custom node"
-        description="Design its settings form here, write the Python transform in the Code tab, then try it on sample data in Test. Saved nodes show up in your palette."
-      >
-        <template #actions>
-          <button
-            class="btn btn-secondary"
-            type="button"
-            data-testid="add-group"
-            @click="store.addSection()"
-          >
-            <i class="fa-solid fa-plus"></i>
+      <div v-if="editing && !store.sections.length" class="empty-form">
+        <p class="optional-note" data-testid="form-optional">{{ OPTIONAL_NOTE }}</p>
+        <div class="section-footer">
+          <AddControlMenu
+            label="Add a control"
+            @add="store.addComponent(store.ensureSection(), $event)"
+          />
+          <button class="btn btn-secondary" data-testid="add-group" @click="store.addSection()">
             Add group
           </button>
-        </template>
-      </EmptyState>
+        </div>
+      </div>
 
       <template v-else>
         <CustomNodeForm
@@ -26,12 +20,12 @@
           :form-data="store.previewValues"
           :incoming-columns="incomingColumns"
           :column-types="columnTypes"
-          :edit-mode="true"
+          :edit-mode="editing"
           :selected-section-key="selectedSectionName"
           @update:form-data="onPreviewUpdate"
           @select-component="select"
         >
-          <template #section-header="{ sectionKey, section }">
+          <template v-if="editing" #section-header="{ sectionKey, section }">
             <div
               class="section-header-edit"
               :class="{
@@ -123,7 +117,10 @@
 
           <template #section-footer="{ sectionKey }">
             <div class="section-footer">
-              <AddControlMenu @add="addControl(sectionKey, $event)" />
+              <AddControlMenu label="Add a control" @add="addControl(sectionKey, $event)" />
+              <span v-if="firstControl" class="optional-note" data-testid="form-optional">
+                {{ OPTIONAL_NOTE }}
+              </span>
               <button
                 v-if="store.sections.length > 1"
                 class="remove-group-btn"
@@ -139,6 +136,7 @@
         </CustomNodeForm>
 
         <div
+          v-if="editing"
           class="add-group-row"
           :class="{ 'drop-before': endDropActive }"
           @dragover.prevent="onEndDragOver"
@@ -164,21 +162,20 @@
 import { computed, ref } from "vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
 import type { ComponentType } from "../designerState";
-import type { FileColumn } from "../../../components/nodes/baseNode/nodeInterfaces";
-import { columnDataToTable, sampleColumnsToFileColumns } from "../sampleData";
+import { useDryRunTest } from "../composables/useDryRunTest";
 import CustomNodeForm from "../../../components/nodes/node-types/elements/customNode/CustomNodeForm.vue";
-import EmptyState from "../../../components/common/EmptyState/EmptyState.vue";
 import AddControlMenu from "./AddControlMenu.vue";
 
 const store = useNodeDesignerStore();
 
-// Live preview has no upstream connection, so column-driven controls show samples
-// pulled from the Test-tab sample data (first input's columns) when present.
-const columnTypes = computed<FileColumn[]>(() => {
-  const first = store.designerState.example_inputs?.[0];
-  return first ? sampleColumnsToFileColumns(columnDataToTable(first.data).columns) : [];
-});
-const incomingColumns = computed<string[]>(() => columnTypes.value.map((c) => c.name));
+// A node runs fine with no form at all, so an empty one must not read as unfinished.
+const OPTIONAL_NOTE =
+  "Optional. Add controls only if people using this node should choose something.";
+const editing = computed(() => store.formMode === "edit");
+const firstControl = computed(
+  () => store.sections.length === 1 && !store.sections[0].components.length,
+);
+const { paramColumns: incomingColumns, paramColumnTypes: columnTypes } = useDryRunTest();
 
 // The section that contains the current selection (section or one of its
 // controls) — frames the whole card so you can see which group you're in.
@@ -349,57 +346,59 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 
 <style scoped>
 .form-canvas {
+  flex: 1;
   overflow-y: auto;
   min-height: 0;
   height: 100%;
 }
 
 .form-canvas-inner {
-  padding: 0.5rem 0.25rem 1.5rem;
+  max-width: var(--nd-form-width, 880px);
+  padding: 0 0 var(--spacing-6);
 }
 
-/* Each section renders as a distinct card so it's clear where one group ends and
-   the next begins; the selected group gets an accent frame. */
+/* One flat surface per group; the selection is the only accent on the canvas. */
 .form-canvas-inner :deep(.listbox-wrapper) {
+  margin: 0 0 var(--nd-section-gap, var(--spacing-4));
+  padding: var(--spacing-3);
   border: 1px solid var(--color-border-light, #e5e7eb);
   border-radius: var(--border-radius-lg, 8px);
-  padding: 0.75rem;
-  margin-bottom: 1rem;
   background: var(--color-background-primary, #fff);
-  transition:
-    border-color 0.15s,
-    box-shadow 0.15s;
+  box-shadow: none;
+  transition: border-color var(--transition-fast, 0.1s);
 }
 
-.form-canvas-inner :deep(.listbox-wrapper.section-selected) {
+.form-canvas-inner :deep(.listbox-wrapper:has(.section-header-edit.selected)) {
   border-color: var(--color-accent, #0891b2);
-  box-shadow: 0 0 0 1px var(--color-accent, #0891b2);
 }
 
-/* Full-bleed title band: sits at the top of the card, its content left-aligned
-   with the controls below, closed off from the body by a thin divider. */
+/* Full-bleed title band: its content lines up with the controls below. */
 .section-header-edit {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin: -0.75rem -0.75rem 0.75rem;
-  padding: 0.5rem 0.75rem;
+  gap: var(--spacing-2);
+  min-height: 36px;
+  margin: calc(-1 * var(--spacing-3)) calc(-1 * var(--spacing-3)) var(--spacing-3);
+  padding: var(--spacing-1) var(--spacing-3);
   border-top-left-radius: var(--border-radius-lg, 8px);
   border-top-right-radius: var(--border-radius-lg, 8px);
   border-bottom: 1px solid var(--color-border-light, #e5e7eb);
+  box-sizing: border-box;
   cursor: pointer;
+  transition: background-color var(--transition-fast, 0.1s);
 }
 
 .section-header-edit:hover {
   background: var(--color-background-secondary, #f3f4f6);
 }
 
-/* Section edit-target: a solid accent fill, deliberately unlike the control's
-   subtle dashed tint so "editing the group" reads differently from "editing a
-   control". */
+.section-header-edit:focus-visible {
+  outline: 2px solid var(--color-accent, #0891b2);
+  outline-offset: -2px;
+}
+
 .section-header-edit.selected {
-  background: var(--color-accent, #0891b2);
-  border-bottom-color: var(--color-accent, #0891b2);
+  background: var(--color-accent-subtle, #ecfeff);
 }
 
 .section-header-title {
@@ -415,21 +414,13 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 }
 
 .section-header-edit.selected .section-header-title {
-  color: #fff;
-}
-
-.section-header-edit.selected .section-header-name {
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--color-accent-dark, #0e7490);
 }
 
 .section-grip {
   font-size: 0.7rem;
   color: var(--color-text-tertiary, #9ca3af);
   cursor: grab;
-}
-
-.section-header-edit.selected .section-grip {
-  color: rgba(255, 255, 255, 0.85);
 }
 
 .section-header-actions {
@@ -441,6 +432,7 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 }
 
 .section-header-edit:hover .section-header-actions,
+.section-header-edit:focus-within .section-header-actions,
 .section-header-edit.selected .section-header-actions {
   opacity: 1;
 }
@@ -470,31 +462,37 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 
 .section-header-edit.selected .section-header-icon {
   opacity: 1;
-  color: #fff;
+  color: var(--color-accent, #0891b2);
 }
 
 .control-chrome {
   position: absolute;
-  inset: -0.375rem;
-  border: 1px dashed transparent;
-  border-radius: var(--border-radius-sm, 4px);
+  inset: calc(-1 * var(--spacing-1-5));
+  border: 1px solid transparent;
+  border-radius: var(--border-radius-md, 6px);
   pointer-events: none;
+  transition:
+    border-color var(--transition-fast, 0.1s),
+    background-color var(--transition-fast, 0.1s);
 }
 
 .control-chrome.selected {
   border-color: var(--color-accent, #0891b2);
-  background: var(--color-focus-ring-accent, rgba(8, 145, 178, 0.06));
+  background: color-mix(in srgb, var(--color-accent, #0891b2) 6%, transparent);
 }
 
 .control-chrome-actions {
   position: absolute;
-  top: -0.5rem;
-  right: 0;
+  top: calc(-1 * var(--spacing-2-5));
+  right: var(--spacing-1);
   display: flex;
-  gap: 0.125rem;
+  gap: var(--spacing-0-5);
+  padding: var(--spacing-0-5);
+  border-radius: var(--border-radius-md, 6px);
+  background: var(--color-background-primary, #fff);
   opacity: 0;
   pointer-events: auto;
-  transition: opacity 0.15s;
+  transition: opacity var(--transition-fast, 0.1s);
 }
 
 /* wrapper for a component in edit mode makes the whole item hoverable */
@@ -503,17 +501,42 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
   cursor: pointer;
 }
 
+:deep(.component-item:hover) .control-chrome:not(.selected) {
+  background: var(--color-background-secondary, #f3f4f6);
+}
+
 :deep(.component-item:hover) .control-chrome-actions,
+:deep(.component-item:focus-within) .control-chrome-actions,
 .control-chrome.selected .control-chrome-actions {
   opacity: 1;
 }
 
+@media (hover: none) {
+  .control-chrome-actions,
+  .section-header-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .control-chrome,
+  .control-chrome-actions,
+  .section-header-actions,
+  .section-header-edit,
+  .form-canvas-inner :deep(.listbox-wrapper) {
+    transition: none;
+  }
+}
+
 .chrome-btn {
-  width: 22px;
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--color-border-primary, #d1d5db);
-  border-radius: 4px;
+  border-radius: var(--border-radius-sm, 4px);
   background: var(--color-background-primary, #fff);
   color: var(--color-text-secondary, #6b7280);
   font-size: 0.6875rem;
@@ -523,6 +546,11 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 .chrome-btn:hover {
   border-color: var(--color-accent, #0891b2);
   color: var(--color-accent, #0891b2);
+}
+
+.chrome-btn:focus-visible {
+  outline: 2px solid var(--color-accent, #0891b2);
+  outline-offset: 1px;
 }
 
 .chrome-grip {
@@ -539,9 +567,10 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 
 .section-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
-  margin: 0.25rem 0 1.5rem;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-3);
 }
 
 .remove-group-btn {
@@ -562,7 +591,6 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 }
 
 .add-group-row {
-  padding-top: 0.5rem;
   border-top: 3px solid transparent;
 }
 
@@ -571,6 +599,19 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
 }
 
 .add-group-trailing {
-  margin-top: 0.5rem;
+  margin-top: var(--spacing-1);
+}
+.empty-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+.empty-form .section-footer {
+  margin-top: 0;
+}
+.optional-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm);
 }
 </style>

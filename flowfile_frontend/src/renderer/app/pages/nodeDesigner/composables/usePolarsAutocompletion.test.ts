@@ -140,7 +140,7 @@ describe("localVariableSource", () => {
 });
 
 describe("settingsFieldAccessor / pyType", () => {
-  it("builds the same accessor string FormFieldsOverview uses", () => {
+  it("builds the same accessor string the control inspector inserts", () => {
     expect(settingsFieldAccessor("settings", "slider_input_1", "SliderInput")).toBe(
       "self.settings_schema.settings.slider_input_1.value",
     );

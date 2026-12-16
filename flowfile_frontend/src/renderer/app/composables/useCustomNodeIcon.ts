@@ -46,13 +46,19 @@ export function invalidateIconCache(name?: string) {
  *  to the default icon. */
 export function useNodeIconUrl(name: () => string | undefined | null): Ref<string> {
   const url = ref(getDefaultIconUrl());
-  watchEffect(async () => {
+  watchEffect(async (onCleanup) => {
     const iconName = name();
     if (!iconName || isBuiltinIcon(iconName)) {
       url.value = getImageUrl(iconName ?? "");
       return;
     }
-    url.value = (await fetchIconObjectUrl(iconName)) ?? getDefaultIconUrl();
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    url.value = getDefaultIconUrl();
+    const resolved = await fetchIconObjectUrl(iconName);
+    if (current && resolved) url.value = resolved;
   });
   return url;
 }

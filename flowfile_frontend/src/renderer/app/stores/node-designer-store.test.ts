@@ -122,6 +122,21 @@ describe("state transitions", () => {
     expect(store.sections[0].components[1].name).toBe(firstName);
   });
 
+  it("moveComponent keeps the selection on the same control when another one moves past it", () => {
+    const store = useNodeDesignerStore();
+    store.addComponent(0, "TextInput");
+    store.addComponent(0, "NumericInput");
+    store.addComponent(0, "ToggleSwitch");
+    store.selectComponent(0, 1);
+    const selected = store.selectedComponent;
+    store.moveComponent(0, 0, 2);
+    expect(store.selectedComponentIndex).toBe(0);
+    expect(store.selectedComponent).toBe(selected);
+    store.moveComponent(0, 2, 0);
+    expect(store.selectedComponentIndex).toBe(1);
+    expect(store.selectedComponent).toBe(selected);
+  });
+
   it("moveSection reorders groups and refuses out-of-range targets", () => {
     const store = useNodeDesignerStore();
     store.addSection();
@@ -767,3 +782,96 @@ describe("requires_data_for_prediction flag", () => {
 });
 
 export { defaultProcessCode };
+
+describe("designer workspace", () => {
+  it("keeps navigation and preview state out of dirty tracking and persisted drafts", async () => {
+    const store = useNodeDesignerStore();
+    const id = store.draftId;
+    store.activeTab = "code";
+    store.formMode = "preview";
+    store.inspector = "closed";
+    store.setPreviewValues({ settings: { name: "test" } });
+    await flushDraft();
+    expect(store.isDirty).toBe(false);
+    expect(store.revision).toBe(0);
+    expect(localStorageMock.getItem(NEW_DRAFT_KEY)).toBeNull();
+
+    store.sections[0].title = "First";
+    await nextTick();
+    const revision = store.revision;
+    expect(revision).toBeGreaterThan(0);
+    store.sections[0].title = "Second";
+    await flushDraft();
+    expect(store.revision).toBeGreaterThan(revision);
+    const draft = JSON.parse(localStorageMock.getItem(NEW_DRAFT_KEY)!);
+    expect(Object.keys(draft).sort()).toEqual(["codeOnly", "codeText", "designerState", "version"]);
+    store.markSaved("first.py", "hash");
+    expect(store.draftId).toBe(id);
+    expect(store.activeTab).toBe("code");
+    expect(store.isDirty).toBe(false);
+  });
+
+  it("starts a separate workspace for restore and each new draft", () => {
+    const store = useNodeDesignerStore();
+    localStorageMock.setItem(
+      NEW_DRAFT_KEY,
+      v2Draft({ ...newDesignerState(), node_name: "Restored" }),
+    );
+    store.initialize();
+    const initial = store.draftId;
+    store.restore();
+    const restored = store.draftId;
+    expect(restored).not.toBe(initial);
+    expect(store.nodeMetadata.node_name).toBe("Restored");
+    store.activeTab = "code";
+    store.formMode = "preview";
+    store.selectSection(0);
+    const oldRun = store.dryRun;
+    oldRun.running = true;
+    store.newNode();
+    expect(store.activeTab).toBe("form");
+    expect(store.formMode).toBe("edit");
+    expect(store.inspector).toBe("auto");
+    expect(store.selectedSectionIndex).toBeNull();
+    expect(store.dryRun).not.toBe(oldRun);
+    expect(store.dryRun.running).toBe(false);
+    const first = store.draftId;
+    expect(first).not.toBe(restored);
+    store.newNode();
+    expect(store.draftId).not.toBe(first);
+  });
+
+  it("keeps node settings and the selection's properties apart, outside the draft", async () => {
+    const store = useNodeDesignerStore();
+    store.addComponent(0, "TextInput");
+    await flushDraft();
+    store.markSaved("layered.py", "hash");
+    store.activeTab = "code";
+    store.settingsOpen = true;
+    expect(store.selectedSectionIndex).toBe(0);
+    expect(store.selectedComponentIndex).toBe(0);
+    await flushDraft();
+    expect(store.isDirty).toBe(false);
+
+    store.settingsOpen = false;
+    expect(store.activeTab).toBe("code");
+    expect(store.selectedComponent?.component_type).toBe("TextInput");
+
+    // Selecting opens the properties beside the control and leaves node settings alone.
+    store.settingsOpen = true;
+    store.propsOpen = false;
+    store.selectComponent(0, 0);
+    expect(store.propsOpen).toBe(true);
+    expect(store.settingsOpen).toBe(true);
+    store.propsOpen = false;
+    store.selectSection(0);
+    expect(store.propsOpen).toBe(true);
+    store.clearSelection();
+    expect(store.propsOpen).toBe(false);
+    expect(store.selectedSectionIndex).toBeNull();
+    store.selectSection(0);
+    store.newNode();
+    expect(store.settingsOpen).toBe(false);
+    expect(store.propsOpen).toBe(false);
+  });
+});

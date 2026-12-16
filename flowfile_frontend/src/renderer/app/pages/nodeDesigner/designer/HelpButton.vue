@@ -1,8 +1,8 @@
 <template>
-  <button class="btn btn-secondary" @click="showReference = true">
+  <el-dropdown-item divided @click="showReference = true">
     <i class="fa-solid fa-circle-question"></i>
     Help
-  </button>
+  </el-dropdown-item>
 
   <Teleport to="body">
     <ComponentReferenceModal :show="showReference" @close="showReference = false" />
