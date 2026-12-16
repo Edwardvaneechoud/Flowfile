@@ -8,7 +8,7 @@ import { useDryRunTest } from "./useDryRunTest";
 vi.mock("@/api/nodeDesigner", () => ({ dryRunCustomNode: vi.fn() }));
 vi.mock("@/api/kernel.api", () => ({ KernelApi: {} }));
 
-// Both the Test tab and the Code dock use the same session.
+// The header, the graph and the Test dock use the same session.
 setActivePinia(createPinia());
 const store = useNodeDesignerStore();
 const session = useDryRunTest();
@@ -32,6 +32,19 @@ it("keeps live sample columns when example saving is off and when adding an inpu
   await nextTick();
   expect(session.tables.value).toHaveLength(2);
   expect(session.tables.value[0].rows[0].city).toBe(" Delft ");
+});
+
+it("keeps the chosen kernel while the node is edited and drops it for another node", async () => {
+  session.selectedKernelId.value = "picked";
+  store.nodeMetadata.node_name = "Renamed";
+  store.nodeMetadata.number_of_inputs = 2;
+  store.addComponent(0, "TextInput");
+  store.processBody = "return inputs[0]";
+  await nextTick();
+  expect(session.selectedKernelId.value).toBe("picked");
+  store.newNode();
+  await nextTick();
+  expect(session.selectedKernelId.value).toBeNull();
 });
 
 it.each(["success", "failure"])("ignores a previous draft's late %s", async (outcome) => {

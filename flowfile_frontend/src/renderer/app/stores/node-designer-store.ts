@@ -450,7 +450,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     const storage = resolveLocalStorage();
     if (!storage) return;
     try {
-      if (isDirty.value) storage.setItem(draftKey(), serialize());
+      if (isDirty.value) storage.setItem(draftKey(), snapshot.value);
       else storage.removeItem(draftKey());
     } catch {
       // quota exceeded / storage disabled — best effort
