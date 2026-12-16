@@ -243,9 +243,12 @@ def test_the_pick_type_prompt_describes_the_node_types_in_the_offered_enum() -> 
 
     assert "(node_type: `read`)" in narrowed and "(node_type: `filter`)" not in narrowed
     assert "(node_type: `filter`)" in whole
-    assert assemble_system_prompt(
-        "agent_staged", stage="pick_type", offered=build_tool_catalog(surface="staged_pick_type")
-    ) == whole
+    assert (
+        assemble_system_prompt(
+            "agent_staged", stage="pick_type", offered=build_tool_catalog(surface="staged_pick_type")
+        )
+        == whole
+    )
 
 
 def test_the_staged_steps_of_a_run_follow_the_flow_as_it_fills() -> None:
@@ -297,7 +300,9 @@ def test_the_message_of_an_empty_flow_says_it_is_empty_and_starts_with_a_source(
 
     system, user = _build_initial_messages(flow, session)
 
-    assert user.content.startswith("## The flow you are editing\ndraft\nThis flow is empty. There are no existing nodes")
+    assert user.content.startswith(
+        "## The flow you are editing\ndraft\nThis flow is empty. There are no existing nodes"
+    )
     assert "Start by adding a source step" in user.content
     assert "(empty)" not in user.content and "## User request" not in user.content
     assert user.content.rstrip().endswith("## Goal\n\none row per currency")
@@ -310,7 +315,9 @@ def test_the_message_of_a_flow_with_steps_names_it_as_the_flow_being_edited() ->
 
     system, user = _build_initial_messages(flow, session)
 
-    assert user.content.startswith("## The flow you are editing\ndraft (1 step). What is listed here is all this flow holds.")
+    assert user.content.startswith(
+        "## The flow you are editing\ndraft (1 step). What is listed here is all this flow holds."
+    )
     assert "is background unless it is in this flow" in user.content
     assert "## Subgraph" in user.content and "type=manual_input" in user.content
     assert "## User request" not in user.content
