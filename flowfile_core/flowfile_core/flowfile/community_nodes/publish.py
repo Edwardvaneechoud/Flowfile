@@ -243,7 +243,7 @@ def completeness_check(
         issues.append(
             Issue(
                 code="EXAMPLES_MISSING",
-                message='Add sample data in the Test tab and enable "Save test setup with node" — '
+                message='Add test data in the Test panel and tick "Save test setup with node" — '
                 "community CI runs your example inputs",
             )
         )

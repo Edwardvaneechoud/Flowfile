@@ -72,6 +72,21 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
   const sourceFile = ref<string | null>(null);
   const fileHash = ref<string | null>(null);
 
+  // Session state stays outside the serialized node and its dirty check.
+  const draftId = ref(0);
+  const revision = ref(0);
+  // The pane shown when the workbench has room for one of Form and Code only.
+  const activeTab = ref<"form" | "code">("form");
+  const formMode = ref<"edit" | "preview">("edit");
+  // Node settings open by themselves where there is room, until the person closes them.
+  const inspector = ref<"auto" | "closed">("auto");
+  // Node settings asked for by the person; the selection and its popover stay as they are.
+  const settingsOpen = ref(false);
+  // The selected control's or group's properties, shown beside it.
+  const propsOpen = ref(false);
+  const resultOpen = ref(false);
+  // One part of the workbench taking the room of the others.
+  const expanded = ref<"form" | "code" | "result" | null>(null);
   const selectedSectionIndex = ref<number | null>(null);
   const selectedComponentIndex = ref<number | null>(null);
 
@@ -406,8 +421,12 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
       designerState: designerState.value,
     });
 
-  const savedSnapshot = ref(serialize());
-  const isDirty = computed(() => serialize() !== savedSnapshot.value);
+  const snapshot = computed(serialize);
+  watch(snapshot, () => {
+    revision.value++;
+  });
+  const savedSnapshot = ref(snapshot.value);
+  const isDirty = computed(() => snapshot.value !== savedSnapshot.value);
   const canSave = computed(
     () =>
       designerState.value.node_name.trim() !== "" &&
@@ -431,7 +450,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     const storage = resolveLocalStorage();
     if (!storage) return;
     try {
-      if (isDirty.value) storage.setItem(draftKey(), serialize());
+      if (isDirty.value) storage.setItem(draftKey(), snapshot.value);
       else storage.removeItem(draftKey());
     } catch {
       // quota exceeded / storage disabled — best effort
@@ -526,6 +545,20 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     checkForDraft();
   }
 
+  function beginDraft() {
+    draftId.value++;
+    activeTab.value = codeOnly.value ? "code" : "form";
+    formMode.value = "edit";
+    inspector.value = "auto";
+    settingsOpen.value = false;
+    propsOpen.value = false;
+    resultOpen.value = false;
+    expanded.value = null;
+    selectedSectionIndex.value = null;
+    selectedComponentIndex.value = null;
+    dryRun.value = { running: false, result: null, error: null };
+  }
+
   function restore() {
     if (!pendingDraft) return;
     // Drafts persisted before the fields existed load without them.
@@ -535,6 +568,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     codeOnly.value = false;
     pendingDraft = null;
     restoreAvailable.value = false;
+    beginDraft();
     resetPreviewValues();
   }
 
@@ -568,6 +602,11 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
   }
 
   function loadCodeOnly(code: string, issues: ParseIssue[] = []) {
+    // A handwritten file has no visual definition, so nothing of another file's test setup stays.
+    if (!codeOnly.value) {
+      designerState.value = seededState();
+      resetPreviewValues();
+    }
     codeOnly.value = true;
     codeText.value = code;
     parseIssues.value = issues;
@@ -653,6 +692,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
   function newNode() {
     discardDraft();
     resetState();
+    beginDraft();
     sourceFile.value = null;
     fileHash.value = null;
     savedSnapshot.value = serialize();
@@ -693,8 +733,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
       });
     }
     syncPreviewValues();
-    selectedSectionIndex.value = sections.value.length - 1;
-    selectedComponentIndex.value = null;
+    selectSection(sections.value.length - 1);
   }
 
   function ensureSection(): number {
@@ -707,11 +746,20 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     if (selectedSectionIndex.value === index) {
       selectedSectionIndex.value = null;
       selectedComponentIndex.value = null;
+    } else if (selectedSectionIndex.value !== null && selectedSectionIndex.value > index) {
+      selectedSectionIndex.value--;
     }
     syncPreviewValues();
   }
 
+  function clearSelection() {
+    propsOpen.value = false;
+    selectedSectionIndex.value = null;
+    selectedComponentIndex.value = null;
+  }
+
   function selectSection(index: number) {
+    propsOpen.value = true;
     selectedSectionIndex.value = index;
     selectedComponentIndex.value = null;
   }
@@ -766,14 +814,16 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
   }
 
   function selectComponent(sectionIndex: number, compIndex: number) {
+    propsOpen.value = true;
     selectedSectionIndex.value = sectionIndex;
     selectedComponentIndex.value = compIndex;
   }
 
   function removeComponent(sectionIndex: number, compIndex: number) {
     sections.value[sectionIndex].components.splice(compIndex, 1);
-    if (selectedSectionIndex.value === sectionIndex && selectedComponentIndex.value === compIndex) {
-      selectedComponentIndex.value = null;
+    if (selectedSectionIndex.value === sectionIndex && selectedComponentIndex.value !== null) {
+      if (selectedComponentIndex.value === compIndex) selectedComponentIndex.value = null;
+      else if (selectedComponentIndex.value > compIndex) selectedComponentIndex.value--;
     }
     syncPreviewValues();
   }
@@ -782,8 +832,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
   function addComponentToSection(sectionIndex: number, component: ComponentState) {
     sections.value[sectionIndex].components.push(component);
     syncPreviewValues();
-    selectedSectionIndex.value = sectionIndex;
-    selectedComponentIndex.value = sections.value[sectionIndex].components.length - 1;
+    selectComponent(sectionIndex, sections.value[sectionIndex].components.length - 1);
   }
 
   // Build a default component of `type` with a unique name, append it, select it.
@@ -805,8 +854,8 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     if (to < 0 || to >= comps.length) return;
     const [moved] = comps.splice(from, 1);
     comps.splice(to, 0, moved);
-    if (selectedSectionIndex.value === sectionIndex && selectedComponentIndex.value === from) {
-      selectedComponentIndex.value = to;
+    if (selectedSectionIndex.value === sectionIndex && selectedComponentIndex.value !== null) {
+      selectedComponentIndex.value = remapIndexAfterMove(selectedComponentIndex.value, from, to);
     }
   }
 
@@ -894,6 +943,16 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     parseIssues,
     sourceFile,
     fileHash,
+    draftId,
+    revision,
+    activeTab,
+    formMode,
+    inspector,
+    settingsOpen,
+    propsOpen,
+    resultOpen,
+    expanded,
+    beginDraft,
     selectedSectionIndex,
     selectedComponentIndex,
     previewValues,
@@ -922,6 +981,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     removeSection,
     moveSection,
     selectSection,
+    clearSelection,
     sanitizeSectionName,
     updateSectionTitle,
     updateSectionDescription,

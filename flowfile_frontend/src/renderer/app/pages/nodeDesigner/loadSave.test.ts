@@ -24,7 +24,7 @@ vi.mock("../../api/nodeDesigner", () => ({
 }));
 
 import { getCustomNode, type GetCustomNodeResponse } from "../../api/nodeDesigner";
-import { duplicateNode } from "./loadSave";
+import { duplicateNode, loadNodeForEdit } from "./loadSave";
 import { newDesignerState } from "./designerState";
 import {
   DRAFT_KEY_PREFIX,
@@ -101,4 +101,25 @@ describe("duplicateNode", () => {
     expect(store.sourceFile).toBeNull();
     expect(localStorageMock.getItem(NEW_DRAFT_KEY)).toBe("unrelated-pending-draft");
   });
+});
+
+it("changes draft identity only on successful file switches and duplication", async () => {
+  const store = useNodeDesignerStore();
+  const initial = store.draftId;
+  store.activeTab = "code";
+  vi.mocked(getCustomNode).mockRejectedValueOnce(new Error("Missing file"));
+  await expect(loadNodeForEdit("missing.py")).rejects.toThrow("Missing file");
+  expect(store.draftId).toBe(initial);
+  expect(store.activeTab).toBe("code");
+
+  mockNode("Original");
+  await loadNodeForEdit("original.py");
+  const opened = store.draftId;
+  expect(opened).not.toBe(initial);
+  expect(store.activeTab).toBe("form");
+  expect(store.isDirty).toBe(false);
+  mockNode("Original");
+  await duplicateNode("original.py");
+  expect(store.draftId).not.toBe(opened);
+  expect(store.isDirty).toBe(true);
 });

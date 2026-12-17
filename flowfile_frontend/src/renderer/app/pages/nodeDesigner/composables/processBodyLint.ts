@@ -1,6 +1,6 @@
 // Lint the process() BODY editor for code that escapes the method.
 //
-// In designer mode the Code tab edits only the body of process(), indented one
+// In designer mode the Code pane edits only the body of process(), indented one
 // level under the read-only `def process(...):` header (the store composes them
 // back and codegen nests the whole thing in the class). So a `def`/`class`
 // written at column 0 falls OUT of the method and becomes a class member — a

@@ -1,6 +1,6 @@
 <template>
-  <div class="code-editor-section">
-    <div class="code-editor-header">
+  <div class="code-editor-section" :class="{ bare }">
+    <div v-if="!bare" class="code-editor-header">
       <h4>{{ title ?? "Process Method" }}</h4>
       <button
         v-if="!hideHelp"
@@ -69,6 +69,8 @@ const props = defineProps<{
   title?: string;
   hint?: string;
   hideHelp?: boolean;
+  /** No card and no heading: the host pane supplies both. */
+  bare?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -120,6 +122,18 @@ const editorExtensions = computed<Extension[]>(() => {
   background: var(--color-background-secondary);
   border: 1px solid var(--color-border-primary);
   border-radius: var(--border-radius-lg);
+}
+
+.code-editor-section.bare {
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 0;
+}
+
+.code-editor-section.bare .code-hint {
+  margin-bottom: var(--spacing-2);
 }
 
 .code-editor-section:has(.fill-height) {

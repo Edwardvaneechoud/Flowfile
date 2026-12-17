@@ -18,13 +18,13 @@ The example is an **Emoji Generator** that maps a numeric column to mood-based e
 
 ## Open the Node Designer
 
-Open **Extend → Node Designer** in the side menu and click **New**. You'll build the node in three tabs — **Form** (the settings your node's users see), **Code** (the transform), and **Test** (run it against sample data) — with a **Node Settings** panel on the left for its name, category, and icon.
+Open **Extend → Node Designer** in the side menu and start a new node (**⋯ → New**, or **+** in the **Custom nodes** list). Everything is on one screen: **Form** (the settings your node's users see) and **Code** (the transform) side by side, the **Test** canvas at the bottom (run it against sample data), and **Node settings** on the right for its name, category, and icon.
 
 ## 1. Name it
 
-In the left **Node Settings** panel, under **Identity**:
+In **Node settings** on the right:
 
-- **Node Name** → `Emoji Generator`
+- **Name** → `Emoji Generator`
 - **Category** → `Fun Stuff` (type it — this becomes a **Fun Stuff** group in the palette; the default `Custom` would land it under *User Defined Operations*)
 - **Node Icon** → pick anything you like.
 
@@ -32,7 +32,7 @@ Leave **Execution** on **Local (Polars)** — this node uses only Polars and the
 
 ## 2. Build the form
 
-On the **Form** tab you assemble the settings panel by dragging in controls. Add **two groups**.
+Under **Form** you assemble the settings panel from controls. You need **two groups**: rename the one that is there and add a second with **Add group**.
 
 **Group one — "Mood Detection"** (Python name `mood_config`). Add four controls:
 
@@ -50,18 +50,19 @@ On the **Form** tab you assemble the settings panel by dragging in controls. Add
 | **Single Select** | `emoji_intensity` | Options: subtle, normal, extra, maximum — default `normal` |
 | **Toggle Switch** | `add_random_sparkle` | Label "Add Random Sparkles", default on |
 
-Selecting a control opens the **Control Inspector** on the right, where you set its label, field name, and type-specific options (the option list for a select, min/max for a number, and so on). The **field name** you give each control is exactly what you'll read in the code — `self.settings_schema.mood_config.source_column.value`, and so on.
+Selecting a control opens its properties in a popover beside it, where you set its label, field name, and type-specific options (the option list for a select, min/max for a number, and so on). The **field name** you give each control is exactly what you'll read in the code — `self.settings_schema.mood_config.source_column.value`, and so on.
 
 <details markdown="1">
 <summary>The two form groups</summary>
 
-![Form tab with the Mood Detection and Emoji Style groups](../../assets/images/guides/node-designer/emoji-settings-form.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the Form pane with the Mood Detection and Emoji Style groups, a control selected with its properties popover beside it. The shot below predates the one-screen layout. -->
+![Form with the Mood Detection and Emoji Style groups](../../assets/images/guides/node-designer/emoji-settings-form.png)
 
 </details>
 
 ## 3. Write the transform
 
-Switch to the **Code** tab. The signature header is fixed — you write the **body only**. The **Form fields** panel lists every control with its accessor path; click one to insert it. This node maps each value to an emoji with a per-row Python callback (`map_elements`), which is eager, so it collects the input first:
+Move to **Code**, beside the form. The signature header is fixed — you write the **body only**. A control's properties have **Insert Variable**, which adds its accessor to the body. This node maps each value to an emoji with a per-row Python callback (`map_elements`), which is eager, so it collects the input first:
 
 ```python
 import random
@@ -119,15 +120,16 @@ Returning an eager `DataFrame` is fine — the framework normalizes it.
     `map_elements` runs a Python callback per row — fine for a demo, slower on large data, and it forces the `.collect()` at the top. Prefer native Polars expressions when the logic allows, keep the frame lazy when you can, and read settings once up front (not inside the row callback).
 
 <details markdown="1">
-<summary>The Code tab</summary>
+<summary>The code</summary>
 
-![Code tab with the process body](../../assets/images/guides/node-designer/emoji-code-tab.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the Code pane with the process body, beside the form. The shot below predates the one-screen layout. -->
+![Code with the process body](../../assets/images/guides/node-designer/emoji-code-tab.png)
 
 </details>
 
 ## 4. Test it
 
-On the **Test** tab, paste this sample and click **Run test** — you see the output grid, logs, and any error without touching a flow. The `source_column` picker filters to numeric columns, so point it at `value`:
+In the **Test** canvas at the bottom, click the **Test data** node, choose **Paste CSV**, paste this sample and click **Apply to grid**. Then click your node on the canvas: its settings open as a preview, and the `source_column` picker filters to numeric columns, so point it at `value`. Click **Run test** — the output grid, logs, and any error show under the **Output** node, without touching a flow.
 
 ```csv
 name,value
@@ -140,7 +142,8 @@ dog,20
 <details markdown="1">
 <summary>The mood_emoji column in the result</summary>
 
-![Test tab dry-run showing the mood_emoji column](../../assets/images/guides/node-designer/emoji-test-results.png)
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the Test canvas unfolded: Test data, the node and Output, with the sample table on the left and the result showing the mood_emoji column on the right. The shot below predates the one-screen layout. -->
+![Dry run showing the mood_emoji column](../../assets/images/guides/node-designer/emoji-test-results.png)
 
 </details>
 

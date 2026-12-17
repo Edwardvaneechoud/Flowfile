@@ -42,12 +42,21 @@ const props = withDefaults(
     nested?: boolean;
   }>(),
   {
+    icon: undefined,
+    persistKey: undefined,
+    summary: undefined,
+    count: undefined,
     defaultOpen: true,
     nested: false,
   },
 );
 
 const { open, toggle } = useSectionToggle(props.persistKey, props.defaultOpen);
+defineExpose({
+  expand() {
+    if (!open.value) toggle();
+  },
+});
 </script>
 
 <style scoped>
