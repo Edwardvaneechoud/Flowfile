@@ -29,6 +29,7 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     SENTINEL_PREFIX,
     codegen_parameters,
     param_arg,
+    param_sentinel,
     restore_sentinels_to_refs,
 )
 from flowfile_core.flowfile.flow_graph import FlowGraph
@@ -47,8 +48,8 @@ _PARAM_TYPE_TO_FF_EXPR = {
     "boolean": "ff.Boolean",
 }
 
-def _param_arg(parameter: FlowParameter) -> str:
-    return param_arg(parameter)
+def _param_arg(parameter: FlowParameter, referenced: bool = True) -> str:
+    return param_arg(parameter, referenced)
 
 
 # flowfile_ctx APIs that talk to a running Flowfile server; the exported shim
@@ -204,7 +205,8 @@ class FlowGraphToProjectConverter(FlowGraphToFlowFrameConverter):
     def _function_def_line(self) -> str:
         if not self._codegen_params:
             return super()._function_def_line()
-        args = ", ".join(_param_arg(p) for p in self._codegen_params)
+        body = "\n".join(self.code_lines)
+        args = ", ".join(_param_arg(p, param_sentinel(p.name) in body) for p in self._codegen_params)
         return f"def {self.function_name}(*, {args}):"
 
     # --- python_script (notebook) nodes -------------------------------------------------
@@ -823,7 +825,8 @@ class SubflowModuleConverter(FlowGraphToProjectConverter):
 
     def _function_def_line(self) -> str:
         input_args = [f"{arg}: ff.FlowFrame | None = None" for arg in self._input_args.values()]
-        param_args = [_param_arg(p) for p in self._codegen_params]
+        body = "\n".join(self.code_lines)
+        param_args = [_param_arg(p, param_sentinel(p.name) in body) for p in self._codegen_params]
         if param_args:
             signature = ", ".join([*input_args, "*", *param_args])
         else:

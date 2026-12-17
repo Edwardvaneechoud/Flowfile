@@ -84,10 +84,15 @@ def test_parameter_default_repr_typed():
 def test_numeric_parameter_without_default_exports_as_required_argument():
     assert param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
     assert param_arg(_params({"name": "rate", "type": "float"})[0]) == "rate: float"
+    # Unreferenced numeric parameters without a default stay optional so the exported pipeline still runs.
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False) == "n: int | None = None"
+    assert param_arg(_params({"name": "rate", "type": "float"})[0], referenced=False) == "rate: float | None = None"
     # An explicit default keeps its value, and other types keep their empty-string default.
     assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0]) == "n: int = 0"
+    assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0], referenced=False) == "n: int = 0"
     assert param_arg(_params({"name": "label"})[0]) == "label: str = ''"
     assert _param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
+    assert _param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False) == "n: int | None = None"
 
 
 def test_apply_and_restore_sentinels_on_settings():
