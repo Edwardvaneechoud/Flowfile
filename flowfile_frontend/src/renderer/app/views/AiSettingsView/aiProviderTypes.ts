@@ -4,7 +4,8 @@
 // FE convention: camelCase fields. The api.ts layer maps to/from the
 // snake_case shapes the backend exposes (matches DatabaseView/api.ts).
 
-export type AiProviderStatus = "configured" | "env_fallback" | "unconfigured";
+// "server": no key of the person's own answers, and the server offers the provider to everyone.
+export type AiProviderStatus = "configured" | "server" | "env_fallback" | "unconfigured";
 
 export type AiProviderTestStatus = "ok" | "error";
 
@@ -16,6 +17,8 @@ export interface AiProviderCredential {
   // Curated model list. null or [] both mean "no curated list, use
   // defaultModel only". Order is preserved from the backend.
   models: string[] | null;
+  // An administrator's row offered to everyone on a server who has no key of their own.
+  forEveryone?: boolean;
   lastTestedAt: string | null;
   lastTestStatus: AiProviderTestStatus | null;
   lastTestError: string | null;
@@ -31,7 +34,23 @@ export interface AiProvider {
   surfaces: Record<string, string>;
   status: AiProviderStatus;
   credential: AiProviderCredential | null;
+  // What the server's AI policy lets the provider answer with; any model when the list is empty.
+  allowed?: boolean;
+  allowedModels?: string[];
+  // For status "server": the curated models of the provider the server offers (its default is `defaultModel`).
+  servedModels?: string[];
 }
+
+/** The default model and curated models of whichever key answers for a provider: the server's when it does. */
+export const answering = (
+  provider: AiProvider,
+): { defaultModel: string | null; models: string[] } =>
+  provider.status === "server"
+    ? { defaultModel: provider.defaultModel ?? null, models: provider.servedModels ?? [] }
+    : {
+        defaultModel: provider.credential?.defaultModel ?? provider.defaultModel ?? null,
+        models: provider.credential?.models ?? [],
+      };
 
 // Body for POST /ai/providers/{name}.
 //
@@ -51,6 +70,57 @@ export interface AiProviderCredentialInput {
   defaultModel: string | null;
   models: string[] | null;
   clearModels: boolean;
+  // null leaves it as it is; only an administrator of a server sets it.
+  forEveryone?: boolean | null;
+}
+
+// The server's AI policy as the caller is held to it (GET /ai/policy).
+export interface MyAiPolicy {
+  applies: boolean;
+  mayUse: boolean;
+  personalKeys: boolean;
+  sendValues: boolean;
+  providers: string[] | null;
+  models: Record<string, string[]>;
+  setBy: string | null;
+}
+
+// The rules an administrator sets (GET and PUT /system/ai_policy).
+export interface AiPolicyRules {
+  providers: string[] | null;
+  models: Record<string, string[]>;
+  personal_keys: boolean;
+  send_values: boolean;
+  groups: number[] | null;
+}
+
+export interface ServerAiPolicy {
+  policy: AiPolicyRules;
+  setBy: string | null;
+}
+
+// One AI request as an administrator reads it (GET /system/ai_activity): never a person's words or a row.
+export interface AiActivityLine {
+  id: string;
+  at: string | null;
+  user_id: number;
+  username: string | null;
+  kind: string;
+  provider: string | null;
+  model: string | null;
+  status: string;
+  outcome: string | null;
+  level: string | null;
+  on_device: boolean;
+  total_tokens: number;
+  calls: number;
+  sources: {
+    name: string | null;
+    kind: string | null;
+    columns: number | null;
+    rows_sampled: number | null;
+    columns_kept_back: number | null;
+  }[];
 }
 
 export interface AiProviderTestResult {

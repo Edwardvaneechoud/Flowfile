@@ -124,14 +124,21 @@ def _find_registration(db: "Session", ref: input_schema.SubflowReference, user_i
     ``flow_uuid`` first; then ``registration_id``, trusted only when the reference has no
     uuid, because ids are install-local and a reused id holds another flow; then
     ``(namespace, name)``. Raises :class:`SubflowResolutionError` when none resolves,
-    naming both flows when the id belongs to a different one.
+    naming both flows when the id belongs to a different one. A registration ``user_id`` may not use is
+    passed over like one that does not exist, so no message names another person's flow.
     """
     repo = SQLAlchemyCatalogRepository(db)
+
+    def usable(registration: "FlowRegistration | None") -> "FlowRegistration | None":
+        if registration is None or user_id is None:
+            return registration
+        return registration if sharing.user_id_can_use(db, user_id, "flow", registration.id) else None
+
     if ref.flow_uuid:
-        registration = repo.get_flow_by_uuid(ref.flow_uuid)
+        registration = usable(repo.get_flow_by_uuid(ref.flow_uuid))
         if registration is not None:
             return registration
-    by_id = repo.get_flow(ref.registration_id)
+    by_id = usable(repo.get_flow(ref.registration_id))
     if by_id is not None and not ref.flow_uuid:
         return by_id
     if ref.namespace and ref.name:
@@ -152,14 +159,12 @@ def _find_registration(db: "Session", ref: input_schema.SubflowReference, user_i
 def local_registration(ref: input_schema.SubflowReference, user_id: int | None) -> dict[str, Any]:
     """The registration ``ref`` names, read from the catalog database, as the fields a reference stores.
 
-    Found as :func:`_find_registration` describes, then checked for ``user_id`` (``None`` is an internal/CLI
-    run and unrestricted); raises :class:`SubflowResolutionError` otherwise. ``namespace`` is the full
+    Found as :func:`_find_registration` describes, among the flows ``user_id`` may use (``None`` is an
+    internal/CLI run and unrestricted); raises :class:`SubflowResolutionError` otherwise. ``namespace`` is the full
     ``"catalog.schema"`` name. Core answers a notebook kernel's ``flow_registration`` lookup with it.
     """
     with get_db_context() as db:
         registration = _find_registration(db, ref, user_id)
-        if user_id is not None and not sharing.user_id_can_use(db, user_id, "flow", registration.id):
-            raise SubflowResolutionError(f"No access to the referenced flow '{registration.name}'")
         namespace = CatalogService(SQLAlchemyCatalogRepository(db)).resolve_namespace_full_name(
             registration.namespace_id
         )

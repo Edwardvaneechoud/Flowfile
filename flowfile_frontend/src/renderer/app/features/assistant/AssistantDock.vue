@@ -6,7 +6,6 @@ import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
-import authService from "../../services/auth.service";
 import { useAiStore } from "../../stores/ai-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
@@ -50,10 +49,6 @@ const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
 
 const open = computed(() => editorStore.isAiOpen);
-
-// Core answers the /ai/assistant routes on a desktop only (404 wherever sharing is on), so adding
-// tables and files, Paste and Explain and fix show only there.
-const assistantRoutes = computed(() => authService.isInDesktopMode());
 
 const canvasNodes = computed(() => {
   if (route.name !== "designer") return [];
@@ -144,7 +139,7 @@ const stopDropping = (): void => {
 };
 onBeforeUnmount(stopDropping);
 
-const carriesFiles = (event: DragEvent): boolean => assistantRoutes.value && hasFiles(event);
+const carriesFiles = (event: DragEvent): boolean => hasFiles(event);
 
 const onDragOver = (event: DragEvent): void => {
   if (!carriesFiles(event)) return;
@@ -514,7 +509,7 @@ const sideLabel = computed(() =>
         </el-tooltip>
       </header>
       <!-- Cards and actions for the page in view go here. -->
-      <div v-if="assistantRoutes" class="assistant-dock__cards" data-testid="assistant-dock-cards">
+      <div class="assistant-dock__cards" data-testid="assistant-dock-cards">
         <FixRunCard
           v-if="route.name === 'designer' && flowStore.flowId > 0"
           :flow-id="flowStore.flowId"
@@ -529,7 +524,7 @@ const sideLabel = computed(() =>
             :tables="aiStore.contextTables"
             :dropped="dropped"
             :busy="busy"
-            :can-add="assistantRoutes"
+            can-add
             @remove-chip="removeChip"
             @profile="profile"
           />

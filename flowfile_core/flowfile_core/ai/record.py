@@ -7,8 +7,8 @@ the sets below do not list before anything is written; both are plain strings, n
 A row expires ``ASSISTANT_CONTENT_DAYS`` after it was written and its result rows after :data:`RESULT_HOURS`. A verdict
 is kept on any row; on a row of one of :data:`VERDICT_KEEPS`, the assistant's own kinds, whose verdicts are read back,
 it also keeps the row :data:`KEPT_DAYS` after the verdict, with the flow behind it. A verdict taken back puts the
-expiry back to what an unjudged row has. Its owner may delete a row with its flow (:func:`forget`). Where sharing is on
-no AI place writes a record: :func:`create` answers ``None``. Every reader treats a row past ``expires_at`` as gone;
+expiry back to what an unjudged row has. Its owner may delete a row with its flow (:func:`forget`). A row is
+its owner's in every mode: no reader answers another person's. Every reader treats a row past ``expires_at`` as gone;
 :func:`sweep` deletes those at startup and, at most once an hour, when a row is created. At startup
 :func:`close_interrupted` closes the rows a stopped process left queued or running, once they are older than every
 clock (:data:`STALE_AFTER`), so a second core on the same database leaves the first one's requests alone.
@@ -33,7 +33,6 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from flowfile_core.ai.providers.local import is_on_device
-from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import ASSISTANT_CONTENT_DAYS, AssistantScratchFlow, AssistantTask
 
@@ -151,12 +150,9 @@ def create(
     provider: str | None,
     model: str | None,
     flow_id: int | None = None,
-) -> AssistantTask | None:
-    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed.
-    ``None``, with nothing written, where sharing is on."""
+) -> AssistantTask:
+    """A queued record, written on the caller's session and committed; sweeps expired rows when an hour has passed."""
     _checked(kind, KINDS, "kind")
-    if sharing_enabled():
-        return None
     row = AssistantTask(
         kind=kind,
         status="queued",
@@ -456,6 +452,93 @@ def read(owner_id: int, record_uuid: str) -> dict[str, Any] | None:
             "error_message": error_message,
             "finished_at": row.finished_at.isoformat() if row.finished_at else None,
         }
+
+
+def activity_line(row: AssistantTask, username: str | None) -> dict[str, Any]:
+    """One request as an administrator reads it: who, when, where, which model, how it ended, the tokens, the level
+    sent and each source by name with how much of it went. Never the person's words, an answer or a row."""
+    state = _loaded(row.state_json)
+    sent, usage = state.get("sent") or {}, state.get("usage") or {}
+    return {
+        "id": row.task_uuid,
+        "at": row.created_at.isoformat() if row.created_at else None,
+        "user_id": row.owner_id,
+        "username": username,
+        "kind": row.kind,
+        "provider": row.provider,
+        "model": row.model,
+        "status": status_of(row)[0],
+        "outcome": row.outcome,
+        "level": sent.get("level"),
+        "on_device": bool(sent.get("on_device")),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+        "calls": int(usage.get("calls") or 0),
+        "sources": [
+            {
+                "name": source.get("name"),
+                "kind": source.get("kind"),
+                "columns": source.get("columns"),
+                "rows_sampled": source.get("rows_sampled"),
+                "columns_kept_back": source.get("columns_kept_back"),
+            }
+            for source in sent.get("sources") or []
+            if isinstance(source, dict)
+        ],
+    }
+
+
+_ACTIVITY_COLUMNS = (
+    AssistantTask.id,
+    AssistantTask.task_uuid,
+    AssistantTask.kind,
+    AssistantTask.status,
+    AssistantTask.outcome,
+    AssistantTask.owner_id,
+    AssistantTask.provider,
+    AssistantTask.model,
+    AssistantTask.state_json,
+    AssistantTask.error_code,
+    AssistantTask.error_message,
+    AssistantTask.created_at,
+    AssistantTask.started_at,
+)
+"""The columns :func:`activity_line` reads: never the request, a result or a case, which can be large."""
+
+
+@dataclass
+class Activity:
+    """A page of what AI read: its lines, whether older ones exist and how many requests are listed in all."""
+
+    lines: list[dict[str, Any]]
+    more: bool
+    total: int
+
+
+def activity(limit: int = LISTED, before: str | None = None) -> Activity:
+    """Every person's unexpired requests, newest first, at most ``limit``, each as :func:`activity_line` reads it,
+    whether older ones exist and how many there are; with ``before`` (a row's uuid) only the rows older than that row.
+    Keyset on the primary key, so every page costs the same. For an administrator's read of a server; the caller
+    checks who asks."""
+    from sqlalchemy.orm import load_only
+
+    from flowfile_core.database.models import User
+
+    with get_db_context() as db:
+        live = AssistantTask.expires_at > _now()
+        total = db.query(func.count(AssistantTask.id)).filter(live).scalar() or 0
+        query = (
+            db.query(AssistantTask, User.username)
+            .options(load_only(*_ACTIVITY_COLUMNS))
+            .outerjoin(User, User.id == AssistantTask.owner_id)
+            .filter(live)
+        )
+        if before is not None:
+            edge = db.query(AssistantTask.id).filter(AssistantTask.task_uuid == before).scalar()
+            if edge is None:
+                return Activity([], False, total)
+            query = query.filter(AssistantTask.id < edge)
+        rows = query.order_by(AssistantTask.id.desc()).limit(limit + 1).all()
+        return Activity([activity_line(row, username) for row, username in rows[:limit]], len(rows) > limit, total)
 
 
 def _sweep_due() -> bool:

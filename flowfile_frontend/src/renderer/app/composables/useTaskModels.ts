@@ -1,6 +1,7 @@
 import { computed } from "vue";
 import { useAiSettingsStore } from "../stores/ai-settings-store";
 import type { SemanticModelPick } from "../types/semantic.types";
+import { answering } from "../views/AiSettingsView/aiProviderTypes";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../views/AiSettingsView/localModelApi";
 
 export const SEMANTIC_ASK_SURFACE = "semantic_ask";
@@ -32,12 +33,16 @@ export function useTaskModels() {
     aiSettings.providers.map((p) => ({
       value: p.provider,
       label:
-        p.status === "unconfigured"
-          ? `${providerLabel(p.provider)} (not configured)`
-          : p.status === "env_fallback"
-            ? `${providerLabel(p.provider)} (env key)`
-            : providerLabel(p.provider),
-      disabled: p.status === "unconfigured",
+        p.allowed === false
+          ? `${providerLabel(p.provider)} (not allowed on this server)`
+          : p.status === "unconfigured"
+            ? `${providerLabel(p.provider)} (not configured)`
+            : p.status === "env_fallback"
+              ? `${providerLabel(p.provider)} (env key)`
+              : p.status === "server"
+                ? `${providerLabel(p.provider)} (this server's)`
+                : providerLabel(p.provider),
+      disabled: p.status === "unconfigured" || p.allowed === false,
     })),
   );
 
@@ -74,8 +79,9 @@ export function useTaskModels() {
     if (model) return model;
     const meta = aiSettings.providers.find((p) => p.provider === provider);
     // The backend keeps one model preset per provider for both semantic tasks.
+    if (meta?.status === "server") return answering(meta).defaultModel;
     const preset = meta?.surfaces?.[LOCAL_FIRST.has(surface) ? "semantic" : surface];
-    return preset ?? meta?.credential?.defaultModel ?? meta?.defaultModel ?? null;
+    return preset ?? (meta ? answering(meta).defaultModel : null);
   }
 
   /** The task's own pick, else (semantic tasks) the installed local model, else the main provider and model. */

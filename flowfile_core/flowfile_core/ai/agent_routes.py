@@ -379,15 +379,13 @@ async def _take_catalog_menu(
     flow: Any = None,
 ) -> None:
     """The catalog tables a run may add for ``question`` (the person's own words) and any explicitly named
-    ``table_ids`` on the session, built where sharing is off (read per call) and never where it is on; one that fails
+    ``table_ids`` on the session, each a table the person may read (``agent_menu`` reads as them); one that fails
     to build is logged and the run goes on without. On a ``flow`` that already has steps only the tables the
     question names and the ``table_ids`` are listed: such a run mostly changes a step, and tables found for a
     column's name only filled its prompt and its "Looked at 6 tables" line."""
-    from flowfile_core.auth import sharing
-
     session.catalog_menu, session.catalog_offered = None, []
     pinned = [tid for tid in (table_ids or ()) if tid > 0]
-    if sharing.sharing_enabled() or (not (question or "").strip() and not pinned):
+    if not (question or "").strip() and not pinned:
         return
     try:
         menu = await asyncio.to_thread(

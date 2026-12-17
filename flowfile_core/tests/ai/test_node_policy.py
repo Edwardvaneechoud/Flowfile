@@ -169,8 +169,9 @@ def test_fixed_node_lists_stay_inside_the_policy() -> None:
     assert sorted(stored - code_build.STORED_RESOURCE_NODE_TYPES) == []
 
 
-def test_only_the_one_call_path_keeps_a_catalog_read_and_only_where_sharing_is_off(monkeypatch) -> None:
-    monkeypatch.setenv("FLOWFILE_MODE", "electron")
+@pytest.mark.parametrize("mode", ["electron", "docker"])
+def test_only_the_one_call_path_keeps_a_catalog_read_in_every_mode(monkeypatch, mode) -> None:
+    monkeypatch.setenv("FLOWFILE_MODE", mode)
     assert not node_policy.refused_by_one_call("catalog_reader", {"source": "local"})
     assert node_policy.refused_by_one_call("catalog_reader", {"source": "hub"})
     assert node_policy.refused_by_one_call("catalog_reader", {"is_user_defined": True})
@@ -184,6 +185,3 @@ def test_only_the_one_call_path_keeps_a_catalog_read_and_only_where_sharing_is_o
         read = {"received_file": {"path": path}}
         assert node_policy.refused_by_one_call("read", read) == node_policy.refused_by_code_build("read", read)
     assert node_policy.refused_by_code_build("catalog_reader") and node_policy.refused_by_paste("catalog_reader")
-
-    monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    assert node_policy.refused_by_one_call("catalog_reader", {"source": "local"})

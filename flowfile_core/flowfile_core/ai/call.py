@@ -21,8 +21,15 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from flowfile_core.ai.byok import ProviderNotConfiguredError, detect_env_fallback, get_configured_provider
-from flowfile_core.ai.credentials import get_provider_credential
+from flowfile_core.ai import policy
+from flowfile_core.ai.byok import (
+    ProviderNotConfiguredError,
+    detect_env_fallback,
+    get_configured_provider,
+    offered_by_server,
+    own_credential,
+    uses_own,
+)
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers import (
     LOCAL_PROVIDER_ID,
@@ -122,11 +129,39 @@ def _on_device(model: str | None, may_start: bool) -> Provider:
 
 
 def _configured(db: Session, user_id: int, name: str) -> bool:
-    """What the settings page calls configured or env fallback: a saved key (any row for Ollama), or the env var."""
-    cred = get_provider_credential(db, user_id, name)
-    if cred is not None and (cred.api_key_secret_id is not None or name == "ollama"):
+    """What the settings page calls configured, provided by the server or env fallback: a saved key of the person's
+    own (any row for Ollama), the provider the server offers everyone, or the env var."""
+    if uses_own(own_credential(db, user_id, name), name):
         return True
-    return detect_env_fallback(name)
+    return offered_by_server(db, name) or detect_env_fallback(name)
+
+
+def _bare(name: str, model: str | None) -> str | None:
+    """``model`` as a policy names it: without the provider's own prefix (``openai/gpt-x`` is ``gpt-x``)."""
+    cls = LocalProvider if name == LOCAL_PROVIDER_ID else PROVIDERS.get(name)
+    prefix = getattr(cls, "model_prefix", None)
+    if model and prefix and model.startswith(prefix):
+        return model[len(prefix) :]
+    return model
+
+
+def within_policy(
+    db: Session, user_id: int, name: str, found: Provider, *, model: str | None, surface: str | None
+) -> Provider:
+    """``found`` as the server's policy lets it answer: with the model the request named when that is allowed (a 403
+    with one sentence when it is not), else with a model the policy lists for the provider."""
+    answering = _bare(name, getattr(found, "model", None))
+    if model is not None:
+        why = policy.refusal(name, _bare(name, model), db)
+        if why is not None:
+            raise HTTPException(status_code=403, detail=why)
+        return found
+    allowed = policy.model_for(name, answering, db)
+    if allowed == answering or allowed is None:
+        return found
+    if name == LOCAL_PROVIDER_ID:
+        return LocalProvider(model=allowed, may_start=_may_start_local(db, user_id))
+    return get_configured_provider(db, user_id, name, surface=surface, model=allowed)
 
 
 def resolve(db: Session, user_id: int, *, provider: str | None, model: str | None, surface: str) -> Provider:
@@ -136,7 +171,10 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
     configured; else the on-device model when it is installed; else :class:`AiNotSetUp`. Ollama counts as
     configured only with a saved row, named or not. The model is the one sent, else the surface's preset, else the
     provider's. On a shared server a person who is not an administrator gets the on-device model only while it
-    runs, as a provider that never starts it.
+    runs, as a provider that never starts it; a person with no key of their own is answered through the provider the
+    server offers everyone; and the server's policy (``ai/policy.py``) holds the answer: a provider or a named model
+    it does not allow is a 403 with one sentence, a provider it does not allow is passed over when none was named,
+    and a model nobody named is one it lists.
     """
     may_start = _may_start_local(db, user_id)
     if provider is not None:
@@ -145,25 +183,34 @@ def resolve(db: Session, user_id: int, *, provider: str | None, model: str | Non
                 status_code=404,
                 detail=f"Unknown provider {provider!r}; supported: {resolvable_provider_names()}",
             )
+        why = policy.refusal(provider, _bare(provider, model), db)
+        if why is not None:
+            raise HTTPException(status_code=403, detail=why)
         if provider == LOCAL_PROVIDER_ID:
-            return _on_device(model, may_start)
-        if provider == "ollama" and get_provider_credential(db, user_id, provider) is None:
+            return within_policy(db, user_id, provider, _on_device(model, may_start), model=model, surface=surface)
+        if provider == "ollama" and not _configured(db, user_id, provider):
             raise AiNotSetUp(_local_offer(may_start))
         try:
-            return get_configured_provider(db, user_id, provider, surface=surface, model=model)
+            found = get_configured_provider(db, user_id, provider, surface=surface, model=model)
         except ProviderNotConfiguredError as exc:
             raise AiNotSetUp(_local_offer(may_start), exc.message or NOT_SET_UP) from None
+        return within_policy(db, user_id, provider, found, model=model, surface=surface)
     for name in PROVIDERS:
-        if not _configured(db, user_id, name):
+        if not policy.provider_allowed(name, db) or not _configured(db, user_id, name):
+            continue
+        if model is not None and policy.refusal(name, _bare(name, model), db) is not None:
             continue
         try:
-            return get_configured_provider(db, user_id, name, surface=surface, model=model)
+            found = get_configured_provider(db, user_id, name, surface=surface, model=model)
         except ProviderNotConfiguredError:
             continue
+        return within_policy(db, user_id, name, found, model=model, surface=surface)
     installed, available = _local_status()
-    if installed and (may_start or _local_running()):
-        return LocalProvider(model=model, may_start=may_start)
-    raise AiNotSetUp(available and may_start)
+    local_allowed = policy.provider_allowed(LOCAL_PROVIDER_ID, db)
+    if local_allowed and installed and (may_start or _local_running()):
+        found = LocalProvider(model=model, may_start=may_start)
+        return within_policy(db, user_id, LOCAL_PROVIDER_ID, found, model=model, surface=surface)
+    raise AiNotSetUp(available and may_start and local_allowed)
 
 
 def _time_limit(provider: Any) -> float:
@@ -325,4 +372,5 @@ __all__ = [
     "ask_model",
     "resolve",
     "stream_model",
+    "within_policy",
 ]

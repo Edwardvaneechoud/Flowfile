@@ -5,8 +5,8 @@ through :func:`flowfile_core.ai.call.stream_model` (the request budget, a time l
 the answer as SSE, finishes the record with the answer's text, what was sent and the usage, and ends with a ``done``
 event that carries the record's id as ``record_id`` and what was sent as ``sent``, the latter also when no record is
 kept. The record is written through
-:mod:`flowfile_core.ai.place_record`: one that cannot be written is logged and the answer still goes out, and where
-sharing is on none is written and ``done`` carries no ``record_id``.
+:mod:`flowfile_core.ai.place_record`: one that cannot be written is logged and the answer still goes out, its ``done``
+carrying no ``record_id``.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def record_request(
     provider: Provider,
     flow_id: int | None = None,
 ) -> Opened | None:
-    """The request's record, written on ``db``; ``None`` where sharing is on or when it could not be written."""
+    """The request's record, written on ``db``; ``None`` when it could not be written."""
     return write_record(db, owner_id=user_id, kind=kind, request=request, provider=provider, flow_id=flow_id)
 
 

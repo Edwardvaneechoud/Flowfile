@@ -708,7 +708,7 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(store.messages).toHaveLength(2);
   });
 
-  it("asks /ai/route in Chat mode on a desktop, never promotes to the agent there, and asks nothing in Chat mode on a server", async () => {
+  it("asks /ai/route in Chat mode and never promotes to the agent there", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.routeMessage.mockResolvedValue({
       verdict: "agent",
@@ -728,11 +728,6 @@ describe("useAiStore - sendMessage with mode", () => {
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
     expect(mockSymbols.streamChat).toHaveBeenCalledTimes(1);
     expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
-
-    mockSymbols.desktop.on = false;
-    await store.sendMessage("what does a sort do?");
-    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(1);
-    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
   });
 
   it("asks /ai/route on a desktop with no flow in context and says so", async () => {
@@ -874,7 +869,7 @@ describe("useAiStore - a data question asks the data", () => {
       tables: [{ table_id: 7, name: "shop.sales.orders" }],
     }) as unknown as AssistantTask;
 
-  it("asks with the table in context, follows the card, finds a table with none, and leaves it to the chat on a server", async () => {
+  it("asks with the table in context, follows the card and finds a table with none", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
       handlers.onDone?.("stop");
@@ -954,13 +949,6 @@ describe("useAiStore - a data question asks the data", () => {
     const cards = store.messages.filter((m) => m.askTaskId !== undefined);
     expect(cards).toHaveLength(4);
     expect(cards[3].error).toBe("Catalog table not found");
-
-    // Off a desktop with no flow the router is not asked and the chat answers.
-    mockSymbols.desktop.on = false;
-    await store.sendMessage("How much did we sell?");
-    expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(5);
-    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(4);
-    expect(mockSymbols.streamChat).toHaveBeenCalledTimes(2);
   });
 
   // Every ask ends without an answer, its task holding the question and the tables as it was asked;
@@ -2755,7 +2743,7 @@ describe("useAiStore - asking about flow data", () => {
     expect(store.promotionBanner).toMatchObject({ message: "How many currencies are there?" });
     expect(store.promotionBanner?.reason).toContain("question about the data");
 
-    // On a server no ask is answered, so the route says chat; the kind still sends it to the agent.
+    // When the route says chat, the kind still sends it to the agent.
     mockSymbols.desktop.on = false;
     mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ verdict: "chat" }));
     await store.sendMessage("But I mean in the input?");
@@ -2825,7 +2813,7 @@ describe("useAiStore - asking about flow data", () => {
     expect(store.messages[store.messages.length - 1].content).toBe("Count distinct currencies.");
     expect(store.mode).toBe("auto");
 
-    // On a server the same, and the reply can be handed back.
+    // With a route that says chat the same, and the reply can be handed back.
     mockSymbols.desktop.on = false;
     store.messages = [];
     mockSymbols.routeMessage.mockResolvedValueOnce(dataRoute({ verdict: "chat" }));
@@ -2894,11 +2882,6 @@ describe("useAiStore - asking about flow data", () => {
     });
     expect(store.messages).toHaveLength(before + 1);
     expect(store.messages.at(-1)).toMatchObject({ askTaskId: "t9", askShowsQuestion: true });
-
-    // on a server no ask is answered
-    mockSymbols.desktop.on = false;
-    await store.answerFromTables(1, 1);
-    expect(mockSymbols.assistantAsk).toHaveBeenCalledTimes(1);
   });
 
   it("asks a follow-up from the tables after the person's message before it", async () => {
@@ -3501,13 +3484,9 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
       { kind: "ref", key: "ref:table:7", label: "orders", refKind: "table", id: "7" },
     ]);
     await store.sendMessage("what is this table for?");
-    // on a server without a flow the router is not asked
-    mockSymbols.desktop.on = false;
-    store.setPageContext([]);
-    await store.sendMessage("what data do we have?");
 
     expect(mockSymbols.routeMessage).toHaveBeenCalledTimes(4);
-    expect(catalogSent()).toEqual([true, false, "left out", false, "left out"]);
+    expect(catalogSent()).toEqual([true, false, "left out", false]);
   });
 
   it("keeps the chat to the tables the reply above chose, until their chips are removed", async () => {

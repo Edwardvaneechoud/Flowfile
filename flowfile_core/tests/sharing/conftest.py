@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
+from flowfile_core.ai import record
 from flowfile_core.auth.password import pwd_context
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database import models as db_models
@@ -88,6 +89,9 @@ def users(shared_password_hash):
             out[key] = SimpleNamespace(id=user.id, username=username, is_admin=(key == "admin"))
     yield out
     with get_db_context() as db:
+        # SQLite reuses user ids, so an AI record left behind would be the next test's user's
+        for uid in created_ids:
+            record.delete_for_user(db, uid)
         db.query(db_models.ResourceGrant).delete()
         db.query(db_models.UserGroupMembership).delete()
         db.query(db_models.UserGroup).delete()

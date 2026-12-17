@@ -5,6 +5,9 @@
       <p class="page-description">
         Your keys for the model providers, stored encrypted. Ollama needs no key.
       </p>
+      <p v-if="onServer && !ownKeys" class="hint-text" data-testid="ai-personal-keys-off">
+        This server uses the providers its administrator set up; a key of your own is not used here.
+      </p>
     </div>
 
     <div class="card mb-3">
@@ -35,8 +38,18 @@
               <div class="connection-name">
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
                 <span>{{ provider.provider }}</span>
-                <span class="badge" :class="`badge--${provider.status}`">
+                <span
+                  class="badge"
+                  :class="`badge--${provider.status === 'server' ? 'configured' : provider.status}`"
+                  :data-testid="`ai-provider-status-${provider.provider}`"
+                >
                   {{ statusLabel(provider.status) }}
+                </span>
+                <span v-if="provider.credential?.forEveryone" class="badge badge--test">
+                  for everyone
+                </span>
+                <span v-if="provider.allowed === false" class="badge badge--unconfigured">
+                  not allowed on this server
                 </span>
                 <span
                   v-if="provider.credential?.lastTestStatus"
@@ -48,7 +61,7 @@
               </div>
               <div class="connection-details">
                 <span
-                  >Default: {{ provider.credential?.defaultModel || provider.defaultModel }}</span
+                  >Default: {{ answering(provider).defaultModel || provider.defaultModel }}</span
                 >
                 <span v-if="provider.credential?.apiBase" class="separator">•</span>
                 <span v-if="provider.credential?.apiBase">{{ provider.credential.apiBase }}</span>
@@ -62,7 +75,8 @@
               <button
                 type="button"
                 class="btn btn-secondary"
-                :disabled="busyProvider === provider.provider"
+                :disabled="busyProvider === provider.provider || !ownKeys"
+                :title="ownKeys ? undefined : 'This server uses its administrator\'s providers'"
                 @click="showEditModal(provider)"
               >
                 <i class="fa-solid fa-edit"></i>
@@ -188,6 +202,16 @@
           />
           <p class="hint-text">For self-hosted gateways or proxies.</p>
         </div>
+
+        <div v-if="onServer && isAdmin" class="form-field">
+          <label class="checkbox-label">
+            <input v-model="formForEveryone" type="checkbox" data-testid="ai-provider-for-everyone" />
+            <span>Use for everyone on this server</span>
+          </label>
+          <p class="hint-text">
+            People without a key of their own are answered through this one. They never see the key.
+          </p>
+        </div>
       </div>
 
       <template #footer>
@@ -226,8 +250,10 @@
 import { computed, ref } from "vue";
 import { ElButton, ElDialog, ElMessage, ElTag } from "element-plus";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useAuthStore } from "../../stores/auth-store";
 import OnDeviceProviderRow from "./OnDeviceProviderRow.vue";
 import { AiDisabledError, deleteAiProvider, testAiProvider, upsertAiProvider } from "./api";
+import { answering } from "./aiProviderTypes";
 import type { AiProvider, AiProviderCredentialInput, AiProviderStatus } from "./aiProviderTypes";
 import { LOCAL_PROVIDER_ID } from "./localModelApi";
 
@@ -239,6 +265,13 @@ const providers = computed(() =>
 );
 const isLoading = computed(() => aiSettings.providersLoading);
 const busyProvider = ref<string | null>(null);
+
+// A server with several users: an administrator may offer a provider to everyone, and its policy says whether a
+// person's own key is used.
+const isAdmin = computed(() => useAuthStore().isAdmin);
+const onServer = computed(() => aiSettings.policy?.applies === true);
+const ownKeys = computed(() => aiSettings.policy?.personalKeys !== false);
+const formForEveryone = ref(false);
 
 // Edit dialog
 const dialogVisible = ref(false);
@@ -268,6 +301,8 @@ const statusLabel = (status: AiProviderStatus): string => {
   switch (status) {
     case "configured":
       return "configured";
+    case "server":
+      return "provided by this server";
     case "env_fallback":
       return "key from the environment";
     case "unconfigured":
@@ -287,6 +322,7 @@ const showEditModal = (provider: AiProvider) => {
   formDefaultModel.value = provider.credential?.defaultModel ?? "";
   formApiBase.value = provider.credential?.apiBase ?? "";
   formModels.value = provider.credential?.models ? [...provider.credential.models] : [];
+  formForEveryone.value = provider.credential?.forEveryone === true;
   formNewModel.value = "";
   showApiKey.value = false;
   dialogVisible.value = true;
@@ -354,6 +390,7 @@ const handleSubmit = async () => {
     defaultModel: formDefaultModel.value ? formDefaultModel.value : null,
     models: modelsField,
     clearModels,
+    ...(onServer.value && isAdmin.value ? { forEveryone: formForEveryone.value } : {}),
   };
 
   isSubmitting.value = true;

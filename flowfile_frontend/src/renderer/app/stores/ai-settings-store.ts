@@ -4,8 +4,9 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 
 import { AiDisabledError, fetchAiProviders } from "../api/ai.api";
-import { fetchAiDataPolicy } from "../views/AiSettingsView/api";
-import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
+import { fetchAiDataPolicy, fetchMyAiPolicy } from "../views/AiSettingsView/api";
+import { answering } from "../views/AiSettingsView/aiProviderTypes";
+import type { AiProvider, MyAiPolicy } from "../views/AiSettingsView/aiProviderTypes";
 import {
   LOCAL_PROVIDER_ID,
   fetchLocalModelStatus,
@@ -42,6 +43,16 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
   const sendDataAllowed = ref<boolean>(true);
   const sendsData = computed(() => shareData.value && sendDataAllowed.value);
 
+  // The server's AI policy as this person is held to it; null until read, and `applies: false` on a desktop.
+  const policy = ref<MyAiPolicy | null>(null);
+  /** The policy leaves this person out of AI on this server. */
+  const notAllowed = computed(() => policy.value?.applies === true && !policy.value.mayUse);
+  /** Whether the server's policy lets the on-device model answer; always where no policy applies. */
+  const localAllowed = computed(() => {
+    const held = policy.value;
+    return !held?.applies || held.providers === null || held.providers.includes(LOCAL_PROVIDER_ID);
+  });
+
   // The on-device model, listed as a synthetic "local" provider once a model is installed.
   const localModelStatus = ref<LocalModelStatus | null>(null);
 
@@ -49,7 +60,10 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
 
   // The platform can run a local model but none is installed: the no-account way to get going.
   const canSetupLocal = computed(
-    () => localModelStatus.value?.available === true && !localModelStatus.value?.anyModelInstalled,
+    () =>
+      localAllowed.value &&
+      localModelStatus.value?.available === true &&
+      !localModelStatus.value?.anyModelInstalled,
   );
 
   // The agent's variant: staged by default; Settings → AI → Assistant picks Live or complex.
@@ -148,7 +162,9 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
 
   // ----- derived -----
   const configuredProviders = computed(() =>
-    providers.value.filter((p) => p.status === "configured" || p.status === "env_fallback"),
+    notAllowed.value
+      ? []
+      : providers.value.filter((p) => p.status !== "unconfigured" && p.allowed !== false),
   );
 
   const hasConfiguredProvider = computed(() => configuredProviders.value.length > 0);
@@ -167,6 +183,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
       defaultModel: status.selectedModelId,
       surfaces: {},
       status: "configured",
+      allowed: localAllowed.value,
       credential: {
         provider: LOCAL_PROVIDER_ID,
         hasKey: false,
@@ -210,6 +227,8 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     providersLoading.value = true;
     try {
       // The local status is best-effort: a failure only leaves out the "local" entry.
+      // Read first and by itself: it answers also for a person the policy leaves out, whose other reads are 403s.
+      policy.value = await fetchMyAiPolicy().catch(() => null);
       const [list, localStatus, dataAllowed] = await Promise.all([
         fetchAiProviders(),
         fetchLocalModelStatus().catch(() => null),
@@ -226,11 +245,11 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
       );
       if (selectedProvider.value === null) {
         const first = providers.value.find(
-          (p) => p.status === "configured" || p.status === "env_fallback",
+          (p) => p.status !== "unconfigured" && p.allowed !== false,
         );
         if (first) {
           selectedProvider.value = first.provider;
-          selectedModel.value = first.credential?.defaultModel ?? first.defaultModel ?? null;
+          selectedModel.value = _offeredOrDefault(first.provider, null);
         }
       }
     } catch (err) {
@@ -246,10 +265,11 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     if (!name) return [];
     const meta = providers.value.find((p) => p.provider === name);
     if (!meta) return [];
-    const set = new Set<string>();
-    meta.credential?.models?.forEach((m) => set.add(m));
-    const def = meta.credential?.defaultModel ?? meta.defaultModel;
-    if (def) set.add(def);
+    // A server's policy that lists the provider's models is the whole offer.
+    if (meta.allowedModels?.length) return [...meta.allowedModels];
+    const { defaultModel, models } = answering(meta);
+    const set = new Set<string>(models);
+    if (defaultModel) set.add(defaultModel);
     return Array.from(set);
   };
 
@@ -259,14 +279,15 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     const meta = providers.value.find((p) => p.provider === name);
     if (!meta) return model;
     if (model !== null && modelsForProvider(name).includes(model)) return model;
-    return meta.credential?.defaultModel ?? meta.defaultModel ?? null;
+    if (meta.allowedModels?.length) return meta.allowedModels[0];
+    return answering(meta).defaultModel;
   };
 
   const setSelectedProvider = (name: string): void => {
     selectedProvider.value = name;
     const meta = providers.value.find((p) => p.provider === name);
     if (meta) {
-      selectedModel.value = meta.credential?.defaultModel ?? meta.defaultModel ?? null;
+      selectedModel.value = _offeredOrDefault(name, null);
     }
   };
 
@@ -288,7 +309,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
    * the on-device model always does: it never falls to another provider, core refuses it instead. */
   const isSetUp = (provider: string | null): boolean =>
     provider !== null &&
-    (provider === LOCAL_PROVIDER_ID ||
+    ((provider === LOCAL_PROVIDER_ID && localAllowed.value) ||
       providers.value.length === 0 ||
       configuredProviders.value.some((p) => p.provider === provider));
 
@@ -379,6 +400,8 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     shareData,
     sendDataAllowed,
     sendsData,
+    policy,
+    notAllowed,
     localModelStatus,
     isLocalSelected,
     canSetupLocal,

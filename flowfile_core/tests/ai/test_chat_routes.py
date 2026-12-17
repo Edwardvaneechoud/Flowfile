@@ -151,7 +151,9 @@ def test_chat_stream_done_says_what_was_sent_also_without_a_record(
     """The browser sends an earlier reply only when its ``sent`` says no values went, so ``done`` carries it."""
     import json
 
-    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    from flowfile_core.ai import assist_stream
+
+    monkeypatch.setattr(assist_stream, "write_record", lambda *args, **kwargs: None)
     response = authed_client.post(
         "/ai/chat/stream",
         json={
