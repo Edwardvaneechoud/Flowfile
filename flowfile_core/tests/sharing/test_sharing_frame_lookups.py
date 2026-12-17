@@ -3,6 +3,7 @@ catalog, schema, table and flow are answered like ones that do not exist, a tabl
 schema and catalog above it, and an administrator reads everything."""
 
 from flowfile_core.database import models as db_models
+from flowfile_core.database.connection import get_db_context
 from flowfile_frame import _metadata
 from tests.semantic.world import build_world, drop_world, reset_process_state
 
@@ -78,3 +79,38 @@ def test_a_folder_on_a_server_is_one_only_where_the_person_may_read(users, tmp_p
     assert _metadata.local_is_directory(str(own), user_id=bob) is True
     assert _metadata.local_is_directory("/etc", user_id=bob) is False
     assert _metadata.local_is_directory(str(workspace.workspace_of(users["alice"].id)), user_id=bob) is False
+
+
+def test_a_persons_kernels_and_flow_interfaces_are_not_anothers(users, resource_factory):
+    from flowfile_core.flowfile.subflow import resolve_subflow_path
+    from flowfile_core.schemas.input_schema import SubflowReference
+    from shared.storage_config import storage
+
+    alice, bob = users["alice"].id, users["bob"].id
+    kernel_id = "alice-lookup-kernel"
+    storage.flows_directory.mkdir(parents=True, exist_ok=True)
+    flow_file = storage.flows_directory / "alice_private_flow.yaml"
+    flow_file.write_text("FLOWCANARY: true\n")
+    with get_db_context() as db:
+        db.add(db_models.Kernel(id=kernel_id, name="alice's kernel", user_id=alice))
+        db.commit()
+    try:
+        flow_id = resource_factory(
+            db_models.FlowRegistration, name="alice private", flow_path=str(flow_file), owner_id=alice
+        )
+        missing_id = flow_id + 10**6
+
+        assert kernel_id in [k.id for k in _metadata.local_kernels(user_id=alice)]
+        assert kernel_id not in [k.id for k in _metadata.local_kernels(user_id=bob)]
+
+        assert resolve_subflow_path(SubflowReference(registration_id=flow_id), alice).path == flow_file.resolve()
+        theirs = _metadata.local_flow_interface(flow_id, None, None, None, user_id=bob)
+        missing = _metadata.local_flow_interface(missing_id, None, None, None, user_id=bob)
+        assert isinstance(theirs, dict) and isinstance(missing, dict)
+        assert theirs["error"].replace(str(flow_id), "<id>") == missing["error"].replace(str(missing_id), "<id>")
+        assert "alice_private_flow" not in theirs["error"] and "FLOWCANARY" not in theirs["error"]
+    finally:
+        with get_db_context() as db:
+            db.query(db_models.Kernel).filter(db_models.Kernel.id == kernel_id).delete()
+            db.commit()
+        flow_file.unlink(missing_ok=True)
