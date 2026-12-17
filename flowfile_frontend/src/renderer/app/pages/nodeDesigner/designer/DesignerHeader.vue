@@ -63,6 +63,24 @@
         <i v-else class="fa-solid fa-play" aria-hidden="true" />
         {{ store.dryRun.running ? "Running…" : "Run test" }}
       </button>
+      <button
+        v-if="aiShown"
+        type="button"
+        class="btn btn-secondary"
+        :class="{ 'is-on': nodeDesign.active }"
+        data-testid="designer-build-ai"
+        aria-label="Build with AI"
+        :disabled="store.codeOnly"
+        :title="
+          store.codeOnly
+            ? 'Build with AI edits nodes the visual designer can open'
+            : 'Describe the node or a change; review it before it is applied'
+        "
+        @click="nodeDesign.open()"
+      >
+        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
+        <span class="build-ai-label">Build with AI</span>
+      </button>
       <el-dropdown trigger="click" placement="bottom-end">
         <button
           class="btn btn-icon btn-ghost"
@@ -110,6 +128,8 @@
 import { computed } from "vue";
 import NodeIcon from "./NodeIcon.vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
+import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { useAiSettingsStore } from "@/stores/ai-settings-store";
 import HelpButton from "./HelpButton.vue";
 import { useDryRunTest } from "../composables/useDryRunTest";
 
@@ -128,6 +148,10 @@ const runTitle = computed(() =>
     ? "Select a kernel in the result panel to run the test"
     : `Run the node on your test data (${shortcut})`,
 );
+
+const nodeDesign = useAiNodeDesignerStore();
+const aiSettings = useAiSettingsStore();
+const aiShown = computed(() => !aiSettings.aiDisabled);
 
 const emit = defineEmits<{
   (
@@ -277,6 +301,13 @@ button.node-title:focus-visible {
 }
 @container node-designer (max-width: 899px) {
   .ports-button {
+    display: none;
+  }
+}
+/* With the assistant docked beside it, the node's name needs this room more. */
+@container node-designer (max-width: 1099px) {
+  .breadcrumb,
+  .build-ai-label {
     display: none;
   }
 }

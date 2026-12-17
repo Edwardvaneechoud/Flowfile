@@ -4,6 +4,7 @@ import axios from "../services/axios.config";
 import { fetchAiProviders } from "../views/AiSettingsView/api";
 import { AiDisabledError, AI_DISABLED_DETAIL } from "../views/AiSettingsView/api";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
+import type { DesignerState } from "../pages/nodeDesigner/designerState";
 import { isSent, type Sent } from "../features/ai/frame/sentLine";
 import { isAiOff } from "../features/ai/frame/aiError";
 import {
@@ -1096,6 +1097,127 @@ export const discardAgentSession = async (
       status: response.data.status,
       sessionId: response.data.session_id,
     };
+  } catch (error) {
+    if (isAiDisabledError(error)) throw new AiDisabledError();
+    throw error;
+  }
+};
+
+// Build with AI in the Node Designer: POST /ai/node_designer/turn, one checked turn on the open draft.
+
+export interface NodeDesignQuestionOption {
+  id: string;
+  label: string;
+  default: boolean;
+}
+
+export interface NodeDesignQuestion {
+  id: string;
+  text: string;
+  type: "single" | "multi";
+  options: NodeDesignQuestionOption[];
+  free_text: {
+    label: string;
+    when_option: string | null;
+    default: string | null;
+    placeholder: string | null;
+  } | null;
+  destructive: boolean;
+}
+
+export interface NodeDesignMatch {
+  id: string;
+  kind: "custom" | "builtin";
+  name: string;
+  intro: string;
+  inputs: number;
+  outputs: number;
+  file_name: string | null;
+  read_only: boolean;
+  community: boolean;
+  place: string | null;
+  reason: string;
+}
+
+export interface NodeDesignFormChange {
+  kind: "added" | "removed" | "changed";
+  target: "node" | "ports" | "section" | "control" | "imports";
+  section: string | null;
+  control: string | null;
+  label: string;
+  details: string[];
+}
+
+export interface NodeDesignCodeLine {
+  kind: "@" | " " | "+" | "-";
+  text: string;
+}
+
+export interface NodeDesignProposal {
+  candidate: DesignerState;
+  summary: string;
+  warnings: string[];
+  capabilities: { capability: string; message: string; line: number }[];
+  review: {
+    form: NodeDesignFormChange[];
+    code: NodeDesignCodeLine[];
+    process_lines: number[];
+    controls: { section: string; control: string }[];
+  };
+  operations: number;
+}
+
+export type NodeDesignKind = "question" | "match" | "proposal" | "answer" | "stale" | "error";
+
+export interface NodeDesignTurnBody {
+  request_id: string;
+  draft_id: string;
+  revision: number;
+  design: DesignerState;
+  file_name: string | null;
+  unsaved: boolean;
+  prompt: string;
+  answers: { question: string; choices: string[]; text: string | null }[];
+  decisions: string[];
+  selection: { section: string | null; control: string | null } | null;
+  turns: { role: "user" | "assistant"; content: string }[];
+  pending: { candidate: DesignerState; base_fingerprint: string; summary: string } | null;
+  offer_matches: boolean;
+  /** Draft fields (`intro`) and controls (`section.control`) the person changed by hand since the last proposal. */
+  hand_edits: string[];
+  /** Asked again on the latest draft: core keeps the node fields named in `hand_edits`. */
+  rework: boolean;
+  provider: string | null;
+  model: string | null;
+  send_values: boolean;
+}
+
+export interface NodeDesignTurnResponse {
+  request_id: string;
+  draft_id: string;
+  revision: number;
+  kind: NodeDesignKind;
+  message: string;
+  questions: NodeDesignQuestion[];
+  matches: NodeDesignMatch[];
+  proposal: NodeDesignProposal | null;
+  base_fingerprint: string;
+  reason: string | null;
+  record_id: string | null;
+  provider: string | null;
+  model: string | null;
+  sent: Sent | null;
+}
+
+export const nodeDesignTurn = async (
+  body: NodeDesignTurnBody,
+  signal?: AbortSignal,
+): Promise<NodeDesignTurnResponse> => {
+  try {
+    const response = await axios.post<NodeDesignTurnResponse>("/ai/node_designer/turn", body, {
+      signal,
+    });
+    return response.data;
   } catch (error) {
     if (isAiDisabledError(error)) throw new AiDisabledError();
     throw error;

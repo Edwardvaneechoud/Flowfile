@@ -190,6 +190,25 @@ Tick **Save test setup with node** on the Test bar to persist the samples and se
 
 ---
 
+## Build with AI
+
+**Build with AI**, beside **Run test** in the header, opens the assistant with this node as its target: a chip names the node and says whether it is **New**, **Editing** or **Unsaved**. Describe the node ("Build a node to clean product codes") or a change ("Change the label to Destination"). The conversation belongs to this draft; removing the chip returns the assistant to its ordinary chat.
+
+Each reply is one of:
+
+- **Questions**, when the answer changes what the node does: up to three, with the safe choices ticked. **Use suggested defaults** takes them. A choice that can remove data is never picked for you.
+- **Nodes that already exist**, on a new node, when one already does what you ask. **Open existing** opens it; **Use a copy** opens a copy under a name you choose, leaving the original untouched; **Start new** builds a new one.
+- **A proposal**: what changes on the form, the code change, and any warnings, such as code that runs a subprocess, or a change of name or setting that flows using the saved node would notice. Ask for more before applying and the proposal grows; **Apply changes** applies it all at once.
+- **An answer** in words, when there is nothing to change or the change needs something the assistant was not shown.
+
+Nothing changes until you press **Apply changes**, and nothing is written to disk until you press **Save**. Applying marks the changed controls and code lines for a moment and keeps your test data and preview values. **Undo AI change** takes the last applied change back while the draft is as it left it; once you have edited the draft since, it says so instead of overwriting your edits.
+
+Every proposal is checked before you see it. It must apply to the draft as it is now, read only controls the form has, keep the inputs and outputs consistent, and open again in the visual designer, and the security scanner must allow its code. Generating a proposal never runs code, installs a package or saves a file. If you edit the draft while the assistant is working, its proposal is not applied; **Rework on latest draft** asks again on your current draft.
+
+What the model is sent follows your AI data setting (**Settings → AI**). It gets the node's form, its `process` code and its descriptions, never your test rows, example settings or file paths. When data values may not go to the model, text, numbers and comments in `process` are hidden from it, as are the defaults typed into text and number controls; its edits are mapped back onto your real code, and a hidden value it would have to invent is refused. A node open in [code-only mode](#code-only-mode) cannot be changed this way.
+
+---
+
 ## Execution environment
 
 Every node declares where its `process` runs. The Execution group offers two cards:
@@ -257,6 +276,8 @@ The node **Description** (intro) renders as Markdown in the settings drawer and 
 - **Rescan** — re-read the directory to pick up files added outside the designer.
 
 A file that failed to load (a syntax or import error) stays listed with a warning marker rather than vanishing, so you can open and fix it.
+
+Saving a new node or a duplicate never replaces a file that is already there. When another node already uses the file name, or the node's name, Save asks you to **Choose another name**. Only a node you opened from a file that changed on disk since offers to overwrite it or reload it.
 
 The first time you save a hand-written node from the designer, its formatting is canonicalized; the designer shows a diff preview before writing.
 

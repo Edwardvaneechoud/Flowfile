@@ -4,6 +4,8 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
+import NodeDesignPanel from "../ai/nodeDesigner/NodeDesignPanel.vue";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import authService from "../../services/auth.service";
@@ -50,6 +52,9 @@ const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
 
 const open = computed(() => editorStore.isAiOpen);
+const nodeDesign = useAiNodeDesignerStore();
+// Build with AI on the Node Designer takes the dock's body; the chat stays mounted, untouched, beneath.
+const nodeDesignShown = computed(() => nodeDesign.active && route.name === "nodeDesigner");
 
 // Core answers the /ai/assistant routes on a desktop only (404 wherever sharing is on), so adding
 // tables and files, Paste and Explain and fix show only there.
@@ -160,7 +165,7 @@ const onDragLeave = (event: DragEvent): void => {
 };
 
 const onDrop = async (event: DragEvent): Promise<void> => {
-  if (!carriesFiles(event)) return;
+  if (!carriesFiles(event) || nodeDesignShown.value) return;
   event.preventDefault();
   stopDropping();
   await sources.value?.addFiles(Array.from(event.dataTransfer?.files ?? []));
@@ -514,14 +519,19 @@ const sideLabel = computed(() =>
         </el-tooltip>
       </header>
       <!-- Cards and actions for the page in view go here. -->
-      <div v-if="assistantRoutes" class="assistant-dock__cards" data-testid="assistant-dock-cards">
+      <NodeDesignPanel v-if="nodeDesignShown" class="assistant-dock__body" />
+      <div
+        v-if="assistantRoutes && !nodeDesignShown"
+        class="assistant-dock__cards"
+        data-testid="assistant-dock-cards"
+      >
         <FixRunCard
           v-if="route.name === 'designer' && flowStore.flowId > 0"
           :flow-id="flowStore.flowId"
         />
         <PasteCard />
       </div>
-      <AiAssistant class="assistant-dock__body">
+      <AiAssistant v-show="!nodeDesignShown" class="assistant-dock__body">
         <template #context="{ busy, profile }">
           <AskSources
             ref="sources"

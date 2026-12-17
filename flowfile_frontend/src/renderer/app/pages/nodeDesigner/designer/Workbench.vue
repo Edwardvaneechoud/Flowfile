@@ -384,6 +384,8 @@ import { ElMessage } from "element-plus";
 import { Prec, type Extension } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
+import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { changedLines } from "../../../features/ai/nodeDesigner/changedLines";
 import ProcessCodeEditor from "../ProcessCodeEditor.vue";
 import ProcessCodeHelpModal from "../ProcessCodeHelpModal.vue";
 import MetadataPanel from "./MetadataPanel.vue";
@@ -719,8 +721,12 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault();
 }
 
+const nodeDesign = useAiNodeDesignerStore();
+const aiLines = computed(() => (store.codeOnly ? [] : (nodeDesign.highlight?.lines ?? [])));
+
 // The editor binds Mod-Enter itself, so the run shortcut is given to it directly.
 const editorExtensions = computed<Extension[]>(() => [
+  ...(aiLines.value.length ? [changedLines(aiLines.value)] : []),
   Prec.highest(
     keymap.of([
       {
