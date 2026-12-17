@@ -1,3 +1,4 @@
+import datetime
 import uuid
 
 import sqlalchemy as sa
@@ -1017,12 +1018,96 @@ class AiProviderCredential(Base):
     last_tested_at = Column(DateTime, nullable=True)
     last_test_status = Column(String, nullable=True)  # "ok" | "error"
     last_test_error = Column(Text, nullable=True)
+    # An administrator's row that answers for every person on a server who has no key of their own.
+    for_everyone = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     api_key_secret = relationship("Secret", foreign_keys=[api_key_secret_id], lazy="joined")
 
     __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_ai_provider_per_user"),)
+
+
+class AiServerPolicy(Base):
+    """A server's AI policy, one row: the rules as JSON (``ai/policy.py`` reads and checks them), who set them and
+    when. No row means nothing is narrowed."""
+
+    __tablename__ = "ai_server_policy"
+
+    id = Column(Integer, primary_key=True)
+    policy_json = Column(Text, nullable=False)
+    updated_by = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+
+
+ASSISTANT_CONTENT_DAYS = 30
+"""How long an AI record and the flow behind an answer are kept, counted from when they were written."""
+
+
+def _assistant_content_expiry() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None) + datetime.timedelta(days=ASSISTANT_CONTENT_DAYS)
+
+
+class AssistantTask(Base):
+    """One AI request, from any AI place: what was asked, how it went, what it answered and the person's verdict.
+
+    ``kind`` and ``outcome`` are short strings ``ai/record.py`` checks, never a database enum, so a new kind needs no
+    migration; ``status`` is ``queued``, ``running``, ``done`` or ``failed``. ``result_json`` (the capped result rows)
+    is cleared once ``result_expires_at`` passes; the row goes once ``expires_at`` passes, which a verdict moves to a
+    year after it. ``diff_id`` names the staged change the request made, if any.
+    """
+
+    __tablename__ = "assistant_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_uuid = Column(String(36), nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    kind = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="queued")
+    outcome = Column(String, nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    source = Column(String, nullable=False, default="app")
+    flow_id = Column(Integer, nullable=True)
+    request_json = Column(Text, nullable=True)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    state_json = Column(Text, nullable=True)
+    result_json = Column(Text, nullable=True)
+    result_expires_at = Column(DateTime, nullable=True)
+    # What a judged answer read: the tables with their Delta versions and the columns the code names.
+    case_json = Column(Text, nullable=True)
+    error_code = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
+    verdict = Column(String, nullable=True, index=True)
+    verdict_note = Column(Text, nullable=True)
+    verdict_at = Column(DateTime, nullable=True)
+    diff_id = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    expires_at = Column(DateTime, nullable=False, default=_assistant_content_expiry, index=True)
+
+
+class AssistantScratchFlow(Base):
+    """The flow behind an answer: the code the model wrote, its built payload and the tables it read.
+
+    Kept on its task's clock (``expires_at``, written with the task's); ``kept_by`` is ``verdict`` once the task was
+    judged, and it then shares the task's year. Its owner's alone; never in a project export or telemetry.
+    """
+
+    __tablename__ = "assistant_scratch_flows"
+
+    id = Column(Integer, primary_key=True, index=True)
+    scratch_uuid = Column(String(36), nullable=False, unique=True, default=lambda: str(uuid.uuid4()))
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("assistant_tasks.id"), nullable=True, index=True)
+    code = Column(Text, nullable=False)
+    payload_json = Column(Text, nullable=True)
+    parameters_json = Column(Text, nullable=True)
+    tables_json = Column(Text, nullable=True)
+    kept_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    expires_at = Column(DateTime, nullable=True, default=_assistant_content_expiry, index=True)
 
 
 # ==================== User Groups & Resource Sharing ====================

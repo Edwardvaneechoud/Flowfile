@@ -197,6 +197,9 @@ class LiteLLMProvider:
         session_id: str | None = None,
         user_id: int | None = None,
     ) -> ChatResponse:
+        from flowfile_core.ai.providers.endpoints import check_before_call
+
+        await check_before_call(self.api_base)
         litellm = _lazy_litellm()
 
         kwargs = self._build_kwargs(
@@ -248,6 +251,9 @@ class LiteLLMProvider:
         session_id: str | None = None,
         user_id: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
+        from flowfile_core.ai.providers.endpoints import check_before_call
+
+        await check_before_call(self.api_base)
         litellm = _lazy_litellm()
 
         kwargs = self._build_kwargs(messages, tools, max_tokens, stream=True)
@@ -453,9 +459,27 @@ def _chunks_from_litellm(
             if partial.is_complete():
                 out.append(StreamChunk(tool_call_delta=partial.to_tool_call(names or {})))
         tool_buffer.clear()
-        out.append(StreamChunk(finish_reason=finish_reason))
+        out.append(StreamChunk(finish_reason=finish_reason, usage=_stream_usage(raw_chunk)))
 
     return out
+
+
+def _stream_usage(raw_chunk: Any) -> Usage | None:
+    """The tokens litellm puts on a stream's last chunk (in its hidden params), or ``None``."""
+    hidden = getattr(raw_chunk, "_hidden_params", None)
+    found = hidden.get("usage") if isinstance(hidden, dict) else None
+    if found is None:
+        return None
+
+    def count(key: str) -> int:
+        value = found.get(key) if isinstance(found, dict) else getattr(found, key, None)
+        return int(value or 0) if isinstance(value, int | float) else 0
+
+    return Usage(
+        prompt_tokens=count("prompt_tokens"),
+        completion_tokens=count("completion_tokens"),
+        total_tokens=count("total_tokens"),
+    )
 
 
 def _parse_arguments(raw: str | dict[str, Any]) -> dict[str, Any]:

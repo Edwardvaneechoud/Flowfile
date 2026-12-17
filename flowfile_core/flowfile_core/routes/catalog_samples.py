@@ -8,7 +8,7 @@ where sharing is on (docker, server, package) only an administrator may. Refusal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.auth.sharing import admin_or_unshared, require_admin_when_shared
 from flowfile_core.catalog.samples import (
     DATASETS,
     RETAIL,
@@ -26,14 +26,10 @@ from flowfile_core.schemas import samples_schema as s
 router = APIRouter(prefix="/catalog/samples", tags=["catalog"], dependencies=[Depends(get_current_active_user)])
 
 
-def _may_manage(user) -> bool:
-    return not sharing_enabled() or bool(getattr(user, "is_admin", False))
-
-
 def _require_manage(current_user=Depends(get_current_active_user)):
-    if not _may_manage(current_user):
-        raise HTTPException(403, "Only an administrator can load or remove sample data on a shared server.")
-    return current_user
+    return require_admin_when_shared(
+        current_user, "Only an administrator can load or remove sample data on a shared server."
+    )
 
 
 def _job_out(job: installer.Job) -> s.SampleJobOut:
@@ -130,7 +126,7 @@ def list_samples(current_user=Depends(get_current_active_user)) -> s.SamplesOver
     found = installer.installed()
     return s.SamplesOverviewOut(
         catalog=SAMPLES_CATALOG,
-        can_manage=_may_manage(current_user),
+        can_manage=admin_or_unshared(current_user),
         free_bytes=installer.free_bytes(),
         datasets=[_dataset_out(key, found) for key in DATASETS],
         jobs=[_job_out(job) for job in installer.jobs()],

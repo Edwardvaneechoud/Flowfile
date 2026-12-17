@@ -28,10 +28,17 @@ vi.mock("../../api/ai.api", () => ({
   writeDashboardStory: mocks.writeDashboardStory,
 }));
 vi.mock("../../api/catalog.api", () => ({ CatalogApi: {} }));
+vi.mock("../AiSettingsView/localModelApi", () => ({
+  LOCAL_PROVIDER_ID: "local",
+  LOCAL_PROVIDER_LABEL: "On-device AI",
+}));
 vi.mock("../../composables/useGraphicWalkerCompute", () => ({ useGraphicWalkerCompute: vi.fn() }));
 vi.mock("./aiDashboardCharts", () => ({ createChartConverter: () => mocks.convert }));
-vi.mock("../../stores/ai-store", () => ({
-  useAiStore: () => ({
+vi.mock("../../stores/ai-settings-store", () => ({
+  useAiSettingsStore: () => ({
+    get aiUsable() {
+      return !mocks.ai.aiDisabled && mocks.ai.hasConfiguredProvider;
+    },
     get aiDisabled() {
       return mocks.ai.aiDisabled;
     },
@@ -271,21 +278,41 @@ describe("the form", () => {
 
   it("says what the AI sees and which models run it", async () => {
     const { find } = await mountBuilder();
-    expect(text(find("dashboard-ai-data-line"))).toContain("some of the values");
+    expect(text(find("dashboard-ai-data-line"))).toContain("some values");
     expect(text(find("dashboard-ai-data-line"))).toContain("reads what each chart returns");
     expect(text(find("dashboard-ai-models"))).toBe(
-      "Page planned and written by openai (planner); charts built by openai. Change them under Settings → AI.",
+      "Page by openai (planner); charts by openai. Change them in Settings → AI.",
     );
     mocks.ai.sendsData = false;
     const names = await mountBuilder();
     expect(text(names.find("dashboard-ai-data-line"))).toContain("column names and types only");
-    expect(text(names.find("dashboard-ai-data-line"))).toContain("without stating what they show");
+    expect(text(names.find("dashboard-ai-data-line"))).toContain("not what they show");
   });
 
   it("loads the tables when it has none", async () => {
     mocks.tables = [];
     await mountBuilder();
     expect(mocks.loadAllTables).toHaveBeenCalled();
+  });
+
+  it("opens with the chat's words in the Question field, selected once it shows, and only once", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAiDashboardStore();
+    store.handQuestion("  Can I build a dashboard of sales per region?  ");
+    const host = await mountIn(DashboardAiBuilder, {
+      pinia,
+      stubs: STUBS,
+      props: { modelValue: true, place: vi.fn(), initialTableIds: [1] },
+    });
+    const box = host.querySelector<HTMLTextAreaElement>('[data-testid="dashboard-ai-question"]')!;
+    expect(box.value).toBe("Can I build a dashboard of sales per region?");
+    host
+      .querySelector('[data-testid="dashboard-ai-builder"]')!
+      .parentElement!.dispatchEvent(new Event("opened"));
+    expect(document.activeElement).toBe(box);
+    expect([box.selectionStart, box.selectionEnd]).toEqual([0, box.value.length]);
+    expect(store.takeQuestion()).toBeNull();
   });
 });
 

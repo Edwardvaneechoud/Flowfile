@@ -361,13 +361,13 @@ def _resolve_catalog_table_info(node_catalog_reader: "input_schema.NodeCatalogRe
                 table_type = table_record.table_type
                 cdc_enabled = table_record.cdc_enabled
                 cdc_enabled_version = table_record.cdc_enabled_version
+                resolved_schema_json = table_record.schema_json
                 if table_type == "virtual":
                     is_optimized = table_record.is_optimized
                     producer_fingerprint = _producer_fingerprint(repo, table_record)
                     source_table_versions = table_record.source_table_versions
                 else:
                     file_path = table_record.file_path
-                    resolved_schema_json = table_record.schema_json
                     raw_scd2_config = getattr(table_record, "scd2_config", None)
                     if raw_scd2_config:
                         try:

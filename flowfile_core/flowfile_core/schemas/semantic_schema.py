@@ -37,12 +37,24 @@ class FactOut(_ViewOut):
     group: str | None = None
 
 
+class NoteOut(BaseModel):
+    """One of a table's or a column's facts (``catalog/semantic/notes.py``): its text, and the question it came from
+    and the ISO date it was kept when it has them."""
+
+    text: str
+    question: str | None = None
+    at: str | None = None
+
+
 class FieldOut(_ViewOut):
     """A column: ``facts`` holds the shown value per attribute (accepted wins, else the newest open one);
-    ``pending`` every open fact on the column, the shown ones included."""
+    ``pending`` every open fact on the column, the shown ones included. ``ai_instructions`` is the column's own note
+    for the AI as shown, never its semantic type's; ``notes`` its facts as shown, newest first."""
 
     name: str
     dtype: str | None = None
+    ai_instructions: str | None = None
+    notes: list[NoteOut] = Field(default_factory=list)
     facts: dict[str, FactOut] = Field(default_factory=dict)
     pending: list[FactOut] = Field(default_factory=list)
 
@@ -94,12 +106,15 @@ class JoinOut(_ViewOut):
 
 
 class SemanticTableOut(_ViewOut):
-    """A catalog table in the model; ``facts`` / ``pending`` are its table-level facts (description, keys, ...)."""
+    """A catalog table in the model; ``facts`` / ``pending`` are its table-level facts (description, keys, ...).
+    ``ai_instructions`` is the table's own note for the AI as shown, ``notes`` its facts as shown, newest first."""
 
     table_id: int = Field(validation_alias=AliasChoices("table_id", "uid"))
     key: str
     name: str
     description: str | None = None
+    ai_instructions: str | None = None
+    notes: list[NoteOut] = Field(default_factory=list)
     fields: list[FieldOut] = Field(default_factory=list)
     metrics: list[MetricOut] = Field(default_factory=list)
     facts: dict[str, FactOut] = Field(default_factory=dict)
@@ -419,9 +434,14 @@ class _AiRequest(BaseModel):
 
 
 class SemanticDraftIn(_AiRequest):
-    """``POST /ai/semantic/draft``: words for the rule candidates of ``table_ids`` (default: every table)."""
+    """``POST /ai/semantic/draft``: words for the rule candidates of ``table_ids`` (default: every table).
+
+    ``send_values`` is the person's choice, left out meaning no; the server's ``send_data_allowed`` can still withhold
+    the statistics.
+    """
 
     table_ids: list[int] | None = None
+    send_values: bool | None = None
 
 
 class SemanticDraftTable(BaseModel):
@@ -443,6 +463,7 @@ class SemanticDraftOut(SuggestOut):
     table_outcomes: list[SemanticDraftTable] = Field(default_factory=list)
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class SemanticAskIn(_AiRequest):
@@ -501,14 +522,17 @@ class SemanticAskOut(BaseModel):
     answer: str | None = None
     intent: str | None = None
     facts: SemanticAnswerFacts | None = None
+    record_id: str | None = None
 
 
 class SemanticSuggestRequestIn(_AiRequest):
     """``POST /ai/semantic/suggest``: one request in a person's own words, within ``kinds`` when given; with ``kinds``
-    alone the AI is asked for more of those kinds than the model holds."""
+    alone the AI is asked for more of those kinds than the model holds. ``send_values`` is the person's choice; this
+    route sends no data values either way."""
 
     request: str | None = Field(default=None, max_length=500)
     kinds: list[SuggestKind] | None = None
+    send_values: bool | None = None
 
     @model_validator(mode="after")
     def _asks_for_something(self) -> "SemanticSuggestRequestIn":
@@ -558,6 +582,7 @@ class SemanticSuggestRequestOut(BaseModel):
     reason: str | None = None
     attempts: int = 0
     withheld_columns: int = 0
+    record_id: str | None = None
 
 
 class AiNotSetUpOut(BaseModel):

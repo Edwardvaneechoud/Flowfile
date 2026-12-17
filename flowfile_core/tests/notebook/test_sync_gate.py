@@ -1,6 +1,6 @@
-"""Syncing notebook cells to the canvas (``POST /notebook/plan``, ``POST /editor/notebook/push/``) is admin-only in
-the multi-user modes, before the flow lookup; rendering and running a cell's lineage stay open to every user and
-electron is never gated.
+"""Syncing notebook cells to the canvas (``POST /notebook/plan``, ``POST /editor/notebook/push/``) is open to every
+signed-in person in every mode, for a flow in their own session; so are rendering and running a cell's lineage. What a
+cell may reach of another person's is ``tests/sharing/test_sharing_notebook_walk.py``'s.
 
 The mode is flipped per test with ``monkeypatch.setenv``, as the sharing tests do: every gate reads
 ``FLOWFILE_MODE`` per call.
@@ -42,19 +42,19 @@ def _edit_body(graph):
 
 
 @pytest.mark.parametrize("mode", ["docker", "package"])
-def test_a_member_cannot_sync_in_a_multi_user_mode(runner, open_as, client_as, flowfile_mode, mode):
+def test_a_member_syncs_their_own_flow_in_a_multi_user_mode(runner, open_as, client_as, flowfile_mode, mode):
     flowfile_mode(mode)
     graph = _orders(open_as, MEMBER_ID)
-    fingerprint = code_fingerprint(graph)
     member = client_as(MEMBER_ID)
 
+    plan = member.post("/notebook/plan", json=_edit_body(graph))
+    assert plan.status_code == 200, plan.text
     for route in SYNC_ROUTES:
-        response = member.post(route, json=_edit_body(graph))
-        assert response.status_code == 403, response.text
-        assert response.json() == {"detail": "Admin privileges required"}
         unknown = member.post(route, json={**_edit_body(graph), "flow_id": 987654})
-        assert unknown.status_code == 403, unknown.text
-    assert code_fingerprint(graph) == fingerprint
+        assert unknown.status_code == 404, unknown.text
+    push = member.post("/editor/notebook/push/", json=_edit_body(graph))
+    assert push.status_code == 200, push.text
+    assert "20" in _node_of_type(graph, "filter").setting_input.filter_input.advanced_filter
 
     rendered = member.get("/notebook/render", params={"flow_id": graph.flow_id})
     assert rendered.status_code == 200, rendered.text
@@ -64,16 +64,16 @@ def test_a_member_cannot_sync_in_a_multi_user_mode(runner, open_as, client_as, f
 
 
 @pytest.mark.parametrize("mode", ["docker", "package"])
-def test_an_admin_can_sync_in_a_multi_user_mode(runner, open_as, client_as, flowfile_mode, mode):
+def test_a_member_cannot_sync_another_persons_flow(runner, open_as, client_as, flowfile_mode, mode):
     flowfile_mode(mode)
     graph = _orders(open_as, NOTEBOOK_OWNER_ID)
-    admin = client_as(NOTEBOOK_OWNER_ID)
+    fingerprint = code_fingerprint(graph)
+    member = client_as(MEMBER_ID)
 
-    plan = admin.post("/notebook/plan", json=_edit_body(graph))
-    assert plan.status_code == 200, plan.text
-    push = admin.post("/editor/notebook/push/", json=_edit_body(graph))
-    assert push.status_code == 200, push.text
-    assert "20" in _node_of_type(graph, "filter").setting_input.filter_input.advanced_filter
+    for route in SYNC_ROUTES:
+        response = member.post(route, json=_edit_body(graph))
+        assert response.status_code == 404, response.text
+    assert code_fingerprint(graph) == fingerprint
 
 
 def test_electron_never_gates_a_sync(runner, open_as, client_as, flowfile_mode):

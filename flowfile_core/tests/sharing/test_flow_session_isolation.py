@@ -20,9 +20,7 @@ from flowfile_core import flow_file_handler, main
 from flowfile_core.ai import chat_routes
 from flowfile_core.ai import diff as ai_diff
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.notebook import gate as notebook_gate
-from flowfile_core.routes.notebook import require_notebook_sync
 from flowfile_core.schemas import input_schema, schemas
 
 EXEMPT_ROUTES = {
@@ -44,7 +42,7 @@ EXEMPT_PREFIXES = {
     "/kernels/{kernel_id}/": "a namespace key inside a kernel the route has already owner-checked",
 }
 
-FIELD_VALUES = {"node_id": 1, "provider": "anthropic"}
+FIELD_VALUES = {"node_id": 1, "provider": "anthropic", "session_id": "isolation-session"}
 
 
 def _raw_rest_api_body(flow_id: int) -> dict:
@@ -57,7 +55,9 @@ RAW_BODIES = {
     ("POST", "/rest_api/sample"): _raw_rest_api_body,
 }
 PATH_VALUES = {
-    "diff_id": lambda flow_id: ai_diff.register_diff(ai_diff.GraphDiff(session_id="isolation", flow_id=flow_id)),
+    "diff_id": lambda flow_id, user_id: ai_diff.register_diff(
+        ai_diff.GraphDiff(session_id="isolation", flow_id=flow_id, user_id=user_id)
+    ),
 }
 
 
@@ -144,8 +144,9 @@ SCOPED_ROUTES = sorted(
 )
 
 
-def _build_request(method: str, route: RouteContext, targets: dict, token: str) -> dict:
-    """Request kwargs for a TestClient: flow-id slots from ``targets``, everything else sampled."""
+def _build_request(method: str, route: RouteContext, targets: dict, token: str, user_id: int) -> dict:
+    """Request kwargs for a TestClient: flow-id slots from ``targets``, everything else sampled, a diff owned by the
+    caller ``user_id``."""
     path_params, query, body = {}, {}, {}
     for kind, param in _locations(route.dependant):
         name = param.alias
@@ -171,7 +172,7 @@ def _build_request(method: str, route: RouteContext, targets: dict, token: str) 
         elif name == "access_token":
             value = token
         elif name in PATH_VALUES:
-            value = PATH_VALUES[name](next(iter(targets.values())))
+            value = PATH_VALUES[name](next(iter(targets.values())), user_id)
         elif not param.field_info.is_required():
             continue
         else:
@@ -229,25 +230,22 @@ def lookups(monkeypatch) -> list[tuple[int, int | None]]:
 
 
 @pytest.fixture
-def ai_enabled(monkeypatch):
-    original = FEATURE_FLAG_AI.value
-    FEATURE_FLAG_AI.set(True)
-    # Chat resolves its provider before the flow; the test only needs to get past it.
-    monkeypatch.setattr(chat_routes, "get_configured_provider", lambda *args, **kwargs: object())
-    yield
-    FEATURE_FLAG_AI.set(original)
+def ai_enabled(ai_enabled, monkeypatch):
+    """The conftest's AI routes on, and chat's provider stubbed: chat resolves it before the flow."""
+    monkeypatch.setattr(chat_routes, "resolve", lambda *args, **kwargs: SimpleNamespace(name="stub", model="stub"))
 
 
 @pytest.fixture
 def notebook_gates_open(monkeypatch):
-    """Lift the notebook's mode gates (admin-only sync, desktop-only kernel sessions) so the lookups behind them run."""
+    """Lift the notebook's mode gate (desktop-only kernel sessions) so the lookups behind it run."""
     monkeypatch.setattr(notebook_gate, "kernel_sessions_allowed", lambda user: True)
     monkeypatch.setattr(notebook_gate, "is_loopback", lambda http: True)
-    monkeypatch.setitem(main.app.dependency_overrides, require_notebook_sync, get_current_active_user)
 
 
 @pytest.mark.parametrize(("method", "path"), SCOPED_ROUTES, ids=[f"{m} {p}" for m, p in SCOPED_ROUTES])
-def test_route_resolves_flow_for_caller(method, path, users, flows, lookups, ai_enabled, notebook_gates_open):
+def test_route_resolves_flow_for_caller(
+    method, path, users, flows, lookups, ai_enabled, notebook_gates_open
+):
     """Pointing any one flow-id slot at alice's flow (the rest at bob's own) never reaches alice's flow."""
     route = FLOW_ID_ROUTES[(method, path)]
     alice_graph = flow_file_handler.get_flow(flows.alice_flow)
@@ -256,7 +254,7 @@ def test_route_resolves_flow_for_caller(method, path, users, flows, lookups, ai_
     for slot in slots:
         targets = {s: flows.bob_flow for s in slots} | {slot: flows.alice_flow}
         before = _snapshot(alice_graph)
-        request = _build_request(method, route, targets, token)
+        request = _build_request(method, route, targets, token, users["bob"].id)
         lookups.clear()
 
         response = flows.bob.request(method, **request)

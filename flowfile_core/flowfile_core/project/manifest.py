@@ -141,6 +141,16 @@ def read_manifest(root: Path) -> ProjectManifest | None:
     return parse_manifest(data or {}, root.name)
 
 
+def tracks_general_flows(root: Path) -> bool:
+    """Whether the folder's project tracks the flows of the General catalog; true without a manifest, and for one
+    that cannot be read, so nothing is said to be left out on a guess."""
+    try:
+        m = read_manifest(root)
+    except ValueError:
+        return True
+    return m is None or m.track_general_flows
+
+
 def kinds_to_save(m: ProjectManifest) -> list[str]:
     """The kinds a save lists: the registered ones in order (the data kinds only when tracked), then the listed
     names no kind is registered for, in their listed order, so their files stay described."""

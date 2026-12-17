@@ -7,6 +7,7 @@
     :close-on-click-modal="false"
     :close-on-press-escape="!running"
     :before-close="onBeforeClose"
+    @opened="onOpened"
   >
     <div class="dash-ai" data-testid="dashboard-ai-builder">
       <template v-if="!result">
@@ -79,31 +80,32 @@
           </el-option-group>
         </el-select>
         <p class="dash-ai__hint">
-          Up to {{ MAX_SOURCES }}. Each chart reads one of them; to combine two, save a query that
-          joins them and select it.
+          Up to {{ MAX_SOURCES }}. Each chart reads one; to combine two, select a saved query that
+          joins them.
         </p>
 
         <label class="dash-ai__label" for="dash-ai-question">Question</label>
         <textarea
           id="dash-ai-question"
+          ref="questionBox"
           v-model="prompt"
           class="dash-ai__question"
           rows="3"
           :maxlength="MAX_PROMPT"
           :disabled="running"
-          placeholder="What should this page answer? For example: how are sales doing, and what drives them?"
+          placeholder="What should this page answer?"
           data-testid="dashboard-ai-question"
           @keydown="onKeydown"
         ></textarea>
         <p class="dash-ai__hint" data-testid="dashboard-ai-data-line">
-          {{ aiStore.sendsData ? SENDS_LINE : NAMES_ONLY_LINE }}
-          {{ aiStore.sendsData ? READS_LINE : NO_READS_LINE }}
+          {{ aiSettings.sendsData ? SENDS_LINE : NAMES_ONLY_LINE }}
+          {{ aiSettings.sendsData ? READS_LINE : NO_READS_LINE }}
         </p>
         <p class="dash-ai__hint" data-testid="dashboard-ai-models">
-          {{ modelsLine }} Change them under Settings → AI.
+          {{ modelsLine }} Change them in Settings → AI.
         </p>
         <p v-if="usesLocal" class="dash-ai__hint is-warning">
-          The on-device model is small: expect a simpler page, and some charts may fail to build.
+          The on-device model is small: expect a simpler page and some failed charts.
         </p>
 
         <ol v-if="running" class="dash-ai__steps" data-testid="dashboard-ai-progress">
@@ -136,6 +138,11 @@
           </li>
         </ol>
 
+        <AiNotSetUp
+          v-if="notSetUp"
+          :local-available="notSetUp.localAvailable"
+          @installed="notSetUp = null"
+        />
         <div
           v-if="message"
           class="dash-ai__message"
@@ -167,11 +174,19 @@
       </template>
 
       <template v-else>
-        <div class="dash-ai__result" data-testid="dashboard-ai-result">
+        <AiResultFrame
+          class="dash-ai__result"
+          data-testid="dashboard-ai-result"
+          state="done"
+          :record-id="result.page.answer?.recordId ?? null"
+          :model="result.page.answer?.model ?? null"
+          :sent="result.page.answer?.sent ?? null"
+          testid="dashboard-ai"
+        >
           <p class="dash-ai__headline">{{ headline }}</p>
           <p v-if="!result.page.grounded" class="dash-ai__hint">
-            The text was written without numbers read from the data, so it describes the charts and
-            draws no conclusions.
+            Written without numbers read from the data: it describes the charts and draws no
+            conclusions.
           </p>
           <p v-if="result.placed.filters.length" data-testid="dashboard-ai-filters">
             {{ result.placed.filters.length === 1 ? "Filter" : "Filters" }} in the strip above the
@@ -212,9 +227,9 @@
           </section>
           <DashboardAiBuildLog :entries="store.log" />
           <p class="dash-ai__hint">
-            Undo takes the whole page back. The charts stay in the chart library either way.
+            Undo takes the whole page back; the charts stay in the library.
           </p>
-        </div>
+        </AiResultFrame>
         <div class="dash-ai__actions">
           <el-button type="primary" data-testid="dashboard-ai-done" @click="close">Done</el-button>
         </div>
@@ -227,7 +242,9 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 
 import { useAiDashboardStore, type CheckStatus } from "../../stores/ai-dashboard-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { CatalogTable } from "../../types";
 import {
@@ -271,20 +288,24 @@ const emit = defineEmits<{ (e: "update:modelValue", open: boolean): void }>();
 
 const MAX_SOURCES = MAX_AI_SOURCES;
 const MAX_PROMPT = 2000;
-const READS_LINE = "It also reads what each chart returns, to write what the page says.";
-const NO_READS_LINE = "The page's text then describes the charts without stating what they show.";
+const READS_LINE = "It also reads what each chart returns, to write the text.";
+const NO_READS_LINE = "The text then describes the charts, not what they show.";
 const LOCAL_PROVIDER = "local";
 
 type StepKey = "planning" | "building" | "writing" | "placing";
 type StepState = "done" | "active" | "todo";
 
 const store = useAiDashboardStore();
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const catalogStore = useCatalogStore();
 
 const tableIds = ref<number[]>([]);
 const prompt = ref("");
+const questionBox = ref<HTMLTextAreaElement | null>(null);
+// Words handed over from the chat, selected once the dialog shows so typing replaces them.
+const selectQuestion = ref(false);
 const message = ref<ChartPromptMessage | null>(null);
+const notSetUp = ref<{ localAvailable: boolean } | null>(null);
 const placing = ref(false);
 const result = ref<{ page: BuiltPage; placed: PlacedPage } | null>(null);
 
@@ -339,7 +360,7 @@ const targetLabel = (target: { provider: string | null; model: string | null }):
   target.provider ? `${target.provider}${target.model ? ` (${target.model})` : ""}` : "no provider";
 const modelsLine = computed(
   () =>
-    `Page planned and written by ${targetLabel(store.dashboardTarget)}; charts built by ${targetLabel(store.chartTarget)}.`,
+    `Page by ${targetLabel(store.dashboardTarget)}; charts by ${targetLabel(store.chartTarget)}.`,
 );
 const usesLocal = computed(
   () =>
@@ -360,9 +381,7 @@ const steps = computed(() => {
     building: store.checks.length
       ? `Building the charts (${settled} of ${store.checks.length})`
       : "Building the charts",
-    writing: aiStore.sendsData
-      ? "Reading what the charts show and writing the page"
-      : "Writing the page",
+    writing: aiSettings.sendsData ? "Reading the charts and writing the page" : "Writing the page",
     placing: "Adding the page to the dashboard",
   };
   return ORDER.map((key, i) => ({
@@ -418,6 +437,7 @@ const onBeforeClose = (done: () => void) => {
 const onBuild = async () => {
   if (!canBuild.value) return;
   message.value = null;
+  notSetUp.value = null;
   const outcome = await store.build({
     tableIds: [...tableIds.value],
     prompt: prompt.value.trim(),
@@ -429,6 +449,10 @@ const onBuild = async () => {
   }
   if (outcome.status === "disabled") {
     message.value = AI_OFF_MESSAGE;
+    return;
+  }
+  if (outcome.status === "not-set-up") {
+    notSetUp.value = { localAvailable: outcome.localAvailable };
     return;
   }
   if (outcome.status === "failed") {
@@ -457,6 +481,14 @@ const onBuild = async () => {
   }
 };
 
+// After the dialog's own focus has settled, so the selection is not taken away again.
+const onOpened = () => {
+  if (!selectQuestion.value) return;
+  selectQuestion.value = false;
+  questionBox.value?.focus();
+  questionBox.value?.select();
+};
+
 const onKeydown = (event: KeyboardEvent) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
     event.preventDefault();
@@ -472,10 +504,15 @@ watch(
       tableIds.value = seedIds(props.initialTableIds);
       scope.value = undefined;
     }
+    const handed = store.takeQuestion();
+    if (handed) {
+      prompt.value = handed.slice(0, MAX_PROMPT);
+      selectQuestion.value = true;
+    }
     result.value = null;
     message.value = null;
     store.clearLog();
-    aiStore.loadProviders().catch(() => undefined);
+    aiSettings.loadProviders().catch(() => undefined);
     if (!catalogStore.allTables.length) void catalogStore.loadAllTables();
   },
   { immediate: true },

@@ -26,7 +26,20 @@
         @keydown.enter.meta.prevent="submit"
         @keydown.enter.ctrl.prevent="submit"
       />
-      <p v-if="message" class="ai-gen-panel__msg" :class="{ 'is-error': isError }">{{ message }}</p>
+      <AiNotSetUp v-if="notSetUp" compact />
+      <p v-else-if="message" class="ai-gen-panel__msg" :class="{ 'is-error': isError }">
+        {{ message }}
+      </p>
+      <AiResultFrame
+        v-if="answer"
+        state="done"
+        :record-id="answer.recordId"
+        :model="answer.model"
+        :sent="answer.sent"
+        testid="node-code"
+      >
+        <p class="ai-gen-panel__msg">{{ doneText }}</p>
+      </AiResultFrame>
       <div class="ai-gen-panel__actions">
         <el-button size="small" text :disabled="store.loading" @click="open = false">
           Cancel
@@ -49,7 +62,12 @@
 <script lang="ts" setup>
 import { ref, computed, nextTick } from "vue";
 import { useAiCodeGeneratorStore } from "../../../stores/ai-code-generator-store";
+import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import type { NodeCodeGenerationResponse } from "../../../api/ai.api";
+import AiNotSetUp from "../../ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../ai/frame/AiResultFrame.vue";
+import type { Sent } from "../../ai/frame/sentLine";
+import { AI_OFF_TEXT, aiErrorText, aiNotSetUp } from "../../ai/frame/aiError";
 
 const props = defineProps<{
   flowId: number;
@@ -62,11 +80,19 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: "code-generated", code: string): void }>();
 
 const store = useAiCodeGeneratorStore();
+const aiSettings = useAiSettingsStore();
 
 const open = ref(false);
 const prompt = ref("");
 const message = ref("");
 const isError = ref(false);
+const notSetUp = ref(false);
+// The last code put in the editor: its record and the model that wrote it.
+const answer = ref<{
+  recordId: string | null;
+  model: { provider: string | null; model: string | null };
+  sent: Sent | null;
+} | null>(null);
 const promptRef = ref<{ focus?: () => void } | null>(null);
 
 const title = "Generate this node's code from a description";
@@ -99,9 +125,17 @@ const hint = computed(() =>
     : "Replaces the editor with the generated code",
 );
 
+const doneText = computed(() =>
+  props.nodeType === "python_script"
+    ? "Added a new cell with the generated code."
+    : "Replaced the editor with the generated code.",
+);
+
 const onShow = () => {
   message.value = "";
   isError.value = false;
+  notSetUp.value = false;
+  answer.value = null;
   nextTick(() => promptRef.value?.focus?.());
 };
 
@@ -130,6 +164,9 @@ const submit = async () => {
   if (!text || store.loading) return;
   message.value = "";
   isError.value = false;
+  notSetUp.value = false;
+  answer.value = null;
+  const { provider, model } = aiSettings.resolveSurface("node_code");
   try {
     const res = await store.generateCode({
       flowId: props.flowId,
@@ -138,9 +175,7 @@ const submit = async () => {
     });
     if (res === null) {
       isError.value = true;
-      message.value = store.aiDisabled
-        ? "AI features are turned off."
-        : "Couldn't reach the AI service.";
+      message.value = aiSettings.aiDisabled ? AI_OFF_TEXT : "Couldn't reach the AI service.";
       return;
     }
     if (res.degraded || !res.code) {
@@ -150,10 +185,16 @@ const submit = async () => {
     }
     emit("code-generated", res.code);
     prompt.value = "";
-    open.value = false;
-  } catch {
+    // Stays open on the result, so the person sees which model wrote it and can judge it.
+    answer.value = {
+      recordId: res.recordId ?? null,
+      model: { provider, model },
+      sent: res.sent ?? null,
+    };
+  } catch (err) {
+    notSetUp.value = aiNotSetUp(err) !== null;
     isError.value = true;
-    message.value = "Something went wrong generating code.";
+    message.value = aiErrorText(err, "Something went wrong generating code.");
   }
 };
 </script>

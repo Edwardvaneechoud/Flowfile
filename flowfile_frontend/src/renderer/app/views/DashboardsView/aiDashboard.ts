@@ -1,6 +1,7 @@
 // The AI dashboard builder's pure parts: the page a build produces, its tiles and where they land.
 
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
+import type { Sent } from "../../features/ai/frame/sentLine";
 
 import type {
   DashboardPlanResponse,
@@ -52,6 +53,12 @@ export interface BuiltPage {
   /** Relations between two number columns that were measured, in plain words. */
   relations: PageNote[];
   warnings: string[];
+  /** The page's words as an AI answer: the story's record (else the plan's) and the model that wrote them. */
+  answer?: {
+    recordId: string | null;
+    model: { provider: string | null; model: string | null };
+    sent: Sent | null;
+  };
 }
 
 /** A built chart once it is saved to the catalog. */
@@ -95,6 +102,7 @@ export function layoutPage(
     viz_id: null,
     chart_index: 0,
     text_md: summaryMarkdown(page),
+    model_written: true,
     x: 0,
     y,
     w: cols,
@@ -134,6 +142,7 @@ export function layoutPage(
         chart_index: 0,
         title: item.title,
         note_md: item.finding,
+        model_written: true,
         x: at * half,
         y,
         w: pair ? half : cols,
@@ -233,8 +242,7 @@ export const BUILD_CANCELLED_MESSAGE: ChartPromptMessage = {
   text: "Stopped. Nothing was added to the dashboard.",
 };
 
-const UNUSABLE_PLAN =
-  "The AI's plan could not be used. Try again, or put the question another way.";
+const UNUSABLE_PLAN = "The AI's plan could not be used. Try rewording the question.";
 
 /** The message for a plan core marked degraded; nothing was built. */
 export function degradedPlanMessage(response: DashboardPlanResponse): ChartPromptMessage {
@@ -252,7 +260,7 @@ export function degradedPlanMessage(response: DashboardPlanResponse): ChartPromp
     case "provider_error":
       return {
         tone: "error",
-        text: "The AI provider could not be reached or returned an error. Check it under Settings → AI and try again.",
+        text: "The AI provider could not be reached or returned an error. Check it in Settings → AI.",
         ...(serverMessage ? { detail: serverMessage } : {}),
       };
     case "empty_response":
@@ -263,7 +271,7 @@ export function degradedPlanMessage(response: DashboardPlanResponse): ChartPromp
         tone: "warning",
         text: why
           ? `The AI did not plan a page: ${why}`
-          : "The AI did not plan a page for this question. Try putting it another way.",
+          : "The AI did not plan a page for this question. Try rewording.",
       };
     }
     default:
@@ -299,7 +307,7 @@ export function planRequestFailure(error: unknown): ChartPromptMessage {
     return { tone: "error", text: "One of the selected tables or the AI provider was not found." };
   }
   if (status === 422) {
-    return { tone: "error", text: "The request was refused. Shorten the question and try again." };
+    return { tone: "error", text: "The request was refused. Shorten the question." };
   }
   return requestFailureMessage(error);
 }

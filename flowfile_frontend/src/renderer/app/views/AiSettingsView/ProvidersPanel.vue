@@ -3,8 +3,10 @@
     <div class="mb-3">
       <h2 class="page-title">Providers</h2>
       <p class="page-description">
-        Bring your own keys for the LLM providers Flowfile's AI features use. Keys are stored
-        encrypted with your other secrets; a local Ollama server needs no key.
+        Your keys for the model providers, stored encrypted. Ollama needs no key.
+      </p>
+      <p v-if="onServer && !ownKeys" class="hint-text" data-testid="ai-personal-keys-off">
+        This server uses the providers its administrator set up; a key of your own is not used here.
       </p>
     </div>
 
@@ -36,8 +38,18 @@
               <div class="connection-name">
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
                 <span>{{ provider.provider }}</span>
-                <span class="badge" :class="`badge--${provider.status}`">
+                <span
+                  class="badge"
+                  :class="`badge--${provider.status === 'server' ? 'configured' : provider.status}`"
+                  :data-testid="`ai-provider-status-${provider.provider}`"
+                >
                   {{ statusLabel(provider.status) }}
+                </span>
+                <span v-if="provider.credential?.forEveryone" class="badge badge--test">
+                  for everyone
+                </span>
+                <span v-if="provider.allowed === false" class="badge badge--unconfigured">
+                  not allowed on this server
                 </span>
                 <span
                   v-if="provider.credential?.lastTestStatus"
@@ -49,7 +61,7 @@
               </div>
               <div class="connection-details">
                 <span
-                  >Default: {{ provider.credential?.defaultModel || provider.defaultModel }}</span
+                  >Default: {{ answering(provider).defaultModel || provider.defaultModel }}</span
                 >
                 <span v-if="provider.credential?.apiBase" class="separator">•</span>
                 <span v-if="provider.credential?.apiBase">{{ provider.credential.apiBase }}</span>
@@ -63,7 +75,8 @@
               <button
                 type="button"
                 class="btn btn-secondary"
-                :disabled="busyProvider === provider.provider"
+                :disabled="busyProvider === provider.provider || !ownKeys"
+                :title="ownKeys ? undefined : 'This server uses its administrator\'s providers'"
                 @click="showEditModal(provider)"
               >
                 <i class="fa-solid fa-edit"></i>
@@ -128,8 +141,8 @@
           <p class="hint-text">
             {{
               editingProvider.provider === "ollama"
-                ? "Ollama runs locally and doesn't need a key."
-                : "Stored encrypted via the same Fernet pipeline as your other secrets."
+                ? "Ollama needs no key."
+                : "Stored encrypted, like your other secrets."
             }}
           </p>
         </div>
@@ -150,9 +163,7 @@
             class="form-input"
             :placeholder="editingProvider.defaultModel"
           />
-          <p class="hint-text">
-            Overrides the provider's class default for surfaces without a per-surface mapping.
-          </p>
+          <p class="hint-text">Replaces the provider's default when a task names no model.</p>
         </div>
 
         <div class="form-field">
@@ -172,19 +183,12 @@
               v-model="formNewModel"
               type="text"
               class="chip-input__input"
-              :placeholder="
-                formModels.length === 0
-                  ? 'e.g. qwen/qwen3.6-35b-a3b — press Enter to add'
-                  : 'Add another…'
-              "
+              :placeholder="formModels.length === 0 ? 'Model name, Enter to add' : 'Add another…'"
               @keydown.enter.prevent="handleAddModel"
               @keydown.delete="handleBackspaceTrim"
             />
           </div>
-          <p class="hint-text">
-            The models offered by the pickers on the Assistant tab and in the chat drawer. Empty =
-            only the default model is offered.
-          </p>
+          <p class="hint-text">Offered in the model pickers. Empty: only the default model.</p>
         </div>
 
         <div class="form-field">
@@ -196,7 +200,17 @@
             class="form-input"
             placeholder="https://..."
           />
-          <p class="hint-text">Set this for self-hosted gateways or proxies.</p>
+          <p class="hint-text">For self-hosted gateways or proxies.</p>
+        </div>
+
+        <div v-if="onServer && isAdmin" class="form-field">
+          <label class="checkbox-label">
+            <input v-model="formForEveryone" type="checkbox" data-testid="ai-provider-for-everyone" />
+            <span>Use for everyone on this server</span>
+          </label>
+          <p class="hint-text">
+            People without a key of their own are answered through this one. They never see the key.
+          </p>
         </div>
       </div>
 
@@ -219,8 +233,8 @@
         >?
       </p>
       <p class="warning-text">
-        Stored API key (if any) will be deleted. Flows already running won't be interrupted; new AI
-        requests will fall back to env-var detection or fail closed.
+        The stored key, if any, is deleted. Running flows carry on; new AI requests use the env var
+        or fail.
       </p>
       <template #footer>
         <div class="dialog-footer">
@@ -235,18 +249,29 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ElButton, ElDialog, ElMessage, ElTag } from "element-plus";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
+import { useAuthStore } from "../../stores/auth-store";
 import OnDeviceProviderRow from "./OnDeviceProviderRow.vue";
 import { AiDisabledError, deleteAiProvider, testAiProvider, upsertAiProvider } from "./api";
+import { answering } from "./aiProviderTypes";
 import type { AiProvider, AiProviderCredentialInput, AiProviderStatus } from "./aiProviderTypes";
 import { LOCAL_PROVIDER_ID } from "./localModelApi";
 
 // The store's provider list is the single fetch for every AI tab; this
 // panel only hides the synthetic on-device entry (it has no credential).
-const aiStore = useAiStore();
-const providers = computed(() => aiStore.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID));
-const isLoading = computed(() => aiStore.providersLoading);
+const aiSettings = useAiSettingsStore();
+const providers = computed(() =>
+  aiSettings.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID),
+);
+const isLoading = computed(() => aiSettings.providersLoading);
 const busyProvider = ref<string | null>(null);
+
+// A server with several users: an administrator may offer a provider to everyone, and its policy says whether a
+// person's own key is used.
+const isAdmin = computed(() => useAuthStore().isAdmin);
+const onServer = computed(() => aiSettings.policy?.applies === true);
+const ownKeys = computed(() => aiSettings.policy?.personalKeys !== false);
+const formForEveryone = ref(false);
 
 // Edit dialog
 const dialogVisible = ref(false);
@@ -269,17 +294,17 @@ const deleteDialogVisible = ref(false);
 const providerToDelete = ref<AiProvider | null>(null);
 const isDeleting = ref(false);
 
-// Every mutation re-pulls through the store so the Assistant tab's pickers
-// and the chat drawer see the change; a 503 mid-session flips the view's
-// disabled card through the same path.
-const reload = () => aiStore.loadProviders();
+// Every change reloads the store, so every picker sees it and a 503 shows the disabled card.
+const reload = () => aiSettings.loadProviders();
 
 const statusLabel = (status: AiProviderStatus): string => {
   switch (status) {
     case "configured":
       return "configured";
+    case "server":
+      return "provided by this server";
     case "env_fallback":
-      return "env fallback";
+      return "key from the environment";
     case "unconfigured":
       return "unconfigured";
   }
@@ -297,6 +322,7 @@ const showEditModal = (provider: AiProvider) => {
   formDefaultModel.value = provider.credential?.defaultModel ?? "";
   formApiBase.value = provider.credential?.apiBase ?? "";
   formModels.value = provider.credential?.models ? [...provider.credential.models] : [];
+  formForEveryone.value = provider.credential?.forEveryone === true;
   formNewModel.value = "";
   showApiKey.value = false;
   dialogVisible.value = true;
@@ -364,6 +390,7 @@ const handleSubmit = async () => {
     defaultModel: formDefaultModel.value ? formDefaultModel.value : null,
     models: modelsField,
     clearModels,
+    ...(onServer.value && isAdmin.value ? { forEveryone: formForEveryone.value } : {}),
   };
 
   isSubmitting.value = true;

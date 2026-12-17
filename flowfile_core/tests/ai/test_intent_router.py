@@ -53,10 +53,12 @@ from flowfile_core.ai.intent_router import (
     PROMOTION_CONFIDENCE_THRESHOLD,
     IntentClassification,
     classify_intent,
+    is_catalog_question,
+    is_dashboard_question,
+    is_data_question,
     verdict_for,
 )
 from flowfile_core.ai.providers.base import ChatResponse, Message, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 
 # Fakes
@@ -89,6 +91,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.last_call_kwargs = {
             "messages": messages,
@@ -112,16 +115,6 @@ class _FakeProvider:
         raise AssertionError("stream() should not be called by intent_router")
 
 
-def _scheduler() -> RateLimitScheduler:
-    """Fresh scheduler whose clock is monotonic-zero so the RPM window never
-    blocks tests; ``sleep`` is a no-op for the same reason."""
-
-    return RateLimitScheduler(
-        time_source=lambda: 0.0,
-        sleep=lambda *_a, **_k: asyncio.sleep(0),
-    )
-
-
 def _payload(kind: str, confidence: float, reason: str) -> str:
     return json.dumps({"kind": kind, "confidence": confidence, "reason": reason})
 
@@ -135,7 +128,6 @@ async def test_classify_intent_calls_llm_with_user_message() -> None:
     classification = await classify_intent(
         "what does this flow do",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == pytest.approx(0.9)
@@ -162,7 +154,6 @@ async def test_classify_intent_history_is_forwarded_to_llm() -> None:
         "can you implement?",
         history=history,
         provider=provider,
-        scheduler=_scheduler(),
     )
 
     sent = provider.last_call_kwargs["messages"]
@@ -197,7 +188,6 @@ async def test_classify_intent_history_is_bounded() -> None:
         "follow-up",
         history=history,
         provider=provider,
-        scheduler=_scheduler(),
     )
 
     sent = provider.last_call_kwargs["messages"]
@@ -224,7 +214,6 @@ async def test_classify_intent_promotes_build_with_history() -> None:
             Message(role="assistant", content="Add a group_by node grouping on city ..."),
         ],
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -242,7 +231,6 @@ async def test_classify_intent_promotes_polite_imperative_without_history() -> N
     classification = await classify_intent(
         "can you add a sort node on the customer column?",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -256,7 +244,6 @@ async def test_classify_intent_promotes_directive_phrasing_without_history() -> 
     classification = await classify_intent(
         "I want you to remove the filter",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -270,7 +257,6 @@ async def test_classify_intent_promotes_bare_imperative_with_target_without_hist
     classification = await classify_intent(
         "implement a left join between users and orders",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "build"
     assert verdict_for(classification) == "agent"
@@ -292,6 +278,30 @@ def test_system_prompt_covers_direct_request_patterns() -> None:
     assert "ONLY for the bare-confirmation case" in prompt
 
 
+def test_the_prompt_sends_flow_statements_to_build_value_questions_to_data_and_code_requests_to_chat() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    assert "FLOW CHANGE RULE" in prompt
+    assert "'it should be EUR not USD'" in prompt
+    assert "A short correction right after the assistant described the open flow" in prompt
+    assert "FLOW VALUES RULE. This rule wins over the line in the DATA RULE" in prompt
+    assert "also when it says 'the input'" in prompt
+    assert "TEXT RULE" in prompt
+    assert "also when it says 'here' or 'add'" in prompt
+    # the earlier rules stay as they were; the new ones come after them
+    assert prompt.index("SCHEMA PAGE RULE") < prompt.index("FLOW CHANGE RULE")
+    assert "Reply with the full reply shape, with profile. No prose outside the JSON." in prompt
+
+
+def test_the_catalog_rule_sends_a_question_for_the_data_a_table_goes_with_to_the_catalog_and_keeps_its_lines() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    rule = prompt[prompt.index("CATALOG RULE") : prompt.index("DASHBOARD RULE")]
+    assert "a question for the other tables or data that a table of the open flow, a selected step" in rule
+    assert 'user: "what else could this be combined with?"' in rule
+    # the lines it wins over and stays beside are still there
+    assert "  - a question about the open flow, its steps or the tables it reads is 'chat'.\n" in rule
+    assert "is not 'catalog' on any page, also when it asks how they relate, join or differ" in rule
+
+
 # Failure modes
 
 
@@ -304,7 +314,6 @@ async def test_classify_intent_falls_back_on_timeout() -> None:
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert classification.kind == "chat"
@@ -313,12 +322,63 @@ async def test_classify_intent_falls_back_on_timeout() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_time_limit_starts_once_the_provider_library_is_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a fresh core the first load of the provider library outlasts the router's limit; the answer still counts."""
+    import time
+    from types import SimpleNamespace
+
+    from flowfile_core.ai.providers import _litellm_base
+    from flowfile_core.ai.providers.openai import OpenAIProvider
+
+    reply = _payload("data", 0.9, "a number worked out from a table")
+    loads: list[int] = []
+
+    async def acompletion(**_kwargs: Any) -> Any:
+        await asyncio.sleep(0.01)
+        message = SimpleNamespace(content=reply, tool_calls=None)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+
+    def first_load_is_slow() -> Any:
+        if not loads:
+            time.sleep(0.8)
+        loads.append(1)
+        return SimpleNamespace(acompletion=acompletion)
+
+    monkeypatch.setattr(_litellm_base, "_lazy_litellm", first_load_is_slow)
+    classification = await classify_intent(
+        "how much did we sell last year",
+        provider=OpenAIProvider(model="gpt-test", api_key="sk-test"),
+        timeout=0.3,
+    )
+
+    assert (classification.kind, verdict_for(classification)) == ("data", "ask")
+
+
+@pytest.mark.asyncio
+async def test_the_router_waits_longer_until_the_provider_has_answered_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first calls after a start may take seconds more than the default; a call that timed out does not count."""
+    monkeypatch.setattr(intent_router, "_answered", set())
+    provider = _FakeProvider(content=_payload("chat", 0.9, "a question"))
+    slow = _FakeProvider(content=_payload("chat", 0.9, "a question"), sleep_before_response=1.0)
+    on_device = _FakeProvider(content=_payload("chat", 0.9, "a question"))
+    on_device.name = "local"
+
+    cold = intent_router.time_limit(provider)
+    await classify_intent("what is a join?", provider=slow, timeout=0.05)
+    after_a_timeout = intent_router.time_limit(provider)
+    await classify_intent("what is a join?", provider=provider)
+
+    assert (cold, after_a_timeout) == (intent_router.COLD_START_TIMEOUT_SECONDS, 20.0)
+    assert intent_router.time_limit(provider) == intent_router.DEFAULT_TIMEOUT_SECONDS == 10.0
+    assert intent_router.time_limit(on_device) == intent_router.ON_DEVICE_TIMEOUT_SECONDS == 30.0
+
+
+@pytest.mark.asyncio
 async def test_classify_intent_falls_back_on_provider_error() -> None:
     provider = _FakeProvider(raise_exc=RuntimeError("boom"))
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 0.0
@@ -331,7 +391,6 @@ async def test_classify_intent_falls_back_on_malformed_json() -> None:
     classification = await classify_intent(
         "anything",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 0.0
@@ -345,7 +404,6 @@ async def test_classify_intent_strips_markdown_fences() -> None:
     classification = await classify_intent(
         "what does this flow do",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == pytest.approx(0.7)
@@ -358,7 +416,6 @@ async def test_classify_intent_handles_empty_message() -> None:
     classification = await classify_intent(
         "   \n\t",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert classification.kind == "chat"
     assert classification.confidence == 1.0
@@ -400,6 +457,97 @@ def test_verdict_for_promotes_only_high_confidence_build() -> None:
     assert verdict_for(below) == "chat"
     assert verdict_for(chat) == "chat"
     assert verdict_for(ambiguous) == "chat"
+
+
+def test_a_sure_build_with_no_flow_open_is_agent_where_asks_can_be_made() -> None:
+    build = IntentClassification(kind="build", confidence=0.85, reason="asks to build what the chat described")
+    unsure = IntentClassification(kind="build", confidence=PROMOTION_CONFIDENCE_THRESHOLD - 0.1, reason="…")
+
+    assert verdict_for(build, has_flow=False) == "agent"
+    assert verdict_for(build, has_flow=False, may_ask=False) == "chat"
+    assert verdict_for(build, has_flow=True) == "agent"
+    assert verdict_for(build) == "agent"
+    assert verdict_for(unsure, has_flow=False) == "chat"
+
+
+@pytest.mark.asyncio
+async def test_a_build_keeps_the_models_follow_only_with_no_flow_open_and_a_bare_confirmation_always_follows() -> None:
+    async def _read(follow: bool, has_flow: bool | None) -> IntentClassification:
+        reply = json.dumps({"kind": "build", "confidence": 0.9, "follow": follow, "reason": "-"})
+        return await classify_intent("Implement it in a flow", provider=_FakeProvider(content=reply), has_flow=has_flow)
+
+    offered = [
+        Message(role="user", content="How do I join sales to the regions?"),
+        Message(role="assistant", content='Join them on region_id. Say "do it" and I\'ll build this as a new flow.'),
+    ]
+    confirmed = await classify_intent("do it", history=offered, provider=None, has_flow=False)
+
+    assert [(await _read(True, False)).follow, (await _read(False, False)).follow] == [True, False]
+    assert [(await _read(True, True)).follow, (await _read(True, None)).follow] == [False, False]
+    assert (confirmed.kind, confirmed.follow, verdict_for(confirmed, has_flow=False)) == ("build", True, "agent")
+
+
+def test_dashboard_prompt_drafting_and_data_cleaning_are_in_the_classifier_prompt() -> None:
+    from flowfile_core.ai.intent_router import _LLM_SYSTEM_PROMPT
+
+    dashboard_rule = _LLM_SYSTEM_PROMPT[
+        _LLM_SYSTEM_PROMPT.index("DASHBOARD RULE") : _LLM_SYSTEM_PROMPT.index("SELECTED STEP RULE")
+    ]
+    assert "prompt for a dashboard" in dashboard_rule
+    assert "can you write a prompt first for a good dashboard" in dashboard_rule
+    conversation_rule = _LLM_SYSTEM_PROMPT[_LLM_SYSTEM_PROMPT.index("CONVERSATION RULE") :]
+    assert "clean, fix, convert, prepare or transform" in conversation_rule
+    assert "I think we first have to clean the data. Can you do this?" in conversation_rule
+    assert "can you fix these issues (date is not a date)?" in conversation_rule
+
+
+@pytest.mark.asyncio
+async def test_a_data_reply_is_an_ask_and_follow_is_read_only_with_it() -> None:
+    reply = json.dumps({"kind": "data", "confidence": 0.85, "follow": True, "reason": "splits the last answer"})
+    provider = _FakeProvider(content=reply)
+    classification = await classify_intent(
+        "and by region?", provider=provider, has_flow=False, sources_in_context=1
+    )
+    chat = await classify_intent(
+        "what is a join?",
+        provider=_FakeProvider(content=json.dumps({"kind": "chat", "confidence": 0.9, "follow": True, "reason": "-"})),
+    )
+
+    assert (classification.kind, classification.follow, verdict_for(classification)) == ("data", True, "ask")
+    assert verdict_for(classification, may_ask=False) == "chat"
+    assert provider.last_call_kwargs["messages"][0].content.endswith(
+        "Context: no flow is open; tables in the chat's context: 1."
+    )
+    assert (chat.kind, chat.follow) == ("chat", False)
+
+
+def test_a_data_question_is_one_also_where_no_ask_can_be_made() -> None:
+    sure = IntentClassification(kind="data", confidence=PROMOTION_CONFIDENCE_THRESHOLD, reason="-")
+    unsure = IntentClassification(kind="data", confidence=PROMOTION_CONFIDENCE_THRESHOLD - 0.1, reason="-")
+    built = IntentClassification(kind="build", confidence=0.9, reason="-")
+
+    assert (is_data_question(sure), verdict_for(sure, may_ask=False)) == (True, "chat")
+    assert is_data_question(unsure) is False
+    assert is_data_question(built) is False
+
+
+@pytest.mark.asyncio
+async def test_the_catalog_and_dashboard_kinds_are_read_as_chats_and_an_unknown_kind_still_falls_back() -> None:
+    async def _read(kind: str, confidence: float) -> IntentClassification:
+        reply = json.dumps({"kind": kind, "confidence": confidence, "follow": True, "profile": True, "reason": "-"})
+        return await classify_intent("what data do we have?", provider=_FakeProvider(content=reply), has_flow=True)
+
+    catalog, dashboard = await _read("catalog", 0.85), await _read("dashboard", 0.85)
+    unsure, unknown = await _read("catalog", PROMOTION_CONFIDENCE_THRESHOLD - 0.1), await _read("report", 0.9)
+
+    assert [(c.kind, c.follow, c.profile, verdict_for(c, has_flow=True)) for c in (catalog, dashboard)] == [
+        ("catalog", False, False, "chat"),
+        ("dashboard", False, False, "chat"),
+    ]
+    assert (is_catalog_question(catalog), is_dashboard_question(catalog)) == (True, False)
+    assert (is_catalog_question(dashboard), is_dashboard_question(dashboard)) == (False, True)
+    assert (is_catalog_question(unsure), is_data_question(catalog)) == (False, False)
+    assert (unknown.kind, unknown.confidence, verdict_for(unknown)) == ("chat", 0.0, "chat")
 
 
 # Lazy-litellm contract
@@ -467,3 +615,10 @@ def test_intent_classifier_surface_in_lockstep_across_providers() -> None:
     cmd_k_budget = ctx_budget.surface_budget("cmd_k")
     assert classifier_budget[0] <= cmd_k_budget[0]
     assert classifier_budget[1] <= cmd_k_budget[1]
+
+
+def test_conversation_rule_covers_follow_ups_pointing_at_a_named_table() -> None:
+    prompt = intent_router._LLM_SYSTEM_PROMPT
+    assert "named or described particular tables" in prompt
+    assert 'user: "How many rows does this table have?"' in prompt
+    assert 'user: "Can you add it to a flow?"' in prompt

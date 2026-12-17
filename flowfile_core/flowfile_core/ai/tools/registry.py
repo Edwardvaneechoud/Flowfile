@@ -506,15 +506,92 @@ SURFACE_PRESETS: Final[dict[str, frozenset[str]]] = {
 }
 
 
+_CATALOG_CACHE: dict[tuple[str, ...], list[ToolSpec]] = {}
+_SINGLE_SHOT_CACHE: dict[tuple[str, ...], dict[str, ToolSpec]] = {}
+
+_STAGED_STEP_TOOL_NAMES: Final[frozenset[str]] = frozenset(tool.name for tool in META_OPS_TOOLS)
+"""The staged and Live loop's own steps; their handlers run on those surfaces only, so Single-shot full offers none."""
+
+_CODEGEN_STUB_TOOL_NAMES: Final[frozenset[str]] = frozenset(tool.name for tool in CODEGEN_OPS_TOOLS)
+
+_SINGLE_SHOT_HIDDEN_FIELDS: Final[frozenset[str]] = _PLANNER_INJECTED_SETTINGS_FIELDS - {
+    "depending_on_id",
+    "depending_on_ids",
+}
+"""What Single-shot full leaves out of a node tool's settings schema: the fields the planner fills, the upstream ids
+aside, which wire the step on that surface."""
+
+_SCHEMA_VALUE_KEYS: Final[frozenset[str]] = frozenset({"default", "examples", "const", "enum"})
+
+
+def _without_titles(node: Any) -> Any:
+    """``node`` without the ``title`` of each schema in it; a default, an example or an enum is kept as written."""
+    if isinstance(node, dict):
+        return {
+            key: value if key in _SCHEMA_VALUE_KEYS else _without_titles(value)
+            for key, value in node.items()
+            if not (key == "title" and isinstance(value, str))
+        }
+    if isinstance(node, list):
+        return [_without_titles(item) for item in node]
+    return node
+
+
+def _single_shot_spec(tool: ToolSpec) -> ToolSpec:
+    """A node tool as Single-shot full sends it: its settings schema without the fields the planner fills, without
+    ``$schema`` and without titles. The executor fills those fields as on every surface."""
+    schema = copy.deepcopy(tool.parameters)
+    schema.pop("$schema", None)
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for name in _SINGLE_SHOT_HIDDEN_FIELDS:
+            properties.pop(name, None)
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [name for name in required if name not in _SINGLE_SHOT_HIDDEN_FIELDS]
+    return tool.model_copy(update={"parameters": _without_titles(schema)})
+
+
 def _full_catalog() -> list[ToolSpec]:
-    """Internal: the complete deduplicated tool list."""
-    tools = list(_build_node_type_tools())
-    seen = {tool.name for tool in tools}
-    for tool in (*GRAPH_OPS_TOOLS, *SCHEMA_OPS_TOOLS, *CODEGEN_OPS_TOOLS, *META_OPS_TOOLS):
-        if tool.name not in seen:
-            seen.add(tool.name)
-            tools.append(tool)
-    return tools
+    """Internal: the complete deduplicated tool list.
+
+    Built once per set of installed custom nodes: every built-in node's spec is static, and a custom node's spec
+    depends only on its key, so the store's keys are the cache key. Installing or removing a custom node changes the
+    key and rebuilds the list. Callers get a new list of shared specs and must not change a spec in place.
+    """
+    from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
+
+    key = tuple(CUSTOM_NODE_STORE)
+    cached = _CATALOG_CACHE.get(key)
+    if cached is None:
+        cached = list(_build_node_type_tools())
+        seen = {tool.name for tool in cached}
+        for tool in (*GRAPH_OPS_TOOLS, *SCHEMA_OPS_TOOLS, *CODEGEN_OPS_TOOLS, *META_OPS_TOOLS):
+            if tool.name not in seen:
+                seen.add(tool.name)
+                cached.append(tool)
+        _CATALOG_CACHE.clear()
+        _CATALOG_CACHE[key] = cached
+        _SINGLE_SHOT_CACHE.clear()
+    return list(cached)
+
+
+def _single_shot_catalog(tools: list[ToolSpec]) -> list[ToolSpec]:
+    """``tools`` as Single-shot full offers them: no staged step tools, no ``flowfile.codegen.*`` stubs (they write no
+    code and cost a model call each), each node tool through :func:`_single_shot_spec`, built once per set of
+    installed custom nodes."""
+    from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
+
+    specs = _SINGLE_SHOT_CACHE.setdefault(tuple(CUSTOM_NODE_STORE), {})
+    add_prefix = mcp_tool_name("graph", "add_")
+    out: list[ToolSpec] = []
+    for tool in tools:
+        if tool.name in _STAGED_STEP_TOOL_NAMES or tool.name in _CODEGEN_STUB_TOOL_NAMES:
+            continue
+        if tool.name.startswith(add_prefix):
+            tool = specs.get(tool.name) or specs.setdefault(tool.name, _single_shot_spec(tool))
+        out.append(tool)
+    return out
 
 
 _AGENT_SURFACES_THAT_BLOCK_WRITERS: frozenset[str] = frozenset(
@@ -528,34 +605,40 @@ def build_tool_catalog(*, surface: str | None = None) -> list[ToolSpec]:
     With ``surface=None`` returns the full deduplicated catalog (every
     node-type tool + every ops-surface tool). Otherwise filters by
     :data:`SURFACE_PRESETS` lookup. ``"agent_complex"`` is the
-    single-shot full-catalog convenience alias.
+    single-shot full-catalog convenience alias, without the staged loop's
+    step tools and with each node tool's settings schema cut to what the
+    model fills (:func:`_single_shot_spec`).
 
     For agent-shaped surfaces (``agent_complex`` / ``agent_staged`` /
-    ``agent_live``) the :data:`AGENT_BLOCKED_NODE_TYPES` writer set is
-    filtered out of the returned catalog so the LLM never sees an
-    ``add_output`` / ``add_database_writer`` / etc. tool entry.
-    Defense-in-depth pairs with the executor refusal in
-    ``_handle_add_node``: even if the LLM hallucinates the call, the
-    executor refuses with a ``writer_blocked`` reason.
+    ``agent_live``) every node type the node policy refuses to add
+    (writers, ``python_script``, ``promise``, ...) is filtered out of the
+    returned catalog so the LLM never sees an ``add_output`` /
+    ``add_python_script`` / etc. tool entry. Defense-in-depth pairs with
+    the executor refusal in ``_handle_add_node``: even if the LLM
+    hallucinates the call, the executor refuses it (``writer_blocked``
+    for a writer, ``node_policy`` for the rest).
 
     Raises ``KeyError`` for unknown surface names so callers get a hard
     failure rather than a silently empty catalog.
     """
-    from flowfile_core.ai.safety import AGENT_BLOCKED_NODE_TYPES
+    from flowfile_core.ai import node_policy
 
     catalog = _full_catalog()
+    add_prefix = mcp_tool_name("graph", "add_")
 
     def _strip_writers(tools: list[ToolSpec]) -> list[ToolSpec]:
-        blocked_names = {
-            mcp_tool_name("graph", f"add_{nt}") for nt in AGENT_BLOCKED_NODE_TYPES
-        }
-        return [tool for tool in tools if tool.name not in blocked_names]
+        # Every node type the node policy refuses (writers, python_script, promise, ...), not only writers.
+        return [
+            tool
+            for tool in tools
+            if not (tool.name.startswith(add_prefix) and node_policy.refused(tool.name[len(add_prefix) :], "add", {}))
+        ]
 
     if surface is None:
         return catalog
     if surface == "agent_complex":
-        # Its preset is empty, so resolve it to the full catalog here (minus writers).
-        return _strip_writers(catalog)
+        # Its preset is empty, so resolve it to the full catalog here (minus writers and the staged step tools).
+        return _single_shot_catalog(_strip_writers(catalog))
     if surface in SURFACE_PRESETS:
         names = SURFACE_PRESETS[surface]
     else:

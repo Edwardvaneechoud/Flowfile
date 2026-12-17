@@ -312,7 +312,7 @@ import { dashboardChartNames, distinctName, nameFromAiTitle } from "../CatalogVi
 import { chartTypeOf } from "../CatalogView/vizAutosave";
 import { useCatalogStore } from "../../stores/catalog-store";
 import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import DashboardAiBuilder, { type PlacedPage } from "./DashboardAiBuilder.vue";
 import {
   landsOnTab,
@@ -974,7 +974,7 @@ const buildTextTile = (x: number, y: number): DashboardTile => ({
 
 const onAddTextTile = () => addToActiveTab((row) => buildTextTile(0, row));
 
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const aiDashboardStore = useAiDashboardStore();
 const aiBuilderOpen = ref(false);
 // Tables picked in the catalog tree (?tables=), selected when the builder opens from there.
@@ -1235,7 +1235,7 @@ onMounted(async () => {
   window.addEventListener("keydown", handleHistoryKeydown);
   await initialise();
   await consumeEditVizQuery();
-  aiStore.loadProviders().catch(() => undefined);
+  aiSettings.loadProviders().catch(() => undefined);
   await consumeAiQuery();
 });
 

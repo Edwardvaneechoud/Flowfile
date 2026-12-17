@@ -66,8 +66,8 @@ describe("the stored names that name something on one server", () => {
     notebooks: (await import("../app/stores/notebook-store-persistence")).PERSISTENCE_KEY,
     flowKernels: (await import("../app/stores/notebook-store")).FLOW_KERNELS_KEY,
     sqlEditor: (await import("../app/stores/sql-editor-store-persistence")).PERSISTENCE_KEY,
-    chat: (await import("../app/stores/ai-store-persistence")).chatPersistenceKey(3),
-    agent: (await import("../app/stores/ai-agent-store-persistence")).agentPersistenceKey(3),
+    chat: (await import("../app/stores/ai-store-persistence")).chatPersistenceKey(),
+    agent: (await import("../app/stores/ai-agent-store-persistence")).agentPersistenceKey(),
     lastFlow: (await import("../app/stores/flow-store")).FLOW_ID_STORAGE_KEY,
     mergeFlows: (await import("../app/stores/project-store")).MERGE_FLOWS_KEY,
     tableHistory: (await import("../app/stores/catalog-store")).HISTORY_CACHE_KEY,
@@ -101,7 +101,7 @@ describe("the stored names that name something on one server", () => {
       expect(key, name).not.toContain("|");
       expect(scoped[name as keyof typeof scoped], name).toBe(`${P}${key}`);
     }
-    expect(plain.chat).toBe("flowfile.ai.chat.v1.3");
+    expect(plain.chat).toBe("flowfile.ai.chat.v2.default");
     expect(plain.popout).toBe("flowfile-notebook-3");
     expect(plain.openDialogNamespace).toBe("openDialog_namespaceId");
     expect(plain.viewport).toBe("flowfile_viewport_3");

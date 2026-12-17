@@ -19,14 +19,12 @@ import { ref, watch } from "vue";
 
 import {
   abortAgentSession,
-  AiDisabledError,
   discardAgentSession,
   getAgentSession,
   type AgentDriftDetail,
   type AgentSessionState,
 } from "../api/ai.api";
 import {
-  AiStreamHttpError,
   resumeAgentSessionStream,
   streamAgentFollowup,
   streamAgentSession,
@@ -34,6 +32,7 @@ import {
   type AgentFollowupRequest,
   type AgentStartRequest,
 } from "../services/aiStreamClient";
+import { AI_OFF_TEXT, aiFailure, isAiOff } from "../features/ai/frame/aiError";
 import { buildAgentHandlers } from "./ai-agent-handlers";
 import {
   clearPersistedAgentState,
@@ -41,26 +40,11 @@ import {
   persistAgentState,
 } from "./ai-agent-store-persistence";
 import { useAiDiffStore } from "./ai-diff-store";
+import { useAiSettingsStore } from "./ai-settings-store";
+import { aiStorageOwner } from "./aiStorageOwner";
+import { onSessionEnd } from "./sessionScoped";
 import { useEditorStore } from "./editor-store";
 import { useFlowStore } from "./flow-store";
-
-// Read the user's canvas selection from the live VueFlow instance and
-// project to the int ``node_id`` set the backend expects. Mirrors the
-// extraction in ``AiCommandPalette.vue``. Returns ``undefined`` when no
-// instance is mounted (drawer opened without a flow loaded — should
-// not happen in practice since the agent button is gated on flowId,
-// but the helper stays defensive).
-const _readCanvasSelection = (): number[] | undefined => {
-  const flowStore = useFlowStore();
-  const instance = flowStore.vueFlowInstance;
-  if (!instance) return undefined;
-  const selectedRefs = instance.getSelectedNodes?.value ?? [];
-  type SelNode = { id: string; data?: { id?: number | string } };
-  const ids = (selectedRefs as SelNode[])
-    .map((n) => Number(n.data?.id ?? n.id))
-    .filter((id) => Number.isFinite(id));
-  return ids.length > 0 ? ids : undefined;
-};
 
 // Mirror of the throttle in `ai-store.ts`. Streaming events arrive
 // ~10/s during an active agent run; coalescing them into ~4 writes/sec
@@ -81,6 +65,7 @@ export type AgentStoreStatus =
 
 export interface AgentEvent {
   kind:
+    | "started"
     | "thinking"
     | "tool_call_proposed"
     | "tool_call_staged"
@@ -110,19 +95,7 @@ export type AgentStage =
 
 /** Op kind chosen by stage 0 (``classify_intent``). Mirrors
  * ``PlannerOpKind`` server-side. */
-export type AgentOpKind =
-  | "add"
-  | "modify"
-  | "delete"
-  | "connect"
-  | "disconnect"
-  | "other";
-
-const isAbortError = (err: unknown): boolean => {
-  if (err instanceof DOMException && err.name === "AbortError") return true;
-  if (err instanceof Error && err.name === "AbortError") return true;
-  return false;
-};
+export type AgentOpKind = "add" | "modify" | "delete" | "connect" | "disconnect" | "other";
 
 export const useAiAgentStore = defineStore("ai-agent", () => {
   const currentSessionId = ref<string | null>(null);
@@ -131,7 +104,18 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const error = ref<string | null>(null);
   const driftDetail = ref<AgentDriftDetail | null>(null);
   const lastResult = ref<AgentCompleteResult | null>(null);
-  const aiDisabled = ref(false);
+  // A 503 here turns AI off for every surface (the one flag lives in the settings store).
+  const aiSettings = useAiSettingsStore();
+
+  /** A failed request's sentence on the panel; a cancelled one shows nothing, AI off sets the shared flag. */
+  const _failed = (err: unknown, what: string, { setsStatus = true } = {}): void => {
+    const failure = aiFailure(err);
+    if (failure.kind === "abort") return;
+    if (failure.kind === "off") aiSettings.aiDisabled = true;
+    else console.error(`ai-agent-store: ${what}`, err);
+    error.value = failure.text;
+    if (setsStatus) status.value = "failed";
+  };
 
   // Agent_staged state-machine fields. Updated by the
   // ``stage_advanced`` SSE handler so the agent panel can render a
@@ -142,7 +126,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   const stage = ref<AgentStage>("classify");
   const pickedOpKind = ref<AgentOpKind | null>(null);
   const pickedNodeType = ref<string | null>(null);
-  const currentSurface = ref<"agent" | "agent_complex" | "agent_staged" | "agent_live" | null>(null);
+  const currentSurface = ref<"agent" | "agent_complex" | "agent_staged" | "agent_live" | null>(
+    null,
+  );
 
   // agent_live post-run layout-reorganize prompt. Counts the nodes the
   // in-flight (or just-finished) agent_live session committed live to
@@ -155,17 +141,36 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
   let activeAbort: AbortController | null = null;
 
-  // ----- Per-flow persistence helpers -----
-  // The chat store keys per-flow via ``chatPersistenceKey(flowId)``.
-  // Mirror the chat shape: every load/save passes
-  // ``_scopedFlowId(flowStore.flowId)``, and the ``flowStore.flowId``
-  // watcher below swaps in-memory state on flow change. The local
-  // ``_pinnedFlowStore`` is used inside the SSE handlers / promise
-  // callbacks where ``useFlowStore()`` would re-resolve a fresh ref
-  // each call.
-  const _pinnedFlowStore = useFlowStore();
+  // ----- Conversation persistence and run target -----
+  // Agent runs belong to the one conversation across pages and flows.
+  // Each run records the flow it worked on (`runFlowId`) so canvas
+  // reloads / layout resets only touch that flow when it is on screen,
+  // and switching flow tabs or pages never swaps or aborts a live run.
   const _scopedFlowId = (id: number | null | undefined): number | null =>
-    id === null || id === undefined || id < 0 ? null : id;
+    id === null || id === undefined || id <= 0 ? null : id;
+  const _flowIdFromEvents = (list: AgentEvent[]): number | null => {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const payload = list[i].payload;
+      if (typeof payload.flow_id === "number" && payload.flow_id > 0) return payload.flow_id;
+      const diff = payload.diff_payload as { flow_id?: unknown } | null | undefined;
+      if (typeof diff?.flow_id === "number" && diff.flow_id > 0) return diff.flow_id;
+    }
+    return null;
+  };
+  const _flowIdFromResult = (res: AgentCompleteResult | null): number | null => {
+    const diff = res?.diff_payload as { flow_id?: unknown } | null | undefined;
+    return typeof diff?.flow_id === "number" && diff.flow_id > 0 ? diff.flow_id : null;
+  };
+  const _isRunFlowOnScreen = (target: number | null = runFlowId.value): boolean => {
+    if (target === null) return false;
+    try {
+      return _scopedFlowId(useFlowStore().flowId) === target;
+    } catch {
+      return false;
+    }
+  };
+  // The flow the current / most recent run worked on.
+  const runFlowId = ref<number | null>(null);
 
   // ----- Hydrate from sessionStorage -----
   // Order matters: hydrate refs BEFORE wiring the watchers so the
@@ -174,13 +179,20 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   // stream is dead post-refresh; there's no re-attach route).
   // `paused_drift` survives so the user can still hit the resume
   // buttons via `currentSessionId`.
-  const _hydrated = loadPersistedAgentState(undefined, _scopedFlowId(_pinnedFlowStore.flowId));
-  if (_hydrated.events.length > 0) events.value = _hydrated.events;
-  if (_hydrated.currentSessionId) currentSessionId.value = _hydrated.currentSessionId;
-  status.value = _hydrated.status;
-  driftDetail.value = _hydrated.driftDetail;
-  lastResult.value = _hydrated.lastResult;
-  if (_hydrated.error) error.value = _hydrated.error;
+  // Whose events are kept: the device's on the desktop, else the signed-in user's.
+  let storageOwner = aiStorageOwner();
+  const _hydrate = (state: ReturnType<typeof loadPersistedAgentState>): void => {
+    if (state.events.length > 0) events.value = state.events;
+    if (state.currentSessionId) currentSessionId.value = state.currentSessionId;
+    status.value = state.status;
+    driftDetail.value = state.driftDetail;
+    lastResult.value = state.lastResult;
+    if (state.error) error.value = state.error;
+    runFlowId.value =
+      state.runFlowId ?? _flowIdFromEvents(state.events) ?? _flowIdFromResult(state.lastResult);
+  };
+  const _hydrated = loadPersistedAgentState(undefined, undefined, storageOwner);
+  _hydrate(_hydrated);
 
   // Also rehydrate the diff store from `lastResult.diff_payload`.
   // The agent-store persistence restores `lastResult`, but without this
@@ -218,9 +230,11 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
             driftDetail: driftDetail.value,
             lastResult: lastResult.value,
             error: error.value,
+            runFlowId: runFlowId.value,
           },
           undefined,
-          _scopedFlowId(_pinnedFlowStore.flowId),
+          undefined,
+          storageOwner,
         );
       },
       isStreaming ? AGENT_PERSIST_THROTTLE_MS : 0,
@@ -236,6 +250,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   watch(driftDetail, queuePersist, { deep: true, flush: "sync" });
   watch(lastResult, queuePersist, { deep: true, flush: "sync" });
   watch(error, queuePersist, { flush: "sync" });
+  watch(runFlowId, queuePersist, { flush: "sync" });
 
   // Bulletproof end-of-run canvas refresh for agent_live. The
   // per-handler refreshes (onComplete / onAwaitingUserInput /
@@ -259,7 +274,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   watch(status, (newStatus, oldStatus) => {
     if (oldStatus !== "running") return;
     if (newStatus === "running") return;
-    if (currentSurface.value === "agent_live") {
+    if (currentSurface.value === "agent_live" && _isRunFlowOnScreen()) {
       useFlowStore().requestReload();
     }
     // Use a deferred import so the ai-store doesn't get pulled into
@@ -267,78 +282,18 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     // other lazily but TS module-cycle detection chokes on the static
     // form). ``lastInteractionKind`` is exposed as a writable ref on
     // the ai-store for exactly this cross-store flip.
-    import("./ai-store").then(({ useAiStore }) => {
-      try {
-        useAiStore().lastInteractionKind = "agent";
-      } catch {
-        /* store unavailable in test contexts */
-      }
-    }).catch(() => {
-      /* dynamic-import resolution failed; non-fatal */
-    });
-  });
-
-  // Per-flow swap. When the user opens a different flow, freeze the
-  // outgoing flow's agent state under its own key, then load the
-  // incoming flow's state (or fresh-empty defaults if no prior run on
-  // that flow). Mirrors the chat-store pattern in ai-store.ts: abort
-  // any in-flight stream, persist outgoing, load incoming, reset
-  // transient session-only refs (currentSurface / stage / picked* /
-  // live*) since those describe a run on a specific flow and don't
-  // carry across.
-  watch(
-    () => _pinnedFlowStore.flowId,
-    (newId, oldId) => {
-      const outgoing = _scopedFlowId(oldId);
-      const incoming = _scopedFlowId(newId);
-      if (outgoing === incoming) return;
-
-      // Cut any live SSE on the outgoing flow so the in-memory
-      // state we're about to freeze isn't mutating mid-write.
-      if (activeAbort) {
+    import("./ai-store")
+      .then(({ useAiStore }) => {
         try {
-          activeAbort.abort();
+          useAiStore().lastInteractionKind = "agent";
         } catch {
-          /* prior controller already done */
+          /* store unavailable in test contexts */
         }
-        activeAbort = null;
-      }
-
-      // Freeze outgoing.
-      persistAgentState(
-        {
-          events: events.value,
-          currentSessionId: currentSessionId.value,
-          status: status.value,
-          driftDetail: driftDetail.value,
-          lastResult: lastResult.value,
-          error: error.value,
-        },
-        undefined,
-        outgoing,
-      );
-
-      // Load incoming.
-      const loaded = loadPersistedAgentState(undefined, incoming);
-      events.value = loaded.events;
-      currentSessionId.value = loaded.currentSessionId;
-      status.value = loaded.status;
-      driftDetail.value = loaded.driftDetail;
-      lastResult.value = loaded.lastResult;
-      error.value = loaded.error;
-
-      // Per-session state always resets on a flow swap — these
-      // describe an in-flight run on the previous flow and don't
-      // carry over.
-      stage.value = "classify";
-      pickedOpKind.value = null;
-      pickedNodeType.value = null;
-      currentSurface.value = null;
-      aiDisabled.value = false;
-      liveAppliedCount.value = 0;
-      liveLayoutPromptVisible.value = false;
-    },
-  );
+      })
+      .catch(() => {
+        /* dynamic-import resolution failed; non-fatal */
+      });
+  });
 
   const _newController = (): AbortController => {
     if (activeAbort) {
@@ -352,8 +307,44 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     return activeAbort;
   };
 
+  // The provider and model the current run was started with, stamped on the event that ends it.
+  let runPick: { provider: string | null; model: string | null } | null = null;
+  // Whether the current run's prompt carried chat turns holding data values, stamped on its ending.
+  let runHeldValues = false;
+
   const _appendEvent = (kind: AgentEvent["kind"], payload: Record<string, unknown>): void => {
-    events.value = [...events.value, { kind, payload, at: Date.now() }];
+    const ends = kind === "complete" || kind === "awaiting_user_input";
+    const flowId = runFlowId.value;
+    let stamped = payload;
+    if ((kind === "started" || ends) && flowId !== null && stamped.flow_id === undefined) {
+      stamped = { ...stamped, flow_id: flowId };
+    }
+    if (ends && runPick) {
+      stamped = { ...stamped, answered_by: runPick };
+    }
+    if (ends && runHeldValues) {
+      stamped = { ...stamped, from_values: true };
+    }
+    const at = Date.now();
+    events.value = [...events.value, { kind, payload: stamped, at }];
+    if (ends) _keepEnding(at, stamped);
+  };
+
+  // The run's ending goes into the conversation too, which outlives this tab's events.
+  const _keepEnding = (at: number, payload: Record<string, unknown>): void => {
+    const payloadDiff = payload.diff_payload as { flow_id?: unknown } | null | undefined;
+    const flowId =
+      runFlowId.value ??
+      (typeof payload.flow_id === "number" && payload.flow_id > 0 ? payload.flow_id : null) ??
+      (typeof payloadDiff?.flow_id === "number" && payloadDiff.flow_id > 0
+        ? payloadDiff.flow_id
+        : null);
+    if (flowId === null) return;
+    import("./ai-store")
+      .then(({ useAiStore }) => useAiStore().keepAgentEnding(flowId, at, payload))
+      .catch(() => {
+        /* store unavailable in test contexts */
+      });
   };
 
   // Event-handler factory lives in ai-agent-handlers.ts so the SSE→state
@@ -375,7 +366,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       error,
       events,
       appendEvent: _appendEvent,
-      refreshFlow: () => useFlowStore().requestReload(),
+      refreshFlow: () => {
+        if (_isRunFlowOnScreen()) useFlowStore().requestReload();
+      },
       openAiDrawer: () => {
         try {
           useEditorStore().openAiDrawer();
@@ -383,22 +376,18 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
           /* editor store not registered in this context (e.g. tests) */
         }
       },
-      setCurrentDiff: (payload) =>
-        useAiDiffStore().setCurrentDiff(payload as unknown as never),
+      setCurrentDiff: (payload) => useAiDiffStore().setCurrentDiff(payload as unknown as never),
     });
 
-  const start = async (body: AgentStartRequest): Promise<void> => {
-    // Auto-attach the user's canvas selection so the planner's
-    // ``_resolve_insertion_context`` has a contextual signal when the
-    // LLM doesn't emit explicit ``upstream_node_ids``. Caller can
-    // override by setting ``selected_node_ids`` on the body explicitly
-    // (including ``[]`` / ``null`` to opt out).
-    const resolvedBody: AgentStartRequest =
-      body.selected_node_ids === undefined
-        ? { ...body, selected_node_ids: _readCanvasSelection() ?? null }
-        : body;
+  const start = async (
+    body: AgentStartRequest,
+    opts: { heldValues?: boolean } = {},
+  ): Promise<void> => {
     const controller = _newController();
-    currentSessionId.value = resolvedBody.session_id ?? null;
+    runPick = { provider: body.provider, model: body.model ?? null };
+    runHeldValues = opts.heldValues === true;
+    runFlowId.value = _scopedFlowId(body.flow_id);
+    currentSessionId.value = body.session_id ?? null;
     // Keep prior runs' events visible — the chat trail accumulates across
     // agent invocations so the user can scroll up to the previous run.
     // ``currentSessionId`` / ``status`` / ``driftDetail`` / ``lastResult``
@@ -419,7 +408,6 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     error.value = null;
     driftDetail.value = null;
     lastResult.value = null;
-    aiDisabled.value = false;
     // Fresh run, fresh state machine. The first stage_advanced event
     // from the server will overwrite these as the agent classifies
     // intent / picks node type / etc.
@@ -434,27 +422,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     // gate on agent_staged-only without a separate prop. ``surface``
     // is required on AgentStartRequest; defensive ``?? null`` keeps
     // TypeScript happy.
-    currentSurface.value = (resolvedBody.surface as typeof currentSurface.value) ?? null;
+    currentSurface.value = (body.surface as typeof currentSurface.value) ?? null;
 
     const handlers = _buildHandlers();
     try {
-      await streamAgentSession(resolvedBody, handlers, controller.signal);
+      await streamAgentSession(body, handlers, controller.signal);
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: streamAgentSession failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "streamAgentSession failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -466,27 +440,18 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     status.value = "running";
     error.value = null;
     driftDetail.value = null;
-    aiDisabled.value = false;
 
     const handlers = _buildHandlers();
     try {
-      await resumeAgentSessionStream(sessionId, handlers, controller.signal);
+      await resumeAgentSessionStream(
+        sessionId,
+        handlers,
+        controller.signal,
+        undefined,
+        aiSettings.sendsData,
+      );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: resumeContinue failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "resumeContinue failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -506,30 +471,20 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     status.value = "running";
     error.value = null;
     driftDetail.value = null;
-    aiDisabled.value = false;
     // ``lastResult`` carries the previous run's diff_payload — clear so
     // the diff store hand-off in onComplete doesn't see a stale entry.
     lastResult.value = null;
 
     const handlers = _buildHandlers();
     try {
-      await streamAgentFollowup(sessionId, body, handlers, controller.signal);
+      await streamAgentFollowup(
+        sessionId,
+        { ...body, send_values: aiSettings.sendsData },
+        handlers,
+        controller.signal,
+      );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: streamAgentFollowup failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "streamAgentFollowup failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -550,7 +505,22 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     });
   };
 
-  const resumeAfterMessage = async (sessionId: string, message: string): Promise<void> => {
+  // Follow-ups keep the original execution policy, even after a settings change.
+  const sessionForFollowup = (
+    flowId: number,
+    surface: AgentSessionState["surface"],
+  ): string | null =>
+    runFlowId.value === flowId &&
+    currentSurface.value === surface &&
+    (status.value === "completed" || status.value === "awaiting_user_input")
+      ? currentSessionId.value
+      : null;
+
+  const resumeAfterMessage = async (
+    sessionId: string,
+    message: string,
+    context: Pick<AgentFollowupRequest, "selected_node_ids" | "table_ids"> = {},
+  ): Promise<void> => {
     // Called from ``AiAssistant.handleSend`` when the active session
     // is ``completed`` or ``awaiting_user_input``. Routes the user's
     // typed message through the followup endpoint instead of
@@ -558,6 +528,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     await _resumeViaFollowup(sessionId, {
       action: "user_message",
       message,
+      ...context,
     });
   };
 
@@ -569,13 +540,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       currentSessionId.value = null;
       driftDetail.value = null;
     } catch (err) {
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        return;
-      }
-      console.error("ai-agent-store: resumeDiscard failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
+      _failed(err, "resumeDiscard failed", { setsStatus: false });
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
@@ -598,9 +563,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     try {
       await abortAgentSession(sid);
     } catch (err) {
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
+      if (isAiOff(err)) {
+        aiSettings.aiDisabled = true;
+        error.value = AI_OFF_TEXT;
         return;
       }
       console.error("ai-agent-store: abort failed", err);
@@ -613,6 +578,10 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     try {
       const state = await getAgentSession(sessionId);
       currentSessionId.value = state.sessionId;
+      currentSurface.value = state.surface;
+      if (typeof state.flowId === "number" && state.flowId > 0) {
+        runFlowId.value = state.flowId;
+      }
       // Mirror the server's status back to the local enum (one-to-one mapping
       // except the server's "awaiting_user" which the store collapses to running).
       // ``paused_user_action`` rides through unchanged so the UI can
@@ -625,8 +594,8 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       driftDetail.value = state.driftDetail;
       return state;
     } catch (err) {
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
+      if (isAiOff(err)) {
+        aiSettings.aiDisabled = true;
         return null;
       }
       console.error("ai-agent-store: refreshState failed", err);
@@ -677,33 +646,24 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
     const controller = _newController();
     error.value = null;
-    aiDisabled.value = false;
 
     const handlers = _buildHandlers();
     try {
-      await resumeAgentSessionStream(sid, handlers, controller.signal, lastEventId);
+      await resumeAgentSessionStream(
+        sid,
+        handlers,
+        controller.signal,
+        lastEventId,
+        aiSettings.sendsData,
+      );
     } catch (err) {
-      if (isAbortError(err)) return;
-      if (err instanceof AiDisabledError) {
-        aiDisabled.value = true;
-        error.value = "AI features are disabled.";
-        status.value = "failed";
-        return;
-      }
-      if (err instanceof AiStreamHttpError) {
-        error.value = err.detail || `HTTP ${err.status}`;
-        status.value = "failed";
-        return;
-      }
-      console.error("ai-agent-store: reattach failed", err);
-      error.value = err instanceof Error ? err.message : String(err);
-      status.value = "failed";
+      _failed(err, "reattach failed");
     } finally {
       if (activeAbort === controller) activeAbort = null;
     }
   };
 
-  const clear = (): void => {
+  const _clearInMemory = (): void => {
     if (activeAbort) {
       try {
         activeAbort.abort();
@@ -713,6 +673,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       activeAbort = null;
     }
     currentSessionId.value = null;
+    runFlowId.value = null;
     status.value = "idle";
     events.value = [];
     error.value = null;
@@ -724,12 +685,58 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     pickedOpKind.value = null;
     pickedNodeType.value = null;
     currentSurface.value = null;
-    aiDisabled.value = false;
+    liveAppliedCount.value = 0;
+    liveLayoutPromptVisible.value = false;
+  };
+
+  const clear = (): void => {
+    _clearInMemory();
     // Also wipe the persisted copy so a fresh refresh doesn't
-    // resurrect the cleared state from sessionStorage. Flow-scoped, so
-    // ``clear()`` only drops the active flow's bucket; other flows
-    // keep their agent history.
-    clearPersistedAgentState(undefined, _scopedFlowId(_pinnedFlowStore.flowId));
+    // resurrect the cleared state from sessionStorage.
+    clearPersistedAgentState(undefined, undefined, storageOwner);
+  };
+
+  /** The user changed: drop the run and its events in memory and show the next user's own. */
+  const _resetForSession = (): void => {
+    if (saveTimer !== null) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    storageOwner = aiStorageOwner();
+    runPick = null;
+    runHeldValues = false;
+    _clearInMemory();
+    _hydrate(loadPersistedAgentState(undefined, undefined, storageOwner));
+  };
+  onSessionEnd(_resetForSession);
+
+  /** Move the flow id kept on this session, its events and its last diff after a Save As rekey. */
+  const rekeyFlow = (from: number, to: number): void => {
+    if (!from || !to || from === to || to <= 0) return;
+    if (runFlowId.value === from) runFlowId.value = to;
+    let changedEvents = false;
+    const nextEvents = events.value.map((event) => {
+      const payload = event.payload;
+      const hasFlowId = payload.flow_id === from;
+      const diff = payload.diff_payload as Record<string, unknown> | null | undefined;
+      const hasDiffFlowId = diff != null && typeof diff === "object" && diff.flow_id === from;
+      if (!hasFlowId && !hasDiffFlowId) return event;
+      changedEvents = true;
+      return {
+        ...event,
+        payload: {
+          ...payload,
+          ...(hasFlowId ? { flow_id: to } : {}),
+          ...(hasDiffFlowId ? { diff_payload: { ...diff, flow_id: to } } : {}),
+        },
+      };
+    });
+    if (changedEvents) events.value = nextEvents;
+    const cur = lastResult.value;
+    const curDiff = cur?.diff_payload as Record<string, unknown> | null | undefined;
+    if (cur && curDiff && typeof curDiff === "object" && curDiff.flow_id === from) {
+      lastResult.value = { ...cur, diff_payload: { ...curDiff, flow_id: to } };
+    }
   };
 
   // Drop only the persisted ``diff_payload`` from the last completed run,
@@ -756,7 +763,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   // ``handleResetLayoutGraph``). Both helpers also dismiss the banner
   // so it doesn't linger.
   const acceptLayoutReorganize = (): void => {
-    useFlowStore().requestLayoutReset();
+    if (_isRunFlowOnScreen()) {
+      useFlowStore().requestLayoutReset();
+    }
     liveLayoutPromptVisible.value = false;
   };
   const dismissLayoutReorganize = (): void => {
@@ -766,12 +775,12 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   return {
     // state
     currentSessionId,
+    runFlowId,
     status,
     events,
     error,
     driftDetail,
     lastResult,
-    aiDisabled,
     // staged state-machine refs
     stage,
     pickedOpKind,
@@ -785,11 +794,13 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     resumeContinue,
     resumeDiscard,
     resumeAfterReject,
+    sessionForFollowup,
     resumeAfterMessage,
     abort,
     refreshState,
     reattach,
     clear,
+    rekeyFlow,
     clearLastResultDiffPayload,
     acceptLayoutReorganize,
     dismissLayoutReorganize,

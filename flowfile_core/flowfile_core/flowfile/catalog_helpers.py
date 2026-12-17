@@ -288,6 +288,30 @@ def find_registration_by_path(flow_path: str) -> FlowRegistrationSnapshot | None
         return _snapshot(service.repo.get_flow_by_path(flow_path))
 
 
+def filed_outside_scratch_schemas(flow_path: str) -> bool:
+    """Whether a registration outside the scratch schemas names ``flow_path``.
+
+    A quick-created flow's file lives in the scratch folder, and the flow can still be moved into a schema of its
+    own (``PUT /catalog/flows/{id}``) without its file moving. Such a file belongs to a filed flow and must not be
+    thrown away as scratch. When the catalog cannot be read the answer is True, so nothing is deleted on a guess.
+    """
+    if not flow_path:
+        return False
+    try:
+        with get_db_context() as db:
+            service = CatalogService(SQLAlchemyCatalogRepository(db))
+            namespace_ids = {
+                ns_id
+                for (ns_id,) in db.query(FlowRegistration.namespace_id).filter(
+                    FlowRegistration.flow_path.in_(flow_path_spellings(flow_path))
+                )
+            }
+            return any(not service.is_scratch_schema(ns_id) for ns_id in namespace_ids)
+    except Exception:
+        logger.warning("Could not read which schemas file %s is registered in", flow_path, exc_info=True)
+        return True
+
+
 def resolve_display_names(flow_paths: Iterable[str | None]) -> dict[str, str]:
     """Map each registered ``flow_path`` to its catalog display name, in one query.
 

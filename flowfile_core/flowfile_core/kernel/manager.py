@@ -30,6 +30,7 @@ from flowfile_core.configs.flow_logger import FlowLogger
 from flowfile_core.events import publish
 from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.execution import registry as compute_registry
+from flowfile_core.kernel import names
 
 # Re-exported for existing callers; the tags live in docker-free images.py so matching.py can read them.
 from flowfile_core.kernel.images import (  # noqa: F401
@@ -59,6 +60,7 @@ from flowfile_core.kernel.models import (
     ResolvedPackage,
     is_managed_kernel,
 )
+from flowfile_core.kernel.names import NAME_PART_VARIABLE
 from flowfile_core.kernel.urls import core_base_url
 from shared.path_utils import below, contained_path
 from shared.run_completion import _pid_is_alive  # cross-platform; os.kill(pid, 0) kills on Windows
@@ -103,6 +105,11 @@ class KernelMountRefused(ValueError):
     no mount of core holds the folder of tables core shows it. Such a kernel does not start: it would see all of the
     volume its folders are in, or no table."""
 
+
+_NAME_TAKEN = (
+    "Another Flowfile install on this Docker has a container named '{name}'. Set {variable} to a short name of "
+    "this install's own, so its kernels get container names of their own."
+)
 
 _OLD_DOCKER = (
     "Docker on this server is older than 26.0, so a kernel cannot mount only its own folders; upgrade Docker, or "
@@ -261,7 +268,6 @@ def _friendly_pull_error(exc: Exception, image_tag: str) -> str:
 
 # No shell metacharacters, so specs go straight into a docker build; \Z because `$` allows a trailing newline.
 _VALID_PACKAGE_SPEC = re.compile(r"\A[A-Za-z0-9_.\-+\[\]<>=!~,]+\Z")
-_KERNEL_ID_TAG_RE = re.compile(r"[^a-z0-9._-]")
 _VALID_TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.\-]{0,127}$")
 _DIGEST_RE = re.compile(r"@sha256:[A-Fa-f0-9]{12,}$")
 
@@ -330,9 +336,8 @@ def _load_or_create_core_instance_id() -> str:
 
 
 def _derived_image_tag(kernel_id: str) -> str:
-    """Stable tag for the per-kernel derived image."""
-    safe = _KERNEL_ID_TAG_RE.sub("-", kernel_id.lower())
-    return f"flowfile-kernel-derived-{safe}:latest"
+    """Stable tag for the per-kernel derived image, with this install's part of it when it has one."""
+    return names.derived_image_tag(kernel_id)
 
 
 def _validate_packages(packages: list[str]) -> None:
@@ -854,7 +859,7 @@ class KernelManager:
         try an address nothing listens on before the one that answers.
         """
         if self._docker_network:
-            return f"http://flowfile-kernel-{kernel.id}:9999"
+            return f"http://{names.container_name(kernel.id)}:9999"
         return f"http://{_KERNEL_PUBLISH_HOST}:{kernel.port}"
 
     def to_kernel_path(self, kernel_id: str, local_path: str) -> str:
@@ -981,7 +986,7 @@ class KernelManager:
         """
         run_kwargs: dict = {
             "detach": True,
-            "name": f"flowfile-kernel-{kernel_id}",
+            "name": names.container_name(kernel_id),
             "environment": env,
             "mem_limit": f"{kernel.memory_gb}g",
             "nano_cpus": int(kernel.cpu_cores * 1e9),
@@ -990,7 +995,7 @@ class KernelManager:
                 _IMAGE_LABEL_CORE_INSTANCE: self._core_instance_id,
                 _CONTAINER_LABEL_CORE_RUNTIME: self._runtime_id,
                 _CONTAINER_LABEL_CORE_PID: str(os.getpid()),
-                _IMAGE_LABEL_KERNEL_ID: _KERNEL_ID_TAG_RE.sub("-", kernel_id.lower()),
+                _IMAGE_LABEL_KERNEL_ID: names.safe_kernel_id(kernel_id),
             },
         }
 
@@ -1348,6 +1353,11 @@ class KernelManager:
         become IDLE, stopped leftovers are recorded so the next start replaces them.
         A run whose kernel has no running container is over, so its token ends.
 
+        A container is adopted by its name only when this install made it. Another
+        install on the same Docker can hold a kernel of the same id, and its
+        container under that name is its own: left as it is, never taken for this
+        install's kernel.
+
         ``prune_orphans=False`` keeps the adoption half and skips destroying
         containers the registry doesn't know about — correct when the registry
         itself is untrustworthy.
@@ -1355,17 +1365,23 @@ class KernelManager:
         # Read before the listing: a run begins once its container exists, so every run read here has one listed.
         runs = self._kernel_run_ids()
         try:
-            containers = self._docker.containers.list(all=True, filters={"name": "flowfile-kernel-"})
+            containers = self._docker.containers.list(all=True, filters={"name": names.container_prefix()})
         except (docker.errors.APIError, docker.errors.DockerException) as exc:
             logger.warning("Could not list running containers: %s", exc)
             return
 
         for container in containers:
-            name = container.name
-            if not name.startswith("flowfile-kernel-"):
+            kernel_id = names.kernel_id_of(container.name)
+            if kernel_id is None:
                 continue
-            kernel_id = name[len("flowfile-kernel-") :]
             known = self._kernels.get(kernel_id)
+            if known is not None and not self._is_our_install_container(container):
+                logger.info(
+                    "Leaving container '%s' alone: it is named like kernel '%s' but another install made it",
+                    container.name,
+                    kernel_id,
+                )
+                continue
             running = known is not None and container.status == "running"
             if running and self._mounts_changed(kernel_id, known, container):
                 # Its run ends below with the runs that have no running container; the next start mounts anew.
@@ -1416,7 +1432,7 @@ class KernelManager:
                 )
             elif not self._is_our_install_container(container):
                 logger.info(
-                    "Leaving kernel container '%s' alone: it belongs to another core process",
+                    "Leaving kernel container '%s' alone: it belongs to another install",
                     kernel_id,
                 )
             elif _too_young_to_reap(container.attrs.get("Created")):
@@ -1597,7 +1613,7 @@ class KernelManager:
 
         # JSON exec form: each package is its own argv item, with no shell and no quoting.
         pip_args = ["pip", "install", "--no-cache-dir", "--constraint", "/opt/constraints.txt"] + list(kernel.packages)
-        safe_kernel_id = _KERNEL_ID_TAG_RE.sub("-", kernel.id.lower())
+        safe_kernel_id = names.safe_kernel_id(kernel.id)
         dockerfile = (
             f"FROM {base_image}\n"
             f"LABEL {_IMAGE_LABEL_CORE_INSTANCE}={self._core_instance_id}\n"
@@ -1730,8 +1746,8 @@ class KernelManager:
             return
 
         # Sanitisation is not reversible, so compare on the sanitised id.
-        expected = {_KERNEL_ID_TAG_RE.sub("-", kid.lower()) for kid in self._kernels}
-        prefix = "flowfile-kernel-derived-"
+        expected = {names.safe_kernel_id(kid) for kid in self._kernels}
+        prefix = names.DERIVED_IMAGE_PREFIX
 
         for image in images:
             labels = image.labels or {}
@@ -1777,7 +1793,7 @@ class KernelManager:
                     all=True,
                     filters={"label": f"{_IMAGE_LABEL_CORE_INSTANCE}={self._core_instance_id}"},
                 )
-                if not c.name.startswith("flowfile-kernel-") and c.status != "running"
+                if not c.name.startswith(names.CONTAINER_PREFIX) and c.status != "running"
             ]
         except (docker.errors.APIError, docker.errors.DockerException) as exc:
             logger.warning("Could not list containers for build-orphan GC: %s", exc)
@@ -2158,15 +2174,18 @@ class KernelManager:
     def _create_or_adopt_container(self, kernel_id: str, kernel: KernelInfo, image: str, run_kwargs: dict):
         """Create the kernel container, converging on name conflicts.
 
-        A 409 means something holds the name ``flowfile-kernel-<id>`` — an
+        A 409 means something holds the kernel's container name — an
         untracked leftover, a removal still in progress, or a create window.
         Resolve it by adopting the holder when it runs the desired image (start
         it if stopped), removing it otherwise, and retrying a bounded number of
         times so transient Docker states converge instead of erroring.
 
+        A holder another install made is neither adopted nor removed: the start
+        fails with ``_NAME_TAKEN``, which says how the two get names of their own.
+
         Answers the container and whether it was found running, which is the one
         case where the kernel may be in a run already."""
-        name = f"flowfile-kernel-{kernel_id}"
+        name = names.container_name(kernel_id)
         desired_image_id = self._docker.images.get(image).id
         last_exc: Exception | None = None
         for attempt in range(_CONVERGE_ATTEMPTS):
@@ -2186,6 +2205,9 @@ class KernelManager:
             except docker.errors.APIError as exc:
                 last_exc = exc
                 continue
+
+            if not self._is_our_install_container(holder):
+                raise docker.errors.DockerException(_NAME_TAKEN.format(name=name, variable=NAME_PART_VARIABLE))
 
             if holder.attrs.get("Image") != desired_image_id or self._mounts_changed(kernel_id, kernel, holder):
                 # Stale container (e.g. derived image rebuilt under the same tag, or other mounts).
@@ -2389,9 +2411,11 @@ class KernelManager:
     def _is_container_running(self, kernel_id: str) -> bool:
         # True on transient Docker errors, so a daemon hiccup doesn't mark the kernel down.
         kernel = self._kernels.get(kernel_id)
-        ref = (kernel.container_id if kernel else None) or f"flowfile-kernel-{kernel_id}"
+        ref = (kernel.container_id if kernel else None) or names.container_name(kernel_id)
         try:
-            return self._docker.containers.get(ref).status == "running"
+            container = self._docker.containers.get(ref)
+            # Found by name, it may be another install's container of a kernel with the same id.
+            return container.status == "running" and self._is_our_install_container(container)
         except docker.errors.NotFound:
             return False
         except docker.errors.DockerException:

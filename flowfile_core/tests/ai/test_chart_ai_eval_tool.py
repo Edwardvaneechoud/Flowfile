@@ -48,7 +48,7 @@ class _Model:
 
 @pytest.fixture
 def core(monkeypatch: pytest.MonkeyPatch) -> runner.Core:
-    monkeypatch.setattr(chart_routes, "_resolve_provider", lambda *_a, **_kw: _Model())
+    monkeypatch.setattr(chart_routes, "resolve", lambda *_a, **_kw: _Model())
     chart_profile.clear_cache()
     return runner.Core.login(TestClient(main.app), create_access_token(data={"sub": "local_user"}))
 

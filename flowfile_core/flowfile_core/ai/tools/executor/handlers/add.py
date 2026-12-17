@@ -13,9 +13,10 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from flowfile_core.ai import safety
+from flowfile_core.ai import data_rule, node_policy, safety
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
+from flowfile_core.ai.tools.formula_check import formula_refusal, predicate_refusal
 from flowfile_core.ai.tools.predictor import (
     _resolve_upstream_schemas,
     collect_column_refs,
@@ -40,6 +41,8 @@ from .._internal import (
 )
 from ..manual_input import _normalize_manual_input_args
 from ..refusals import (
+    COLUMNS_KNOWN_ONCE_RUN,
+    HIDDEN_VALUE_FOR_PERSON,
     _detect_sink_upstreams,
     _format_settings_validation_refusal,
     _format_sink_upstream_refusal,
@@ -85,6 +88,54 @@ def _validate_python_script_body_or_reject(
     return None
 
 
+def _validate_formula_entries_or_reject(
+    *,
+    node_type: str,
+    settings: BaseModel,
+    main_input_id: int | None,
+    upstream_schemas: dict[int, Any],
+    staged_ids: Any,
+    tool_name: str,
+    redacted_args: dict[str, Any],
+    session_id: str,
+    user_id: int,
+    flow_id: int,
+) -> ToolExecutionResult | None:
+    """Refuse a node whose formula text cannot run: a Formula node, every failing entry named in one
+    message, an advanced filter, a gate on a formula.
+
+    Read without data (:mod:`flowfile_core.ai.tools.formula_check`): an unknown function, Polars
+    code and an unclosed bracket are found whatever is known of the input; a missing column needs
+    the input's names, and a type error its types, which a step staged in this session
+    (``staged_ids``) only predicts. A gate's formula may read its control input, so only its syntax
+    is read. Returns ``None`` for any other node.
+    """
+    columns = upstream_schemas.get(main_input_id) if main_input_id is not None else None
+    trust = "none" if not columns else "names" if main_input_id in (staged_ids or ()) else "full"
+    detail: str | None = None
+    if node_type == "formula":
+        detail = formula_refusal(getattr(settings, "entries", None) or [], columns, trust=trust)
+    elif node_type == "filter":
+        filter_input = getattr(settings, "filter_input", None)
+        if getattr(filter_input, "mode", None) == "advanced":
+            detail = predicate_refusal(getattr(filter_input, "advanced_filter", "") or "", columns, trust=trust)
+    elif node_type == "gate":
+        gate = getattr(settings, "gate_input", None)
+        if getattr(gate, "condition_source", None) == "formula":
+            detail = predicate_refusal(getattr(gate, "formula", "") or "", None, trust="none")
+    if detail is None:
+        return None
+    return _reject_and_audit(
+        tool_name=tool_name,
+        tool_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow_id,
+        refusal_reason="formula_validation",
+        refusal_detail=detail,
+    )
+
+
 def _validate_polars_code_body_or_reject(
     *,
     node_type: str,
@@ -94,6 +145,8 @@ def _validate_polars_code_body_or_reject(
     session_id: str,
     user_id: int,
     flow_id: int,
+    num_inputs: int | None = None,
+    inputs_hint: str = "",
 ) -> ToolExecutionResult | None:
     """Pre-flight polars_code sandbox validation.
 
@@ -102,6 +155,14 @@ def _validate_polars_code_body_or_reject(
     swallows the ValueError into ``node.results.errors``. Without
     this the LLM never sees the rejection and the failure surfaces
     only at run-time.
+
+    Code the sandbox accepts is then read, without running it, for
+    what fails for certain once it runs (``contract_error``): a name
+    nothing defines (``lf`` where the input is ``input_df``), a name
+    read before the code assigns it, no ``output_df``, a function
+    that does not fit the node's ``num_inputs`` (``None`` when they
+    are not known). ``inputs_hint`` ends that refusal with how the
+    caller's tool gives a node its inputs.
 
     Returns ``None`` when the body is clean (or when ``node_type``
     isn't ``polars_code``); returns a ``ToolExecutionResult`` with
@@ -132,6 +193,52 @@ def _validate_polars_code_body_or_reject(
             refusal_reason="polars_code_validation",
             refusal_detail=f"polars_code rejected: {err_text}",
         )
+    contract = polars_code_parser.contract_error(code, num_inputs)
+    if contract is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow_id,
+            refusal_reason="polars_code_validation",
+            refusal_detail=f"polars_code rejected: {contract}.{inputs_hint}",
+        )
+    return None
+
+
+def _polars_code_column_warnings(
+    node_type: str,
+    code: str | None,
+    upstream_ids: list[int],
+    upstream_schemas: dict[int, list[Any]],
+) -> list[str]:
+    """Warn on literal ``pl.col`` / ``col`` names absent from every known input schema; never refuses."""
+    if node_type != "polars_code" or not code or not upstream_ids:
+        return []
+    if any(uid not in upstream_schemas for uid in upstream_ids):
+        return []
+    available: list[str] = []
+    seen: set[str] = set()
+    for uid in upstream_ids:
+        for col in upstream_schemas[uid]:
+            if col.column_name not in seen:
+                seen.add(col.column_name)
+                available.append(col.column_name)
+    if not available:
+        return []
+    return polars_code_parser.unknown_column_warnings(code, available)
+
+
+def _first_mark(value: Any, where: str = "settings") -> tuple[str, str] | None:
+    """Where ``value`` first holds a mark of the data rule, and the text there; ``None`` when it holds none."""
+    if data_rule.holds_mark(value):
+        return where, value
+    items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for key, item in items:
+        found = _first_mark(item, f"{where}[{key}]" if isinstance(key, int) else f"{where}.{key}")
+        if found is not None:
+            return found
     return None
 
 
@@ -182,7 +289,7 @@ def _handle_add_node(
     # call name (or a future regression could re-expose the tool);
     # refuse here so the safety property holds regardless of how the
     # call reached us.
-    if node_type in safety.AGENT_BLOCKED_NODE_TYPES:
+    if node_type in node_policy.WRITER_TYPES:
         return _reject_and_audit(
             tool_name=tool_name,
             tool_args=redacted_args,
@@ -193,12 +300,21 @@ def _handle_add_node(
             refusal_detail=(
                 f"node_type {node_type!r} is blocked for AI agent use. "
                 "Writer nodes (output / database_writer / cloud_storage_writer / "
-                "catalog_writer) and kernel-executed nodes (python_script) "
-                "cannot be staged by the agent — the user adds these "
-                "manually. Suggest the node to the user instead, or pick "
+                "catalog_writer) cannot be staged by the agent — the user adds "
+                "these manually. Suggest the node to the user instead, or pick "
                 "a transformation node (filter, sort, group_by, formula, "
                 "polars_code, select, …) for the next step."
             ),
+        )
+    if node_policy.refused(node_type, "add", tool_args):
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="node_policy",
+            refusal_detail=node_policy.refusal_detail(node_type, "add"),
         )
 
     settings_cls = get_settings_class_for_node_type(node_type)
@@ -253,6 +369,24 @@ def _handle_add_node(
                 refusal_detail=f"LLM-provided node_id {llm_provided_node_id} is invalid: {violation}",
             )
 
+    # A mark stands for a value the model was not shown; a new node has no value of its own to keep in its place.
+    marked = _first_mark(tool_args)
+    if marked is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="settings_validation",
+            refusal_detail=HIDDEN_VALUE_FOR_PERSON,
+            refusal_detail_short=(
+                f"{marked[0]} holds a mark, which stands for a value that is hidden from you. A hidden value cannot "
+                "be written or moved, so a new node cannot be given one: leave this step out, or tell the person it "
+                "needs their data's values."
+            ),
+        )
+
     # --- Refusal stage 1: Pydantic shape ---
     # manual_input has a columnar ``raw_data_format`` schema but LLMs
     # naturally emit row-oriented data and dict-of-types columns.
@@ -261,7 +395,8 @@ def _handle_add_node(
     if node_type == "manual_input":
         tool_args = _normalize_manual_input_args(tool_args)
     try:
-        settings = settings_cls.model_validate(tool_args)
+        # The node acts as the caller, whatever user its arguments name.
+        settings = settings_cls.model_validate({**tool_args, "user_id": user_id})
     except ValidationError as exc:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -272,6 +407,22 @@ def _handle_add_node(
             refusal_reason="settings_validation",
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
+
+    # An add applied at once never lands on a live node, whatever shape its id arrived in.
+    if mode == "apply" and flow.get_node(settings.node_id) is not None:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="self_loop_prevented",
+            refusal_detail=f"node_id {settings.node_id} is already on the canvas; leave node_id out of a new node.",
+        )
+
+    # A reader added by its table's id alone gets the table's names; nothing is refused here.
+    if node_type == "catalog_reader":
+        settings = node_policy.named_catalog_read(settings, user_id)
 
     # --- Refusal stage 1.5: upstream sink validation ---
     # The Tier-6 resolver fallback already filters sinks (see agents/planner/insertion.py).
@@ -414,6 +565,9 @@ def _handle_add_node(
             session_id=session_id,
             user_id=user_id,
             flow_id=flow.flow_id,
+            # a node added with no upstream may still be wired by a later step, so its inputs are not known yet
+            num_inputs=len(insertion_context.upstream_node_ids) or None,
+            inputs_hint=" A new node gets one input per id in `upstream_node_ids`, in that order.",
         )
         if polars_rejection is not None:
             return polars_rejection
@@ -423,6 +577,21 @@ def _handle_add_node(
     if insertion_context.right_input_node_id is not None and insertion_context.right_input_node_id not in upstream_ids:
         upstream_ids.append(insertion_context.right_input_node_id)
     upstream_schemas, warnings = _resolve_upstream_schemas(flow, upstream_ids, staged_schemas=extra_upstream_schemas)
+
+    formula_rejection = _validate_formula_entries_or_reject(
+        node_type=node_type,
+        settings=settings,
+        main_input_id=next(iter(insertion_context.upstream_node_ids), None),
+        upstream_schemas=upstream_schemas,
+        staged_ids=extra_upstream_schemas,
+        tool_name=tool_name,
+        redacted_args=redacted_args,
+        session_id=session_id,
+        user_id=user_id,
+        flow_id=flow.flow_id,
+    )
+    if formula_rejection is not None:
+        return formula_rejection
 
     # --- Refusal stage 3: column refs ---
     refs = collect_column_refs(node_type, settings)
@@ -455,6 +624,9 @@ def _handle_add_node(
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
         elif not upstream_schemas and insertion_context.upstream_node_ids:
             warnings.append("upstream schema unresolved — kernel dry-run skipped; output schema deferred until run")
+        elif node_type == "polars_code":
+            warnings.extend(_polars_code_column_warnings(node_type, code, upstream_ids, upstream_schemas))
+            warnings.append(COLUMNS_KNOWN_ONCE_RUN)
         elif not insertion_context.upstream_node_ids:
             warnings.append(f"dynamic node {node_type} has no upstream; output schema cannot be predicted")
         else:

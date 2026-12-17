@@ -89,6 +89,7 @@ class TestDatabaseReaderQueryAnnotation:
         flow = _mock_flow_with_db_reader(old_settings)
 
         new_settings_payload = old_settings.model_dump(mode="json")
+        new_settings_payload["cache_results"] = True
 
         result = _handle_update_node_settings(
             tool_name="flowfile.graph.update_node_settings",

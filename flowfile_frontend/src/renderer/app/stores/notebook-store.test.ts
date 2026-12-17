@@ -56,8 +56,8 @@ vi.mock("../api/flow.api", () => ({
 vi.mock("../api/node.api", () => ({
   NodeApi: { getTableExample: mocks.getTableExample },
 }));
-vi.mock("../features/ai/markdown", () => ({
-  sanitiseMarkdown: (s: string) => `<md>${s}</md>`,
+vi.mock("../lib/markdown", () => ({
+  renderPersonMarkdown: (s: string) => `<md>${s}</md>`,
 }));
 
 import {

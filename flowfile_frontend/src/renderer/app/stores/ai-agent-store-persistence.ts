@@ -19,22 +19,19 @@ import { scopedKey } from "../../config/basePath";
 import type { AgentDriftDetail } from "../api/ai.api";
 import type { AgentCompleteResult } from "../services/aiStreamClient";
 import type { AgentEvent, AgentStoreStatus } from "./ai-agent-store";
+import { DEFAULT_CONVERSATION_ID, type StorageOwner } from "./ai-store-persistence";
 
-/** Bare prefix — kept for legacy migration / clearing. Pre-flow-scoping
- *  the agent store wrote to this single key regardless of which flow
- *  was open, which leaked events across flows. The current scheme
- *  keys per-flow via :func:`agentPersistenceKey`. Existing entries
- *  at the bare key are ignored on load (drop-on-upgrade is
- *  acceptable since the data was already cross-leaking). */
-export const AGENT_PERSISTENCE_KEY = scopedKey("flowfile.ai.agent.v1");
+/** Versioned prefix for the conversation's agent events in sessionStorage. */
+export const AGENT_PERSISTENCE_KEY = scopedKey("flowfile.ai.agent.v2");
 
-/** Flow-scoped storage key for the AI agent store. Mirrors
- *  ``chatPersistenceKey`` in ``ai-store-persistence.ts`` so the
- *  agent's chat trail / events / status are isolated per flow the
- *  same way the chat store is. ``null`` flow_id (no flow loaded)
- *  maps to the ``"unscoped"`` bucket. */
-export const agentPersistenceKey = (flowId: number | null): string =>
-  `${AGENT_PERSISTENCE_KEY}.${flowId === null ? "unscoped" : flowId}`;
+/** Conversation-scoped storage key for the AI agent store, mirroring `chatPersistenceKey`. */
+export const agentPersistenceKey = (
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: string,
+): string =>
+  owner === undefined
+    ? `${AGENT_PERSISTENCE_KEY}.${conversationId}`
+    : `${AGENT_PERSISTENCE_KEY}.user.${encodeURIComponent(owner)}.${conversationId}`;
 
 export const MAX_PERSISTED_AGENT_EVENTS = 200;
 
@@ -45,6 +42,8 @@ export interface PersistedAgentState {
   driftDetail: AgentDriftDetail | null;
   lastResult: AgentCompleteResult | null;
   error: string | null;
+  /** The flow the current / most recent agent run worked on. */
+  runFlowId?: number | null;
 }
 
 const EMPTY_STATE: PersistedAgentState = {
@@ -54,6 +53,7 @@ const EMPTY_STATE: PersistedAgentState = {
   driftDetail: null,
   lastResult: null,
   error: null,
+  runFlowId: null,
 };
 
 interface StorageLike {
@@ -77,12 +77,14 @@ const VALID_STATUSES: ReadonlySet<AgentStoreStatus> = new Set([
   "running",
   "paused_drift",
   "paused_user_action",
+  "awaiting_user_input",
   "completed",
   "aborted",
   "failed",
 ]);
 
 const VALID_EVENT_KINDS: ReadonlySet<AgentEvent["kind"]> = new Set([
+  "started",
   "thinking",
   "tool_call_proposed",
   "tool_call_staged",
@@ -170,12 +172,20 @@ const normaliseStatus = (raw: unknown): AgentStoreStatus => {
 
 export const loadPersistedAgentState = (
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): PersistedAgentState => {
   const store = resolveStorage(storage);
-  if (!store) return { ...EMPTY_STATE, events: [] };
+  if (!store || owner === null) return { ...EMPTY_STATE, events: [] };
+  if (owner !== undefined) {
+    try {
+      store.removeItem(agentPersistenceKey(conversationId));
+    } catch {
+      // best effort
+    }
+  }
 
-  const key = agentPersistenceKey(flowId);
+  const key = agentPersistenceKey(conversationId, owner);
   let raw: string | null;
   try {
     raw = store.getItem(key);
@@ -212,16 +222,23 @@ export const loadPersistedAgentState = (
     driftDetail: sanitizeDriftDetail(payload.driftDetail),
     lastResult: sanitizeLastResult(payload.lastResult),
     error: typeof payload.error === "string" ? payload.error : null,
+    runFlowId:
+      typeof payload.runFlowId === "number" &&
+      Number.isInteger(payload.runFlowId) &&
+      payload.runFlowId > 0
+        ? payload.runFlowId
+        : null,
   };
 };
 
 export const persistAgentState = (
   state: PersistedAgentState,
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
 
   const trimmed: PersistedAgentState = {
     events: state.events.slice(-MAX_PERSISTED_AGENT_EVENTS),
@@ -230,6 +247,7 @@ export const persistAgentState = (
     driftDetail: state.driftDetail,
     lastResult: state.lastResult,
     error: state.error,
+    runFlowId: state.runFlowId ?? null,
   };
 
   let payload: string;
@@ -240,7 +258,7 @@ export const persistAgentState = (
   }
 
   try {
-    store.setItem(agentPersistenceKey(flowId), payload);
+    store.setItem(agentPersistenceKey(conversationId, owner), payload);
   } catch {
     // QuotaExceededError or storage disabled — fail silent.
   }
@@ -248,12 +266,13 @@ export const persistAgentState = (
 
 export const clearPersistedAgentState = (
   storage?: StorageLike | null,
-  flowId: number | null = null,
+  conversationId: string = DEFAULT_CONVERSATION_ID,
+  owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store) return;
+  if (!store || owner === null) return;
   try {
-    store.removeItem(agentPersistenceKey(flowId));
+    store.removeItem(agentPersistenceKey(conversationId, owner));
   } catch {
     // ignore
   }

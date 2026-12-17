@@ -126,6 +126,13 @@ class AuthService {
     return this.isDesktopMode.value;
   }
 
+  /** The signed-in user's name where this server signs people in; null on the desktop, before the
+   * server said which it is, and while no one is signed in. */
+  signedInUsername(): string | null {
+    if (this.isDesktopMode.value || !this.modeInitialized) return null;
+    return this.currentUsername.value;
+  }
+
   private clearStoredTokens(): void {
     const savedExpiration = localStorage.getItem(TOKEN_EXPIRATION);
     if (!savedExpiration || parseInt(savedExpiration, 10) <= Date.now()) {

@@ -65,6 +65,7 @@ from flowfile_core.flowfile.catalog_helpers import (
     FlowNameNamespaceCollision,
     FlowPathNamespaceCollision,
     auto_register_flow,
+    filed_outside_scratch_schemas,
     find_registration_by_name,
     find_registration_by_path,
     find_registration_by_registration_id,
@@ -143,7 +144,6 @@ from flowfile_core.routes._connection_sharing import (
     changed_target_fields,
     require_credentials_on_target_change,
 )
-from flowfile_core.routes.notebook import require_notebook_sync
 from flowfile_core.run_lock import get_flow_run_lock
 from flowfile_core.schemas import input_schema, output_model, schemas, transform_schema
 from flowfile_core.schemas.analysis_schemas import graphic_walker_schemas as gs_schemas
@@ -378,6 +378,9 @@ def create_directory(new_directory: input_schema.NewDirectory, current_user=Depe
 def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_current_active_user)) -> int:
     """Registers a new flow session with the application for the current user.
 
+    The settings ``/flow_settings`` keeps server-owned start from their defaults here, whatever was posted; only the
+    name, path and save location are taken (the paths checked on a server).
+
     Args:
         flow_data: The `FlowSettings` for the new flow.
 
@@ -385,6 +388,14 @@ def register_flow(flow_data: schemas.FlowSettings, current_user=Depends(get_curr
         The ID of the newly registered flow.
     """
     user_id = current_user.id if current_user else None
+    fields = schemas.FlowSettings.model_fields
+    flow_data = flow_data.model_copy(
+        update={
+            name: fields[name].get_default(call_default_factory=True)
+            for name in _SERVER_OWNED_FLOW_SETTINGS
+            if name not in ("name", "path", "save_location")
+        }
+    )
     if is_server_mode():
         for path in {flow_data.path, flow_data.save_location} - {None, ""}:
             workspace.checked_flow_path(path, user_id)
@@ -543,9 +554,13 @@ def _discard_relocated_scratch_file(previous_path: str | None, new_path: str) ->
     Saving a real catalog flow under a new name is a copy, so its original file and
     registration must survive. A scratch file is not worth keeping, but its
     auto-created registration is: it stays behind reporting ``file_exists=False``,
-    which is how stale references to the old path are recognised.
+    which is how stale references to the old path are recognised. A scratch file
+    whose registration was moved into a schema of its own is a filed flow's file
+    and is kept.
     """
     if not previous_path or previous_path == new_path or not _is_scratch_flow_path(previous_path):
+        return
+    if filed_outside_scratch_schemas(previous_path):
         return
     try:
         os.unlink(previous_path)
@@ -1518,7 +1533,7 @@ def _apply_operation(flow_id: int, operation: schemas.EditorOperation, current_u
     response_model=NotebookPushResponse,
 )
 def push_notebook(
-    request: NotebookPushRequest, http: Request, current_user=Depends(require_notebook_sync)
+    request: NotebookPushRequest, http: Request, current_user=Depends(get_current_active_user)
 ) -> NotebookPushResponse:
     """Push notebook cells onto the canvas: clean run, reconcile, and apply the ops as one transaction.
 

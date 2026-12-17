@@ -160,7 +160,7 @@
         </div>
 
         <div
-          v-if="cron.frequency === 'custom' && aiStore.hasConfiguredProvider"
+          v-if="cron.frequency === 'custom' && aiSettings.hasConfiguredProvider"
           class="cron-ai-row"
         >
           <el-input
@@ -184,6 +184,15 @@
           </el-button>
         </div>
 
+        <AiResultFrame
+          v-if="cron.frequency === 'custom' && aiAnswer && aiAnswer.expression === cron.expression"
+          state="done"
+          :record-id="aiAnswer.recordId"
+          :model="aiAnswer.model"
+          :sent="aiAnswer.sent"
+          testid="cron"
+        />
+        <AiNotSetUp v-if="cron.frequency === 'custom' && aiNotReady" compact />
         <div
           v-if="cron.frequency === 'custom'"
           class="hint-text"
@@ -385,10 +394,14 @@ import {
   localTimezone,
   parseCron,
 } from "./cron-builder";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useNotificationsStore } from "../../stores/notifications-store";
 import { channelTypeLabel } from "./catalog-formatters";
-import { AiDisabledError, generateCronExpression } from "../../api/ai.api";
+import { generateCronExpression } from "../../api/ai.api";
+import AiNotSetUp from "../../features/ai/frame/AiNotSetUp.vue";
+import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
+import type { Sent } from "../../features/ai/frame/sentLine";
+import { aiErrorText, aiNotSetUp } from "../../features/ai/frame/aiError";
 import { CatalogApi } from "../../api/catalog.api";
 import ScheduleBackendSelect from "./components/ScheduleBackendSelect.vue";
 
@@ -442,10 +455,18 @@ const notifyOnFailure = ref(false);
 const notifyChannelId = ref<number | null>(null);
 
 // AI "describe in words" → cron, shown only in Custom mode when a provider is configured.
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 const aiDescription = ref("");
 const aiGenerating = ref(false);
 const aiError = ref<string | null>(null);
+const aiNotReady = ref(false);
+// The last expression's record and model, for the frame under the field.
+const aiAnswer = ref<{
+  expression: string;
+  recordId: string | null;
+  model: { provider: string | null; model: string | null };
+  sent: Sent | null;
+} | null>(null);
 
 const form = ref<{
   registration_id: number | null;
@@ -575,7 +596,9 @@ watch(
     customCronChecking.value = false;
     aiDescription.value = "";
     aiError.value = null;
-    if (!aiStore.providers.length) void aiStore.loadProviders();
+    aiNotReady.value = false;
+    aiAnswer.value = null;
+    void aiSettings.ensureLoaded();
 
     if (isEdit.value && props.editSchedule) {
       // Edit: seed the builder from the existing schedule; preserve its stored timezone.
@@ -627,14 +650,16 @@ async function generateCron() {
   if (!description || aiGenerating.value) return;
   aiGenerating.value = true;
   aiError.value = null;
+  aiNotReady.value = false;
+  aiAnswer.value = null;
   try {
-    // Cron-from-text is a simple surface — resolveSurface routes it to the
-    // simple tier when the user has split models on, else the main selection.
-    const { provider, model } = aiStore.resolveSurface("cron");
+    // The Schedules model (Settings, AI), else the main pick; and the person's data switch.
+    const { provider, model, send_values } = aiSettings.requestFor("cron");
     const request = {
       description,
       provider: provider ?? undefined,
       model,
+      sendValues: send_values,
     };
     let resp = await generateCronExpression(request);
     // A cold first call can time out while the provider SDK imports; that attempt
@@ -650,11 +675,15 @@ async function generateCron() {
       return;
     }
     cron.value.expression = resp.cronExpression;
+    aiAnswer.value = {
+      expression: resp.cronExpression,
+      recordId: resp.recordId ?? null,
+      model: { provider, model },
+      sent: resp.sent ?? null,
+    };
   } catch (err) {
-    aiError.value =
-      err instanceof AiDisabledError
-        ? "AI is currently unavailable."
-        : "Couldn't reach the AI service — please try again.";
+    if (aiNotSetUp(err)) aiNotReady.value = true;
+    else aiError.value = aiErrorText(err, "Couldn't reach the AI service. Try again.");
   } finally {
     aiGenerating.value = false;
   }

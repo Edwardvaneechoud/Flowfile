@@ -32,10 +32,12 @@ free + the undo path explicitly visible at the planner layer.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from flowfile_core.ai import node_policy
 from flowfile_core.ai.feature_flag import send_data_allowed
 from flowfile_core.run_lock import get_flow_run_lock
 
@@ -119,7 +121,10 @@ async def observe_after_apply(flow: Any, node_id: int) -> ObservationResult:
         pass
 
     # explore_data always runs for real, so its panel has data by the time the LLM points the user at it.
-    if node_type == "explore_data" or execution_mode.lower() == "performance":
+    # Only a lineage of files and manual inputs is run; any other source is never fetched for a look.
+    if (node_type == "explore_data" or execution_mode.lower() == "performance") and node_policy.observable(
+        flow, node_id
+    ):
         return await _observe_performance(flow, node, node_id, node_type)
     return await _observe_development(node, node_id, node_type)
 
@@ -287,12 +292,17 @@ def _extract_sample_rows(node: Any) -> list[dict[str, Any]]:
     try:
         grid = getattr(node.results, "example_data_generator", None)
         if grid is not None:
-            return grid().slice(0, _MAX_SAMPLE_ROWS).to_pylist()
+            return _json_safe(grid().slice(0, _MAX_SAMPLE_ROWS).to_pylist())
         sample = registry.backend(ref.backend_id).sample(ref, _MAX_SAMPLE_ROWS)
-        return pl.read_ipc_stream(io.BytesIO(sample)).to_dicts()[:_MAX_SAMPLE_ROWS]
+        return _json_safe(pl.read_ipc_stream(io.BytesIO(sample)).to_dicts()[:_MAX_SAMPLE_ROWS])
     except Exception:
         logger.exception("observe_after_apply: sample-row read failed")
         return []
+
+
+def _json_safe(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows with every value JSON can't hold (dates, times, decimals, bytes) written as text."""
+    return json.loads(json.dumps(rows, default=str))
 
 
 def _dev_mode_sample_rows(node: Any) -> list[dict[str, Any]]:

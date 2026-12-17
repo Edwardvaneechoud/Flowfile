@@ -32,14 +32,18 @@ on its own — :func:`detect_env_fallback` exists so the
 
 from __future__ import annotations
 
+import logging
 import os
+from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
+from flowfile_core.ai import policy
 from flowfile_core.ai.credentials import (
     decode_models,
     decrypt_api_key,
     get_provider_credential,
+    server_credential,
 )
 from flowfile_core.ai.providers import (
     LOCAL_PROVIDER_ID,
@@ -48,6 +52,11 @@ from flowfile_core.ai.providers import (
     Provider,
     provider_factory,
 )
+from flowfile_core.auth.sharing import sharing_enabled
+from flowfile_core.database import models as db_models
+from shared import server_extension
+
+logger = logging.getLogger(__name__)
 
 # Per-provider env-var names that ``litellm`` reads when no api_key is passed.
 # Ollama is always considered "available" (no key required) — surface it as
@@ -62,16 +71,25 @@ _PROVIDER_ENV_VARS: dict[str, tuple[str, ...]] = {
     "ollama": (),  # no key required; falls into ``unconfigured`` until row saved.
 }
 
+_ADMIN_SETS_ADDRESS = "On a shared server only an administrator sets a provider's address."
+
 
 class ProviderNotConfiguredError(RuntimeError):
-    """Raised when no credential row exists and no env-var fallback is available."""
+    """Raised when no credential row exists and no env-var fallback is available.
 
-    def __init__(self, provider: str) -> None:
+    Also raised, with its own ``message`` (kept as ``.message``), for a stored ``api_base`` this server will not use.
+    """
+
+    def __init__(self, provider: str, message: str | None = None) -> None:
         super().__init__(
-            f"Provider {provider!r} is not configured. Save an API key via "
-            f"POST /ai/providers/{provider} or set the appropriate env var."
+            message
+            or (
+                f"Provider {provider!r} is not configured. Save an API key via "
+                f"POST /ai/providers/{provider} or set the appropriate env var."
+            )
         )
         self.provider = provider
+        self.message = message
 
 
 def detect_env_fallback(provider: str) -> bool:
@@ -83,6 +101,67 @@ def detect_env_fallback(provider: str) -> bool:
     """
     env_vars = _PROVIDER_ENV_VARS.get(provider, ())
     return any(os.environ.get(name) for name in env_vars)
+
+
+@dataclass(frozen=True)
+class ServerProvider:
+    """A provider as a server offers it to everyone on it: the key its administrator saved for everyone, or the one
+    its extension answers. Never stored when it comes from the extension, and its key is out of ``repr``."""
+
+    api_key: str | None = field(default=None, repr=False)
+    api_base: str | None = None
+    default_model: str | None = None
+    models: list[str] = field(default_factory=list)
+
+
+def server_provider(db: Session, provider: str, *, with_key: bool = True) -> ServerProvider | None:
+    """The provider this server offers everyone, or ``None``: what its extension answers (``ai_provider``), else the
+    row an administrator saved for everyone. ``None`` where sharing is off. ``with_key=False`` leaves a saved row's
+    key unopened, for a caller that only says what is offered."""
+    if not sharing_enabled():
+        return None
+    answered = server_extension.call("ai_provider", provider)
+    if isinstance(answered, dict):
+        models = answered.get("models")
+        return ServerProvider(
+            api_key=answered.get("api_key") or None,
+            api_base=answered.get("api_base") or None,
+            default_model=answered.get("default_model") or None,
+            models=[str(m) for m in models] if isinstance(models, list) else [],
+        )
+    if answered is not None:
+        logger.error("The server extension's provider %s is not a mapping; it is not offered", provider)
+        return None
+    row = server_credential(db, provider)
+    if row is None:
+        return None
+    return ServerProvider(
+        api_key=decrypt_api_key(db, row) if with_key else None,
+        api_base=row.api_base,
+        default_model=row.default_model,
+        models=decode_models(row) or [],
+    )
+
+
+def offered_by_server(db: Session, provider: str) -> bool:
+    """Whether this server offers ``provider`` to everyone on it, told without opening its key."""
+    if not sharing_enabled():
+        return False
+    if server_extension.defines("ai_provider") and server_extension.call("ai_provider", provider) is not None:
+        return True
+    return server_credential(db, provider) is not None
+
+
+def uses_own(cred: db_models.AiProviderCredential | None, provider: str) -> bool:
+    """Whether a person's own row is what answers: one with a key, or any row for Ollama."""
+    return cred is not None and (cred.api_key_secret_id is not None or provider == "ollama")
+
+
+def own_credential(db: Session, user_id: int, provider: str) -> db_models.AiProviderCredential | None:
+    """The person's own row, or ``None`` where the server's policy leaves personal keys unused."""
+    if not policy.personal_keys(db.get(db_models.User, user_id), db):
+        return None
+    return get_provider_credential(db, user_id, provider)
 
 
 def get_configured_provider(
@@ -104,6 +183,15 @@ def get_configured_provider(
     Raises :class:`ProviderNotConfiguredError` only when the provider is
     completely unset — no row, no env var, and not Ollama. The vast
     majority of well-configured calls return cleanly without ever raising.
+    Where sharing is on it also raises for a stored ``api_base`` whose owner
+    is not an administrator, before the key is decrypted, and for a caller who
+    is not one when no address is stored and the class default would be used
+    (Ollama's, on the server itself).
+
+    Where sharing is on, a person whose own row does not answer (no row, a row
+    without a key, or personal keys left unused by the server's policy) is
+    answered through the provider the server offers everyone
+    (:func:`server_provider`), whole: its key, its address and its models.
     """
     # Local pseudo-provider: no BYOK row, no key, no env var. The base URL is
     # the live llama-server port, resolved lazily inside ``LocalProvider.stream``
@@ -112,32 +200,51 @@ def get_configured_provider(
     if provider == LOCAL_PROVIDER_ID:
         return LocalProvider(model=model)
 
-    cred = get_provider_credential(db, user_id, provider)
+    cred = own_credential(db, user_id, provider)
+    served = None if uses_own(cred, provider) else server_provider(db, provider)
 
     api_key: str | None = None
     api_base: str | None = None
     resolved_model = model
+    default_model: str | None = None
+    curated: list[str] = []
 
     cls = PROVIDERS.get(provider)
 
-    if cred is not None:
-        api_key = decrypt_api_key(db, cred)
-        api_base = cred.api_base
-        if resolved_model is None and cred.default_model is not None:
-            resolved_model = cred.default_model
+    if served is not None:
+        # the server's provider answers whole: its key, its address and its models
+        cred = None
+        api_key, api_base = served.api_key, served.api_base
+        default_model, curated = served.default_model, served.models
+    else:
+        stored_base = cred.api_base if cred is not None else None
+        if not stored_base and cls is not None and cls.default_api_base and sharing_enabled():
+            caller = db.get(db_models.User, user_id)
+            if caller is None or not caller.is_admin:
+                raise ProviderNotConfiguredError(provider, _ADMIN_SETS_ADDRESS)
 
-        if resolved_model is None:
-            curated = decode_models(cred)
-            if curated:
-                surface_route = cls.surface_models.get(surface) if (cls is not None and surface is not None) else None
-                if surface_route is not None and surface_route in curated:
-                    resolved_model = surface_route
-                else:
-                    resolved_model = curated[0]
+        if cred is not None:
+            if cred.api_base and sharing_enabled():
+                owner = db.get(db_models.User, cred.user_id)
+                if owner is None or not owner.is_admin:
+                    raise ProviderNotConfiguredError(
+                        provider,
+                        f"{_ADMIN_SETS_ADDRESS} Delete {provider} in AI settings and add it again without an address.",
+                    )
+            api_key = decrypt_api_key(db, cred)
+            api_base = cred.api_base
+            default_model = cred.default_model
+            curated = decode_models(cred) or []
+
+    if resolved_model is None and default_model is not None:
+        resolved_model = default_model
+    if resolved_model is None and curated:
+        surface_route = cls.surface_models.get(surface) if (cls is not None and surface is not None) else None
+        resolved_model = surface_route if surface_route is not None and surface_route in curated else curated[0]
 
     has_env_fallback = detect_env_fallback(provider)
     has_default_base = cls is not None and cls.default_api_base is not None
-    if cred is None and not has_env_fallback and not has_default_base and provider != "ollama":
+    if cred is None and served is None and not has_env_fallback and not has_default_base and provider != "ollama":
         raise ProviderNotConfiguredError(provider)
 
     # When ``resolved_model`` is set we pass it explicitly; otherwise let
@@ -155,6 +262,11 @@ def get_configured_provider(
 
 __all__ = [
     "ProviderNotConfiguredError",
+    "ServerProvider",
     "detect_env_fallback",
     "get_configured_provider",
+    "offered_by_server",
+    "own_credential",
+    "server_provider",
+    "uses_own",
 ]

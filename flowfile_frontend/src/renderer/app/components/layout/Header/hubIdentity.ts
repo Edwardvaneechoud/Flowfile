@@ -45,3 +45,23 @@ export function hubIdentityTitle(identity: HubIdentity): string {
     : `Connected to ${identity.where}`;
   return `${signedIn}. Open the hub.`;
 }
+
+export interface EditingPill {
+  /** The branch, or the server's word for the hub's live flows. */
+  label: string;
+  kind: "branch" | "live";
+  /** The pill's tooltip: what saving here changes. */
+  title: string;
+}
+
+/** What the editor works on, on a server joined to a hub: nothing when the server does not say. */
+export function editingPill(connection: HubConnection | null): EditingPill | null {
+  const label = connection?.editing;
+  const kind = connection?.editing_kind;
+  if (!connection?.joined || !label || !kind) return null;
+  const title =
+    kind === "branch"
+      ? `You are working on branch ${label}. What you save here reaches the live flows once the branch is merged.`
+      : "You are working on the live flows. What you save here is what runs.";
+  return { label, kind, title };
+}

@@ -33,16 +33,18 @@ Lazy-litellm contract preserved: this module does **not** import
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import re
 import time
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from flowfile_core.ai.call import ModelUnavailable, ask_json
+from flowfile_core.ai.context.page import PAGE_WORDS
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
+from flowfile_core.ai.providers.local import is_on_device
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ _FAST_PATH_IMPERATIVES: frozenset[str] = frozenset({
     "yes", "yes please", "yes do it",
     "go", "go ahead", "execute",
     "make it so", "make it happen", "run it",
+    "fix it", "fix this", "fix that", "fix this issue", "fix the issue", "fix the error",
+    "apply the fix", "implement the fix",
 })
 
 
@@ -68,6 +72,11 @@ _BUILD_SHAPE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bsay ['\"]?do it['\"]?\b", re.IGNORECASE),
     re.compile(r"\bsay ['\"]?implement['\"]?\b", re.IGNORECASE),
     re.compile(r"\bswitch to agent mode\b", re.IGNORECASE),
+    # an explanation of a failed step that names its fix: "use to_integer instead", a line of Polars code
+    re.compile(r"\buse\b[^.\n]{0,80}\binstead\b", re.IGNORECASE),
+    re.compile(r"\binstead,? use\b", re.IGNORECASE),
+    re.compile(r"\boutput_df\s*="),
+    re.compile(r"\b(?:replace|change|rewrite) (?:it|this|that|the \w+(?: \w+)?) (?:with|to)\b", re.IGNORECASE),
 )
 
 
@@ -97,17 +106,29 @@ def _regex_fast_path_classify(
         return None
     if not any(p.search(last_assistant) for p in _BUILD_SHAPE_PATTERNS):
         return None
+    # a bare confirmation has no subject of its own: it builds what the reply offered
     return IntentClassification(
         kind="build",
         confidence=0.95,
         reason=f"regex fast-path: imperative {normalized!r} after build-shaped assistant turn",
+        follow=True,
     )
 
 
 SURFACE: str = "intent_classifier"
 
 
-DEFAULT_TIMEOUT_SECONDS: float = 5.0
+DEFAULT_TIMEOUT_SECONDS: float = 10.0
+
+
+ON_DEVICE_TIMEOUT_SECONDS: float = 30.0
+
+
+COLD_START_TIMEOUT_SECONDS: float = 20.0
+
+
+# the providers whose call has answered once in this process
+_answered: set[str] = set()
 
 
 DEFAULT_MAX_TOKENS: int = 96
@@ -122,9 +143,9 @@ DEFAULT_HISTORY_TURNS: int = 4
 DEFAULT_HISTORY_CHARS_PER_TURN: int = 1_000
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous")
-ClassifiedKind = Literal["build", "chat", "ambiguous"]
-RouteVerdict = Literal["chat", "agent"]
+_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard"]
+RouteVerdict = Literal["chat", "agent", "ask"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -136,11 +157,20 @@ class IntentClassification:
     one-sentence rationale that ends up in the frontend promotion banner
     ("Switched to Agent mode — *<reason>*. Click here to keep this as
     chat instead.") so users can see *why* their message was routed.
+    ``follow`` is true for a ``data`` message that changes the data answer just given, or that asks again, or
+    only makes sense with, a data question the app could not answer, or that, right after a written reply about
+    particular tables, asks to see what that reply described or only makes sense with that conversation; and, with
+    no flow open, for a ``build`` request to build what the conversation described rather than something it says
+    itself. The regex fast path's ``build`` always has it, since a bare confirmation has no subject of its own; the
+    route keeps it only with an ``ask`` verdict.
+    ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
     kind: ClassifiedKind
     confidence: float
     reason: str
+    follow: bool = False
+    profile: bool = False
 
 
 _LLM_SYSTEM_PROMPT = (
@@ -170,7 +200,12 @@ _LLM_SYSTEM_PROMPT = (
     "help, or any other read-only answer. Questions starting with 'how', "
     "'what', 'why', 'is', 'does' are typically chat.\n"
     "- 'ambiguous' — the message could go either way and there isn't enough "
-    "context to choose.\n\n"
+    "context to choose.\n"
+    "- 'data' — the user wants a number, a list or rows worked out from a "
+    "catalog table or a file: 'how much did we sell last year?', 'which "
+    "customers ordered the most?', 'how many orders per region?'. The DATA "
+    "RULE at the end decides this kind, and it wins over the 'chat' line "
+    "above.\n\n"
     "Conversation context is decisive ONLY for the bare-confirmation case "
     "(pattern 2 above). A short message like 'yes please', 'go ahead', "
     "'apply', or 'can you implement?' (no target of its own) is build "
@@ -221,8 +256,648 @@ _LLM_SYSTEM_PROMPT = (
     '"confidence": <float in [0, 1]>, '
     '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
     "No prose outside the JSON. Be conservative — when truly unsure, prefer "
-    "'chat' or 'ambiguous'."
+    "'chat' or 'ambiguous'.\n\n"
+    "DATA RULE. This rule wins over the line above that says questions "
+    "starting with 'how', 'what', 'why', 'is', 'does' are typically chat, and "
+    "over 'any other read-only answer'. Return 'data' when the answer the user "
+    "wants is a number, a list or rows worked out from a catalog table or a "
+    "file: a total, a count, an average, a top 10, the rows that match. A "
+    "question that starts with 'how much', 'how many', 'what', 'which' or "
+    "'who' is still data when that is the answer it wants. It is data with or "
+    "without a table in the context: when none is there, one can be found.\n"
+    "These stay 'chat', also when a table is in the context:\n"
+    "  - a question about the open flow: its nodes, their settings, their "
+    "columns or their output ('what does the filter node do?', 'why is node "
+    "3 empty?').\n"
+    "  - a 'how do I' question about Flowfile ('how do I add a filter?', 'how "
+    "do I join two tables?').\n"
+    "  - a question about what a column or a table means, with no number, "
+    "list or rows wanted.\n\n"
+    "Add \"follow\" to every reply. It is true only with 'data', when the "
+    "message only makes sense as a change to the data answer just given, such "
+    "as 'and by region?', 'only for 2024' or 'now per month'. A question that "
+    "stands on its own is \"follow\": false, also right after a data "
+    "answer.\n\n"
+    "\"follow\" is also true with 'data' right after the app's line that the data question before it could not "
+    "be answered ('I could not answer that from the data.' or 'I could not show what the data holds.'), when the "
+    "message asks for that question again or only makes sense together with it: that question is then asked "
+    "again, with the message. A new question that stands on its own is still "
+    '"follow": false there, and a '
+    "'how do I' question is still 'chat'.\n\n"
+    "A context line may come at the very end of these instructions. It says "
+    "whether a flow is open and how many tables are in the chat's context. It "
+    "never names a table or a column.\n\n"
+    "Data examples:\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"asks for a number worked out from a table\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"which customers ordered the most in March?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
+    "   \"reason\": \"asks for rows worked out from the data; a table can be found\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"what columns does the group_by node output?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"asks about a node of the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"how do I add a filter in Flowfile?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false,\n"
+    "   \"reason\": \"a how-do-I question about Flowfile, not about the data\"}\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\" "
+    "(an earlier answer may be left out)\n"
+    "user: \"and by region?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true,\n"
+    "   \"reason\": \"changes the data answer just given: the same total split by region\"}\n\n"
+    "user: \"How much sales did we make last year?\"\n"
+    "A: \"Total sales in 2025 were 1,204,330, read from sales.orders.\"\n"
+    "user: \"how many customers do we have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false,\n"
+    "   \"reason\": \"a new question for the data, not a change to the last answer\"}\n\n"
+    'user: "Which product sold best in May?"\n'
+    'A: "I could not answer that from the data."\n'
+    'user: "could you have another go?"\n'
+    '→ {"kind": "data", "confidence": 0.85, "follow": true,\n'
+    '   "reason": "asks for the data question before it again, which could not be answered"}\n\n'
+    "The full reply shape is: "
+    '{"kind": "build" | "chat" | "ambiguous" | "data", '
+    '"confidence": <float in [0, 1]>, '
+    '"follow": <true | false>, '
+    '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
+    "No prose outside the JSON.\n\n"
+    "PAGE LINE. A page line may come last, after the context line. It says "
+    "which page of Flowfile the person is on (the catalog, the Designer, a "
+    "dashboard, the home page) and how many things of each kind are in view "
+    "there: catalog tables, catalogs or schemas, registered flows, schedules, "
+    "models, dashboards. It never names one. The same words can mean "
+    "something else on another page: read 'this', 'it' and 'here' as what is "
+    "in view. The chat reads what is in view, so a question about a "
+    "dashboard, a schedule, a registered flow, a model or a schema in view "
+    "(what it shows, when it runs, how its last run ended, which tables it "
+    "holds) is 'chat'. A number, a list or rows worked out from a table is "
+    "still 'data'.\n\n"
+    "PROFILE RULE. Add \"profile\" to every reply. It is true only with "
+    "'data', when the message asks what a catalog table or a file in view "
+    "holds as a whole: 'whats in this table', 'describe this table', "
+    "'describe this file', 'profile it', 'wat zit er in deze tabel', 'what "
+    "does this data look like'. A question about what a table in view is, "
+    "what it is for or what it means is not a profile: it stays 'chat', as "
+    "the line above says, because the chat reads the table in view, its "
+    "description and its columns, and answers it ('what is this?', 'what is "
+    "this table for?', 'what does the status column mean?'). "
+    "It stays 'chat' when it is about one column's "
+    "meaning, or about what to do with the table (share it, rename it, export "
+    "it, who can see it), and when nothing is in the chat's context and no "
+    "table is in view. A question for a number, a list or rows is "
+    "\"profile\": false.\n\n"
+    "BARE ORDER RULE. With a flow open, a bare order that names a step on "
+    "the data (filter, sort, group, join, rename, drop or add a column, "
+    "remove duplicates), in any language, is 'build', also without 'add' or "
+    "a node named: 'filter op 2024', 'sorteer op datum', 'nach Region "
+    "gruppieren', 'drop the email column'. Right after a data answer, when "
+    "it changes that answer, it is 'data' with \"follow\": true instead. With "
+    "no flow open there is no flow to change: on a page with a table in view "
+    "the order asks for those rows, 'data'.\n\n"
+    "Page examples:\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"whats in this table\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks what the table in view holds as a whole\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"wat zit er in deze tabel?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks, in Dutch, what the table in view holds\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the table in view; the chat reads its description and columns\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what is this table for?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what the table in view is for, which its description answers; no rows wanted\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"what does the status column mean?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what one column of the table in view means\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"describe this table\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": true,\n"
+    "   \"reason\": \"asks what the table in view holds as a whole\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the dashboard in view; the chat reads its charts and the tables they read\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what is this?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'this' is the open flow or its selected node\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"why is this empty?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks why a node of the open flow has no output\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"why is this empty?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks why a chart of the dashboard in view shows nothing\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 schedule)\n"
+    "user: \"show me the last runs\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the runs of the schedule in view, which the chat reads; not rows of a table\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 schedule)\n"
+    "user: \"show me the latest\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the latest runs of the schedule in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"show me the latest\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the newest rows of the table in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"how many are there?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"counts the tables of the schema in view, which the chat reads\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"how many are there?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"counts the rows of the table in view\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"what was the revenue last month?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a number worked out from a table; one near the dashboard can be found\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"filter op 2024\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order, in Dutch, to filter the data of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"sorteer op datum\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order, in Dutch, to sort the data of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"drop the email column\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order to change the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 1)\n"
+    "user: \"orders per region last year\"\n"
+    "A: \"I answered that from the data.\"\n"
+    "user: \"sorteer op aantal\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"changes the data answer just given: the same rows sorted\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "(page: the catalog; in view: 1 catalog table)\n"
+    "user: \"filter op 2024\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"no flow to change; asks for the 2024 rows of the table in view\"}\n\n"
+    "The full reply shape, with profile, is: "
+    '{"kind": "build" | "chat" | "ambiguous" | "data", '
+    '"confidence": <float in [0, 1]>, '
+    '"follow": <true | false>, '
+    '"profile": <true | false>, '
+    '"reason": "<one-sentence rationale, plain text, no quoting issues>"}\n'
+    "No prose outside the JSON.\n\n"
+    "SELECTED NODES. In the Designer the page line may also say how many "
+    "nodes of the open flow are selected, as in '(page: the Designer, 2 nodes "
+    "selected; in view: no catalog item)'. It never names one. 'this', 'it' "
+    "and 'these' then mean the selected nodes: a question about them, their "
+    "settings, their columns or their output is 'chat', and an order for them "
+    "is 'build'. A number, a list or rows worked out from the data is still "
+    "'data'.\n\n"
+    "RESULT PHRASE RULE. In the Designer with a flow open, a short phrase "
+    "that only names a result (a total, a count, a top 10, a list) and gives "
+    "no order to change the flow is 'data': 'top 10 customers', 'total per "
+    "region', 'omzet per maand'. It is answered from the tables the flow "
+    "reads, so it is 'data' also when no table is in the chat's context. An "
+    "order for the flow stays 'build': it names a step to add or change ('add "
+    "total per region', 'filter op 2024', 'sorteer op datum'), or tells the "
+    "flow to keep or reshape its rows ('keep only the orders from 2024', 'make "
+    "it the top 5'). Right after the assistant changed the flow, a short "
+    "message that changes that step again is 'build'; right after a data "
+    "answer, one that changes it is 'data' with \"follow\": true.\n\n"
+    "SCHEMA PAGE RULE. On the catalog with a catalog or schema in view, a "
+    "question for a number, a list or rows worked out from the data ('totaal "
+    "per regio', 'revenue per month', 'top 10 customers') is 'data': a table "
+    "in that schema can be found. Only a question about the schema itself, "
+    "such as which tables it holds or how many, stays 'chat'.\n\n"
+    "Examples for these rules:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"top 10 customers\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names a result and gives no order; answered from the tables the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"omzet per maand\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names a result, in Dutch: revenue per month, from the tables the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"add total per region\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order to add a step to the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "user: \"what does this do?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks about the selected node of the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 2 nodes selected; in view: no catalog item)\n"
+    "user: \"join these on customer_id\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order for the two selected nodes of the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"totaal per regio\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a total per region, in Dutch, worked out from a table in the schema in view\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "FLOW CHANGE RULE. With a flow open, a message that says what the flow, its output or one of its "
+    "steps should hold, keep or leave out is 'build', also with no order verb and no step named: 'it "
+    "should be EUR not USD', 'we don't need the amount column', 'the output should have one row per "
+    "currency', 'EUR as well'. It tells the flow to keep or reshape its rows, as the RESULT PHRASE RULE "
+    "says. A short correction right after the assistant described the open flow or one of its steps is "
+    "'build' too: it changes that step. Right after a data answer, a message that changes that answer "
+    "stays 'data' with \"follow\": true.\n\n"
+    "FLOW VALUES RULE. This rule wins over the line in the DATA RULE that keeps a question about the "
+    "open flow's columns or output 'chat'. With a flow open, a question whose answer is in the values of "
+    "the data is 'data': how many rows, how many or which values a column holds, a total, an average, "
+    "the latest date, whether a column has empty values. It is 'data' also when it says 'the input', "
+    "'the output' or 'this data', or names a step: steps that work it out can be added to the flow. A "
+    "question about what the steps are or do, their settings, which columns a step makes, which step "
+    "reads a table, or why a step failed or is empty, stays 'chat'.\n\n"
+    "TEXT RULE. A request for code, a formula, SQL, a regular expression or an explanation to read or "
+    "copy is 'chat', also with a flow open and also when it says 'here' or 'add': 'write the python code "
+    "I can copy paste', 'what would the SQL look like', 'give me the formula'. The person wants words to "
+    "read, not a change to the flow.\n\n"
+    "Examples for these three rules:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"it should be 2025, not 2024\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the open flow should keep: a change to its step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"we don't need the notes column\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the output should leave out\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"GBP too\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.8, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"says what the open flow should also keep\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "user: \"What does this flow do?\"\n"
+    "A: \"It reads the orders table and keeps the rows where region is EU.\"\n"
+    "user: \"no, all regions\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"corrects the step the assistant just described\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"how many rows are in the source?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a count of rows in the data the flow reads\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which regions are in the output?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the values a column holds in the flow's data\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which step drops the empty rows?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks what a step of the open flow does\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"write the SQL here so I can paste it in my database tool\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks for code to copy, not a change to the flow\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "STEP ORDER RULE. This rule wins over the TEXT RULE. With a flow open, an order to add, insert, put in, "
+    "use or apply a step, a node or a kind of step is 'build', also when the kind of step has 'code', "
+    "'formula' or 'SQL' in its name and also right after the assistant showed that code or described that "
+    "step: 'add the polars code', 'add the polars code step', 'use the formula node', 'do it with a polars "
+    "code block', 'add that step', 'put that in the flow', 'apply it'. Polars code, Formula, SQL query and "
+    "Python script are kinds of step in a flow, so the person wants the step added to the flow, not words to "
+    "read. The TEXT RULE keeps a message that asks to see, write, show, explain or copy the code, the "
+    "formula or the SQL.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"Convert the date column to a real date\"\n"
+    "A: \"I staged a Polars code step that parses Date with the %m/%d/%Y format.\"\n"
+    "user: \"Add the polars code\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders a Polars code step added to the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "user: \"Use the polars formula tool\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders the change made with a named kind of step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"show me the polars code for that\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to see code, not to add a step\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "STEPS RULE. This rule is only for a question, never for an order to change the flow, and only when "
+    "the context line says that steps cannot be added to the flow here: then a question that names one "
+    "step or the flow's output or result and asks what that step or the flow produces (a count, a total "
+    "or the values of that result) is 'chat', because the chat names the step that would work it out, "
+    "while a question that names no step and no output or result, or that names the input, the source "
+    "table or the data the flow reads, stays 'data'; when the context line says nothing about steps, or "
+    "says that steps can be added, every rule above holds exactly as written."
+    "\n\n"
+    "CATALOG RULE. This rule wins over the DATA RULE's \"a list\", over \"schema info\" in the 'chat' line and over "
+    "the "
+    "SCHEMA PAGE RULE, except where it says below. Return 'catalog' when the person asks which data there is: which "
+    "tables, datasets or data sources exist, what data there is about a subject, whether there is data on something, "
+    "where some data is kept, or which table to use for something, in any language. The answer names the tables that "
+    "fit and what each holds, which the chat reads from the catalog; nothing is worked out from the data, so 'catalog' "
+    "never starts the agent or an answer card. It is 'catalog' with or without a flow open and on any page.\n"
+    "These stay as the rules above say:\n"
+    "  - a question for a number, a list of values or rows worked out from the data is 'data', also when it names the\n"
+    "    data it is about ('how many invoices are there?', 'which suppliers deliver late?').\n"
+    "  - a message that asks which data there is and also asks for such a number or rows is 'data'.\n"
+    "  - a question about the open flow, its steps or the tables it reads is 'chat'.\n"
+    "  - a message that points at tables the conversation already named, such as 'how do those sources align?' or "
+    "'what do these tables have in common?', is not 'catalog' on any page, also when it asks how they relate, join or "
+    "differ: it is 'chat', or 'data' when it needs the values. An order to build something from them, such as "
+    "'join those two tables into one' or 'make a flow that merges these', is never 'catalog' either: it is 'build' "
+    "with \"follow\": true, also with no flow open, when the reply only named the tables and when the order says what "
+    "to build, since 'them', 'those' and 'these' name no table and the tables come from the conversation.\n"
+    "  - a question for the other tables or data that a table of the open flow, a selected step or the conversation "
+    "relates to, links to, joins with or goes with ('how does it relate to other data?', 'what other tables go with "
+    "this?', 'what can I join this with?') is 'catalog', with or without a flow open and with a node selected: it "
+    "asks for data beyond the tables already named, which the catalog lists. It wins over the line above about the "
+    "tables the open flow reads and over the SELECTED NODES rule. How the named tables relate to each other stays as "
+    "the line above says, and a question about which steps of the flow a step is wired to stays 'chat'.\n"
+    "  - on the catalog with a catalog or schema in view, a question about that schema itself that says 'this', "
+    "'it' or\n"
+    "    'here' ('which tables does it hold?', 'how many are there?') is 'chat'. Without 'this', 'it' or 'here' it is "
+    "'catalog' there too.\n"
+    "  - a question about a table in view ('what is this table for?', 'whats in this table') follows the PROFILE "
+    "RULE.\n"
+    "  - a question whether a table the person names by its name exists, is known or what it is, where the "
+    "conversation has not described that table and it is not in view ('do you know this one? "
+    "Samples.sales.returns', 'is there a table called returns?', 'what is the top_customers table?'), is 'catalog', "
+    "also right after a reply about other tables and with a flow open: the catalog names every table, virtual ones "
+    "included. A question for its numbers or rows stays 'data'.\n"
+    "  - a question about the flows saved in the catalog is 'catalog', since the catalog lists the registered flows "
+    "with the tables each reads and writes: which flows, workflows or pipelines there are or are available ('what "
+    "workflows are available?', 'which flows do we have?'), which flow writes or reads a table, or what a saved flow "
+    "the person names does ('what does the liquor sales flow do?'), with or without a flow open. With a flow open, a "
+    "question that says 'this flow' or 'the flow' and names none, or asks about its steps, stays 'chat', and an order "
+    "to build, run or change a flow is never 'catalog'.\n"
+    "\"follow\" and \"profile\" are false with 'catalog'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what data do we have on invoices?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which data there is about invoices; the catalog lists the tables\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"which data sources can I use?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which data sources exist, not about the open flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"welke tabellen hebben we over voorraad?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks, in Dutch, which tables hold stock data\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"what supplier data do we have and how many suppliers are there?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"also asks for a count worked out from the data\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "user: \"what else could this be combined with?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which other tables go with the data of the flow; the catalog lists them\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"what workflows are available?\"\n"
+    "→ {\"kind\": \"catalog\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks which saved flows there are; the catalog lists them\"}\n\n"
+    "DASHBOARD RULE. Flowfile has an AI dashboard builder. Return 'dashboard' when the person asks for a dashboard "
+    "to be made, asks for ideas or a prompt for a dashboard, or asks whether or how one can be made, with or without "
+    "AI, in any language, with or without a flow open and on any page. It wins over the 'how do I' line, the TEXT "
+    "RULE, and the BARE ORDER, RESULT PHRASE and FLOW CHANGE rules: a dashboard is not a step of the flow. One chart, "
+    "one number or rows, also for a dashboard, stay 'data'; a question about a dashboard in view stays 'chat'; an "
+    "order to change the open flow stays 'build'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"could the assistant put together a dashboard of our stock levels?\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks whether a dashboard can be made\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 1)\n"
+    "user: \"can you write a prompt first for a good dashboard about this data?\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to draft a prompt for a dashboard\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"maak een dashboard met de omzet per maand\"\n"
+    "→ {\"kind\": \"dashboard\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order, in Dutch, for a dashboard\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"plot weekly sales as a line chart\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"one chart, not a dashboard\"}\n\n"
+    "SELECTED STEP RULE. It wins over the SELECTED NODES line on the selected nodes' output. With a node selected "
+    "and the context line saying that steps can be added, a question about what 'this step' puts out (its rows, a "
+    "total, the values left) is 'data', though it names a step. Where steps cannot be "
+    "added, a question about a step ('this step' too) or the output is 'chat'; one naming neither, or the input, stays "
+    "'data'. A rejected change is no data answer and asks for no written one, so a question right after it is no "
+    "follow-up.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "A: \"I staged a change to the flow.\"\n"
+    "user: \"[Rejected]\"\n"
+    "user: \"how many orders does this step keep?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a count of the selected step's output\"}\n\n"
+    "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
+    "| \"catalog\" | \"dashboard\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, \"profile\": <true "
+    "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
+    "No prose outside the JSON."
+    "\n\n"
+    "CONVERSATION RULE. The earlier turns come before the message. A written reply of the assistant may be left "
+    "out; the person's earlier messages then say what the conversation was about. These lines are for the message "
+    "right after a written reply (not one of the app's lines) that named or described particular tables, or described "
+    "what to do with them (such as how to join, filter or add them up):\n"
+    "  (a) With no flow open, a short message that asks to see, show, run or try what that reply described doing "
+    "with the data ('can you show this?', 'run it for me', 'show me') is 'data' with \"follow\": true: the tables "
+    "of that reply are read again. It wins over the PAGE LINE's reading of 'this' as what is in view.\n"
+    "  (b) \"follow\" is also true with 'data' when the message is a question for a number, a list or rows that "
+    "points back at the table(s) the reply just named or described, or only makes sense with that conversation "
+    "('how many rows does this table have?', 'show me the top 10 from it', 'how many records join' after a reply on "
+    "joining two tables), also when no table is in view on the page. A new question that stands on its own stays "
+    "\"follow\": false there.\n"
+    "  (c) With no flow open, a request to build, implement or do what the reply described ('implement it in a "
+    "flow', 'you do it', 'do it', 'build it'), to add or use the table the conversation was about in a flow ('add "
+    "this table to a flow', 'put it in a flow'), or to clean, fix, convert, prepare or transform the data the "
+    "conversation was about ('I think we first have to clean the data, can you do this?', 'can you fix these issues "
+    "(date is not a date)?', 'clean this table for me', 'parse Date and Sale into proper types'), is 'build' with "
+    "\"follow\": true, also when the reply was left out: the app then opens a new flow and stages the steps from the "
+    "tables of that conversation. It wins over the BARE CONFIRMATION line that the same words with no build-shaped "
+    "suggestion are ambiguous, over the BARE ORDER RULE's no-flow line when the person wants a data-preparation step "
+    "built rather than a quick row lookup, and over the line that \"follow\" is true only with 'data'. A build "
+    "request that says itself what to build and from which tables ('build a flow that counts customers per country "
+    "from the customers table') is 'build' with \"follow\": false, also right after a reply about other tables: the "
+    "app builds it from the tables it names.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: the catalog; in view: 1 catalog or schema)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions with two Read from Catalog steps, then join them with a Join step on "
+    "region_id.\"\n"
+    "user: \"can you show this?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to see the join the reply just described\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "user: \"how many records join\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"a count that only makes sense with the join the chat was about\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
+    "user: \"how many customers do we have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a new question that stands on its own\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "user: \"Implement it in a flow\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to build what the chat described; the app builds it as a new flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"I think we first have to clean the data. Can you do this?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to clean the table the conversation is about; the app builds a cleaning flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "(page: a dashboard; in view: 1 dashboard)\n"
+    "user: \"can you fix these issues (date is not a date)?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to fix column type issues in the table; the app opens a cleaning flow\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"Can you read top_orders?\"\n"
+    "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
+    "user: \"How many rows does this table have?\"\n"
+    "→ {\"kind\": \"data\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks for the row count of the table the reply just named\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"Can you read top_orders?\"\n"
+    "A: \"Yes. Samples.sales.top_orders is a virtual table with columns City and total_sales.\"\n"
+    "user: \"Can you add it to a flow?\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"asks to build a flow reading the table the chat just named\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"How do I join sales to the regions?\"\n"
+    "A: \"Read sales and regions, then join them with a Join step on region_id.\"\n"
+    "user: \"Build a flow that counts customers per country from the customers table\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a build request that names its own table, not the ones the chat was about\"}\n\n"
+    "FIX RULE. With a flow open and steps addable, a short order to make a fix ('implement', 'fix it', 'fix this "
+    "issue', 'do it', 'apply the fix', 'fix all of them') right after a reply of the assistant that explains why a "
+    "step failed and names what to change (a corrected formula, a setting to change, a function to use instead, a "
+    "step to add) is 'build': the person wants that fix made in the flow, not explained again. It wins over the "
+    "BARE CONFIRMATION line's 'ambiguous'. A message that is itself the corrected text of a formula or a setting, "
+    "sent right after such a reply or after a step failed ('to_float(replace([Cost], \"$\", \"\"))'), is 'build' "
+    "too: the person wants it put into the step. A question about the fix ('why does that work?', 'is replace a "
+    "real function?') stays 'chat'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"The second formula calls to_int64, which is not a formula function. Use to_integer([Bottle Volume (ml)]) "
+    "instead.\"\n"
+    "user: \"Fix this issue\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to make the fix the reply just named in the open flow\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"The cost formula is written as Polars code. In a Formula step write "
+    "to_float(replace([State Bottle Cost], '$', '')).\"\n"
+    "user: \"Implement\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a bare order to apply the fix the reply described to the failed step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer, 1 node selected; in view: no catalog item)\n"
+    "A: \"The cost formula is written as Polars code, which a Formula step does not take.\"\n"
+    "user: \"to_float(replace([State Bottle Cost], '$', ''))\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"the corrected formula text for the selected step, to be put into it\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "A: \"Use to_integer([Bottle Volume (ml)]) instead of to_int64.\"\n"
+    "user: \"is to_integer a real function?\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"a question about the fix, not an order to make it\"}\n\n"
+    "Reply with the full reply shape, with profile. No prose outside the JSON."
 )
+
+
+_KIND_WORDS: dict[str, tuple[str, str]] = {
+    "table": ("catalog table", "catalog tables"),
+    "namespace": ("catalog or schema", "catalogs or schemas"),
+    "flow": ("registered flow", "registered flows"),
+    "schedule": ("schedule", "schedules"),
+    "artifact": ("model", "models"),
+    "dashboard": ("dashboard", "dashboards"),
+}
+
+
+def _context_line(has_flow: bool | None, sources_in_context: int, steps_addable: bool | None = None) -> str:
+    """What the router is told about the page: whether a flow is open and how many tables are in context, no names.
+
+    With a flow open and ``steps_addable`` said, also whether steps can be added to that flow where the person asks;
+    ``None`` leaves the line as it was before the browser said so.
+    """
+    if has_flow is None and not sources_in_context:
+        return ""
+    flow = "" if has_flow is None else ("a flow is open; " if has_flow else "no flow is open; ")
+    steps = ""
+    if has_flow and steps_addable is not None:
+        steps = "; steps can be added to the flow" if steps_addable else "; steps cannot be added to the flow here"
+    return f"Context: {flow}tables in the chat's context: {sources_in_context}{steps}."
+
+
+def page_line(page_name: str | None, page_kinds: Sequence[str], selected_nodes: int = 0) -> str:
+    """What the router is told about the page: its words and how many things of each kind are in view, never a name
+    or an id. A page name the router does not know is not said; no page, no line. On the Designer's line, how many
+    nodes are selected when any are."""
+    counts = Counter(kind for kind in page_kinds if kind in _KIND_WORDS)
+    words = PAGE_WORDS[page_name][0] if page_name in PAGE_WORDS else None
+    if words is None and not counts:
+        return ""
+    if page_name == "designer" and selected_nodes > 0:
+        words = f"{words}, {selected_nodes} {'node' if selected_nodes == 1 else 'nodes'} selected"
+    in_view = ", ".join(f"{counts[k]} {_KIND_WORDS[k][counts[k] != 1]}" for k in _KIND_WORDS if counts[k])
+    return f"Page: {words or 'not named'}; in view: {in_view or 'no catalog item'}."
+
+
+def time_limit(provider: Provider) -> float:
+    """How long the router waits for ``provider``: the on-device model's limit; else a cold start's until this
+    provider has answered once in this process, then the default."""
+    if is_on_device(provider):
+        return ON_DEVICE_TIMEOUT_SECONDS
+    return DEFAULT_TIMEOUT_SECONDS if getattr(provider, "name", None) in _answered else COLD_START_TIMEOUT_SECONDS
 
 
 def _clip_message(msg: Message, max_chars: int) -> Message:
@@ -279,54 +954,32 @@ def _coerce_confidence(raw: object) -> float | None:
     return None
 
 
-def _parse_llm_payload(content: str | None) -> IntentClassification | None:
-    """Strict JSON parse with a single Markdown-fence retry.
+def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> IntentClassification | None:
+    """The classification in the model's JSON object, or ``None`` when it breaks the contract.
 
-    Returns ``None`` on any deviation from the contract — caller falls
-    back to a chat verdict. Mirrors the parse-tolerance posture in
-    :mod:`flowfile_core.ai.autocomplete` for the same reason: the
-    classifier should fail-quiet, not 5xx.
+    ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx. The model's
+    ``follow`` is kept with ``data``, and with ``build`` only when ``has_flow`` says no flow is open.
     """
-    if content is None or not content.strip():
+    kind = _coerce_kind(payload.get("kind"))
+    if kind is None:
         return None
-
-    candidates = [content]
-    stripped = content.strip()
-    if stripped.startswith("```"):
-        # Drop opening fence line and trailing fence.
-        without_open = stripped.split("\n", 1)[-1]
-        if without_open.rstrip().endswith("```"):
-            without_open = without_open.rstrip()[: -len("```")].rstrip()
-        candidates.append(without_open)
-
-    for candidate in candidates:
-        try:
-            payload = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict):
-            continue
-        kind = _coerce_kind(payload.get("kind"))
-        if kind is None:
-            continue
-        confidence = _coerce_confidence(payload.get("confidence"))
-        if confidence is None:
-            # Default to a low-but-non-zero confidence so the verdict layer
-            # still folds this into "chat" — better than treating as a hard
-            # parse error and losing the kind signal in the audit log.
-            confidence = 0.3
-        reason_raw = payload.get("reason")
-        reason = (
-            reason_raw.strip()
-            if isinstance(reason_raw, str) and reason_raw.strip()
-            else "classifier returned no reason"
-        )
-        # Keep reasons short — they end up in a UI banner.
-        if len(reason) > 200:
-            reason = reason[:197].rstrip() + "..."
-        return IntentClassification(kind=kind, confidence=confidence, reason=reason)
-
-    return None
+    confidence = _coerce_confidence(payload.get("confidence"))
+    if confidence is None:
+        # Default to a low-but-non-zero confidence so the verdict layer
+        # still folds this into "chat" — better than treating as a hard
+        # parse error and losing the kind signal in the audit log.
+        confidence = 0.3
+    reason_raw = payload.get("reason")
+    reason = (
+        reason_raw.strip() if isinstance(reason_raw, str) and reason_raw.strip() else "classifier returned no reason"
+    )
+    # Keep reasons short — they end up in a UI banner.
+    if len(reason) > 200:
+        reason = reason[:197].rstrip() + "..."
+    follows = kind == "data" or (kind == "build" and has_flow is False)
+    follow = follows and payload.get("follow") is True
+    profile = kind == "data" and payload.get("profile") is True
+    return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)
 
 
 async def classify_intent(
@@ -334,13 +987,28 @@ async def classify_intent(
     *,
     history: list[Message] | None = None,
     provider: Provider | None = None,
-    scheduler: RateLimitScheduler | None = None,
+    user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int = DEFAULT_MAX_TOKENS,
     history_turns: int = DEFAULT_HISTORY_TURNS,
     history_chars_per_turn: int = DEFAULT_HISTORY_CHARS_PER_TURN,
+    usage: dict[str, int] | None = None,
+    has_flow: bool | None = None,
+    sources_in_context: int = 0,
+    files_in_context: int = 0,
+    flow_output_available: bool = False,
+    page_name: str | None = None,
+    page_kinds: Sequence[str] = (),
+    selected_nodes: int = 0,
+    steps_addable: bool | None = None,
 ) -> IntentClassification:
-    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous``.
+    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard``; a model
+    call is counted in ``usage``.
+
+    ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
+    with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
+    nothing else about the page. A call the provider answered, even with an answer that does not read, counts for
+    :func:`time_limit`.
 
     The contract is *fail-quiet*: any provider failure / timeout / parse
     error returns ``IntentClassification(kind="chat", confidence=0.0,
@@ -372,46 +1040,64 @@ async def classify_intent(
             reason="no provider available for classifier; defaulting to chat",
         )
 
-    sched = scheduler or default_scheduler()
     bounded_history = _bound_history(
         history,
         turns=history_turns,
         chars_per_turn=history_chars_per_turn,
     )
+    lines = (
+        _context_line(has_flow, sources_in_context, steps_addable),
+        page_line(page_name, page_kinds, selected_nodes),
+    )
+    context = "\n".join(line for line in lines if line)
+    if has_flow and flow_output_available and not sources_in_context:
+        context += (
+            "\nThe assistant can read the selected step or final flow output directly. This overrides the STEPS RULE. "
+            "Choose 'data' for questions about those rows, values or counts, even when steps cannot be added. "
+            "A follow-up changing a previous calculation is 'data' with follow true. "
+            "Only choose 'build' when the user asks to change the flow."
+        )
+    if files_in_context:
+        context += (
+            f"\nOf those sources, {files_in_context} are attached files. Only 'data' can read their schemas. "
+            "For a question about the columns, names or types of an attached file, including "
+            "'What columns does this file have?', choose 'data' with profile false. "
+            "For an overview of the whole file keep the profile rule. General how-to questions stay 'chat'."
+        )
     llm_messages: list[Message] = [
-        Message(role="system", content=_LLM_SYSTEM_PROMPT),
+        Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
         *bounded_history,
         Message(role="user", content=message),
     ]
 
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=llm_messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
     try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        logger.info("intent classifier timed out after %.1fs", timeout)
-        return IntentClassification(
-            kind="chat",
-            confidence=0.0,
-            reason=f"classifier timed out after {timeout:.0f}s",
+        payload = await ask_json(
+            provider,
+            llm_messages,
+            surface=SURFACE,
+            user_id=user_id,
+            max_tokens=max_tokens,
+            timeout=timeout,
+            usage=usage,
         )
-    except Exception as exc:  # noqa: BLE001 — collapse all transients to a single chat fallback
-        logger.warning("intent classifier call failed: %s", exc, exc_info=False)
-        return IntentClassification(
-            kind="chat",
-            confidence=0.0,
-            reason="classifier call failed",
-        )
+    except ModelUnavailable as exc:
+        if exc.reason == "timeout":
+            logger.info("intent classifier timed out after %.1fs", timeout)
+            return IntentClassification(
+                kind="chat",
+                confidence=0.0,
+                reason=f"classifier timed out after {timeout:.0f}s",
+            )
+        if exc.reason == "provider_error":
+            return IntentClassification(
+                kind="chat",
+                confidence=0.0,
+                reason="classifier call failed",
+            )
+        payload = None
+    _answered.add(provider.name)
 
-    parsed = _parse_llm_payload(content)
+    parsed = _read_payload(payload, has_flow) if payload is not None else None
     if parsed is None:
         logger.info("intent classifier returned malformed JSON; defaulting to chat")
         return IntentClassification(
@@ -422,16 +1108,46 @@ async def classify_intent(
     return parsed
 
 
-def verdict_for(classification: IntentClassification) -> RouteVerdict:
+def verdict_for(
+    classification: IntentClassification, *, has_flow: bool | None = None, may_ask: bool = True
+) -> RouteVerdict:
     """Map a classification to the route verdict the frontend dispatches on.
 
-    Only ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
-    promotes to agent. Everything else (``chat``, ``ambiguous``, or
-    low-confidence ``build``) stays as chat — the safe default.
+    ``kind="build"`` with ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
+    promotes to ``agent`` when a flow is open (or unspecified), and when
+    ``has_flow`` is false while ``may_ask`` (the browser opens a new draft flow
+    and runs the staged agent over its catalog tables); with ``may_ask=False``
+    a no-flow build stays ``chat``.
+    ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
+    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, or low confidence)
+    stays as chat — the safe default.
     """
-    if classification.kind == "build" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD:
-        return "agent"
+    sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+    if classification.kind == "build" and sure:
+        if has_flow is not False:
+            return "agent"
+        return "agent" if may_ask else "chat"
+    if is_data_question(classification) and may_ask:
+        return "ask"
     return "chat"
+
+
+def is_data_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as a question the data answers, sure enough to act on, whether or not an
+    ask can be made where it was sent."""
+    return classification.kind == "data" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+
+
+def is_catalog_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as a question about which data there is, sure enough to act on; the chat
+    then answers it from the catalog, and the verdict stays ``chat``."""
+    return classification.kind == "catalog" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+
+
+def is_dashboard_question(classification: IntentClassification) -> bool:
+    """Whether the model read the message as asking for a dashboard, or whether or how one can be made, sure enough to
+    act on; the chat answers it and the browser offers the dashboard builder, and the verdict stays ``chat``."""
+    return classification.kind == "dashboard" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
 
 
 def message_preview(message: str, *, max_chars: int = 200) -> str:
@@ -458,17 +1174,24 @@ def now_ms() -> int:
 
 
 __all__ = [
+    "COLD_START_TIMEOUT_SECONDS",
     "ClassifiedKind",
     "DEFAULT_HISTORY_CHARS_PER_TURN",
     "DEFAULT_HISTORY_TURNS",
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_TIMEOUT_SECONDS",
     "IntentClassification",
+    "ON_DEVICE_TIMEOUT_SECONDS",
     "PROMOTION_CONFIDENCE_THRESHOLD",
     "RouteVerdict",
     "SURFACE",
     "classify_intent",
+    "is_catalog_question",
+    "is_dashboard_question",
+    "is_data_question",
     "message_preview",
     "now_ms",
+    "page_line",
+    "time_limit",
     "verdict_for",
 ]

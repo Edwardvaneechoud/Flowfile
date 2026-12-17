@@ -65,6 +65,30 @@
           multiline
           @commit="saveTable(table, $event)"
         />
+        <div
+          v-if="table.ai_instructions"
+          class="ai-note table-note"
+          :data-testid="`table-ai-note-${table.table_id}`"
+        >
+          <span class="ai-note-label">For the AI</span>
+          <SemanticInlineText
+            class="ai-note-text"
+            :value="table.ai_instructions"
+            placeholder="Note for the AI"
+            multiline
+            @commit="saveNote(table, $event)"
+          />
+          <SemanticStatusChip :fact="table.facts.ai_instructions" />
+        </div>
+        <SemanticFacts
+          class="table-facts"
+          :notes="table.notes"
+          :where="`table ${table.name}`"
+          :data-testid="`table-facts-${table.table_id}`"
+          @save="saveFacts(table, $event)"
+        >
+          <template #status><SemanticStatusChip :fact="table.facts.notes" /></template>
+        </SemanticFacts>
       </div>
 
       <template v-if="isOpen(table.table_id)">
@@ -92,10 +116,12 @@ import { useSemanticModelStore } from "../../../stores/semantic-model-store";
 import {
   errorText,
   type SemanticModel,
+  type SemanticNote,
   type SemanticProposal,
   type SemanticTable,
 } from "../../../types/semantic.types";
 import SemanticColumnGrid from "./SemanticColumnGrid.vue";
+import SemanticFacts from "./SemanticFacts.vue";
 import SemanticInlineText from "./SemanticInlineText.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
 import SemanticSuggestMore from "./SemanticSuggestMore.vue";
@@ -219,6 +245,14 @@ async function send(proposal: SemanticProposal) {
 
 const saveTable = (table: SemanticTable, value: string) =>
   send({ kind: "table", table_id: table.table_id, attribute: "description", value });
+
+// A blank note withdraws it, as a blank description does.
+const saveNote = (table: SemanticTable, value: string) =>
+  send({ kind: "table", table_id: table.table_id, attribute: "ai_instructions", value });
+
+// The whole list goes as one fact; an empty one withdraws it.
+const saveFacts = (table: SemanticTable, notes: SemanticNote[]) =>
+  send({ kind: "table", table_id: table.table_id, attribute: "notes", value: notes });
 </script>
 
 <style scoped src="./semantic.css"></style>
@@ -270,6 +304,15 @@ const saveTable = (table: SemanticTable, value: string) =>
 
 .table-description {
   margin: var(--spacing-1) 0 var(--spacing-3) 28px;
+}
+
+.table-note {
+  margin-top: 2px;
+  padding-left: var(--spacing-2);
+}
+
+.table-facts {
+  margin-top: var(--spacing-2);
 }
 
 .muted {

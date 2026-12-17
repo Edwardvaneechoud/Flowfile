@@ -1,50 +1,61 @@
 # AI Assistant
 
-Flowfile integrates with LLMs to help you **build, document, and debug** pipelines in plain language. Describe a transformation and the agent builds it; ask the assistant to write the docs for a flow you just shipped; turn a red run into a one-paragraph diagnosis. Every suggestion is grounded in the live node graph, so the model references the columns and node types you actually have — not what it imagines.
+Flowfile uses LLMs to answer questions about your data and to **build, document, and debug** pipelines in plain language. Ask a question of a table and code writes the answer from the result; describe a transformation and the agent builds it; turn a red run into an explanation and a staged fix. This page lists every AI feature, how a change reaches your flow, and what is sent to a model and kept.
 
 !!! info "Not in Flowfile Lite"
-    The AI Assistant requires the full desktop/server build. The browser-only [Flowfile Lite](../users/deployment/lite.md) edition does not include any AI features.
+    The AI features require the full desktop/server build. The browser-only [Flowfile Lite](../users/deployment/lite.md) edition does not include any of them.
 
+Most of it lives in **[the assistant](assistant.md)**, a panel docked at the right of every page (the **Assistant** button in the top bar, or **⌘K** / **Ctrl+K**): asking files and catalog tables, profiling a table, pasting SQL or Python, explaining a failed run, and the chat, Simple build and agent below. The rest sits where you work: a node's ✨ actions, the run report, the chart builder, the dashboard library and the semantic model.
+
+Every AI place works the same way underneath. It picks its provider and model by one rule ([Provider Setup](providers.md#which-provider-and-model-answer)), answers "AI is not set up" the same way when nothing can answer ([below](#ai-is-not-set-up)), follows the one **Send data values** switch ([What is sent](#what-is-sent-and-what-is-kept)), and shows its result in the same frame: what it was given, as the same pills as the chips above the assistant's box, which model answered, and **Right** / **Not right**.
+
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the overview below still shows the old Designer drawer; it should show the assistant dock beside the canvas, a chat reply with its footer, and a staged change -->
 ![Flowfile AI Assistant in action](../assets/images/ai/ai-overview.gif)
 
-How a change lands depends on the surface:
+How a change lands depends on the feature:
 
-- **Stage-and-review** (`Staged` and `Single-shot full` agent variants, Cmd+K) bundles edits into a `GraphDiff`. Nothing touches your flow until you click *Accept*; one accepted diff = one undo point.
-- **Live (REPL)** (default agent variant) applies each step immediately, runs the affected subgraph, and feeds the runtime observation back to the model. Failed steps are auto-undone; there is no staged diff.
+- **Stage-and-review** (the agent's `Staged` and `Single-shot full` variants, Simple build, Paste SQL or Python, Explain and fix) bundles edits into a `GraphDiff`. Nothing touches your flow until you click *Accept*; one accepted diff = one undo point. A staged code node (Polars Code, SQL Query, Python Script) shows its code in the review panel, and a changed one marks the lines that changed.
+- **Live (REPL)** applies transformations, typed-in data and reads of local files at once, runs the affected subgraph, and feeds the runtime observation back to the model. Failed steps are auto-undone. Everything else it may do goes into a change staged for review when the run ends: a code node, a catalog or connection reader, a flow output or API response, a deletion, and a read of a file that is neither on the canvas already nor named in your message.
 - **Inline ✨ actions** skip the diff layer: *Explain* is read-only, *Add description* writes straight to the node's `description` once streaming finishes, and *Regenerate code* shows the new snippet for manual copy-paste.
-- **Read-only surfaces** (Chat, Lineage Q&A, Fix With AI, Generate Documentation) never propose graph mutations.
+- **Read-only features** (Chat, its answers from your data, What's in this table?, Lineage Q&A, Fix with AI, Generate Documentation) never change your flow.
 
-No hosted Flowfile service — bring your own key (Anthropic, OpenAI, Google, Groq, OpenRouter, or a local Ollama), or run the built-in [on-device model](providers.md#on-device-model-no-key-required) without a key. See [Provider Setup](providers.md).
+The AI never adds, changes or deletes a writer, and never adds a Python Script node, on any of these paths. There is no hosted Flowfile service: bring your own key (Anthropic, OpenAI, Google, Groq, OpenRouter, or a local Ollama), or run the built-in [on-device model](providers.md#on-device-model-no-key-required) without a key. See [Provider Setup](providers.md).
 
 ---
 
 ## Feature catalog
 
+The assistant is one chat. [Its page](assistant.md) covers the panel, how a message is sorted, questions about your data, What's in this table?, Paste SQL or Python, Explain and fix and History. Chat, the agent and Simple build are below; the mode select beside **Send** picks *Auto-agent*, *Chat*, *Agent* or *Simple build*.
+
 ### Chat (read-only Q&A)
 
-Make sense of a flow without touching it. Ask in plain English — *"What does node 5 do?"*, *"Why is the join producing duplicates?"*, *"Walk me through this pipeline."* The model sees the node graph, settings, and predicted schemas of the focused flow, and grounds answers in those. Chat never edits the graph.
+Make sense of a flow without touching it. Ask in plain English — *"What does node 5 do?"*, *"Why is the join producing duplicates?"*, *"Walk me through this pipeline."* The model sees the node graph, settings, predicted schemas, and any last run error on a failed node, plus a few masked sample values when **Send data values** is on (from steps already in memory or an unrun Read from Catalog step, without running the flow), and grounds answers in those. Chat never edits the graph.
 
-Pin attention by selecting one or more nodes before sending, or by adding `@flow` to pin the whole graph (the default when nothing else is selected). Each chat call streams tokens over SSE with periodic keepalives so long thinking doesn't look like a hang.
+In the Designer the dock's chips are the context: **This flow**, and the nodes selected on the canvas or open in the settings drawer. On other pages the chat reads what the page's chips name ([What the chat sees of the page](assistant.md#what-the-chat-sees-of-the-page)). Removing a chip keeps it out of the next message. Asked which data there is, the chat answers from the catalog you may read: the tables that fit, what each holds and the metrics defined on them ([What the chat knows of the catalog](assistant.md#what-the-chat-knows-of-the-catalog)). Asked what Flowfile can do or where something is, it names the page in the side menu. Adding `@flow` to a message pins the whole graph. Each chat call streams tokens over SSE with periodic keepalives so long thinking doesn't look like a hang.
 
 ### Agent (multi-step builder)
 
-Describe an end-to-end pipeline in one sentence and the Agent builds it — reading the file, joining the lookup, aggregating, all in order. Switch the drawer toggle to *Agent*, type something like *"Read sales.csv, filter to Q4, join with customers on customer_id, aggregate revenue by month"*, and the agent walks the plan one tool call at a time.
+Describe an end-to-end pipeline in one sentence and the Agent builds it — reading the file, joining the lookup, aggregating, all in order. Pick *Agent* in the mode select, type something like *"Read sales.csv, filter to Q4, join with customers on customer_id, aggregate revenue by month"*, and the agent works through the plan.
 
-The **Agent variant** picker under **Settings → AI → Assistant** selects execution mode (greyed out while On-device AI is the provider, with a note explaining that the agent needs a tool-capable provider):
+The **Agent variant** picker under **Settings → AI → Assistant**, **Building flows**, selects how it works (greyed out while On-device AI is the provider, with a note explaining that the agent needs a tool-capable provider):
 
-- **Live (REPL)** *(default)* — each step applies immediately, the affected subgraph runs (Performance) or samples (Development), and the runtime observation feeds back to the model. Failed steps auto-undo and retry. No diff to accept — the canvas is the running record. Higher latency per step because each one does real work.
-- **Staged** — small/local-model-friendly. A tightly-scoped state machine makes one decision per LLM round and bundles proposals into a `GraphDiff` for **Accept** (atomic, one undo point) or **Reject** with an optional note that becomes context for the next attempt.
-- **Single-shot full** — big-model mode (the provider's strongest tool-capable model for the `agent_complex` surface). Exposes the full tool catalog in one call. Same staged-diff review flow.
+- **Staged** *(default)* — the agent stages its changes for review. With a strong model it first tries to make the whole change **in one step** (below) when no nodes are selected, and for a question about the data that the chat sends to the agent also when they are; otherwise, or when that cannot serve the run, it goes **step by step**: a tightly-scoped state machine makes one decision per LLM round. Either way the result is one `GraphDiff` for **Accept** (atomic, one undo point) or **Reject** with an optional note that becomes context for the next attempt.
+- **Live (REPL)** — the steps Live may apply (see above) take effect immediately, the affected subgraph runs (Performance) or samples (Development), and the runtime observation feeds back to the model. Failed steps auto-undo and retry. The rest is staged when the run ends.
+- **Single-shot full** — big-model mode (the provider's strongest tool-capable model for the `agent_complex` surface). Exposes the node and graph tools in one call (not the Staged variant's step tools), each node's settings without the fields Flowfile fills itself, and a read-only preview tool (`read_node_preview`) that inspects a few masked sample values from run steps, unrun Read from Catalog steps, or local file Read steps without running the flow. Same staged-diff review flow.
+
+**In one step.** The model is shown the canvas as the [notebook](../users/visual-editor/notebook.md) writes it, as FlowFrame code, and answers with the whole script as it should be after the change. Flowfile reads the script without running it, as the notebook's sync does, and turns the difference into added, changed and removed nodes, staged as one change. A step leaves the flow only when the model says it means to remove it: a step the script leaves out, or turns into a different kind of step, without saying so stays as it is, any rewritten step is added beside it, and the change says how many steps stayed. Changing a step's own settings, such as the value a filter keeps, is still a change. A question about the data that the chat sends to the agent ([Auto routing](#auto-routing)) only adds steps: every step already in the flow stays as it is. Asked with nodes selected, such a question is still written in one step, and the model is told which steps are selected; only when it falls back to the steps (below) can it also propose changing a step that is there. The script passes the same refusals as Simple build. This path serves a flow built from files and transformations and, on a single-user install, one that reads catalog tables: unlike Simple build, the script may then carry the flow's own catalog reads, written as they are, and no other, so the change never adds or changes a Read from Catalog step, and removes one only when the model says it means to. A canvas holding a database, cloud or other stored-connection reader, a writer, a code node or a custom node takes the steps instead, and so does a Read from Catalog step on a server with several users, or one that reads a virtual table, a table of a catalog kept elsewhere or a table Flowfile cannot check. So does a run with **Send data values** off or a column kept back from AI, since this path sends the flow's settings as they are. A script that still does not build after one repair round falls back to the steps too. The run's working line says which it is ("Working on it in one step", "Working on it step by step"), and a fall-back says why.
+
+Which models count as strong is a short list of model families in `flowfile_core/flowfile_core/ai/providers/strength.py` (as of 2026-12: OpenAI's `gpt-6-luna`, Anthropic's Claude Opus and Sonnet, Google's Gemini 2.5 Pro); every other model, and every model running on your own machine (the on-device model, Ollama), takes the steps.
 
 The **Verify plan completion** checkbox adds one extra LLM round after the agent decides it's done, to walk its plan as a checklist — catches multi-step plans that terminate after step 1.
 
 ![Agent variant picker and Verify-plan-completion checkbox](../assets/images/ai/agent_variants_settings.png)
 
-Every variant shows fine-grained progress (*"Step 1/4: classifying intent"*, etc.) and supports follow-up messages after completion. Internals: [AI Integration Architecture](../for-developers/ai-architecture.md#the-planner-state-machine).
+Every variant shows its progress and supports follow-up messages after completion. A run that stages nothing ends with "Nothing to stage.", followed by the model's words, formatted as a reply is, when the run has not shown them already; when a script written in one step changed nothing, Flowfile's own sentence follows instead (such as "The model wrote the flow back as it stands."), and when the model sent the flow back exactly as it stands and said why, its reason follows under that sentence, after "The model says:". When a run going step by step answers in words instead of adding a step, or ends by asking you something, that sentence shows once, formatted the same way. On a single-user install, a run the chat started for a question about the data that stages nothing and asks nothing back offers **Answer from the tables instead**, which answers the question with an answer card ([The Assistant](assistant.md#how-a-message-is-answered)). Internals: [AI Integration Architecture](../for-developers/ai-architecture.md#the-planner-state-machine).
 
 ### Simple build (one message, one flow)
 
-The lightest way to start a flow, and the one that works on every provider including On-device AI: switch the drawer to *Simple build*, describe the pipeline in one message, and the reply carries an **Add to canvas** button that inserts the whole flow as one undo step.
+The lightest way to start a flow, and the one that works on every provider including On-device AI: pick *Simple build* in the mode select, describe the pipeline in one message, and the reply carries an **Add to canvas** button that inserts the whole flow as one undo step.
 
 Under the hood the model writes the flow as **FlowFrame code**, Flowfile's Python dialect, the same code the Notebook pane shows for any flow:
 
@@ -59,17 +70,17 @@ Models have seen far more code of this shape than Flowfile's node settings, so t
 
 Once nodes are on the canvas, Simple build continues from them: the model sees the current flow as the same code (one line per step, with the columns each step produces) and writes only the new steps, which are inserted wired to the nodes they build on. So *"keep only hans"* after a table lands as a Filter under that table, and *"join customers.xlsx on customer_id"* adds the read and the join to the existing chain. A build you did not add to the canvas is not part of that context; the next message starts from what is on the canvas.
 
-Attach the destination (a writer node) after inserting; Simple build never creates one. **Settings → AI → Assistant → Simple build** switches the model back to writing node settings as JSON, the behaviour of earlier releases.
+Attach the destination (a writer node) after inserting; Simple build never creates one. **Node settings** under **Settings → AI → Assistant**, **Building flows**, **Simple build** switches the model back to writing node settings as JSON, the behaviour of earlier releases.
 
-### Auto routing (chat ↔ agent)
+### Auto routing
 
-With the drawer mode toggle set to *Auto* (default), each message hits a lightweight intent classifier first. Clear *editing* intent (*"add a filter for Q4 orders"*) auto-promotes to the Agent with a banner explaining the switch; pure questions stay in chat. The classifier runs on a small fast model (Haiku / Flash / 4.1-mini) so the round-trip is nearly invisible. Pin to *Chat* or *Agent* explicitly to bypass routing.
+With the mode select on *Auto-agent* (default) or *Chat*, a message first goes to a short model call that sorts it as chat, a change to the flow, or a question the data answers, wherever that answer can change what happens ([How a message is answered](assistant.md#how-a-message-is-answered)). In *Auto-agent*, a clear change (*"add a filter for Q4 orders"*) asked while a flow is open in the Designer auto-promotes to the Agent, with a banner explaining the switch, and so does a question the data answers, unless it follows an answer card or you added a table or file to the sources row: the agent stages the steps that work out the answer in the flow. Elsewhere, on a single-user install, a question the data answers gets an answer card in the chat. Everything else stays chat: a question about which data there is gets a written answer from the catalog, also with a flow open, and a request for a dashboard a reply with **Build a dashboard with AI** under it. The call runs on the **Auto: chat or agent** model under Settings → AI → Assistant, a small fast one by default. Pick *Agent* or *Simple build* to skip it.
 
 ![Send-mode dropdown — Chat / Auto-agent / Agent](../assets/images/ai/send_mode_dropdown.png)
 
-### Cmd+K command palette
+### ⌘K / Ctrl+K
 
-Quick edits without a conversation. Hit **⌘K** / **Ctrl+K**, type a single instruction (*"add a sort node by date desc"*), and the AI stages a `GraphDiff` for review. Same staging/diff/accept machinery as the Agent.
+Opens and closes the assistant on any page, the same as the top bar's **Assistant** button. It does nothing while you type in a field, so the editors keep their own shortcuts.
 
 ### Inline ✨ actions on a node
 
@@ -77,7 +88,7 @@ Single-node fixes from the node's ✨ popover:
 
 - **Explain** — streams a plain-language description of what the node does in context. Read-only.
 - **Add description** — generates a one-sentence imperative description and **writes it directly to the node's `description` field**. Undo to revert.
-- **Regenerate code** *(code-bearing nodes only: `polars_code`, `python_script`, `sql_query`)* — rewrites the snippet and streams it to the drawer for manual **copy-paste**. Existing code is never overwritten automatically.
+- **Regenerate code** *(code-bearing nodes only: `polars_code`, `python_script`, `sql_query`)* — rewrites the snippet and streams it into the assistant's chat for manual **copy-paste**. Existing code is never overwritten automatically.
 
 All three are read-only at the LLM layer (no tool-calling), so the model cannot propose graph mutations through this surface.
 
@@ -95,9 +106,9 @@ Hover over an empty edge stub off a node to see instant next-step suggestions (*
 
 Debug intermittent failures or perf regressions across runs without scrolling the run report. In the lineage panel ask *"Why did node 5 fail in the last 3 runs?"* or *"Which nodes have been getting slower?"*. The model gets the last N runs' metadata (start/end times, success/failure, per-node runtimes and errors) plus the live flow schema. Scope to a node or the whole flow; answers stream.
 
-### "Fix With AI" on a failed run
+### "Fix with AI" on a failed run
 
-When a node fails, the run report's **Fix With AI** button streams a diagnosis — what went wrong, the input schema, what the error implies, and a suggested fix. Offered as text so you stay in control; for automated application, hand the same report to the Agent.
+When a node fails, the run report's **Fix with AI** button streams a diagnosis into the assistant's chat — what went wrong, the input schema, what the error implies, and a suggested fix — as text. To have the fix staged on the canvas, use the dock's [Explain and fix](assistant.md#explain-and-fix). The run's error text is sent only when data values may be sent and no column is kept back; otherwise the model gets the kind of error alone.
 
 ### Generate Documentation
 
@@ -105,7 +116,7 @@ Streams a markdown spec for every node (what it does, input/output schemas, key 
 
 ### Dashboard page from a question
 
-In the Catalog's **Dashboards** tab, **Build with AI** (beside **New dashboard**, and in the dashboard editor's toolbar) builds a whole dashboard page. Select up to six catalog tables or saved queries, ask a question, and press **Build page**. The list is grouped by schema; **Show** above it narrows it to one catalog or schema, and **Add all** then selects everything it shows. To start from the catalog tree instead, Cmd-click (Ctrl-click on Windows and Linux) the tables you want, or Shift-click a range within a schema, then right-click one of them and choose **Build dashboard with AI**, or press **Build dashboard** in the bar above the tree. A new dashboard opens with those tables selected. The build runs in three stages, each shown as it happens:
+In the Catalog's **Dashboards** tab, **Build with AI** (beside **New dashboard**, and in the dashboard editor's toolbar) builds a whole dashboard page. Select up to six catalog tables or saved queries, ask a question, and press **Build page**. The list is grouped by schema; **Show** above it narrows it to one catalog or schema, and **Add all** then selects everything it shows. To start from the catalog tree instead, Cmd-click (Ctrl-click on Windows and Linux) the tables you want, or Shift-click a range within a schema, then right-click one of them and choose **Build dashboard with AI**, or press **Build dashboard** in the bar above the tree. A new dashboard opens with those tables selected. From the assistant, **Build a dashboard with AI** under a reply to a message that asks for a dashboard opens it the same way, with the catalog tables of the sources row and those the reply named selected, and the message in **Question** ([Build a dashboard from the chat](assistant.md#build-a-dashboard-from-the-chat)). The build runs in three stages, each shown as it happens:
 
 1. **Plan.** The model reads a profile of every selected table and plans a title, up to four KPIs and up to eight charts, each with what it is there to test. When the question asks to filter by something ("…that I can filter per month", "for a region I pick"), it also plans up to three dashboard filters.
 2. **Build.** Each chart is built the way the chart builder's prompt bar builds one, a few at a time. Each chart reads one of the selected tables; to chart two tables together, save a query that joins them and select it.
@@ -119,7 +130,7 @@ A relation the data does not support is reported as such ("no linear relation (r
 
 With **Send data values** off under Settings → AI → Assistant (or `FLOWFILE_AI_SEND_DATA=0` on the server), the model gets table and column names and types only, no query is run for it, and the page's text describes each chart without stating what it shows; the summary tile says so.
 
-The plan and the text run on the **Dashboards** model under Settings → AI → Assistant, the charts on the **Charts** model; both default to the main model.
+The plan and the text run on the **Dashboard pages** model under Settings → AI → Assistant, **Models per task**, the charts on the **Charts** model; both default to the main model.
 
 ---
 
@@ -131,16 +142,19 @@ A [semantic model](../users/visual-editor/catalog/semantic-models.md) records wh
 - **Ask.** A question box in the **Ask** tab turns a sentence into a query of one approved metric. The model only picks from the approved metrics and the dimensions listed for them; it never writes SQL.
 - **Specific suggestions.** The header's **Suggest** box, with words in it (and the **Suggest joins / metrics / descriptions and roles** buttons of each tab), asks the model for exactly what a person writes, such as "a metric for average order value" or other words for a column. Flowfile checks every suggestion before storing it: names against the catalog, metrics compiled and tried, joins measured (turned round when reversed, refused when they would multiply rows), and sends what fails back once; see [Ask for something specific](../users/visual-editor/catalog/semantic-models.md#ask-for-something-specific).
 
-All three are sized for the small [on-device model](providers.md#on-device-model-no-key-required), which is the default and is offered in the panel when no AI is set up. Two per-task choices under Settings → AI → Assistant pick the model: **Semantic model: questions** (Ask) and **Semantic model: suggestions** (Draft and specific suggestions); both can also be changed from the question box and the request box ("Uses … · Change"). AI facts wait in **Review**. Flowfile checks the model's query against the semantic model and the data (the metric, its groupings, filter columns and values, the time grain), not against the question's wording, and states which query ran; the distinct values used for checking filter values stay in Flowfile and are not sent to the model. Columns marked Confidential or Restricted in a semantic model are kept from every AI surface that reads catalog tables (the draft and question box, the chart prompt bar, the dashboard builder and its story): the model gets their name and type only, whatever the **Send data values** setting says. Result rows are never sent to the model, and each draft and answer is recorded in the AI audit log. With **Send data values** off, the draft receives names and types only.
+All three are sized for the small [on-device model](providers.md#on-device-model-no-key-required), which is the default and is offered in the panel when no AI is set up. Two tasks in the **Semantic models** group of **Models per task** under Settings → AI → Assistant pick the model: **Questions** (Ask) and **Suggestions** (Draft and specific suggestions); both can also be changed from the question box and the request box ("Uses … · Change"). AI facts wait in **Review**. Flowfile checks the model's query against the semantic model and the data (the metric, its groupings, filter columns and values, the time grain), not against the question's wording, and states which query ran; the distinct values used for checking filter values stay in Flowfile and are not sent to the model. A column marked Confidential or Restricted reaches the model by name and type only ([Columns kept back](#columns-kept-back)). Result rows are never sent to the model, and each draft and answer is recorded in the AI audit log. With **Send data values** off, the draft receives names and types only.
+
+The assistant uses the same approved facts: a question in the dock over catalog tables [answers from an approved metric first](assistant.md#answers-from-an-approved-metric), every question over catalog tables is sent their accepted descriptions, roles, other names, joins, metrics and instructions, and a judged answer can [add a fact or a join](assistant.md#keep-what-an-answer-teaches) to the model.
 
 ---
 
 ## Diff preview & accept/reject
 
-Cmd+K and the *Staged* / *Single-shot full* agent variants route edits through a `GraphDiff` review:
+The *Staged* / *Single-shot full* agent variants, Simple build, Paste SQL or Python, Explain and fix, and what Live could not apply route edits through a `GraphDiff` review:
 
-- The diff panel renders bundled changes — added nodes, modified settings, deleted edges — next to the live canvas.
-- **Accept** applies atomically as one undo point. Hit Undo and the whole diff reverts.
+- The diff panel renders bundled changes — added nodes, modified settings, removed nodes, deleted edges — next to the live canvas. A code node shows its code read-only; a changed one shows the code before and after, with the changed lines marked. Staged Polars Code is checked statically without running it: broken input/output contracts (such as undefined variables or missing `output_df`) are refused before staging, and references to column names absent from the input schema add a non-blocking warning naming the nearest column.
+- In the assistant the change waits at the bottom of the chat, right above the sources row and the box you type in, and takes at most half the chat: a long change scrolls inside it, with **Accept** and **Reject** in view. When the change belongs to a flow not currently on screen, the box names that flow and offers **Open the flow**.
+- **Accept** applies atomically as one undo point. Hit Undo and the whole diff reverts. Accepting checks every step against the AI's node rules again, and refuses a settings change that names another node than the one it is for.
 - **Reject** discards the diff. For agent sessions, the reject reason (free-text) becomes context for the next round, so you correct course without retyping the prompt.
 - **Drift detection**: if you edit the canvas manually while a diff is pending, the agent pauses and asks you to *Resume* or *Discard* rather than silently applying over your changes.
 
@@ -150,42 +164,69 @@ The **Live (REPL)** variant and Inline ✨ actions skip this layer. Drift detect
 
 ---
 
-## What flow data is shared with the LLM
+## What is sent, and what is kept
 
-Each surface sends a context-aware slice of the live `FlowGraph` plus the provider and model defaults from **Settings → AI**.
+Every AI place decides what goes to a model by the same rule, and its result's footer shows what it was given as pills (**This flow**, a table with the columns an answer used) followed by a few words on what of them went, for example "Names and types · 1 column kept back · 2 approved facts" ([What each reply shows it was given](assistant.md#what-each-reply-shows-it-was-given)).
 
-### Default — sent on every call
+### Send data values
 
-- **Subgraph structure**: BFS upstream walk from the focused/pinned node(s). Per node: `node_id`, `node_type`, **settings** (column names, file paths, formulas, code blocks), and the **predicted output schema** when one can be computed without running the node.
-- **The whole flow** when nothing is focused — chat auto-pins `@flow` by default.
-- **Recent run metadata** (Lineage Q&A only): start/end times, success/failure, per-node runtimes and errors for the last N runs (capped at 50). Not sent on other surfaces.
+The **Send data values** switch (Settings → AI → Assistant, **Data sent to the AI**) applies to every AI place: the assistant, chat, the agent, Simple build, the node actions, lineage and documentation, the chart and dashboard builders and the semantic model's AI. It is on by default and kept per device. An administrator can turn it off for everyone with `FLOWFILE_AI_SEND_DATA=0`, or on a server with several users in its [AI policy](providers.md#a-servers-own-provider-and-policy); the switch then shows as turned off on this server.
 
-### Never sent — by construction
+| | Switch on | Switch off |
+|---|---|---|
+| Names | Tables, columns and their types, the flow's nodes, how they connect and their settings, and your prompt | The same, with node settings stripped of the data typed into them |
+| Data values | Depending on the place: sample rows (masked for emails and card numbers, each cell cut short), row counts and summary statistics, the values typed into node settings (a Manual Input's rows, filter values, the literals in formulas, code and queries), and a run's error text | None. A run's error goes as its kind only, since its text can quote cells |
 
-- **Raw data**. Settings and predicted column types only — never row values.
-- **Database / cloud-storage contents**. Predicted schemas only; never bytes behind a CSV, S3 object, or DB table.
-- **Your provider API key**. Fernet-encrypted in the Flowfile DB; decrypted only inside the request to the provider, never echoed into the prompt.
-- **Other users' flows or sessions**. Each session is scoped to one user + one `flow_id`.
+With the switch off only the on-device model gets data values, because it runs on this computer; no other model does. A request to any other model that does not say which way the switch is set counts as off. `FLOWFILE_AI_SEND_DATA=0` stops values for every model, the on-device one too. When values went to the on-device model, the result's footer says "kept on this computer". An earlier reply written with values is sent again only to a model that may get values, so a chat with the on-device model keeps its own earlier replies with the switch off, and a later request to another model leaves them out.
 
-### What you control
+Facts people approved in a semantic model (descriptions, instructions, other names, metric definitions) are sent whatever the switch says, because the assistant needs them to answer, and the footer counts them when they went. A fact that names a kept-back column is not sent.
 
-In the drawer, per conversation:
+Lineage Q&A also sends the last runs' times, outcomes and per-node runtimes. Never sent: your provider API key (encrypted in the Flowfile database and used only for the request to the provider), and other people's flows, sessions or answers.
 
-- **Focus / pinning** — select nodes on the canvas before sending to scope the prompt to that subgraph (BFS upstream); add `@flow` in the message to pin the whole graph (default when nothing else is selected).
-- **Send mode** — *Chat*, *Agent*, or *Auto* (see [Auto routing](#auto-routing-chat-agent)).
-- **Provider and model** — the gear button is a quick switcher for the same default set under Settings → AI; changing it here changes it for every AI feature.
+### Columns kept back
 
-Under **Settings → AI → Assistant**, for every AI feature on this device:
+A column marked **Confidential** or **Restricted** in a [semantic model](../users/visual-editor/catalog/semantic-models.md) (by its own level, its semantic type's or its table's, accepted or still waiting for review) is kept back from every AI place, whatever the switch says. A table marked so keeps all its columns back, and a table whose level cannot be read is treated the same.
 
-- **Default provider and model**, plus an optional model of its own for single tasks (charts, dashboards, schedule text, settings suggestions).
-- **Agent variant** — *Live (REPL)*, *Staged*, or *Single-shot full* (see [Agent](#agent-multi-step-builder)).
-- **Verify plan completion** — extra LLM round at the end of an agent run for self-check.
+- **The assistant** leaves out a kept-back column's name, its facts, any join on it and its values; a question about a table kept back whole gets no answer. **What's in this table?** shows the column to you with a lock and leaves it out of the prompt.
+- **A flow** (chat, the agent, Simple build, the node actions, documentation, lineage, Explain and fix, code written from words): the kept-back columns of the tables its Catalog Reader nodes read, and every column the flow derives from one of them (a rename, an aggregate, a joined copy), are replaced by a mark in what is sent, and no sample rows or error text go. The agent then takes its steps, never the one-call path.
+- **The chart and dashboard builders and the semantic model's AI** see the column's name and type, and none of its values.
 
-These preferences are saved in the browser or desktop app, not per flow, so they follow you across flows on the same device. API keys are saved on the server for your account (see [Provider Setup](providers.md)).
+### What Flowfile keeps
+
+Every AI request writes one record into the catalog database, `flowfile_catalog.db` (under `~/.flowfile/database/` unless `FLOWFILE_STORAGE_DIR` or `FLOWFILE_DB_PATH` says otherwise):
+
+| What | Kept for |
+|---|---|
+| Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict; for a flow change, the flow's name and the steps it added as Flowfile names them; an answer's sentence with the values it states and the model's own words; a profile's sentence, the model's summary and questions, and the lines on what looks off, which hold counts | 30 days from the request |
+| The result rows, a chat reply's text, a profile's counts and values per column | 24 hours |
+| An answer, profile, pasted flow or fixed run in the dock marked **Right** or **Not right**, with the flow behind it | A year from the verdict |
+
+[History](assistant.md#history) in the assistant panel lists your own answers, profiles and flow changes from these records. Taking a verdict back puts the record on the 30-day clock again; **Forget this** deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.
+
+The assistant's chat history and the AI settings (models, the data switch, the agent variant) are kept in the browser or the desktop app, not on the server. The prompt log, which writes every prompt in full, is off unless an operator sets `FLOWFILE_AI_LOG_PROMPTS` (see [AI Integration Architecture](../for-developers/ai-architecture.md#prompt-logging-debug)).
+
+### On a server with several users
+
+Where Flowfile runs for several people (`FLOWFILE_MODE=docker` or `server`):
+
+- The assistant answers each person from what they may read: their own files, and the catalog tables they own or that were shared with them. A table, schema or flow of someone else's reads as if it did not exist, in an answer, in the tables the agent is told about and in a notebook cell.
+- An AI record is its owner's alone: nobody else lists, reads, judges or deletes it, an administrator included.
+- Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.
+- Each user's provider keys are their own. An administrator can offer a provider to everyone, so nobody needs a key of their own, and sets what AI may do on the server: which providers and models may answer, whether a person's own key is used, whether data values may be sent, and who may use AI. See [A server's own provider and policy](providers.md#a-servers-own-provider-and-policy).
+- An administrator reads what AI read on the server (who asked, through which model, which tables and how many columns went with it), never a person's words, an answer or a row.
+
+---
+
+## AI is not set up
+
+When nothing can answer a request, every AI place says so in the same words: "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI." That happens when the request names no provider and you have none configured (a saved key, a provider's environment variable on the server, or a saved Ollama row), and the on-device model is not installed. Where the on-device model can be installed, the notice offers it with one click. On a server, someone who is not an administrator and has picked the on-device model is told instead that it is not running when it is installed but stopped. How the provider and model are picked is in [Provider Setup](providers.md#which-provider-and-model-answer).
+
+"AI is turned off on this server" is a different message: `FEATURE_FLAG_AI` is off, and every AI route answers 503.
 
 ---
 
 ## Where to next
 
-- [Provider Setup (BYOK)](providers.md) — pick a provider, plug in a key, set per-surface model preferences.
+- [The Assistant](assistant.md) — asking your data, an answer's parts, verdicts and what they keep.
+- [Provider Setup (BYOK)](providers.md) — pick a provider, plug in a key, choose a model per task.
 - [AI Integration Architecture](../for-developers/ai-architecture.md) — for developers extending the AI subsystem or debugging model behavior.

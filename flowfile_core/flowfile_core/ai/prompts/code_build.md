@@ -137,7 +137,7 @@ Only when the message asks you something ("what is this flow?", "what can you do
 {"answer": "<your reply>"}
 ```
 
-With a `## Current flow` block, a question about the flow is answered from that block. Without one, say that nothing is on the canvas yet. Examples:
+With a `## Current flow` block, a question about the flow is answered from that block. Without one, say that nothing is on the canvas yet. "There is no flow on the canvas yet" is right only when the message has no `## Current flow` block: a block holding even one read means the canvas has a flow, so build on it or answer from it. Examples:
 
 User: what is this flow?
 

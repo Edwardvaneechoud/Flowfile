@@ -33,9 +33,11 @@ here).
 from __future__ import annotations
 
 import functools
+import json
 import logging
 import re
 from collections import deque
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -146,7 +148,9 @@ class ColumnSnapshot(BaseModel):
     """A single column in the prompt context.
 
     Carries only what the model actually needs — name and dtype always,
-    sample values only when ``samples_mode != "off"``.
+    sample values only when ``samples_mode != "off"``. ``name_exact`` is
+    false for the rare name that could not be kept whole (see
+    :func:`_sanitize_column_name`), which the model must not write back.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -155,6 +159,7 @@ class ColumnSnapshot(BaseModel):
     data_type: str
     nullable: bool | None = None
     sample: list[str] | None = None
+    name_exact: bool = True
 
 
 class NodeSnapshot(BaseModel):
@@ -169,6 +174,9 @@ class NodeSnapshot(BaseModel):
     schema_columns: list[ColumnSnapshot] | None = None
     schema_status: Literal["known", "unknown"] = "unknown"
     is_pinned: bool = False
+    # The error the node last failed with, as the data rule lets a model read it; whole when it is the run's own text.
+    run_error: str | None = None
+    run_error_whole: bool = False
 
 
 class SubgraphSnapshot(BaseModel):
@@ -213,6 +221,11 @@ def render_prompt_context(
     picked_node_type: str | None = None,
     compact_settings: bool = False,
     local: bool = False,
+    send_values: bool = True,
+    kept_columns: frozenset[str] | set[str] | None = None,
+    run_errors: bool = False,
+    user_id: int | None = None,
+    offered_tools: Sequence[Any] | None = None,
 ) -> PromptContext:
     """Build a budget-bounded :class:`PromptContext` for ``surface``.
 
@@ -230,8 +243,33 @@ def render_prompt_context(
     ``local`` selects the on-device system prompt (see
     :func:`assemble_system_prompt`); ``False`` renders exactly the cloud
     prompt.
+
+    ``send_values=False`` sends no sample rows and each node's settings
+    without the data typed into them (:func:`flowfile_core.ai.data_rule.settings_without_values`).
+    ``kept_columns`` (names :func:`flowfile_core.ai.data_rule.kept_columns`
+    keeps from AI; ``None`` works them out from the flow's Catalog Readers)
+    are taken out of every node's schema and settings with every name the
+    flow derives from them, settings go without values, and any of them sends
+    no sample rows either, since a column computed from a kept one under
+    another name would carry its values. With nothing kept back the defaults
+    render exactly as before.
+
+    ``run_errors`` adds, under each node that failed when it last ran with its
+    current settings, the error it failed with
+    (:func:`flowfile_core.ai.data_rule.error_for_model`: whole only when
+    values may go and nothing is kept back, else its exception class), so a
+    chat or an agent run on the flow reads the failure the person sees.
+
+    ``offered_tools`` is the planner's tool selection for the call, which
+    the system prompt then describes (:func:`assemble_system_prompt`).
     """
 
+    from flowfile_core.ai import data_rule
+
+    if kept_columns is None:
+        kept_columns = data_rule.flow_kept_columns(graph)
+    if not send_values or kept_columns:
+        samples_mode = "off"
     pinned_list = _coerce_to_list(pinned_node_ids)
     mention_list, raw_text = _coerce_mentions(mentions)
     resolved = resolve_mentions(mention_list, graph, selection_node_ids=selection_node_ids)
@@ -247,7 +285,11 @@ def render_prompt_context(
     )
 
     snapshot = extract_subgraph(graph, pinned_list, depth=depth, resolve_schemas=resolve_schemas)
-    snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows)
+    kept_columns = data_rule.with_derived(graph, kept_columns)
+    snapshot = _attach_samples(snapshot, graph, samples_mode=samples_mode, sample_rows=sample_rows, user_id=user_id)
+    snapshot = _apply_data_rule(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
+    if run_errors:
+        snapshot = _attach_run_errors(snapshot, graph, send_values=send_values, kept_columns=kept_columns)
     snapshot.samples_mode = samples_mode
 
     rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
@@ -261,7 +303,16 @@ def render_prompt_context(
     rendered_user = render_user_message(snapshot, user_text=raw_text, compact_settings=compact_settings)
     report.estimated_input_tokens = estimate_tokens(rendered_user)
 
-    system = assemble_system_prompt(surface, stage=stage, picked_node_type=picked_node_type, local=local)
+    # on-device the window is small: only a node the request named, never the whole flow an @flow pins
+    formula_nodes = _coerce_to_list(pinned_node_ids) if local else pinned_list
+    system = assemble_system_prompt(
+        surface,
+        stage=stage,
+        picked_node_type=picked_node_type,
+        local=local,
+        formula_reference=_wants_formula_reference(surface, graph, formula_nodes),
+        offered=offered_tools,
+    )
     messages = [
         Message(role="system", content=system),
         Message(role="user", content=rendered_user),
@@ -348,6 +399,7 @@ def snapshot_node(
     sample_rows: int = 0,
     is_pinned: bool = False,
     resolve_schemas: bool = True,
+    user_id: int | None = None,
 ) -> NodeSnapshot:
     """Project ``node`` into a JSON-safe :class:`NodeSnapshot`.
 
@@ -374,6 +426,10 @@ def snapshot_node(
 
     if samples_mode != "off" and sample_rows > 0 and columns is not None:
         sample_rows_data = _safe_get_sample_data(node, sample_rows)
+        if not sample_rows_data and user_id is not None and send_data_allowed():
+            from flowfile_core.ai.context.catalog_samples import catalog_reader_rows
+
+            sample_rows_data = catalog_reader_rows(node, user_id, sample_rows)
         if sample_rows_data:
             columns = _attach_samples_to_columns(columns, sample_rows_data)
 
@@ -394,6 +450,8 @@ def assemble_system_prompt(
     stage: str | None = None,
     picked_node_type: str | None = None,
     local: bool = False,
+    formula_reference: bool = False,
+    offered: Sequence[Any] | None = None,
 ) -> str:
     """Compose the layered system prompt for ``surface``.
 
@@ -425,6 +483,17 @@ def assemble_system_prompt(
     node so the whole prompt fits a small context window. The default
     ``False`` produces the cloud prompt byte for byte.
 
+    ``formula_reference`` ends the prompt with the formula language's
+    function list (:func:`_build_formula_function_reference_block`), once:
+    a catalog block that already holds it (``fill_settings`` for a
+    ``formula`` node) is left as it is.
+
+    ``offered`` is the tool selection of the call this prompt is for (the
+    planner's :func:`~flowfile_core.ai.agents.planner.catalog.turn_tools`):
+    the catalog block then describes those tools and no other, and the
+    formula functions are left out when none of them can write a formula.
+    ``None`` describes every tool of the surface.
+
     Raises ``ValueError`` for unknown surfaces.
     """
 
@@ -442,14 +511,22 @@ def assemble_system_prompt(
     if local and suffix_name == "assist":
         suffix_name = _LOCAL_ASSIST_PROMPT
     suffix = _load_prompt(suffix_name)
-    catalog = _build_catalog_block(surface, stage=stage, picked_node_type=picked_node_type, local=local)
-    blocks = [block for block in (base, suffix, catalog) if block]
+    live_only = _load_prompt(_LIVE_FILL_SETTINGS_PROMPT) if surface == "agent_live" and stage == "fill_settings" else ""
+    catalog = _build_catalog_block(
+        surface, stage=stage, picked_node_type=picked_node_type, local=local, offered=offered
+    )
+    formulas = ""
+    if formula_reference and _FORMULA_REFERENCE_HEADER not in catalog and _may_write_formula(offered):
+        formulas = _build_formula_function_reference_block()
+    blocks = [block for block in (base, suffix, live_only, catalog, formulas) if block]
     return "\n\n".join(blocks)
 
 
 _CATALOG_HEADER = "## Tool catalog"
 _NODE_REFERENCE_HEADER = "## Flowfile node reference"
 _LOCAL_ASSIST_PROMPT = "local_assist"
+# How to read the observation Live appends after a step; a staged run never gets one.
+_LIVE_FILL_SETTINGS_PROMPT = "stage_fill_settings_live"
 
 # Surface that gets the full catalog block. ``agent_complex`` is the
 # one-shot full-catalog surface; ``agent_staged`` renders the catalog
@@ -478,6 +555,7 @@ def _build_catalog_block(
     stage: str | None = None,
     picked_node_type: str | None = None,
     local: bool = False,
+    offered: Sequence[Any] | None = None,
 ) -> str:
     """Build the narrative block for ``surface``.
 
@@ -510,17 +588,26 @@ def _build_catalog_block(
       their decision space is already constrained by the
       function-calling enum.
 
+    ``offered`` is the call's own tool selection when the planner made
+    one: the agent surfaces then describe exactly those tools (at
+    ``pick_type`` the node types in the offered enum), so the prompt
+    never explains a tool the call cannot use. ``None`` describes every
+    tool of the surface.
+
     Lazy-imports ``tools.registry`` so the prompts package stays
     independently importable in tests that mock the catalog.
     """
 
+    from flowfile_core.ai.tools import availability
     from flowfile_core.ai.tools.registry import build_tool_catalog
 
     full_catalog = build_tool_catalog()
 
     if surface in ("agent_staged", "agent_live"):
         if stage == "pick_type":
-            tools = build_tool_catalog(surface="agent_complex")
+            # Only what this stage can pick: the node types in the pick_node_type enum of this call.
+            picker = offered if offered is not None else build_tool_catalog(surface="staged_pick_type")
+            tools = availability.documented(picker, build_tool_catalog(surface="agent_complex"))
             catalog_block = _render_tool_catalog(tools)
             # Append palette-label vs node_type disambiguation. Only
             # at pick_type (other stages don't pick types and don't
@@ -543,7 +630,7 @@ def _build_catalog_block(
         return ""
 
     if surface in _FULL_CATALOG_SURFACES:
-        tools = build_tool_catalog(surface="agent_complex")
+        tools = list(offered) if offered is not None else build_tool_catalog(surface="agent_complex")
         return _render_tool_catalog(tools)
     if surface in _PRESET_CATALOG_SURFACES:
         tools = build_tool_catalog(surface=surface)
@@ -613,28 +700,13 @@ def _build_palette_label_disambiguation_block() -> str:
     return "\n".join(lines)
 
 
-@functools.lru_cache(maxsize=1)
 def _formula_function_names() -> tuple[str, ...]:
-    """Fetch the canonical Flowfile expression-function list.
+    """The formula language's functions, from the one list the parse messages read too
+    (:func:`flowfile_core.flowfile.flow_data_engine.formula_entries.formula_function_names`); empty when the
+    library cannot say. Imported here so the prompts package stays light to import."""
+    from flowfile_core.flowfile.flow_data_engine.formula_entries import formula_function_names
 
-    Sourced from ``polars_expr_transformer.function_overview``, the same
-    surface the chat-side ``GET /editor/expressions`` route uses. Cached
-    via ``lru_cache`` so the polars_expr_transformer import is paid once
-    per process — and only when stage-3 fill_settings actually renders
-    a formula prompt (NOT at module import or in unrelated paths).
-    Falls back to a hard-coded short list if the import fails (e.g.
-    test environments without the package installed) so the catalog
-    stays renderable.
-    """
-    try:
-        from polars_expr_transformer.function_overview import get_all_expressions
-    except Exception:
-        return ()
-    try:
-        names = get_all_expressions()
-    except Exception:
-        return ()
-    return tuple(sorted({str(n) for n in names if isinstance(n, str) and n}))
+    return formula_function_names()
 
 
 def _build_sql_query_caveat_block() -> str:
@@ -676,40 +748,85 @@ def _build_sql_query_caveat_block() -> str:
     )
 
 
+_FORMULA_REFERENCE_HEADER = "## Formula functions (Flowfile expression library)"
+_FORMULA_FALLBACK_NAMES = (
+    "concat",
+    "contains",
+    "lowercase",
+    "replace",
+    "round",
+    "to_date",
+    "to_float",
+    "to_integer",
+    "to_string",
+    "trim",
+    "uppercase",
+)
+
+
 def _build_formula_function_reference_block() -> str:
-    """Append a compact alphabetical list of available Flowfile-expression
-    functions. Renders ONLY at stage-3 ``fill_settings`` when the picked
-    node type is ``formula`` (gated by the caller in
-    ``_build_single_node_block``) so smaller catalog surfaces
-    (pick_type, agent_complex full catalog) don't carry the
-    function-name dump on every round.
+    """The functions a Flowfile formula may call, with the mistakes a model makes most.
+
+    One block for every prompt that writes, changes or diagnoses a formula: the staged loop's
+    ``fill_settings`` for a ``formula`` node, Single-shot full, the modify step and the assist
+    surfaces when a formula step is in view (:func:`assemble_system_prompt`, ``formula_reference``).
+    A function outside this list does not exist, so a prompt that reads a formula without it
+    invents one (``to_float64``) or blames a real one (``replace``).
     """
-    names = _formula_function_names()
-    if not names:
-        # Hard-coded fallback when polars_expr_transformer is unavailable
-        # (test environments). Short list of widely-used functions.
-        names = (
-            "concat",
-            "contains",
-            "lowercase",
-            "round",
-            "to_date",
-            "to_int",
-            "to_string",
-            "trim",
-            "uppercase",
-        )
+    from flowfile_core.ai.tools.formula_check import EVERY_ENTRY, FORMULA_PITFALLS
+
+    names = _formula_function_names() or _FORMULA_FALLBACK_NAMES
     body = ", ".join(f"``{n}``" for n in names)
     return (
-        "## Formula functions (Flowfile expression library)\n"
+        f"{_FORMULA_REFERENCE_HEADER}\n"
         "\n"
-        "Available functions you can use inside the ``function`` field. "
+        "These are ALL the functions a Flowfile formula may call (a Formula node's expression, a "
+        "Multi-field formula, an advanced filter, a gate's formula). A name that is not in this list "
+        "does not exist. "
         "Call them like ``uppercase([col])`` or ``concat([first], ' ', "
         "[last])``. Column references use SQL-style ``[column_name]`` "
         "(square brackets), NOT ``pl.col(...)``.\n"
         "\n"
+        f"**Common mistakes.** {FORMULA_PITFALLS} {EVERY_ENTRY}\n"
+        "\n"
         f"{body}"
     )
+
+
+_FORMULA_TEXT_NODE_TYPES: frozenset[str] = frozenset({"formula", "multi_field_formula"})
+_FORMULA_WRITING_TOOLS: frozenset[str] = frozenset(
+    {f"{_NODE_TYPE_TOOL_PREFIX}{node_type}" for node_type in (*_FORMULA_TEXT_NODE_TYPES, "filter", "gate")}
+    | {"flowfile.graph.update_node_settings"}
+)
+
+
+def _may_write_formula(offered: Sequence[Any] | None) -> bool:
+    """Whether a call offered ``offered`` can write formula text; a call with no selection of its own may."""
+    return offered is None or any(tool.name in _FORMULA_WRITING_TOOLS for tool in offered)
+
+
+def writes_formula(node: Any) -> bool:
+    """Whether ``node``'s settings hold text in the formula language: a Formula or Multi-field formula node,
+    a filter in advanced mode, a gate on a formula."""
+    node_type = getattr(node, "node_type", None)
+    if node_type in _FORMULA_TEXT_NODE_TYPES:
+        return True
+    settings = getattr(node, "setting_input", None)
+    if node_type == "filter":
+        return getattr(getattr(settings, "filter_input", None), "mode", None) == "advanced"
+    if node_type == "gate":
+        return getattr(getattr(settings, "gate_input", None), "condition_source", None) == "formula"
+    return False
+
+
+def _wants_formula_reference(surface: str, graph: Any, node_ids: Iterable[int | str]) -> bool:
+    """Whether a prompt for ``surface`` over ``node_ids`` needs the formula functions: Single-shot full always,
+    since any step it adds may be a formula; an assist surface when one of those nodes holds formula text."""
+    if surface in _FULL_CATALOG_SURFACES:
+        return True
+    if surface not in _ASSIST_CATALOG_SURFACES:
+        return False
+    return any(writes_formula(graph.get_node(node_id)) for node_id in node_ids)
 
 
 def _build_single_node_block(node_type: str, full_catalog: list[Any]) -> str:
@@ -762,7 +879,7 @@ def _build_single_node_block(node_type: str, full_catalog: list[Any]) -> str:
     # Flowfile-expression function list. Gated to this exact case so
     # the catalog at pick_type / agent_complex never carries the
     # (potentially long) function-name dump on every round.
-    if node_type == "formula":
+    if node_type in _FORMULA_TEXT_NODE_TYPES:
         lines.append(_build_formula_function_reference_block())
 
     # sql_query has two issues that need pre-warning the LLM about
@@ -1035,25 +1152,35 @@ def render_user_message(
 
     lines.append(f"Pinned: {sorted(str(n) for n in snapshot.pinned_node_ids)}")
     lines.append(f"Samples mode: {snapshot.samples_mode}")
+    if any(_is_quoted(col) for node in snapshot.nodes for col in node.schema_columns or []):
+        lines.append(QUOTED_NAMES_NOTE)
+    repeated = _repeated_samples(snapshot)
+    if repeated:
+        lines.append(SAME_SAMPLE_NOTE)
     lines.append("")
 
+    known = {node.node_id for node in snapshot.nodes if _schema_known(node)}
     for node in snapshot.nodes:
         marker = " (pinned)" if node.is_pinned else ""
         lines.append(f"### {node.name} (id={node.node_id}, type={node.node_type}){marker}")
         if node.settings:
             rendered_settings = _shrink_node_settings(node.settings) if compact_settings else node.settings
             lines.append(f"settings: {_compact_json(rendered_settings)}")
-        if node.schema_status == "unknown" or node.schema_columns is None:
-            lines.append("schema: unknown — upstream node has no predicted schema")
+        if not _schema_known(node):
+            lines.append(_unknown_schema_line(node, snapshot.edges, known))
         else:
             lines.append("schema:")
             for col in node.schema_columns:
-                line = f"  - {col.name}: {col.data_type}"
+                line = f"  - {_shown_column_name(col)}: {col.data_type}"
+                if not col.name_exact:
+                    line += f" {INEXACT_NAME_NOTE}"
                 if col.nullable is False:
                     line += " (not null)"
                 lines.append(line)
-                if col.sample:
+                if col.sample and (node.node_id, col.name) not in repeated:
                     lines.append(f"      sample: {col.sample}")
+        if node.run_error:
+            lines += ["last run: failed with this error:", "```", node.run_error, "```"]
         lines.append("")
 
     if snapshot.edges:
@@ -1065,6 +1192,58 @@ def render_user_message(
 
 
 # Internals
+
+
+SAME_SAMPLE_NOTE = (
+    "A column listed without a sample has the same values as that column of the node it reads from, shown above."
+)
+
+
+def _repeated_samples(snapshot: SubgraphSnapshot) -> set[tuple[int | str, str]]:
+    """The ``(node id, column)`` pairs whose sample only repeats what the node's one input shows for that column.
+
+    A step passes most columns through untouched, so in a chain every node listed every column's values again:
+    the same lines once per step, which is what the budget then cuts upstream nodes for. A column whose values a
+    step changed (same name, other sample) keeps its sample, as does every column of a node with several inputs.
+    """
+    by_id = {node.node_id: node for node in snapshot.nodes}
+    inputs: dict[int | str, list[int | str]] = {}
+    for source, target in snapshot.edges:
+        inputs.setdefault(target, []).append(source)
+    repeated: set[tuple[int | str, str]] = set()
+    for node in snapshot.nodes:
+        sources = inputs.get(node.node_id, [])
+        above = by_id.get(sources[0]) if len(sources) == 1 else None
+        if above is None or not _schema_known(above) or not _schema_known(node):
+            continue
+        shown = {col.name: col.sample for col in above.schema_columns if col.sample}
+        repeated.update(
+            (node.node_id, col.name) for col in node.schema_columns if col.sample and shown.get(col.name) == col.sample
+        )
+    return repeated
+
+
+def _schema_known(node: NodeSnapshot) -> bool:
+    return node.schema_status != "unknown" and node.schema_columns is not None
+
+
+def _unknown_schema_line(node: NodeSnapshot, edges: list[tuple[int | str, int | str]], known: set[int | str]) -> str:
+    """The ``schema: unknown`` line of a node, saying whose schema is missing.
+
+    A node that makes its own columns (Polars code, a script) has none until
+    it runs, also when every input's schema is listed. Saying "upstream" for
+    that node sent models to ask for an upstream run that changes nothing, so
+    the line names the inputs whose columns are known. Any other case keeps
+    the upstream wording.
+    """
+    inputs = [source for source, target in edges if target == node.node_id]
+    if inputs and all(source in known for source in inputs):
+        which = "node " + str(inputs[0]) if len(inputs) == 1 else "nodes " + ", ".join(str(i) for i in inputs)
+        return (
+            "schema: unknown — this node's own output columns are known once it runs. "
+            f"Its input columns are known: they are listed under {which} above."
+        )
+    return "schema: unknown — upstream node has no predicted schema"
 
 
 def _coerce_to_list(node_ids: list[int | str] | int | str) -> list[int | str]:
@@ -1089,17 +1268,23 @@ def _attach_samples(
     *,
     samples_mode: SamplesMode,
     sample_rows: int,
+    user_id: int | None = None,
 ) -> SubgraphSnapshot:
     """Attach cached sample rows to each snapshot node, scrubbed for PII.
 
     Reads from :func:`_safe_get_sample_data`, which calls
     :meth:`FlowNode.get_table_example` (the same surface as
-    ``GET /node/data``). No node is ever re-executed by this path —
-    nodes that haven't run yield ``None`` and ship without samples.
+    ``GET /node/data``). For an unrun plain Read from Catalog step (when
+    ``user_id`` is provided), falls back to cached, time-bounded table preview
+    rows (:func:`flowfile_core.ai.context.catalog_samples.catalog_reader_rows`)
+    under the same permission and confidentiality checks. No node is ever
+    executed by this path — any other unrun node yields no samples.
     """
 
     if samples_mode == "off" or sample_rows <= 0 or not send_data_allowed():
         return snapshot
+
+    from flowfile_core.ai.context.catalog_samples import catalog_reader_rows
 
     safety_config = FlowSafetyConfig(sample_mode=samples_mode, sample_row_count=sample_rows)
     enriched: list[NodeSnapshot] = []
@@ -1109,6 +1294,8 @@ def _attach_samples(
             enriched.append(node_snapshot)
             continue
         raw_rows = _safe_get_sample_data(node, sample_rows)
+        if not raw_rows and user_id is not None:
+            raw_rows = catalog_reader_rows(node, user_id, sample_rows)
         if not raw_rows:
             enriched.append(node_snapshot)
             continue
@@ -1119,6 +1306,69 @@ def _attach_samples(
         new_cols = _attach_samples_to_columns(node_snapshot.schema_columns, scrubbed_rows)
         enriched.append(node_snapshot.model_copy(update={"schema_columns": new_cols}))
     return snapshot.model_copy(update={"nodes": enriched})
+
+
+def _attach_run_errors(
+    snapshot: SubgraphSnapshot,
+    graph: FlowGraph,
+    *,
+    send_values: bool,
+    kept_columns: frozenset[str] | set[str],
+) -> SubgraphSnapshot:
+    """Each node of the snapshot with the error it last failed with, under the data rule.
+
+    The error is the node's own (``results.errors``), which a change to its
+    settings or its inputs clears, so a failure the person has since fixed is
+    never shown. Its text can quote cells: it goes whole only when values may
+    go, on this request and on this server, and no column is kept back, else
+    as its exception class alone; either way cut to ``RUN_ERROR_CHARS``.
+    """
+    from flowfile_core.ai import data_rule
+
+    values = send_values and send_data_allowed()
+    nodes: list[NodeSnapshot] = []
+    for node_snapshot in snapshot.nodes:
+        node = graph.get_node(node_snapshot.node_id)
+        error = getattr(getattr(node, "results", None), "errors", None)
+        error = error.strip() if isinstance(error, str) else ""
+        if not error:
+            nodes.append(node_snapshot)
+            continue
+        shown = data_rule.error_for_model(error, values, kept_columns)
+        update = {
+            "run_error": data_rule.without_names(shown, kept_columns)[:RUN_ERROR_CHARS],
+            "run_error_whole": shown == error,
+        }
+        nodes.append(node_snapshot.model_copy(update=update))
+    return snapshot.model_copy(update={"nodes": nodes})
+
+
+def _apply_data_rule(
+    snapshot: SubgraphSnapshot,
+    graph: FlowGraph,
+    *,
+    send_values: bool,
+    kept_columns: frozenset[str] | set[str],
+) -> SubgraphSnapshot:
+    """The snapshot as :mod:`flowfile_core.ai.data_rule` lets it go: settings without data when values may not be
+    sent or a column is kept back (a filter value on it is one of its values), and the kept-back columns out of every
+    node's schema and settings."""
+    if send_values and not kept_columns:
+        return snapshot
+    from flowfile_core.ai import data_rule
+
+    hidden = set(kept_columns) | {_sanitize_column_name(name) for name in kept_columns}
+    nodes: list[NodeSnapshot] = []
+    for node_snapshot in snapshot.nodes:
+        settings = node_snapshot.settings
+        if not send_values or kept_columns:
+            node = graph.get_node(node_snapshot.node_id)
+            settings = data_rule.settings_without_values(node.setting_input) if node is not None else {}
+        update: dict[str, Any] = {"settings": data_rule.without_names(settings, kept_columns)}
+        if kept_columns and node_snapshot.schema_columns is not None:
+            update["schema_columns"] = [c for c in node_snapshot.schema_columns if c.name not in hidden]
+        nodes.append(node_snapshot.model_copy(update=update))
+    return snapshot.model_copy(update={"nodes": nodes})
 
 
 def _settings_to_dict(setting_input: Any) -> dict[str, Any]:
@@ -1206,11 +1456,18 @@ def _safe_get_sample_data(node: FlowNode, n: int) -> list[dict[str, Any]] | None
     any node whose ``_function`` calls ``.collect()`` (e.g.
     ``random_split``) or trains a model (``train_model``). The
     contract is "cached only".
+
+    Cached means in this process's memory. ``None`` too for a node whose
+    rows the preview endpoint would read from the compute backend or
+    collect: a sink (it previews its input, which is in the context
+    itself), a node with named outputs, and a node whose sample has not
+    been read yet (``is_loaded`` on its generator). A prompt is built on
+    every chat and agent request, so it may not wait on a worker.
     """
 
     getter = getattr(node, "get_table_example", None)
     has_run = bool(getattr(getattr(node, "node_stats", None), "has_run_with_current_setup", False))
-    if not callable(getter) or not has_run:
+    if not callable(getter) or not has_run or not _sample_in_memory(node):
         return None
     try:
         example = getter(True)
@@ -1225,26 +1482,48 @@ def _safe_get_sample_data(node: FlowNode, n: int) -> list[dict[str, Any]] | None
     return list(rows)[:n] if n > 0 else []
 
 
+RUN_ERROR_CHARS = 1500
+# Rows of cached sample data a flow's context shows per node when values may go.
+CONTEXT_SAMPLE_ROWS = 3
+
+
+def _sample_in_memory(node: FlowNode) -> bool:
+    """Whether the node's preview rows can be read without the compute backend and without a collect."""
+    if getattr(getattr(node, "node_template", None), "node_group", None) == "output":
+        return False
+    if getattr(node, "_named_outputs", None):
+        return False
+    generator = getattr(getattr(node, "results", None), "example_data_generator", None)
+    if generator is None:
+        return False
+    loaded = getattr(generator, "is_loaded", None)
+    return loaded() if callable(loaded) else True
+
+
 _COLUMN_NAME_MAX_LEN = 128
-# Unicode-aware: ``\w`` matches letters/digits/underscore across scripts,
-# so non-ASCII column names (e.g. ``café``, ``顧客``) survive intact while
-# punctuation that could carry prompt-injection payloads still gets ``?``-d.
-_COLUMN_NAME_SAFE_RE = re.compile(r"[^\w\-. ]", re.UNICODE)
-_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# A name written bare in the prompt: word characters, ``-`` and ``.``, single spaces between them.
+_PLAIN_COLUMN_NAME_RE = re.compile(r"[\w\-.]+(?: [\w\-.]+)*")
+QUOTED_NAMES_NOTE = 'Column names in "double quotes" are exact: write the text inside the quotes, without the quotes.'
+INEXACT_NAME_NOTE = "(name not shown exactly: do not reference this column by name)"
 
 
 def _sanitize_column_name(raw: str) -> str:
-    """Sanitize a column name for safe inclusion in LLM prompts.
+    """The column name as the prompt carries it.
 
-    * Strips control characters.
-    * Replaces characters outside ``[\\w\\-. ]`` (Unicode-aware) with ``?``.
-    * Caps length at 128.
-    * Prefixes with ``~`` when the value was modified so the model sees
-      the column came from an untrusted source.
+    A name is kept character for character, punctuation included
+    (``Sale (Dollars)``, ``Invoice/Item Number``): the model writes names back
+    into settings and code, so any substitution makes it reference a column
+    that does not exist. Only what cannot sit on one prompt line is taken out:
+    control characters and line separators are removed and the name is cut at
+    128 characters. A name changed that way is prefixed with ``~`` and is no
+    longer the column's name (:attr:`ColumnSnapshot.name_exact`).
+
+    The name is untrusted text; :func:`_shown_column_name` writes one holding
+    anything but plain characters as a JSON string, so its ends are
+    unambiguous on the line.
     """
-    cleaned = _CONTROL_CHAR_RE.sub("", raw)
-    cleaned = _COLUMN_NAME_SAFE_RE.sub("?", cleaned)
-    cleaned = cleaned[:_COLUMN_NAME_MAX_LEN]
+    cleaned = _CONTROL_CHAR_RE.sub("", raw)[:_COLUMN_NAME_MAX_LEN]
     if cleaned != raw:
         logger.info(
             "sanitized column name for LLM context",
@@ -1254,23 +1533,36 @@ def _sanitize_column_name(raw: str) -> str:
     return cleaned
 
 
+def _is_quoted(column: ColumnSnapshot) -> bool:
+    return column.name_exact and _PLAIN_COLUMN_NAME_RE.fullmatch(column.name) is None
+
+
+def _shown_column_name(column: ColumnSnapshot) -> str:
+    """A column's name on its schema line: bare when plain, else a JSON string holding the exact name."""
+    return json.dumps(column.name, ensure_ascii=False) if _is_quoted(column) else column.name
+
+
 def _column_snapshot(column: FlowfileColumn) -> ColumnSnapshot:
     nullable = None
     empty = getattr(column, "number_of_empty_values", None)
     if isinstance(empty, int) and empty == 0:
         nullable = False
     raw_name = getattr(column, "column_name", "?")
+    name = _sanitize_column_name(raw_name)
     return ColumnSnapshot(
-        name=_sanitize_column_name(raw_name),
+        name=name,
         data_type=getattr(column, "data_type", "Unknown"),
         nullable=nullable,
+        name_exact=name == raw_name,
     )
 
 
 def _attach_samples_to_columns(columns: list[ColumnSnapshot], rows: list[dict[str, Any]]) -> list[ColumnSnapshot]:
+    """Each column with its values from ``rows``, whose keys are the columns' real names."""
+    shown = [{_sanitize_column_name(str(key)): value for key, value in row.items()} for row in rows]
     out: list[ColumnSnapshot] = []
     for col in columns:
-        values = [_stringify(row.get(col.name)) for row in rows if col.name in row]
+        values = [_stringify(row.get(col.name)) for row in shown if col.name in row]
         out.append(col.model_copy(update={"sample": values or None}))
     return out
 
@@ -1293,6 +1585,7 @@ def _compact_json(value: Any) -> str:
         return repr(value)
 
 
+@functools.cache
 def _load_prompt(name: str) -> str:
     path = _PROMPTS_DIR / f"{name}.md"
     if not path.is_file():

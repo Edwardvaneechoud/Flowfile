@@ -15,7 +15,6 @@ with ``degraded=True`` and a stable ``reason``. Must not import ``litellm`` at m
 
 from __future__ import annotations
 
-import asyncio
 import difflib
 import json
 import logging
@@ -29,10 +28,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
+from flowfile_core.ai.call import ModelUnavailable, ask_model
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -185,7 +184,8 @@ class ChartGenerationResponse(BaseModel):
 
     ``attempts`` is how many model calls this answer took (0, 1, or 2 when the correction
     round ran); ``repairs`` the ``REPAIRS`` codes silently applied to the accepted answer;
-    ``provider`` and ``model`` the ones the route resolved for the call.
+    ``provider`` and ``model`` the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -201,6 +201,7 @@ class ChartGenerationResponse(BaseModel):
     repairs: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1408,33 +1409,26 @@ async def _call(
     provider: Provider,
     messages: list[Message],
     timeout: float,
-    scheduler: RateLimitScheduler | None,
     user_id: int | None,
     surface: str = SURFACE,
     max_tokens: int = _MAX_TOKENS,
+    usage: dict[str, int] | None = None,
 ) -> tuple[str | None, str | None, str | None]:
-    """One JSON-mode call under ``timeout``: ``(content, reason, message)``."""
-    sched = scheduler or default_scheduler()
-
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=surface):
-            response = await provider.chat(
-                messages=messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-                surface=surface,
-                user_id=user_id,
-            )
-        return response.content
-
+    """One JSON-mode call under ``timeout``: ``(content, reason, message)``; its tokens are added to ``usage``."""
     try:
-        return await asyncio.wait_for(_do_call(), timeout=timeout), None, None
-    except TimeoutError:
-        return None, "timeout", "The model did not answer in time."
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("%s provider call failed: %s", surface, exc, exc_info=False)
-        return None, "provider_error", f"The AI provider call failed ({type(exc).__name__})."
+        response = await ask_model(
+            provider,
+            messages,
+            surface=surface,
+            user_id=user_id,
+            usage=usage,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+            timeout=timeout,
+        )
+    except ModelUnavailable as exc:
+        return None, exc.reason, str(exc)
+    return response.content, None, None
 
 
 def _oversized(current_chart: Any) -> bool:
@@ -1464,14 +1458,14 @@ async def generate_chart(
     user_id: int | None = None,
     current_chart: Any = None,
     warnings: Sequence[str] = (),
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> ChartGenerationResponse:
     """Turn a plain-English request into a chart request for the table ``columns`` describe.
 
     ``current_chart`` (the chart on screen, as a chart request) makes the prompt a change to
-    it; one that fails the checks is dropped with a warning. ``timeout`` covers both calls.
-    Never raises.
+    it; one that fails the checks is dropped with a warning. ``timeout`` covers both calls,
+    whose tokens are added to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -1496,11 +1490,7 @@ async def generate_chart(
         else:
             current, problems = review_chart(current_chart, columns)
         if current is None:
-            notes.append(
-                "The current chart could not be used for a change ("
-                + " ".join(problems)
-                + "); the chart was built from the prompt alone."
-            )
+            notes.append(f"The current chart could not be used ({' '.join(problems)}); built from the prompt alone.")
 
     messages = [
         Message(role="system", content=system_prompt()),
@@ -1514,7 +1504,7 @@ async def generate_chart(
             return degraded("timeout", "The model did not answer in time.")
         attempts += 1
         content, err, err_message = await _call(
-            provider=provider, messages=messages, timeout=remaining, scheduler=scheduler, user_id=user_id
+            provider=provider, messages=messages, timeout=remaining, user_id=user_id, usage=usage
         )
         if err is not None:
             if answer.problem:

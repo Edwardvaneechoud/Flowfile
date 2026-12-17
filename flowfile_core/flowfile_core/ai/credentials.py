@@ -81,6 +81,7 @@ class ProviderCredentialInput(BaseModel):
     default_model: str | None = None
     models: list[str] | None = None
     clear_models: bool = False
+    for_everyone: bool | None = None
 
     @model_validator(mode="after")
     def _check_api_key_and_clear_mutually_exclusive(self) -> ProviderCredentialInput:
@@ -99,6 +100,7 @@ class ProviderCredentialPublic(BaseModel):
     api_base: str | None = None
     default_model: str | None = None
     models: list[str] | None = None
+    for_everyone: bool = False
     last_tested_at: datetime | None = None
     last_test_status: Literal["ok", "error"] | None = None
     last_test_error: str | None = None
@@ -106,7 +108,7 @@ class ProviderCredentialPublic(BaseModel):
     updated_at: datetime | None = None
 
 
-ProviderStatus = Literal["configured", "env_fallback", "unconfigured"]
+ProviderStatus = Literal["configured", "server", "env_fallback", "unconfigured"]
 
 
 class ProviderListItem(BaseModel):
@@ -124,6 +126,9 @@ class ProviderListItem(BaseModel):
     surfaces: dict[str, str] = Field(default_factory=dict)
     status: ProviderStatus
     credential: ProviderCredentialPublic | None = None
+    allowed: bool = True
+    allowed_models: list[str] = Field(default_factory=list)
+    served_models: list[str] = Field(default_factory=list)
 
 
 class ProviderTestResult(BaseModel):
@@ -144,6 +149,24 @@ def get_provider_credential(db: Session, user_id: int, provider: str) -> AiProvi
             AiProviderCredential.user_id == user_id,
             AiProviderCredential.provider == provider,
         )
+        .first()
+    )
+
+
+def server_credential(db: Session, provider: str) -> AiProviderCredential | None:
+    """The row an administrator set for everyone on this server, or ``None``; a row whose owner is no longer an
+    administrator is not one. The oldest wins when two administrators set one."""
+    from flowfile_core.database.models import User
+
+    return (
+        db.query(AiProviderCredential)
+        .join(User, User.id == AiProviderCredential.user_id)
+        .filter(
+            AiProviderCredential.provider == provider,
+            AiProviderCredential.for_everyone.is_(True),
+            User.is_admin.is_(True),
+        )
+        .order_by(AiProviderCredential.id)
         .first()
     )
 
@@ -192,6 +215,9 @@ def upsert_provider_credential(
         cred.models = None
     elif payload.models is not None:
         cred.models = json.dumps(list(payload.models))
+
+    if payload.for_everyone is not None:
+        cred.for_everyone = payload.for_everyone
 
     db.flush()
     if is_new:
@@ -308,6 +334,7 @@ def to_public(cred: AiProviderCredential) -> ProviderCredentialPublic:
         api_base=cred.api_base,
         default_model=cred.default_model,
         models=decode_models(cred),
+        for_everyone=bool(cred.for_everyone),
         last_tested_at=cred.last_tested_at,
         last_test_status=cred.last_test_status,  # type: ignore[arg-type]
         last_test_error=cred.last_test_error,
@@ -323,6 +350,7 @@ __all__ = [
     "ProviderStatus",
     "ProviderTestResult",
     "decode_models",
+    "server_credential",
     "decrypt_api_key",
     "delete_provider_credential",
     "get_provider_credential",

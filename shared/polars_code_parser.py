@@ -11,7 +11,8 @@ import textwrap
 import time
 import types
 import zoneinfo
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from difflib import SequenceMatcher
 from io import BytesIO
 from typing import Any
 
@@ -284,6 +285,105 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number or 'no'} {noun}s"
 
 
+_INPUT_NAME = re.compile(r"input_df(?:_[1-9]\d*)?")
+
+
+def _input_names(num_inputs: int) -> list[str]:
+    """The names snippet code gets its inputs under, as ``_wrap_in_function`` passes them."""
+    if num_inputs == 1:
+        return ["input_df"]
+    return [f"input_df_{i + 1}" for i in range(num_inputs)]
+
+
+def _inputs_sentence(num_inputs: int | None, inputs: list[str]) -> str:
+    if num_inputs is None:
+        return "the node's input is `input_df`"
+    if not inputs:
+        return "the node has no input"
+    named = " and ".join(f"`{name}`" for name in inputs)
+    return f"its {'input is' if len(inputs) == 1 else 'inputs are'} {named}"
+
+
+def _names_read(tree: ast.AST) -> set[str]:
+    """Every name ``tree`` reads, but for an ``except`` clause's class, which is looked up only once it catches."""
+    lazy = {
+        id(name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ExceptHandler) and node.type is not None
+        for name in ast.walk(node.type)
+    }
+    return {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in lazy
+    }
+
+
+_OWN_SCOPE = (
+    ast.Lambda,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+def _in_this_scope(nodes: list[ast.AST]) -> list[ast.AST]:
+    """``nodes`` and what they hold, without the insides of a function, lambda, class or comprehension among them."""
+    found: list[ast.AST] = []
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
+        found.append(node)
+        if not isinstance(node, _OWN_SCOPE):
+            stack.extend(ast.iter_child_nodes(node))
+    return found
+
+
+def _used_before_assignment(body: list[ast.stmt], assigned: set[str]) -> str | None:
+    """A name one of ``body``'s leading statements reads before the code has assigned it, else ``None``.
+
+    ``body`` runs as a function's (snippet code is wrapped in one), so a name it assigns anywhere at its own level
+    is local from its first line, and reading it earlier fails whatever the sandbox provides under that name:
+    ``lf = lf.with_columns(...)`` with no ``lf`` yet. Only the leading assignments, expressions and ``return`` are
+    read, each always reached; a compound statement ends the walk, since what it assigns depends on the path taken.
+    ``assigned`` holds what is bound on entry (the parameters).
+    """
+    level = _in_this_scope(list(body))
+    outer = {name for node in level if isinstance(node, ast.Global | ast.Nonlocal) for name in node.names}
+    local = {node.id for node in level if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)} - outer
+    assigned = set(assigned)
+    for statement in body:
+        if not isinstance(statement, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.Expr | ast.Return):
+            return None
+        parts = _in_this_scope([statement])
+        reads = [node.id for node in parts if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)]
+        if isinstance(statement, ast.AugAssign) and isinstance(statement.target, ast.Name):
+            reads.append(statement.target.id)
+        early = sorted(name for name in set(reads) if name in local and name not in assigned)
+        if early:
+            return early[0]
+        if isinstance(statement, ast.Return):
+            return None
+        assigned |= {node.id for node in parts if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    return None
+
+
+def _returns_at_top_level(tree: ast.Module) -> bool:
+    """Whether snippet code has a ``return <value>`` of its own, outside any function, lambda or class in it."""
+    stack: list[ast.AST] = list(tree.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return) and node.value is not None:
+            return True
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _assigns_attribute(target: ast.AST) -> bool:
     """Whether an assignment target rebinds an attribute (``pl.X = …``, ``lf.sink = …``), unpacking included.
 
@@ -470,6 +570,144 @@ def _refuse_plan_loads(tree: ast.AST) -> None:
             raise ValueError(PLAN_LOAD_REFUSED_MESSAGE)
 
 
+def _string_literal(node: ast.AST) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _is_col_call(call: ast.Call) -> bool:
+    if isinstance(call.func, ast.Name):
+        return call.func.id == "col"
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "col"
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "pl"
+    )
+
+
+def _col_call_names(call: ast.Call) -> list[str]:
+    names: list[str] = []
+    for arg in call.args:
+        literal = _string_literal(arg)
+        if literal is not None:
+            names.append(literal)
+        elif isinstance(arg, ast.List | ast.Tuple | ast.Set):
+            for elt in arg.elts:
+                elt_literal = _string_literal(elt)
+                if elt_literal is not None:
+                    names.append(elt_literal)
+    return names
+
+
+def _is_polars_selector_pattern(name: str) -> bool:
+    return name == "*" or (len(name) >= 2 and name.startswith("^") and name.endswith("$"))
+
+
+def _nearest_column(name: str, columns: Sequence[str]) -> str:
+    """Closest column in ``columns`` to ``name``, favouring case-insensitive, word and stripped matches."""
+    lower = name.lower()
+    for col in columns:
+        if col.lower() == lower:
+            return col
+    norm = re.sub(r"[^a-z0-9]+", " ", lower).strip()
+    norm_tokens = set(norm.split()) if norm else set()
+
+    def score(col: str) -> tuple[float, int, float, float]:
+        col_lower = col.lower()
+        col_norm = re.sub(r"[^a-z0-9]+", " ", col_lower).strip()
+        col_tokens = set(col_norm.split()) if col_norm else set()
+        token_overlap = len(norm_tokens & col_tokens) / max(len(norm_tokens), 1) if norm_tokens and col_tokens else 0.0
+        contains = int(bool(norm and col_norm and (norm in col_norm or col_norm in norm)))
+        norm_ratio = SequenceMatcher(None, norm, col_norm).ratio() if norm and col_norm else 0.0
+        raw_ratio = SequenceMatcher(None, lower, col_lower).ratio()
+        return (token_overlap, contains, max(norm_ratio, raw_ratio), raw_ratio)
+
+    return max(columns, key=score)
+
+
+_KWARG_COLUMN_METHODS = frozenset({"with_columns", "select", "agg"})
+_PARALLEL_EXPR_METHODS = frozenset({"with_columns", "select", "agg"})
+
+
+def _kwarg_value(call: ast.Call, name: str) -> ast.AST | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _record_created_columns(call: ast.Call, known: set[str], created: set[str], sink: set[str]) -> None:
+    """Record column names that ``call`` defines into ``sink`` so later expressions see them."""
+    if not isinstance(call.func, ast.Attribute):
+        return
+    method = call.func.attr
+    if method == "alias":
+        target = _string_literal(call.args[0]) if call.args else None
+        if target is None:
+            kw_val = _kwarg_value(call, "name")
+            target = _string_literal(kw_val) if kw_val is not None else None
+        if target:
+            sink.add(target)
+    elif method in _KWARG_COLUMN_METHODS:
+        for kw in call.keywords:
+            if kw.arg is not None:
+                sink.add(kw.arg)
+    elif method == "group_by":
+        for kw in call.keywords:
+            if kw.arg is not None and kw.arg != "maintain_order":
+                sink.add(kw.arg)
+    elif method == "rename":
+        mapping = call.args[0] if call.args else _kwarg_value(call, "mapping")
+        if isinstance(mapping, ast.Dict):
+            for val in mapping.values:
+                literal = _string_literal(val)
+                if literal:
+                    sink.add(literal)
+    elif method in ("with_row_index", "with_row_count"):
+        default = "index" if method == "with_row_index" else "row_nr"
+        arg_val = call.args[0] if call.args else _kwarg_value(call, "name")
+        literal = _string_literal(arg_val) if arg_val is not None else None
+        sink.add(literal if literal is not None else default)
+    elif method in ("unpivot", "melt"):
+        var_arg = _kwarg_value(call, "variable_name")
+        val_arg = _kwarg_value(call, "value_name")
+        var_name = _string_literal(var_arg) if var_arg is not None else None
+        val_name = _string_literal(val_arg) if val_arg is not None else None
+        sink.add(var_name if var_name is not None else "variable")
+        sink.add(val_name if val_name is not None else "value")
+    elif (
+        method in ("prefix", "suffix") and isinstance(call.func.value, ast.Attribute) and call.func.value.attr == "name"
+    ):
+        affix = _string_literal(call.args[0]) if call.args else None
+        if affix:
+            existing = known | created
+            if method == "prefix":
+                sink.update(f"{affix}{col}" for col in existing)
+            else:
+                sink.update(f"{col}{affix}" for col in existing)
+    elif method == "join":
+        suffix_arg = _kwarg_value(call, "suffix")
+        suffix = _string_literal(suffix_arg) if suffix_arg is not None else None
+        effective_suffix = suffix if suffix is not None else "_right"
+        sink.update(f"{col}{effective_suffix}" for col in (known | created))
+    elif (
+        method in ("DataFrame", "LazyFrame", "from_dict")
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "pl"
+    ):
+        data_arg = call.args[0] if call.args else _kwarg_value(call, "data")
+        if isinstance(data_arg, ast.Dict):
+            for key in data_arg.keys:
+                literal = _string_literal(key) if key is not None else None
+                if literal:
+                    sink.add(literal)
+    elif method == "Series" and isinstance(call.func.value, ast.Name) and call.func.value.id == "pl":
+        name_arg = call.args[0] if call.args else _kwarg_value(call, "name")
+        literal = _string_literal(name_arg) if name_arg is not None else None
+        if literal:
+            sink.add(literal)
+
+
 class PolarsCodeParser:
     """
     Securely executes Polars code with restricted access to Python functionality.
@@ -627,7 +865,7 @@ class PolarsCodeParser:
             function_def = f"def _transform({params}):\n"
 
         if "\n" not in code:
-            if any(code.startswith(prefix) for prefix in ["pl.", "col(", "input_df", "expr("]):
+            if self._is_expression(code):
                 return function_def + f"    return {code}"
             else:
                 return function_def + f"    {code}\n    return output_df"
@@ -711,6 +949,122 @@ class PolarsCodeParser:
         code = remove_comments_and_docstrings(code)
         code = textwrap.dedent(code).strip()
         self._validate_code(code)
+
+    def contract_error(self, code: str, num_inputs: int | None = None) -> str | None:
+        """Why ``code`` cannot give the node its output, read without running it; ``None`` when nothing rules it out.
+
+        It names only what fails for certain, so code is never refused for a guess: a function whose signature does
+        not fit ``num_inputs`` or that returns nothing, a lone ``def`` the node cannot run, a name the code reads
+        that the sandbox does not provide, that is no input of the node and that the code binds nowhere (a name bound
+        anywhere counts as bound everywhere, whatever the order or scope), a name one of the leading statements reads
+        before the code has assigned it (:func:`_used_before_assignment`), and snippet code that neither assigns
+        ``output_df`` nor returns a value. Column names, types and anything that depends on the data are not looked
+        at. ``num_inputs=None`` is for inputs not known yet: every ``input_df`` / ``input_df_<n>`` then counts as an
+        input and a function's parameters are not counted. Code that does not parse answers ``None``; the syntax
+        error is :meth:`validate_code`'s to report.
+        """
+        code = textwrap.dedent(remove_comments_and_docstrings(code)).strip()
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            return None
+        entry = function_form(code)
+        if entry is not None:
+            signature = function_form_error(entry, num_inputs) if num_inputs is not None else None
+            if signature is None and not _returns_a_value(entry):
+                signature = f"`{entry.name}` returns nothing: end it with `return <frame>`, which is the node's output"
+            if signature is not None:
+                return signature
+            inputs: list[str] = []
+            has_inputs = "the function's own parameters are its inputs"
+            body, on_entry = entry.body, {node.arg for node in ast.walk(entry.args) if isinstance(node, ast.arg)}
+        else:
+            unrunnable = unrunnable_def_error(code)
+            if unrunnable is not None:
+                return unrunnable
+            inputs = [] if num_inputs is None else _input_names(num_inputs)
+            has_inputs = _inputs_sentence(num_inputs, inputs)
+            body, on_entry = tree.body, set(inputs)
+        provided = set(self.safe_globals) - {"__builtins__"}
+        unknown = sorted(
+            name
+            for name in _names_read(tree) - provided - _bound_names(tree) - set(inputs)
+            if not (entry is None and num_inputs is None and _INPUT_NAME.fullmatch(name))
+        )
+        if unknown:
+            names = ", ".join(f"`{name}`" for name in unknown)
+            return (
+                f"{names} {'is' if len(unknown) == 1 else 'are'} not defined: {has_inputs}, and besides that the code "
+                "can use only the names it assigns itself, `pl`, `col`, `lit`, `cs`, the Polars data types and the "
+                "builtins len, range, enumerate, zip, list, dict, set, str, int, float, bool and print"
+            )
+        early = _used_before_assignment(body, on_entry)
+        if early is not None:
+            return f"`{early}` is read before the code assigns it: {has_inputs}"
+        if entry is None and not self._is_expression(code) and not _returns_at_top_level(tree):
+            if "output_df" not in _bound_names(tree):
+                return (
+                    "the code never assigns `output_df`: end snippet code with `output_df = <frame>`, or write it as "
+                    "one `def` that returns the frame"
+                )
+        return None
+
+    def unknown_column_warnings(self, code: str, input_columns: Sequence[str]) -> list[str]:
+        """One warning sentence per literal ``pl.col`` / ``col`` name absent from ``input_columns`` and earlier writes.
+
+        Returns no warning for ``*``, ``^...$`` regex selectors, non-literal arguments, or code that does not parse.
+        Columns created earlier via ``.alias(...)``, keyword expressions, ``.rename(...)``, ``.with_row_index(...)``,
+        ``.unpivot(...)``, ``.name.prefix/suffix(...)`` or ``.join(...)`` are recognised in left-to-right order.
+        """
+        if not input_columns:
+            return []
+        source = textwrap.dedent(code).strip()
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        entry = function_form(source)
+        body: Sequence[ast.AST] = entry.body if entry is not None else tree.body
+        known = set(input_columns)
+        created: set[str] = set()
+        warned: set[str] = set()
+        warnings: list[str] = []
+
+        def visit(node: ast.AST, sink: set[str]) -> None:
+            if isinstance(node, ast.Call):
+                visit(node.func, sink)
+                is_parallel = isinstance(node.func, ast.Attribute) and node.func.attr in _PARALLEL_EXPR_METHODS
+                arg_sink = set() if is_parallel else sink
+                for arg in node.args:
+                    visit(arg, arg_sink)
+                for kw in node.keywords:
+                    visit(kw.value, arg_sink)
+                if _is_col_call(node):
+                    for name in _col_call_names(node):
+                        if _is_polars_selector_pattern(name):
+                            continue
+                        if name not in known and name not in created and name not in warned:
+                            warned.add(name)
+                            nearest = _nearest_column(name, input_columns)
+                            warnings.append(
+                                f'Polars code references column "{name}", which is not in the input schema '
+                                f'(nearest input column: "{nearest}").'
+                            )
+                if is_parallel:
+                    sink.update(arg_sink)
+                _record_created_columns(node, known, created, sink)
+                return
+            for child in ast.iter_child_nodes(node):
+                visit(child, sink)
+
+        for stmt in body:
+            visit(stmt, created)
+        return warnings
+
+    @staticmethod
+    def _is_expression(code: str) -> bool:
+        """Whether ``_wrap_in_function`` returns one-line snippet ``code`` as it is, with no ``output_df``."""
+        return "\n" not in code and code.startswith(("pl.", "col(", "input_df", "expr("))
 
 
 polars_code_parser = PolarsCodeParser()

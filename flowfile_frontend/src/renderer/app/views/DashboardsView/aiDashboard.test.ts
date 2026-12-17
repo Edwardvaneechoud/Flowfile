@@ -8,6 +8,7 @@ vi.mock("../../composables/useGraphicWalkerCompute", () => ({ useGraphicWalkerCo
 import type { IChart } from "@kanaries/graphic-walker/interfaces";
 
 import type { DashboardPlanResponse } from "../../api/ai.api";
+import { NOT_SET_UP_TEXT } from "../../features/ai/frame/aiError";
 import { EMPTY_DASHBOARD_LAYOUT, type DashboardLayout, type DashboardTile } from "../../types";
 import {
   FULL_CHART_HEIGHT,
@@ -347,7 +348,7 @@ describe("wording", () => {
     expect(planRequestFailure({ response: { status: 422 } }).text).toContain(
       "Shorten the question",
     );
-    expect(planRequestFailure({ response: { status: 409 } }).text).toContain("No AI provider");
+    expect(planRequestFailure({ response: { status: 409 } }).text).toBe(NOT_SET_UP_TEXT);
     expect(planRequestFailure(new Error("down")).text).toContain("Could not reach");
   });
 });

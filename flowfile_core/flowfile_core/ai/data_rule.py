@@ -1,0 +1,690 @@
+"""What an AI request may send to a model, decided in one place.
+
+:func:`may_send_values` is the server's switch (``FLOWFILE_AI_SEND_DATA``), the person's own and the model that
+answers together: the on-device model may always see values unless the server's switch is off, any other model only
+when the person said yes, and a request that does not say counts as "no values". :func:`withheld_for` is what the
+semantic model keeps from AI among some catalog tables (Confidential and Restricted columns, whole tables, and tables
+whose level could not be read).
+
+For a flow's context: :func:`settings_without_values` is a node's settings with the data typed into them left out (a
+Manual Input node's rows, a basic filter's values, the literals of every formula field and of the code in a code
+node or a reader's query with its comments, the node's description, and every list or mapping it has no rule for);
+:func:`kept_columns` names the columns a flow's Catalog Reader nodes read that are kept from AI, with every name the
+flow derives from one of them (:func:`with_derived`), and :func:`without_names` takes those names out of settings and
+text. :func:`error_for_model` is a run's error as a model may read it: the whole text only when values may go and
+nothing is kept back, as it can quote cells. :func:`is_mark` tells the marks these leave in a value's place, and
+:func:`holds_mark` a text with one inside.
+
+For a conversation: :func:`turns_that_may_go` is the earlier turns a model may read, all of them where values may go,
+else the person's own and the app's fixed card lines (:data:`APP_LINES`), since an earlier reply can quote the values
+its chat was given.
+"""
+
+from __future__ import annotations
+
+import ast
+import io
+import json
+import logging
+import re
+import tokenize
+from collections.abc import Iterable
+from typing import Any
+
+from pydantic import BaseModel
+
+from flowfile_core.ai.feature_flag import send_data_allowed
+from flowfile_core.ai.providers.local import is_on_device
+from flowfile_core.flowfile.param_types import FlowParameter
+from flowfile_core.schemas.input_schema import (
+    DatabaseSettings,
+    GoogleAnalyticsFilter,
+    NodeCatalogReader,
+    NotebookCell,
+    OutputFieldInfo,
+    PythonScriptInput,
+    RawData,
+    RestApiSettings,
+    RunFlowParameterBinding,
+)
+from flowfile_core.schemas.transform_schema import (
+    AggColl,
+    BasicFilter,
+    FunctionInput,
+    GateInput,
+    PolarsCodeInput,
+    SelectInput,
+    SqlQueryInput,
+)
+
+logger = logging.getLogger(__name__)
+
+VALUE_PLACEHOLDER = "<value>"
+KEPT_PLACEHOLDER = "<kept back>"
+LEFT_OUT_MARK = "<left out>"
+LEFT_OUT = "the error's text is left out, as it can quote values"
+_MARK = re.compile(r"<(?:value|kept back|left out|\d+ (?:rows?|charts?) left out)>")
+_FILTER_VALUES = frozenset({"value", "value2", "filter_value"})
+# Fields that hold only column, output or node names and ids; any other list or mapping is left out.
+_NAMES_ONLY = frozenset(
+    {
+        "columns",
+        "fields",
+        "selected_columns",
+        "index_columns",
+        "value_columns",
+        "group_by_columns",
+        "compare_columns",
+        "feature_columns",
+        "partition_by",
+        "merge_keys",
+        "join_mapping",
+        "aggregations",
+        "depending_on_ids",
+        "output_names",
+        "output_schemas",
+        "input_slots",
+        "output_slots",
+    }
+)
+_VALUE_FIELDS: tuple[tuple[type[BaseModel], str], ...] = (
+    (GoogleAnalyticsFilter, "value"),
+    (GateInput, "value"),
+    (OutputFieldInfo, "default_value"),
+    (FlowParameter, "default_value"),
+    (RunFlowParameterBinding, "constant_value"),
+    (RestApiSettings, "url"),
+    (RestApiSettings, "json_body"),
+)
+_LITERAL = re.compile(
+    r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|(?P<comment>//[^\n]*)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+)
+_SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
+_SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+_SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
+_DATABASE_LITERAL = re.compile(
+    rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
+)
+_PYTHON_LITERAL = re.compile(
+    r"""(?P<comment>#[^\n]*)|'''[\s\S]*?(?:'''|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
+    r"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+)
+_LINE_BREAK = re.compile(rb"\r\n|\r|\n")
+_EXCEPTION = re.compile(r"\s*(?:polars\.exceptions\.)?([A-Za-z]+)")
+_WORD_CHAR = re.compile(r"\w")
+_CODE_FIELDS: tuple[tuple[type[BaseModel], str, str], ...] = (
+    (PolarsCodeInput, "polars_code", "python"),
+    (PythonScriptInput, "code", "python"),
+    (NotebookCell, "code", "python"),
+    (SqlQueryInput, "sql_code", "sql"),
+    (NodeCatalogReader, "sql_query", "sql"),
+    (DatabaseSettings, "query", "database"),
+)
+
+
+def may_send_values(request_allows: bool | None, provider: Any = None) -> bool:
+    """Whether data values may go to the model that answers, ``provider`` (its name or the provider itself).
+
+    The server's own switch decides first: with it off no model gets values. Then the on-device model always may,
+    as what it is sent stays on this computer, whatever the person's switch says; any other model only when the
+    person said yes (``request_allows``), a request that does not say counting as no. Columns kept back from AI stay
+    out for every model (:func:`kept_columns`)."""
+    if not send_data_allowed():
+        return False
+    return is_on_device(provider) or request_allows is True
+
+
+APP_LINES: tuple[str, ...] = (
+    "I answered that from the data.",
+    "I showed what the data holds.",
+    "I could not answer that from the data.",
+    "I could not show what the data holds.",
+    "I answered that from the names and types.",
+)
+"""The browser's own fixed lines for an answer card, which name nothing and carry no value: an earlier assistant turn
+that is exactly one of them goes also when values may not, so a model can tell a retry and a follow-up."""
+
+
+def turns_that_may_go(turns: Iterable[Any], values: bool) -> list[Any]:
+    """The earlier turns of a conversation (each with ``role`` and ``content``) a model may read: all of them when
+    ``values`` (:func:`may_send_values` for that model), else the person's own and the assistant turns that are exactly
+    one of :data:`APP_LINES`."""
+    return [t for t in turns if values or t.role == "user" or t.content in APP_LINES]
+
+
+def is_mark(value: Any) -> bool:
+    """Whether ``value`` is one of the marks this module leaves where data was left out (``<value>``, ``<kept back>``,
+    ``<left out>``, ``<2 rows left out>``), the whole value."""
+    return isinstance(value, str) and _MARK.fullmatch(value) is not None
+
+
+def holds_mark(text: Any) -> bool:
+    """Whether ``text`` holds one of the marks, as the whole text or inside it (``[region] = <value>``)."""
+    return isinstance(text, str) and _MARK.search(text) is not None
+
+
+def withheld_for(db: Any, table_ids: list[int]):
+    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed."""
+    from flowfile_core.catalog.semantic.confidentiality import read_withheld
+
+    return read_withheld(db, table_ids)
+
+
+def mask_literals(expression: str) -> str:
+    """``expression`` with each quoted text and each number replaced by the placeholder; ``[column]`` references and
+    ``${parameter}`` references stay as written; a ``//`` comment is dropped to the line's end."""
+    return _LITERAL.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), expression)
+
+
+def mask_code(code: str, dialect: str) -> str:
+    """``code`` with each string and number literal replaced by the placeholder and its comments dropped. SQL:
+    single-quoted strings and numbers, identifiers in double quotes or backticks kept; a database's own query
+    (``database``) has double-quoted text masked too, since MySQL reads it as a string. Python: the literals of its
+    syntax tree, the column names inside ``col(...)`` kept; code that does not parse has every quoted text and number
+    masked."""
+    if dialect in ("sql", "database"):
+        pattern = _SQL_LITERAL if dialect == "sql" else _DATABASE_LITERAL
+        return pattern.sub(lambda m: m.group("keep") or ("" if m.group("comment") else VALUE_PLACEHOLDER), code)
+    try:
+        code = _without_comments(code)
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        return _PYTHON_LITERAL.sub(lambda m: "" if m.group("comment") else VALUE_PLACEHOLDER, code)
+    kept = {id(n) for call in ast.walk(tree) if _is_col_call(call) for arg in call.args for n in ast.walk(arg)}
+    joined = [n for n in ast.walk(tree) if isinstance(n, ast.JoinedStr)]
+    kept |= {id(part) for js in joined for part in ast.walk(js) if part is not js}
+    spans = [
+        n
+        for n in ast.walk(tree)
+        if id(n) not in kept and (isinstance(n, ast.JoinedStr) or isinstance(n, ast.Constant) and _is_literal(n.value))
+    ]
+    data = code.encode()
+    starts = [0] + [m.end() for m in _LINE_BREAK.finditer(data)]
+    placeholder = VALUE_PLACEHOLDER.encode()
+    edges = ((starts[n.lineno - 1] + n.col_offset, starts[n.end_lineno - 1] + n.end_col_offset) for n in spans)
+    for start, end in sorted(edges, reverse=True):
+        data = data[:start] + placeholder + data[end:]
+    return data.decode()
+
+
+def _without_comments(code: str) -> str:
+    """Python ``code`` with each comment taken out, its lines kept; raises when the tokenizer cannot read it."""
+    lines = io.StringIO(code).readlines()
+    comments = [t for t in tokenize.generate_tokens(io.StringIO(code).readline) if t.type == tokenize.COMMENT]
+    for token in reversed(comments):
+        (row, start), (_row, end) = token.start, token.end
+        line = lines[row - 1]
+        lines[row - 1] = line[:start].rstrip(" \t") + line[end:]
+    return "".join(lines)
+
+
+def _is_col_call(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return isinstance(func, ast.Name) and func.id == "col" or isinstance(func, ast.Attribute) and func.attr == "col"
+
+
+def _is_literal(value: Any) -> bool:
+    return isinstance(value, str | bytes | int | float | complex) and not isinstance(value, bool)
+
+
+def exception_kind(error: str) -> str | None:
+    """The Polars exception class an error's text starts with, or ``None``."""
+    import polars.exceptions
+
+    match = _EXCEPTION.match(error)
+    if not match or _WORD_CHAR.match(error, match.end()):
+        return None
+    return match.group(1) if isinstance(getattr(polars.exceptions, match.group(1), None), type) else None
+
+
+def error_for_model(error: str, values: bool, kept: Iterable[str] = ()) -> str:
+    """A run's error as a model may read it: whole only when ``values`` may go and nothing is ``kept`` back, since
+    the text can quote cells; else only its Polars exception class."""
+    if values and not set(kept):
+        return error
+    kind = exception_kind(error)
+    return f"The run failed with {kind}; {LEFT_OUT}." if kind else f"The run failed; {LEFT_OUT}."
+
+
+def settings_without_values(settings: Any) -> dict[str, Any]:
+    """A node's settings as a prompt shows them, without the data typed into them and without the node's description.
+    Settings that are not a model, or do not dump, show nothing."""
+    if not isinstance(settings, BaseModel):
+        return {}
+    try:
+        dumped = settings.model_dump(mode="json", exclude_none=True)
+    except Exception:  # noqa: BLE001
+        logger.warning("settings of %s could not be read without values", type(settings).__name__, exc_info=True)
+        return {}
+    stripped = _strip(settings, dumped)
+    stripped.pop("description", None)
+    return stripped
+
+
+def _is_expression(model: BaseModel, name: str) -> bool:
+    extra = type(model).model_fields[name].json_schema_extra
+    return isinstance(extra, dict) and extra.get("expression") is True
+
+
+def _code_dialect(model: BaseModel, name: str) -> str | None:
+    return next((dialect for cls, field, dialect in _CODE_FIELDS if field == name and isinstance(model, cls)), None)
+
+
+def _is_value_field(model: BaseModel, name: str) -> bool:
+    return any(field == name and isinstance(model, cls) for cls, field in _VALUE_FIELDS)
+
+
+def _left_out(name: str, shown: Any) -> str:
+    if name == "specList" and isinstance(shown, list):
+        return f"<{len(shown)} chart{'' if len(shown) == 1 else 's'} left out>"
+    return LEFT_OUT_MARK
+
+
+def _strip(model: BaseModel, dumped: dict[str, Any]) -> dict[str, Any]:
+    """``dumped`` with the rules applied field by field: a list or mapping that is not settings models, and not a
+    field of names, is left out whole, since what the rule does not know may hold data."""
+    for name in type(model).model_fields:
+        if name not in dumped:
+            continue
+        value = getattr(model, name, None)
+        shown = dumped[name]
+        if isinstance(model, RawData) and name == "data":
+            rows = len(value[0]) if value else 0
+            dumped[name] = f"<{rows} rows left out>"
+        elif isinstance(model, BasicFilter) and name in _FILTER_VALUES:
+            dumped[name] = VALUE_PLACEHOLDER if shown else shown
+        elif _is_value_field(model, name):
+            dumped[name] = VALUE_PLACEHOLDER if shown not in (None, "", [], {}) else shown
+        elif isinstance(shown, str) and _is_expression(model, name):
+            dumped[name] = mask_literals(shown)
+        elif isinstance(shown, str) and (dialect := _code_dialect(model, name)):
+            dumped[name] = mask_code(shown, dialect)
+        elif isinstance(value, BaseModel) and isinstance(shown, dict):
+            _strip(value, shown)
+        elif isinstance(shown, list) and value and all(isinstance(i, BaseModel) for i in value):
+            for item, out in zip(value, shown, strict=False):
+                if isinstance(out, dict):
+                    _strip(item, out)
+        elif isinstance(shown, dict | list) and shown and name not in _NAMES_ONLY:
+            dumped[name] = _left_out(name, shown)
+    return dumped
+
+
+def _reader_columns(db: Any, node: Any, table_id: int) -> set[str]:
+    """Every column a Catalog Reader node's table has: its stored columns and the node's own schema."""
+    from flowfile_core.database.models import CatalogTable
+
+    names: set[str] = set()
+    row = db.get(CatalogTable, table_id)
+    if row is not None and row.schema_json:
+        try:
+            names.update(column["name"] for column in json.loads(row.schema_json))
+        except (TypeError, ValueError, KeyError):
+            logger.warning("stored columns of catalog table %s could not be read", table_id)
+    predicted = getattr(getattr(node, "node_schema", None), "predicted_schema", None)
+    if not predicted and not names:
+        try:
+            predicted = node.get_predicted_schema()
+        except Exception:  # noqa: BLE001
+            predicted = None
+    names.update(column.column_name for column in predicted or [])
+    return names
+
+
+def query_tables(db: Any, sql_query: str) -> list[int]:
+    """The ids of the catalog tables whose name ``sql_query`` holds as a word: every table the query may read."""
+    from flowfile_core.database.models import CatalogTable
+
+    return [
+        table_id
+        for table_id, name in db.query(CatalogTable.id, CatalogTable.name).all()
+        if name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", sql_query, re.IGNORECASE)
+    ]
+
+
+def _reader_tables(db: Any, settings: Any) -> list[int]:
+    """The catalog tables a Catalog Reader node reads: the one it names by id and the ones its SQL query names."""
+    table_id = getattr(settings, "catalog_table_id", None)
+    sql_query = getattr(settings, "sql_query", None)
+    return ([table_id] if table_id is not None else []) + (query_tables(db, sql_query) if sql_query else [])
+
+
+def _stored_column_names(schema_json: str | None) -> list[str] | None:
+    """Column names parsed from a ``CatalogTable.schema_json`` string; ``None`` when absent, empty or unreadable."""
+    if not schema_json:
+        return None
+    try:
+        names = [str(column["name"]) for column in json.loads(schema_json)]
+    except (TypeError, ValueError, KeyError):
+        return None
+    return names or None
+
+
+def _source_version_table_ids(source_table_versions: str | None) -> list[int]:
+    """Positive integer ``table_id``s from ``CatalogTable.source_table_versions`` JSON."""
+    if not source_table_versions:
+        return []
+    try:
+        parsed = json.loads(source_table_versions)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out: list[int] = []
+    for entry in parsed:
+        tid = entry.get("table_id") if isinstance(entry, dict) else None
+        if isinstance(tid, int) and not isinstance(tid, bool) and tid > 0:
+            out.append(tid)
+    return out
+
+
+def virtual_source_ids(db: Any, table_ids: Iterable[int]) -> dict[int, set[int]]:
+    """For each virtual table among ``table_ids``, the transitive upstream ``CatalogTable`` ids it reads from:
+    tables named in its ``sql_query``, tables read by its ``producer_registration_id`` (``CatalogTableReadLink``), and
+    tables recorded in ``source_table_versions``. Non-virtual tables are omitted; a virtual table with no recorded
+    upstream still appears mapped to ``set()``."""
+    from flowfile_core.database.models import CatalogTable, CatalogTableReadLink
+
+    seed = sorted({int(tid) for tid in table_ids if tid is not None and tid > 0})
+    if not seed:
+        return {}
+
+    def _fetch_virtual(ids: list[int]) -> dict[int, Any]:
+        rows = (
+            db.query(
+                CatalogTable.id,
+                CatalogTable.producer_registration_id,
+                CatalogTable.sql_query,
+                CatalogTable.source_table_versions,
+            )
+            .filter(CatalogTable.id.in_(ids), CatalogTable.table_type == "virtual")
+            .all()
+        )
+        return {row.id: row for row in rows}
+
+    def _direct(rows: dict[int, Any]) -> dict[int, set[int]]:
+        producers = sorted({r.producer_registration_id for r in rows.values() if r.producer_registration_id})
+        read_by_flow: dict[int, set[int]] = {}
+        if producers:
+            for reg_id, tid in (
+                db.query(CatalogTableReadLink.registration_id, CatalogTableReadLink.table_id)
+                .filter(CatalogTableReadLink.registration_id.in_(producers))
+                .all()
+            ):
+                if tid is not None and tid > 0:
+                    read_by_flow.setdefault(reg_id, set()).add(tid)
+        out: dict[int, set[int]] = {}
+        for tid, row in rows.items():
+            upstream: set[int] = set()
+            if row.producer_registration_id:
+                upstream.update(read_by_flow.get(row.producer_registration_id, ()))
+            if row.sql_query:
+                upstream.update(query_tables(db, row.sql_query))
+            if row.source_table_versions:
+                upstream.update(_source_version_table_ids(row.source_table_versions))
+            upstream.discard(tid)
+            out[tid] = upstream
+        return out
+
+    initial = _fetch_virtual(seed)
+    if not initial:
+        return {}
+    direct: dict[int, set[int]] = _direct(initial)
+    seen: set[int] = set(direct)
+    frontier = sorted({sid for s in direct.values() for sid in s} - seen)
+    for _ in range(16):
+        if not frontier:
+            break
+        seen.update(frontier)
+        nested = _fetch_virtual(frontier)
+        if not nested:
+            break
+        more = _direct(nested)
+        direct.update(more)
+        frontier = sorted({sid for s in more.values() for sid in s} - seen)
+
+    resolved: dict[int, set[int]] = {}
+    for root_id in initial:
+        reached: set[int] = set()
+        stack = list(direct.get(root_id, ()))
+        while stack:
+            current = stack.pop()
+            if current == root_id or current in reached:
+                continue
+            reached.add(current)
+            if current in direct:
+                stack.extend(direct[current] - reached)
+        resolved[root_id] = reached
+    return resolved
+
+
+def all_local_kept_names(db: Any) -> tuple[frozenset[str], bool]:
+    """Every column name kept back from AI across all local catalog tables, and whether all such names could be read
+    (``complete`` is ``False`` when a whole-table-withheld table has no readable ``schema_json``)."""
+    from flowfile_core.catalog.repository import tables_kept_here
+    from flowfile_core.database.models import CatalogTable
+
+    rows = db.query(CatalogTable.id, CatalogTable.schema_json).filter(tables_kept_here()).all()
+    if not rows:
+        return frozenset(), True
+    withheld = withheld_for(db, [row.id for row in rows])
+    if not withheld:
+        return frozenset(), True
+    names: set[str] = set()
+    complete = True
+    for row in rows:
+        names.update(withheld.columns.get(row.id, ()))
+        if withheld.whole_table(row.id):
+            stored = _stored_column_names(row.schema_json)
+            if stored is None:
+                complete = False
+            else:
+                names.update(stored)
+    return frozenset(names), complete
+
+
+def virtual_tables_withheld(
+    db: Any,
+    table_ids: Iterable[int],
+    *,
+    local_kept: tuple[frozenset[str], bool] | None = None,
+) -> set[int]:
+    """The ids among ``table_ids`` whose virtual table keeps anything from AI: the table itself or any recursive
+    upstream source table has a withheld table or column, or any column of the virtual table matches a kept-back
+    column of a local catalog table (failing closed when those names or the virtual table's own columns cannot be
+    read)."""
+    from flowfile_core.database.models import CatalogTable
+
+    ids = sorted({int(tid) for tid in table_ids if tid is not None and tid > 0})
+    if not ids:
+        return set()
+    rows = (
+        db.query(CatalogTable.id, CatalogTable.table_type, CatalogTable.schema_json)
+        .filter(CatalogTable.id.in_(ids))
+        .all()
+    )
+    by_id = {row.id: row for row in rows}
+    blocked: set[int] = {tid for tid in ids if tid not in by_id}
+    virtual_rows = [row for row in rows if row.table_type == "virtual"]
+    if not virtual_rows:
+        return blocked
+    sources_by_view = virtual_source_ids(db, [row.id for row in virtual_rows])
+    checked_ids = sorted({row.id for row in virtual_rows} | {sid for s in sources_by_view.values() for sid in s})
+    withheld = withheld_for(db, checked_ids)
+    kept_names, complete = local_kept if local_kept is not None else all_local_kept_names(db)
+    for row in virtual_rows:
+        if withheld.whole_table(row.id) or withheld.columns.get(row.id):
+            blocked.add(row.id)
+            continue
+        if any(
+            withheld.whole_table(sid) or withheld.columns.get(sid) for sid in sources_by_view.get(row.id, ())
+        ):
+            blocked.add(row.id)
+            continue
+        if not complete:
+            blocked.add(row.id)
+            continue
+        if kept_names:
+            cols = _stored_column_names(row.schema_json)
+            if cols is None or kept_names.intersection(cols):
+                blocked.add(row.id)
+    return blocked
+
+
+def kept_columns(db: Any, graph: Any) -> frozenset[str]:
+    """The names of the columns ``graph``'s Catalog Reader nodes read that are kept from AI, with every name the flow
+    derives from one of them; a whole table kept back names all of its columns. A virtual table also checks its
+    upstream source tables and any kept-back column name of a local catalog table."""
+    readers = {
+        node: _reader_tables(db, node.setting_input) for node in graph.nodes if node.node_type == "catalog_reader"
+    }
+    direct_ids = sorted({table_id for ids in readers.values() for table_id in ids})
+    if not direct_ids:
+        return frozenset()
+    virtual_sources = virtual_source_ids(db, direct_ids)
+    all_ids = sorted(set(direct_ids) | {sid for s in virtual_sources.values() for sid in s})
+    withheld = withheld_for(db, all_ids)
+    local_kept, complete = all_local_kept_names(db) if virtual_sources else (frozenset(), True)
+    if not withheld and not local_kept and complete:
+        return frozenset()
+    names: set[str] = set()
+    for node, ids in readers.items():
+        for table_id in ids:
+            if withheld.whole_table(table_id):
+                names.update(_reader_columns(db, node, table_id))
+            else:
+                names.update(withheld.columns.get(table_id, ()))
+            if table_id in virtual_sources:
+                cols: set[str] | None = None
+                for sid in virtual_sources[table_id]:
+                    if withheld.whole_table(sid):
+                        cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                        names.update(cols)
+                    else:
+                        names.update(withheld.columns.get(sid, ()))
+                if not complete:
+                    cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                    names.update(cols)
+                elif local_kept:
+                    cols = cols if cols is not None else _reader_columns(db, node, table_id)
+                    names.update(cols & local_kept)
+    return with_derived(graph, names)
+
+
+def flow_kept_columns(graph: Any) -> frozenset[str]:
+    """:func:`kept_columns` on a database session of its own; a flow without a Catalog Reader asks no database."""
+    if not any(node.node_type == "catalog_reader" for node in getattr(graph, "nodes", ())):
+        return frozenset()
+    from flowfile_core.database.connection import get_db_context
+
+    with get_db_context() as db:
+        return kept_columns(db, graph)
+
+
+def with_derived(graph: Any, names: Iterable[str]) -> frozenset[str]:
+    """``names`` and every output name ``graph``'s nodes derive from one of them, until nothing new turns up: a rename's
+    or an aggregate's new name, a formula's output that reads one, and a column a node adds whose name holds one as an
+    ``_``-separated part (a join's ``right_email``, a group by's ``salary_sum``)."""
+    kept = {n for n in names if n}
+    if not kept:
+        return frozenset()
+    nodes = list(getattr(graph, "nodes", ()))
+    for _ in range(len(nodes) + 1):
+        words = "|".join(re.escape(n) for n in sorted(kept, key=len, reverse=True))
+        part = re.compile(rf"(?<![^\W_])(?:{words})(?![^\W_])")
+        found = set().union(*(_derived(node, kept, part) for node in nodes)) - kept
+        if not found:
+            break
+        kept |= found
+    return frozenset(kept)
+
+
+def _derived(node: Any, kept: set[str], part: re.Pattern[str]) -> set[str]:
+    names = _derived_in(getattr(node, "setting_input", None), kept)
+    inputs = getattr(node, "all_inputs", None) or []
+    if inputs:
+        before = {name for source in inputs for name in _schema_names(source)}
+        names |= {name for name in _schema_names(node) if name not in before and part.search(name)}
+    return names
+
+
+def _schema_names(node: Any) -> set[str]:
+    schema = getattr(node, "node_schema", None)
+    columns = [*(getattr(schema, "result_schema", None) or []), *(getattr(schema, "predicted_schema", None) or [])]
+    return {column.column_name for column in columns}
+
+
+def _derived_in(value: Any, kept: set[str]) -> set[str]:
+    if isinstance(value, SelectInput | AggColl):
+        return {value.new_name} if value.old_name in kept and value.new_name else set()
+    if isinstance(value, FunctionInput):
+        return {value.field.name} if any(f"[{name}]" in (value.function or "") for name in kept) else set()
+    if isinstance(value, RawData):
+        return set()
+    if isinstance(value, BaseModel):
+        return set().union(*(_derived_in(getattr(value, name, None), kept) for name in type(value).model_fields))
+    if isinstance(value, list | tuple):
+        return set().union(*(_derived_in(item, kept) for item in value))
+    if isinstance(value, dict):
+        return set().union(*(_derived_in(item, kept) for item in value.values()))
+    return set()
+
+
+def _names_pattern(names: Iterable[str]) -> re.Pattern[str] | None:
+    words = sorted({n for n in names if n}, key=len, reverse=True)
+    if not words:
+        return None
+    return re.compile(r"(?<!\w)(?:" + "|".join(re.escape(w) for w in words) + r")(?!\w)")
+
+
+def names_any(text: str, names: Iterable[str]) -> bool:
+    """Whether ``text`` holds one of ``names`` as a word, as :func:`without_names` would replace it."""
+    pattern = _names_pattern(names)
+    return pattern is not None and pattern.search(text) is not None
+
+
+def without_names(value: Any, names: Iterable[str]) -> Any:
+    """``value`` (text, or settings of dicts and lists) with each of ``names`` replaced by the kept-back mark in text
+    and in the values of settings; a settings key is a field's name, never a column's, and stays as written."""
+    pattern = _names_pattern(names)
+    return value if pattern is None else _replace(value, pattern)
+
+
+def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
+    if isinstance(value, str):
+        return pattern.sub(KEPT_PLACEHOLDER, value)
+    if isinstance(value, dict):
+        return {k: _replace(v, pattern) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_replace(v, pattern) for v in value]
+    return value
+
+
+__all__ = [
+    "APP_LINES",
+    "KEPT_PLACEHOLDER",
+    "LEFT_OUT",
+    "LEFT_OUT_MARK",
+    "VALUE_PLACEHOLDER",
+    "all_local_kept_names",
+    "error_for_model",
+    "exception_kind",
+    "flow_kept_columns",
+    "holds_mark",
+    "is_mark",
+    "kept_columns",
+    "mask_code",
+    "mask_literals",
+    "may_send_values",
+    "names_any",
+    "query_tables",
+    "settings_without_values",
+    "turns_that_may_go",
+    "virtual_source_ids",
+    "virtual_tables_withheld",
+    "with_derived",
+    "withheld_for",
+    "without_names",
+]

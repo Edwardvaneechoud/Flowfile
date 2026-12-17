@@ -62,7 +62,6 @@ const mount = () => {
           toggleCodeGenerator: vi.fn(),
           openFlowSettings: vi.fn(),
           openFile: vi.fn(),
-          toggleAiDrawer: vi.fn(),
         });
         return () => (visible.value ? h(UndoRedoControls, { ref: controls }) : null);
       },

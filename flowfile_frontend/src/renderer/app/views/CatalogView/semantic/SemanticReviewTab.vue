@@ -41,7 +41,7 @@
           </div>
           <ul class="facts">
             <li v-for="fact in factsOf(item)" :key="fact.id">
-              <span class="fact-attr">{{ attributeLabel(fact.attribute) }}</span>
+              <span class="fact-attr">{{ attributeLabel(fact.attribute, item.subject_kind) }}</span>
               <span class="fact-value">{{ displayValue(fact.attribute, fact.value) }}</span>
             </li>
           </ul>

@@ -72,7 +72,7 @@ Every `/v1` request carries `X-Protocol-Version`; a worker answers a different v
 
 1. **Cache check.** A node with **Cache Results** on that still holds a stored result under its hash on this backend (`held_result`, then `exists`) takes it and skips the submit.
 2. **Build the plan.** `get_resulting_data()` runs the node function over its inputs' engines, each built on `plan_for` of the input's reference, so the function only composes a plan.
-3. **Hints.** `flow_node/executor.py::hints_for` describes the plan: `must_materialise` (Cache Results, or an input that crossed from another backend), `wide` (not a narrow transform), `fanout` (the distinct plans among the nodes this run executes that execute the result: a consumer that collects counts once, a deferred one passes on its own count) and `preview_rows`.
+3. **Hints.** `flow_node/executor.py::hints_for` describes the plan: `must_materialise` (Cache Results, or an input that crossed from another backend), `wide` (not a narrow transform), `fanout` (the distinct plans among the nodes this run executes that execute the result: a consumer that collects counts once, a deferred one passes on its own count; a scan of stored files, `is_rescannable_scan`, counts 1 at most) and `preview_rows`.
 4. **Submit.** `backend.submit` runs it under the node's hash; on the worker, `service.run_submit` runs `funcs.submit_result` in a child.
 5. **Take the result.** `_take_result` keeps the `ResultRef` on `results.result_ref`, sets `resulting_data` to an engine over `plan_for(ref)` with the schema the reference carries, and the preview from the inline sample.
 

@@ -1,5 +1,13 @@
 <template>
-  <div class="suggest-outcome" data-testid="suggest-outcome">
+  <AiResultFrame
+    class="suggest-outcome"
+    data-testid="suggest-outcome"
+    state="done"
+    :record-id="outcome.answer?.recordId ?? null"
+    :model="outcome.answer?.model ?? null"
+    :sent="outcome.answer?.sent ?? null"
+    testid="suggest"
+  >
     <p class="outcome-line" :class="{ 'warn-bar': outcome.warn }" role="status">
       {{ outcome.line }}
       <a
@@ -26,11 +34,12 @@
         </li>
       </ul>
     </details>
-  </div>
+  </AiResultFrame>
 </template>
 
 <script setup lang="ts">
 import type { SuggestOutcome } from "../../../composables/useSemanticSuggest";
+import AiResultFrame from "../../../features/ai/frame/AiResultFrame.vue";
 
 defineProps<{ outcome: SuggestOutcome }>();
 const emit = defineEmits<{ review: [] }>();

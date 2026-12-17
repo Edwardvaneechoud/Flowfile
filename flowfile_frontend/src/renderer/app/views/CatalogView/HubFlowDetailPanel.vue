@@ -1,46 +1,40 @@
 <template>
-  <div class="hub-flow-detail" data-testid="hub-flow-detail">
-    <div class="detail-header">
-      <div class="header-main">
-        <p class="description" data-testid="hub-flow-home">{{ home }}</p>
-      </div>
-      <div class="header-actions">
-        <button
-          class="btn btn-primary btn-sm"
-          :disabled="selectedVersion === null"
-          data-testid="hub-flow-open"
-          @click="open()"
-        >
-          <i class="fa-solid fa-up-right-from-square"></i>
-          Open in Designer
-        </button>
-      </div>
-    </div>
-
-    <section class="versions-section">
-      <h3>Versions</h3>
-      <p v-if="loading" class="status">Loading versions...</p>
-      <p v-else-if="error" class="status error" data-testid="hub-flow-error">{{ error }}</p>
-      <p v-else-if="versions.length === 0" class="status">No published version.</p>
-      <ul v-else class="versions" data-testid="hub-flow-versions">
-        <li
+  <div class="hub-flow-bar" data-testid="hub-flow-detail">
+    <p class="home" data-testid="hub-flow-home">{{ home }}</p>
+    <div class="bar-actions">
+      <p v-if="error" class="status error" data-testid="hub-flow-error">{{ error }}</p>
+      <p v-else-if="!loading && versions.length === 0" class="status">No published version.</p>
+      <el-select
+        v-else
+        v-model="selectedVersion"
+        size="small"
+        class="version-select"
+        :loading="loading"
+        :placeholder="loading ? 'Loading versions...' : 'Version'"
+        data-testid="hub-flow-version"
+      >
+        <el-option
           v-for="version in versions"
           :key="version.version"
-          :class="{ selected: selectedVersion === version.version }"
-          @click="selectedVersion = version.version"
-          @dblclick="open()"
+          :value="version.version"
+          :label="versionLabel(version)"
+          :data-testid="`hub-flow-version-${version.version}`"
         >
-          <span class="version-number">v{{ version.version }}</span>
-          <span class="version-author">{{ authorLabel(version) }}</span>
-          <span class="version-time">{{ publishedTime(version.published_at) }}</span>
-          <span v-if="version.message?.trim()" class="version-message">{{ version.message }}</span>
-        </li>
-      </ul>
-    </section>
-    <p class="note">
-      Open makes your own copy of the version you pick, as Open Flow does; publish it back from the
-      designer. The hub runs it and keeps its schedules.
-    </p>
+          <span class="option-label">{{ versionLabel(version) }}</span>
+          <span v-if="version.message?.trim()" class="option-message">{{ version.message }}</span>
+        </el-option>
+      </el-select>
+      <button
+        class="btn btn-primary btn-sm"
+        :disabled="selectedVersion === null"
+        title="Opens your own copy of the picked version; publish it back from the designer"
+        data-testid="hub-flow-open"
+        @click="open()"
+      >
+        <i class="fa-solid fa-up-right-from-square"></i>
+        Open in Designer
+      </button>
+    </div>
   </div>
 </template>
 
@@ -53,7 +47,7 @@ import { findNamespacePath, type FlowRegistration } from "../../types";
 import { useCatalogStore } from "../../stores/catalog-store";
 import { rootOf } from "./hubRows";
 
-// A hub flow's page: where it lives, its versions, and Open for the one picked; it never navigates.
+// A hub flow's line on its page: where it lives, a pick of its versions, and Open for the one picked.
 const props = defineProps<{ flow: FlowRegistration }>();
 
 const emit = defineEmits<{ (e: "open", version: number): void }>();
@@ -95,40 +89,39 @@ async function load(flowUuid: string | null | undefined) {
 
 watch(() => props.flow.flow_uuid, load, { immediate: true });
 
+function versionLabel(version: HubFlowVersion): string {
+  return `v${version.version} · ${authorLabel(version)} · ${publishedTime(version.published_at)}`;
+}
+
 function open() {
   if (selectedVersion.value !== null) emit("open", selectedVersion.value);
 }
 </script>
 
 <style scoped>
-.hub-flow-detail {
-  max-width: 1000px;
-  margin: 0 auto;
-}
-
-.detail-header {
+.hub-flow-bar {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: var(--spacing-5);
+  gap: var(--spacing-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--spacing-4);
 }
 
-.description {
-  margin: var(--spacing-1) 0 0;
+.home {
+  margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-size-sm);
 }
 
-.header-actions {
+.bar-actions {
   display: flex;
+  align-items: center;
   gap: var(--spacing-2);
 }
 
-.versions-section h3 {
-  margin: 0 0 var(--spacing-2);
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text-primary);
+.version-select {
+  width: 300px;
 }
 
 .status {
@@ -141,56 +134,8 @@ function open() {
   color: var(--color-danger);
 }
 
-.versions {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--color-border-light);
-  border-radius: var(--border-radius-md);
-}
-
-.versions li {
-  display: flex;
-  align-items: baseline;
-  gap: var(--spacing-3);
-  padding: var(--spacing-2) var(--spacing-3);
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-  color: var(--color-text-primary);
-}
-
-.versions li + li {
-  border-top: 1px solid var(--color-border-light);
-}
-
-.versions li:hover {
-  background: var(--color-background-hover);
-}
-
-.versions li.selected {
-  background: var(--color-primary-light, rgba(59, 130, 246, 0.1));
-}
-
-.version-number {
-  font-family: var(--font-family-mono);
-  font-weight: var(--font-weight-medium);
-  min-width: 3ch;
-}
-
-.version-time,
-.version-message {
-  color: var(--color-text-muted);
-}
-
-.version-message {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.note {
-  margin: var(--spacing-4) 0 0;
+.option-message {
+  margin-left: var(--spacing-3);
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
 }

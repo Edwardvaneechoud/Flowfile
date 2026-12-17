@@ -1,8 +1,8 @@
 """Command-palette logic.
 
 Pipes the cmd_k surface through the same composition every other AI
-surface uses: prompt context → tool catalog → provider call under
-scheduler → executor (mode="stage") → :class:`GraphDiff` register. The
+surface uses: prompt context → tool catalog → provider call through
+``call.ask_model`` → executor (mode="stage") → :class:`GraphDiff` register. The
 headline UX is "type a short imperative on the canvas, get a staged
 diff to accept".
 
@@ -25,26 +25,18 @@ The lazy-litellm contract is preserved — this module must not import
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from flowfile_core.ai.call import ModelUnavailable, ask_model
 from flowfile_core.ai.context import render_prompt_context
-from flowfile_core.ai.diff import (
-    GraphDiff,
-    StagedAddition,
-    StagedConnection,
-    StagedDeletion,
-    StagedInsertionContext,
-    StagedSettingsUpdate,
-    register_diff,
-)
+from flowfile_core.ai.diff import GraphDiff, StagedToolEntry, bundle_staged_results, register_diff
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider, ToolCall
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
+from flowfile_core.ai.sessions import SessionId
 from flowfile_core.ai.tools import (
     InsertionContext,
     ToolExecutionResult,
@@ -109,12 +101,13 @@ class CommandPaletteRequest(BaseModel):
 
     flow_id: int = Field(ge=0)
     prompt: str = Field(min_length=1, max_length=2_000)
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+    send_values: bool | None = None
     selected_node_ids: list[int] | None = None
     insertion_context: CommandPaletteInsertionContext | None = None
     max_tokens: int | None = Field(default=None, gt=0)
-    session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    session_id: SessionId | None = None
     timeout: float | None = Field(default=None, gt=0.0, le=30.0)
 
 
@@ -156,6 +149,7 @@ class CommandPaletteResponse(BaseModel):
     reason: DegradedReason | None = None
     diff: GraphDiff | None = None
     refused: list[RefusedToolCall] = Field(default_factory=list)
+    record_id: str | None = None
 
 
 # Prompt composition
@@ -218,6 +212,8 @@ def _build_messages_for_palette(
     prompt: str,
     selected_node_ids: list[int] | None,
     insertion_context: CommandPaletteInsertionContext | None,
+    send_values: bool = True,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> list[Message]:
     """Compose ``[system, user]`` for the cmd_k request.
 
@@ -239,6 +235,8 @@ def _build_messages_for_palette(
         surface=SURFACE,
         samples_mode="off",  # default; never sends row data over the wire.
         mentions=mention_text,
+        send_values=send_values,
+        kept_columns=kept_columns,
     )
 
     system_content = "\n".join([ctx.system, "", _SYSTEM_PROMPT_SUFFIX])
@@ -276,33 +274,29 @@ async def _call_provider_for_tools(
     tool_specs: list,
     max_tokens: int,
     timeout: float,
-    scheduler: RateLimitScheduler,
+    user_id: int,
+    usage: dict[str, int] | None,
 ) -> tuple[Any | None, str | None]:
-    """Invoke ``provider.chat`` with tools enabled and a hard timeout.
+    """Ask the model with tools enabled, through :func:`~flowfile_core.ai.call.ask_model` and its time limit.
 
     Returns ``(response, error_reason)``. ``response`` is the LLM's
     :class:`ChatResponse` when successful; ``error_reason`` is non-None
-    for soft failures (``"timeout"`` / ``"provider_error"``). Retry/backoff
-    is intentionally bypassed — cmd_k is fail-fast (no retries) so the
-    scheduler is consulted only for RPM tracking via ``acquire``. Same
-    posture as the autocomplete path.
+    for soft failures (``"timeout"`` / ``"provider_error"``). No retry:
+    cmd_k is fail-fast, as the autocomplete path is.
     """
-
-    async def _do_call():
-        async with scheduler.acquire(provider.name, surface=SURFACE):
-            return await provider.chat(
-                messages=messages,
-                tools=tool_specs,
-                max_tokens=max_tokens,
-            )
-
     try:
-        response = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        return None, "timeout"
-    except Exception as exc:  # noqa: BLE001 — collapse to a single reason
-        logger.warning("command_palette provider call failed: %s", exc, exc_info=False)
-        return None, "provider_error"
+        response = await ask_model(
+            provider,
+            messages,
+            surface=SURFACE,
+            user_id=user_id,
+            usage=usage,
+            max_tokens=max_tokens,
+            tools=tool_specs,
+            timeout=timeout,
+        )
+    except ModelUnavailable as exc:
+        return None, "timeout" if exc.reason == "timeout" else "provider_error"
     return response, None
 
 
@@ -379,85 +373,24 @@ def _bin_tool_results_to_diff(
     flow_id: int,
     rationale: str | None,
     results: list[ToolExecutionResult],
+    user_id: int,
 ) -> GraphDiff:
-    """Compose a :class:`GraphDiff` from staged tool results.
-
-    Mirrors :func:`flowfile_core.ai.diff_routes._bin_staged_results` —
-    same shape so a follow-up cleanup could lift the helper to a
-    shared module without touching call sites. Replicating inline
-    avoids importing a private helper from the diff_routes module
-    (which is route-layer code).
-    """
-    additions: list[StagedAddition] = []
-    modifications: list[StagedSettingsUpdate] = []
-    connections_added: list[StagedConnection] = []
-    deletions: list[StagedDeletion] = []
-    connections_removed: list[StagedConnection] = []
-
-    for result in results:
-        if result.staged_node_payload is None:
-            continue
-        payload = result.staged_node_payload
-        tool_name = result.tool_name
-
-        if tool_name.startswith(_ADD_PREFIX):
-            node_type = tool_name[len(_ADD_PREFIX) :]
-            additions.append(
-                StagedAddition(
-                    node_type=payload.get("node_type", node_type),
-                    settings=payload.get("settings", {}),
-                    insertion_context=StagedInsertionContext(**payload.get("insertion_context", {})),
-                    predicted_output_schema=payload.get("predicted_output_schema"),
-                    audit_id=result.audit_id,
-                )
-            )
-        elif tool_name == _UPDATE_SETTINGS_NAME:
-            mod_node_id = payload.get("node_id")
-            mod_node_type = payload.get("node_type")
-            if isinstance(mod_node_id, int) and isinstance(mod_node_type, str):
-                modifications.append(
-                    StagedSettingsUpdate(
-                        node_id=mod_node_id,
-                        node_type=mod_node_type,
-                        old_settings=payload.get("old_settings") or {},
-                        new_settings=payload.get("new_settings") or {},
-                        predicted_output_schema=payload.get("predicted_output_schema"),
-                        audit_id=result.audit_id,
-                    )
-                )
-        elif tool_name == _CONNECT_NAME:
-            connections_added.append(
-                StagedConnection(
-                    connection=payload.get("connection", {}),
-                    audit_id=result.audit_id,
-                )
-            )
-        elif tool_name == _DELETE_NODE_NAME:
-            node_id = payload.get("delete_node_id")
-            if isinstance(node_id, int):
-                deletions.append(
-                    StagedDeletion(
-                        delete_node_id=node_id,
-                        audit_id=result.audit_id,
-                    )
-                )
-        elif tool_name == _DELETE_CONNECTION_NAME:
-            connections_removed.append(
-                StagedConnection(
-                    connection=payload.get("delete_connection", {}),
-                    audit_id=result.audit_id,
-                )
-            )
-
-    return GraphDiff(
-        session_id=session_id,
-        flow_id=flow_id,
-        rationale=rationale,
-        additions=additions,
-        modifications=modifications,
-        connections_added=connections_added,
-        deletions=deletions,
-        connections_removed=connections_removed,
+    """Compose a :class:`GraphDiff` from staged tool results with :func:`bundle_staged_results`, the binner every
+    door shares. Results without a staged payload (a schema read) are left out; raises ``ValueError`` for a payload
+    the binner refuses."""
+    entries = [
+        StagedToolEntry(tool_name=r.tool_name, audit_id=r.audit_id, staged_node_payload=r.staged_node_payload)
+        for r in results
+        if r.staged_node_payload is not None
+    ]
+    return bundle_staged_results(entries).model_copy(
+        update={
+            "session_id": session_id,
+            "flow_id": flow_id,
+            "user_id": user_id,
+            "surface": "cmd_k",
+            "rationale": rationale,
+        }
     )
 
 
@@ -474,8 +407,10 @@ async def run_command_palette(
     selected_node_ids: list[int] | None = None,
     insertion_context: CommandPaletteInsertionContext | None = None,
     max_tokens: int | None = None,
-    scheduler: RateLimitScheduler | None = None,
     timeout: float | None = None,
+    usage: dict[str, int] | None = None,
+    send_values: bool = True,
+    kept_columns: frozenset[str] = frozenset(),
 ) -> CommandPaletteResponse:
     """Run one Cmd+K command-palette request end to end.
 
@@ -486,9 +421,11 @@ async def run_command_palette(
     2. :func:`build_tool_catalog(surface="cmd_k")` for the per-surface
        tool preset (filter / select / sort / unique / record_id +
        ``read_node_schema``).
-    3. :meth:`Provider.chat(messages, tools=..., max_tokens=...)` under
-       :meth:`RateLimitScheduler.acquire(surface="cmd_k")` and a hard
-       :func:`asyncio.wait_for` (fail-fast).
+    3. :func:`~flowfile_core.ai.call.ask_model` with the tools, under the
+       rate-limit scheduler and a hard time limit (fail-fast); ``usage``
+       counts the call and its tokens. ``send_values`` false leaves the
+       data typed into node settings out of the context; ``kept_columns``
+       (kept back from AI) are left out of it whatever the switch says.
     4. :func:`execute_tool_call(mode="stage", ...)` per LLM tool call —
        the executor handles refusal pipeline, schema prediction, and
        audit emission. We don't double-audit here.
@@ -500,7 +437,6 @@ async def run_command_palette(
     pathologically misbehaving provider can't take the route down.
     """
     started = time.monotonic()
-    sched = scheduler or default_scheduler()
     effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT_SECONDS
     effective_max_tokens = max_tokens if max_tokens is not None else DEFAULT_MAX_TOKENS
     sid = session_id or "cmdk-anonymous"
@@ -524,6 +460,8 @@ async def run_command_palette(
         prompt=prompt,
         selected_node_ids=selected_node_ids,
         insertion_context=insertion_context,
+        send_values=send_values,
+        kept_columns=kept_columns,
     )
 
     response, error = await _call_provider_for_tools(
@@ -532,7 +470,8 @@ async def run_command_palette(
         tool_specs=tool_specs,
         max_tokens=effective_max_tokens,
         timeout=effective_timeout,
-        scheduler=sched,
+        user_id=user_id,
+        usage=usage,
     )
     if error is not None:
         record_autocomplete_call(
@@ -660,19 +599,34 @@ async def run_command_palette(
             refused=refused,
         )
 
-    graph_diff = _bin_tool_results_to_diff(
-        session_id=sid,
-        flow_id=flow_id,
-        rationale=rationale,
-        results=staged_results,
-    )
+    try:
+        graph_diff = _bin_tool_results_to_diff(
+            session_id=sid,
+            flow_id=flow_id,
+            rationale=rationale,
+            results=staged_results,
+            user_id=user_id,
+        )
+    except ValueError as exc:
+        logger.warning("command_palette could not bundle the staged calls: %s", exc)
+        record_autocomplete_call(
+            surface=SURFACE,
+            provider=provider.name,
+            latency_ms=int((time.monotonic() - started) * 1000),
+            suggestion_count=0,
+            degraded_reason="all_refused",
+        )
+        return CommandPaletteResponse(
+            degraded=True,
+            reason="all_refused",
+            rationale=rationale,
+            refused=[
+                *refused,
+                *(RefusedToolCall(tool_name=r.tool_name, refusal_detail=str(exc)) for r in staged_results),
+            ],
+        )
     diff_id = register_diff(graph_diff)
-    op_count = (
-        len(graph_diff.additions)
-        + len(graph_diff.connections_added)
-        + len(graph_diff.deletions)
-        + len(graph_diff.connections_removed)
-    )
+    op_count = graph_diff.op_count
 
     record_autocomplete_call(
         surface=SURFACE,

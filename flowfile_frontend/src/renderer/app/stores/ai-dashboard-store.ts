@@ -37,12 +37,13 @@ import {
   type LogTarget,
 } from "../views/DashboardsView/aiBuildLog";
 import type { ChartRequest } from "../views/CatalogView/chartRequest";
+import { aiNotSetUp, NOT_SET_UP_TEXT } from "../features/ai/frame/aiError";
 import {
   degradedMessage,
   requestFailureMessage,
   type ChartPromptMessage,
 } from "../views/CatalogView/chartPrompt";
-import { useAiStore } from "./ai-store";
+import { useAiSettingsStore } from "./ai-settings-store";
 import { onSessionEnd } from "./sessionScoped";
 
 export const DASHBOARD_SURFACE = "dashboard";
@@ -70,6 +71,7 @@ export type BuildDashboardOutcome =
   | { status: "ok"; page: BuiltPage }
   | { status: "cancelled" }
   | { status: "disabled" }
+  | { status: "not-set-up"; localAvailable: boolean }
   | { status: "failed"; message: ChartPromptMessage };
 
 interface Built {
@@ -107,7 +109,7 @@ function evidenceDetail(story: DashboardStoryResponse): string {
 }
 
 export const useAiDashboardStore = defineStore("aiDashboard", () => {
-  const aiStore = useAiStore();
+  const aiSettings = useAiSettingsStore();
   const stage = ref<BuildStage>("idle");
   const checks = ref<CheckProgress[]>([]);
   /** The last build's steps, kept after it ends so the dialog can show them. */
@@ -136,12 +138,25 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     );
   };
 
+  // The words of a chat message that opens the builder, held in memory until the builder takes them.
+  let handedQuestion: string | null = null;
+  const handQuestion = (words: string): void => {
+    handedQuestion = words.trim() || null;
+  };
+  /** The words handed over for the builder's Question field, once; null when none wait. */
+  const takeQuestion = (): string | null => {
+    const words = handedQuestion;
+    handedQuestion = null;
+    return words;
+  };
+
   /** Forget the last build's log and progress; a build still running is stopped first. */
   const reset = (): void => {
     cancel();
     logOwner = null;
     log.value = [];
     checks.value = [];
+    handedQuestion = null;
   };
 
   /** Clear a finished build's log, as a dialog opening for a new build does. */
@@ -163,21 +178,15 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
   };
   const endPlacing = (change: EntryChange): void => logEnd(logOwner, "place", change);
 
-  /** The provider and model of a task: its pick when that provider is configured, else the first configured one. */
-  const targetOf = (surface: string): { provider: string | null; model: string | null } => {
-    const picked = aiStore.resolveSurface(surface);
-    const configured = aiStore.configuredProviders;
-    if (picked.provider && configured.some((p) => p.provider === picked.provider)) {
-      return { provider: picked.provider, model: picked.model };
-    }
-    return { provider: configured[0]?.provider ?? picked.provider ?? null, model: null };
-  };
+  /** The provider and model of a task (`resolveSurface` falls back from a pick not set up). */
+  const targetOf = (surface: string): { provider: string | null; model: string | null } =>
+    aiSettings.resolveSurface(surface);
 
   const dashboardTarget = computed(() => targetOf(DASHBOARD_SURFACE));
   const chartTarget = computed(() => targetOf(CHART_SURFACE));
 
   /** True when a build may start: AI is on and some provider is set up. */
-  const available = computed(() => !aiStore.aiDisabled && aiStore.hasConfiguredProvider);
+  const available = computed(() => aiSettings.aiUsable);
   const busy = computed(() => stage.value !== "idle");
 
   /** Stop the build in flight; it resolves "cancelled". */
@@ -203,7 +212,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
         {
           tableId: check.table_id,
           prompt: check.brief,
-          sendValues: aiStore.sendsData,
+          sendValues: aiSettings.sendsData,
           ...chartTarget.value,
         },
         signal,
@@ -322,7 +331,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     const controller = new AbortController();
     inflight = controller;
     const { signal } = controller;
-    const sendValues = aiStore.sendsData;
+    const sendValues = aiSettings.sendsData;
     checks.value = [];
     log.value = [];
     logOwner = signal;
@@ -343,6 +352,11 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
       } catch (error) {
         if (signal.aborted) return { status: "cancelled" };
         if (error instanceof AiDisabledError) return disabled();
+        const notSetUp = aiNotSetUp(error);
+        if (notSetUp) {
+          logEnd(signal, "plan", { status: "failed", detail: NOT_SET_UP_TEXT });
+          return { status: "not-set-up", localAvailable: notSetUp.localAvailable };
+        }
         const failure = planRequestFailure(error);
         logEnd(signal, "plan", { status: "failed", detail: fullText(failure) });
         return { status: "failed", message: failure };
@@ -381,7 +395,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
           status: "failed",
           message: {
             tone: "error",
-            text: "None of the planned charts could be built. Try again, or put the question another way.",
+            text: "None of the planned charts could be built. Try again or reword the question.",
             ...(first ? { detail: first } : {}),
           },
         };
@@ -440,9 +454,20 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
           detail: story.story ? evidenceDetail(story) : storyFallbackWarning(story),
         });
       }
+      const words = story?.story ? story : planned;
       return {
         status: "ok",
-        page: pageOf(plan, args.prompt, built, story, planned.warnings),
+        page: {
+          ...pageOf(plan, args.prompt, built, story, planned.warnings),
+          answer: {
+            recordId: words.recordId ?? null,
+            model: {
+              provider: words.provider ?? dashboardTarget.value.provider,
+              model: words.model ?? dashboardTarget.value.model,
+            },
+            sent: words.sent ?? null,
+          },
+        },
       };
     } catch (error) {
       if (signal.aborted) return { status: "cancelled" };
@@ -478,5 +503,7 @@ export const useAiDashboardStore = defineStore("aiDashboard", () => {
     build,
     beginPlacing,
     endPlacing,
+    handQuestion,
+    takeQuestion,
   };
 });

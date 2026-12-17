@@ -55,6 +55,31 @@
           @commit="saveField(field.name, 'synonyms', splitWords($event))"
         />
         <SemanticStatusChip :fact="field.facts.synonyms" />
+        <div
+          v-if="field.ai_instructions"
+          class="ai-note column-note"
+          :data-testid="`column-ai-note-${field.name}`"
+        >
+          <span class="ai-note-label">For the AI</span>
+          <SemanticInlineText
+            class="ai-note-text"
+            :value="field.ai_instructions"
+            placeholder="Note for the AI"
+            :disabled="!editable"
+            multiline
+            @commit="saveField(field.name, 'ai_instructions', $event)"
+          />
+          <SemanticStatusChip :fact="field.facts.ai_instructions" />
+        </div>
+        <div v-if="field.notes.length" class="column-facts">
+          <SemanticFactsBadge
+            :notes="field.notes"
+            :where="`column ${table.name}.${field.name}`"
+            :disabled="!editable"
+            @save="saveField(field.name, 'notes', $event)"
+          />
+          <SemanticStatusChip :fact="field.facts.notes" />
+        </div>
       </div>
       <div v-for="choice in CHOICES" :key="choice.attribute" class="cell">
         <SemanticChoice
@@ -119,6 +144,7 @@ import type {
 } from "../../../types/semantic.types";
 import { shallowReactive } from "vue";
 import SemanticChoice from "./SemanticChoice.vue";
+import SemanticFactsBadge from "./SemanticFactsBadge.vue";
 import SemanticInlineText from "./SemanticInlineText.vue";
 import SemanticRulesEditor from "./SemanticRulesEditor.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
@@ -210,6 +236,8 @@ const saveField = (column: string, attribute: string, value: unknown) => {
   });
 };
 </script>
+
+<style scoped src="./semantic.css"></style>
 
 <style scoped>
 .grid {
@@ -329,6 +357,19 @@ const saveField = (column: string, attribute: string, value: unknown) => {
 
 .description-cell {
   position: relative;
+  flex-wrap: wrap;
+}
+
+.column-note,
+.column-facts {
+  flex-basis: 100%;
+  padding-left: var(--spacing-2);
+}
+
+.column-facts {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
 }
 
 .cell {

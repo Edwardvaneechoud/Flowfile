@@ -11,35 +11,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from flowfile_core import flow_file_handler
-from flowfile_core.auth import sharing
 from flowfile_core.auth.jwt import calling_kernel_id, get_current_active_user, get_user_or_internal_service
 from flowfile_core.configs import logger
 from flowfile_core.notebook import held_run, kernel_runner, lookup
 from flowfile_core.notebook.gate import kernel_sessions_allowed, require_kernel_sessions
 from flowfile_core.notebook.push import NotebookPlanResponse, NotebookPushRequest, plan_push, plan_response
 from flowfile_core.notebook.render import NotebookRendering, render
-from flowfile_core.routes.custom_node_mounts import require_admin
 
 router = APIRouter()
-
-
-def require_notebook_sync(current_user=Depends(get_current_active_user)):
-    """Gate the routes that sync cells to the canvas (``POST /notebook/plan``, ``POST /editor/notebook/push/``).
-
-    In the multi-user modes (``sharing.sharing_enabled()``: docker and package) only an admin may sync,
-    because the frame's catalog lookups a cell can reach do not yet check the requesting user's grants;
-    the 403 is ``require_admin``'s and comes before the flow lookup. Electron is never gated. Rendering
-    and running stay open to every user.
-
-    The AI's Simple build (``POST /ai/generate``, ``mode="code"``) runs model-written cells through the same
-    runner without this gate: its pre-scan (``ai/local_model/code_build.py``) refuses every call that could
-    reach a stored resource, and where sharing is enabled a canvas holding such a node is not sent along as
-    context, so none of those lookups can happen there. Widening that dialect to catalog readers means adding
-    the grant check or this gate first.
-    """
-    if sharing.sharing_enabled():
-        require_admin(current_user)
-    return current_user
 
 
 @router.get("/render", response_model=NotebookRendering)
@@ -78,9 +57,15 @@ def confirm_notebook_ipynb_export(current_user=Depends(get_current_active_user))
 
 @router.post("/plan", response_model=NotebookPlanResponse)
 def plan_notebook_push(
-    body: NotebookPushRequest, http: Request, current_user=Depends(require_notebook_sync)
+    body: NotebookPushRequest, http: Request, current_user=Depends(get_current_active_user)
 ) -> NotebookPlanResponse:
-    """What ``POST /editor/notebook/push/`` would apply (ops and review warnings), without applying it."""
+    """What ``POST /editor/notebook/push/`` would apply (ops and review warnings), without applying it.
+
+    Open to every signed-in person in every mode, like the push: the clean run builds the cells as the caller, and
+    where sharing is on the frame's catalog lookups answer a schema, table or flow that is not theirs like one that
+    does not exist (``flowfile_frame._metadata``). ``tests/sharing/test_sharing_notebook_walk.py`` walks the calls
+    that name a stored resource as two people.
+    """
     if body.kernel_id is not None:
         require_kernel_sessions(http, current_user)
     flow = flow_file_handler.get_flow(body.flow_id, current_user.id)

@@ -33,7 +33,12 @@ from flowfile_core.auth.jwt import (
     kernel_folder_id,
     kernel_owner_id,
 )
-from flowfile_core.auth.sharing import is_synthetic_principal, note_principal, sharing_enabled
+from flowfile_core.auth.sharing import (
+    is_synthetic_principal,
+    note_principal,
+    require_admin_when_shared,
+    sharing_enabled,
+)
 from flowfile_core.catalog import (
     KEEP_PREDICTION,
     AmbiguousTableError,
@@ -78,6 +83,7 @@ from flowfile_core.catalog import (
     VisualizationNotFoundError,
     WorkerUnavailableError,
     run_records,
+    save_places,
     table_sources,
 )
 from flowfile_core.catalog.access import AccessResolver
@@ -151,6 +157,7 @@ from flowfile_core.schemas.catalog_schema import (
     QueryVirtualTableCreate,
     QueryVirtualTableUpdate,
     ResolveTableResult,
+    SavePlace,
     SaveQueryAsFlowRequest,
     SchedulerStatusOut,
     ScratchCleanupOut,
@@ -546,6 +553,19 @@ def get_namespace_tree(
     joined with keys of its own, the server's own rows are not ``offered`` (``table_sources.merged_tree``).
     """
     return table_sources.merged_tree(current_user.id, service.get_namespace_tree(user_id=current_user.id))
+
+
+@router.get("/save-places", response_model=list[SavePlace])
+def get_save_places(
+    current_user=Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    service: CatalogService = Depends(get_catalog_service),
+):
+    """What each of this machine's schemas the caller may write means for a flow saved into it (sparse).
+
+    A sync ``def``: a server's extension may ask its controller here, and that wait must not hold the event loop.
+    """
+    return save_places.for_user(db, current_user, service.access)
 
 
 # Default namespace helper
@@ -2200,8 +2220,15 @@ def get_catalog_overview(
     )
 
 
+def _require_scheduler_admin(current_user=Depends(get_current_active_user)):
+    """The scheduler runs every user's schedules, so where sharing is on only an admin starts or stops it."""
+    return require_admin_when_shared(
+        current_user, "Only an administrator can start or stop the scheduler on a shared server."
+    )
+
+
 @router.post("/scheduler/start", status_code=200)
-async def scheduler_start(current_user=Depends(get_current_active_user)):
+async def scheduler_start(current_user=Depends(_require_scheduler_admin)):
     """Start the embedded scheduler. No-op if already running."""
     scheduler = get_scheduler()
     if scheduler is not None:
@@ -2214,7 +2241,7 @@ async def scheduler_start(current_user=Depends(get_current_active_user)):
 
 
 @router.post("/scheduler/stop", status_code=200)
-async def scheduler_stop(current_user=Depends(get_current_active_user)):
+async def scheduler_stop(current_user=Depends(_require_scheduler_admin)):
     """Stop the embedded scheduler. No-op if not running."""
     scheduler = get_scheduler()
     if scheduler is None:

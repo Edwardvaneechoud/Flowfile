@@ -7,25 +7,49 @@ this through the parent ``ai_router``.
 The frontend's chat ``sendMessage`` calls ``POST /ai/route`` *before*
 dispatching to ``/ai/chat/stream`` whenever the manual Agent toggle
 is off and auto-promote is on. The verdict in the response
-(``"chat"`` or ``"agent"``) tells the frontend which backend surface
-to dispatch to.
+(``"chat"``, ``"agent"`` or ``"ask"``) tells the frontend which backend surface
+to dispatch to; a browser that knows only ``"agent"`` reads the rest as chat.
+When the request says no flow is open, a sure ``build`` returns ``"agent"``
+(``kind`` stays ``build``, with ``follow`` when the model read it as building
+what the conversation described, always for the regex fast path's bare
+confirmation), so the browser opens a new draft flow and runs the staged agent
+there. ``"ask"`` is a question the data answers, with ``follow`` when it changes
+the data answer just given or only makes sense with the conversation just before
+it. Both hold in every mode. The model is
+told whether a flow is open and how many tables are in context and, when the
+request says (``steps_addable``), whether steps can be added to that flow there,
+nothing else.
+With ``page`` (the page's route name and up to eight references, a kind and an
+id each) it is also told the page and how many things of each kind are in view,
+never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
+many nodes are selected. ``profile`` is true only with ``"ask"``, when the message
+asks what a table or file in view holds as a whole. ``catalog`` (a question about
+which data there is) and ``dashboard`` (a request for a dashboard, or whether or how
+one can be made) come only with ``"chat"``. The router waits longer
+until a provider has answered once in this process (``intent_router.time_limit``).
 
-Provider resolution flows through
-:func:`flowfile_core.ai.byok.get_configured_provider` so BYOK rows +
-env-var fallback + surface-keyed model defaults are honoured the same
-way the chat / agent surfaces do. The classifier runs at the
+Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
+rows + env-var fallback + surface-keyed model defaults are honoured the
+same way the other single-shot surfaces do. The classifier runs at the
 ``intent_classifier`` surface (Haiku-class on every provider that maps
 it) — see :data:`flowfile_core.ai.intent_router.SURFACE`. Dedicated
 surface key (not borrowing ``settings_autocomplete``) so audit log
 filtering and future model tuning treat the two as independent.
 
+Each request writes one AI record (``ai/record.py``, kind ``intent``) once
+the answer has gone, as the cron route does, and answers its id as
+``record_id``. Unless ``send_values`` and the server allow data values
+(``data_rule.may_send_values``), only the person's own earlier turns go,
+with the app's own fixed lines for a card (``data_rule.APP_LINES``, which carry
+no value; ``data_rule.turns_that_may_go``, the rule the assistant's ask applies
+to its turns too); the record's level is ``values`` when an earlier reply other
+than those lines went, else ``nothing``.
+
 Failure modes:
 
 * ``404`` — unknown provider name.
-* ``409`` — provider not configured (no BYOK row + no env-var
-  fallback + not Ollama).
-* ``422`` — Pydantic validation (empty ``message``, missing
-  ``provider``, etc.).
+* ``409`` — ``AI_NOT_SET_UP``: the provider named cannot answer.
+* ``422`` — Pydantic validation (empty ``message``, etc.).
 * ``503`` — ``FEATURE_FLAG_AI`` off (inherited from the parent
   router-level dependency).
 
@@ -42,27 +66,31 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from flowfile_core.ai import audit
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
+from flowfile_core.ai import audit, record
+from flowfile_core.ai.call import resolve
+from flowfile_core.ai.context.page import PageContext
+from flowfile_core.ai.data_rule import APP_LINES, may_send_values, turns_that_may_go
 from flowfile_core.ai.intent_router import (
+    DEFAULT_HISTORY_TURNS,
     SURFACE,
     IntentClassification,
     RouteVerdict,
     classify_intent,
+    is_catalog_question,
+    is_dashboard_question,
+    is_data_question,
     message_preview,
     now_ms,
+    page_line,
+    time_limit,
     verdict_for,
 )
-from flowfile_core.ai.providers import (
-    Message,
-    UnknownProviderError,
-    is_resolvable_provider,
-    resolvable_provider_names,
-)
+from flowfile_core.ai.place_record import write_after
+from flowfile_core.ai.providers import Message
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.database.connection import get_db
 
@@ -96,12 +124,21 @@ class ChatHistoryEntry(BaseModel):
 
 
 class RouteRequest(BaseModel):
-    """Body for ``POST /ai/route``."""
+    """Body for ``POST /ai/route``. ``send_values`` left out means no values, so no earlier assistant turn is sent
+    but the app's own fixed lines (:data:`APP_LINES`)."""
 
     message: str = Field(min_length=1, max_length=10_000)
-    provider: str = Field(min_length=1)
+    provider: str | None = Field(default=None, min_length=1)  # None → first configured, else on-device
     model: str | None = None
     history: list[ChatHistoryEntry] | None = None
+    send_values: bool | None = None
+    has_flow: bool | None = None  # None: not said, as before
+    sources_in_context: int = Field(default=0, ge=0)
+    files_in_context: int = Field(default=0, ge=0)
+    flow_output_available: bool = False
+    page: PageContext | None = None  # the chat's own page shape; only the kinds of its refs reach the model
+    selected_nodes: int = Field(default=0, ge=0)  # how many nodes are selected in the Designer, a count only
+    steps_addable: bool | None = None  # whether the agent can add steps to the open flow here; None: not said
 
 
 class RouteResponse(BaseModel):
@@ -112,7 +149,18 @@ class RouteResponse(BaseModel):
     ``verdict="chat"``. ``kind`` / ``confidence`` are surfaced for
     telemetry and the optional banner copy; ``reason`` is the
     one-sentence rationale shown in the *"Switched to Agent mode —
-    \\<reason\\>"* banner.
+    \\<reason\\>"* banner. ``record_id`` names the AI record, written once the answer has gone.
+    ``verdict="agent"`` with ``kind="build"`` and ``has_flow=False`` is a request to build as a new flow while no
+    flow is open (``follow`` is kept there when it asks to build what the conversation described rather than what it
+    says itself).
+    ``follow`` is otherwise true only with ``verdict="ask"``, when the message changes the data answer just given, or
+    only makes sense with the conversation just before it.
+    ``profile`` is true only with ``verdict="ask"``, when the message asks what a table or file in view holds.
+    ``data_question`` says the model read the message as a question the data answers, sure enough to act on, also
+    where no ask is answered (a server), so the browser can hand it to the agent in a flow.
+    ``catalog`` is true when the model read a question about which data there is, which the chat answers from the
+    catalog; ``dashboard`` when it read a request for a dashboard, or whether or how one can be made, under whose reply
+    the browser offers the dashboard builder. Either comes only with ``verdict="chat"``, never both.
     """
 
     verdict: RouteVerdict
@@ -120,14 +168,12 @@ class RouteResponse(BaseModel):
     confidence: float
     reason: str
     latency_ms: int
-
-
-def _ensure_known_provider(name: str) -> None:
-    if not is_resolvable_provider(name):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}; supported: {resolvable_provider_names()}",
-        )
+    record_id: str | None = None
+    follow: bool = False
+    profile: bool = False
+    data_question: bool = False
+    catalog: bool = False
+    dashboard: bool = False
 
 
 def _emit_audit(
@@ -176,6 +222,7 @@ def _emit_audit(
 @router.post("/route", tags=["ai"])
 async def route_message(
     body: RouteRequest,
+    background: BackgroundTasks,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ) -> RouteResponse:
@@ -188,35 +235,41 @@ async def route_message(
     ``reason`` + an undo affordance).
     """
 
-    _ensure_known_provider(body.provider)
+    provider = resolve(db, current_user.id, provider=body.provider, model=body.model, surface=SURFACE)
 
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface="intent_classifier",
-            model=body.model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        # Defence-in-depth — _ensure_known_provider already covers the
-        # PROVIDERS-side mapping, but provider_factory has its own check.
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
+    # an earlier reply can quote the values its chat was given; the app's own lines cannot
+    values = may_send_values(body.send_values, provider)
+    turns = turns_that_may_go(body.history or [], values)
     history_messages: list[Message] | None = None
-    if body.history:
-        history_messages = [Message(role=h.role, content=h.content) for h in body.history]
+    if turns:
+        history_messages = [Message(role=h.role, content=h.content) for h in turns]
 
+    page = body.page or PageContext()
+    page_kinds = [kind for kind, _id in dict.fromkeys((ref.kind, ref.id) for ref in page.refs)]
     started_at = now_ms()
+    usage = record.Usage()
     classification = await classify_intent(
         body.message,
         history=history_messages,
         provider=provider,
+        user_id=current_user.id,
+        usage=usage,
+        has_flow=body.has_flow,
+        sources_in_context=body.sources_in_context,
+        files_in_context=body.files_in_context,
+        flow_output_available=body.flow_output_available,
+        page_name=page.name,
+        page_kinds=page_kinds,
+        selected_nodes=body.selected_nodes,
+        steps_addable=body.steps_addable,
+        timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
-    verdict = verdict_for(classification)
+    verdict = verdict_for(classification, has_flow=body.has_flow)
+    follow = (verdict == "ask" or (verdict == "agent" and body.has_flow is False)) and classification.follow
+    profile = verdict == "ask" and classification.profile
+    catalog = is_catalog_question(classification)
+    dashboard = is_dashboard_question(classification)
 
     _emit_audit(
         user_id=current_user.id,
@@ -224,8 +277,38 @@ async def route_message(
         verdict=verdict,
         message=body.message,
         latency_ms=latency_ms,
-        provider_name=body.provider,
+        provider_name=body.provider or provider.name,
         model_name=getattr(provider, "model", None) or body.model,
+    )
+    history = turns[-DEFAULT_HISTORY_TURNS:] if usage["calls"] else []
+    replies = sum(1 for turn in history if turn.role == "assistant")
+    valued = any(turn.role == "assistant" and turn.content not in APP_LINES for turn in history)
+    record_id = write_after(
+        background,
+        owner_id=current_user.id,
+        kind="intent",
+        request={"message": body.message},
+        provider=provider,
+        sent=record.Sent(
+            level="values" if valued else "nothing", calls=["intent"] * usage["calls"], turns=len(history)
+        ),
+        usage=usage,
+        state={
+            "kind": classification.kind,
+            "confidence": classification.confidence,
+            "verdict": verdict,
+            "follow": follow,
+            "profile": profile,
+            "data_question": is_data_question(classification),
+            "catalog": catalog,
+            "dashboard": dashboard,
+            "has_flow": body.has_flow,
+            "sources_in_context": body.sources_in_context,
+            "steps_addable": body.steps_addable,
+            "page": page_line(page.name, page_kinds, body.selected_nodes) or None,
+            "earlier_turns": len(history),
+            "earlier_replies": replies,
+        },
     )
 
     return RouteResponse(
@@ -234,6 +317,12 @@ async def route_message(
         confidence=classification.confidence,
         reason=classification.reason,
         latency_ms=latency_ms,
+        record_id=record_id,
+        follow=follow,
+        profile=profile,
+        data_question=is_data_question(classification),
+        catalog=catalog,
+        dashboard=dashboard,
     )
 
 

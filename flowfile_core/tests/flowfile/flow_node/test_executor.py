@@ -38,8 +38,10 @@ from flowfile_core.flowfile.flow_node.executor import (
     IN_CORE_NODE_TYPES,
     OPERATION_NODE_TYPES,
     NodeExecutor,
+    _writes_what_it_reads,
     hints_for,
     is_narrow_transform,
+    is_rescannable_scan,
 )
 from flowfile_core.configs.node_store.nodes import get_all_standard_nodes
 from flowfile_core.schemas import input_schema, schemas, transform_schema
@@ -48,7 +50,10 @@ from shared import compute_protocol
 from shared.compute_protocol import WorkerLocation
 from shared.storage_config import storage
 from tests.conftest import Call, closed_url, protocol_states, spy
+from types import SimpleNamespace
 from typing import Literal
+
+import polars as pl
 
 
 def _find_parent_directory(target_dir_name: str) -> Path:
@@ -609,6 +614,166 @@ class TestHintsByNodeType:
         assert hints_for(remote.get_node(2), remote.execution_context, False) == hints_for(
             local.get_node(2), local.execution_context, False
         )
+
+
+def _read_with_two_operations(tmp_path: Path, file_type: str, flow_id: int, execution_mode: ExecutionModeLit) -> FlowGraph:
+    """A read (node 1) of a ``file_type`` file under two Polars Code nodes (2 and 3), two plans that execute it."""
+    frame = pl.DataFrame({"id": [3, 1, 2], "val": ["c", "a", "b"]})
+    path = tmp_path / f"rows.{file_type}"
+    frame.write_parquet(path) if file_type == "parquet" else frame.write_csv(path)
+    graph = create_graph(execution_mode=execution_mode, flow_id=flow_id)
+    add_node_promise(graph, "read", node_id=1)
+    graph.add_read(
+        input_schema.NodeRead(
+            flow_id=flow_id,
+            node_id=1,
+            received_file=input_schema.ReceivedTable(name=path.name, path=str(path), file_type=file_type),
+        )
+    )
+    add_polars_code(graph, 2, 1, "output_df = input_df.head(1)")
+    add_polars_code(graph, 3, 1, "output_df = input_df.head(2)")
+    return graph
+
+
+def _add_parquet_output(graph: FlowGraph, node_id: int, path: Path) -> None:
+    """A Parquet output (``node_id``) of node 1 writing ``path``."""
+    add_node_promise(graph, "output", node_id=node_id)
+    add_connection(graph, input_schema.NodeConnection.create_from_simple_input(1, node_id))
+    graph.add_output(
+        input_schema.NodeOutput(
+            flow_id=graph.flow_id,
+            node_id=node_id,
+            output_settings=input_schema.OutputSettings(
+                name=path.name,
+                directory=str(path.parent),
+                file_type="parquet",
+                write_mode="overwrite",
+                table_settings=input_schema.OutputParquetTable(),
+            ),
+        )
+    )
+
+
+class TestRescannableScans:
+    """A scan of stored files is stored for its preview only; other reads are also stored for their consumers."""
+
+    def test_a_parquet_read_two_plans_execute_stays_deferred_in_performance_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "parquet", 51, "Performance")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
+
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=1, preview_rows=None)
+        assert not worker_stores(hints)
+        assert not _materialise(hints), "the worker's copy of the policy agrees"
+
+    def test_a_parquet_read_is_still_stored_for_its_preview_in_development_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "parquet", 53, "Development")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=False)
+
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=1, preview_rows=100)
+        assert worker_stores(hints)
+
+    def test_a_csv_read_two_plans_execute_is_stored_in_performance_mode(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "csv", 52, "Performance")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
+
+        assert hints == SubmitHints(must_materialise=False, wide=True, fanout=2, preview_rows=None)
+        assert worker_stores(hints)
+
+    def test_a_read_a_writer_below_overwrites_is_still_stored(self, tmp_path):
+        """A scan resolves its file when each plan runs, so a writer of that file below it keeps it stored."""
+        graph = _read_with_two_operations(tmp_path, "parquet", 54, "Performance")
+        _add_parquet_output(graph, 4, tmp_path / "rows.parquet")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
+
+        assert hints.fanout == 3
+        assert worker_stores(hints)
+
+    def test_a_writer_of_another_file_below_leaves_the_read_deferred(self, tmp_path):
+        graph = _read_with_two_operations(tmp_path, "parquet", 55, "Performance")
+        _add_parquet_output(graph, 4, tmp_path / "other.parquet")
+
+        hints = hints_for(graph.get_node(1), graph.execution_context, performance_mode=True)
+
+        assert hints.fanout == 1
+        assert not worker_stores(hints)
+
+    @pytest.mark.parametrize(
+        "reader, writer_table, writes",
+        [
+            (dict(catalog_table_id=3, catalog_table_name="Orders"), "orders", True),
+            (dict(source="hub", catalog_full_table_name="c.s.orders"), "orders", True),
+            (dict(catalog_table_id=3, catalog_table_name="orders"), "customers", False),
+            (dict(catalog_table_id=3), "customers", True),
+            (dict(catalog_table_id=3, catalog_table_name="orders"), "", True),
+        ],
+        ids=["same name", "hub name", "other table", "unnamed reader", "unnamed writer"],
+    )
+    def test_a_catalog_writer_below_is_matched_by_table_name(self, reader, writer_table, writes):
+        scan = SimpleNamespace(setting_input=input_schema.NodeCatalogReader(flow_id=1, node_id=1, **reader))
+        settings = input_schema.CatalogWriteSettings(table_name=writer_table, namespace_id=2)
+        writer = SimpleNamespace(
+            setting_input=input_schema.NodeCatalogWriter(flow_id=1, node_id=2, catalog_write_settings=settings)
+        )
+
+        assert _writes_what_it_reads(scan, [writer]) is writes
+
+    def test_a_cloud_writer_below_is_matched_by_path(self):
+        read = input_schema.NodeCloudStorageReader.model_construct(
+            cloud_storage_settings=SimpleNamespace(resource_path="s3://bucket/table/")
+        )
+        same = input_schema.NodeCloudStorageWriter.model_construct(
+            cloud_storage_settings=SimpleNamespace(resource_path="s3://bucket/table")
+        )
+        other = input_schema.NodeCloudStorageWriter.model_construct(
+            cloud_storage_settings=SimpleNamespace(resource_path="s3://bucket/other")
+        )
+        scan = SimpleNamespace(setting_input=read)
+
+        assert _writes_what_it_reads(scan, [SimpleNamespace(setting_input=same)]) is True
+        assert _writes_what_it_reads(scan, [SimpleNamespace(setting_input=other)]) is False
+
+    @pytest.mark.parametrize(
+        "setting, rescannable",
+        [
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3), True),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, source="hub", catalog_full_table_name="c.s.t"), True),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, sql_query="select * from t"), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, cdc_mode="since_last_run"), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, is_virtual_optimized=True), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, is_virtual_optimized=False), False),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, delta_version=2), True),
+            (input_schema.NodeCatalogReader(flow_id=1, node_id=1, catalog_table_id=3, scd2_view="active"), True),
+        ],
+        ids=["table", "hub table", "sql", "change read", "optimized virtual", "virtual", "pinned version", "history view"],
+    )
+    def test_a_catalog_reader_is_a_scan_only_when_it_reads_one_stored_table(self, setting, rescannable):
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is rescannable
+
+    @pytest.mark.parametrize(
+        "file_format, cdc_mode, rescannable",
+        [
+            ("parquet", "off", True),
+            ("delta", "off", True),
+            ("iceberg", "off", True),
+            ("delta", "since_version", False),
+            ("csv", "off", False),
+            ("json", "off", False),
+        ],
+    )
+    def test_a_cloud_read_is_a_scan_for_columnar_formats(self, file_format, cdc_mode, rescannable):
+        cloud = SimpleNamespace(file_format=file_format, cdc_mode=cdc_mode)
+        setting = input_schema.NodeCloudStorageReader.model_construct(cloud_storage_settings=cloud)
+
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is rescannable
+
+    def test_a_database_reader_is_no_scan(self):
+        setting = input_schema.NodeDatabaseReader.model_construct()
+
+        assert is_rescannable_scan(SimpleNamespace(setting_input=setting)) is False
 
 
 def create_graph_with_csv_read(tmp_path: Path, flow_id: int, execution_mode: ExecutionModeLit,

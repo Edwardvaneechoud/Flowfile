@@ -37,30 +37,46 @@ Error mapping:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import sessions
+from flowfile_core.ai import record, sessions
+from flowfile_core.ai.agents import one_call
 from flowfile_core.ai.agents.planner import (
     DEFAULT_MAX_RETRIES_PER_STEP,
     DEFAULT_MAX_TOKENS,
     MAX_STEPS_HARD_CAP,
     FollowupAction,
+    PlannerEvent,
     inject_followup_message,
     run_planner_session,
 )
-from flowfile_core.ai.byok import ProviderNotConfiguredError, get_configured_provider
-from flowfile_core.ai.providers.registry import (
-    LOCAL_PROVIDER_ID,
-    PROVIDERS,
-    UnknownProviderError,
+from flowfile_core.ai.agents.planner.messages import _build_initial_messages
+from flowfile_core.ai.call import resolve
+from flowfile_core.ai.context.catalog import AGENT_MAX_TABLES, agent_menu
+from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.place_record import (
+    Opened,
+    close_record,
+    fail_record,
+    node_name,
+    open_record,
+    source,
+    staged_steps,
 )
+from flowfile_core.ai.providers.base import Message, Provider
+from flowfile_core.ai.providers.registry import LOCAL_PROVIDER_ID, PROVIDERS
+from flowfile_core.ai.providers.strength import strength_of
 from flowfile_core.ai.replay_buffer import default_replay_buffer
 from flowfile_core.ai.streaming import (
     make_streaming_response,
@@ -77,7 +93,26 @@ router = APIRouter()
 # Request / response shapes
 
 
-class AgentStartRequest(BaseModel):
+# A run offers at most this many catalog tables, so no more ids are kept.
+MAX_TABLE_IDS = AGENT_MAX_TABLES
+
+
+class AgentContext(BaseModel):
+    selected_node_ids: list[int] | None = None
+    # Catalog tables the conversation or sources row named (by catalog id) so the run may offer them on any flow.
+    table_ids: list[int] | None = None
+
+    @field_validator("table_ids", mode="before")
+    @classmethod
+    def _table_ids(cls, ids: Any) -> list[int] | None:
+        """Positive integer ids, each once, at most :data:`MAX_TABLE_IDS`; anything else is dropped, never a 422."""
+        if not isinstance(ids, list):
+            return None
+        kept = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
+        return list(dict.fromkeys(kept))[:MAX_TABLE_IDS]
+
+
+class AgentStartRequest(AgentContext):
     """Body for ``POST /ai/agent/start``."""
 
     model_config = ConfigDict(extra="ignore")
@@ -86,22 +121,27 @@ class AgentStartRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=5_000)
     surface: Literal["agent_complex", "agent_staged", "agent_live"] = "agent_staged"
     samples_mode: Literal["off", "regex"] = "off"
-    provider: str = Field(default="anthropic", min_length=1)
+    provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
+    send_values: bool | None = None
     max_steps: int | None = Field(default=None, ge=1, le=MAX_STEPS_HARD_CAP)
     max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=64, le=16_384)
     max_retries_per_step: int = Field(default=DEFAULT_MAX_RETRIES_PER_STEP, ge=1, le=8)
-    session_id: str | None = None
-    selected_node_ids: list[int] | None = None
+    session_id: sessions.SessionId | None = None
     skip_plan: bool = False
     verify_plan_completion: bool = False
+    # A question about the data: the run adds the steps that work it out and keeps every step there is.
+    adds_only: bool = False
+    # The person's own words, without what the app added after them: the record's question; the model gets ``prompt``.
+    asked: str | None = Field(default=None, max_length=5_000)
 
 
 class AgentResumeRequest(BaseModel):
     action: Literal["continue", "discard"]
+    send_values: bool | None = None
 
 
-class AgentFollowupRequest(BaseModel):
+class AgentFollowupRequest(AgentContext):
     """Body for ``POST /ai/agent/{session_id}/followup``.
 
     Two action shapes feed the same re-entry path:
@@ -122,6 +162,7 @@ class AgentFollowupRequest(BaseModel):
     action: FollowupAction
     message: str | None = Field(default=None, max_length=5_000)
     rejected_diff_id: str | None = None
+    send_values: bool | None = None
 
 
 class AgentAbortResponse(BaseModel):
@@ -165,12 +206,338 @@ class AgentStateResponse(BaseModel):
 # Helpers
 
 
-def _ensure_known_provider(name: str) -> None:
-    if name not in PROVIDERS:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Unknown provider {name!r}. Configured providers: {sorted(PROVIDERS)}",
+def _surface_model(provider_name: str, surface: str) -> str | None:
+    cls = PROVIDERS.get(provider_name)
+    return cls.surface_models.get(surface) if cls is not None else None
+
+
+def _agent_provider(db: Session, user_id: int, name: str | None, model: str | None, surface: str) -> Provider:
+    """The provider for a run, through :func:`resolve`.
+
+    With no model sent, the provider's preset for the agent surface wins over the saved default model: the agent
+    needs a tool-capable model, and a cheap chat default often cannot call tools.
+    """
+    if model is None and name is not None:
+        model = _surface_model(name, surface)
+    provider = resolve(db, user_id, provider=name, model=model, surface=surface)
+    if model is None and (preset := _surface_model(provider.name, surface)) is not None:
+        provider = resolve(db, user_id, provider=provider.name, model=preset, surface=surface)
+    return provider
+
+
+_RUN_ENDS = frozenset({"complete", "awaiting_user_input", "error", "abort", "paused"})
+
+
+@dataclass
+class _Run:
+    """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, that
+    path's model calls before it did, and whether its message listed the catalog tables the run may read."""
+
+    path: str | None = None
+    reason: str | None = None
+    one_call_calls: int = 0
+    one_call_menu: bool = False
+    one_call_samples: bool = False
+
+
+def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
+    """A staged run with a strong model tries the one-call path first when no step is picked, or when it only adds
+    steps (a question about the data), where the model is told which statements hold the picked steps."""
+    return (
+        session.surface == "agent_staged"
+        and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
+        and (session.adds_only or not session.selected_node_ids)
+    )
+
+
+async def _agent_events(
+    *,
+    session: sessions.AgentSession,
+    flow,
+    provider: Provider,
+    max_tokens: int,
+    max_retries_per_step: int,
+    usage: record.Usage,
+    run: _Run,
+    one_call_allowed: bool = True,
+) -> AsyncIterator[PlannerEvent]:
+    """The run's events: the one-call path when the run and the canvas allow it, else the staged agent; a fall-back
+    says why in an ``info`` event first. The path that serves the run is kept on the session for its follow-up."""
+    if one_call_allowed and _takes_one_call(session, provider):
+        try:
+            prepared = await asyncio.to_thread(one_call.prepare, flow, session)
+            run.path = session.path = "one_call"
+            run.one_call_menu = bool(prepared.menu)
+            run.one_call_samples = prepared.menu_samples
+            async for event in one_call.run(
+                session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
+            ):
+                yield event
+            return
+        except one_call.FallBack as fallback:
+            run.reason = fallback.reason
+            run.one_call_calls = usage["calls"]
+            logger.info("agent.one_call session=%s fell back: %s", session.session_id[:8], fallback.reason)
+            yield PlannerEvent(event="info", payload={"message": fallback.reason, "session_id": session.session_id})
+    run.path = session.path = "staged" if session.surface == "agent_staged" else None
+    async for event in run_planner_session(
+        session=session,
+        flow=flow,
+        provider=provider,
+        max_tokens=max_tokens,
+        max_retries_per_step=max_retries_per_step,
+        usage=usage,
+    ):
+        yield event
+
+
+def _run_sent(
+    flow,
+    session: sessions.AgentSession,
+    had_nodes: bool,
+    usage: record.Usage,
+    run: _Run,
+    diff_payload: dict[str, Any] | None = None,
+) -> record.Sent:
+    """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
+    it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
+    with their data only when values may go, the earlier chat turns its prompt carried, and the catalog tables its
+    message listed (:func:`_add_catalog_tables`)."""
+    applied = bool(session.applied_results)
+    shown = had_nodes or applied
+    values = shown and session.send_values
+    one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
+    sources: list[dict[str, Any]] = []
+    if shown:
+        flow_entry = {**source(flow.flow_settings.name or f"Flow {session.flow_id}", "flow"), "open": True}
+        sources = [dict(s) for s in session.context_sources or [flow_entry]]
+        sources[0]["rows_sampled"] = sources[0].get("rows_sampled", 0) + session.rows_observed
+        if run.path == "one_call":
+            picked = set(session.selected_node_ids)
+            sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
+    sent = record.Sent(
+        level="values" if values else "structure" if shown else "nothing",
+        sources=sources,
+        calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
+        turns=_earlier_turns(session.user_prompt),
+    )
+    _add_catalog_tables(sent, session, run, diff_payload)
+    return sent
+
+
+def _add_catalog_tables(
+    sent: record.Sent, session: sessions.AgentSession, run: _Run, diff_payload: dict[str, Any] | None
+) -> None:
+    """``sent`` with each catalog table the run's message listed, ``offered`` with its catalog ``id``, at least
+    ``structure`` and its accepted descriptions counted; the table a staged Read from Catalog step reads is marked
+    ``chosen``, and one the message did not list is a chosen source of its own."""
+    from flowfile_core.ai.chart_routes import table_source
+
+    went = run.one_call_menu if run.path == "one_call" else bool(session.catalog_menu)
+    samples_went = run.one_call_samples if run.path == "one_call" else True
+    offered = session.catalog_offered if went else []
+    read = {
+        a["settings"].get("catalog_table_id"): a["settings"]
+        for a in (diff_payload or {}).get("additions") or []
+        if a.get("node_type") == "catalog_reader" and isinstance(a.get("settings"), dict)
+    }
+    any_sampled = False
+    for table in offered:
+        sampled = int(table.get("rows_sampled") or 0) if samples_went else 0
+        if sampled > 0:
+            any_sampled = True
+        entry = {
+            **table_source(table["qualified_name"], len(table["columns"]), 0),
+            "rows_sampled": sampled,
+            "offered": True,
+            "id": table["id"],
+            **({"virtual": True} if table.get("virtual") else {}),
+        }
+        sent.sources.append({**entry, "chosen": True} if table["id"] in read else entry)
+    listed = {table["id"] for table in offered}
+    for table_id, settings in read.items():
+        if table_id is not None and table_id not in listed and settings.get("catalog_full_table_name"):
+            chosen = table_source(settings["catalog_full_table_name"], 0, 0)
+            sent.sources.append({**chosen, "chosen": True, "id": table_id})
+    if not offered:
+        return
+    if any_sampled:
+        sent.level = "values"
+    elif sent.level == "nothing":
+        sent.level = "structure"
+    if described := sum(1 for table in offered if table.get("description")):
+        sent.facts["descriptions"] = sent.facts.get("descriptions", 0) + described
+
+
+async def _take_catalog_menu(
+    db: Session,
+    session: sessions.AgentSession,
+    user: Any,
+    question: str | None,
+    *,
+    table_ids: Sequence[int] | None = None,
+    flow: Any = None,
+) -> None:
+    """The catalog tables a run may add for ``question`` (the person's own words) and any explicitly named
+    ``table_ids`` on the session, each a table the person may read (``agent_menu`` reads as them); one that fails
+    to build is logged and the run goes on without. On a ``flow`` that already has steps only the tables the
+    question names and the ``table_ids`` are listed: such a run mostly changes a step, and tables found for a
+    column's name only filled its prompt and its "Looked at 6 tables" line."""
+    session.catalog_menu, session.catalog_offered = None, []
+    pinned = [tid for tid in (table_ids or ()) if tid > 0]
+    if not (question or "").strip() and not pinned:
+        return
+    try:
+        menu = await asyncio.to_thread(
+            agent_menu,
+            db,
+            user,
+            question or "",
+            flow_id=session.flow_id,
+            kept=list(session.kept_columns),
+            table_ids=pinned,
+            send_values=session.send_values,
+            named_only=bool(getattr(flow, "nodes", None)),
         )
+    except Exception:  # noqa: BLE001
+        logger.warning("agent: no catalog tables were listed for session %s", session.session_id[:8], exc_info=True)
+        return
+    session.catalog_menu = menu.text or None
+    session.catalog_offered = menu.tables
+
+
+_LATEST_MESSAGE = "User's latest message: "
+_TRANSCRIPT_TAIL = "\n\nUse the conversation above as the context for what to build."
+_TRANSCRIPT_TURN = re.compile(r"^(?:User|Assistant): ", re.MULTILINE)
+
+
+def _earlier_turns(prompt: str | None) -> int:
+    """How many earlier chat turns a prompt the chat built around them carries; none for a plain prompt."""
+    if not prompt or _latest_message(prompt) == prompt:
+        return 0
+    before = prompt.rpartition(_LATEST_MESSAGE)[0]
+    return max(len(_TRANSCRIPT_TURN.findall(before)), 1)
+
+
+def _latest_message(prompt: str) -> str:
+    """The person's own last message of a prompt the chat built around its earlier turns, else the prompt."""
+    _, marker, rest = prompt.rpartition(_LATEST_MESSAGE)
+    return rest.replace(_TRANSCRIPT_TAIL, "", 1).strip() if marker else prompt
+
+
+async def _open_run(
+    user_id: int,
+    session: sessions.AgentSession,
+    provider: Provider,
+    action: str,
+    prompt: str | None,
+    flow,
+    send_values: bool | None = None,
+    asked: str | None = None,
+) -> Opened | None:
+    """Open the run's record; its request keeps the person's last message, never the chat turns it was asked after,
+    the person's own words as its ``question`` when the start sent them (``asked``), and the flow's name."""
+    request = {
+        "prompt": _latest_message(prompt) if prompt else prompt,
+        "action": action,
+        "surface": session.surface,
+        "flow_id": session.flow_id,
+        "session_id": session.session_id,
+        "send_values": send_values,
+    }
+    if asked and asked.strip():
+        request["question"] = asked.strip()
+    return await asyncio.to_thread(
+        open_record,
+        owner_id=user_id,
+        kind="agent",
+        request=request,
+        provider=provider,
+        flow_id=session.flow_id,
+        flow=flow,
+    )
+
+
+async def _recorded_run(
+    events: AsyncIterator[PlannerEvent],
+    *,
+    opened: Opened | None,
+    session: sessions.AgentSession,
+    flow,
+    usage: record.Usage,
+    run: _Run | None = None,
+) -> AsyncIterator[PlannerEvent]:
+    """The run's events, its record ended by the event that ends the run.
+
+    The record holds the staged change's ``diff_id`` before the closing event goes out, so accepting or rejecting it
+    is noted on the row; ``record_id`` rides on the closing event, with the path and, after a fall-back, its reason.
+    """
+    run = run or _Run()
+    had_nodes = bool(flow.nodes)
+    ended = False
+    try:
+        async for event in events:
+            if not ended and event.event in _RUN_ENDS:
+                ended = True
+                event = await _end_run(event, opened, session, flow, had_nodes, usage, run)
+            yield event
+    finally:
+        if not ended:
+            fail_record(opened, "stopped", "The run ended before it finished.")
+
+
+async def _end_run(
+    event: PlannerEvent,
+    opened: Opened | None,
+    session: sessions.AgentSession,
+    flow,
+    had_nodes: bool,
+    usage: record.Usage,
+    run: _Run,
+) -> PlannerEvent:
+    payload: dict[str, Any] = dict(event.payload)
+    if event.event in ("complete", "awaiting_user_input"):
+        diff_id = payload.get("diff_id")
+        state = {
+            "session_id": session.session_id,
+            "surface": session.surface,
+            "op_count": payload.get("op_count", 0),
+            "applied": len(session.applied_results),
+            "stopped_early": bool(payload.get("stopped_early")),
+            "question": event.event == "awaiting_user_input",
+        }
+        if run.reason is not None:
+            payload["fallback_reason"] = run.reason
+            payload.setdefault("path", "staged")
+        if session.surface == "agent_staged":
+            state["path"] = run.path or "staged"
+            if run.reason is not None:
+                state["fallback_reason"] = run.reason
+        if diff_id and (steps := staged_steps(payload.get("diff_payload"))) is not None:
+            state["steps"] = steps
+        sent = _run_sent(flow, session, had_nodes, usage, run, payload.get("diff_payload")).for_provider(
+            session.provider_name
+        )
+        await asyncio.to_thread(
+            close_record,
+            opened,
+            outcome="proposed" if diff_id else "answered",
+            sent=sent,
+            usage=usage,
+            state=state,
+            diff_id=diff_id,
+        )
+        payload["record_id"] = opened.uuid if opened is not None else None
+        payload["sent"] = sent.as_dict()
+        return event.model_copy(update={"payload": payload})
+    if event.event == "error":
+        failed = ("agent_error", str(payload.get("message") or "The agent stopped."))
+    elif event.event == "abort":
+        failed = ("aborted", "The run was stopped.")
+    else:
+        failed = ("paused", f"The run paused ({payload.get('reason') or 'paused'}).")
+    await asyncio.to_thread(fail_record, opened, *failed)
+    return event
 
 
 def _resolve_flow(flow_id: int, user_id: int):
@@ -178,6 +545,54 @@ def _resolve_flow(flow_id: int, user_id: int):
     if flow is None:
         raise HTTPException(status_code=404, detail=f"Flow {flow_id} not found")
     return flow
+
+
+async def _take_data_rule(
+    db: Session,
+    session: sessions.AgentSession,
+    flow,
+    send_values: bool | None,
+    provider: Provider,
+    added: Message | None = None,
+    *,
+    user: Any = None,
+    question: str | None = None,
+) -> None:
+    """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
+    message it already holds, before a follow-up or a resume runs. With ``question`` (a typed follow-up) the catalog
+    tables the run may add are listed again for it, as ``user`` may read them.
+
+    ``session.send_values`` is the answer of :func:`may_send_values` for the model that answers. When values went
+    before and may not now, whatever the reason (the switch, the server, the model), the session starts over: its
+    request becomes the person's own message without the chat turns it was asked after, its history the flow message
+    rebuilt under the rule plus ``added``, the follow-up just put in, so no earlier tool reply, sample row or chat
+    turn goes again. The plan stays. A column kept back since the messages were built starts the session over the
+    same way, since earlier tool replies may name it or hold its values."""
+    allowed_before = session.send_values
+    kept_before = set(session.kept_columns)
+    session.send_values = may_send_values(send_values, provider)
+    session.samples_mode = "regex" if session.send_values else "off"
+    session.kept_columns = sorted(await asyncio.to_thread(kept_columns, db, flow))
+    newly_kept = bool(set(session.kept_columns) - kept_before)
+    if question is not None:
+        await _take_catalog_menu(db, session, user, question, table_ids=session.catalog_table_ids, flow=flow)
+    elif session.send_values != allowed_before and session.catalog_table_ids:
+        if user is not None:
+            await _take_catalog_menu(
+                db, session, user, _latest_message(session.user_prompt), table_ids=session.catalog_table_ids, flow=flow
+            )
+        elif not session.send_values:
+            # the list may hold sample values and cannot be built again without the person
+            session.catalog_menu, session.catalog_offered = None, []
+    if (allowed_before and not session.send_values) or newly_kept:
+        session.user_prompt = _latest_message(session.user_prompt)
+        if session.messages:
+            rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
+            session.messages = [*rebuilt, *([added] if added is not None else [])]
+        return
+    if len(session.messages) >= 2 and session.messages[1].role == "user":
+        rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
+        session.messages[1] = rebuilt[1]
 
 
 def _to_state_response(session: sessions.AgentSession) -> AgentStateResponse:
@@ -248,7 +663,8 @@ async def agent_start(
     * ``404`` — unknown provider; missing flow.
     * ``409`` — provider not configured.
     * ``422`` — ``surface="agent_complex"`` on a ``supports_tools=False``
-      provider; session_id collision.
+      provider; session_id collision with one of the caller's own sessions
+      (another person's answers 404, as every session route does).
     """
 
     # The local model can't drive the tool-calling planner (no function
@@ -264,63 +680,45 @@ async def agent_start(
                 "cloud provider for the agent."
             ),
         )
-    _ensure_known_provider(body.provider)
     flow = _resolve_flow(body.flow_id, current_user.id)
 
-    # Resolve the model with surface-aware routing **before** byok runs so the
-    # explicit ``model=`` arg wins. Default behaviour (cred.default_model
-    # wins over surface) is right for chat — your chat default is whatever
-    # you configured — but wrong for agent: the agent surface needs a tool-
-    # capable model. Free-tier defaults like ``minimax-m2.5:free`` can't
-    # reliably tool-call AND get rate-limited within seconds. Forcing
-    # ``surface_models[surface]`` here means OpenRouter / Groq users on a
-    # cheap chat default automatically get routed to a sonnet-class model
-    # for agent runs.
-    resolved_model = body.model
-    if resolved_model is None:
-        cls = PROVIDERS.get(body.provider)
-        if cls is not None:
-            resolved_model = cls.surface_models.get(body.surface)
-
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            body.provider,
-            surface=body.surface,
-            model=resolved_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    provider = _agent_provider(db, current_user.id, body.provider, body.model, body.surface)
 
     if not getattr(provider, "supports_tools", False):
         raise HTTPException(
             status_code=422,
             detail=(
-                f"Provider {body.provider!r} does not support tool-calling, which the "
+                f"Provider {provider.name!r} does not support tool-calling, which the "
                 "planner requires. Switch to a tool-capable provider/model."
             ),
         )
 
-    if body.session_id is not None and sessions.get_session(body.session_id) is not None:
+    if body.session_id is not None and (taken := sessions.get_session(body.session_id)) is not None:
+        if taken.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail=f"Unknown session_id {body.session_id!r}")
         raise HTTPException(
             status_code=422,
             detail=f"session_id {body.session_id!r} already in use",
         )
 
     snapshot = sessions.capture_graph_snapshot(flow)
+    values = may_send_values(body.send_values, provider)
     session_kwargs = {
         "flow_id": body.flow_id,
         "user_id": current_user.id,
         "user_prompt": body.prompt,
         "surface": body.surface,
-        "samples_mode": body.samples_mode,
-        "provider_name": body.provider,
+        # rows a run left in memory go with the flow's context whenever values may go
+        "samples_mode": "regex" if values else body.samples_mode,
+        "send_values": values,
+        "kept_columns": sorted(await asyncio.to_thread(kept_columns, db, flow)),
+        "provider_name": provider.name,
         "model_name": body.model,
         "snapshot": snapshot,
         "selected_node_ids": list(body.selected_node_ids or []),
+        "adds_only": body.adds_only,
+        "own_words": body.asked or _latest_message(body.prompt),
+        "catalog_table_ids": [tid for tid in (body.table_ids or ()) if tid > 0],
     }
     if body.max_steps is not None:
         session_kwargs["max_steps"] = body.max_steps
@@ -332,6 +730,14 @@ async def agent_start(
     if body.verify_plan_completion:
         session_kwargs["verify_plan_completion"] = True
     session = sessions.AgentSession(**session_kwargs)
+    await _take_catalog_menu(
+        db,
+        session,
+        current_user,
+        body.asked or _latest_message(body.prompt),
+        table_ids=body.table_ids,
+        flow=flow,
+    )
     sessions.register_session(session)
 
     # One structured INFO line per session start. Pairs with the
@@ -345,18 +751,25 @@ async def agent_start(
         session.session_id[:8],
         body.flow_id,
         body.surface,
-        body.provider,
-        resolved_model,
+        provider.name,
+        getattr(provider, "model", None),
     )
-    events = run_planner_session(
+    opened = await _open_run(
+        current_user.id, session, provider, "start", body.prompt, flow, body.send_values, asked=body.asked
+    )
+    usage = record.Usage()
+    run = _Run()
+    events = _agent_events(
         session=session,
         flow=flow,
         provider=provider,
         max_tokens=body.max_tokens,
         max_retries_per_step=body.max_retries_per_step,
+        usage=usage,
+        run=run,
     )
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage, run=run),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -367,7 +780,7 @@ async def agent_start(
 
 @router.post("/agent/{session_id}/resume", tags=["ai"])
 async def agent_resume(
-    session_id: str,
+    session_id: sessions.SessionId,
     body: AgentResumeRequest,
     request: Request,
     current_user=Depends(get_current_active_user),
@@ -386,6 +799,9 @@ async def agent_resume(
 
     Resumable statuses: ``paused_drift`` and ``paused_user_action``
     (cold-start). Other statuses → 409.
+
+    ``send_values`` is the person's switch as it is now; a resumed run takes it, and the columns kept back from AI,
+    instead of what the start had (a body without it sends no values).
 
     Errors:
 
@@ -407,33 +823,17 @@ async def agent_resume(
 
     # continue
     flow = _resolve_flow(session.flow_id, current_user.id)
-    # Mirror /start's surface-aware model resolution: if the session was
-    # opened without an explicit model, force ``surface_models[surface]`` so
-    # the resumed run uses the same tool-capable model the original /start
-    # picked (rather than falling back to cred.default_model on resume).
-    resume_model = session.model_name
-    if resume_model is None:
-        cls = PROVIDERS.get(session.provider_name)
-        if cls is not None:
-            resume_model = cls.surface_models.get(session.surface)
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            session.provider_name,
-            surface=session.surface,
-            model=resume_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    # The provider and model the run started with, so a resumed run uses the same tool-capable model.
+    provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
     last_event_id = request.headers.get("last-event-id")
 
-    events = run_planner_session(session=session, flow=flow, provider=provider)
+    await _take_data_rule(db, session, flow, body.send_values, provider, user=current_user)
+    opened = await _open_run(current_user.id, session, provider, "resume", session.user_prompt, flow, body.send_values)
+    usage = record.Usage()
+    events = run_planner_session(session=session, flow=flow, provider=provider, usage=usage)
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -445,7 +845,7 @@ async def agent_resume(
 
 @router.post("/agent/{session_id}/followup", tags=["ai"])
 async def agent_followup(
-    session_id: str,
+    session_id: sessions.SessionId,
     body: AgentFollowupRequest,
     request: Request,
     current_user=Depends(get_current_active_user),
@@ -469,8 +869,13 @@ async def agent_followup(
        entry path drops the previous diff bookkeeping, re-snapshots the
        graph, and re-enters the loop with the appended message.
 
+    A session the one-call path served (``session.path``) holds no planner messages: its follow-up becomes the
+    run's request (:func:`_restart_request`) and goes through the same path choice as a start. Every other session
+    follows up on the staged agent.
+
     Reuses the same SSE event types as ``/start`` / ``/resume`` so frontend
-    consumers need no new handlers.
+    consumers need no new handlers. ``send_values`` is taken as ``/resume``
+    takes it.
 
     Errors:
 
@@ -494,37 +899,32 @@ async def agent_followup(
 
     flow = _resolve_flow(session.flow_id, current_user.id)
 
-    # Mirror /resume's surface-aware model resolution: if the session was
-    # opened without an explicit model, force ``surface_models[surface]`` so
-    # the resumed run uses the same tool-capable model the original /start
-    # picked.
-    resume_model = session.model_name
-    if resume_model is None:
-        cls = PROVIDERS.get(session.provider_name)
-        if cls is not None:
-            resume_model = cls.surface_models.get(session.surface)
-    try:
-        provider = get_configured_provider(
-            db,
-            current_user.id,
-            session.provider_name,
-            surface=session.surface,
-            model=resume_model,
-        )
-    except ProviderNotConfiguredError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except UnknownProviderError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    # The provider and model the session was opened with, as /resume does.
+    provider = _agent_provider(db, current_user.id, session.provider_name, session.model_name, session.surface)
 
+    restarted = session.path == "one_call"
+    if restarted and body.action == "rejected_diff" and not (body.message or "").strip():
+        return _end_at_rejection(session)
+    added = None
     try:
-        inject_followup_message(
-            session,
-            action=body.action,
-            message=body.message,
-            rejected_diff_id=body.rejected_diff_id,
-        )
+        if restarted:
+            _restart_request(session, flow, body)
+        else:
+            added = inject_followup_message(
+                session,
+                action=body.action,
+                message=body.message,
+                rejected_diff_id=body.rejected_diff_id,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    question = body.message if body.action == "user_message" else None
+    if question is not None:
+        if body.selected_node_ids is not None:
+            session.selected_node_ids = body.selected_node_ids
+        if body.table_ids:
+            session.catalog_table_ids = body.table_ids
+    await _take_data_rule(db, session, flow, body.send_values, provider, added, user=current_user, question=question)
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is
@@ -536,9 +936,21 @@ async def agent_followup(
 
     last_event_id = request.headers.get("last-event-id")
 
-    events = run_planner_session(session=session, flow=flow, provider=provider)
+    opened = await _open_run(current_user.id, session, provider, body.action, body.message, flow, body.send_values)
+    usage = record.Usage()
+    run = _Run()
+    events = _agent_events(
+        session=session,
+        flow=flow,
+        provider=provider,
+        max_tokens=DEFAULT_MAX_TOKENS,
+        max_retries_per_step=DEFAULT_MAX_RETRIES_PER_STEP,
+        usage=usage,
+        run=run,
+        one_call_allowed=restarted,
+    )
     sse = planner_events_sse(
-        events,
+        _recorded_run(events, opened=opened, session=session, flow=flow, usage=usage, run=run),
         session_id=session.session_id,
         step_count_getter=lambda: session.step_count,
         replay_buffer=default_replay_buffer(),
@@ -548,9 +960,69 @@ async def agent_followup(
     return make_streaming_response(sse)
 
 
+def _end_at_rejection(session: sessions.AgentSession):
+    """A rejection with no reason ends the run: asked again with nothing new, the model would stage the same change."""
+    session.diff_id = None
+    session.rationale = None
+    session.status = "completed"
+    session.touch()
+    try:
+        sessions.register_session(session)
+    except Exception:
+        logger.exception("agent_followup: session checkpoint failed for session=%s", session.session_id)
+
+    async def events() -> AsyncIterator[PlannerEvent]:
+        yield PlannerEvent(
+            event="complete",
+            payload={
+                "session_id": session.session_id,
+                "diff_id": None,
+                "op_count": 0,
+                "rationale": "The change was rejected with no reason given, so nothing more was proposed.",
+                "diff_payload": None,
+                "stopped_early": False,
+                "applied": [],
+                "path": "one_call",
+                "ended_at_rejection": True,
+            },
+        )
+
+    return make_streaming_response(
+        planner_events_sse(
+            events(),
+            session_id=session.session_id,
+            step_count_getter=lambda: session.step_count,
+            flow_id=session.flow_id,
+        )
+    )
+
+
+def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRequest) -> None:
+    """A follow-up of a run the one-call path served: the person's message, or after a rejected change the first
+    request and their reason, becomes the run's request, on a fresh snapshot with no change staged."""
+    if body.action == "user_message":
+        request = (body.message or "").strip()
+        if not request:
+            raise ValueError("user_message followup requires a non-empty message")
+        session.adds_only = False
+        session.take_typed(request)
+    else:
+        note = (body.message or "").strip().rstrip(".") or "none given"
+        request = (
+            f"{session.user_prompt}\n\nThe person rejected the last proposed change. Their reason: {note}. "
+            "Propose a different change."
+        )
+    session.user_prompt = request
+    session.snapshot = sessions.capture_graph_snapshot(flow)
+    session.diff_id = None
+    session.rationale = None
+    session.status = "running"
+    session.touch()
+
+
 @router.post("/agent/{session_id}/abort", tags=["ai"])
 async def agent_abort(
-    session_id: str,
+    session_id: sessions.SessionId,
     current_user=Depends(get_current_active_user),
     db: Session = Depends(get_db),  # noqa: ARG001 — gate / consistency with sibling routes
 ):
@@ -581,7 +1053,7 @@ async def agent_abort(
 
 @router.get("/agent/{session_id}", tags=["ai"])
 async def agent_state(
-    session_id: str,
+    session_id: sessions.SessionId,
     current_user=Depends(get_current_active_user),
 ) -> AgentStateResponse:
     """Public snapshot of an in-flight or terminal session.

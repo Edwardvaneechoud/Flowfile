@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 
 from flowfile_core.configs import node_store
+from flowfile_core.fileExplorer import workspace
 from flowfile_core.flowfile.flow_data_engine.flow_data_engine import FlowDataEngine
 from flowfile_core.flowfile.flow_data_engine.flow_file_column.main import FlowfileColumn
 from flowfile_core.flowfile.flow_graph import FlowGraph, add_connection
@@ -601,8 +602,10 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
 
     Only a local single-file read of ``PROBED_FILE_TYPES`` without a ``${name}`` in its path is
     probed, exactly as the read node's schema callback does; a probe that fails gives no schema.
-    A table-mode catalog reader takes the registered ``schema_json`` (plus the change-feed columns
-    for a change read); SQL-mode and virtual readers take none.
+    On a server a file the acting user may not read (``workspace.require_data_paths``, the check the
+    read node makes), or one the check cannot decide on (an ``OSError``), is not opened and gives no schema.
+    A table-mode catalog reader (physical or virtual) takes the registered ``schema_json`` (plus the
+    change-feed columns for a change read) without executing its producer; SQL-mode readers take none.
     """
     settings = node.setting_input
     if isinstance(settings, input_schema.NodeRead):
@@ -613,18 +616,24 @@ def _canvas_probe(node: FlowNode) -> list[FlowfileColumn] | None:
         if is_url(path) or "${" in path:
             return None
         try:
+            workspace.require_data_paths(
+                current_user_id(), received.abs_file_path or path, expand_glob=True, shown=path
+            )
+        except (workspace.NotYours, OSError):
+            return None
+        try:
             return list(FlowDataEngine.create_from_path(received).schema)
         except Exception:
             return None
     if isinstance(settings, input_schema.NodeCatalogReader):
-        if settings.sql_query or settings.is_virtual_optimized is not None:
+        if settings.sql_query:
             return None
         from flowfile_core.flowfile.flow_graph import _CDF_COLUMN_DTYPES, _resolve_catalog_table_info
 
-        schema_json = _resolve_catalog_table_info(settings).schema_json
-        if not schema_json:
+        info = _resolve_catalog_table_info(settings)
+        if not info.authorized or not info.schema_json:
             return None
-        columns = [FlowfileColumn.from_input(entry["name"], entry["dtype"]) for entry in json.loads(schema_json)]
+        columns = [FlowfileColumn.from_input(entry["name"], entry["dtype"]) for entry in json.loads(info.schema_json)]
         if settings.cdc_mode != "off":
             columns.extend(FlowfileColumn.from_input(name, dtype) for name, dtype in _CDF_COLUMN_DTYPES)
         return columns

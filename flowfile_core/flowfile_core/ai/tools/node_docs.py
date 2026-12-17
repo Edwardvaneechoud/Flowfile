@@ -111,7 +111,9 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "over the upstream schema; the output schema is identical. Don't use for "
         "column-level transforms — use 'formula' to derive a new value, or 'select' "
         "to drop columns. Don't use to remove duplicates — use 'unique'. Modes: "
-        '"basic" (column op value) and "advanced" (a Polars expression string). '
+        '"basic" (column op value) and "advanced" (ONE Flowfile formula that gives true or false '
+        "per row: the Formula node's language, ``[column_name]`` references and the functions "
+        "listed under 'Formula functions', NOT Polars-Python). "
         "Basic-mode operator vocabulary is snake_case (equals, not_equals, "
         "greater_than, greater_than_or_equals, less_than, less_than_or_equals, "
         "contains, not_contains, starts_with, ends_with, is_null, is_not_null, "
@@ -122,7 +124,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         'Basic-mode example: {"filter_input": {"mode": "basic", "basic_filter": '
         '{"field": "email_count", "operator": "greater_than", "value": "1"}}}. '
         'Advanced-mode example: {"filter_input": {"mode": "advanced", '
-        "\"advanced_filter\": \"pl.col('status') == 'active'\"}}. "
+        "\"advanced_filter\": \"[status] == 'active' and [amount] > 100\"}}. "
         "Often the first step after 'read' / 'manual_input'."
     ),
     "formula": (
@@ -139,9 +141,11 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "SQL-style ``[column_name]`` (square brackets), not "
         "``pl.col('column_name')``. Operators ``+``, ``-``, ``*``, ``/``, "
         "``==``, ``!=``, ``and``, ``or`` work; the canonical function "
-        "library is documented at stage 3 (fill_settings) when you pick this "
-        "node type. Examples: ``[first] + ' ' + [last]`` (string concat), "
-        "``[amount] * 1.21`` (arithmetic). "
+        "library is listed under 'Formula functions' whenever you write or "
+        "change a formula, and a function that is not in that list does not "
+        "exist. Examples: ``[first] + ' ' + [last]`` (string concat), "
+        "``[amount] * 1.21`` (arithmetic), "
+        "``to_float(replace([price], '$', ''))`` (text to number). "
         "**One node can hold SEVERAL expressions, evaluated IN ORDER**: pass "
         '``functions`` as a list of ``{"field": {"name": ..., "data_type": ...}, '
         '"function": ...}`` entries. Entry N sees the input columns PLUS every '
@@ -269,7 +273,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "aggregation columns. Don't use 'formula' for this — formulas are row-wise "
         "and cannot collapse rows. Don't use 'pivot' unless the user explicitly "
         "wants a long-to-wide reshape on top. Group keys and aggregations share "
-        "a single `agg_cols` list — group keys are entries with `agg=\"groupby\"`. "
+        'a single `agg_cols` list — group keys are entries with `agg="groupby"`. '
         "Example: "
         '{"groupby_input": {"agg_cols": ['
         '{"old_name": "region", "agg": "groupby"}, '
@@ -369,7 +373,15 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "(single-column) is too narrow but 'python_script' (full sandbox) is "
         "overkill — unless the transform is one expression repeated per column, "
         "which is ``multi_field_formula``. "
-        "The body must end with a returnable LazyFrame / DataFrame. "
+        "Two forms are accepted: "
+        "(1) Snippet form — a single connected input is ``input_df`` (several "
+        "inputs are ``input_df_1``, ``input_df_2``, ... in connection order); "
+        "assign the resulting frame to ``output_df`` (do NOT use ``lf`` or a "
+        "bare ``return``). "
+        "(2) Function form — the code is exactly one plain top-level ``def`` "
+        "(no decorator, not ``async``) with one positional parameter per "
+        "connected input, and it returns the resulting LazyFrame / DataFrame. "
+        "Example: ``output_df = input_df.with_columns(pl.col('amount').cast(pl.Float64))``. "
         "Don't use to issue arbitrary Python — use 'python_script' for that. "
         "Don't use for SQL-shaped joins/aggregations — 'sql_query' is clearer. "
         "1-row dry-run discovers the prospective output schema. "
@@ -397,7 +409,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "use ``cross_join`` instead — `join` will have nothing to "
         "match on and is the wrong tool.** Strategies: left, inner, "
         "right, outer, full, semi, anti — `how` does NOT include "
-        "``\"cross\"`` (the enum is inner/left/right/full/semi/anti/"
+        '``"cross"`` (the enum is inner/left/right/full/semi/anti/'
         "outer; cross/Cartesian goes through the dedicated "
         "``cross_join`` node). Use whenever the user says 'lookup', "
         "'merge', 'attach', 'enrich on column X', or 'combine A with "
@@ -466,8 +478,8 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "the end of a transformation chain. Output is a wide "
         "diagnostic table; not typically connected downstream. Don't "
         "fabricate field values — there's nothing to fill. The LLM "
-        "should announce something like *\"Added an explore_data "
-        "node; you can inspect the data on the canvas\"* and stop. "
+        'should announce something like *"Added an explore_data '
+        'node; you can inspect the data on the canvas"* and stop. '
         "Don't use as a transform — it does not change the data, it "
         "produces a profile artefact."
     ),
@@ -611,7 +623,7 @@ NODE_LONG_DESCRIPTIONS: Final[dict[str, str]] = {
         "yet. Created internally by editor flows that reserve an id before "
         "attaching settings. The agent has no tool to create one (the generic "
         "'flowfile.graph.add_node' was removed because it confused the model "
-        "into emitting `node_type=\"node\"`); use the typed "
+        'into emitting `node_type="node"`); use the typed '
         "'flowfile.graph.add_<type>' tools instead."
     ),
     "user_defined": (
@@ -723,8 +735,9 @@ NODE_USER_INSTRUCTIONS: Final[dict[str, str]] = {
         "Settings panel: 'Column' (the column to test), 'Operator' "
         "(==, !=, >, contains, etc.), 'Value' (the literal to compare "
         "against), and an 'And' / 'Or' chain to add more clauses. There's "
-        "also an Advanced mode that takes a single Polars expression "
-        "string. Worked example: 'keep only EU customers' → drag 'Filter "
+        "also an Advanced mode that takes a single Flowfile formula "
+        "(the Formula node's language, e.g. ``[status] == 'active'``). "
+        "Worked example: 'keep only EU customers' → drag 'Filter "
         "data' from Transformations, connect it to the upstream Read node, "
         "set Column=region, Operator==, Value=EU. Pitfall: filter does NOT "
         "drop columns or compute new ones — to drop columns use 'Select "
@@ -1380,13 +1393,7 @@ NODE_AGENT_PAYLOAD_EXAMPLES: Final[dict[str, str]] = {
     # at fill_settings, signalling unambiguously that nothing needs
     # filling. The LLM is encouraged to announce it was added rather
     # than fabricate config.
-    "explore_data": (
-        "{\n"
-        '  "flow_id": 1,\n'
-        '  "node_id": 99,\n'
-        '  "graphic_walker_input": {}\n'
-        "}"
-    ),
+    "explore_data": ("{\n" '  "flow_id": 1,\n' '  "node_id": 99,\n' '  "graphic_walker_input": {}\n' "}"),
     "group_by": (
         "{\n"
         '  "flow_id": 1,\n'
@@ -1473,21 +1480,30 @@ NODE_AGENT_PAYLOAD_EXAMPLES: Final[dict[str, str]] = {
         "  }\n"
         "}"
     ),
-    # formula uses Flowfile expression language (SQL-style
-    # ``[column_name]`` references), NOT raw Polars. The Pydantic
-    # shape is small (one ``function`` field with a name + the
-    # expression string) but the SYNTAX is the divergence the LLM
-    # trips on. The full canonical function list is appended at
-    # stage-3 fill_settings
-    # via ``_build_single_node_block`` ONLY when ``picked_node_type ==
-    # "formula"`` so the catalog stays cheap.
+    # The list shape, a real cast, and an entry reading the one above it: the syntax is what a model trips on.
     "formula": (
         "{\n"
         '  "flow_id": 1,\n'
         '  "node_id": 99,\n'
-        '  "function": {\n'
-        '    "field": {"name": "full_name", "data_type": "String"},\n'
-        '    "function": "[first] + \' \' + [last]"\n'
+        '  "functions": [\n'
+        "    {\n"
+        '      "field": {"name": "price_numeric", "data_type": "Float64"},\n'
+        '      "function": "to_float(replace([price], \'$\', \'\'))"\n'
+        "    },\n"
+        "    {\n"
+        '      "field": {"name": "line_total", "data_type": "Float64"},\n'
+        '      "function": "[price_numeric] * to_integer([quantity])"\n'
+        "    }\n"
+        "  ]\n"
+        "}"
+    ),
+    # JSON Schema of one string field cannot teach the input_df/output_df names.
+    "polars_code": (
+        "{\n"
+        '  "flow_id": 1,\n'
+        '  "node_id": 99,\n'
+        '  "polars_code_input": {\n'
+        '    "polars_code": "output_df = input_df.with_columns(pl.col(\'amount\').cast(pl.Float64))"\n'
         "  }\n"
         "}"
     ),

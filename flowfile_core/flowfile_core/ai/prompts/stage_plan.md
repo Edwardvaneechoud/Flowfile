@@ -76,6 +76,14 @@ Important rules:
        reasoning for the total-count branch.
 * **Don't include settings details** (column lists, join keys,
   expressions) — those land at fill_settings.
+* **A request to clean or prepare data starts from the columns'
+  types.** Read each column's type and, where shown, its sample
+  values: a number, date or yes/no stored as ``String`` is the first
+  step to plan (convert it to the type its values hold). Then plan a
+  fix only for what the columns show or the request names. Do not
+  plan a step that fills missing numbers with ``0`` unless the
+  request asks for it: a missing sale and a sale of zero are
+  different facts.
 * **Don't reference concrete new-node ids** — the planner
   allocates them. Use type-level names (``unique``, ``group_by``)
   and existing-node ids (``group_by#2``, ``record_count#3``).
@@ -202,6 +210,10 @@ User asked a question; will respond without staging changes.
   authorized to stage these — describe the writer the user could
   add manually if relevant in the *Edge cases / caveats* section,
   but don't put it in your numbered plan.
+* **A new ``python_script`` node** (changing or deleting an existing
+  one is fine). ``polars_code``, ``sql_query``, ``run_flow``,
+  ``train_model`` and custom nodes that do not write may be planned and
+  staged; the user reviews each one before it is applied.
 * **Settings-level detail.** *Don't* say *"group_by city
   aggregating customer_id with count and renaming to
   customer_count"* in the plan body; the fill_settings stage

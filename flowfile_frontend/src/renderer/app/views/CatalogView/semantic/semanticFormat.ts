@@ -5,11 +5,24 @@ import type {
   SemanticSourceKind,
 } from "../../../types/semantic.types";
 import { describeRules } from "./dataRules";
+import { notesText } from "./semanticFacts";
 
 /** The catalog page of a table (the same location CatalogView pushes when a table is selected). */
 export const tablePageLocation = (tableId: number) => ({
   name: "catalog",
   query: { tab: "catalog", tableId: String(tableId) },
+});
+
+/** The catalog page of a registered flow (the location CatalogView.selectFlow pushes). */
+export const flowPageLocation = (registrationId: number) => ({
+  name: "catalog",
+  query: { tab: "catalog", flowId: String(registrationId) },
+});
+
+/** A schema's semantic model (the location CatalogView.selectSemanticModel pushes). */
+export const semanticModelLocation = (namespaceId: number) => ({
+  name: "catalog",
+  query: { tab: "catalog", semanticNamespaceId: String(namespaceId) },
 });
 
 /** What a column can be set to: `value` is what the ledger stores, `hint` what it means. */
@@ -36,22 +49,33 @@ export const CONFIDENTIALITY_OPTIONS: Option[] = [
 ];
 
 export const CONFIDENTIALITY_HELP =
-  "Confidential and restricted columns are kept from AI: no value, description or synonym " +
-  "is sent to a model, only the column's name and type. This applies as soon as the level is " +
-  "proposed. People who can open this schema still see everything.";
+  "Confidential and restricted columns are kept from AI: only their name and type are sent, " +
+  "from the moment the level is proposed. People who can open this schema still see everything.";
 
 export const ROLE_HELP =
   "How this column is used when you ask for a number: an identifier is counted, " +
   "an amount is added up, a date gives a trend, and a group-by column splits the result.";
 
-const ATTRIBUTE_LABELS: Record<string, string> = { role: "used as", checks: "data rules" };
+const ATTRIBUTE_LABELS: Record<string, string> = {
+  role: "used as",
+  checks: "data rules",
+  ai_instructions: "note for the AI",
+  notes: "facts",
+};
 
-export const attributeLabel = (attribute: string): string =>
-  ATTRIBUTE_LABELS[attribute] ?? attribute;
+/** An attribute in the panel's words; a model's own `ai_instructions` are its instructions for the AI. */
+export const attributeLabel = (attribute: string, subjectKind?: string): string =>
+  attribute === "ai_instructions" && subjectKind === "model"
+    ? "instructions for the AI"
+    : (ATTRIBUTE_LABELS[attribute] ?? attribute);
 
-/** A fact's value as a person reads it: a role by its label, data rules as words, anything else as text. */
+/**
+ * A fact's value as a person reads it: a role by its label, data rules as words, facts as their count and newest
+ * text, anything else as text.
+ */
 export const displayValue = (attribute: string, value: unknown): string => {
   if (attribute === "checks") return describeRules(value);
+  if (attribute === "notes") return notesText(value);
   if (attribute === "role") {
     const option = ROLE_OPTIONS.find((o) => o.value === value);
     if (option) return option.label;

@@ -363,6 +363,18 @@ def client_as():
     main.app.dependency_overrides.pop(get_current_user, None)
 
 
+@pytest.fixture(autouse=True)
+def _node_ids_from_one():
+    """Frame node ids start from one in each test: a cell names its variables after them, and a test that edits a
+    cell's text must not meet a number the earlier tests of the process counted up to."""
+    from flowfile_frame import utils
+
+    before = utils.data["c"]
+    utils.data["c"] = 0
+    yield
+    utils.data["c"] = max(before, utils.data["c"])
+
+
 class KernelSimManager:
     """The ``kernel-sim`` runner's stand-in ``KernelManager``: one notebook kernel, no Docker.
 

@@ -24,7 +24,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from flowfile_core import main
-from flowfile_core.ai import chart_profile, chart_routes, node_codegen_routes
+from flowfile_core.ai import call, chart_profile, chart_routes, record
 from flowfile_core.ai import chart_request as cr
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.chart_request import (
@@ -33,7 +33,6 @@ from flowfile_core.ai.chart_request import (
     review_chart,
 )
 from flowfile_core.ai.providers.base import ChatResponse
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
@@ -80,10 +79,6 @@ class ScriptedProvider:
         return ChatResponse(model=self.model, content=self.replies.pop(0))
 
 
-def _scheduler() -> RateLimitScheduler:
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
-
-
 def _answer(chart: Any, title: str = "Revenue by region", explanation: str = "Total per region.") -> str:
     return json.dumps({"chart": chart, "title": title, "explanation": explanation})
 
@@ -95,7 +90,6 @@ async def _generate(provider: ScriptedProvider, **kwargs: Any):
         profile_text='Table "sales": 10 columns.',
         provider=provider,
         user_id=7,
-        scheduler=_scheduler(),
         **kwargs,
     )
 
@@ -249,7 +243,7 @@ async def test_follow_up_with_an_invalid_current_chart_goes_on_without_it() -> N
     resp = await _generate(provider, prompt="only 2025", current_chart={**BAR, "x": {"field": "nope"}})
     assert resp.degraded is False
     [warning] = resp.warnings
-    assert warning.startswith("The current chart could not be used for a change (")
+    assert warning.startswith("The current chart could not be used (")
     assert 'x.field "nope" is not a column.' in warning
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 
@@ -264,8 +258,8 @@ async def test_follow_up_with_an_oversized_current_chart_goes_on_without_it() ->
     assert [call.args[0] for call in review.call_args_list] == [BAR]
     assert resp.degraded is False
     assert resp.warnings == [
-        f"The current chart could not be used for a change (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
-        "characters.); the chart was built from the prompt alone."
+        f"The current chart could not be used (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
+        "characters.); built from the prompt alone."
     ]
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 
@@ -580,17 +574,27 @@ def authed_client() -> Iterator[TestClient]:
 
 
 def _use_provider(monkeypatch: pytest.MonkeyPatch, provider: ScriptedProvider) -> None:
-    monkeypatch.setattr(chart_routes, "_resolve_provider", lambda *_a, **_kw: provider)
+    """The first provider the person configured answers with ``provider``."""
+    monkeypatch.setattr(call, "_configured", lambda *_a: True)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
 
-def test_route_generates_a_chart_from_the_profile(
+def test_route_generates_a_chart_from_the_profile_and_records_the_request(
     authed_client: TestClient, table_id: int, worker: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     provider = ScriptedProvider(_answer({"mark": "bar", "x": "region", "y": "sum(revenue)"}))
     _use_provider(monkeypatch, provider)
-    resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
+    resp = authed_client.post(
+        "/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region", "send_values": True}
+    )
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {
+    body = resp.json()
+    kept = record.read(1, body.pop("record_id"))
+    assert (kept["kind"], kept["status"], kept["outcome"]) == ("chart", "done", "answered")
+    assert kept["request"] == {"prompt": "revenue by region", "table_id": table_id}
+    assert (kept["provider"], kept["sent"]["level"], kept["sent"]["calls"]) == ("fake", "values", ["chart"])
+    assert kept["usage"] == {"calls": 1, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert body == {
         "chart": {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}},
         "title": "Revenue by region",
         "explanation": "Total per region.",
@@ -627,6 +631,25 @@ def test_route_follow_up_with_a_current_chart(
     assert '"mark": "bar"' in provider.calls[0]["messages"][1].content
 
 
+def test_route_with_values_off_sends_no_filter_value_and_keeps_the_filters_on_the_answer(
+    authed_client: TestClient, table_id: int, worker: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bar = {"mark": "bar", "x": {"field": "region"}, "y": {"field": "revenue", "aggregate": "sum"}}
+    filters = [{"field": "region", "oneOf": ["FILTERCANARY-West"]}]
+    provider = ScriptedProvider(_answer(bar))
+    _use_provider(monkeypatch, provider)
+    resp = authed_client.post(
+        "/ai/generate_chart",
+        json={"table_id": table_id, "prompt": "call it sales", "current_chart": {**bar, "filters": filters}},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "FILTERCANARY" not in provider.calls[0]["messages"][1].content
+    assert body["chart"] == {**bar, "filters": filters}
+    assert chart_routes._FILTERS_HELD in body["warnings"]
+    assert record.read(1, body["record_id"])["sent"]["level"] == "structure"
+
+
 @pytest.mark.parametrize(("send_values", "env"), [(False, "true"), (True, "false")])
 def test_route_sends_no_data_values_when_the_user_or_the_server_says_no(
     authed_client: TestClient,
@@ -656,13 +679,14 @@ def test_route_warns_when_the_profile_fails(
     provider = ScriptedProvider(_answer({"mark": "bar", "x": "region", "y": "sum(revenue)"}))
     _use_provider(monkeypatch, provider)
     with patch("flowfile_core.catalog.service.trigger_visualize_fields", side_effect=RuntimeError("worker down")):
-        resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
+        resp = authed_client.post(
+            "/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region", "send_values": True}
+        )
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["degraded"] is False
     assert body["warnings"] == [
-        "Column statistics and example values were not available (failed); "
-        "the model saw the column names, types and roles only."
+        "No column statistics or example values (failed); the model saw names, types and roles only."
     ]
     assert "Statistics and example values are not available" in provider.calls[0]["messages"][1].content
 
@@ -682,8 +706,8 @@ def test_route_drops_an_oversized_current_chart_with_a_warning(
     body = resp.json()
     assert body["degraded"] is False
     assert body["warnings"] == [
-        f"The current chart could not be used for a change (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
-        "characters.); the chart was built from the prompt alone."
+        f"The current chart could not be used (It is larger than {cr.MAX_CURRENT_CHART_CHARS} "
+        "characters.); built from the prompt alone."
     ]
     assert "## Current chart\n\nNone: build a new chart." in provider.calls[0]["messages"][1].content
 
@@ -710,7 +734,8 @@ def test_route_reads_the_database_off_the_event_loop_on_a_closed_session(
         return await ScriptedProvider.chat(provider, *args, **kwargs)
 
     monkeypatch.setattr(chart_routes, "_readable_table", _table)
-    monkeypatch.setattr(chart_routes, "_resolve_provider", _provider)
+    monkeypatch.setattr(call, "_configured", lambda *_a: True)
+    monkeypatch.setattr(call, "get_configured_provider", _provider)
     monkeypatch.setattr(provider, "chat", _chat)
     resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "revenue by region"})
     assert resp.status_code == 200, resp.text
@@ -748,7 +773,8 @@ def test_route_409_when_no_provider_is_configured(
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(node_codegen_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "_local_status", lambda: (False, False))
     resp = authed_client.post("/ai/generate_chart", json={"table_id": table_id, "prompt": "x"})
     assert resp.status_code == 409
 
@@ -823,7 +849,6 @@ def test_prompt_log_records_the_chart_surface(tmp_path: Path, monkeypatch: pytes
                 profile_text="Table",
                 provider=provider,
                 user_id=42,
-                scheduler=_scheduler(),
             )
         )
     finally:

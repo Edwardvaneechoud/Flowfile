@@ -4,7 +4,7 @@
       <el-input
         v-model="request"
         class="grow"
-        placeholder="What should be suggested? Leave empty for the whole model."
+        placeholder="What to suggest? Empty: the whole model"
         :disabled="running"
         maxlength="500"
         data-testid="suggest-box-input"
@@ -27,14 +27,9 @@
     </form>
     <TaskModelPicker :surface="SEMANTIC_SUGGEST_SURFACE" label="suggestions" />
     <template v-if="notSetUp">
-      <LocalModelSetupCard
-        title="Let AI on this computer make specific suggestions"
-        @installed="onInstalled"
-        @open-settings="router.push({ name: 'ai' })"
-      />
+      <AiNotSetUp @installed="onInstalled" />
       <p class="note">
-        A request in words needs AI. Leave the field empty to suggest the whole model from the
-        rules.
+        A request in words needs AI. Leave it empty to suggest the whole model by rules.
       </p>
     </template>
     <p v-else-if="error && !running" class="note warn" role="alert">{{ error }}</p>
@@ -48,8 +43,7 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { useRouter } from "vue-router";
-import LocalModelSetupCard from "../../../components/ai/LocalModelSetupCard.vue";
+import AiNotSetUp from "../../../features/ai/frame/AiNotSetUp.vue";
 import TaskModelPicker from "../../../components/ai/TaskModelPicker.vue";
 import { SUGGEST_BUSY_TEXT } from "../../../composables/useSemanticActivity";
 import { useSemanticSuggest } from "../../../composables/useSemanticSuggest";
@@ -59,8 +53,7 @@ import SemanticSuggestOutcome from "./SemanticSuggestOutcome.vue";
 withDefaults(defineProps<{ pending?: boolean }>(), { pending: false });
 const emit = defineEmits<{ (e: "review"): void; (e: "suggest-model"): void }>();
 
-const router = useRouter();
-const { aiStore, running, busy, outcome, notSetUp, error, ask, clear } = useSemanticSuggest();
+const { aiSettings, running, busy, outcome, notSetUp, error, ask, clear } = useSemanticSuggest();
 const request = ref("");
 
 /** Empty: the whole model, which the panel runs; words: a specific request to the AI. */
@@ -77,7 +70,7 @@ async function submit() {
 
 function onInstalled() {
   notSetUp.value = false;
-  void aiStore.loadProviders();
+  void aiSettings.loadProviders();
 }
 </script>
 

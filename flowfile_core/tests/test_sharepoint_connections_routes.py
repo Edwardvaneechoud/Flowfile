@@ -50,7 +50,7 @@ def saved_connection(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, get_db, database)
     monkeypatch.setitem(app.dependency_overrides, get_current_active_user, lambda: SimpleNamespace(id=1))
     try:
-        migration = import_module("flowfile_core.alembic.versions.049_sharepoint_connections")
+        migration = import_module("flowfile_core.alembic.versions.052_sharepoint_connections")
         with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
         with Session(engine) as db:
@@ -101,7 +101,7 @@ def test_sqlite_sharepoint_migration_creates_tables_and_does_not_reuse_ids(tmp_p
             db.execute(User.__table__.insert().values(id=7, username="owner"))
             db.execute(Secret.__table__.insert().values(id=11, user_id=7, encrypted_value="opaque-fixture"))
             with Operations.context(MigrationContext.configure(db)):
-                import_module("flowfile_core.alembic.versions.049_sharepoint_connections").upgrade()
+                import_module("flowfile_core.alembic.versions.052_sharepoint_connections").upgrade()
             db.execute(table.insert().values(id=42, **saved))
             db.execute(table.insert().values(id=99, **saved))
             db.execute(table.delete().where(table.c.id == 99))

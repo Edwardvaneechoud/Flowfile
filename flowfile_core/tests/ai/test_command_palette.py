@@ -36,7 +36,6 @@ from flowfile_core.ai.command_palette import (
 )
 from flowfile_core.ai.diff import clear_for_tests, get_diff
 from flowfile_core.ai.providers.base import ChatResponse, ToolCall, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.ai.tools import build_tool_catalog
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.schemas import input_schema, schemas, transform_schema
@@ -139,6 +138,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.call_count += 1
         self.last_call_kwargs = {
@@ -161,11 +161,6 @@ class _FakeProvider:
 
     def stream(self, *_a: Any, **_kw: Any):  # pragma: no cover - we never stream cmd_k
         raise AssertionError("stream() should not be called by run_command_palette")
-
-
-def _scheduler() -> RateLimitScheduler:
-    """Scheduler with monotonic-zero time-source so RPM never blocks tests."""
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
 
 
 @pytest.fixture(autouse=True)
@@ -235,7 +230,6 @@ async def test_tools_passed_to_provider() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     tools_passed = provider.last_call_kwargs.get("tools")
     assert tools_passed is not None
@@ -255,7 +249,6 @@ async def test_tools_match_cmd_k_preset_size() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert len(provider.last_call_kwargs["tools"]) == len(expected)
 
@@ -283,7 +276,6 @@ async def test_node_id_assigned_server_side() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert response.degraded is False, response.refused
     assert response.diff is not None
@@ -312,7 +304,6 @@ async def test_multi_op_sequence_assigns_distinct_ids() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert response.degraded is False, response.refused
     assert len(response.diff.additions) == 2
@@ -343,7 +334,6 @@ async def test_happy_path_single_op_registers_diff() -> None:
         provider=provider,
         session_id="cmdk-test",
         user_id=42,
-        scheduler=_scheduler(),
     )
     assert isinstance(response, CommandPaletteResponse)
     assert response.degraded is False, response.refused
@@ -387,7 +377,6 @@ async def test_read_only_tool_calls_dropped() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert response.degraded is False
     assert response.op_count == 1
@@ -410,7 +399,6 @@ async def test_degrades_on_no_tool_calls() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert response.degraded is True
     assert response.reason == "no_tool_calls"
@@ -429,7 +417,6 @@ async def test_degrades_on_provider_timeout() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert response.degraded is True
@@ -446,7 +433,6 @@ async def test_degrades_on_provider_error() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
     )
     assert response.degraded is True
     assert response.reason == "provider_error"
@@ -474,7 +460,6 @@ async def test_degrades_when_all_calls_refused() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
         insertion_context=CommandPaletteInsertionContext(upstream_node_ids=[1]),
     )
     assert response.degraded is True
@@ -507,7 +492,6 @@ async def test_partial_refusal_stages_valid_ops() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
         insertion_context=CommandPaletteInsertionContext(upstream_node_ids=[1]),
     )
     assert response.degraded is False
@@ -548,7 +532,6 @@ async def test_w62_default_insertion_context_resolves_non_zero_coords() -> None:
         provider=provider,
         session_id="sid-w62",
         user_id=1,
-        scheduler=_scheduler(),
         insertion_context=CommandPaletteInsertionContext(upstream_node_ids=[1]),
     )
     assert response.degraded is False, response.refused
@@ -583,7 +566,6 @@ async def test_insertion_context_threaded_into_executor() -> None:
         provider=provider,
         session_id="sid",
         user_id=1,
-        scheduler=_scheduler(),
         insertion_context=CommandPaletteInsertionContext(
             upstream_node_ids=[1],
             pos_x=200.0,

@@ -9,16 +9,14 @@ cron the backend would reject. Must not import ``litellm`` at module load.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from flowfile_core.ai.json_payload import parse_json_payload as _parse_json_payload
+from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.metrics import record_autocomplete_call
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler, default_scheduler
 from flowfile_core.catalog.validators import validate_cron_expression
 
 logger = logging.getLogger(__name__)
@@ -38,6 +36,7 @@ class CronGenerationResponse(BaseModel):
     explanation: str | None = None
     degraded: bool = False
     reason: str | None = None
+    record_id: str | None = None
 
 
 class _CronLLMOutput(BaseModel):
@@ -98,38 +97,6 @@ def _build_messages(description: str) -> list[Message]:
     ]
 
 
-async def _call_provider_for_json(
-    *,
-    provider: Provider,
-    messages: list[Message],
-    timeout: float,
-    scheduler: RateLimitScheduler | None,
-    max_tokens: int,
-) -> tuple[str | None, str | None]:
-    """Call ``provider.chat`` in JSON-mode with a hard timeout; no retries.
-    Returns ``(content, error_reason)``."""
-    sched = scheduler or default_scheduler()
-
-    async def _do_call() -> str | None:
-        async with sched.acquire(provider.name, surface=SURFACE):
-            response = await provider.chat(
-                messages=messages,
-                tools=None,
-                max_tokens=max_tokens,
-                response_format={"type": "json_object"},
-            )
-        return response.content
-
-    try:
-        content = await asyncio.wait_for(_do_call(), timeout=timeout)
-    except TimeoutError:
-        return None, "timeout"
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("cron generation provider call failed: %s", exc, exc_info=False)
-        return None, "provider_error"
-    return content, None
-
-
 def _record(provider: Provider, started: float, reason: str | None, *, success: bool = False) -> None:
     record_autocomplete_call(
         surface=SURFACE,
@@ -144,32 +111,31 @@ async def generate_cron_expression(
     description: str,
     *,
     provider: Provider,
-    scheduler: RateLimitScheduler | None = None,
+    user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> CronGenerationResponse:
     """Turn a plain-English description into a validated cron string. Never raises;
-    soft failures return ``degraded=True`` with a stable ``reason``."""
+    soft failures return ``degraded=True`` with a stable ``reason``. ``usage`` counts the model call."""
     started = time.monotonic()
     desc = (description or "").strip()
     if not desc:
         _record(provider, started, "empty_description")
         return CronGenerationResponse(degraded=True, reason="empty_description")
 
-    content, err = await _call_provider_for_json(
-        provider=provider,
-        messages=_build_messages(desc),
-        timeout=timeout,
-        scheduler=scheduler,
-        max_tokens=256,
-    )
-    if err is not None:
-        _record(provider, started, err)
-        return CronGenerationResponse(degraded=True, reason=err)
-
-    payload, parse_err = _parse_json_payload(content)
-    if parse_err is not None:
-        _record(provider, started, parse_err)
-        return CronGenerationResponse(degraded=True, reason=parse_err)
+    try:
+        payload = await ask_json(
+            provider,
+            _build_messages(desc),
+            surface=SURFACE,
+            user_id=user_id,
+            usage=usage,
+            max_tokens=256,
+            timeout=timeout,
+        )
+    except ModelUnavailable as exc:
+        _record(provider, started, exc.reason)
+        return CronGenerationResponse(degraded=True, reason=exc.reason)
 
     try:
         parsed = _CronLLMOutput.model_validate(payload)

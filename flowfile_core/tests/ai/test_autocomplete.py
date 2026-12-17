@@ -41,11 +41,10 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import main
 from flowfile_core.ai import autocomplete as autocomplete_mod
-from flowfile_core.ai import autocomplete_routes
+from flowfile_core.ai import autocomplete_routes, call
 from flowfile_core.ai.autocomplete import suggest_join_keys
 from flowfile_core.ai.byok import ProviderNotConfiguredError
 from flowfile_core.ai.providers.base import ChatResponse, Usage
-from flowfile_core.ai.scheduler import RateLimitScheduler
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
 from flowfile_core.configs import settings as core_settings
@@ -83,6 +82,7 @@ def _make_node(
     computed = compute_schema if compute_schema is not None else predicted_schema
     node = SimpleNamespace(
         node_id=node_id,
+        node_type="manual_input",
         node_schema=schema,
         all_inputs=all_inputs or [],
         get_predicted_schema=lambda force=False: computed,
@@ -95,6 +95,7 @@ class _FakeGraph:
 
     def __init__(self, nodes: dict[int | str, Any]) -> None:
         self._nodes = nodes
+        self.nodes = list(nodes.values())
 
     def get_node(self, node_id: int | str | None = None):
         return self._nodes.get(node_id)
@@ -130,6 +131,7 @@ class _FakeProvider:
         tools: list[Any] | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
+        **_kw: Any,
     ) -> ChatResponse:
         self.last_call_kwargs = {
             "messages": messages,
@@ -151,18 +153,6 @@ class _FakeProvider:
 
     def stream(self, *_a: Any, **_kw: Any):
         raise AssertionError("stream() should not be called by autocomplete")
-
-
-def _scheduler() -> RateLimitScheduler:
-    """
-    Create a rate-limit scheduler configured for testing.
-    
-    Returns:
-        RateLimitScheduler: A scheduler with a constant time source and no-op sleep,
-            preventing rate-limit enforcement from blocking test execution.
-    """
-
-    return RateLimitScheduler(time_source=lambda: 0.0, sleep=lambda *_a, **_k: asyncio.sleep(0))
 
 
 def _join_payload(pairs: list[dict[str, Any]]) -> str:
@@ -264,7 +254,6 @@ async def test_suggest_join_keys_filters_unmatched_columns() -> None:
         "R",
         how="inner",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert response.degraded is False
     assert len(response.key_pairs) == 2
@@ -286,7 +275,6 @@ async def test_suggest_join_keys_degrades_when_either_schema_none() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert response.degraded is True
     assert response.key_pairs == []
@@ -304,7 +292,6 @@ async def test_response_format_threaded_through() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert provider.last_call_kwargs.get("response_format") == {"type": "json_object"}
     # Tools must be None — autocomplete is text-only.
@@ -320,7 +307,6 @@ async def test_timeout_yields_degraded() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
         timeout=0.05,
     )
     assert response.degraded is True
@@ -336,7 +322,6 @@ async def test_provider_error_yields_degraded() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert response.degraded is True
     assert response.reason == "provider_error"
@@ -350,7 +335,6 @@ async def test_parse_error_yields_degraded() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert response.degraded is True
     assert response.reason == "parse_error"
@@ -367,7 +351,6 @@ async def test_markdown_fenced_json_is_unwrapped() -> None:
         "L",
         "R",
         provider=provider,
-        scheduler=_scheduler(),
     )
     assert response.degraded is False
     assert len(response.key_pairs) == 1
@@ -423,7 +406,8 @@ def test_route_join_keys_404_on_missing_flow(authed_client: TestClient, monkeypa
     assert "99" in response.json()["detail"]
 
 
-def test_route_join_keys_404_on_unknown_provider(authed_client: TestClient) -> None:
+def test_route_join_keys_404_on_unknown_provider(authed_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(autocomplete_routes.flow_file_handler, "get_flow", lambda _id, _user_id=None: object())
     response = authed_client.post(
         "/ai/autocomplete/join_keys",
         json=_join_body(provider="imaginary"),
@@ -444,7 +428,7 @@ def test_route_join_keys_409_on_unconfigured_provider(
     def _raise(*_a: Any, **_kw: Any):
         raise ProviderNotConfiguredError("anthropic")
 
-    monkeypatch.setattr(autocomplete_routes, "get_configured_provider", _raise)
+    monkeypatch.setattr(call, "get_configured_provider", _raise)
 
     response = authed_client.post(
         "/ai/autocomplete/join_keys",
@@ -484,11 +468,7 @@ def test_route_join_keys_happy_path(authed_client: TestClient, monkeypatch: pyte
     provider = _FakeProvider(
         content=_join_payload([{"left_col": "user_id", "right_col": "user_id", "confidence": 0.99}])
     )
-    monkeypatch.setattr(
-        autocomplete_routes,
-        "get_configured_provider",
-        lambda *_a, **_kw: provider,
-    )
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_kw: provider)
 
     response = authed_client.post(
         "/ai/autocomplete/join_keys",

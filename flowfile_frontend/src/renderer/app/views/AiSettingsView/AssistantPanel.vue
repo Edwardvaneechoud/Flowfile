@@ -2,11 +2,7 @@
   <div>
     <div class="mb-3">
       <h2 class="page-title">Assistant</h2>
-      <p class="page-description">
-        Which models Flowfile's AI features run on, and how the agent applies changes to your flow.
-        These settings apply everywhere: the chat drawer, ⌘K, next-node suggestions, schedule text
-        and code generation.
-      </p>
+      <p class="page-description">Models for every AI feature, and how the agent changes flows.</p>
     </div>
 
     <!-- Models: pick the provider + model AI features run on. Optionally
@@ -26,18 +22,19 @@
         <h3 class="card-title">Models</h3>
       </button>
       <div v-show="isOpen('card-models')" class="card-content">
-        <div v-if="!aiStore.hasConfiguredProvider" class="info-box">
+        <div v-if="!aiSettings.hasConfiguredProvider" class="info-box">
           <i class="fa-solid fa-circle-info"></i>
           <div class="info-body">
             <p><strong>No provider configured yet</strong></p>
             <p>
-              Add an API key under
+              Add a key under
               <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
-                Providers</button
-              >, or set up
+                Providers
+              </button>
+              or set up
               <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
                 On-device AI</button
-              >, then choose the model here.
+              >, then pick the model here.
             </p>
           </div>
         </div>
@@ -45,8 +42,7 @@
         <template v-else>
           <span class="option-group__label">Main model</span>
           <p class="hint-text models-intro">
-            Used by the assistant on the canvas and by every task below that has no model of its
-            own. The chat drawer's model switcher changes this same selection.
+            Used by the assistant and every task below without its own model.
           </p>
 
           <div class="model-row">
@@ -56,7 +52,7 @@
                 id="ai-main-provider"
                 size="default"
                 popper-class="model-select-dropdown"
-                :model-value="aiStore.selectedProvider ?? ''"
+                :model-value="aiSettings.selectedProvider ?? ''"
                 @change="onMainProviderChange"
               >
                 <el-option
@@ -69,15 +65,15 @@
               </el-select>
               <p v-if="mainProviderUnconfigured" class="model-field__sub model-field__sub--warn">
                 <i class="fa-solid fa-triangle-exclamation"></i>
-                {{ providerLabel(aiStore.selectedProvider ?? "") }} has no API key, so AI calls will
+                {{ providerLabel(aiSettings.selectedProvider ?? "") }} has no API key, so calls
                 fail.
                 <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
                   Add one under Providers
                 </button>
-                or pick another provider.
+                or pick another.
               </p>
               <p v-else class="model-field__sub">
-                Greyed-out providers need a key first.
+                Greyed-out providers need a key.
                 <button type="button" class="inline-link" @click="emit('navigate', 'providers')">
                   Add a provider
                 </button>
@@ -96,7 +92,7 @@
                 id="ai-main-model"
                 size="default"
                 popper-class="model-select-dropdown"
-                :model-value="aiStore.selectedModel ?? ''"
+                :model-value="aiSettings.selectedModel ?? ''"
                 @change="onMainModelChange"
               >
                 <el-option value="" label="Provider default" />
@@ -105,9 +101,7 @@
             </div>
           </div>
           <span class="option-group__label option-group__label--spaced">Models per task</span>
-          <p class="hint-text models-intro">
-            A task on "Same as main" follows the main model. Give it a provider to use another.
-          </p>
+          <p class="hint-text models-intro">Pick a provider to give a task its own model.</p>
 
           <div class="task-table" role="table" aria-label="Models per task">
             <div class="task-row task-row--head" role="row">
@@ -159,7 +153,7 @@
                   >
                     <el-option value="" label="Same as main" />
                     <el-option
-                      v-for="opt in providerOptions"
+                      v-for="opt in providerOptionsFor(task.surface)"
                       :key="opt.value"
                       :value="opt.value"
                       :label="opt.label"
@@ -171,7 +165,7 @@
                     class="model-field__sub model-field__sub--warn"
                   >
                     <i class="fa-solid fa-triangle-exclamation"></i>
-                    This provider has no API key, so these calls will fail.
+                    Not set up, so this task uses the main model until it is.
                   </p>
                 </div>
                 <div class="model-field" role="cell">
@@ -193,7 +187,9 @@
                       :label="m"
                     />
                   </el-select>
-                  <span v-else class="task-follows">{{ mainModelText }}</span>
+                  <span v-else class="task-follows">{{
+                    sameAsMainText(task.surface) ?? mainModelText
+                  }}</span>
                 </div>
               </div>
             </template>
@@ -218,28 +214,24 @@
       </button>
       <div v-show="isOpen('card-data')" class="card-content">
         <p class="hint-text models-intro">
-          The AI always gets names: the table, its columns and their types, plus your prompt. With
-          this on it also gets data values: row counts, summary statistics and some of the values,
-          masked for emails and card numbers. Today this applies to charts and dashboards.
+          On: models also get data values (counts, statistics, sample values; emails and card
+          numbers masked). Off: names and types only. The on-device model gets values either way.
+          Approved semantic facts are always sent.
         </p>
         <div class="option-list">
-          <label class="option" :class="{ 'option--disabled': !aiStore.sendDataAllowed }">
+          <label class="option" :class="{ 'option--disabled': !aiSettings.sendDataAllowed }">
             <input
               type="checkbox"
               name="ai-share-data"
               data-testid="ai-share-data"
-              :checked="aiStore.sendsData"
-              :disabled="!aiStore.sendDataAllowed"
-              @change="aiStore.setShareData(($event.target as HTMLInputElement).checked)"
+              :checked="aiSettings.sendsData"
+              :disabled="!aiSettings.sendDataAllowed"
+              @change="aiSettings.setShareData(($event.target as HTMLInputElement).checked)"
             />
             <span class="option__body">
               <span class="option__name">Send data values</span>
-              <span class="option__desc">
-                {{
-                  aiStore.sendDataAllowed
-                    ? "Your choice, on this device."
-                    : "Turned off on this server (FLOWFILE_AI_SEND_DATA)."
-                }}
+              <span v-if="!aiSettings.sendDataAllowed" class="option__desc">
+                Off on this server, for every model: its administrator switched it off.
               </span>
             </span>
           </label>
@@ -247,7 +239,7 @@
       </div>
     </div>
 
-    <!-- How the chat drawer builds flows: Simple build's output and the agent's behaviour. -->
+    <!-- How the assistant builds flows: Simple build's output and the agent's behaviour. -->
     <div class="card mb-3" data-testid="ai-flow-building">
       <button
         type="button"
@@ -263,45 +255,13 @@
         <h3 class="card-title">Building flows</h3>
       </button>
       <div v-show="isOpen('card-flows')" class="card-content">
-        <h4 class="block-title">Simple build</h4>
+        <h4 class="block-title">Build mode</h4>
         <p class="hint-text models-intro">
-          What the model writes when the chat drawer's Simple build generates a flow from one
-          message. Flowfile turns either form into nodes for you to add to the canvas; nothing the
-          model writes is executed.
+          Choose how Build changes an open flow. Auto always stages changes for review.
         </p>
-        <div class="option-list">
-          <label v-for="output in SIMPLE_BUILD_OUTPUTS" :key="output.value" class="option">
-            <input
-              type="radio"
-              name="ai-simple-build-output"
-              :value="output.value"
-              :checked="aiStore.simpleBuildOutput === output.value"
-              @change="aiStore.setSimpleBuildOutput(output.value)"
-            />
-            <span class="option__body">
-              <span class="option__name">{{ output.name }}</span>
-              <span class="option__desc">{{ output.description }}</span>
-            </span>
-          </label>
-        </div>
-
-        <!-- Agent behaviour. Used whenever Send dispatches an agent run (Auto-agent
-             or Agent mode), including auto-promotion from chat. -->
-        <h4 class="block-title block-title--spaced">Agent</h4>
-        <p class="hint-text models-intro">
-          How the agent plans and executes changes when a message runs as an agent (Auto-agent or
-          Agent mode in the chat drawer).
-        </p>
-        <!-- The agent can't run on the local model at all (no tool calling), so
-             its controls are greyed out rather than pretending to apply. -->
         <p v-if="isLocalComplex" class="agent-note">
-          <i class="fa-solid fa-circle-info"></i>
-          Not available with On-device AI. The Agent builds step by step through tool calls, which
-          this small model doesn't support, so the chat offers only Chat and Simple build. The
-          options below are greyed out until a cloud provider or Ollama is the provider above.
+          On-device AI uses Simple build. Select a cloud provider or Ollama for other options.
         </p>
-
-        <span class="option-group__label">Agent variant</span>
         <div class="option-list">
           <label
             v-for="variant in AGENT_VARIANTS"
@@ -313,35 +273,73 @@
               type="radio"
               name="ai-agent-surface"
               :value="variant.value"
-              :checked="aiStore.selectedAgentSurface === variant.value"
+              :checked="
+                !isLocalComplex &&
+                !aiSettings.simpleBuildPreferred &&
+                aiSettings.selectedAgentSurface === variant.value
+              "
               :disabled="isLocalComplex"
-              @change="aiStore.setSelectedAgentSurface(variant.value)"
+              @change="aiSettings.setSelectedAgentSurface(variant.value)"
             />
             <span class="option__body">
               <span class="option__name">{{ variant.name }}</span>
               <span class="option__desc">{{ variant.description }}</span>
             </span>
           </label>
+          <label class="option">
+            <input
+              type="radio"
+              name="ai-agent-surface"
+              value="simple"
+              :checked="isLocalComplex || aiSettings.simpleBuildPreferred"
+              :disabled="isLocalComplex"
+              @change="aiSettings.simpleBuildPreferred = true"
+            />
+            <span class="option__body">
+              <span class="option__name">Simple build</span>
+              <span class="option__desc"
+                >Generate a whole flow in one reply and choose whether to add it to the
+                canvas.</span
+              >
+            </span>
+          </label>
         </div>
 
-        <!-- Verify completion is an orthogonal post-run check, not a fourth
-             variant — hence its own group. -->
+        <h4 class="block-title block-title--spaced">Simple build output</h4>
+        <p class="hint-text models-intro">
+          What the model writes for Simple build. Flowfile turns it into nodes without running it.
+        </p>
+        <div class="option-list">
+          <label v-for="output in SIMPLE_BUILD_OUTPUTS" :key="output.value" class="option">
+            <input
+              type="radio"
+              name="ai-simple-build-output"
+              :value="output.value"
+              :checked="aiSettings.simpleBuildOutput === output.value"
+              @change="aiSettings.setSimpleBuildOutput(output.value)"
+            />
+            <span class="option__body">
+              <span class="option__name">{{ output.name }}</span>
+              <span class="option__desc">{{ output.description }}</span>
+            </span>
+          </label>
+        </div>
+
         <span class="option-group__label option-group__label--spaced">Verification</span>
         <div class="option-list">
           <label class="option" :class="{ 'option--disabled': isLocalComplex }">
             <input
               type="checkbox"
               name="ai-agent-verify-plan"
-              :checked="aiStore.verifyPlanCompletion"
+              :checked="aiSettings.verifyPlanCompletion"
               :disabled="isLocalComplex"
               @change="onVerifyChange"
             />
             <span class="option__body">
               <span class="option__name">Verify plan completion</span>
               <span class="option__desc">
-                After the agent finishes, double-check that every plan step was applied. Adds one
-                LLM round per agent run. Useful when multi-step plans (e.g. add a node mid-flow plus
-                the rewires) sometimes terminate after step 1.
+                Checks that every plan step was applied: one more model call per run. Helps when
+                plans stop after step 1.
               </span>
             </span>
           </label>
@@ -354,7 +352,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ElOption, ElSelect } from "element-plus";
-import { useAiStore } from "../../stores/ai-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import type {
   PersistedAgentSurface,
   PersistedSimpleBuildOutput,
@@ -367,7 +365,7 @@ const emit = defineEmits<{
   (e: "navigate", tab: string): void;
 }>();
 
-const aiStore = useAiStore();
+const aiSettings = useAiSettingsStore();
 
 const SIMPLE_BUILD_OUTPUTS: ReadonlyArray<{
   value: PersistedSimpleBuildOutput;
@@ -378,13 +376,12 @@ const SIMPLE_BUILD_OUTPUTS: ReadonlyArray<{
     value: "code",
     name: "FlowFrame code",
     description:
-      "The model writes the flow as Flowfile's Python dialect (the same code the Notebook pane shows) and Flowfile reads it into nodes without running it. The code shows in the chat bubble. Faster and more reliable, especially on small and on-device models. The default.",
+      "Flowfile's Python code, shown in the chat. Faster and more reliable, most of all on small models. The default.",
   },
   {
     value: "json",
     name: "Node settings",
-    description:
-      "The model writes each node's settings directly, as in earlier releases. Nothing is validated until you add the flow to the canvas.",
+    description: "Each node's settings. Checked only when you add the flow to the canvas.",
   },
 ];
 
@@ -395,27 +392,28 @@ const AGENT_VARIANTS: ReadonlyArray<{
 }> = [
   {
     value: "agent_live",
-    name: "Live (REPL)",
+    name: "Live",
     description:
-      "Applies each step live to the canvas, runs the affected subgraph, retries on failure. Every step commits immediately, no staged diff. The default.",
+      "Applies each step to the canvas at once, runs it and retries on failure. Nothing is staged.",
   },
   {
     value: "agent_staged",
     name: "Staged",
     description:
-      "Multi-stage planner. Reviews each step before staging a diff for you to accept. Reliable on small / local models.",
+      "Checks each step, then stages the change for you to accept. Reliable on small models. The default.",
   },
   {
     value: "agent_complex",
     name: "Single-shot full",
-    description:
-      "Exposes the entire tool catalog at once. Best for large models that handle complex prompts well.",
+    description: "Gives the model every tool at once. For large models.",
   },
 ];
 
 const {
   providerLabel,
   providerOptions,
+  providerOptionsFor,
+  sameAsMainText,
   isUnconfigured,
   ownPick,
   taskModels,
@@ -424,23 +422,23 @@ const {
 } = useTaskModels();
 
 const mainModels = computed(() =>
-  withSelected(aiStore.modelsForProvider(aiStore.selectedProvider), aiStore.selectedModel),
+  withSelected(aiSettings.modelsForProvider(aiSettings.selectedProvider), aiSettings.selectedModel),
 );
 
 // When a tier's provider is On-device AI, its model isn't a separate pick — it's
 // whatever the single local server has loaded (chosen on the On-device tab).
-const isLocalComplex = computed(() => aiStore.selectedProvider === LOCAL_PROVIDER_ID);
+const isLocalComplex = computed(() => aiSettings.selectedProvider === LOCAL_PROVIDER_ID);
 const localActiveModelName = computed(
-  () => aiStore.localModelStatus?.modelName ?? "the on-device model",
+  () => aiSettings.localModelStatus?.modelName ?? "the on-device model",
 );
-const mainProviderUnconfigured = computed(() => isUnconfigured(aiStore.selectedProvider));
+const mainProviderUnconfigured = computed(() => isUnconfigured(aiSettings.selectedProvider));
 
 const onMainProviderChange = (value: string): void => {
-  if (value) aiStore.setSelectedProvider(value);
+  if (value) aiSettings.setSelectedProvider(value);
 };
 
 const onMainModelChange = (value: string): void => {
-  aiStore.setSelectedModel(value || null);
+  aiSettings.setSelectedModel(value || null);
 };
 
 interface TaskModel {
@@ -458,15 +456,70 @@ interface TaskGroup {
 
 const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
   {
+    key: "assistant",
+    name: "Assistant",
+    tasks: [
+      { surface: "chat", label: "Chat", hint: "Answers questions about the open flow." },
+      {
+        surface: "intent_classifier",
+        label: "Auto: chat or agent",
+        hint: "Tells a question from a change in Auto.",
+      },
+      {
+        surface: "assistant_ask",
+        label: "Questions about data",
+        hint: "Answers data questions by writing and running a flow.",
+      },
+      {
+        surface: "agent",
+        label: "Agent",
+        hint: "Changes the flow step by step, staged for review.",
+      },
+      {
+        surface: "simple_build",
+        label: "Simple build",
+        hint: "Writes a whole flow from one request.",
+      },
+      {
+        surface: "assistant_paste",
+        label: "Paste",
+        hint: "Turns pasted SQL or Python into a flow.",
+      },
+      {
+        surface: "assistant_fix",
+        label: "Failed runs",
+        hint: "Explains a failed run and stages a fix.",
+      },
+    ],
+  },
+  {
     key: "flows",
     name: "Flows",
     tasks: [
       {
         surface: "settings_autocomplete",
         label: "Node settings",
-        hint: "Suggestions inside a node's settings, such as join keys.",
+        hint: "Suggestions in a node's settings.",
       },
       { surface: "cron", label: "Schedules", hint: "Turns a schedule in words into cron." },
+      {
+        surface: "explain",
+        label: "Node actions",
+        hint: "Explains a node, rewrites its code or writes its description.",
+      },
+      { surface: "docgen", label: "Documentation", hint: "Writes a flow's documentation." },
+      { surface: "lineage", label: "Lineage", hint: "Answers questions about a flow's runs." },
+      { surface: "ghost_node", label: "Next node", hint: "Suggests the next node." },
+      {
+        surface: "cmd_k",
+        label: "Quick command",
+        hint: "Stages a short instruction on the canvas.",
+      },
+      {
+        surface: "node_code",
+        label: "Code from words",
+        hint: "Writes a Polars Code, SQL or Python Script node's code.",
+      },
     ],
   },
   {
@@ -476,7 +529,7 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
       {
         surface: "semantic_ask",
         label: "Questions",
-        hint: "Answers a question about your data by picking an approved metric.",
+        hint: "Answers by picking an approved metric.",
       },
       {
         surface: "semantic_suggest",
@@ -493,7 +546,7 @@ const TASK_GROUPS: ReadonlyArray<TaskGroup> = [
       {
         surface: "dashboard",
         label: "Dashboard pages",
-        hint: "Plans and writes a page; each chart on it is built by the Charts model.",
+        hint: "Plans and writes a page; the Charts model builds its charts.",
       },
     ],
   },
@@ -516,13 +569,13 @@ const groupSummary = (group: TaskGroup): string => {
 
 /** What a task on "Same as main" runs on, shown in its Model column. */
 const mainModelText = computed(() => {
-  const provider = providerLabel(aiStore.selectedProvider ?? "");
-  const model = isLocalComplex.value ? localActiveModelName.value : aiStore.selectedModel;
+  const provider = providerLabel(aiSettings.selectedProvider ?? "");
+  const model = isLocalComplex.value ? localActiveModelName.value : aiSettings.selectedModel;
   return model ? `${provider} · ${model}` : provider;
 });
 
 const onVerifyChange = (event: Event): void => {
-  aiStore.setVerifyPlanCompletion((event.target as HTMLInputElement).checked);
+  aiSettings.setVerifyPlanCompletion((event.target as HTMLInputElement).checked);
 };
 </script>
 

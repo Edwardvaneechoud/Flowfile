@@ -592,7 +592,7 @@ Every declared name must be present in the returned dict, or the run fails with 
 
 You do not need to add a node to a flow to test it. Two paths run its `process` against sample data:
 
-- **In the designer:** the [Test tab](node-designer.md#test-tab) runs the node against a small sample you provide (grid or CSV paste) and shows a per-output preview, logs, and any error — the same execution path as a real run. A kernel-environment node runs on the kernel you pick in the Test tab's **Kernel** selector, so pick one that has the node's dependencies.
+- **In the designer:** the [Test canvas](node-designer.md#test) runs the node against a small sample you provide (grid or CSV paste) and shows a per-output preview, logs, and any error — the same execution path as a real run. A kernel-environment node runs on the kernel you pick in the result card's **Kernel** selector, so pick one that has the node's dependencies.
 - **Bake samples into the file:** two optional class attributes make the dry-run reproducible and travel with the node:
 
 ```python
@@ -610,13 +610,13 @@ class MyNode(nd.CustomNodeBase):
     }
 ```
 
-`example_inputs` is column-oriented — one `{column: [values]}` dict per input port, directly constructible with `pl.LazyFrame(...)`. Both attributes round-trip through the designer: saving "test setup with node" in the Test tab writes them into the file, and reopening the node restores them.
+`example_inputs` is column-oriented — one `{column: [values]}` dict per input port, directly constructible with `pl.LazyFrame(...)`. Both attributes round-trip through the designer: ticking **Save test setup with node** on the designer's Test bar writes them into the file, and reopening the node restores them.
 
-Under the hood, both the designer's Test tab and the `example_inputs` path call the dry-run endpoint (`POST /user_defined_components/dry-run`), which runs the candidate node against the bounded sample frames through the same worker seam as a real run (with `flow_id = -1` and row/timeout caps).
+Under the hood, both the designer's **Run test** and the `example_inputs` path call the dry-run endpoint (`POST /user_defined_components/dry-run`), which runs the candidate node against the bounded sample frames through the same worker seam as a real run (with `flow_id = -1` and row/timeout caps).
 
 ### Logging from `process`
 
-To trace what a node is doing during a dry run, call `logging` or `print` inside `process` — the output appears in the Test tab's **Logs** panel, one line per call, tagged with its level:
+To trace what a node is doing during a dry run, call `logging` or `print` inside `process` — the output appears in the test result's **Logs**, one line per call, tagged with its level:
 
 ```python
 def process(self, *inputs: pl.LazyFrame) -> pl.LazyFrame:
@@ -739,7 +739,7 @@ To place a node, or install a class from a script or notebook, see [Custom nodes
 
 ## The visual round-trip
 
-A node file written in the SDK's "designer subset" reopens in the visual editor: Browse the node, click **Edit**, and its metadata, sections, components, and `process` code load back into the Form and Code tabs. The first time you save a hand-written node from the designer, its formatting is canonicalized (the designer shows a diff preview before writing). Files that use constructs outside the subset (builder objects, dynamic construction, non-literal component kwargs) still load — they open in code-only mode, with the Test tab fully functional. See [Code-only mode](node-designer.md#code-only-mode).
+A node file written in the SDK's "designer subset" reopens in the visual editor: Browse the node, click **Edit**, and its metadata, sections, components, and `process` code load back into the form and the code editor. The first time you save a hand-written node from the designer, its formatting is canonicalized (the designer shows a diff preview before writing). Files that use constructs outside the subset (builder objects, dynamic construction, non-literal component kwargs) still load — they open in code-only mode, with **Run test** fully functional. See [Code-only mode](node-designer.md#code-only-mode).
 
 ## Troubleshooting
 

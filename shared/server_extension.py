@@ -12,7 +12,7 @@ The module defines the hooks it needs and no others (``HOOKS``):
 - ``before_serving(service, host, port, app)``: the last step before the server takes requests; it answers the
   socket to serve on when it bound one, else ``None``, and closes that socket itself when it stops the start.
 - ``serving(service, port, app)``: starts what runs while serving and answers a callable that stops it, or ``None``.
-- ``routers(service)``: ``(router, prefix)`` pairs to mount.
+- ``routers(service)``: ``(router, prefix)`` pairs to mount, asked by core and by a worker that serves alone.
 - ``identity()``: this server as a controller knows it, an ``Identity``, or ``None``.
 - ``sign_in_method()``: how people sign in here, as ``GET /auth/sign_in_method`` answers it.
 - ``password_refusal()``: the sentence that refuses a password sign-in, or ``None``.
@@ -27,8 +27,29 @@ The module defines the hooks it needs and no others (``HOOKS``):
 - ``can_open_sealed()`` and ``open_sealed(sealed, required)``: the claims of this server's entry of a sealed map.
 - ``task_time_limit()``: the seconds a task may run here, the worker's limit and core's wait for one, or ``None``;
   ``FLOWFILE_WORKER_TASK_TIMEOUT`` and ``FLOWFILE_WORKER_POLL_TIMEOUT`` win when set.
+- ``save_places(user, schemas)``: what this server says about saving a flow in each schema, as dicts of
+  ``flowfile_core.schemas.catalog_schema.SavePlace`` (``namespace_id`` and any of ``label``, ``note``, ``refusal``,
+  ``preferred``), or ``None`` for core's own. ``schemas`` holds one ``{"namespace_id", "catalog", "schema",
+  "in_project"}`` per schema of this machine ``user`` may write, ``in_project`` ``None`` with no project open,
+  ``False`` for General's schemas while the project leaves General out, else ``True``. An entry replaces core's own
+  for the same schema whole (its fields are not merged with core's, so an entry that should keep core's note
+  repeats it), one for a schema not in ``schemas`` is dropped, and unknown keys are ignored. An answer that is
+  neither ``None`` nor a list is left out. A ``refusal`` only guides the dialogs: no save route refuses a schema
+  for it, so what must keep a flow out is enforced elsewhere. Core does not catch what it raises; it answers
+  ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
 
-and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by.
+- ``ai_policy()``: the AI policy this server is held to, a dict in the shape of
+  ``flowfile_core.ai.policy.AiPolicy`` (any of ``providers``, ``models``, ``personal_keys``, ``send_values``,
+  ``groups``), or ``None`` for the one its administrator saved. When it answers, it is the policy: core refuses a
+  change to the saved one, and an answer core cannot read lets no provider answer. Asked on every AI request, so it
+  answers from memory.
+- ``ai_provider(name)``: the provider ``name`` as this server offers it to everyone on it, a dict of ``api_key`` and
+  any of ``api_base``, ``default_model`` and ``models``, or ``None`` for the one its administrator saved, if any.
+  Core uses it for a person who has no key of their own (or whose own key the policy leaves unused), stores none of
+  it and answers the key on no route.
+
+and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by, and ``ai_policy_set_by``, the words
+that say who sets the AI policy.
 
 A storage dir an extension marked (``mark_storage_dir``) is served only with that extension loaded
 (``require_marked``), so a server set up to sign people in elsewhere never comes up taking passwords.
@@ -68,6 +89,9 @@ HOOKS = frozenset(
         "can_open_sealed",
         "open_sealed",
         "task_time_limit",
+        "save_places",
+        "ai_policy",
+        "ai_provider",
     }
 )
 

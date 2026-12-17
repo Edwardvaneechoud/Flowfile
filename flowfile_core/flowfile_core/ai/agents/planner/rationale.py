@@ -190,7 +190,7 @@ def _arg_summary_for_add(node_type: str, settings: dict[str, Any]) -> str:
             return f"Adding {pretty_type} → {len(functions)} columns"
         if not functions and isinstance(functions, list):
             return f"Adding {pretty_type}"
-        target = settings_dict.get("function") or (functions[0] if functions else None)
+        target = settings_dict.get("function") or (functions[0] if isinstance(functions, list) and functions else None)
         target = target or settings_dict.get("output_column")
         if isinstance(target, dict):
             field = target.get("field") or target.get("column")

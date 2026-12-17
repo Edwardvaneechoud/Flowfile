@@ -20,8 +20,8 @@ vi.mock("../api/flow.api", () => ({
 
 vi.mock("axios", () => ({ default: { post: mocks.axiosPost } }));
 
-vi.mock("./ai-store", () => ({
-  useAiStore: () => ({ resolveSurface: mocks.resolveSurface }),
+vi.mock("./ai-settings-store", () => ({
+  useAiSettingsStore: () => ({ resolveSurface: mocks.resolveSurface, aiDisabled: false }),
 }));
 
 import { GhostNodeAnchor, useAiGhostNodeStore } from "./ai-ghost-node-store";

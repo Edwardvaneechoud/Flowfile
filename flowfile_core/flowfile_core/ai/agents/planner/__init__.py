@@ -67,9 +67,10 @@ from ._internal import (
     _op_count,
 )
 from .catalog import (
-    _build_staged_tool_catalog,
     _log_stage_transition,
     _resolve_current_surface,
+    flow_state,
+    turn_tools,
 )
 from .coercions import (
     _coerce_formula_bare_string_args,
@@ -149,7 +150,6 @@ __all__ = [
     "_build_fill_settings_user_message",
     "_build_initial_messages",
     "_build_pick_upstream_staged_addendum",
-    "_build_staged_tool_catalog",
     "_capture_rationale",
     "_check_self_loop",
     "_classify_op_kind",
@@ -171,6 +171,8 @@ __all__ = [
     "_recover_textual_tool_call",
     "_refresh_system_prompt_for_stage",
     "_resolve_current_surface",
+    "flow_state",
+    "turn_tools",
     "_resolve_insertion_context",
     "_staged_dict_to_flowfile_column",
     "_summarise_result_for_llm",

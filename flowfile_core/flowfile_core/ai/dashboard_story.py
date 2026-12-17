@@ -42,7 +42,6 @@ from flowfile_core.ai.chart_request import (
 from flowfile_core.ai.dashboard_plan import MAX_CHECKS, MAX_KPIS, SURFACE, PlannedKpi, PlannedRelation
 from flowfile_core.ai.json_payload import parse_json_payload
 from flowfile_core.ai.providers.base import Message, Provider
-from flowfile_core.ai.scheduler import RateLimitScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +142,8 @@ class DashboardStoryResponse(BaseModel):
     """``story`` is set on success; a degraded result carries ``reason`` and a ``message``.
 
     ``grounded`` is True when at least one item was measured, so the text rests on numbers.
-    ``provider`` and ``model`` are the ones the route resolved for the call.
+    ``provider`` and ``model`` are the ones the route resolved for the call; ``record_id`` the
+    request's AI record, when one was written.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -158,6 +158,7 @@ class DashboardStoryResponse(BaseModel):
     attempts: int = 0
     provider: str | None = None
     model: str | None = None
+    record_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -452,7 +453,8 @@ def keep_private(
     """Split the story's items by the columns ``withheld`` (``confidentiality.Withheld``) keeps from AI.
 
     No evidence query selects, groups by or filters on a kept column: a KPI over one, and a chart whose query, chart
-    request or relation names one, is not measured; nor is anything of a table kept whole.
+    request or relation names one, is not measured; nor is anything of a table kept whole. When nothing is measured
+    (data values not shared) no chart's filters go to the model either: their values are data.
     """
     out = PrivateSplit([], [], [], [], [])
 
@@ -476,11 +478,12 @@ def keep_private(
         relation = chart.relation.model_dump() if chart.relation is not None else None
         found = kept(chart, "chart", f'"{chart.title}"', _strings([chart.payload, request, relation]))
         filters = request.get("filters") or []
-        shown = [f for f in filters if f.get("field") not in found]
+        shown = [f for f in filters if f.get("field") not in found] if measuring else []
         if len(shown) != len(filters):
             new_request = ChartRequest.model_validate({**request, "filters": shown or None})
             chart = chart.model_copy(update={"chart": new_request})
-            out.warnings.append(f'"{chart.title}": its filters on kept columns were not sent to the model.')
+            if measuring:
+                out.warnings.append(f'"{chart.title}": its filters on kept columns were not sent to the model.')
         out.shown_charts.append(chart)
     return out
 
@@ -784,13 +787,13 @@ async def write_story(
     provider: Provider,
     user_id: int | None = None,
     warnings: Sequence[str] = (),
-    scheduler: RateLimitScheduler | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    usage: dict[str, int] | None = None,
 ) -> DashboardStoryResponse:
     """Write the page from the built charts and their evidence.
 
     An answer with problems is sent back once; the last usable answer is taken, its unknown
-    ids dropped. ``timeout`` covers both calls. Never raises.
+    ids dropped. ``timeout`` covers both calls, whose tokens are added to ``usage``. Never raises.
     """
     started = time.monotonic()
     notes = list(warnings)
@@ -847,10 +850,10 @@ async def write_story(
             provider=provider,
             messages=messages,
             timeout=remaining,
-            scheduler=scheduler,
             user_id=user_id,
             surface=SURFACE,
             max_tokens=_MAX_TOKENS,
+            usage=usage,
         )
         if err is not None:
             if best is None:
