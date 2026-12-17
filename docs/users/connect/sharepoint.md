@@ -82,15 +82,19 @@ asks you to save the connection after sign-in. It encrypts the refresh token and
 
 Flowfile does not yet persist replacement refresh tokens issued during token renewal. If the stored token stops working, select the saved connection and choose **Reconnect**. Sign in with the intended Microsoft account and confirm. Existing flows keep the same connection selection. App-only authentication is unaffected.
 
-## Run the opt-in live smoke test
+## Run the opt-in live smoke tests
 
-Use a dedicated **non-production** SharePoint Online site and document library. Create a test Entra app with Microsoft Graph application permission `Sites.Selected`, grant admin consent, and grant the app the `read` role on that site only. In the library root, create a synthetic file named `flowfile-live-input.csv`:
+Use a dedicated **non-production** SharePoint Online site. Create a test Entra app with Microsoft Graph application permission `Sites.Selected`, grant admin consent, and grant the app the `read` role on that site only (`write` if running either write test).
+
+For the CSV read test, create a synthetic file named `flowfile-live-input.csv` in the test library root:
 
 ```csv
 sku,quantity
 A,2
 B,5
 ```
+
+For the list tests, create a dedicated custom list with the default `Title` text column. Index `Title` for the server-side filter, and add two items: `flowfile-live-input` and `flowfile-live-other`. No document library ID is needed for these tests.
 
 Set the following environment variables in the test process:
 
@@ -101,7 +105,10 @@ Set the following environment variables in the test process:
 | `FLOWFILE_TEST_SHAREPOINT_CLIENT_ID` | Test app (client) UUID |
 | `FLOWFILE_TEST_SHAREPOINT_CLIENT_SECRET` | Test app secret value, injected from a secure store |
 | `FLOWFILE_TEST_SHAREPOINT_SITE_ID` | Microsoft Graph site ID (`hostname,site UUID,web UUID`) |
-| `FLOWFILE_TEST_SHAREPOINT_DRIVE_ID` | Microsoft Graph drive ID of the dedicated test library on that site |
+| `FLOWFILE_TEST_SHAREPOINT_DRIVE_ID` | Microsoft Graph drive ID of the dedicated test library (CSV tests only) |
+| `FLOWFILE_TEST_SHAREPOINT_FILE_WRITE_ENABLED` | `1` to separately opt in to writing a CSV to the test library |
+| `FLOWFILE_TEST_SHAREPOINT_LIST_ID` | Microsoft Graph list ID (UUID) of the dedicated test list (list tests only) |
+| `FLOWFILE_TEST_SHAREPOINT_APPEND_ENABLED` | `1` to separately opt in to appending an item to the test list |
 
 From the repository root, run:
 
@@ -109,6 +116,8 @@ From the repository root, run:
 poetry run pytest -q -rs --tb=short --show-capture=no -m sharepoint shared/tests/test_sharepoint_live.py
 ```
 
-Without explicit opt-in or any required setting, the test skips without contacting Microsoft. With configuration, it checks that the library belongs to the specified site and reads the known CSV through the connector, asserting the exact rows and schema. The test is read-only and leaves the fixture untouched. Remove the fixture and revoke any temporary site grant or app credential when testing is finished. Do not put the secret in a committed file, shell history, or test report; do not run with `--showlocals`.
+Without opt-in, tests skip without contacting Microsoft. A read test skips if required settings are missing; once both the global and individual write opt-ins are set, missing configuration fails that write test before any request. Both CSV tests check that the library belongs to the specified site. The write test uploads a uniquely named CSV, expects `409 Conflict` when it writes different rows to the same path in error-if-exists mode, then downloads the file and checks that the original rows and schema remain. The list read checks the seed item. The filter test sends an OData filter to Graph and checks that only the matching item is returned. The append test compares title counts before and after, expecting exactly one new title and no changes to existing title counts. Avoid other edits to the test list while it runs.
 
-This smoke test covers only app-only client-secret authentication, library lookup, and CSV reading. It does not verify saved connections, writes, other auth methods, or desktop and Docker scheduling.
+After testing, remove any `flowfile-live-output-<UUID>.csv` files, `flowfile-live-append-<UUID>` items, and other test fixtures. Revoke any temporary site grant or app credential. Do not put the secret in a committed file, shell history, or test report; do not run with `--showlocals`.
+
+These smoke tests exercise the worker's SharePoint connector with app-only client-secret authentication. They do not verify saved connections, full Flowfile runs, other auth methods, or desktop and Docker scheduling.
