@@ -11,11 +11,11 @@ Nothing the model writes ever executes in core. The script passes three gates, i
    ``flowfile`` / ``polars`` / ``datetime``, a bare function call, a dunder or private name, and every call that would
    reach a stored resource (``ff.read_database``, catalog and cloud readers), write data (``write_*``, ``sink_*``),
    place code that runs (``polars_code``, ``sql``, ``PythonScript``) or run the flow (``collect``). This is what keeps
-   ``POST /ai/generate`` JWT-only in every mode: the notebook's ``require_notebook_sync`` admin gate exists because
-   the frame's catalog lookups do not check the caller's grants, and nothing the pre-scan lets through can make one.
+   ``POST /ai/generate`` JWT-only in every mode: nothing the pre-scan lets through reaches a stored resource.
    The canvas's own rendered cells are not scanned, so where sharing is enabled a canvas holding a node that reaches
-   a stored resource (:data:`STORED_RESOURCE_NODE_TYPES`, a custom node) gets no context at all
-   (:func:`canvas_context`) and the build starts from scratch. The pre-scan lets file reads through: the interpreter
+   a stored resource other than a catalog table (:data:`STORED_RESOURCE_NODE_TYPES` less
+   :data:`READ_AS_THE_PERSON`, a custom node) gets no context at all (:func:`canvas_context`) and the build starts
+   from scratch. The pre-scan lets file reads through: the interpreter
    opens a file the script names to learn its columns only when the person may read it, by the workspace check a
    read node makes (``flowfile_frame.native._canvas_probe``).
 2. The notebook's clean run (:func:`~flowfile_core.notebook.bridge.get_clean_runner`): the installed
@@ -139,8 +139,11 @@ STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(
         "apply_model", "list_files",
     }
 )  # fmt: skip
-"""Live node types whose rendered cell makes a grant-less lookup when the clean run rebuilds it; with sharing
-enabled such a canvas gets no context (the push of the same cells is admin-only)."""
+"""Live node types whose rendered cell reaches a stored resource when the clean run rebuilds it."""
+
+READ_AS_THE_PERSON: frozenset[str] = frozenset({"catalog_reader"})
+"""Those whose cell the clean run rebuilds as the caller, reading only what they may use: a Read from Catalog step
+(``_resolve_catalog_table_info``'s ``authorized``). With sharing enabled a canvas holding any other gets no context."""
 
 _ALLOWED_IMPORTS = frozenset((module, alias) for (module, alias), kind in allowlist.IMPORTS.items() if kind != "inert")
 _IDENTITY_KEYS = frozenset(
@@ -358,25 +361,27 @@ class CanvasContext:
     block: str = ""
 
 
-def stored_resource_nodes(flow: Any) -> list[str]:
-    """The live nodes whose cell would reach a stored resource in the clean run, as ``type:id``."""
+def stored_resource_nodes(flow: Any, read_as_the_person: frozenset[str] = frozenset()) -> list[str]:
+    """The live nodes whose cell would reach a stored resource in the clean run, as ``type:id``, those of
+    ``read_as_the_person`` left out."""
     found = []
+    stored = STORED_RESOURCE_NODE_TYPES - read_as_the_person
     for node in getattr(flow, "nodes", None) or []:
         node_type = getattr(node, "node_type", None)
-        if node_type in STORED_RESOURCE_NODE_TYPES or getattr(node.setting_input, "is_user_defined", False):
+        if node_type in stored or getattr(node.setting_input, "is_user_defined", False):
             found.append(f"{node_type}:{node.node_id}")
     return found
 
 
 def canvas_context(flow: Any, kept: frozenset[str] = frozenset()) -> CanvasContext:
     """Render the live flow for the model; an empty context when there is nothing on the canvas, the exporter
-    cannot express it (logged), or sharing is enabled and a live node reaches a stored resource (its cell would
-    make the grant-less lookup the pre-scan keeps out of the model's code), so a build then starts from scratch.
+    cannot express it (logged), or sharing is enabled and a live node reaches a stored resource other than a catalog
+    table (the pre-scan keeps those out of the model's code), so a build then starts from scratch.
 
     ``kept`` (columns kept back from AI) are left out of the column hints."""
     if not getattr(flow, "nodes", None):
         return CanvasContext()
-    if sharing.sharing_enabled() and (stored := stored_resource_nodes(flow)):
+    if sharing.sharing_enabled() and (stored := stored_resource_nodes(flow, READ_AS_THE_PERSON)):
         logger.info("code build: flow %s holds %s; building without context", flow.flow_id, ", ".join(stored))
         return CanvasContext()
     from flowfile_core.notebook.push import seed_snapshot

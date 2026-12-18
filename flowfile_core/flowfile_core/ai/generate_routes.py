@@ -14,9 +14,8 @@ button. Works for ANY resolvable provider (local or cloud) via
     prediction + dry-run); for bigger models.
   * ``"code"`` — the model writes FlowFrame code; the notebook's exec-free
     interpreter turns it into nodes (``local_model/code_build.py``). The
-    chat drawer's default. Stays JWT-only in every mode: the pre-scan refuses
-    every call that could reach a stored resource, so none of the grant-less
-    catalog lookups behind ``require_notebook_sync`` can happen here.
+    chat drawer's default. JWT-only in every mode: the pre-scan refuses every
+    call that could reach a stored resource.
 
 Mounted under ``/ai`` from :mod:`flowfile_core.ai.routes`; the feature-flag
 gate + auth apply via the parent router.

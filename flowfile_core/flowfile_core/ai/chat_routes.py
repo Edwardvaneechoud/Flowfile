@@ -36,7 +36,7 @@ marked ``followed``, and those the reply names by their full names ``named``
 too, in the same pass that marks the catalog's. Every
 reply's system message also gets ``prompts/chat_product.md``: what Flowfile has
 and where. A chat with no flow ends its system message with how a reply ends
-there, never with agent mode: where sharing is off and on a model other than the
+there, never with agent mode: on a model other than the
 on-device one, an offer to build what the reply describes as a new flow.
 
 Every request prepends a server-issued ``system`` message built from
@@ -80,7 +80,6 @@ from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
 from flowfile_core.ai.streaming import make_streaming_response
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
@@ -458,7 +457,7 @@ def _build_chat_messages(
 
 def _no_flow_ending(page_rule: str, is_local: bool, *, ask_only: bool) -> str:
     """Only Auto can open a draft. Keep the read-only ending on other paths."""
-    can_draft = not sharing_enabled() and not is_local
+    can_draft = not is_local
     if can_draft and not ask_only:
         return _load_prompt("chat_no_flow_build")
     ending = _load_prompt("chat_no_flow_ending") if page_rule else ""

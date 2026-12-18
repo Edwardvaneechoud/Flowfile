@@ -157,7 +157,7 @@ def test_route_returns_chat_verdict_for_question(
     assert payload["kind"] == "chat"
 
 
-def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_agent_on_a_desktop(
+def test_a_data_question_is_an_ask_and_a_build_without_a_flow_is_agent_in_every_mode(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
     patch_classify: dict[str, Any],
@@ -185,11 +185,11 @@ def test_a_data_question_is_chat_on_a_server_and_a_build_without_a_flow_is_agent
         "build",
         True,
     )
-    assert (asked_on_server["verdict"], asked_on_server["follow"]) == ("chat", False)
-    assert (built_on_server["verdict"], built_on_server["kind"], built_on_server["follow"]) == ("chat", "build", False)
+    assert (asked_on_server["verdict"], asked_on_server["follow"]) == (asked["verdict"], asked["follow"])
+    assert (built_on_server["verdict"], built_on_server["kind"], built_on_server["follow"]) == ("agent", "build", True)
 
 
-def test_a_data_question_says_so_also_on_a_server_where_it_is_no_ask(
+def test_a_data_question_says_so_and_is_an_ask_on_a_server_too(
     authed_client: TestClient,
     patch_get_configured_provider: _FakeProvider,
     patch_classify: dict[str, Any],
@@ -211,7 +211,7 @@ def test_a_data_question_says_so_also_on_a_server_where_it_is_no_ask(
     assert (on_desktop["verdict"], on_desktop["data_question"]) == ("ask", True)
     assert (unsure["verdict"], unsure["data_question"]) == ("chat", False)
     assert (built["verdict"], built["data_question"]) == ("agent", False)
-    assert (on_server["verdict"], on_server["kind"], on_server["data_question"]) == ("chat", "data", True)
+    assert (on_server["verdict"], on_server["kind"], on_server["data_question"]) == ("ask", "data", True)
 
 
 def test_route_low_confidence_build_falls_back_to_chat(
@@ -777,7 +777,7 @@ def test_profile_is_answered_only_with_ask(
     authed_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    model = ScriptedProvider([_said("data", profile=True), _said("chat", profile=True), _said("data", profile=True)])
+    model = ScriptedProvider([_said("data", profile=True), _said("chat", profile=True)])
     monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
     page = {"name": "catalog", "refs": [{"kind": "table", "id": 3}]}
 
@@ -788,12 +788,9 @@ def test_profile_is_answered_only_with_ask(
         return response.json()
 
     asked, chatted = _post(), _post()
-    monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    on_server = _post()
 
     assert (asked["verdict"], asked["profile"]) == ("ask", True)
     assert (chatted["verdict"], chatted["profile"]) == ("chat", False)
-    assert (on_server["verdict"], on_server["profile"]) == ("chat", False)
 
 
 def test_the_designer_page_line_says_how_many_nodes_are_selected_and_no_name(

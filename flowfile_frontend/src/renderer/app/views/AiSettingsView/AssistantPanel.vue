@@ -231,7 +231,7 @@
             <span class="option__body">
               <span class="option__name">Send data values</span>
               <span v-if="!aiSettings.sendDataAllowed" class="option__desc">
-                Off on this server (FLOWFILE_AI_SEND_DATA), for every model.
+                Off on this server, for every model: its administrator switched it off.
               </span>
             </span>
           </label>

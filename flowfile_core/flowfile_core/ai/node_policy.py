@@ -12,7 +12,7 @@ and custom nodes that do not write are staged for a person to apply; Live never 
 the session ends with, and keys refuse them. Simple build places none of them (:func:`refused_by_simple_build`); its
 code mode places no reader of a stored resource either (:func:`refused_by_code_build`), and a pasted query or script
 may place a Polars Code or SQL Query node (:func:`refused_by_paste`). The canvas agent's one-call path reads code
-mode's rule, except that where sharing is off it keeps a Read from Catalog step of the canvas as it stands
+mode's rule, except that it keeps a Read from Catalog step of the canvas as it stands
 (:func:`refused_by_one_call`) and adds a plain one for a table its message offered (:func:`one_call_adds_catalog_read`).
 The table such an added step reads passes :func:`catalog_read_check`. The executor refuses no Read from Catalog step
 for its table; one added by id alone gets its table's names (:func:`named_catalog_read`). A ``read`` whose path has a
@@ -204,19 +204,17 @@ def reads_stored_resource(node_type: str) -> bool:
 
 def refused_by_code_build(node_type: str, settings: Any = None) -> bool:
     """Whether Simple build's code mode drops a node its clean run produced: what Simple build drops, and every reader
-    of a stored resource, since the frame's lookups behind those readers do not check the caller's grants."""
+    of a stored resource, which code mode's dialect does not offer."""
     return reads_stored_resource(node_type) or refused_by_simple_build(node_type, settings)
 
 
 def refused_by_one_call(node_type: str, settings: Any = None) -> bool:
     """Whether the canvas agent's one-call path leaves a canvas holding this node to the stages: what code mode drops,
-    except a Read from Catalog step of this install while sharing is off, read at the time of the call, since such a
-    catalog has no grants for the frame's lookup to skip. The path itself checks what the reader's tables keep from
-    AI and keeps the step as it stands."""
-    from flowfile_core.auth import sharing
-
+    except a Read from Catalog step of this install, whose table the clean run reads only as the person may
+    (``_resolve_catalog_table_info``'s ``authorized``). The path itself checks what the reader's tables keep from AI
+    and keeps the step as it stands."""
     local = _field(settings, "source") in (None, "local")
-    if node_type == "catalog_reader" and local and not sharing.sharing_enabled():
+    if node_type == "catalog_reader" and local:
         return refused_by_simple_build(node_type, settings)
     return refused_by_code_build(node_type, settings)
 
@@ -297,13 +295,9 @@ def named_catalog_read(settings: Any, user_id: int | None) -> Any:
 
 
 def one_call_adds_catalog_read(settings: Any) -> bool:
-    """Whether the one-call path may add this Read from Catalog step: where sharing is off (read at the time of the
-    call), a plain read of the table as it is now: source local, no SQL, no version, history view or change feed, not
-    user defined. Which table it reads is :func:`catalog_read_check`'s to judge."""
-    from flowfile_core.auth import sharing
-
-    if sharing.sharing_enabled():
-        return False
+    """Whether the one-call path may add this Read from Catalog step: a plain read of the table as it is now: source
+    local, no SQL, no version, history view or change feed, not user defined. Which table it reads, and whether the
+    person may use it, is :func:`catalog_read_check`'s to judge."""
     unset = ("delta_version", "scd2_view", "scd2_as_of", "cdc_consumer_name", "cdc_from_version")
     return (
         _field(settings, "source") in (None, "local")

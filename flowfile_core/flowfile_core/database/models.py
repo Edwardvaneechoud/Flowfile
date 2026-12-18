@@ -1004,12 +1004,26 @@ class AiProviderCredential(Base):
     last_tested_at = Column(DateTime, nullable=True)
     last_test_status = Column(String, nullable=True)  # "ok" | "error"
     last_test_error = Column(Text, nullable=True)
+    # An administrator's row that answers for every person on a server who has no key of their own.
+    for_everyone = Column(Boolean, nullable=False, default=False, server_default=sa.false())
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     api_key_secret = relationship("Secret", foreign_keys=[api_key_secret_id], lazy="joined")
 
     __table_args__ = (UniqueConstraint("user_id", "provider", name="uq_ai_provider_per_user"),)
+
+
+class AiServerPolicy(Base):
+    """A server's AI policy, one row: the rules as JSON (``ai/policy.py`` reads and checks them), who set them and
+    when. No row means nothing is narrowed."""
+
+    __tablename__ = "ai_server_policy"
+
+    id = Column(Integer, primary_key=True)
+    policy_json = Column(Text, nullable=False)
+    updated_by = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
 
 ASSISTANT_CONTENT_DAYS = 30

@@ -38,7 +38,18 @@ The module defines the hooks it needs and no others (``HOOKS``):
   for it, so what must keep a flow out is enforced elsewhere. Core does not catch what it raises; it answers
   ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
 
-and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by.
+- ``ai_policy()``: the AI policy this server is held to, a dict in the shape of
+  ``flowfile_core.ai.policy.AiPolicy`` (any of ``providers``, ``models``, ``personal_keys``, ``send_values``,
+  ``groups``), or ``None`` for the one its administrator saved. When it answers, it is the policy: core refuses a
+  change to the saved one, and an answer core cannot read lets no provider answer. Asked on every AI request, so it
+  answers from memory.
+- ``ai_provider(name)``: the provider ``name`` as this server offers it to everyone on it, a dict of ``api_key`` and
+  any of ``api_base``, ``default_model`` and ``models``, or ``None`` for the one its administrator saved, if any.
+  Core uses it for a person who has no key of their own (or whose own key the policy leaves unused), stores none of
+  it and answers the key on no route.
+
+and may set ``caller_issuer`` and ``sealer``, the words a refusal names it by, and ``ai_policy_set_by``, the words
+that say who sets the AI policy.
 
 A storage dir an extension marked (``mark_storage_dir``) is served only with that extension loaded
 (``require_marked``), so a server set up to sign people in elsewhere never comes up taking passwords.
@@ -79,6 +90,8 @@ HOOKS = frozenset(
         "open_sealed",
         "task_time_limit",
         "save_places",
+        "ai_policy",
+        "ai_provider",
     }
 )
 

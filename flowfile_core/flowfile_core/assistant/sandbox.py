@@ -1,6 +1,6 @@
 """The sandbox run: FlowFrame code a model wrote, built without running it and run where nothing is written.
 
-The desktop form. :func:`run` takes the code and the person it runs for and answers a capped result or a refusal:
+:func:`run` takes the code and the person it runs for and answers a capped result or a refusal:
 
 1. Simple build's ``ast`` pre-scan (``code_build.prescan``), with ``ff.read_catalog_table`` let through.
 2. The notebook's clean run builds the nodes on a fresh graph and executes none of them.
@@ -16,8 +16,11 @@ The desktop form. :func:`run` takes the code and the person it runs for and answ
    caller's ``plan`` builds over it.
 
 A timer stops the run and the read once :data:`WALL_SECONDS` (or the shorter ``wall`` a caller gives) have passed since
-the call began; the result then says ``stopped``. Where sharing is on, the frame's catalog lookups check no grant, so
-the sandbox refuses to run there.
+the call began; the result then says ``stopped``.
+
+Where sharing is on the run reads as the person it is for: the clean run's catalog lookups keep what is not theirs
+from them (``flowfile_frame._metadata``), a catalog read is one they may use (:func:`_catalog_refusal`, and the
+node's own ``authorized`` when it runs) and a file one of their places (``workspace.require_data_paths``).
 """
 
 from __future__ import annotations
@@ -37,7 +40,6 @@ from pydantic import ValidationError
 from flowfile_core.ai import node_policy
 from flowfile_core.ai.local_model import code_build
 from flowfile_core.assistant import flow_output
-from flowfile_core.auth import sharing
 from flowfile_core.flowfile.execution import registry
 from flowfile_core.flowfile.execution.errors import ComputeUnavailable
 from flowfile_core.flowfile.execution.protocol import ComputeBackend, JobHandle
@@ -72,9 +74,6 @@ REFUSED_FF_NAMES: dict[str, str] = {
 
 Plan = Callable[[pl.LazyFrame, pl.Schema], pl.LazyFrame]
 """A plan built over the last frame and its schema, read in its place (an aggregate of one row, say)."""
-
-_ON_A_SERVER = "The assistant's sandbox runs on a desktop only"
-
 
 class VirtualTableRefusal(str):
     """The refusal for a virtual table. Reading one runs its producer flow or its query, which may hold any step, so
@@ -113,8 +112,6 @@ def run(
     """Run the FlowFrame ``code`` for ``user_id`` and read at most ``rows`` (at most :data:`MAX_ROWS`) of the frame
     its last assignment binds; with ``plan``, of the plan it builds from that frame and its schema. ``wall`` is a
     shorter clock for this call, never a longer one than :data:`WALL_SECONDS`."""
-    if sharing.sharing_enabled():
-        return SandboxResult(refusal=_ON_A_SERVER)
     started = time.monotonic()
     limit = WALL_SECONDS if wall is None else min(wall, WALL_SECONDS)
     code = code_build.ensure_import(code)
@@ -139,7 +136,7 @@ def run(
         if built.kind == "error":
             return SandboxResult(error=built.error, line=built.line)
         return SandboxResult(refusal=built.error, line=built.line)
-    refusal = _payload_refusal(built.flowfile_data.get("nodes") or [])
+    refusal = _payload_refusal(built.flowfile_data.get("nodes") or [], user_id)
     if refusal is not None:
         return SandboxResult(refusal=refusal, virtual=isinstance(refusal, VirtualTableRefusal))
     node_id = next((node_id for node_id, bound in built.names.items() if bound == name), None)
@@ -152,7 +149,7 @@ def run(
             payload, kept = output.attach(payload, node_id)
         except (ValueError, code_build.CodeBuildRefusal) as exc:
             return SandboxResult(refusal=str(exc))
-        if refusal := _payload_refusal(payload["nodes"]):
+        if refusal := _payload_refusal(payload["nodes"], user_id):
             return SandboxResult(refusal=refusal, virtual=isinstance(refusal, VirtualTableRefusal))
     result = _run_graph(payload, node_id, user_id, min(max(rows, 0), MAX_ROWS), started, plan, limit)
     return replace(result, node_id=node_id, flowfile_data=kept)
@@ -167,8 +164,8 @@ def _last_assigned_name(code: str) -> str | None:
     return None
 
 
-def _payload_refusal(nodes: list[dict[str, Any]]) -> str | None:
-    """Why the built nodes may not run in the sandbox, or ``None``."""
+def _payload_refusal(nodes: list[dict[str, Any]], user_id: int | None = None) -> str | None:
+    """Why the built nodes may not run in the sandbox for ``user_id``, or ``None``."""
     if len(nodes) > MAX_NODES:
         return f"The code builds {len(nodes)} nodes; the sandbox runs at most {MAX_NODES}"
     for node in nodes:
@@ -184,17 +181,20 @@ def _payload_refusal(nodes: list[dict[str, Any]]) -> str | None:
                 return f"`{path}` is not a local file; the sandbox reads local files only"
             return "The read names no file; the sandbox reads local files only"
         if node_type == "catalog_reader":
-            refusal = _catalog_refusal(settings)
+            refusal = _catalog_refusal(settings, user_id)
             if refusal is not None:
                 return refusal
     return None
 
 
-def _catalog_refusal(settings: dict[str, Any]) -> str | None:
-    """Why a catalog read may not run in the sandbox: it is not a table of this catalog read as it is now."""
+def _catalog_refusal(settings: dict[str, Any], user_id: int | None) -> str | None:
+    """Why a catalog read may not run in the sandbox: it is not a table of this catalog read as it is now, or not
+    one ``user_id`` may use, which is worded like a table that does not exist."""
     try:
-        # The save format keeps a node's ids beside its settings, not in them.
-        reader = input_schema.NodeCatalogReader.model_validate({"flow_id": 0, "node_id": 0, **settings})
+        # The save format keeps a node's ids and its person beside its settings, not in them.
+        reader = input_schema.NodeCatalogReader.model_validate(
+            {**settings, "flow_id": 0, "node_id": 0, "user_id": user_id}
+        )
     except ValidationError as exc:
         return f"A catalog read cannot be read ({exc.error_count()} errors)"
     if reader.source != "local" or reader.sql_query or reader.cdc_mode != "off":

@@ -220,7 +220,7 @@ class AgentSession(BaseModel):
     plan_markdown: str | None = None
     plan_steps: list[str] = Field(default_factory=list)
     plan_completed_ops: list[CompletedOpEntry] = Field(default_factory=list)
-    # The catalog tables the run may add (``context.catalog.agent_menu``), built per request where sharing is off.
+    # The catalog tables the run may add (``context.catalog.agent_menu``), built per request as the person reads them.
     catalog_menu: str | None = None
     catalog_offered: list[dict[str, Any]] = Field(default_factory=list)
     catalog_table_ids: list[int] = Field(default_factory=list)

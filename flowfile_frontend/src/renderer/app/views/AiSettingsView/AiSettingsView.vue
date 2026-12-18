@@ -47,10 +47,43 @@
           </div>
         </template>
 
+        <template v-else-if="aiSettings.notAllowed">
+          <div class="card mb-3">
+            <div class="card-content">
+              <div class="info-box" data-testid="ai-not-allowed">
+                <i class="fa-solid fa-circle-info"></i>
+                <div class="info-body">
+                  <p><strong>AI is not open to you on this server</strong></p>
+                  <p>An administrator has not given you access to AI on this server.</p>
+                </div>
+              </div>
+              <div v-if="ownKeys.length" class="own-keys" data-testid="ai-not-allowed-keys">
+                <p>Keys you saved earlier stay stored until you remove them.</p>
+                <div v-for="provider in ownKeys" :key="provider.provider" class="own-key">
+                  <span>{{ provider.provider }}</span>
+                  <el-button
+                    size="small"
+                    :loading="removingKey === provider.provider"
+                    :data-testid="`ai-not-allowed-remove-${provider.provider}`"
+                    @click="removeOwnKey(provider.provider)"
+                  >
+                    Remove key
+                  </el-button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <HistoryTab />
+        </template>
+
         <template v-else>
           <ProvidersPanel v-if="activeTab === 'providers'" />
           <AssistantPanel v-else-if="activeTab === 'assistant'" @navigate="handleTabClick" />
           <HistoryTab v-else-if="activeTab === 'history'" />
+          <ServerPanel
+            v-else-if="activeTab === 'server' && showsServer"
+            @navigate="handleTabClick"
+          />
         </template>
       </div>
     </div>
@@ -64,11 +97,12 @@ import { ElButton, ElMessage } from "element-plus";
 import SettingsTabBar from "../../components/settings/SettingsTabBar.vue";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAuthStore } from "../../stores/auth-store";
-import authService from "../../services/auth.service";
 import AssistantPanel from "./AssistantPanel.vue";
 import HistoryTab from "./HistoryTab.vue";
 import ProvidersPanel from "./ProvidersPanel.vue";
-import { AI_DISABLED_DETAIL, setAiFeatureFlag } from "./api";
+import ServerPanel from "./ServerPanel.vue";
+import { AI_DISABLED_DETAIL, deleteAiProvider, setAiFeatureFlag } from "./api";
+import { LOCAL_PROVIDER_ID } from "./localModelApi";
 import { AI_SETTINGS_TAB_ALIASES, AI_SETTINGS_TAB_KEYS, aiSettingsTabs } from "./aiSettingsTabs";
 import type { AiSettingsTabKey } from "./aiSettingsTabs";
 
@@ -80,20 +114,37 @@ const authStore = useAuthStore();
 const isAdmin = computed(() => authStore.isAdmin);
 const isEnablingFlag = ref(false);
 
-// History shows on a desktop, where core writes the records it lists.
-const shown = (key: AiSettingsTabKey): boolean =>
-  key !== "history" || authService.isInDesktopMode();
+// A person the policy leaves out may still remove the keys they saved before.
+const ownKeys = computed(() =>
+  aiSettings.providers.filter((p) => p.provider !== LOCAL_PROVIDER_ID && p.credential !== null),
+);
+const removingKey = ref<string | null>(null);
+const removeOwnKey = async (provider: string): Promise<void> => {
+  removingKey.value = provider;
+  try {
+    await deleteAiProvider(provider);
+    await aiSettings.loadProviders();
+  } catch {
+    ElMessage.error(`Could not remove the ${provider} key`);
+  } finally {
+    removingKey.value = null;
+  }
+};
 
-const tabs = aiSettingsTabs
-  .filter((t) => shown(t.key))
-  .map((t) => ({ key: t.key, label: t.label, icon: t.icon }));
+// The Server tab is an administrator's, on a server with several users.
+const showsServer = computed(() => isAdmin.value && aiSettings.policy?.applies === true);
+const tabs = computed(() =>
+  aiSettingsTabs
+    .filter((t) => t.key !== "server" || showsServer.value)
+    .map((t) => ({ key: t.key, label: t.label, icon: t.icon })),
+);
 
 const isTabKey = (value: unknown): value is AiSettingsTabKey =>
   typeof value === "string" && (AI_SETTINGS_TAB_KEYS as ReadonlyArray<string>).includes(value);
 
 // Accepts current keys plus retired aliases (``local`` → providers).
 const resolveTab = (value: unknown): AiSettingsTabKey | null => {
-  if (isTabKey(value)) return shown(value) ? value : null;
+  if (isTabKey(value)) return value;
   if (typeof value === "string" && value in AI_SETTINGS_TAB_ALIASES) {
     return AI_SETTINGS_TAB_ALIASES[value];
   }
@@ -154,6 +205,17 @@ const handleEnableFlag = async () => {
 <style src="./aiSettingsShared.css"></style>
 
 <style scoped>
+.own-keys {
+  margin-top: var(--spacing-3);
+}
+
+.own-key {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  margin-top: var(--spacing-2);
+}
+
 .ai-settings-view {
   display: flex;
   flex-direction: column;

@@ -44,9 +44,14 @@ def send_data_allowed() -> bool:
 
     The one gate every AI route that sends data asks; each user may still turn it off for
     themselves. Reads ``FLOWFILE_AI_SEND_DATA`` on every call: unset or empty means allowed,
-    ``0``/``false``/``no``/``off`` turns it off. Names and types are not data values.
+    ``0``/``false``/``no``/``off`` turns it off. Where sharing is on the server's AI policy may turn
+    it off too (``ai/policy.py::sends_values``). Names and types are not data values.
     """
-    return os.environ.get(SEND_DATA_ENV_VAR, "").strip().lower() not in ("0", "false", "no", "off")
+    if os.environ.get(SEND_DATA_ENV_VAR, "").strip().lower() in ("0", "false", "no", "off"):
+        return False
+    from flowfile_core.ai import policy
+
+    return policy.sends_values()
 
 
 def is_ai_enabled() -> bool:

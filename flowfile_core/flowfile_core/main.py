@@ -35,6 +35,7 @@ from flowfile_core import telemetry as core_telemetry
 from flowfile_core.ai import record as ai_record
 from flowfile_core.ai import router as ai_router
 from flowfile_core.ai.admin_routes import router as ai_admin_router
+from flowfile_core.ai.policy_routes import router as ai_policy_router
 from flowfile_core.ai.record_routes import router as ai_record_router
 from flowfile_core.artifacts import router as artifacts_router
 from flowfile_core.assistant.build_routes import router as assistant_build_router
@@ -315,6 +316,7 @@ install_notebook_runner()
 app.include_router(telemetry_router)
 app.include_router(ai_router, prefix="/ai", tags=["ai"])
 app.include_router(ai_record_router, prefix="/ai", tags=["ai"])
+app.include_router(ai_policy_router, prefix="/ai", tags=["ai"])
 app.include_router(assistant_router, prefix="/ai/assistant", tags=["ai"])
 app.include_router(assistant_build_router, prefix="/ai/assistant", tags=["ai"])
 app.include_router(assistant_knowledge_router, prefix="/ai/assistant", tags=["ai"])

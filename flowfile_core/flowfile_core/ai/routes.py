@@ -33,32 +33,36 @@ from flowfile_core.ai.lineage_routes import router as lineage_router
 from flowfile_core.ai.local_model_routes import router as local_model_router
 from flowfile_core.ai.node_codegen_routes import router as node_codegen_router
 from flowfile_core.ai.node_designer_routes import router as node_designer_router
+from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.run_failure_routes import router as run_failure_router
 from flowfile_core.ai.semantic_routes import router as semantic_router
 from flowfile_core.ai.suggest_next_node_routes import router as suggest_next_node_router
 from flowfile_core.auth.jwt import get_current_active_user
 
 router = APIRouter(dependencies=[Depends(require_ai_enabled)])
+# Every place that asks a model is held to who may use AI here; byok holds its own routes (a key's delete stays open).
+_places = APIRouter(dependencies=[Depends(require_ai_allowed)])
 router.include_router(byok_router)
-router.include_router(chat_router)
-router.include_router(run_failure_router)
-router.include_router(autocomplete_router)
-router.include_router(cron_router)
-router.include_router(docgen_router)
-router.include_router(diff_router)
-router.include_router(suggest_next_node_router)
-router.include_router(inline_action_router)
-router.include_router(lineage_router)
-router.include_router(command_palette_router)
-router.include_router(agent_router)
-router.include_router(intent_router)
-router.include_router(local_model_router)
-router.include_router(generate_router)
-router.include_router(node_codegen_router)
-router.include_router(node_designer_router)
-router.include_router(chart_router)
-router.include_router(dashboard_router)
-router.include_router(semantic_router)
+_places.include_router(chat_router)
+_places.include_router(run_failure_router)
+_places.include_router(autocomplete_router)
+_places.include_router(cron_router)
+_places.include_router(docgen_router)
+_places.include_router(diff_router)
+_places.include_router(suggest_next_node_router)
+_places.include_router(inline_action_router)
+_places.include_router(lineage_router)
+_places.include_router(command_palette_router)
+_places.include_router(agent_router)
+_places.include_router(intent_router)
+_places.include_router(local_model_router)
+_places.include_router(generate_router)
+_places.include_router(node_codegen_router)
+_places.include_router(node_designer_router)
+_places.include_router(chart_router)
+_places.include_router(dashboard_router)
+_places.include_router(semantic_router)
+router.include_router(_places)
 
 
 @router.get("/data_policy", tags=["ai"])

@@ -13,10 +13,9 @@ When the request says no flow is open, a sure ``build`` returns ``"agent"``
 (``kind`` stays ``build``, with ``follow`` when the model read it as building
 what the conversation described, always for the regex fast path's bare
 confirmation), so the browser opens a new draft flow and runs the staged agent
-there; where sharing is on it stays ``"chat"``. ``"ask"``
-(a question the data answers, ``follow`` when it changes the data answer just
-given or only makes sense with the conversation just before it) is answered as
-``"chat"`` where sharing is on. The model is
+there. ``"ask"`` is a question the data answers, with ``follow`` when it changes
+the data answer just given or only makes sense with the conversation just before
+it. Both hold in every mode. The model is
 told whether a flow is open and how many tables are in context and, when the
 request says (``steps_addable``), whether steps can be added to that flow there,
 nothing else.
@@ -95,7 +94,6 @@ from flowfile_core.ai.intent_router import (
 from flowfile_core.ai.place_record import write_after
 from flowfile_core.ai.providers import Message
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db
 
 logger = logging.getLogger(__name__)
@@ -264,7 +262,7 @@ async def route_message(
         has_flow=body.has_flow,
         sources_in_context=body.sources_in_context,
         files_in_context=body.files_in_context,
-        flow_output_available=body.flow_output_available and not sharing_enabled(),
+        flow_output_available=body.flow_output_available,
         page_name=page.name,
         page_kinds=page_kinds,
         selected_nodes=body.selected_nodes,
@@ -272,8 +270,7 @@ async def route_message(
         timeout=time_limit(provider),
     )
     latency_ms = max(0, now_ms() - started_at)
-    # the ask routes and the agent's catalog menu are desktop-only (where sharing is off)
-    verdict = verdict_for(classification, has_flow=body.has_flow, may_ask=not sharing_enabled())
+    verdict = verdict_for(classification, has_flow=body.has_flow)
     follow = (verdict == "ask" or (verdict == "agent" and body.has_flow is False)) and classification.follow
     profile = verdict == "ask" and classification.profile
     catalog = is_catalog_question(classification)

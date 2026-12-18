@@ -83,7 +83,7 @@ def _resolve_scan_mode(source: str, *, glob: bool = True) -> Literal["single_fil
     if input_schema.keep_paths_as_written.get():
         # In a notebook kernel the folder is probed on the user's machine, by core; a Windows one may end in "\".
         return "directory" if source.endswith("\\") or _metadata.is_directory(source) else "single_file"
-    return "directory" if Path(source).expanduser().is_dir() else "single_file"
+    return "directory" if _metadata.local_is_directory(source, user_id=get_current_user_id()) else "single_file"
 
 
 def _refuse_cloud_sources(source: Any, file_type: str) -> None:

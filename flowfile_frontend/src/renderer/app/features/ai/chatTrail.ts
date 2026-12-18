@@ -145,11 +145,6 @@ export const PROMOTED_VARIANT_NAMES: Record<string, string> = {
 export const NODE_OFFER_TEXT = "This sounds like a new custom node. Do you want to build it?";
 export const NODE_OFFER_LINE = "I asked whether to build this as a custom node.";
 
-/** Whether a send the router is otherwise not asked about is asked for a custom node alone: the
- * message names a node, or it follows the app's offer to build one that is still unanswered, so a
- * typed yes builds it. Every other part of that answer is left unread. */
-export const asksRouterForNode = (text: string, previous: ChatMessage | undefined): boolean =>
-  /\bnodes?\b/i.test(text) || (previous?.nodeOffer !== undefined && !previous.nodeOfferDone);
 // The marks some modes put before the person's words in the trail.
 export const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
 // The lines the app writes in the person's place when a staged change is accepted or rejected.

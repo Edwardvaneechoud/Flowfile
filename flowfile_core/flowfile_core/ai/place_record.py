@@ -5,7 +5,7 @@ writes through these.
 charts, dashboards and the semantic AI), :func:`open_record` writes and starts it on a session of its own (the agent,
 Simple build), and :func:`close_record` or :func:`fail_record` ends it. :func:`write_after` is for the quick helpers:
 the answer carries the record's id at once and the row is written once the answer has gone. Every write is logged
-when it fails and never raised. Where sharing is on no record is written, so a place gets ``None`` and sends no id.
+when it fails and never raised; a place then gets ``None`` and sends no id.
 The id the browser gets (``record_id``) is the row's uuid.
 """
 
@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from flowfile_core.ai import record
 from flowfile_core.ai.providers.base import Provider
-from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.database.connection import get_db_context
 
 logger = logging.getLogger(__name__)
@@ -52,7 +51,7 @@ def write_record(
     flow_id: int | None = None,
 ) -> Opened | None:
     """A queued record of ``kind``, written on ``db``; ``model`` when the provider's own does not name it. ``None``
-    where sharing is on, or when it could not be written (logged, and ``db`` rolled back)."""
+    when it could not be written (logged, and ``db`` rolled back)."""
     name, own_model = _names(provider)
     try:
         row = record.create(
@@ -78,7 +77,7 @@ def open_record(
     flow: Any = None,
 ) -> Opened | None:
     """A running record of ``kind``, on a session of its own; with ``flow``, its request keeps the flow's name as the
-    Designer's tab shows it (:func:`flow_name`). ``None`` where sharing is on or when it could not be written."""
+    Designer's tab shows it (:func:`flow_name`). ``None`` when it could not be written."""
     try:
         if flow is not None:
             request = {**request, "flow_name": flow_name(flow)}
@@ -190,9 +189,7 @@ def write_after(
     flow_id: int | None = None,
 ) -> str | None:
     """The id of a record written once the answer has gone: finished with ``outcome``, or failed with ``failed``
-    (error code, message). ``None``, and nothing written, where sharing is on."""
-    if sharing_enabled():
-        return None
+    (error code, message)."""
     record_uuid = str(uuid.uuid4())
     background.add_task(
         _write,

@@ -28,20 +28,18 @@ Nothing the model writes executes. The reply passes Simple build's pre-scan (``c
 groups, which a proposed change cannot carry) before the notebook's exec-free interpreter sees it, and
 :func:`prepare` refuses, with :class:`FallBack`, a canvas holding a node the code path may not touch (the node
 policy's one-call rule, :func:`~flowfile_core.ai.node_policy.refused_by_one_call`) or a cell the pre-scan refuses;
-the caller then takes the staged agent instead and says why. Where sharing is on, no cell that reaches the runner
-holds a catalog lookup, as in Simple build. Where sharing is off, the cells may hold the canvas's own catalog reads
-and the offered ones (below) and the runner makes their lookups, which that catalog, having no grants, checks none
-of. This path, like ``POST /ai/generate``, runs outside the notebook's ``require_notebook_sync`` gate. The pre-scan
+the caller then takes the staged agent instead and says why. The cells may hold the canvas's own catalog reads and
+the offered ones (below); the runner makes their lookups as the person, so a table that is not theirs to use is not
+read. The pre-scan
 lets file reads through: the interpreter opens a file the script names to learn its columns only when the person may
 read it, by the workspace check a read node makes (``flowfile_frame.native._canvas_probe``).
 
-Where sharing is off (read at the time of the call) a canvas may hold Read from Catalog steps: that catalog has no
-grants, so the lookup a reader cell makes skips none. Such a canvas is taken only when every table its readers read is
+A canvas may hold Read from Catalog steps. Such a canvas is taken only when every table its readers read is
 a table of this catalog (physical or virtual) of which the semantic model keeps nothing from AI, and that can be told
 (:func:`_catalog_reads_refusal`); a masked name in the prompt could otherwise come back into a node through the
 rewritten script. The reply may carry a catalog read only as the canvas has it or as one of the calls the message
 offers, argument for argument (:func:`check_catalog_reads`). The offered calls are the session's catalog tables
-(``session.catalog_offered``, built where sharing is off, none of which keeps anything from AI), each a plain
+(``session.catalog_offered``, tables the person may read, none of which keeps anything from AI), each a plain
 ``ff.read_catalog_table(<name>, namespace_full_name=<schema>)`` under ``## Catalog tables you may read``
 (:func:`offered_reads`), left out when the canvas and the list together pass the length budget. A staged change never
 changes a Read from Catalog step of the canvas, and adds one only for an offered table, read plainly (no version,
@@ -169,7 +167,7 @@ class Prepared:
     """The canvas as the one-call path sees it: the rendering's fingerprint, its imports and node cells, the cells'
     canvas nodes, the live save-format nodes and the prompt block (empty on an empty canvas). ``menu`` is the
     message's section of the catalog tables the run may read and ``offered`` each listed call's statement key with its
-    table's id; both empty where sharing is on or nothing was offered."""
+    table's id; both empty when nothing was offered."""
 
     fingerprint: str
     imports: str
@@ -404,7 +402,7 @@ def prepare(flow: Any, session: sessions.AgentSession) -> Prepared:
     if len(prepared.block) > code_build.CONTEXT_CHAR_BUDGET:
         raise FallBack(TOO_LONG)
     prepared.selected = selected_steps(prepared, session.selected_node_ids, flow)
-    # the offered tables go only where sharing is off, and only while the canvas still fits the budget with them
+    # the offered tables go only while the canvas still fits the budget with them
     if session.catalog_offered and not node_policy.refused_by_one_call("catalog_reader"):
         menu, offered = offered_reads(session.catalog_offered, include_samples=True)
         if len(prepared.block) + len(menu) <= code_build.CONTEXT_CHAR_BUDGET:

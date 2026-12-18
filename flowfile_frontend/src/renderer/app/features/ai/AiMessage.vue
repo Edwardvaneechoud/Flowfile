@@ -17,7 +17,6 @@ import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
 import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
-import authService from "../../services/auth.service";
 import { MAX_AI_SOURCES, tableIdsQuery } from "../../views/DashboardsView/aiSourceScope";
 import {
   flowPageLocation,
@@ -139,7 +138,6 @@ const catalogRows = computed<CatalogTableRow[]>(() => {
   const full = row.files.length + row.table_ids.length >= ASK_MAX_SOURCES;
   return catalogTables(props.message.sent, row.table_ids, full);
 });
-const canAddTables = computed(() => authService.isInDesktopMode());
 const addTable = (table: CatalogTableRow): void => {
   if (table.state !== "add") return;
   askStore.addTable({ key: `picked:table:${table.id}`, id: table.id, label: table.name });
@@ -440,7 +438,6 @@ const timeTooltip = computed<string>(() => {
               >{{ table.label }}{{ table.virtual ? " (virtual)" : "" }}</span
             >
             <button
-              v-if="canAddTables"
               type="button"
               class="ai-message__table-btn"
               :disabled="table.state !== 'add'"
