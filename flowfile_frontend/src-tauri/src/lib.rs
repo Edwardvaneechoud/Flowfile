@@ -4,6 +4,7 @@ mod env;
 mod menu;
 mod oauth;
 mod popout;
+mod popout_geometry;
 mod sidecar;
 mod state;
 mod webview2_drop;
@@ -67,6 +68,8 @@ pub fn run() {
             commands::rekey_popout_window,
             commands::popout_window_ready,
             commands::post_to_popout_window,
+            commands::set_popout_always_on_top,
+            commands::post_to_main_window,
         ])
         .menu(menu::build)
         .on_menu_event(|app, event| menu::on_menu_event(app, event.id().as_ref()))

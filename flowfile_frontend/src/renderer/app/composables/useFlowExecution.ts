@@ -3,6 +3,7 @@ import {
   shallowRef,
   shallowReactive,
   computed,
+  getCurrentInstance,
   onUnmounted,
   Ref,
   markRaw,
@@ -864,9 +865,12 @@ export function useFlowExecution(
     }
   };
 
-  onUnmounted(() => {
-    if (!options.persistPolling) stopPolling();
-  });
+  // Made outside a component (the assistant host's), it has nothing to unmount with.
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      if (!options.persistPolling) stopPolling();
+    });
+  }
 
   return {
     // State

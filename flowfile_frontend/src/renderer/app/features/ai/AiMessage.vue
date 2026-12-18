@@ -10,18 +10,14 @@
 // indicator alongside the rendered markdown.
 
 import { computed } from "vue";
-import { useRouter } from "vue-router";
 
-import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
 import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
-import { MAX_AI_SOURCES, tableIdsQuery } from "../../views/DashboardsView/aiSourceScope";
-import {
-  flowPageLocation,
-  tablePageLocation,
-} from "../../views/CatalogView/semantic/semanticFormat";
+import { MAX_AI_SOURCES } from "../../views/DashboardsView/aiSourceScope";
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
+import { assistantHost } from "../assistant/host";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import {
@@ -51,8 +47,8 @@ const emit = defineEmits<{
 
 const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
-const aiDashboardStore = useAiDashboardStore();
-const router = useRouter();
+const aiSettings = useAiSettingsStore();
+const host = assistantHost();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -135,33 +131,31 @@ const addTable = (table: CatalogTableRow): void => {
   askStore.addTable({ key: `picked:table:${table.id}`, id: table.id, label: table.name });
 };
 const openTable = (table: CatalogTableRow): void => {
-  void router.push(tablePageLocation(table.id));
+  void host.run({ type: "openCatalogTable", tableId: table.id });
 };
 // The registered flows a catalog reply named, each with Open.
 const flowRows = computed<CatalogFlowRow[]>(() =>
   settled.value ? catalogFlows(props.message.sent) : [],
 );
 const openCatalogFlow = (flow: CatalogFlowRow): void => {
-  void router.push(flowPageLocation(flow.id));
+  void host.run({ type: "openCatalogFlow", registrationId: flow.id });
 };
 
 // Under a reply to a message that asked for a dashboard, where the AI dashboard builder is offered.
 const canBuildDashboard = computed(
-  () => settled.value && props.message.dashboardReply === true && aiDashboardStore.available,
+  () => settled.value && props.message.dashboardReply === true && aiSettings.aiUsable,
 );
 // The builder opens on the row's tables, the reply's and the conversation's; the prompt goes in
 // memory (the drafted prompt from the reply when present, else the person's message).
 const buildDashboard = (): void => {
   const prompt = dashboardPrompt(props.message.content, aiStore.questionOf(props.message.id));
-  aiDashboardStore.handQuestion(prompt);
-  const tables = dashboardTables(
+  const tableIds = dashboardTables(
     props.message.sent,
     aiStore.chatSources.table_ids,
     MAX_AI_SOURCES,
     aiStore.tablesOf(props.message.id),
   );
-  const query = tables.length > 0 ? { ai: "1", tables: tableIdsQuery(tables) } : { ai: "1" };
-  void router.push({ name: "dashboard-new", query });
+  void host.run({ type: "buildDashboard", question: prompt, tableIds });
 };
 // Streaming caret only renders once content has started arriving; the
 // pre-content "thinking" state shows the dots animation instead.

@@ -33,9 +33,8 @@ import {
   type CommandPaletteResponse,
 } from "../api/ai.api";
 import { aiFailure } from "../features/ai/frame/aiError";
-import { useAiDiffStore } from "./ai-diff-store";
+import { deliverToAssistant } from "../features/assistant/assistantDelivery";
 import { useAiSettingsStore } from "./ai-settings-store";
-import { useEditorStore } from "./editor-store";
 
 export interface SubmitOptions {
   prompt: string;
@@ -171,12 +170,8 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
 
     // Success path: hand the staged diff to the diff store and close
     // the palette.
-    const diffStore = useAiDiffStore();
-    diffStore.setCurrentDiff(response.diff);
-
-    // Open the AI drawer so the user sees the diff panel.
-    const editorStore = useEditorStore();
-    editorStore.openAiDrawer?.();
+    // Shown in the assistant's change box, which comes forward for it.
+    void deliverToAssistant({ kind: "stageDiff", diff: response.diff });
 
     // Drop the rationale + refused list now that the diff has been
     // handed off; the diff panel renders both from the diff itself.

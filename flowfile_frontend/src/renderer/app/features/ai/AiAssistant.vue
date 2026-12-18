@@ -3,42 +3,33 @@
 
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { useRoute, useRouter } from "vue-router";
 import { useAiAgentStore, type AgentEvent } from "../../stores/ai-agent-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
-import { useDrawerStore } from "../../stores/drawer-store";
-import { useEditorStore } from "../../stores/editor-store";
-import { useFlowStore } from "../../stores/flow-store";
-import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
-import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
-import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
-import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiDiffPanel from "./AiDiffPanel.vue";
 import AiMessage from "./AiMessage.vue";
 import AiMentionAutocomplete from "./AiMentionAutocomplete.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import { useAssistantModes } from "./assistantModes";
 import { runProgress } from "./agentProgress";
 import { chatTimeline, type TimelineItem } from "./chatTimeline";
+import { isAssistantMoving } from "../assistant/assistantBusy";
+import { assistantHost } from "../assistant/host";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
 
 const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
-const flowStore = useFlowStore();
-const flowSync = useFlowSyncStore();
 const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
-const drawerStore = useDrawerStore();
-const editorStore = useEditorStore();
-const route = useRoute();
-const router = useRouter();
+const host = assistantHost();
+const context = host.context;
 
 type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
@@ -51,20 +42,6 @@ const profile = (source: ProfileSource): void => {
   void aiStore.profileFromChat(source);
 };
 
-// Model popover anchored to the gear button in the header: a quick
-// switcher for the device-wide provider / model (the same value
-// Settings → AI → Assistant edits) plus a link to the full page. Agent
-// behaviour lives on that page, not here. Closed by default; opens on
-// gear click, closes on outside click or Esc.
-const settingsOpen = ref(false);
-const settingsAnchorRef = ref<HTMLElement | null>(null);
-
-// Info popover — shows AI use cases / tips. Mutually exclusive with
-// the settings popover (opening one closes the other). Same dismiss
-// rules: outside-click + Esc.
-const infoOpen = ref(false);
-const infoAnchorRef = ref<HTMLElement | null>(null);
-
 const composerText = ref("");
 const composerTextarea = ref<HTMLTextAreaElement | null>(null);
 const messageContainerRef = ref<HTMLElement | null>(null);
@@ -72,31 +49,13 @@ const messageContainerRef = ref<HTMLElement | null>(null);
 // router's 503 "AI features are disabled" contract.
 const isDisabledByFlag = computed(() => aiSettings.aiDisabled);
 
-// `@`-mention autocomplete. Source the candidate node list from the
-// live VueFlow graph (populated once the Designer has shown a flow). When
-// the instance isn't ready yet, surface only the bare kinds
-// (`@flow`, `@selection`).
-const mention = useMentionAutocomplete(composerTextarea, composerText, () => {
-  const instance = flowStore.vueFlowInstance;
-  if (!instance || aiStore.contextFlowId === null) return [];
-  const liveNodes = instance.getNodes?.value ?? [];
-  type LiveNode = { id: string; data?: { id?: number | string; label?: string | null } };
-  return (liveNodes as LiveNode[]).map((node) => ({
-    id: node.data?.id ?? node.id,
-    name: node.data?.label ?? null,
-  }));
-});
-
-// User-facing provider label: the wire id stays "local"; users see "On-device AI".
-const providerLabel = (id: string): string =>
-  id === LOCAL_PROVIDER_ID ? LOCAL_PROVIDER_LABEL : id;
-
-// Model picker source: the same list Settings → AI and ⌘K offer.
-const availableModels = computed<string[]>(() =>
-  aiSettings.modelsForProvider(aiSettings.selectedProvider),
+// `@`-mention autocomplete over the canvas's nodes (none before the Designer has shown a flow, when
+// only the bare kinds `@flow` and `@selection` are offered).
+const mention = useMentionAutocomplete(composerTextarea, composerText, () =>
+  aiStore.contextFlowId === null
+    ? []
+    : context.nodes.map((node) => ({ id: node.id, name: node.label })),
 );
-
-const showModelPicker = computed(() => availableModels.value.length >= 1);
 
 const isAgentRunning = computed(
   () => agentStore.status === "running" || agentStore.status === "paused_drift",
@@ -144,6 +103,7 @@ const uploading = computed(() => askStore.uploading > 0);
 
 const canSend = computed(
   () =>
+    !isAssistantMoving() &&
     !aiStore.isStreaming &&
     !isAgentRunning.value &&
     !uploading.value &&
@@ -276,10 +236,9 @@ watch(
 
 watch(
   () => [
-    flowStore.flowId,
-    route.fullPath,
-    flowSync.closeCount,
-    flowSync.rekeyedTo,
+    context.flowId,
+    context.routePath,
+    context.closedFlows,
     agentStore.runFlowId,
     agentStore.status,
     diffStore.currentDiff?.diff_id,
@@ -295,30 +254,14 @@ onMounted(async () => {
   void aiStore.refreshOpenFlows();
   // Another part of the page may already be loading them.
   if (!aiSettings.providersLoading) await aiSettings.loadProviders();
-  // Outside-click + Esc dismiss for the settings popover. The handlers
-  // early-out when ``settingsOpen`` is false so they're cheap when idle.
-  document.addEventListener("click", handleDocumentClick);
-  document.addEventListener("keydown", handleDocumentKeydown);
 });
 
 onBeforeUnmount(() => {
   messageContainerRef.value?.removeEventListener("scroll", onMessagesScroll);
   stopObservingTrail();
-  document.removeEventListener("click", handleDocumentClick);
-  document.removeEventListener("keydown", handleDocumentKeydown);
 });
 
-const handleProviderChange = (event: Event): void => {
-  const target = event.target as HTMLSelectElement;
-  aiSettings.setSelectedProvider(target.value);
-};
-
-const handleModelChange = (event: Event): void => {
-  const target = event.target as HTMLSelectElement;
-  aiSettings.setSelectedModel(target.value || null);
-};
-
-const isLocalSelected = computed(() => aiSettings.isLocalSelected);
+const { isLocalSelected, simpleBuild, liveBuild, modes } = useAssistantModes();
 
 // Apply a Simple-build result onto the canvas (inline "Add to canvas" button).
 const handleAddBuild = (messageId: number): void => {
@@ -490,48 +433,6 @@ const handleModeChange = (event: Event): void => {
   aiStore.setMode(target.value as AiMode);
 };
 
-// The menu, keyboard shortcut, help and send guard use the same available actions.
-interface ModeOption {
-  value: AiMode;
-  label: string;
-  hint: string;
-  disabled?: boolean;
-}
-
-const simpleBuild = computed(() => isLocalSelected.value || aiSettings.simpleBuildPreferred);
-const liveBuild = computed(
-  () => !simpleBuild.value && aiSettings.selectedAgentSurface === "agent_live",
-);
-const modes = computed<ModeOption[]>(() => {
-  const options: ModeOption[] = [];
-  if (!isLocalSelected.value) {
-    options.push({
-      value: "auto",
-      label: "Auto",
-      hint: "Ask a question or describe a change to review.",
-    });
-  }
-  options.push({
-    value: "chat",
-    label: "Ask",
-    hint: "Get an explanation or a data answer without changing the flow.",
-  });
-  const disabled = aiStore.contextFlowId === null;
-  options.push({
-    value: simpleBuild.value ? "simple" : "agent",
-    label: disabled ? "Build · open a flow" : liveBuild.value ? "Build · Live" : "Build",
-    hint: disabled
-      ? "Open a flow in the Designer and include it in the sources to use Build."
-      : simpleBuild.value
-        ? "Generate a whole flow, then choose whether to add it to the canvas."
-        : liveBuild.value
-          ? "Live applies changes to the canvas immediately, without review."
-          : "Describe the changes you want to review before applying them.",
-    disabled,
-  });
-  return options;
-});
-
 // A provider change must never turn a Simple build into a Live edit.
 watch(
   [isLocalSelected, simpleBuild],
@@ -562,53 +463,10 @@ const placeholder = computed(() => {
   return "Ask about Flowfile or your data…";
 });
 
-const toggleSettings = (): void => {
-  settingsOpen.value = !settingsOpen.value;
-  if (settingsOpen.value) infoOpen.value = false;
-};
-
-const toggleInfo = (): void => {
-  infoOpen.value = !infoOpen.value;
-  if (infoOpen.value) settingsOpen.value = false;
-};
-
-// Outside-click + Esc dismiss for both popovers. Each branch checks
-// containment against its own anchor wrapper so a click on the gear
-// button doesn't immediately close the settings popover it just opened.
-const handleDocumentClick = (event: MouseEvent): void => {
-  const target = event.target as Node | null;
-  if (target === null) return;
-  if (settingsOpen.value) {
-    const wrapper = settingsAnchorRef.value;
-    if (!wrapper || !wrapper.contains(target)) {
-      settingsOpen.value = false;
-    }
-  }
-  if (infoOpen.value) {
-    const wrapper = infoAnchorRef.value;
-    if (!wrapper || !wrapper.contains(target)) {
-      infoOpen.value = false;
-    }
-  }
-};
-
-const handleDocumentKeydown = (event: KeyboardEvent): void => {
-  if (event.key !== "Escape") return;
-  if (settingsOpen.value) settingsOpen.value = false;
-  if (infoOpen.value) infoOpen.value = false;
-};
-
 const handleAgentResumeDiscard = async (): Promise<void> => {
   const sid = agentStore.currentSessionId;
   if (!sid) return;
   await agentStore.resumeDiscard(sid);
-};
-
-const handleClear = (): void => {
-  aiStore.clearMessages();
-  // Wipe the agent event trail + persisted state so the conversation is
-  // genuinely empty after clicking Clear, from any page.
-  agentStore.clear();
 };
 
 // Empty-state suggestions for what is in view; a click fills the box, it does not send.
@@ -644,14 +502,6 @@ const handleSuggestionPick = (text: string): void => {
   void nextTick(() => {
     composerTextarea.value?.focus();
   });
-};
-
-// Navigate to Settings → AI (providers, assistant defaults, on-device AI).
-// Closes the popover first to avoid a flash of the open menu during the
-// route transition.
-const openAiSettings = (tab: AiSettingsTabKey): void => {
-  settingsOpen.value = false;
-  void router.push({ name: "ai", query: { tab } });
 };
 
 // Terminal-style ↑/↓ prompt-history recall. Reads from the persisted
@@ -730,14 +580,6 @@ const cycleMode = (): void => {
   const next = cycle[(idx + 1) % cycle.length];
   aiStore.setMode(next);
 };
-
-// Platform-aware modifier label for the keyboard hints. ⌘ on Mac, Ctrl
-// elsewhere. `event.metaKey` covers ⌘ on Mac and the Windows key on
-// other platforms; we also accept `ctrlKey` so the binding works for
-// the user community that habitually reaches for Ctrl regardless.
-const isMacPlatform =
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-const modKeyLabel = isMacPlatform ? "⌘" : "Ctrl";
 
 const handleComposerKeydown = (event: KeyboardEvent): void => {
   // Let the mention autocomplete intercept Up/Down/Enter/Tab/Escape
@@ -865,8 +707,7 @@ const runFlowName = (item: TimelineItem): string | null => {
 const runFlowOpen = (item: TimelineItem): boolean | null => aiStore.isFlowOpen(runFlowIdOf(item));
 
 const openFlow = async (flowId: number): Promise<void> => {
-  flowStore.setFlowId(flowId);
-  await router.push({ name: "designer" });
+  await host.run({ type: "openFlow", flowId });
 };
 
 // A run right after a question about the data that went to the agent works out its answer.
@@ -904,29 +745,17 @@ const runWithdrawn = (item: TimelineItem): boolean => {
 };
 
 // "Show the answer": the Data view opens on the step and fetches its rows, as its Fetch Data does.
-const { triggerNodeFetch } = useFlowExecution(
-  () => flowStore.flowId,
-  { interval: 2000, enabled: true },
-  { persistPolling: true },
-);
 const showAnswerStep = (nodeId: number): void => {
-  const flowId = flowStore.flowId;
-  if (editorStore.isRunning || aiStore.designerFlowId !== flowId) return;
+  const flowId = context.designerFlowId;
+  if (context.flowRunning || flowId === null) return;
   // an undo can take the step away again, and the fetch fails on a step that is gone
-  if (!flowStore.vueFlowInstance?.findNode?.(String(nodeId))) {
+  if (!context.nodes.some((node) => node.id === nodeId)) {
     ElMessage.info("That step is no longer in the flow.");
     return;
   }
-  drawerStore.selectNodeForPreview(nodeId);
-  triggerNodeFetch(nodeId, {
-    focusResultPanels: false,
-    onComplete: () => {
-      // read the rows again, unless the person moved the Data view to another step meanwhile
-      const stillShown =
-        drawerStore.previewNodeId === nodeId || editorStore.isPoppedOut("table", flowId);
-      if (flowStore.flowId === flowId && stillShown) drawerStore.setPreviewNode(nodeId);
-    },
-  }).catch((err: unknown) => console.warn("ai-assistant: the answer's step was not fetched", err));
+  host.run({ type: "showAnswerStep", flowId, nodeId }).catch((err: unknown) => {
+    ElMessage.info(err instanceof Error ? err.message : "The answer's step could not be shown.");
+  });
 };
 
 // Show the standalone thinking placeholder only when the agent is
@@ -944,194 +773,6 @@ const showStandaloneThinking = computed<boolean>(() => {
 
 <template>
   <div class="ai-assistant">
-    <header class="ai-assistant__header">
-      <!-- Info popover — surfaces use-case examples and keyboard tips.
-           Anchored to the circle-info button on the left of the
-           toolbar; mutually exclusive with the settings popover. -->
-      <div ref="infoAnchorRef" class="ai-assistant__info-wrapper">
-        <button
-          v-if="!isDisabledByFlag"
-          type="button"
-          class="ai-assistant__info-btn"
-          :class="{ 'is-open': infoOpen }"
-          aria-haspopup="dialog"
-          :aria-expanded="infoOpen"
-          aria-label="About the AI assistant"
-          title="About the AI assistant"
-          @click.stop="toggleInfo"
-        >
-          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-        </button>
-        <div
-          v-if="infoOpen"
-          class="ai-assistant__info-popover"
-          role="dialog"
-          aria-label="AI assistant use cases"
-        >
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">About</h4>
-            <p class="ai-assistant__info-paragraph">
-              Ask about your data and flow, or describe a change to review.
-            </p>
-          </div>
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">Modes</h4>
-            <ul class="ai-assistant__info-list">
-              <li v-for="mode in modes" :key="mode.value">
-                <strong>{{ mode.label }}</strong> — {{ mode.hint }}
-              </li>
-            </ul>
-            <p class="ai-assistant__info-note">
-              Choose how Build works in <strong>Settings → AI → Assistant</strong>.
-            </p>
-          </div>
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">On-device AI</h4>
-            <p class="ai-assistant__info-paragraph">
-              Runs on this computer. Good for questions, explanations and simple builds. No Agent,
-              and more wrong column names than a cloud model. For bigger flows, add a provider in
-              <strong>Settings → AI</strong>.
-            </p>
-          </div>
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">Mention with @</h4>
-            <ul class="ai-assistant__info-list">
-              <li><code>@flow</code>: the whole flow</li>
-              <li><code>@name</code> or <code>@id</code>: one node</li>
-            </ul>
-          </div>
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">Try asking</h4>
-            <ul class="ai-assistant__info-list">
-              <li>"Group by city, count unique customers"</li>
-              <li>"Filter to the last 30 days"</li>
-              <li>"Why is this filter dropping all rows?"</li>
-            </ul>
-          </div>
-          <div class="ai-assistant__info-section">
-            <h4 class="ai-assistant__info-heading">Tips</h4>
-            <ul class="ai-assistant__info-list">
-              <li><kbd>↑</kbd> recalls your last prompt.</li>
-              <li>
-                <kbd>{{ modKeyLabel }}</kbd> + <kbd>⇧</kbd> + <kbd>M</kbd> cycles available modes.
-              </li>
-              <li>Your conversation stays open across pages, flows and reloads.</li>
-              <li><strong>Clear</strong> empties the conversation; use it when you change task.</li>
-            </ul>
-          </div>
-        </div>
-      </div>
-      <!-- Quick provider / model switcher behind the gear button so the
-           header stays compact. It edits the same device-wide selection
-           as Settings → AI → Assistant; everything else (agent variant,
-           verification, on-device setup) lives on that page. The popover
-           anchors to the wrapper below and dismisses on outside click + Esc. -->
-      <div ref="settingsAnchorRef" class="ai-assistant__settings-wrapper">
-        <button
-          v-if="!isDisabledByFlag"
-          type="button"
-          class="ai-assistant__settings-btn"
-          :class="{ 'is-open': settingsOpen }"
-          :disabled="aiStore.isStreaming || isAgentRunning"
-          aria-haspopup="dialog"
-          :aria-expanded="settingsOpen"
-          aria-label="Model and AI settings"
-          title="Model and AI settings"
-          @click.stop="toggleSettings"
-        >
-          <i class="fa-solid fa-gear" aria-hidden="true"></i>
-        </button>
-        <div
-          v-if="settingsOpen"
-          class="ai-assistant__settings-popover"
-          role="dialog"
-          aria-label="Model and AI settings"
-        >
-          <div v-if="aiSettings.providers.length > 0" class="ai-assistant__settings-section">
-            <label class="ai-assistant__settings-label" for="ai-settings-provider">
-              Provider
-            </label>
-            <select
-              id="ai-settings-provider"
-              class="ai-assistant__select"
-              :value="aiSettings.selectedProvider ?? ''"
-              :disabled="aiStore.isStreaming || isAgentRunning"
-              @change="handleProviderChange"
-            >
-              <option value="" disabled>Pick a provider</option>
-              <option
-                v-for="provider in aiSettings.providers"
-                :key="provider.provider"
-                :value="provider.provider"
-                :disabled="provider.status === 'unconfigured' || provider.allowed === false"
-              >
-                {{ providerLabel(provider.provider) }}
-                <template v-if="provider.allowed === false"> (not allowed here)</template>
-                <template v-else-if="provider.status === 'env_fallback'"> (env)</template>
-                <template v-else-if="provider.status === 'server'"> (this server's)</template>
-                <template v-else-if="provider.status === 'unconfigured'">
-                  (not configured)
-                </template>
-              </option>
-            </select>
-          </div>
-          <div v-if="showModelPicker" class="ai-assistant__settings-section">
-            <label class="ai-assistant__settings-label" for="ai-settings-model">Model</label>
-            <select
-              id="ai-settings-model"
-              class="ai-assistant__select"
-              :value="aiSettings.selectedModel ?? ''"
-              :disabled="aiStore.isStreaming || isAgentRunning"
-              :title="aiSettings.selectedModel ?? 'Pick a model'"
-              @change="handleModelChange"
-            >
-              <option v-for="model in availableModels" :key="model" :value="model">
-                {{ model }}
-              </option>
-            </select>
-            <p v-if="isLocalSelected" class="ai-assistant__settings-hint">
-              Best for simple tasks; a cloud provider or Ollama does more.
-            </p>
-          </div>
-          <p class="ai-assistant__settings-hint">Used by every AI feature without its own model.</p>
-          <!-- Footer link: the full settings page — API keys, per-task
-               models, agent variant and verification, on-device AI. -->
-          <div class="ai-assistant__settings-footer">
-            <button
-              type="button"
-              class="ai-assistant__settings-link"
-              @click="openAiSettings('assistant')"
-            >
-              All AI settings
-              <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
-            </button>
-          </div>
-        </div>
-      </div>
-      <button
-        v-if="aiSettings.hasConfiguredProvider && !isDisabledByFlag"
-        type="button"
-        class="ai-assistant__clear"
-        aria-label="History"
-        title="History, on the AI page"
-        data-testid="chat-history"
-        @click="openAiSettings('history')"
-      >
-        <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
-      </button>
-      <button
-        v-if="aiStore.messages.length > 0 || trailEvents.length > 0"
-        type="button"
-        class="ai-assistant__clear"
-        :disabled="aiStore.isStreaming || isAgentRunning"
-        aria-label="Clear conversation"
-        title="Clear conversation"
-        @click="handleClear"
-      >
-        <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
-      </button>
-    </header>
-
     <div v-if="aiSettings.providersLoading && !isDisabledByFlag" class="ai-assistant__notice">
       Loading providers…
     </div>
@@ -1329,7 +970,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             :designer-flow-id="aiStore.designerFlowId"
             :flow-name="runFlowName(item)"
             :flow-open="runFlowOpen(item)"
-            :flow-running="editorStore.isRunning"
+            :flow-running="context.flowRunning"
             :can-ask-tables="canAskTables(idx)"
             @show-answer="showAnswerStep"
             @ask-tables="askTables(idx)"
@@ -1443,9 +1084,7 @@ const showStandaloneThinking = computed<boolean>(() => {
 </template>
 
 <style scoped>
-/* Positioned, so the header's pop-ups are placed and sized inside the chat (a floating panel clips). */
 .ai-assistant {
-  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1453,71 +1092,6 @@ const showStandaloneThinking = computed<boolean>(() => {
   padding: 10px;
   font-family: var(--font-family-base, system-ui);
   background-color: var(--color-background-primary, #ffffff);
-}
-
-/* Toolbar — the parent DraggableItem already provides the title/minimize
-   bar, so this row is purely a settings + clear toolbar. Right-aligned
-   icons that fade in on hover keep the chrome quiet. */
-.ai-assistant__header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  padding-bottom: 4px;
-  min-width: 0;
-}
-
-.ai-assistant__select {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 4px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border-primary, #e1e4e8);
-  font-size: 11px;
-  background-color: var(--color-background-primary, #ffffff);
-  color: var(--color-text-primary, #24292e);
-}
-
-.ai-assistant__select:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-/* Icon-only toolbar buttons (Clear, Settings). Transparent until hover
-   so the chrome doesn't compete with chat content. */
-.ai-assistant__clear {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background-color: transparent;
-  color: var(--color-text-tertiary, #a0aec0);
-  cursor: pointer;
-  transition:
-    background-color var(--transition-fast, 120ms ease),
-    border-color var(--transition-fast, 120ms ease),
-    color var(--transition-fast, 120ms ease);
-}
-
-.ai-assistant__clear:hover:enabled {
-  background-color: var(--color-background-secondary, #f8f9fa);
-  border-color: var(--color-border-primary, #e2e8f0);
-  color: var(--color-text-primary, #1a1a2e);
-}
-
-.ai-assistant__clear:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.ai-assistant__clear i {
-  font-size: var(--font-size-sm);
-  line-height: 1;
 }
 
 .ai-assistant__chat {
@@ -1543,11 +1117,6 @@ const showStandaloneThinking = computed<boolean>(() => {
   text-align: center;
   padding: 32px 8px 16px;
   gap: 10px;
-}
-
-.ai-assistant__clear.is-on {
-  border-color: var(--color-border-primary, #e2e8f0);
-  color: var(--color-text-primary, #1a1a2e);
 }
 
 .ai-assistant__empty-heading {
@@ -1830,250 +1399,6 @@ const showStandaloneThinking = computed<boolean>(() => {
 .ai-assistant__btn--danger {
   background-color: var(--color-danger, #c53030);
   color: var(--color-text-inverse, #ffffff);
-}
-
-/* Info popover (use cases + tips), placed against `.ai-assistant` like the settings popover. */
-.ai-assistant__info-wrapper {
-  flex-shrink: 0;
-}
-
-.ai-assistant__info-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background-color: transparent;
-  color: var(--color-text-tertiary, #a0aec0);
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  transition:
-    background-color var(--transition-fast, 120ms ease),
-    color var(--transition-fast, 120ms ease),
-    border-color var(--transition-fast, 120ms ease);
-}
-
-.ai-assistant__info-btn:hover {
-  background-color: var(--color-background-secondary, #f8f9fa);
-  border-color: var(--color-border-primary, #e2e8f0);
-  color: var(--color-text-primary, #1a1a2e);
-}
-
-.ai-assistant__info-btn.is-open {
-  border-color: var(--color-accent-purple, #667eea);
-  color: var(--color-accent-purple, #667eea);
-  background-color: var(--color-background-primary, #ffffff);
-}
-
-.ai-assistant__info-popover {
-  position: absolute;
-  top: 42px;
-  right: 10px;
-  z-index: 50;
-  min-width: min(360px, calc(100% - 20px));
-  max-width: min(420px, calc(100% - 20px));
-  max-height: calc(100% - 52px);
-  overflow-y: auto;
-  padding: 14px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border-primary, #e1e4e8);
-  background-color: var(--color-background-primary, #ffffff);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.12));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.ai-assistant__info-section {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ai-assistant__info-heading {
-  margin: 0;
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--color-text-tertiary, #6b7280);
-}
-
-.ai-assistant__info-paragraph {
-  margin: 0;
-  font-size: 12px;
-  color: var(--color-text-primary, #24292e);
-  line-height: 1.5;
-}
-
-.ai-assistant__info-note {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: var(--color-text-tertiary, #a0aec0);
-  line-height: 1.4;
-  font-style: italic;
-}
-
-.ai-assistant__info-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ai-assistant__info-list li {
-  font-size: 12px;
-  color: var(--color-text-secondary, #4a5568);
-  line-height: 1.5;
-}
-
-.ai-assistant__info-list code {
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background-color: var(--color-background-tertiary, #f1f3f5);
-  color: var(--color-text-primary, #24292e);
-}
-
-.ai-assistant__info-list kbd {
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-  font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--color-border-primary, #e2e8f0);
-  background-color: var(--color-background-primary, #ffffff);
-  color: var(--color-text-primary, #24292e);
-  box-shadow: 0 1px 0 var(--color-border-primary, #e2e8f0);
-}
-
-/* Model popover (provider / model + link to Settings → AI), below the header at the chat's right. */
-.ai-assistant__settings-wrapper {
-  flex-shrink: 0;
-}
-
-.ai-assistant__settings-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background-color: transparent;
-  color: var(--color-text-tertiary, #a0aec0);
-  cursor: pointer;
-  transition:
-    background-color var(--transition-fast, 120ms ease),
-    color var(--transition-fast, 120ms ease),
-    border-color var(--transition-fast, 120ms ease);
-}
-
-.ai-assistant__settings-btn:hover:enabled {
-  background-color: var(--color-background-secondary, #f8f9fa);
-  border-color: var(--color-border-primary, #e2e8f0);
-  color: var(--color-text-primary, #1a1a2e);
-}
-
-.ai-assistant__settings-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.ai-assistant__settings-btn.is-open {
-  border-color: var(--color-accent-purple, #667eea);
-  color: var(--color-accent-purple, #667eea);
-  background-color: var(--color-background-primary, #ffffff);
-}
-
-.ai-assistant__settings-btn i {
-  font-size: var(--font-size-sm);
-  line-height: 1;
-}
-
-/* 42px is the chat's top padding and header row; the width and height stay inside the chat. */
-.ai-assistant__settings-popover {
-  position: absolute;
-  top: 42px;
-  right: 10px;
-  z-index: 50;
-  min-width: min(300px, calc(100% - 20px));
-  max-width: min(360px, calc(100% - 20px));
-  max-height: calc(100% - 52px);
-  overflow-y: auto;
-  padding: 14px;
-  border-radius: 8px;
-  border: 1px solid var(--color-border-primary, #e1e4e8);
-  background-color: var(--color-background-primary, #ffffff);
-  box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.12));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.ai-assistant__settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.ai-assistant__settings-label {
-  font-size: 10px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--color-text-tertiary, #6b7280);
-}
-
-.ai-assistant__settings-hint {
-  margin: 0 0 2px;
-  font-size: 11px;
-  color: var(--color-text-tertiary, #6b7280);
-  line-height: 1.4;
-}
-
-/* Footer link to the full Settings → AI page. Looks like a quiet link,
-   not a button — discoverable but not competing with the inline controls
-   above. */
-.ai-assistant__settings-footer {
-  display: flex;
-  flex-direction: column;
-  padding-top: 4px;
-  margin-top: 2px;
-  border-top: 1px solid var(--color-border-primary, #e2e8f0);
-}
-
-.ai-assistant__settings-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 8px 6px 4px;
-  border: none;
-  background: transparent;
-  color: var(--color-accent-purple, #667eea);
-  font-size: 12px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  text-align: left;
-  transition: color var(--transition-fast, 120ms ease);
-}
-
-.ai-assistant__settings-link:hover {
-  color: var(--color-accent-purple-hover, #4f5fcc);
-}
-
-.ai-assistant__settings-link i {
-  font-size: inherit;
-  line-height: 1;
 }
 
 /* Drift banner + event list classes follow below. */

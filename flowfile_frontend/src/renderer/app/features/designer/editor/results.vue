@@ -123,7 +123,8 @@
                 size="small"
                 type="primary"
                 class="fix-with-ai-btn"
-                :loading="aiStore.isStreaming"
+                :loading="fixing === node.node_id"
+                :disabled="assistantBusy"
                 @click.stop="onFixWithAi(node)"
               >
                 <span class="ai-icon">✨</span>
@@ -142,7 +143,8 @@ import { ref, computed, watch } from "vue";
 import { format } from "date-fns";
 import { InfoFilled, Switch } from "@element-plus/icons-vue";
 import { useNodeStore } from "../../../stores/column-store";
-import { useAiStore } from "../../../stores/ai-store";
+import { useAssistantBusy } from "../../assistant/assistantBusy";
+import { deliverToAssistant } from "../../assistant/assistantDelivery";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useDrawerStore } from "../../../stores/drawer-store";
 import { computeErrorBanner } from "../../../utils/computeErrorBanner";
@@ -160,7 +162,9 @@ interface RunNode {
 }
 
 const nodeStore = useNodeStore();
-const aiStore = useAiStore();
+const assistantBusy = useAssistantBusy();
+// The node whose Fix with AI is under way here, so only its button spins.
+const fixing = ref<number | null>(null);
 const editorStore = useEditorStore();
 const drawerStore = useDrawerStore();
 const runInformation = computed(() => nodeStore.currentRunResult);
@@ -262,12 +266,16 @@ const onFixWithAi = (node: RunNode) => {
   // suggested fix. The backend assembles the schema-grounded prompt
   // from ``flow_id`` + ``node_id`` so we don't have to ship the upstream
   // schema across the wire ourselves.
-  void aiStore.explainRunFailure(
-    nodeStore.flow_id,
-    node.node_id,
-    node.error ?? "",
-    node.node_name ?? `node-${node.node_id}`,
-  );
+  fixing.value = node.node_id;
+  void deliverToAssistant({
+    kind: "explainRunFailure",
+    flowId: nodeStore.flow_id,
+    nodeId: node.node_id,
+    error: node.error ?? "",
+    nodeName: node.node_name ?? `node-${node.node_id}`,
+  }).finally(() => {
+    if (fixing.value === node.node_id) fixing.value = null;
+  });
 };
 
 const formatTimestamp = (timestamp: number) => {

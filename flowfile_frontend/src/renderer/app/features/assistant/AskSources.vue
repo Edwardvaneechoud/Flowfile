@@ -36,6 +36,10 @@ const emit = defineEmits<{
   (e: "remove-chip", key: string): void;
   (e: "profile", source: Pick<ProfileBody, "file" | "table_id">): void;
 }>();
+defineSlots<{
+  // More actions at the end of the add links, such as the host's Paste.
+  links?(): unknown;
+}>();
 
 const askStore = useAssistantAskStore();
 const settings = useAiSettingsStore();
@@ -192,6 +196,7 @@ defineExpose({ addFiles });
         >
           What's in this {{ oneSource.noun }}?
         </button>
+        <slot name="links" />
       </div>
       <input
         ref="fileInput"

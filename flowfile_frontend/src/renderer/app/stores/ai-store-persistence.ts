@@ -27,7 +27,11 @@
 
 import { scopedKey } from "../../config/basePath";
 import { isSent } from "../features/ai/frame/sentLine";
+import type { AiMode, PromotionBanner } from "../features/ai/chatTrail";
+import { isAssistantParked } from "../features/assistant/assistantParking";
 import type { ChatMessage } from "./ai-store";
+import { isAiMode } from "./ai-mode-persistence";
+import { isNumberList, isPlainObject, isPositiveInteger } from "./stateGuards";
 
 export const DEFAULT_CONVERSATION_ID = "default";
 export const PERSISTENCE_KEY = scopedKey("flowfile.ai.chat.v2");
@@ -184,7 +188,185 @@ const resolveStorage = (storage?: StorageLike | null): StorageLike | null => {
 const isChatRole = (value: unknown): value is "user" | "assistant" =>
   value === "user" || value === "assistant";
 
-const sanitizeMessage = (raw: unknown): ChatMessage | null => {
+/**
+ * What a serializer writes: `stored` is exactly the storage format; `live` adds what only makes sense
+ * inside a running session, so the conversation can move to another window whole.
+ */
+export type StateVariant = "stored" | "live";
+
+export interface StateParseOptions {
+  variant?: StateVariant;
+  /** Refuse the whole value when any part is malformed (another window's), instead of dropping the
+   * malformed part (storage). */
+  strict?: boolean;
+}
+
+/** The chat's state that only a running session keeps beside its messages. */
+export interface ChatLiveState {
+  mode: AiMode;
+  agentSources: { flowId: number; tables: number[] } | null;
+  lastInteractionKind: "chat" | "agent" | null;
+  promotionBanner: PromotionBanner | null;
+  withdrawals: Array<{ from: number; to: number }>;
+}
+
+/** The chat as `serializeChat` writes it: its storage format, plus the live state in `live`. */
+export interface ChatState extends Partial<ChatLiveState> {
+  messages: ChatMessage[];
+  agentModeAccepted: boolean | null;
+}
+
+/** A message's fields that only mean something within the session that made them. */
+const liveMessageFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
+  const out: Partial<ChatMessage> = {};
+  if (typeof obj.buildDiffId === "string" || obj.buildDiffId === null) {
+    out.buildDiffId = obj.buildDiffId;
+  }
+  if (typeof obj.buildOpCount === "number") out.buildOpCount = obj.buildOpCount;
+  if (typeof obj.buildAdded === "boolean") out.buildAdded = obj.buildAdded;
+  if (typeof obj.buildCode === "string" || obj.buildCode === null) out.buildCode = obj.buildCode;
+  if (typeof obj.buildCodeLine === "number" || obj.buildCodeLine === null) {
+    out.buildCodeLine = obj.buildCodeLine;
+  }
+  if (isPositiveInteger(obj.buildFlowId)) out.buildFlowId = obj.buildFlowId;
+  if (obj.typedReply === true) out.typedReply = true;
+  const target = obj.replyTarget;
+  if (
+    isPlainObject(target) &&
+    typeof target.sourceKey === "string" &&
+    (target.flowId === null || typeof target.flowId === "number") &&
+    isNumberList(target.nodes) &&
+    isNumberList(target.tables)
+  ) {
+    out.replyTarget = {
+      sourceKey: target.sourceKey,
+      flowId: target.flowId,
+      nodes: [...target.nodes],
+      tables: [...target.tables],
+    };
+  }
+  return out;
+};
+
+const readBanner = (raw: unknown): PromotionBanner | null | undefined => {
+  if (raw === null) return null;
+  if (!isPlainObject(raw)) return undefined;
+  const { reason, message, variant, handed, since, sessionId, diffId } = raw;
+  if (typeof reason !== "string" || typeof message !== "string" || typeof variant !== "string") {
+    return undefined;
+  }
+  if (handed !== undefined && typeof handed !== "boolean") return undefined;
+  if (since !== undefined && typeof since !== "number") return undefined;
+  if (sessionId !== undefined && typeof sessionId !== "string") return undefined;
+  if (diffId !== undefined && typeof diffId !== "string") return undefined;
+  return {
+    reason,
+    message,
+    variant,
+    ...(handed !== undefined ? { handed } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(diffId !== undefined ? { diffId } : {}),
+  };
+};
+
+/** The live state of a chat payload, or null when any part of it is malformed. */
+const readChatLive = (raw: Record<string, unknown>): ChatLiveState | null => {
+  const { mode, agentSources, lastInteractionKind, withdrawals } = raw;
+  if (!isAiMode(mode)) return null;
+  const sourcesOk =
+    agentSources === null ||
+    (isPlainObject(agentSources) &&
+      isPositiveInteger(agentSources.flowId) &&
+      isNumberList(agentSources.tables));
+  if (!sourcesOk) return null;
+  if (
+    lastInteractionKind !== null &&
+    lastInteractionKind !== "chat" &&
+    lastInteractionKind !== "agent"
+  ) {
+    return null;
+  }
+  const promotionBanner = readBanner(raw.promotionBanner);
+  if (promotionBanner === undefined) return null;
+  const spans = Array.isArray(withdrawals) ? withdrawals : null;
+  if (
+    !spans?.every((w) => isPlainObject(w) && typeof w.from === "number" && typeof w.to === "number")
+  ) {
+    return null;
+  }
+  return {
+    mode,
+    agentSources: isPlainObject(agentSources)
+      ? { flowId: agentSources.flowId as number, tables: [...(agentSources.tables as number[])] }
+      : null,
+    lastInteractionKind,
+    promotionBanner,
+    withdrawals: spans.map((w) => ({ from: w.from as number, to: w.to as number })),
+  };
+};
+
+/**
+ * The chat as written to storage (`stored`) or handed to another window (`live`): the newest
+ * `MAX_PERSISTED_MESSAGES`, a card as its task id only. `stored` leaves out a reply's handoff context
+ * and is what `persistAiState` writes; `live` keeps every field of a message and the live state.
+ */
+export const serializeChat = (state: ChatState, variant: StateVariant = "stored"): ChatState => {
+  const messages = state.messages
+    .slice(-MAX_PERSISTED_MESSAGES)
+    .map((m) =>
+      m.askTaskId !== undefined
+        ? askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion)
+        : variant === "live"
+          ? { ...m }
+          : { ...m, typedReply: undefined, replyTarget: undefined },
+    );
+  const stored: ChatState = { messages, agentModeAccepted: state.agentModeAccepted ?? null };
+  if (variant === "stored") return stored;
+  return {
+    ...stored,
+    mode: state.mode ?? "auto",
+    agentSources: state.agentSources ?? null,
+    lastInteractionKind: state.lastInteractionKind ?? null,
+    promotionBanner: state.promotionBanner ?? null,
+    withdrawals: state.withdrawals ?? [],
+  };
+};
+
+/**
+ * Reads a chat as `serializeChat` wrote it; `variant` must be the one it was written with. Lenient by
+ * default (storage): a malformed message is dropped. `strict` refuses the whole value (null) when it,
+ * a message or the live state is malformed or two messages share an id. No message comes back
+ * pending, since no stream travels with it.
+ */
+export const parseChat = (
+  raw: unknown,
+  { variant = "stored", strict = false }: StateParseOptions = {},
+): ChatState | null => {
+  if (!isPlainObject(raw)) return strict ? null : { messages: [], agentModeAccepted: null };
+  if (strict && !Array.isArray(raw.messages)) return null;
+  const live = variant === "live";
+  const rawMessages = Array.isArray(raw.messages) ? raw.messages : [];
+  const messages = rawMessages
+    .map((m) => sanitizeMessage(m, live))
+    .filter((m): m is ChatMessage => m !== null);
+  const accepted = raw.agentModeAccepted;
+  if (strict) {
+    const ids = new Set(messages.map((m) => m.id));
+    if (messages.length !== rawMessages.length || ids.size !== messages.length) return null;
+    if (accepted !== undefined && accepted !== null && typeof accepted !== "boolean") return null;
+  }
+  const state: ChatState = {
+    messages,
+    agentModeAccepted: typeof accepted === "boolean" ? accepted : null,
+  };
+  if (!live) return state;
+  const extras = readChatLive(raw);
+  if (extras === null) return strict ? null : state;
+  return { ...state, ...extras };
+};
+
+const sanitizeMessage = (raw: unknown, live = false): ChatMessage | null => {
   if (typeof raw !== "object" || raw === null) return null;
   const obj = raw as Record<string, unknown>;
   if (typeof obj.id !== "number") return null;
@@ -210,6 +392,7 @@ const sanitizeMessage = (raw: unknown): ChatMessage | null => {
     pending: false,
     error: typeof obj.error === "string" ? obj.error : null,
     ...answerFields(obj),
+    ...(live ? liveMessageFields(obj) : {}),
   };
 };
 
@@ -561,13 +744,10 @@ export const loadPersistedAiState = (
   const payload = readJsonObject(store, key);
   if (payload === null) return { ...EMPTY_STATE, messages: [] };
 
-  const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
-  const messages = rawMessages.map(sanitizeMessage).filter((m): m is ChatMessage => m !== null);
-
+  const { messages, agentModeAccepted } = parseChat(payload) as ChatState;
   return {
     messages,
-    agentModeAccepted:
-      typeof payload.agentModeAccepted === "boolean" ? payload.agentModeAccepted : null,
+    agentModeAccepted,
     autoPromote: typeof payload.autoPromote === "boolean" ? payload.autoPromote : null,
     ...readSettingsFields(payload),
   };
@@ -580,26 +760,18 @@ export const persistAiState = (
   owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store || owner === null) return;
+  if (!store || owner === null || isAssistantParked()) return;
 
-  // Cap before serialization so the JSON payload itself is bounded. Keeps
-  // the most recent N messages — chat history is most useful at the tail.
   // Only conversation state is written; the legacy settings fields and the
   // deprecated `autoPromote` drop off the entry on the next save.
-  const trimmed: PersistedAiState = {
-    messages: state.messages
-      .slice(-MAX_PERSISTED_MESSAGES)
-      .map((m) =>
-        m.askTaskId === undefined
-          ? { ...m, typedReply: undefined, replyTarget: undefined }
-          : askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion),
-      ),
-    agentModeAccepted: state.agentModeAccepted ?? null,
-  };
-
   let payload: string;
   try {
-    payload = JSON.stringify(trimmed);
+    payload = JSON.stringify(
+      serializeChat({
+        messages: state.messages,
+        agentModeAccepted: state.agentModeAccepted ?? null,
+      }),
+    );
   } catch {
     return;
   }
@@ -618,7 +790,7 @@ export const clearPersistedAiState = (
   owner?: StorageOwner,
 ): void => {
   const store = resolveStorage(storage);
-  if (!store || owner === null) return;
+  if (!store || owner === null || isAssistantParked()) return;
   try {
     store.removeItem(chatPersistenceKey(conversationId, owner));
   } catch {

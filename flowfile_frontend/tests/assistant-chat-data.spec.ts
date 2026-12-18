@@ -919,6 +919,8 @@ test.describe("The assistant asks the data", () => {
     const field = dock.locator(".ai-assistant__textarea");
     await expect(mode).toHaveValue("auto");
     await expect(mode.locator("option[value=agent]")).toBeDisabled();
+    // the box is disabled until the providers are read, and a key pressed in it then goes nowhere
+    await expect(field).toBeEnabled();
     await field.press("Control+Shift+M");
     await expect(mode).toHaveValue("chat");
     const calls = seen.length;

@@ -6,7 +6,8 @@ import type { Component } from "vue";
 import type { NodeTitleInfo } from "../types";
 import type { DrawerCloseOptions } from "../composables/settingsDrawerSession";
 import type { CodeMode } from "../views/DesignerView/CodeGenerator/codeMode";
-import type { PopoutKind } from "../../lib/popoutWindow";
+import { desktop } from "../../lib/desktop";
+import { FLOWLESS_FLOW_ID, type PopoutKind } from "../../lib/popoutWindow";
 
 // One leave attempt at a time: a double-click must not save (or refuse) the same drawer three times.
 let leaveInFlight: Promise<boolean> | null = null;
@@ -268,6 +269,7 @@ export const useEditorStore = defineStore("editor", {
     // ========== Pop-out windows ==========
     markPoppedOut(kind: PopoutKind, flowId: number) {
       if (!this.poppedOut[kind].includes(flowId)) this.poppedOut[kind].push(flowId);
+      if (kind === "ai") this.isAiOpen = false;
     },
 
     clearPoppedOut(kind: PopoutKind, flowId: number) {
@@ -351,7 +353,9 @@ export const useEditorStore = defineStore("editor", {
     },
 
     // ========== AI Assistant Dock (AppLayout) ==========
+    /** The one gate of the dock: while the assistant has its own window, showing it focuses that window. */
     openAiDrawer() {
+      if (this.focusAiWindowIfOut()) return;
       this.isAiOpen = true;
     },
 
@@ -360,7 +364,16 @@ export const useEditorStore = defineStore("editor", {
     },
 
     toggleAiDrawer() {
+      if (this.focusAiWindowIfOut()) return;
       this.isAiOpen = !this.isAiOpen;
+    },
+
+    /** Focuses the AI window when the assistant is popped out; false when it is docked. */
+    focusAiWindowIfOut(): boolean {
+      if (!this.isPoppedOut("ai", FLOWLESS_FLOW_ID)) return false;
+      this.isAiOpen = false;
+      void desktop.focusPopoutWindow("ai", FLOWLESS_FLOW_ID).catch(() => undefined);
+      return true;
     },
 
     /** Close the floating overlays (the canvas owns the left palette); `keepCodePane` leaves the code split pane open. */

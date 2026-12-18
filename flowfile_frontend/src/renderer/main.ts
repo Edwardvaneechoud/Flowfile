@@ -20,8 +20,14 @@ import "./app/services/axios.config";
 import { useThemeStore } from "./app/stores/theme-store";
 import { useAuthStore } from "./app/stores/auth-store";
 import { shouldBlockStrayDrop } from "./app/utils/fileDropStrategy";
+import { setAssistantRouter } from "./app/features/assistant/host";
 
 const app = createApp(App);
+
+const installRouter = (): void => {
+  app.use(router);
+  setAssistantRouter(router);
+};
 
 app.directive("click-outside", ClickOutsideDirective);
 app.use(stores);
@@ -59,7 +65,7 @@ setupService
     console.log("Auth initialized:", authenticated ? "Authenticated" : "Not authenticated");
     console.log("Desktop mode:", authService.isInDesktopMode());
 
-    app.use(router);
+    installRouter();
     app.mount("#app");
 
     if (!authenticated && !authService.isInDesktopMode()) {
@@ -73,7 +79,7 @@ setupService
   })
   .catch((error) => {
     console.error("Auth initialization failed:", error);
-    app.use(router);
+    installRouter();
     app.mount("#app");
 
     if (!authService.isInDesktopMode()) {

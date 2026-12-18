@@ -7,7 +7,7 @@
 // On `complete`, the bundled GraphDiffPayload is pushed into
 // useAiDiffStore.setCurrentDiff(...) so AiDiffPanel renders the staged
 // diff for accept/reject. The drawer is opened via
-// useEditorStore.openAiDrawer() so the user sees the diff immediately.
+// the assistant host's `revealAssistant` so the user sees the diff immediately.
 //
 // Cancellation: each lifecycle action (start / resume / abort / discard) gets
 // a fresh AbortController that supersedes any in-flight one. Abort during a
@@ -37,14 +37,19 @@ import { buildAgentHandlers } from "./ai-agent-handlers";
 import {
   clearPersistedAgentState,
   loadPersistedAgentState,
+  parseAgentState,
   persistAgentState,
+  serializeAgentState,
+  type AgentState,
 } from "./ai-agent-store-persistence";
+import type { StateVariant } from "./ai-store-persistence";
 import { useAiDiffStore } from "./ai-diff-store";
 import { useAiSettingsStore } from "./ai-settings-store";
 import { aiStorageOwner } from "./aiStorageOwner";
 import { onSessionEnd } from "./sessionScoped";
-import { useEditorStore } from "./editor-store";
-import { useFlowStore } from "./flow-store";
+import { assistantHost } from "../features/assistant/host";
+import { onAssistantParking } from "../features/assistant/assistantParking";
+import { toPlainJson } from "../utils/structuredClone";
 
 // Mirror of the throttle in `ai-store.ts`. Streaming events arrive
 // ~10/s during an active agent run; coalescing them into ~4 writes/sec
@@ -161,13 +166,10 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     const diff = res?.diff_payload as { flow_id?: unknown } | null | undefined;
     return typeof diff?.flow_id === "number" && diff.flow_id > 0 ? diff.flow_id : null;
   };
-  const _isRunFlowOnScreen = (target: number | null = runFlowId.value): boolean => {
-    if (target === null) return false;
-    try {
-      return _scopedFlowId(useFlowStore().flowId) === target;
-    } catch {
-      return false;
-    }
+  // The window showing the app reloads or lays out its canvas only when it shows the run's flow.
+  const _onRunFlow = (type: "reloadFlow" | "resetLayout"): void => {
+    const flowId = runFlowId.value;
+    if (flowId !== null) void assistantHost().run({ type, flowId });
   };
   // The flow the current / most recent run worked on.
   const runFlowId = ref<number | null>(null);
@@ -191,55 +193,67 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     runFlowId.value =
       state.runFlowId ?? _flowIdFromEvents(state.events) ?? _flowIdFromResult(state.lastResult);
   };
-  const _hydrated = loadPersistedAgentState(undefined, undefined, storageOwner);
-  _hydrate(_hydrated);
-
   // Also rehydrate the diff store from `lastResult.diff_payload`.
   // The agent-store persistence restores `lastResult`, but without this
   // hand-off the diff store stays empty and AiDiffPanel's v-if hides
   // the Accept / Reject buttons after a refresh. Skip the push if the
   // diff store already has a staged diff so we don't clobber an
   // actively-staged one (e.g. a different code path beat us here).
-  if (_hydrated.lastResult?.diff_payload) {
+  const _restoreDiff = (state: AgentState): void => {
+    if (!state.lastResult?.diff_payload) return;
     try {
       const diffStore = useAiDiffStore();
       if (diffStore.currentDiff === null) {
-        diffStore.setCurrentDiff(_hydrated.lastResult.diff_payload as unknown as never);
+        diffStore.setCurrentDiff(state.lastResult.diff_payload as unknown as never);
       }
     } catch (err) {
       console.error("ai-agent-store: failed to rehydrate diff store", err);
     }
-  }
+  };
+  const _hydrated = loadPersistedAgentState(undefined, undefined, storageOwner);
+  _hydrate(_hydrated);
+  _restoreDiff(_hydrated);
+
+  /** The state `persistAgentState` writes, with the live state beside it. */
+  const _snapshot = (): AgentState => ({
+    events: events.value,
+    currentSessionId: currentSessionId.value,
+    status: status.value,
+    driftDetail: driftDetail.value,
+    lastResult: lastResult.value,
+    error: error.value,
+    runFlowId: runFlowId.value,
+    stage: stage.value,
+    pickedOpKind: pickedOpKind.value,
+    pickedNodeType: pickedNodeType.value,
+    currentSurface: currentSurface.value,
+    liveAppliedCount: liveAppliedCount.value,
+    liveLayoutPromptVisible: liveLayoutPromptVisible.value,
+  });
 
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  const _save = (): void => {
+    saveTimer = null;
+    persistAgentState(_snapshot(), undefined, undefined, storageOwner);
+  };
+  const _dropSave = (): void => {
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = null;
+  };
   const queuePersist = (): void => {
     const isStreaming = status.value === "running";
     if (saveTimer !== null) {
       if (isStreaming) return;
-      clearTimeout(saveTimer);
-      saveTimer = null;
+      _dropSave();
     }
-    saveTimer = setTimeout(
-      () => {
-        saveTimer = null;
-        persistAgentState(
-          {
-            events: events.value,
-            currentSessionId: currentSessionId.value,
-            status: status.value,
-            driftDetail: driftDetail.value,
-            lastResult: lastResult.value,
-            error: error.value,
-            runFlowId: runFlowId.value,
-          },
-          undefined,
-          undefined,
-          storageOwner,
-        );
-      },
-      isStreaming ? AGENT_PERSIST_THROTTLE_MS : 0,
-    );
+    saveTimer = setTimeout(_save, isStreaming ? AGENT_PERSIST_THROTTLE_MS : 0);
   };
+  // A write queued before parking goes out first; one queued while parked never does.
+  onAssistantParking((parking) => {
+    if (saveTimer === null) return;
+    _dropSave();
+    if (parking) _save();
+  });
 
   // `flush: "sync"` so each mutation is evaluated against the current
   // `status` value, not the post-flush value — same posture as the
@@ -274,9 +288,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   watch(status, (newStatus, oldStatus) => {
     if (oldStatus !== "running") return;
     if (newStatus === "running") return;
-    if (currentSurface.value === "agent_live" && _isRunFlowOnScreen()) {
-      useFlowStore().requestReload();
-    }
+    if (currentSurface.value === "agent_live") _onRunFlow("reloadFlow");
     // Use a deferred import so the ai-store doesn't get pulled into
     // ai-agent-store's module graph (Pinia stores can resolve each
     // other lazily but TS module-cycle detection chokes on the static
@@ -366,15 +378,11 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
       error,
       events,
       appendEvent: _appendEvent,
-      refreshFlow: () => {
-        if (_isRunFlowOnScreen()) useFlowStore().requestReload();
-      },
+      refreshFlow: () => _onRunFlow("reloadFlow"),
       openAiDrawer: () => {
-        try {
-          useEditorStore().openAiDrawer();
-        } catch {
-          /* editor store not registered in this context (e.g. tests) */
-        }
+        void assistantHost()
+          .run({ type: "revealAssistant" })
+          .catch(() => undefined);
       },
       setCurrentDiff: (payload) => useAiDiffStore().setCurrentDiff(payload as unknown as never),
     });
@@ -698,10 +706,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
 
   /** The user changed: drop the run and its events in memory and show the next user's own. */
   const _resetForSession = (): void => {
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
+    _dropSave();
     storageOwner = aiStorageOwner();
     runPick = null;
     runHeldValues = false;
@@ -709,6 +714,39 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     _hydrate(loadPersistedAgentState(undefined, undefined, storageOwner));
   };
   onSessionEnd(_resetForSession);
+
+  /** This store's state as plain JSON: what sessionStorage holds (`stored`) or, for another window,
+   * also what a follow-up needs (`live`). No stream or controller travels. */
+  const exportState = (variant: StateVariant = "live"): AgentState =>
+    toPlainJson(serializeAgentState(_snapshot(), variant));
+
+  /** Replaces this store's state as it starts with `state`, its staged diff back in the diff store. */
+  const _replace = (state: AgentState): void => {
+    _clearInMemory();
+    _hydrate(state);
+    stage.value = state.stage ?? "classify";
+    pickedOpKind.value = state.pickedOpKind ?? null;
+    pickedNodeType.value = state.pickedNodeType ?? null;
+    currentSurface.value = state.currentSurface ?? null;
+    liveAppliedCount.value = state.liveAppliedCount ?? 0;
+    liveLayoutPromptVisible.value = state.liveLayoutPromptVisible ?? false;
+    _restoreDiff(state);
+  };
+
+  /** Takes another window's `exportState(variant)`; false, and nothing changed, when it is malformed.
+   * A run that was running arrives idle; `reattach()` opens its stream again. */
+  const importState = (value: unknown, variant: StateVariant = "live"): boolean => {
+    const next = parseAgentState(value, { variant, strict: true });
+    if (next === null) return false;
+    _replace(next);
+    return true;
+  };
+
+  /** Reads this store again from its sessionStorage, as at creation, writing nothing back. */
+  const rehydrate = (): void => {
+    _replace(loadPersistedAgentState(undefined, undefined, storageOwner));
+    _dropSave();
+  };
 
   /** Move the flow id kept on this session, its events and its last diff after a Save As rekey. */
   const rekeyFlow = (from: number, to: number): void => {
@@ -763,9 +801,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   // ``handleResetLayoutGraph``). Both helpers also dismiss the banner
   // so it doesn't linger.
   const acceptLayoutReorganize = (): void => {
-    if (_isRunFlowOnScreen()) {
-      useFlowStore().requestLayoutReset();
-    }
+    _onRunFlow("resetLayout");
     liveLayoutPromptVisible.value = false;
   };
   const dismissLayoutReorganize = (): void => {
@@ -801,6 +837,9 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     reattach,
     clear,
     rekeyFlow,
+    exportState,
+    importState,
+    rehydrate,
     clearLastResultDiffPayload,
     acceptLayoutReorganize,
     dismissLayoutReorganize,

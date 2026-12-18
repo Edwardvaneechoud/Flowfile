@@ -10,7 +10,6 @@ const askedReading = reactive<Record<string, string>>({});
 <script setup lang="ts">
 // One answer card and what it does; every change goes out as an event for whoever keeps the task.
 import { computed, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import { forgetRecord } from "../../api/ai.api";
 import {
   AssistantApi,
@@ -22,10 +21,10 @@ import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
 import type { AskTable } from "../../stores/assistant-ask-store";
 import { failureLine } from "../../stores/assistant-requests";
-import { useFlowStore } from "../../stores/flow-store";
 import { itemName } from "../ai/frame/sentLine";
 import AnswerCard from "./AnswerCard.vue";
 import { readingAsk, sourcesOf, withVerdict } from "./answerCard";
+import { assistantHost } from "./host";
 
 const props = defineProps<{
   task: AssistantTask;
@@ -47,8 +46,7 @@ const emit = defineEmits<{
 
 const settings = useAiSettingsStore();
 const aiStore = useAiStore();
-const flowStore = useFlowStore();
-const router = useRouter();
+const host = assistantHost();
 
 // The schema open on the page, which a card with no table of its own lists first in its picker.
 const pageSchemaId = computed<number | null>(() => {
@@ -63,7 +61,9 @@ const pageSchemaId = computed<number | null>(() => {
 const output = computed(() => props.task.tables.find((source) => source.flow_id !== undefined));
 const canAddCalculation = computed(
   () =>
-    output.value?.flow_id === aiStore.contextFlowId && aiStore.contextFlowId === flowStore.flowId,
+    aiStore.contextFlowId !== null &&
+    output.value?.flow_id === aiStore.contextFlowId &&
+    aiStore.contextFlowId === host.context.flowId,
 );
 const opening = ref(false);
 const rerunning = ref(false);
@@ -84,8 +84,7 @@ const open = async (task: AssistantTask): Promise<void> => {
   error.value = null;
   try {
     const flowId = await AssistantApi.openFlow(task.id);
-    flowStore.setFlowId(flowId);
-    await router.push({ name: "designer" });
+    await host.run({ type: "openFlow", flowId });
   } catch (err) {
     error.value = failureLine(err, "The flow could not be opened.");
   } finally {
@@ -102,7 +101,7 @@ const addCalculation = async (): Promise<void> => {
   try {
     const { node_ids } = await AssistantApi.addCalculation(task.id, flowId);
     emit("changed", { ...task, added_node_ids: node_ids });
-    if (flowStore.flowId === flowId) flowStore.requestReload();
+    void host.run({ type: "reloadFlow", flowId });
   } catch (err) {
     error.value = failureLine(err, "The calculation could not be added.");
   } finally {

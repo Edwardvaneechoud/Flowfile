@@ -4,8 +4,11 @@ import { ref } from "vue";
 import { AssistantApi, type AssistantTask } from "../api/assistant.api";
 import { FileManagerApi } from "../api/fileManager.api";
 import { sourcesOf } from "../features/assistant/answerCard";
+import { isAssistantParked, onAssistantParking } from "../features/assistant/assistantParking";
 import { failureLine } from "./assistant-requests";
 import { onSessionEnd } from "./sessionScoped";
+import { isPlainObject, isStringList } from "./stateGuards";
+import { toPlainJson } from "../utils/structuredClone";
 
 export interface AskFile {
   name: string;
@@ -62,6 +65,55 @@ export const TAKING_LONG =
 const ended = (t: AssistantTask | null): boolean =>
   t !== null && (t.status === "done" || t.status === "failed");
 
+/** What the ask store hands another window: every task's latest read, the answers forgotten, and
+ * the files and tables added to the sources row. */
+export interface AskState {
+  tasks: Record<string, AssistantTask>;
+  forgotten: string[];
+  files: AskFile[];
+  pickedTables: AskTable[];
+}
+
+const isTask = (id: string, raw: unknown): raw is AssistantTask =>
+  isPlainObject(raw) &&
+  raw.id === id &&
+  typeof raw.kind === "string" &&
+  typeof raw.status === "string" &&
+  Array.isArray(raw.tables);
+
+/** Reads another window's `AskState`, or null when any part of it is malformed. */
+export const parseAskState = (raw: unknown): AskState | null => {
+  if (!isPlainObject(raw)) return null;
+  const { tasks, forgotten, files, pickedTables } = raw;
+  const valid =
+    isPlainObject(tasks) &&
+    Object.entries(tasks).every(([id, task]) => isTask(id, task)) &&
+    isStringList(forgotten) &&
+    Array.isArray(files) &&
+    files.every(
+      (f) => isPlainObject(f) && typeof f.name === "string" && typeof f.path === "string",
+    ) &&
+    Array.isArray(pickedTables) &&
+    pickedTables.every(
+      (t) =>
+        isPlainObject(t) &&
+        typeof t.key === "string" &&
+        typeof t.id === "number" &&
+        typeof t.label === "string",
+    );
+  if (!valid) return null;
+  return {
+    tasks: tasks as Record<string, AssistantTask>,
+    forgotten,
+    files: (files as AskFile[]).map((f) => ({ name: f.name, path: f.path })),
+    pickedTables: (pickedTables as AskTable[]).map((t) => ({
+      key: t.key,
+      id: t.id,
+      label: t.label,
+    })),
+  };
+};
+
 export const useAssistantAskStore = defineStore("assistant-ask", () => {
   // Every task followed, by id, with its latest read; a card anywhere shows one of these.
   const tasks = ref<Record<string, AssistantTask>>({});
@@ -79,11 +131,18 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     tokens.delete(id);
   };
 
+  // A parked window mirrors another that follows the tasks; its own polls end.
+  onAssistantParking((parking) => {
+    if (parking) tokens.clear();
+  });
+
   /**
    * Follows a task by id until it ends, keeping each read in `tasks`. Resolves once it ends or is no
    * longer followed, with the line to show when it could not be read or took too long, else null.
+   * A parked window follows nothing.
    */
   const followTask = async (id: string): Promise<string | null> => {
+    if (isAssistantParked()) return null;
     const token = ++lastToken;
     tokens.set(id, token);
     const mine = (): boolean => tokens.get(id) === token;
@@ -190,7 +249,32 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
   };
   onSessionEnd(reset);
 
+  /** Every task's latest read and the row's files and tables, as plain JSON for another window. A
+   * poll, an upload in flight and its File do not travel: a card follows its task again by id. */
+  const exportState = (): AskState =>
+    toPlainJson({
+      tasks: tasks.value,
+      forgotten: forgotten.value,
+      files: files.value,
+      pickedTables: pickedTables.value,
+    });
+
+  /** Takes another window's `exportState()` in place of what this one held, ending this one's polls;
+   * false, and nothing changed, when it is malformed. */
+  const importState = (value: unknown): boolean => {
+    const next = parseAskState(value);
+    if (next === null) return false;
+    reset();
+    tasks.value = next.tasks;
+    forgotten.value = next.forgotten;
+    files.value = next.files;
+    pickedTables.value = next.pickedTables;
+    return true;
+  };
+
   return {
+    exportState,
+    importState,
     tasks,
     putTask,
     followTask,

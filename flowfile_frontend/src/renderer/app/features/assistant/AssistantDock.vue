@@ -1,21 +1,14 @@
 <script setup lang="ts">
-// The assistant panel beside every page: Fix and Paste cards, the chat; a dropped file is a source.
+// The assistant panel beside every page: its header over the assistant's body; a dropped file is a source.
 
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
-import { useRoute } from "vue-router";
-import AiAssistant from "../ai/AiAssistant.vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { railPhone } from "../../components/layout/Sidebar/rail";
-import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
-import { useAiStore } from "../../stores/ai-store";
+import { useAssistantPopout } from "../../composables/usePopout";
 import { useEditorStore } from "../../stores/editor-store";
-import { useFlowStore } from "../../stores/flow-store";
-import { useNodeStore } from "../../stores/node-store";
-import AskSources from "./AskSources.vue";
-import FixRunCard from "./FixRunCard.vue";
-import PasteCard from "./PasteCard.vue";
-import { canvasNode, readCanvasSelection } from "./canvasSelection";
-import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
-import { pageContext } from "./pageContext";
+import { MOVE_WHILE_BUSY, useAssistantBusy } from "./assistantBusy";
+import AssistantBody from "./AssistantBody.vue";
+import AssistantHeader from "./AssistantHeader.vue";
+import { useAssistantFileDrop } from "./useAssistantFileDrop";
 import {
   DOCK_DEFAULT_WIDTH,
   DOCK_MIN_WIDTH,
@@ -42,128 +35,27 @@ const props = defineProps<{
   page: HTMLElement | null;
 }>();
 
-const route = useRoute();
-const aiStore = useAiStore();
 const editorStore = useEditorStore();
-const flowStore = useFlowStore();
-const nodeStore = useNodeStore();
+const popout = useAssistantPopout();
+const busy = useAssistantBusy();
 
-const open = computed(() => editorStore.isAiOpen);
+const open = computed(() => editorStore.isAiOpen && !popout.isPoppedOut.value);
 
-const canvasNodes = computed(() => {
-  if (route.name !== "designer") return [];
-  const instance = flowStore.vueFlowInstance;
-  const selected = readCanvasSelection(instance);
-  if (editorStore.isDrawerOpen && nodeStore.nodeId > 0) {
-    selected.push(canvasNode(instance, nodeStore.nodeId));
-  }
-  return selected;
-});
-
-const items = computed(() =>
-  pageContext({
-    routeName: typeof route.name === "string" ? route.name : null,
-    query: route.query,
-    params: route.params,
-    flowId: flowStore.flowId,
-    nodes: canvasNodes.value,
-  }),
+const body = ref<InstanceType<typeof AssistantBody> | null>(null);
+const { dropping, stopDropping, onDragOver, onDragLeave, onDrop } = useAssistantFileDrop((files) =>
+  body.value?.addFiles(files),
 );
 
-// Chips removed by hand stay removed until the page changes.
-const removed = ref(new Set<string>());
-watch(
-  () => route.fullPath,
-  () => {
-    removed.value = new Set();
-  },
-);
-
-const checks = reactive(new Map<string, ReferenceCheck>());
-
-// References are checked while the dock is open, through the routes their pages use.
-watch(
-  [open, () => items.value.filter((i) => i.kind === "ref").map((i) => i.key)],
-  ([isOpen, keys]) => {
-    for (const key of Array.from(checks.keys())) if (!keys.includes(key)) checks.delete(key);
-    if (!isOpen) return;
-    for (const item of items.value) {
-      if (item.kind !== "ref" || checks.has(item.key)) continue;
-      const key = item.key;
-      checks.set(key, { status: "ok", name: null });
-      void checkReference(item.refKind, item.id).then((result) => {
-        if (checks.has(key)) checks.set(key, result);
-      });
-    }
-  },
-  { immediate: true },
-);
-
-const shown = computed(() => applyChecks(items.value, checks, removed.value));
-const chips = computed(() => shown.value.chips);
-const dropped = computed(() => shown.value.dropped);
-
-// The store reads these when Send is pressed.
-watch(chips, (current) => aiStore.setPageContext(current), { immediate: true });
-
-const removeChip = (key: string): void => {
-  removed.value = new Set([...removed.value, key]);
-};
-
-// A table chip removed by hand is not offered back as the tables of a reply on this page.
-watch(
-  () =>
-    items.value.flatMap((item) =>
-      item.kind === "ref" &&
-      item.refKind === "table" &&
-      removed.value.has(item.key) &&
-      /^\d+$/.test(item.id)
-        ? [Number(item.id)]
-        : [],
-    ),
-  (ids) => aiStore.setRemovedPageTables(ids),
-  { immediate: true },
-);
-
-// The chat's sources row; a file dropped on the panel is added there.
-const sources = ref<InstanceType<typeof AskSources> | null>(null);
-
-const dropping = ref(false);
-// WKWebView can swallow the closing dragleave, so the outline clears itself.
-let dragWatchdog: ReturnType<typeof setTimeout> | null = null;
-
-const stopDropping = (): void => {
-  dropping.value = false;
-  if (dragWatchdog) clearTimeout(dragWatchdog);
-  dragWatchdog = null;
-};
-onBeforeUnmount(stopDropping);
-
-const carriesFiles = (event: DragEvent): boolean => hasFiles(event);
-
-const onDragOver = (event: DragEvent): void => {
-  if (!carriesFiles(event)) return;
-  event.preventDefault();
-  dropping.value = true;
-  if (dragWatchdog) clearTimeout(dragWatchdog);
-  dragWatchdog = setTimeout(stopDropping, DRAG_WATCHDOG_MS);
-};
-
-const onDragLeave = (event: DragEvent): void => {
-  const dock = event.currentTarget as HTMLElement;
-  if (!dock.contains(event.relatedTarget as Node | null)) stopDropping();
-};
-
-const onDrop = async (event: DragEvent): Promise<void> => {
-  if (!carriesFiles(event)) return;
-  event.preventDefault();
-  stopDropping();
-  await sources.value?.addFiles(Array.from(event.dataTransfer?.files ?? []));
+// A failed open (a blocked pop-up) says so and leaves the panel where it is.
+const popOut = (): void => {
+  if (!busy.value) void popout.popOut();
 };
 
 const close = (): void => {
   editorStore.closeAiDrawer();
 };
+
+const menuOpen = ref(false);
 
 const loadPlacement = (): AssistantPlacement => {
   try {
@@ -345,7 +237,8 @@ const stepWidth = (direction: -1 | 1): void => {
 /** Move the floating window by its header; released near a page edge, it docks there. */
 const startMove = (down: PointerEvent): void => {
   const start = shownRect.value;
-  if (!floating.value || !start || (down.target as HTMLElement).closest("button")) return;
+  const target = down.target as HTMLElement;
+  if (!floating.value || !start || target.closest("button, [role='dialog']")) return;
   const saved = placement.value.rect;
   const area = { ...bounds.value };
   const started = gesture(
@@ -456,80 +349,101 @@ const sideLabel = computed(() =>
       @dragend="stopDropping"
       @drop="onDrop"
     >
-      <header
+      <AssistantHeader
         class="assistant-dock__header"
         data-testid="assistant-dock-header"
         @pointerdown="startMove"
       >
-        <span class="material-icons assistant-dock__icon" aria-hidden="true">auto_awesome</span>
-        <h2 class="assistant-dock__title">Assistant</h2>
-        <template v-if="!railPhone">
-          <el-tooltip v-if="docked" :content="sideLabel" placement="bottom" :hide-after="0">
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
-              :aria-label="sideLabel"
-              data-testid="assistant-dock-side"
-              @click="switchSide"
-            >
-              <i
-                :class="[
-                  'fa-solid',
-                  placement.side === 'right' ? 'fa-arrow-left' : 'fa-arrow-right',
-                ]"
-                aria-hidden="true"
-              ></i>
-            </button>
-          </el-tooltip>
-          <el-tooltip :content="floatLabel" placement="bottom" :hide-after="0">
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
-              :aria-label="floatLabel"
-              data-testid="assistant-dock-float"
-              @click="toggleFloat"
-            >
-              <i
-                :class="floating ? 'fa-solid fa-thumbtack' : 'fa-regular fa-window-restore'"
-                aria-hidden="true"
-              ></i>
-            </button>
-          </el-tooltip>
-        </template>
-        <el-tooltip content="Close" placement="bottom" :hide-after="0">
-          <button
-            type="button"
-            class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
-            aria-label="Close the assistant"
-            data-testid="assistant-dock-close"
-            @click="close"
+        <template #actions>
+          <el-tooltip
+            v-if="!railPhone"
+            :content="busy ? MOVE_WHILE_BUSY : 'Pop out into its own window'"
+            placement="bottom"
+            :hide-after="0"
           >
-            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-          </button>
-        </el-tooltip>
-      </header>
-      <!-- Cards and actions for the page in view go here. -->
-      <div class="assistant-dock__cards" data-testid="assistant-dock-cards">
-        <FixRunCard
-          v-if="route.name === 'designer' && flowStore.flowId > 0"
-          :flow-id="flowStore.flowId"
-        />
-        <PasteCard />
-      </div>
-      <AiAssistant class="assistant-dock__body">
-        <template #context="{ busy, profile }">
-          <AskSources
-            ref="sources"
-            :chips="chips"
-            :tables="aiStore.contextTables"
-            :dropped="dropped"
-            :busy="busy"
-            can-add
-            @remove-chip="removeChip"
-            @profile="profile"
-          />
+            <span class="assistant-dock__menu-wrap">
+              <button
+                type="button"
+                class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
+                aria-label="Pop out the assistant"
+                data-testid="assistant-dock-popout"
+                :disabled="busy"
+                @click="popOut"
+              >
+                <span class="material-icons assistant-dock__icon" aria-hidden="true"
+                  >open_in_new</span
+                >
+              </button>
+            </span>
+          </el-tooltip>
+          <el-tooltip
+            v-if="!railPhone"
+            content="Panel options"
+            placement="bottom"
+            :hide-after="0"
+            :disabled="menuOpen"
+          >
+            <span class="assistant-dock__menu-wrap">
+              <el-dropdown
+                trigger="click"
+                placement="bottom-end"
+                popper-class="assistant-dock-menu-popper"
+                @visible-change="menuOpen = $event"
+              >
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
+                  aria-label="Panel options"
+                  data-testid="assistant-dock-more"
+                >
+                  <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+                </button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item
+                      v-if="docked"
+                      data-testid="assistant-dock-side"
+                      @click="switchSide"
+                    >
+                      <i
+                        :class="[
+                          'fa-solid',
+                          'assistant-dock-menu__icon',
+                          placement.side === 'right' ? 'fa-arrow-left' : 'fa-arrow-right',
+                        ]"
+                        aria-hidden="true"
+                      ></i>
+                      {{ sideLabel }}
+                    </el-dropdown-item>
+                    <el-dropdown-item data-testid="assistant-dock-float" @click="toggleFloat">
+                      <i
+                        :class="[
+                          'assistant-dock-menu__icon',
+                          floating ? 'fa-solid fa-thumbtack' : 'fa-regular fa-window-restore',
+                        ]"
+                        aria-hidden="true"
+                      ></i>
+                      {{ floatLabel }}
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
+            </span>
+          </el-tooltip>
+          <el-tooltip content="Close" placement="bottom" :hide-after="0">
+            <button
+              type="button"
+              class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
+              aria-label="Close the assistant"
+              data-testid="assistant-dock-close"
+              @click="close"
+            >
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+            </button>
+          </el-tooltip>
         </template>
-      </AiAssistant>
+      </AssistantHeader>
+      <AssistantBody ref="body" :open="open" />
       <div
         v-if="docked"
         class="assistant-dock__edge"
@@ -708,25 +622,8 @@ const sideLabel = computed(() =>
   box-shadow: var(--shadow-md);
 }
 
-.assistant-dock__header {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-2);
-  padding: var(--spacing-2) var(--spacing-3);
-  border-bottom: 1px solid var(--color-border-light);
-}
-
-.assistant-dock__icon {
-  font-size: var(--font-size-xl);
-  color: var(--color-accent);
-}
-
-.assistant-dock__title {
-  flex: 1;
-  margin: 0;
-  font-size: var(--font-size-base);
-  font-weight: var(--font-weight-medium);
-  color: var(--color-text-primary);
+.assistant-dock__menu-wrap {
+  display: inline-flex;
 }
 
 .assistant-dock__action {
@@ -738,12 +635,24 @@ const sideLabel = computed(() =>
   outline-offset: -4px;
 }
 
-.assistant-dock__cards:empty {
-  display: none;
+.assistant-dock__icon {
+  font-size: 16px;
+  line-height: 1;
+}
+</style>
+
+<!-- Not scoped: the menu is teleported to <body>; every rule is namespaced under the popper class. -->
+<style>
+.assistant-dock-menu-popper .el-dropdown-menu .el-dropdown-menu__item {
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: var(--font-size-sm);
 }
 
-.assistant-dock__body {
-  flex: 1;
-  min-height: 0;
+.assistant-dock-menu-popper .assistant-dock-menu__icon {
+  width: 16px;
+  margin-right: 0;
+  color: var(--color-text-tertiary);
+  text-align: center;
 }
 </style>

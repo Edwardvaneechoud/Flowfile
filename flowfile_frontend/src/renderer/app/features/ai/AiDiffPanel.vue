@@ -17,17 +17,14 @@
 // store as before.
 
 import { computed } from "vue";
-import { useRouter } from "vue-router";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { useAiStore } from "../../stores/ai-store";
-import { useFlowStore } from "../../stores/flow-store";
 import AiDiffPreview from "./AiDiffPreview.vue";
 import { appliedText } from "./diffWords";
+import { assistantHost } from "../assistant/host";
 
 const aiDiffStore = useAiDiffStore();
 const aiStore = useAiStore();
-const flowStore = useFlowStore();
-const router = useRouter();
 
 const diffFlowId = computed<number | null>(() => aiDiffStore.currentDiff?.flow_id ?? null);
 const diffOnScreen = computed<boolean>(
@@ -45,8 +42,7 @@ const handleReject = (note: string | null): void => {
 };
 
 const handleOpenFlow = async (flowId: number): Promise<void> => {
-  flowStore.setFlowId(flowId);
-  await router.push({ name: "designer" });
+  await assistantHost().run({ type: "openFlow", flowId });
 };
 
 const handleDismissToast = (): void => {

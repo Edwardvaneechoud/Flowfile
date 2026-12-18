@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     onPopoutWindowReturned: vi.fn(),
     onPopoutWindowRekeyed: vi.fn(),
     onPopoutWindowReady: vi.fn(),
+    onPopoutWindowAdopted: vi.fn(),
+    announceToPopoutWindows: vi.fn(),
   },
   editorStore: {
     poppedOut: {} as Record<string, number[]>,
@@ -33,6 +35,13 @@ const mocks = vi.hoisted(() => ({
     setCodeGeneratorVisibility: vi.fn(),
     openCodePane: vi.fn(),
     hideLogViewer: vi.fn(),
+    isAiOpen: false,
+    openAiDrawer: vi.fn(() => {
+      mocks.editorStore.isAiOpen = true;
+    }),
+    closeAiDrawer: vi.fn(() => {
+      mocks.editorStore.isAiOpen = false;
+    }),
   },
   flowStore: { setFlowId: vi.fn() },
   drawerStore: {
@@ -45,19 +54,32 @@ const mocks = vi.hoisted(() => ({
   },
   router: { currentRoute: { value: { name: "designer" as string } }, push: vi.fn() },
   messageError: vi.fn(),
+  busy: { value: false },
+  work: { value: null as string | null },
+  moving: [] as boolean[],
+  holdHandoff: vi.fn(),
 }));
 
-vi.mock("../../lib/desktop", () => ({ desktop: mocks.desktop }));
+vi.mock("../../lib/desktop", () => ({ desktop: mocks.desktop, isDesktop: false }));
 vi.mock("../stores/editor-store", () => ({ useEditorStore: () => mocks.editorStore }));
 vi.mock("../stores/flow-store", () => ({ useFlowStore: () => mocks.flowStore }));
 vi.mock("../stores/drawer-store", () => ({ useDrawerStore: () => mocks.drawerStore }));
 vi.mock("../router", () => ({ default: mocks.router }));
 vi.mock("element-plus", () => ({ ElMessage: { error: mocks.messageError } }));
+vi.mock("../features/assistant/assistantBusy", () => ({
+  useAssistantBusy: () => mocks.busy,
+  useAssistantWork: () => mocks.work,
+  setAssistantMoving: (on: boolean) => void mocks.moving.push(on),
+}));
+vi.mock("../features/assistant/host/mainBridge", () => ({
+  holdAssistantHandoff: mocks.holdHandoff,
+}));
 
 import {
   _resetForTests,
   broadcastSelection,
   installPopoutListeners,
+  useAssistantPopout,
   usePopout,
 } from "./usePopout";
 
@@ -70,11 +92,16 @@ describe("usePopout", () => {
   let onReturned: ((popout: Ref) => void) | null = null;
   let onRekeyed: ((move: Move) => void) | null = null;
   let onReady: ((popout: Ref) => void) | null = null;
+  let onAdopted: ((popout: Ref) => void) | null = null;
 
   beforeEach(() => {
     vi.clearAllMocks();
     _resetForTests();
     mocks.editorStore.poppedOut = {};
+    mocks.editorStore.isAiOpen = false;
+    mocks.busy.value = false;
+    mocks.work.value = null;
+    mocks.moving = [];
     mocks.drawerStore.previewNodeId = null;
     mocks.drawerStore.popoutPreview = {};
     mocks.router.currentRoute.value.name = "designer";
@@ -96,6 +123,11 @@ describe("usePopout", () => {
     });
     mocks.desktop.onPopoutWindowReady.mockImplementation(async (handler) => {
       onReady = handler;
+      return () => undefined;
+    });
+    onAdopted = null;
+    mocks.desktop.onPopoutWindowAdopted.mockImplementation(async (handler) => {
+      onAdopted = handler;
       return () => undefined;
     });
     mocks.desktop.listPopoutWindows.mockResolvedValue([]);
@@ -128,14 +160,133 @@ describe("usePopout", () => {
     expect(mocks.editorStore.setCodeGeneratorVisibility).not.toHaveBeenCalled();
   });
 
-  it("refuses a kind that has no window yet", async () => {
-    const { popOut, isPoppedOut } = usePopout("ai");
+  it("asks for pop-ups on the web when the assistant's window is blocked, and keeps the dock", async () => {
+    mocks.editorStore.isAiOpen = true;
+    mocks.desktop.openPopoutWindow.mockRejectedValue(new Error("blocked"));
 
-    expect(await popOut(4)).toBe(false);
+    expect(await useAssistantPopout().popOut()).toBe(false);
+    expect(mocks.editorStore.isAiOpen).toBe(true);
+    expect(useAssistantPopout().isPoppedOut.value).toBe(false);
+    expect(mocks.messageError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("Allow pop-ups for this site") }),
+    );
+  });
+
+  it("refuses a flow kind without a flow", async () => {
+    const { popOut, isPoppedOut } = usePopout("notebook");
+
+    expect(await popOut(0)).toBe(false);
+    expect(await popOut(-1)).toBe(false);
     expect(mocks.desktop.openPopoutWindow).not.toHaveBeenCalled();
-    expect(isPoppedOut(4)).toBe(false);
-    expect(console.error).toHaveBeenCalledOnce();
+    expect(isPoppedOut(0)).toBe(false);
+    expect(console.error).toHaveBeenCalledTimes(2);
     expect(mocks.messageError).not.toHaveBeenCalled();
+  });
+
+  it("the assistant pops out as the app's one window and the dock closes", async () => {
+    mocks.editorStore.isAiOpen = true;
+    const assistant = useAssistantPopout();
+
+    expect(await assistant.popOut()).toBe(true);
+    expect(mocks.desktop.openPopoutWindow).toHaveBeenCalledExactlyOnceWith("ai", 0, {
+      hash: "#/popout/ai",
+      name: "flowfile-ai",
+    });
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(true);
+    expect(useAssistantPopout().isPoppedOut.value).toBe(true);
+    expect(mocks.editorStore.closeAiDrawer).toHaveBeenCalledOnce();
+    expect(mocks.editorStore.isAiOpen).toBe(false);
+    expect(mocks.holdHandoff).toHaveBeenCalledOnce();
+  });
+
+  it("holds off new work while the assistant's window opens, and calls the move off if some started", async () => {
+    mocks.editorStore.isAiOpen = true;
+    mocks.desktop.openPopoutWindow.mockImplementation(async () => {
+      expect(mocks.moving).toEqual([true]);
+      mocks.work.value = "other";
+    });
+
+    expect(await useAssistantPopout().popOut()).toBe(false);
+    expect(mocks.moving).toEqual([true, false]);
+    expect(mocks.desktop.closePopoutWindow).toHaveBeenCalledWith("ai", 0);
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(false);
+    expect(mocks.editorStore.isAiOpen).toBe(true);
+    expect(mocks.holdHandoff).not.toHaveBeenCalled();
+  });
+
+  it("the assistant does not pop out while a response is under way", async () => {
+    mocks.busy.value = true;
+    expect(await useAssistantPopout().popOut()).toBe(false);
+    expect(mocks.desktop.openPopoutWindow).not.toHaveBeenCalled();
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(false);
+    expect(mocks.holdHandoff).not.toHaveBeenCalled();
+  });
+
+  it("a flow id passed for the assistant is ignored", async () => {
+    const { popOut, isPoppedOut } = usePopout("ai");
+    expect(await popOut(4)).toBe(true);
+    expect(mocks.desktop.openPopoutWindow).toHaveBeenCalledWith("ai", 0, expect.any(Object));
+    expect(isPoppedOut(9)).toBe(true);
+    expect(mocks.editorStore.isPoppedOut("ai", 4)).toBe(false);
+  });
+
+  it("a second pop out of the assistant focuses its window instead of opening one", async () => {
+    const assistant = useAssistantPopout();
+    await assistant.popOut();
+    expect(await useAssistantPopout().popOut()).toBe(true);
+    expect(mocks.desktop.openPopoutWindow).toHaveBeenCalledOnce();
+    expect(mocks.desktop.focusPopoutWindow).toHaveBeenCalledExactlyOnceWith("ai", 0);
+    expect(mocks.editorStore.closeAiDrawer).toHaveBeenCalledOnce();
+  });
+
+  it("bringing the assistant back closes its window and opens the dock", async () => {
+    const assistant = useAssistantPopout();
+    await assistant.popOut();
+
+    await assistant.bringBack();
+    expect(mocks.desktop.closePopoutWindow).toHaveBeenCalledWith("ai", 0);
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(false);
+    expect(mocks.editorStore.openAiDrawer).toHaveBeenCalledOnce();
+    expect(mocks.editorStore.isAiOpen).toBe(true);
+  });
+
+  it("an assistant window closed by hand clears its mark and leaves the dock closed", async () => {
+    installPopoutListeners();
+    await settle();
+    await useAssistantPopout().popOut();
+
+    onClosed!({ kind: "ai", flowId: 0 });
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(false);
+    expect(mocks.editorStore.openAiDrawer).not.toHaveBeenCalled();
+    expect(mocks.editorStore.isAiOpen).toBe(false);
+  });
+
+  it("a Save As reported for the assistant moves and clears nothing", async () => {
+    installPopoutListeners();
+    await settle();
+    await useAssistantPopout().popOut();
+
+    onRekeyed!({ kind: "ai", from: 0, to: 9 });
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(true);
+    expect(mocks.editorStore.isPoppedOut("ai", 9)).toBe(false);
+  });
+
+  it("the assistant window is not told the canvas selection", async () => {
+    installPopoutListeners();
+    await settle();
+    mocks.editorStore.poppedOut = { ai: [0] };
+    onReady!({ kind: "ai", flowId: 0 });
+    broadcastSelection(0);
+    expect(mocks.desktop.postToPopoutWindow).not.toHaveBeenCalled();
+  });
+
+  it("marks a window the web page adopted after a reload, and announces itself on install", async () => {
+    installPopoutListeners();
+    await settle();
+    expect(mocks.desktop.announceToPopoutWindows).toHaveBeenCalledOnce();
+    expect(onAdopted).not.toBeNull();
+    onAdopted!({ kind: "ai", flowId: 0 });
+    expect(useAssistantPopout().isPoppedOut.value).toBe(true);
   });
 
   it("forgets a flow whose window closed by itself, one kind at a time", async () => {
@@ -196,15 +347,18 @@ describe("usePopout", () => {
     expect(mocks.router.push).toHaveBeenCalledWith({ name: "designer" });
   });
 
-  it("a returned window of a kind without a panel only clears its mark", async () => {
-    mocks.desktop.listPopoutWindows.mockResolvedValue([{ kind: "ai", flowId: 4 }]);
+  it("an assistant window open before a reload is adopted, and its Return opens the dock in place", async () => {
+    mocks.router.currentRoute.value.name = "catalog";
+    mocks.desktop.listPopoutWindows.mockResolvedValue([{ kind: "ai", flowId: 0 }]);
     installPopoutListeners();
     await settle();
-    expect(mocks.editorStore.isPoppedOut("ai", 4)).toBe(true);
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(true);
 
-    onReturned!({ kind: "ai", flowId: 4 });
-    expect(mocks.editorStore.isPoppedOut("ai", 4)).toBe(false);
+    onReturned!({ kind: "ai", flowId: 0 });
+    expect(mocks.editorStore.isPoppedOut("ai", 0)).toBe(false);
+    expect(mocks.editorStore.openAiDrawer).toHaveBeenCalledOnce();
     expect(mocks.flowStore.setFlowId).not.toHaveBeenCalled();
+    expect(mocks.router.push).not.toHaveBeenCalled();
     expect(mocks.editorStore.openCodePane).not.toHaveBeenCalled();
   });
 
@@ -286,7 +440,11 @@ describe("usePopout", () => {
 
     onReturned!({ kind: "table", flowId: 4 });
     expect(mocks.flowStore.setFlowId).toHaveBeenCalledWith(4);
-    expect(mocks.drawerStore.requestDock).toHaveBeenCalledWith({ flowId: 4, tab: "data", nodeId: 3 });
+    expect(mocks.drawerStore.requestDock).toHaveBeenCalledWith({
+      flowId: 4,
+      tab: "data",
+      nodeId: 3,
+    });
     expect(mocks.drawerStore.forgetPopoutPreview).toHaveBeenCalledExactlyOnceWith(4);
 
     onReturned!({ kind: "logs", flowId: 4 });
@@ -302,7 +460,11 @@ describe("usePopout", () => {
 
     onReturned!({ kind: "table", flowId: 9 });
     expect(mocks.flowStore.setFlowId).toHaveBeenCalledWith(9);
-    expect(mocks.drawerStore.requestDock).toHaveBeenCalledWith({ flowId: 9, tab: "data", nodeId: 7 });
+    expect(mocks.drawerStore.requestDock).toHaveBeenCalledWith({
+      flowId: 9,
+      tab: "data",
+      nodeId: 7,
+    });
     expect(mocks.drawerStore.forgetPopoutPreview).toHaveBeenCalledExactlyOnceWith(9);
     expect(mocks.router.push).toHaveBeenCalledWith({ name: "designer" });
   });

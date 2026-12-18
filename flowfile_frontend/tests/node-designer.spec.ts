@@ -455,7 +455,10 @@ test.describe('Node Designer E2E', () => {
     await check(819, 12);
     await page.getByTestId('topbar-assistant').click();
     await check(640, 12);
-    await page.getByRole('button', { name: /Move to the left/ }).click();
+    // Move to the left lives in the dock header's panel menu.
+    await page.getByTestId('assistant-dock-more').click();
+    await page.getByTestId('assistant-dock-side').click();
+    await expect(page.getByTestId('assistant-dock')).toHaveAttribute('data-placement', 'left');
     await check(639, 12);
     await check(900, 16);
 

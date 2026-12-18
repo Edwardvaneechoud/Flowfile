@@ -8,7 +8,7 @@ import {
   type InlineActionType,
 } from "../../api/ai.api";
 import type { StreamDone } from "../../services/aiStreamClient";
-import { useNodeStore } from "../../stores/node-store";
+import { assistantHost } from "../assistant/host";
 
 export interface StreamedSurfaceOptions {
   userVisibleText: string;
@@ -111,8 +111,8 @@ export function createChatSurfaces({
     // by the backend via ``render_prompt_context`` (surface="explain") +
     // the ``## Action`` block; the chat-visible synthetic turn is purely
     // cosmetic. ``add_description`` action additionally writes the
-    // generated text back to the node's description field via nodeStore
-    // — handled in the ``onSuccess`` post-stream hook.
+    // generated text back to the node's description field through the
+    // assistant host — handled in the ``onSuccess`` post-stream hook.
     const headline = nodeName ? `\`${nodeName}\`` : `node ${nodeId}`;
     const userVisibleText = inlineActionUserPrompt(action, headline);
 
@@ -134,8 +134,8 @@ export function createChatSurfaces({
         if (action === "add_description") {
           const generated = finalContent.trim();
           if (generated) {
-            useNodeStore()
-              .setNodeDescription(nodeId, generated)
+            assistantHost()
+              .run({ type: "setNodeDescription", nodeId, description: generated })
               .catch(() => {
                 // node-store already logs; the streamed text remains
                 // visible in the chat so the user can copy-paste as a fallback.

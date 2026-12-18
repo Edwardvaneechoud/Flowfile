@@ -3,9 +3,8 @@
 //
 // Three external surfaces are mocked at import time:
 //   - `api/ai.api`         — `submitCommandPalette` + `AiDisabledError`.
-//   - `./ai-diff-store`    — the success-path handoff via `setCurrentDiff`.
-//   - `./editor-store`     — `openAiDrawer` so the success path doesn't
-//                            try to mutate a real editor store.
+//   - `assistantDelivery`  — the success-path handoff of the staged diff
+//                            to wherever the assistant is.
 //
 // Pinia is set up per-test for isolation. The store under test is a
 // composition-style Pinia store; `useAiCommandPaletteStore()` returns
@@ -24,8 +23,7 @@ const mockSymbols = vi.hoisted(() => {
   return {
     AiDisabledError,
     submitCommandPalette: vi.fn(),
-    setCurrentDiff: vi.fn(),
-    openAiDrawer: vi.fn(),
+    deliverToAssistant: vi.fn(async () => true),
   };
 });
 
@@ -34,12 +32,8 @@ vi.mock("../api/ai.api", () => ({
   submitCommandPalette: mockSymbols.submitCommandPalette,
 }));
 
-vi.mock("./ai-diff-store", () => ({
-  useAiDiffStore: () => ({ setCurrentDiff: mockSymbols.setCurrentDiff }),
-}));
-
-vi.mock("./editor-store", () => ({
-  useEditorStore: () => ({ openAiDrawer: mockSymbols.openAiDrawer }),
+vi.mock("../features/assistant/assistantDelivery", () => ({
+  deliverToAssistant: mockSymbols.deliverToAssistant,
 }));
 
 vi.mock("./ai-settings-store", () => ({
@@ -72,8 +66,7 @@ const seedFailureState = (store: ReturnType<typeof useAiCommandPaletteStore>): v
 beforeEach(() => {
   setActivePinia(createPinia());
   mockSymbols.submitCommandPalette.mockReset();
-  mockSymbols.setCurrentDiff.mockReset();
-  mockSymbols.openAiDrawer.mockReset();
+  mockSymbols.deliverToAssistant.mockClear();
 });
 
 afterEach(() => {
@@ -152,6 +145,11 @@ describe("submit() auto-clears prior response at start (AC #5)", () => {
 
     expect(observedRationaleAtCallTime).toBeNull();
     expect(observedErrorAtCallTime).toBeNull();
+    // the staged change goes to wherever the assistant is
+    expect(mockSymbols.deliverToAssistant).toHaveBeenCalledExactlyOnceWith({
+      kind: "stageDiff",
+      diff: { rationale: null },
+    });
   });
 
   it("preserves the prompt even when prior state is wiped", async () => {

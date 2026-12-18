@@ -6,13 +6,24 @@
 
 import type { Update } from "@tauri-apps/plugin-updater";
 
+import { scopedKey } from "../config/basePath";
 import type { ServicesStatus } from "../typings/desktop";
 import {
+  popoutOpenGeometry,
+  readRememberedGeometry,
+  remembersGeometry,
+  writeRememberedGeometry,
+} from "./popoutGeometry";
+import {
+  isPopoutCommand,
+  isPopoutFlowId,
   isPopoutKind,
   isPopoutMessage,
   POPOUT_TITLES,
+  popoutWindowFeatures,
   popoutWindowName,
   popoutWindowUrl,
+  type PopoutCommand,
   type PopoutKind,
   type PopoutMessage,
 } from "./popoutWindow";
@@ -36,6 +47,9 @@ interface TauriWebviewWindow {
   listen: TauriEvent["listen"];
   close(): Promise<void>;
   setTitle(title: string): Promise<void>;
+  innerSize(): Promise<{ width: number; height: number }>;
+  outerPosition(): Promise<{ x: number; y: number }>;
+  scaleFactor(): Promise<number>;
 }
 
 interface TauriRuntime {
@@ -134,10 +148,16 @@ async function listen<T>(event: string, handler: (payload: T) => void): Promise<
   return rt.event.listen<T>(event, (e) => handler(e.payload));
 }
 
-/** A flow's pop-out window of one kind, as the shell and the web handle map identify it. */
+/** A flow's pop-out window of one kind (flow id `0` for a flowless kind), as the shell and the web handle map identify it. */
 export interface PopoutRef {
   kind: PopoutKind;
   flowId: number;
+}
+
+/** A pop-out window's message to the designer, with the window it came from as the shell or the handle map knows it. */
+export interface PopoutCommandEvent {
+  ref: PopoutRef;
+  message: PopoutCommand;
 }
 
 /** A pop-out window's flow moved to another id (a Save As). */
@@ -149,12 +169,21 @@ export interface PopoutMove {
 
 const isPopoutRef = (value: unknown): value is PopoutRef => {
   const ref = value as Partial<PopoutRef> | null;
-  return isPopoutKind(ref?.kind) && typeof ref?.flowId === "number";
+  return isPopoutKind(ref?.kind) && isPopoutFlowId(ref.kind, ref.flowId);
 };
 
 const isPopoutMove = (value: unknown): value is PopoutMove => {
   const move = value as Partial<PopoutMove> | null;
-  return isPopoutKind(move?.kind) && typeof move?.from === "number" && typeof move?.to === "number";
+  return (
+    isPopoutKind(move?.kind) &&
+    isPopoutFlowId(move.kind, move.from) &&
+    isPopoutFlowId(move.kind, move.to)
+  );
+};
+
+const isPopoutCommandEvent = (value: unknown): value is PopoutCommandEvent => {
+  const event = value as Partial<PopoutCommandEvent> | null;
+  return isPopoutRef(event?.ref) && isPopoutCommand(event?.message);
 };
 
 // Web mode's pop-out handles by `<kind>:<flowId>`, and who wants to know what becomes of them.
@@ -169,11 +198,24 @@ type PopoutWire = PopoutRef & { type: typeof POPOUT_MESSAGE_TYPE } & (
   );
 // Web mode's messages from the designer to one pop-out window (a selection to follow).
 const POPOUT_MESSAGE_TO_WINDOW = "flowfile:popout-message";
-type PopoutWindowWire = PopoutRef & { type: typeof POPOUT_MESSAGE_TO_WINDOW; message: PopoutMessage };
+type PopoutWindowWire = PopoutRef & {
+  type: typeof POPOUT_MESSAGE_TO_WINDOW;
+  message: PopoutMessage;
+};
+// Web mode's messages from a pop-out to the designer; the sender is told by its handle, never by the message.
+const POPOUT_COMMAND_TYPE = "flowfile:popout-command";
+type PopoutCommandWire = { type: typeof POPOUT_COMMAND_TYPE; message: PopoutCommand };
+// Web mode: a designer page that (re)loaded asks the pop-outs it opened before to report ready again.
+const MAIN_ANNOUNCE_CHANNEL = scopedKey("flowfile-popout-main");
+const MAIN_ANNOUNCE_TYPE = "flowfile:main-ready";
+const ADOPT_WINDOW_MS = 5000;
+let adoptUntil = 0;
 const popoutClosedHandlers = new Set<(popout: PopoutRef) => void>();
 const popoutReturnedHandlers = new Set<(popout: PopoutRef) => void>();
 const popoutRekeyedHandlers = new Set<(move: PopoutMove) => void>();
 const popoutReadyHandlers = new Set<(popout: PopoutRef) => void>();
+const popoutAdoptedHandlers = new Set<(popout: PopoutRef) => void>();
+const popoutCommandHandlers = new Set<(command: PopoutCommandEvent) => void>();
 let popoutPoll: ReturnType<typeof setInterval> | null = null;
 let wireListening = false;
 
@@ -181,7 +223,9 @@ const hasPopoutHandlers = (): boolean =>
   popoutClosedHandlers.size +
     popoutReturnedHandlers.size +
     popoutRekeyedHandlers.size +
-    popoutReadyHandlers.size >
+    popoutReadyHandlers.size +
+    popoutAdoptedHandlers.size +
+    popoutCommandHandlers.size >
   0;
 
 const isBlankWindow = (handle: Window): boolean => {
@@ -220,9 +264,50 @@ const readPopoutWire = (event: MessageEvent): PopoutWire | null => {
   return null;
 };
 
-/** The designer's message carried by an opener `postMessage` to this window, or null for anything else. */
+/** A message's sender when it is a window (not a port or a worker). */
+const windowSource = (source: MessageEventSource | null): Window | null => {
+  const candidate = source as Partial<Window> | null;
+  return candidate && typeof candidate.postMessage === "function" && "closed" in candidate
+    ? (candidate as Window)
+    : null;
+};
+
+/** The held window that sent this event, by handle identity. */
+const heldPopoutOf = (event: MessageEvent): PopoutRef | null => {
+  const source = windowSource(event.source);
+  if (!source) return null;
+  for (const { ref, handle } of webPopouts.values()) if (handle === source) return ref;
+  return null;
+};
+
+/** A pop-out's message to the designer, from this origin and a window held here; null for anything else. */
+const readCommandWire = (event: MessageEvent): PopoutCommandEvent | null => {
+  if (event.origin !== window.location.origin) return null;
+  const data = event.data as { type?: unknown; message?: unknown } | null;
+  if (data?.type !== POPOUT_COMMAND_TYPE || !isPopoutCommand(data.message)) return null;
+  const ref = heldPopoutOf(event);
+  return ref ? { ref, message: data.message } : null;
+};
+
+/**
+ * Take a ready window this page does not hold, shortly after this page announced itself (a reload
+ * lost its handles): its sender becomes the handle. A window already held under another ref is not.
+ */
+function adoptWebPopout(ref: PopoutRef, event: MessageEvent): boolean {
+  if (Date.now() > adoptUntil) return false;
+  const handle = windowSource(event.source);
+  if (!handle || handle.closed || heldPopoutOf(event)) return false;
+  webPopouts.set(popoutKey(ref.kind, ref.flowId), { ref, handle });
+  watchWebPopouts();
+  for (const handler of popoutAdoptedHandlers) handler(ref);
+  return true;
+}
+
+/** The designer's message carried by an opener `postMessage` to this window, or null for anything else
+ * (another origin, or a window that is not this one's opener). */
 const readWindowWire = (event: MessageEvent): PopoutMessage | null => {
   if (event.origin !== window.location.origin) return null;
+  if (!window.opener || event.source !== window.opener) return null;
   const data = event.data as { type?: unknown; message?: unknown } | null;
   if (data?.type !== POPOUT_MESSAGE_TO_WINDOW || !isPopoutRef(data)) return null;
   return isPopoutMessage(data.message) ? data.message : null;
@@ -234,7 +319,9 @@ function rekeyWebPopout({ kind, from, to }: PopoutMove): boolean {
   if (!popout) return false;
   const occupant = webPopouts.get(popoutKey(kind, to));
   if (occupant && !occupant.handle.closed) {
-    console.warn(`[popout] flow ${to} already has a ${kind} window; keeping the rekeyed one on ${from}`);
+    console.warn(
+      `[popout] flow ${to} already has a ${kind} window; keeping the rekeyed one on ${from}`,
+    );
     return false;
   }
   webPopouts.delete(popoutKey(kind, from));
@@ -244,6 +331,11 @@ function rekeyWebPopout({ kind, from, to }: PopoutMove): boolean {
 
 // The one listener for every pop-out's message; the handle map moves before a rekey is passed on.
 function onWireMessage(event: MessageEvent): void {
+  const command = readCommandWire(event);
+  if (command) {
+    for (const handler of popoutCommandHandlers) handler(command);
+    return;
+  }
   const wire = readPopoutWire(event);
   if (!wire) return;
   if (wire.event === "returned") {
@@ -252,9 +344,9 @@ function onWireMessage(event: MessageEvent): void {
     return;
   }
   if (wire.event === "ready") {
-    // Only a window this opener holds can be answered; an untracked one stays untracked.
-    if (!webPopouts.has(popoutKey(wire.kind, wire.flowId))) return;
+    // Only a window this opener holds, or adopts after its own reload, can be answered.
     const ref: PopoutRef = { kind: wire.kind, flowId: wire.flowId };
+    if (!webPopouts.has(popoutKey(wire.kind, wire.flowId)) && !adoptWebPopout(ref, event)) return;
     for (const handler of popoutReadyHandlers) handler(ref);
     return;
   }
@@ -531,19 +623,23 @@ export const desktop = {
    * Open (or focus) a flow's pop-out window of one kind. Desktop: a native window the shell builds
    * with the same injected ports as the main window, on the route `hash` the renderer passes (the
    * shell knows no kinds or routes). Web: `window.open` on that route with a per-flow target name,
-   * so a second click focuses the window that is already there instead of opening another.
+   * so a second click focuses the window that is already there instead of opening another. Both
+   * open at the kind's size (`POPOUT_SIZES`), or what the kind remembers: size and place on desktop,
+   * size on the web.
    */
   async openPopoutWindow(
     kind: PopoutKind,
     flowId: number,
     target: { hash: string; name: string },
   ): Promise<void> {
+    const geometry = popoutOpenGeometry(kind, readRememberedGeometry(kind));
     if (isDesktop) {
       await invoke<void>("open_popout_window", {
         kind,
         flowId,
         hash: target.hash,
         title: POPOUT_TITLES[kind],
+        geometry,
       });
       return;
     }
@@ -554,9 +650,10 @@ export const desktop = {
       return;
     }
     // An empty URL hands back the named window as is (one forgotten over a reload), else a blank one.
-    const handle = window.open("", target.name, "popup=yes,width=1100,height=800");
+    const handle = window.open("", target.name, popoutWindowFeatures(geometry));
     if (!handle) throw new Error(`The browser blocked the ${POPOUT_TITLES[kind]} window`);
-    if (isBlankWindow(handle)) handle.location.assign(popoutWindowUrl(target.hash, window.location));
+    if (isBlankWindow(handle))
+      handle.location.assign(popoutWindowUrl(target.hash, window.location));
     else handle.focus();
     webPopouts.set(key, { ref: { kind, flowId }, handle });
     watchWebPopouts();
@@ -639,7 +736,9 @@ export const desktop = {
       return;
     }
     const wire: PopoutWire = { type: POPOUT_MESSAGE_TYPE, event: "returned", kind, flowId };
-    window.opener?.postMessage(wire, window.location.origin);
+    const opener = window.opener as Window | null;
+    opener?.postMessage(wire, window.location.origin);
+    opener?.focus();
     window.close();
   },
 
@@ -656,7 +755,13 @@ export const desktop = {
       return;
     }
     window.name = popoutWindowName(kind, to);
-    const wire: PopoutWire = { type: POPOUT_MESSAGE_TYPE, event: "rekeyed", kind, flowId: from, to };
+    const wire: PopoutWire = {
+      type: POPOUT_MESSAGE_TYPE,
+      event: "rekeyed",
+      kind,
+      flowId: from,
+      to,
+    };
     window.opener?.postMessage(wire, window.location.origin);
   },
 
@@ -665,7 +770,11 @@ export const desktop = {
    * the shell emits `popout-message` to the window its registry holds for the pair and refuses a pair
    * without one. Web: `postMessage` on the handle held here; nothing for a window not held or closed.
    */
-  async postToPopoutWindow(kind: PopoutKind, flowId: number, message: PopoutMessage): Promise<void> {
+  async postToPopoutWindow(
+    kind: PopoutKind,
+    flowId: number,
+    message: PopoutMessage,
+  ): Promise<void> {
     if (isDesktop) {
       await invoke<void>("post_to_popout_window", { kind, flowId, message });
       return;
@@ -706,6 +815,141 @@ export const desktop = {
     }
     const wire: PopoutWire = { type: POPOUT_MESSAGE_TYPE, event: "ready", kind, flowId };
     window.opener?.postMessage(wire, window.location.origin);
+  },
+
+  /**
+   * Web mode, the designer: tell the pop-outs this page opened before a reload that it listens again.
+   * Each answers with its ready report, and for a few seconds one this page does not hold is adopted
+   * (`onPopoutWindowAdopted`). Desktop: nothing, the shell's registry survives a reload.
+   */
+  announceToPopoutWindows(): void {
+    if (isDesktop || typeof BroadcastChannel === "undefined") return;
+    adoptUntil = Date.now() + ADOPT_WINDOW_MS;
+    const channel = new BroadcastChannel(MAIN_ANNOUNCE_CHANNEL);
+    channel.postMessage({ type: MAIN_ANNOUNCE_TYPE });
+    channel.close();
+  },
+
+  /** Web mode, a pop-out: the designer page announced itself (it reloaded); report ready again. Desktop: never. */
+  onMainWindowAnnounced(handler: () => void): Promise<() => void> {
+    if (isDesktop || typeof BroadcastChannel === "undefined")
+      return Promise.resolve(() => undefined);
+    const channel = new BroadcastChannel(MAIN_ANNOUNCE_CHANNEL);
+    channel.onmessage = (event: MessageEvent) => {
+      if ((event.data as { type?: unknown } | null)?.type === MAIN_ANNOUNCE_TYPE) handler();
+    };
+    return Promise.resolve(() => channel.close());
+  },
+
+  /** Web mode: a window this page did not hold reported ready after this page's announcement and is held now. */
+  onPopoutWindowAdopted(handler: (popout: PopoutRef) => void): Promise<() => void> {
+    if (isDesktop) return Promise.resolve(() => undefined);
+    return subscribe(popoutAdoptedHandlers, handler);
+  },
+
+  /**
+   * This pop-out window's message to the designer (`onPopoutCommand`), with `focus` bringing the
+   * designer to the front. Desktop: the shell emits `popout-command` to `main` naming this window as
+   * its registry knows it, and refuses a window that is no pop-out. Web: a message to the opener,
+   * which tells the sender by its handle.
+   */
+  async postToMainWindow(message: PopoutCommand, options: { focus?: boolean } = {}): Promise<void> {
+    if (!isPopoutCommand(message)) throw new Error("A message to the designer needs a string type");
+    const focus = options.focus ?? false;
+    if (isDesktop) {
+      await invoke<void>("post_to_main_window", { message, focus });
+      return;
+    }
+    const opener = window.opener as Window | null;
+    if (!opener) return;
+    const wire: PopoutCommandWire = { type: POPOUT_COMMAND_TYPE, message };
+    opener.postMessage(wire, window.location.origin);
+    if (focus) opener.focus();
+  },
+
+  /** The designer's side of `postToMainWindow`: the shell's `popout-command`, or a held window's message from this origin. */
+  onPopoutCommand(handler: (command: PopoutCommandEvent) => void): Promise<() => void> {
+    if (isDesktop) {
+      return listen<unknown>("popout-command", (command) => {
+        if (isPopoutCommandEvent(command)) handler(command);
+      });
+    }
+    return subscribe(popoutCommandHandlers, handler);
+  },
+
+  /** Whether this window can be kept on top of the others: a desktop pop-out only. */
+  canPinPopoutWindow(): boolean {
+    return isDesktop;
+  },
+
+  /** Keep this pop-out window above other windows, or stop. The shell refuses a window that is no pop-out; web: nothing. */
+  async setPopoutAlwaysOnTop(pinned: boolean): Promise<void> {
+    if (!isDesktop) return;
+    await invoke<void>("set_popout_always_on_top", { pinned });
+  },
+
+  /**
+   * Keep what this pop-out window of `kind` remembers current while it is resized or moved
+   * (debounced, logical pixels): size and place on desktop, size on the web. Nothing for a kind that
+   * remembers nothing. The returned function stops it, saving a change still waiting.
+   */
+  trackPopoutGeometry(kind: PopoutKind, delayMs = 400): () => void {
+    if (!remembersGeometry(kind)) return () => undefined;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
+    const offs: Array<() => void> = [];
+    let save: () => void | Promise<void>;
+    const schedule = () => {
+      if (stopped) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        void save();
+      }, delayMs);
+    };
+    if (isDesktop) {
+      const current = runtime()?.webviewWindow?.getCurrentWebviewWindow?.();
+      if (!current) return () => undefined;
+      save = async () => {
+        try {
+          const [size, position, scale] = await Promise.all([
+            current.innerSize(),
+            current.outerPosition(),
+            current.scaleFactor(),
+          ]);
+          writeRememberedGeometry(kind, {
+            width: size.width / scale,
+            height: size.height / scale,
+            x: position.x / scale,
+            y: position.y / scale,
+          });
+        } catch (error) {
+          console.warn("[popout] window geometry not saved:", error);
+        }
+      };
+      for (const event of ["tauri://resize", "tauri://move"]) {
+        current
+          .listen(event, schedule)
+          .then((off) => (stopped ? off() : offs.push(off)))
+          .catch(() => undefined);
+      }
+    } else {
+      save = () => {
+        writeRememberedGeometry(kind, { width: window.innerWidth, height: window.innerHeight });
+      };
+      window.addEventListener("resize", schedule);
+      offs.push(() => window.removeEventListener("resize", schedule));
+    }
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+        void save();
+      }
+      for (const off of offs.splice(0)) off();
+    };
   },
 
   /** A pop-out window reported it listens: the shell's `popout-window-ready` on `main`, or a held window's message. */

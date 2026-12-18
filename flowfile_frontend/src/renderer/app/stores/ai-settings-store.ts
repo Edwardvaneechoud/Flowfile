@@ -18,6 +18,7 @@ import {
   loadPersistedAiState,
   persistAiSettings,
   type PersistedAgentSurface,
+  type PersistedAiSettings,
   type PersistedSimpleBuildOutput,
   type SurfaceModel,
 } from "./ai-store-persistence";
@@ -87,35 +88,35 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     verifyPlanCompletion: _legacy?.verifyPlanCompletion ?? null,
     simpleBuildOutput: _legacy?.simpleBuildOutput ?? null,
   };
-  if (_seedSettings.selectedProvider !== null) {
-    selectedProvider.value = _seedSettings.selectedProvider;
-  }
-  if (_seedSettings.selectedModel !== null) {
-    selectedModel.value = _seedSettings.selectedModel;
-  }
-  // A Live pick saved before staging became the default is dropped once, with a notice.
-  const _staleLive =
-    _seedSettings.selectedAgentSurface === "agent_live" && _settings?.liveChosen !== true;
-  if (_seedSettings.selectedAgentSurface !== null && !_staleLive) {
-    selectedAgentSurface.value = _seedSettings.selectedAgentSurface;
-  }
+  const simpleBuildPreferred = ref(false);
+  /** Sets every preference from a stored bucket (or the legacy seed); an unset field takes its default.
+   * Answers whether a stale Live pick was dropped and whether a legacy simple tier was carried over. */
+  const _applySettings = (seed: PersistedAiSettings, liveChosen: boolean) => {
+    selectedProvider.value = seed.selectedProvider ?? null;
+    selectedModel.value = seed.selectedModel ?? null;
+    // A Live pick saved before staging became the default is dropped once, with a notice.
+    const staleLive = seed.selectedAgentSurface === "agent_live" && !liveChosen;
+    selectedAgentSurface.value =
+      seed.selectedAgentSurface !== null && !staleLive ? seed.selectedAgentSurface : "agent_staged";
+    verifyPlanCompletion.value = seed.verifyPlanCompletion ?? false;
+    simpleBuildOutput.value = seed.simpleBuildOutput ?? "code";
+    simpleBuildPreferred.value = seed.simpleBuildPreferred === true;
+    surfaceModels.value = seed.surfaceModels ?? {};
+    // Older saves had one "simple tier" for these two tasks; carry it over as their own picks.
+    const legacyProvider = seed.simpleProvider ?? seed.selectedProvider;
+    const migrated = seed.splitModels === true && Boolean(legacyProvider);
+    if (migrated && legacyProvider) {
+      const pick = { provider: legacyProvider, model: seed.simpleModel ?? null };
+      surfaceModels.value = { cron: pick, settings_autocomplete: pick, ...surfaceModels.value };
+    }
+    shareData.value = typeof seed.shareData === "boolean" ? seed.shareData : true;
+    return { staleLive, migrated };
+  };
+  const { staleLive: _staleLive, migrated: _migrated } = _applySettings(
+    _seedSettings,
+    _settings?.liveChosen === true,
+  );
   liveResetNotice.value = _staleLive;
-  if (_seedSettings.verifyPlanCompletion !== null) {
-    verifyPlanCompletion.value = _seedSettings.verifyPlanCompletion;
-  }
-  if (_seedSettings.simpleBuildOutput !== null) {
-    simpleBuildOutput.value = _seedSettings.simpleBuildOutput;
-  }
-  const simpleBuildPreferred = ref(_settings?.simpleBuildPreferred === true);
-  if (_settings?.surfaceModels) surfaceModels.value = _settings.surfaceModels;
-  // Older saves had one "simple tier" for these two tasks; carry it over as their own picks.
-  const _legacyProvider = _seedSettings.simpleProvider ?? _seedSettings.selectedProvider;
-  const _migrated = _seedSettings.splitModels === true && Boolean(_legacyProvider);
-  if (_migrated && _legacyProvider) {
-    const pick = { provider: _legacyProvider, model: _seedSettings.simpleModel ?? null };
-    surfaceModels.value = { cron: pick, settings_autocomplete: pick, ...surfaceModels.value };
-  }
-  if (typeof _settings?.shareData === "boolean") shareData.value = _settings.shareData;
   const _snapshotSettings = () => ({
     selectedProvider: selectedProvider.value,
     selectedModel: selectedModel.value,
@@ -137,12 +138,19 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
 
   // A user's click, not a token stream: saved on the next tick, never throttled, never per flow.
   let settingsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const savedListeners = new Set<() => void>();
   const queuePersistSettings = (): void => {
     if (settingsSaveTimer !== null) clearTimeout(settingsSaveTimer);
     settingsSaveTimer = setTimeout(() => {
       settingsSaveTimer = null;
       persistAiSettings(_snapshotSettings());
+      for (const listener of savedListeners) listener();
     }, 0);
+  };
+  /** Calls `listener` after each save of a change made here, never after a `rehydrate`; returns its removal. */
+  const onSaved = (listener: () => void): (() => void) => {
+    savedListeners.add(listener);
+    return () => savedListeners.delete(listener);
   };
 
   watch(
@@ -159,6 +167,16 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     queuePersistSettings,
     { flush: "sync" },
   );
+
+  /** Reads the settings bucket again, as at creation, since another window may have changed a pick;
+   * nothing changes when the bucket was never written. */
+  const rehydrate = (): void => {
+    const stored = loadPersistedAiSettings();
+    if (stored === null) return;
+    _applySettings(stored, stored.liveChosen === true);
+    if (settingsSaveTimer !== null) clearTimeout(settingsSaveTimer);
+    settingsSaveTimer = null;
+  };
 
   // ----- derived -----
   const configuredProviders = computed(() =>
@@ -414,6 +432,8 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     applyLocalModelStatus,
     loadProviders,
     ensureLoaded,
+    rehydrate,
+    onSaved,
     modelsForProvider,
     setSelectedProvider,
     setSelectedModel,

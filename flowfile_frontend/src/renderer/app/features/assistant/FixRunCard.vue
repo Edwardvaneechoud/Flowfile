@@ -7,9 +7,9 @@ import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore } from "../../stores/ai-store";
 import { useAssistantFixStore } from "../../stores/assistant-fix-store";
-import { useResultsStore } from "../../stores/results-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 import { isSent } from "../ai/frame/sentLine";
+import { assistantHost } from "./host";
 
 const props = defineProps<{ flowId: number }>();
 const emit = defineEmits<{ (e: "started"): void }>();
@@ -18,23 +18,16 @@ const aiStore = useAiStore();
 const settings = useAiSettingsStore();
 const agentStore = useAiAgentStore();
 const fixStore = useAssistantFixStore();
-const resultsStore = useResultsStore();
+const context = assistantHost().context;
 
-const lastRun = computed(() => resultsStore.runResults[props.flowId] ?? null);
+const lastRun = computed(() => (context.lastRun?.flowId === props.flowId ? context.lastRun : null));
 
-const failure = computed(() => {
-  const run = lastRun.value;
-  if (!run || run.is_running || run.success !== false) return null;
-  const node = run.node_step_result.find((result) => result.success === false && result.error);
-  if (!node) return null;
-  const name = node.node_name ? `${node.node_name} (node ${node.node_id})` : `node ${node.node_id}`;
-  return { nodeId: node.node_id, label: name };
-});
+const failure = computed(() => lastRun.value?.failedNode ?? null);
 
 // A fix belongs to the failed run it was asked for; a new run puts the button back.
 const fix = computed(() => {
   const kept = fixStore.runs[props.flowId];
-  return kept && kept.runStart === (lastRun.value?.start_time ?? null) ? kept : null;
+  return kept && kept.runStart === (lastRun.value?.startTime ?? null) ? kept : null;
 });
 
 // Folded to its first line once the fix is staged, so the change below has room.
@@ -81,7 +74,7 @@ const start = (): void => {
     props.flowId,
     target.nodeId,
     target.label,
-    lastRun.value?.start_time ?? null,
+    lastRun.value?.startTime ?? null,
   );
 };
 

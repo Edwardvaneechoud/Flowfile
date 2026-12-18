@@ -1,0 +1,261 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextTick, reactive, ref } from "vue";
+
+const state = vi.hoisted(() => ({
+  flow: {
+    flowId: 1,
+    vueFlowInstance: null as unknown,
+    setFlowId: (() => undefined) as (id: number) => void,
+    requestReload: (() => undefined) as () => void,
+    requestLayoutReset: (() => undefined) as () => void,
+  },
+  editor: { isRunning: false, isDrawerOpen: false, openAiDrawer: (() => undefined) as () => void },
+  node: {
+    nodeId: -1,
+    nodeDescriptions: {} as Record<number, Record<number, { description: string }>>,
+    setNodeDescription: (async () => undefined) as (id: number, text: string) => Promise<void>,
+  },
+  results: { runResults: {} as Record<number, unknown> },
+  sync: {
+    rekeyedTo: null as { from: number; to: number } | null,
+    closeCount: 0,
+    closedFlowId: null as number | null,
+  },
+  semantic: {
+    focusTableId: null as number | null,
+    namespaceId: null as number | null,
+    load: vi.fn(),
+  },
+  dashboard: { handQuestion: vi.fn() },
+}));
+
+vi.mock("../../../stores/flow-store", () => ({ useFlowStore: () => state.flow }));
+vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => state.editor }));
+vi.mock("../../../stores/node-store", () => ({ useNodeStore: () => state.node }));
+vi.mock("../../../stores/results-store", () => ({ useResultsStore: () => state.results }));
+vi.mock("../../../stores/flow-sync-store", () => ({ useFlowSyncStore: () => state.sync }));
+vi.mock("../../../stores/semantic-model-store", () => ({
+  useSemanticModelStore: () => state.semantic,
+}));
+vi.mock("../../../stores/ai-dashboard-store", () => ({
+  useAiDashboardStore: () => state.dashboard,
+}));
+vi.mock("../../../views/CatalogView/semantic/semanticFormat", () => ({
+  tablePageLocation: (id: number) => ({ name: "catalog", query: { tableId: String(id) } }),
+  flowPageLocation: (id: number) => ({ name: "catalog", query: { flowId: String(id) } }),
+  semanticModelLocation: (id: number) => ({
+    name: "catalog",
+    query: { semanticNamespaceId: String(id) },
+  }),
+}));
+
+import { assistantHost, setAssistantHost, setAssistantRouter, type AssistantHost } from "./index";
+
+const node = (id: number, label: string, x = 0) =>
+  reactive({
+    id: String(id),
+    position: { x, y: 0 },
+    data: { id, label, nodeTemplate: { item: "filter", name: "Filter", image: "filter.svg" } },
+  });
+
+let route: { name: string; fullPath: string; query: Record<string, string>; params: object };
+let push: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  route = reactive({ name: "designer", fullPath: "/main/designer", query: {}, params: {} });
+  push = vi.fn(async (to: { name: string }) => {
+    route.name = to.name;
+    route.fullPath = `/main/${to.name}`;
+  });
+  Object.assign(state, {
+    flow: reactive({
+      flowId: 1,
+      vueFlowInstance: null,
+      setFlowId: vi.fn((id: number) => (state.flow.flowId = id)),
+      requestReload: vi.fn(),
+      requestLayoutReset: vi.fn(),
+    }),
+    editor: reactive({ isRunning: false, isDrawerOpen: false, openAiDrawer: vi.fn() }),
+    node: reactive({
+      nodeId: -1,
+      nodeDescriptions: {},
+      setNodeDescription: vi.fn(async () => undefined),
+    }),
+    results: reactive({ runResults: {} }),
+    sync: reactive({ rekeyedTo: null, closeCount: 0, closedFlowId: null }),
+    semantic: reactive({ focusTableId: null, namespaceId: null, load: vi.fn() }),
+    dashboard: { handQuestion: vi.fn() },
+  });
+  setAssistantRouter({ push, currentRoute: ref(route) } as never);
+  setActivePinia(createPinia());
+  setAssistantHost(null);
+});
+
+afterEach(() => setAssistantRouter(null));
+
+describe("the local assistant host", () => {
+  it("is one host per Pinia, unless another is installed", () => {
+    const local = assistantHost();
+    expect(assistantHost()).toBe(local);
+    const other = { context: local.context } as AssistantHost;
+    setAssistantHost(other);
+    expect(assistantHost()).toBe(other);
+    setAssistantHost(null);
+    expect(assistantHost()).toBe(local);
+    setActivePinia(createPinia());
+    expect(assistantHost()).not.toBe(local);
+  });
+
+  it("tells the page, the open flow and the Designer's flow", async () => {
+    const { context } = assistantHost();
+    expect(context).toMatchObject({
+      routeName: "designer",
+      routePath: "/main/designer",
+      flowId: 1,
+      designerFlowId: 1,
+    });
+    route.name = "catalog";
+    route.fullPath = "/main/catalog?tab=catalog";
+    route.query = { tab: "catalog" };
+    expect(context).toMatchObject({ routeName: "catalog", flowId: 1, designerFlowId: null });
+    expect(context.query).toEqual({ tab: "catalog" });
+    state.flow.flowId = -1;
+    expect(context.flowId).toBeNull();
+  });
+
+  it("shows no routed page in a window without a router", () => {
+    setAssistantRouter(null);
+    setActivePinia(createPinia());
+    const { context } = assistantHost();
+    expect(context).toMatchObject({ routeName: null, routePath: null, designerFlowId: null });
+    expect(context.flowId).toBe(1);
+  });
+
+  it("lists the canvas's nodes without working them out again when one is dragged", () => {
+    const moved = node(4, "Orders", 10);
+    state.flow.vueFlowInstance = reactive({
+      getNodes: { value: [moved, node(5, "Totals")] },
+      getSelectedNodes: { value: [moved] },
+    });
+    state.node.nodeDescriptions = { 1: { 5: { description: "Sum per region" } } };
+    const { context } = assistantHost();
+    const before = context.nodes;
+    expect(before).toEqual([
+      expect.objectContaining({ id: 4, label: "Orders", type: "filter", description: null }),
+      expect.objectContaining({ id: 5, typeName: "Filter", image: "filter.svg" }),
+    ]);
+    expect(before[1].description).toBe("Sum per region");
+    moved.position.x = 300;
+    expect(context.nodes).toBe(before);
+    expect(context.selectedNodes).toEqual([{ id: 4, label: "Orders" }]);
+    state.editor.isDrawerOpen = true;
+    state.node.nodeId = 5;
+    expect(context.selectedNodes).toEqual([
+      { id: 4, label: "Orders" },
+      { id: 5, label: "Totals" },
+    ]);
+  });
+
+  it("tells the Designer flow's last run and where it failed", () => {
+    state.results.runResults = {
+      1: {
+        is_running: false,
+        success: false,
+        start_time: "2026-12-17T10:00:00",
+        node_step_result: [
+          { node_id: 2, success: true },
+          { node_id: 3, node_name: "Join", success: false, error: "no column id" },
+        ],
+      },
+    };
+    const { context } = assistantHost();
+    expect(context.lastRun).toEqual({
+      flowId: 1,
+      startTime: "2026-12-17T10:00:00",
+      failedNode: { nodeId: 3, label: "Join (node 3)" },
+    });
+    route.name = "catalog";
+    expect(context.lastRun).toBeNull();
+  });
+
+  it("opens a flow in the Designer", async () => {
+    route.name = "catalog";
+    await assistantHost().run({ type: "openFlow", flowId: 9 });
+    expect(state.flow.setFlowId).toHaveBeenCalledWith(9);
+    expect(push).toHaveBeenCalledWith({ name: "designer" });
+    expect(assistantHost().context.designerFlowId).toBe(9);
+  });
+
+  it("refuses to show an answer's step of a flow the Designer does not show", async () => {
+    await expect(
+      assistantHost().run({ type: "showAnswerStep", flowId: 2, nodeId: 4 }),
+    ).rejects.toThrow("That flow is not open in the Designer.");
+  });
+
+  it("reloads or lays out the canvas only when it shows the flow", async () => {
+    const host = assistantHost();
+    await host.run({ type: "reloadFlow", flowId: 2 });
+    await host.run({ type: "resetLayout", flowId: 2 });
+    expect(state.flow.requestReload).not.toHaveBeenCalled();
+    expect(state.flow.requestLayoutReset).not.toHaveBeenCalled();
+    await host.run({ type: "reloadFlow", flowId: 1 });
+    await host.run({ type: "resetLayout", flowId: 1 });
+    expect(state.flow.requestReload).toHaveBeenCalledTimes(1);
+    expect(state.flow.requestLayoutReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the dashboard builder its question in memory, then opens it on the tables", async () => {
+    await assistantHost().run({ type: "buildDashboard", question: "Sales", tableIds: [3, 4] });
+    expect(state.dashboard.handQuestion).toHaveBeenCalledWith("Sales");
+    expect(push).toHaveBeenCalledWith({ name: "dashboard-new", query: { ai: "1", tables: "3,4" } });
+    await assistantHost().run({ type: "buildDashboard", question: "Sales", tableIds: [] });
+    expect(push).toHaveBeenLastCalledWith({ name: "dashboard-new", query: { ai: "1" } });
+  });
+
+  it("opens the semantic model on a table, loading it again when it is already open", async () => {
+    state.semantic.namespaceId = 6;
+    await assistantHost().run({ type: "openSemanticModel", namespaceId: 6, focusTableId: 11 });
+    expect(state.semantic.focusTableId).toBe(11);
+    expect(state.semantic.load).toHaveBeenCalledWith(6);
+    expect(push).toHaveBeenCalledWith({
+      name: "catalog",
+      query: { semanticNamespaceId: "6" },
+    });
+  });
+
+  it("opens settings, a table and a flow's page, and shows the assistant", async () => {
+    const host = assistantHost();
+    await host.run({ type: "openAiSettings", tab: "history" });
+    await host.run({ type: "openCatalogTable", tableId: 5 });
+    await host.run({ type: "openCatalogFlow", registrationId: 8 });
+    await host.run({ type: "revealAssistant" });
+    expect(push.mock.calls.map(([to]) => to)).toEqual([
+      { name: "ai", query: { tab: "history" } },
+      { name: "catalog", query: { tableId: "5" } },
+      { name: "catalog", query: { flowId: "8" } },
+    ]);
+    expect(state.editor.openAiDrawer).toHaveBeenCalledOnce();
+  });
+
+  it("writes a node's description and passes a failure on", async () => {
+    const host = assistantHost();
+    await host.run({ type: "setNodeDescription", nodeId: 4, description: "Keeps open orders" });
+    expect(state.node.setNodeDescription).toHaveBeenCalledWith(4, "Keeps open orders");
+    vi.mocked(state.node.setNodeDescription).mockRejectedValueOnce(new Error("refused"));
+    await expect(
+      host.run({ type: "setNodeDescription", nodeId: 4, description: "x" }),
+    ).rejects.toThrow("refused");
+  });
+
+  it("calls back when Save As moves a flow, until unsubscribed", async () => {
+    const moves: unknown[] = [];
+    const stop = assistantHost().onFlowRekeyed((move) => moves.push(move));
+    state.sync.rekeyedTo = { from: 1, to: 7 };
+    expect(moves).toEqual([{ from: 1, to: 7 }]);
+    stop();
+    state.sync.rekeyedTo = { from: 7, to: 8 };
+    await nextTick();
+    expect(moves).toHaveLength(1);
+  });
+});

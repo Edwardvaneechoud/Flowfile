@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   POPOUT_KINDS,
   POPOUT_ROUTES,
+  POPOUT_SIZES,
   flowLabel,
+  isFlowlessKind,
+  isPopoutCommand,
+  isPopoutFlowId,
   isPopoutHash,
   isPopoutKind,
   isPopoutMessage,
   parseFlowQuery,
+  popoutWindowFeatures,
   popoutWindowHash,
   popoutWindowName,
   popoutWindowUrl,
@@ -45,7 +50,10 @@ describe("popoutWindow", () => {
       popoutWindowUrl("#/notebook?flow=12", { origin: "http://localhost:8080", pathname: "/" }),
     ).toBe("http://localhost:8080/#/notebook?flow=12");
     expect(
-      popoutWindowUrl("#/notebook?flow=12", { origin: "tauri://localhost", pathname: "/index.html" }),
+      popoutWindowUrl("#/notebook?flow=12", {
+        origin: "tauri://localhost",
+        pathname: "/index.html",
+      }),
     ).toBe("tauri://localhost/index.html#/notebook?flow=12");
   });
 
@@ -78,6 +86,70 @@ describe("popoutWindow", () => {
     expect(isPopoutMessage({ type: "selection", previewNodeId: 3, previewToken: "1" })).toBe(false);
     expect(isPopoutMessage({ type: "selection", previewNodeId: 3 })).toBe(false);
     expect(isPopoutMessage(null)).toBe(false);
+  });
+
+  it("keeps the assistant as one window for the app, with no flow in its route", () => {
+    expect(isFlowlessKind("ai")).toBe(true);
+    expect(isFlowlessKind("notebook")).toBe(false);
+    expect(popoutWindowHash("ai", 0)).toBe("#/popout/ai");
+    expect(popoutWindowHash("ai", 7)).toBe("#/popout/ai");
+    expect(popoutWindowHash("ai", 0, { tab: "chat" })).toBe("#/popout/ai?tab=chat");
+    expect(popoutWindowName("ai", 0)).toBe("flowfile-ai");
+    expect(popoutWindowName("ai", 7)).toBe("flowfile-ai");
+    expect(isPopoutHash(popoutWindowHash("ai", 0))).toBe(true);
+  });
+
+  it("takes 0 as the flowless kind's only id and a positive integer for every other kind", () => {
+    expect(isPopoutFlowId("ai", 0)).toBe(true);
+    expect(isPopoutFlowId("ai", 4)).toBe(false);
+    expect(isPopoutFlowId("ai", -1)).toBe(false);
+    expect(isPopoutFlowId("notebook", 4)).toBe(true);
+    for (const id of [0, -1, 1.5, "4", null, undefined, Number.NaN]) {
+      expect(isPopoutFlowId("notebook", id)).toBe(false);
+    }
+  });
+
+  it("sizes the assistant as a narrow window and every other kind as before", () => {
+    expect(POPOUT_SIZES.ai).toEqual({ width: 440, height: 760, minWidth: 360, minHeight: 480 });
+    for (const kind of ["notebook", "table", "logs"] as const) {
+      expect(POPOUT_SIZES[kind]).toEqual({
+        width: 1100,
+        height: 800,
+        minWidth: 720,
+        minHeight: 500,
+      });
+    }
+    expect(popoutWindowFeatures(POPOUT_SIZES.ai)).toBe("popup=yes,width=440,height=760");
+    expect(popoutWindowFeatures({ width: 500.4, height: 600.6 })).toBe(
+      "popup=yes,width=500,height=601",
+    );
+  });
+
+  it("accepts an assistant message with an object body and nothing else", () => {
+    expect(isPopoutMessage({ type: "assistant", body: {} })).toBe(true);
+    expect(isPopoutMessage({ type: "assistant", body: { a: [1] } })).toBe(true);
+    expect(isPopoutMessage({ type: "assistant" })).toBe(false);
+    expect(isPopoutMessage({ type: "assistant", body: [] })).toBe(false);
+    expect(isPopoutMessage({ type: "assistant", body: "x" })).toBe(false);
+    expect(isPopoutMessage({ type: "assistant", body: null })).toBe(false);
+    expect(isPopoutMessage([{ type: "assistant", body: {} }])).toBe(false);
+  });
+
+  it("accepts a pop-out's command as a plain object with a string type", () => {
+    expect(isPopoutCommand({ type: "open-flow", flowId: 3 })).toBe(true);
+    expect(isPopoutCommand({ type: "x" })).toBe(true);
+    expect(isPopoutCommand({ type: 3 })).toBe(false);
+    expect(isPopoutCommand({})).toBe(false);
+    expect(isPopoutCommand(null)).toBe(false);
+    expect(isPopoutCommand("open-flow")).toBe(false);
+    expect(isPopoutCommand([{ type: "x" }])).toBe(false);
+    expect(
+      isPopoutCommand(
+        new (class {
+          type = "x";
+        })(),
+      ),
+    ).toBe(false);
   });
 
   it("labels the flow as the designer's tab bar does", () => {

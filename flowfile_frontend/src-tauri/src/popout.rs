@@ -201,6 +201,24 @@ mod tests {
     }
 
     #[test]
+    fn the_flowless_assistant_window_is_one_for_the_app() {
+        let mut registry = PopoutRegistry::default();
+        let Registration::New(label) = registry.find_or_register("ai", 0) else {
+            panic!("fresh registry");
+        };
+        assert_eq!(
+            registry.find_or_register("ai", 0),
+            Registration::Existing(label.clone())
+        );
+        assert!(matches!(
+            registry.find_or_register("notebook", 0),
+            Registration::New(_)
+        ));
+        assert_eq!(registry.get(&label), Some(&popout("ai", 0)));
+        assert_eq!(registry.list().len(), 2);
+    }
+
+    #[test]
     fn a_label_is_building_until_marked_built_and_again_when_reused() {
         let mut registry = PopoutRegistry::default();
         let Registration::New(label) = registry.find_or_register("table", 4) else {

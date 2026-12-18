@@ -13,6 +13,14 @@ Press the **Assistant** button in the top bar (beside **Search**), **Ask AI** in
 
 The panel opens docked at the right and narrows the page beside it. Drag its inner edge to change its width; a double-click on the edge restores the default. In the header, **Move to the left** or **Move to the right** docks it on the other side, and **Float** turns it into a window over the page that you move by its header and resize from its sides and lower corners. Release the window at the left or right edge of the page to dock it there, or press **Dock**. The panel opens where you left it. In a phone-sized window it fills the page.
 
+## Pop it out
+
+**Pop out** in the panel's header moves the assistant into a window of its own: a separate app window on the desktop, a browser window on the web (allow pop-ups for the site if the browser blocks it). The conversation goes with it, and the panel closes. While the window is open the **Assistant** button, **Ask AI** and **⌘K** / **Ctrl+K** bring that window to the front instead of opening the panel, and an AI action started on a page (a node's AI actions, **Fix with AI** on a failed run, **Continue in the chat** in History) lands in the window. **Pop out** is off while a response is under way.
+
+The window follows the app: the sources row shows the page, flow and selected nodes of the main window, and `@` mentions offer that flow's nodes. Actions that open something (a flow, a table, **All AI settings**, History) open it in the main window. **Lock to this page** (the crosshair button in the window's header, a lock while it holds) keeps the window on the page it shows while you move on in the main window; press it again to follow the app and catch up. On the desktop, **Keep on top** (the pin) holds the window above other windows. The window opens at the size you left it, and on the desktop where you left it.
+
+**Dock back** returns the assistant to the panel with the whole conversation, each message once; it waits until a response has finished. Closing the window does the same, with the panel left closed until you open it again.
+
 ## The sources row
 
 Above the message box, the sources row shows what the panel takes from the page, as chips you can remove:

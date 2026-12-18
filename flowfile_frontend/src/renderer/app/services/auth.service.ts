@@ -1,6 +1,6 @@
 // src/app/services/auth.service.ts
 import axios from "axios";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { scopedKey } from "../../config/basePath";
 import { isDesktop } from "../../lib/desktop";
 import { leaveForSignIn, takeSessionEnded } from "./sessionEnded";
@@ -440,6 +440,20 @@ class AuthService {
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
+  }
+
+  /**
+   * Calls back, before the page leaves for the sign-in page, when this window's session is gone: signed
+   * out here or in another tab, or refused by the server. Never on the desktop. Answers what stops it.
+   */
+  onSignedOut(handler: () => void): () => void {
+    return watch(
+      this.token,
+      (token, previous) => {
+        if (token === null && previous !== null && !this.isDesktopMode.value) handler();
+      },
+      { flush: "sync" },
+    );
   }
 
   /** Whether this tab was sent to the sign-in page because its session ended; answered once. */

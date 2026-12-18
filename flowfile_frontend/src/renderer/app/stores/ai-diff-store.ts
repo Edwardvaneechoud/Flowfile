@@ -32,6 +32,7 @@ import {
 import {
   type DiffStoreError,
   type GraphDiffPayload,
+  isGraphDiff,
   type StageDiffRequest,
   synthesiseDiffFromStageRequest,
 } from "../features/ai/aiDiffTypes";
@@ -39,7 +40,9 @@ import { answerStep } from "../features/ai/answerStep";
 import { appliedText } from "../features/ai/diffWords";
 import { useAiAgentStore } from "./ai-agent-store";
 import { useAiStore } from "./ai-store";
-import { useFlowStore } from "./flow-store";
+import { isNumberList, isPlainObject, isStringList } from "./stateGuards";
+import { assistantHost } from "../features/assistant/host";
+import { toPlainJson } from "../utils/structuredClone";
 
 const isAbortError = (err: unknown): boolean =>
   err instanceof DOMException && err.name === "AbortError";
@@ -139,6 +142,63 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
   return { kind: "http", status, message };
 };
 
+/** What the diff store hands another window: the staged diff with its error, the last accept and
+ * what this session accepted. Nothing of it is stored, since a staged diff cannot be fetched again. */
+export interface DiffState {
+  currentDiff: GraphDiffPayload | null;
+  error: DiffStoreError | null;
+  lastApplyResult: AcceptDiffResponse | null;
+  acceptedDiffIds: string[];
+  appliedNodeIds: Record<string, number[]>;
+}
+
+const isDiffError = (raw: unknown): raw is DiffStoreError => {
+  if (!isPlainObject(raw) || typeof raw.status !== "number" || typeof raw.message !== "string") {
+    return false;
+  }
+  if (raw.kind === "drift") return isNumberList(raw.missingNodeIds);
+  if (raw.kind === "inconsistent") {
+    return (
+      Array.isArray(raw.missingEndpoints) &&
+      raw.missingEndpoints.every(
+        (e) =>
+          isPlainObject(e) &&
+          typeof e.nodeId === "number" &&
+          (e.role === "from" || e.role === "to"),
+      )
+    );
+  }
+  if (raw.kind === "not_found") return typeof raw.diffId === "string";
+  return raw.kind === "http";
+};
+
+const isApplyResult = (raw: unknown): raw is AcceptDiffResponse =>
+  isPlainObject(raw) &&
+  raw.status === "accepted" &&
+  typeof raw.diff_id === "string" &&
+  isNumberList(raw.applied_node_ids);
+
+/** Reads another window's `DiffState`, or null when any part of it is malformed. */
+export const parseDiffState = (raw: unknown): DiffState | null => {
+  if (!isPlainObject(raw)) return null;
+  const { currentDiff, error, lastApplyResult, acceptedDiffIds, appliedNodeIds } = raw;
+  const valid =
+    (currentDiff === null || isGraphDiff(currentDiff)) &&
+    (error === null || isDiffError(error)) &&
+    (lastApplyResult === null || isApplyResult(lastApplyResult)) &&
+    isStringList(acceptedDiffIds) &&
+    isPlainObject(appliedNodeIds) &&
+    Object.values(appliedNodeIds).every(isNumberList);
+  if (!valid) return null;
+  return {
+    currentDiff: currentDiff as GraphDiffPayload | null,
+    error: error as DiffStoreError | null,
+    lastApplyResult: lastApplyResult as AcceptDiffResponse | null,
+    acceptedDiffIds: acceptedDiffIds as string[],
+    appliedNodeIds: appliedNodeIds as Record<string, number[]>,
+  };
+};
+
 const STALE_NOTICE_TIMEOUT_MS = 6000;
 const STALE_NOTICE_MESSAGE = "This change is no longer available. Ask the agent again.";
 
@@ -234,6 +294,31 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     currentDiff.value = diff;
     error.value = null;
     lastApplyResult.value = null;
+  };
+
+  /** The staged diff and what this session accepted, as plain JSON for another window. An inflight
+   * request and the stale notice's timer do not travel. */
+  const exportState = (): DiffState =>
+    toPlainJson({
+      currentDiff: currentDiff.value,
+      error: error.value,
+      lastApplyResult: lastApplyResult.value,
+      acceptedDiffIds: acceptedDiffIds.value,
+      appliedNodeIds: appliedNodeIds.value,
+    });
+
+  /** Takes another window's `exportState()`, so the diff panel shows its staged diff; false, and
+   * nothing changed, when it is malformed. */
+  const importState = (value: unknown): boolean => {
+    const next = parseDiffState(value);
+    if (next === null) return false;
+    clear();
+    currentDiff.value = next.currentDiff;
+    error.value = next.error;
+    lastApplyResult.value = next.lastApplyResult;
+    acceptedDiffIds.value = next.acceptedDiffIds;
+    appliedNodeIds.value = next.appliedNodeIds;
+    return true;
   };
 
   /** Move a staged diff's flow id when its flow gets a new id (e.g. Save As). */
@@ -338,19 +423,11 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload();
-      // The backend mutated the live FlowGraph via `apply_diff`. Reload the
-      // canvas only when the mutated flow is the one loaded in the flow store.
-      try {
-        const flowStore = useFlowStore();
-        if (flowStore.flowId === undefined || flowStore.flowId === diff.flow_id) {
-          flowStore.requestReload();
-        }
-      } catch (reloadErr) {
-        // Pinia not registered (e.g. tests with no flow store mock) —
-        // swallowing keeps the accept path successful even when the
-        // canvas-reload signal can't fire.
-        console.warn("ai-diff-store: requestReload failed", reloadErr);
-      }
+      // The backend mutated the live FlowGraph via `apply_diff`; the window reloads its canvas
+      // when it shows that flow, and a failed reload never fails the accept.
+      void assistantHost()
+        .run({ type: "reloadFlow", flowId: diff.flow_id })
+        .catch((reloadErr) => console.warn("ai-diff-store: requestReload failed", reloadErr));
     } catch (err) {
       const handled = _handleError(err);
       // On 409 drift the diff stays staged. On any other error we also
@@ -461,6 +538,8 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     stage,
     setCurrentDiff,
     rekeyFlow,
+    exportState,
+    importState,
     accept,
     reject,
     clear,

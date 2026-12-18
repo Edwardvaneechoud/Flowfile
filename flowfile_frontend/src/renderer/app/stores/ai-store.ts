@@ -1,13 +1,7 @@
 // The assistant's single conversation across every page and flow; AI settings live in `ai-settings-store.ts`.
 
 import { defineStore } from "pinia";
-import { computed, hasInjectionContext, inject, nextTick, ref, watch } from "vue";
-import {
-  isNavigationFailure,
-  NavigationFailureType,
-  routeLocationKey,
-  routerKey,
-} from "vue-router";
+import { computed, ref, watch } from "vue";
 
 import {
   routeMessage,
@@ -27,6 +21,7 @@ import type { PageBody, PageRefKind, StreamDone } from "../services/aiStreamClie
 import { aiErrorText, aiFailure } from "../features/ai/frame/aiError";
 import { isSent, itemName } from "../features/ai/frame/sentLine";
 import type { PageContextItem } from "../features/assistant/pageContext";
+import { assistantHost } from "../features/assistant/host";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { createChatSurfaces, type StreamedSurfaceOptions } from "../features/ai/chatSurfaces";
@@ -44,8 +39,15 @@ import { useAiSettingsStore } from "./ai-settings-store";
 import {
   highestPersistedMessageId,
   loadPersistedAiState,
+  parseChat,
   persistAiState,
+  serializeChat,
+  type ChatState,
+  type StateVariant,
 } from "./ai-store-persistence";
+import { isAiMode, persistMode, seedMode } from "./ai-mode-persistence";
+import { isAssistantParked, onAssistantParking } from "../features/assistant/assistantParking";
+import { toPlainJson } from "../utils/structuredClone";
 import { aiStorageOwner } from "./aiStorageOwner";
 import { onSessionEnd } from "./sessionScoped";
 import {
@@ -55,14 +57,11 @@ import {
   type AskSources,
   type AskTable,
 } from "./assistant-ask-store";
-import { useEditorStore } from "./editor-store";
-import { useFlowStore } from "./flow-store";
-import { useFlowSyncStore } from "./flow-sync-store";
-import { useNodeStore } from "./node-store";
 import {
   ANSWER_GONE,
   ANSWER_STOPPED,
   ANSWER_READING,
+  REPLY_CANCELLED,
   DATA_QUESTION_NOTE,
   DATA_QUESTION_REASON,
   HANDED_NOTE,
@@ -113,49 +112,9 @@ export type {
   AiMode,
 } from "../features/ai/chatTrail";
 
-const _AI_MODES: ReadonlyArray<AiMode> = ["chat", "auto", "agent", "simple"];
-
 /** What a request that follows the chat was about when it was sent: the reply's tables, the
  * conversation's tables and the trail's last item before the message. */
 type FollowedSources = { replyTables: number[]; aboutTables: number[]; previous?: ChatMessage };
-
-/** Per-tab sessionStorage key for the user's send-mode preference.
- * Survives page refresh; resets fresh on tab close. Mirrors
- * ``flow-store.ts``'s sessionStorage idiom. */
-const MODE_STORAGE_KEY = "flowfile.ai.mode";
-
-const _readPersistedMode = (): AiMode | null => {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(MODE_STORAGE_KEY);
-    if (raw !== null && (_AI_MODES as ReadonlyArray<string>).includes(raw)) {
-      return raw as AiMode;
-    }
-  } catch {
-    // sessionStorage disabled / private mode — fall through to default.
-  }
-  return null;
-};
-
-const _writePersistedMode = (value: AiMode): void => {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(MODE_STORAGE_KEY, value);
-  } catch {
-    // Ignore — quota exceeded / storage disabled. The mode still works
-    // in-memory; the user just loses refresh-survival.
-  }
-};
-
-/** Resolve the initial mode at store-init time. Priority: sessionStorage
- * (fresh per tab), then legacy ``autoPromote`` migration shim from
- * localStorage (true / null → "auto", false → "chat"), then default. */
-const _seedMode = (legacyAutoPromote: boolean | null | undefined): AiMode => {
-  const persisted = _readPersistedMode();
-  if (persisted !== null) return persisted;
-  if (legacyAutoPromote === false) return "chat";
-  return "auto";
-};
 
 let _messageCounter = 0;
 const nextMessageId = (): number => {
@@ -171,12 +130,8 @@ const PERSIST_THROTTLE_MS = 250;
 const TRAIL_READS_AT_ONCE = 4;
 
 export const useAiStore = defineStore("ai", () => {
-  const editorStore = useEditorStore();
-  const flowStore = useFlowStore();
-  const flowSync = useFlowSyncStore();
-  // The page the app shows; none without a router (unit tests).
-  const route = hasInjectionContext() ? inject(routeLocationKey, null) : null;
-  const router = hasInjectionContext() ? inject(routerKey, null) : null;
+  // The window the assistant serves: its page, flow and canvas, and what it does for the chat.
+  const host = assistantHost();
 
   // Device-wide settings (providers, model picks, the one `aiDisabled` flag).
   const settings = useAiSettingsStore();
@@ -197,9 +152,7 @@ export const useAiStore = defineStore("ai", () => {
     return null;
   });
   // The flow currently open in the Designer, or null on any other page; chips do not change it.
-  const designerFlowId = computed<number | null>(() =>
-    route?.name === "designer" && flowStore.flowId > 0 ? flowStore.flowId : null,
-  );
+  const designerFlowId = computed<number | null>(() => host.context.designerFlowId);
   // Open flows known from core (`FlowApi.getAllFlows()`), by id -> tab display name.
   const openFlows = ref<Record<number, string>>({});
   const openFlowsLoaded = ref(false);
@@ -297,7 +250,7 @@ export const useAiStore = defineStore("ai", () => {
   const findOff = ref(false);
   // Files and tables added by hand go when the page changes, as removed chips come back then.
   watch(
-    () => route?.fullPath,
+    () => host.context.routePath,
     () => {
       asks.clearAdded();
       followOff.value = false;
@@ -306,7 +259,7 @@ export const useAiStore = defineStore("ai", () => {
   );
   // The page a router request names: the route and its chips by kind and id, never a label.
   const page = computed<PageBody>(() => ({
-    name: typeof route?.name === "string" ? route.name : null,
+    name: host.context.routeName,
     refs: pageContext.value
       .flatMap((item) =>
         item.kind === "ref" && PAGE_REF_KINDS.has(item.refKind) && PAGE_REF_ID.test(item.id)
@@ -566,9 +519,17 @@ export const useAiStore = defineStore("ai", () => {
     if (await _readTaskOnce(taskId)) await _followAsk(taskId);
   };
 
-  /** Reads a restored trail's cards a few at a time; a task still running is then followed. */
+  /** Reads a restored trail's cards a few at a time; a task still running is then followed. Not in a
+   * parked window, whose trail mirrors one read elsewhere. */
   const readTrailAgain = (list: ChatMessage[]): void => {
-    const ids = list.flatMap((m) => (typeof m.askTaskId === "string" ? [m.askTaskId] : []));
+    if (isAssistantParked()) return;
+    // a task that travelled ended needs no read
+    const ids = list.flatMap((m) =>
+      typeof m.askTaskId === "string" &&
+      !(asks.tasks[m.askTaskId] && taskEnded(asks.tasks[m.askTaskId]))
+        ? [m.askTaskId]
+        : [],
+    );
     const mine = session;
     let next = 0;
     const reader = async (): Promise<void> => {
@@ -719,7 +680,7 @@ export const useAiStore = defineStore("ai", () => {
   // assignment doesn't trigger a redundant write of what we just read.
   // Whose conversation is kept: the device's on the desktop, else the signed-in user's.
   let storageOwner = aiStorageOwner();
-  const _hydrate = (state: ReturnType<typeof loadPersistedAiState>): void => {
+  const _hydrate = (state: Pick<ChatState, "messages">): void => {
     if (state.messages.length === 0) return;
     messages.value = state.messages;
     // Bump the module-scoped counter past any persisted ids so the next
@@ -735,7 +696,7 @@ export const useAiStore = defineStore("ai", () => {
   // Seed ``mode`` from sessionStorage (per-tab, fresh on tab close);
   // fall back to the legacy ``autoPromote`` from the localStorage blob
   // when no sessionStorage value is present (migration shim).
-  mode.value = _seedMode(_hydrated.autoPromote);
+  mode.value = seedMode(_hydrated.autoPromote);
   if (_hydrated.agentModeAccepted !== null && _hydrated.agentModeAccepted !== undefined) {
     agentModeAccepted.value = _hydrated.agentModeAccepted;
   }
@@ -746,38 +707,34 @@ export const useAiStore = defineStore("ai", () => {
   // get a 0 ms delay so the next tick captures them — durable for any
   // refresh past one event-loop turn (~milliseconds).
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  const _save = (): void => {
+    saveTimer = null;
+    const chat = { messages: messages.value, agentModeAccepted: agentModeAccepted.value };
+    persistAiState(chat, undefined, undefined, storageOwner);
+  };
+  const _dropSave = (): void => {
+    if (saveTimer !== null) clearTimeout(saveTimer);
+    saveTimer = null;
+  };
   const queuePersist = (): void => {
     const isStreaming = streamingState.value === "streaming";
+    // Stream just settled: cancel the long throttle and flush on the next tick.
     if (saveTimer !== null) {
       if (isStreaming) return;
-      // Stream just settled — cancel the long throttle and flush asap so
-      // the final state is durable on the next tick rather than ≤ 250 ms
-      // later.
-      clearTimeout(saveTimer);
-      saveTimer = null;
+      _dropSave();
     }
-    saveTimer = setTimeout(
-      () => {
-        saveTimer = null;
-        persistAiState(
-          {
-            messages: messages.value,
-            agentModeAccepted: agentModeAccepted.value,
-          },
-          undefined,
-          undefined,
-          storageOwner,
-        );
-      },
-      isStreaming ? PERSIST_THROTTLE_MS : 0,
-    );
+    saveTimer = setTimeout(_save, isStreaming ? PERSIST_THROTTLE_MS : 0);
   };
+  // A write queued before parking goes out first; one queued while parked never does.
+  onAssistantParking((parking) => {
+    if (saveTimer === null) return;
+    _dropSave();
+    if (parking) _save();
+  });
 
-  // `mode` lives in sessionStorage, not the localStorage chat blob,
-  // so it gets its own writer. ``immediate: true`` writes the seeded
-  // value once at store init so subsequent reads (other tabs / dev
-  // tools) see the live value.
-  watch(mode, (value) => _writePersistedMode(value), { immediate: true });
+  // `mode` lives in sessionStorage, not the localStorage chat blob, so it gets its own writer;
+  // ``immediate: true`` writes the seeded value once at store init.
+  watch(mode, (value) => persistMode(value), { immediate: true });
 
   // `flush: "sync"` so each mutation is evaluated against the current
   // `streamingState` value, not the post-flush value. This matters because
@@ -828,13 +785,7 @@ export const useAiStore = defineStore("ai", () => {
     void refreshOpenFlows();
   };
 
-  watch(
-    () => flowSync.rekeyedTo,
-    (moved) => {
-      if (moved) rekeyFlow(moved.from, moved.to);
-    },
-    { flush: "sync" },
-  );
+  host.onFlowRekeyed((moved) => rekeyFlow(moved.from, moved.to));
 
   // ----- derived -----
   const isStreaming = computed(() => streamingState.value === "streaming");
@@ -842,7 +793,7 @@ export const useAiStore = defineStore("ai", () => {
   // ----- actions -----
 
   const openAiDrawer = (): void => {
-    editorStore.isAiOpen = true;
+    void host.run({ type: "revealAssistant" });
   };
 
   const clearMessages = (): void => {
@@ -856,29 +807,82 @@ export const useAiStore = defineStore("ai", () => {
     agentModeAccepted.value = false;
   };
 
-  /** The user changed: drop the chat in memory and show the next user's own, if they kept one. */
-  const _resetForSession = (): void => {
+  /** Replaces the chat as the store starts with `state`, ending its stream and card reads; sets the
+   * live state too when `state` carries it (a `live` export). */
+  const _replaceChat = (state: Partial<ChatState> & Pick<ChatState, "messages">): void => {
     session++;
-    if (saveTimer !== null) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-    storageOwner = aiStorageOwner();
     clearMessages();
     streamingState.value = "idle";
     streamError.value = null;
     lastInteractionKind.value = null;
     askLines.value = {};
+    _hydrate(state);
+    if (state.agentModeAccepted) agentModeAccepted.value = true;
+    if (state.mode === undefined) return;
+    mode.value = state.mode;
+    agentSources.value = state.agentSources ?? null;
+    lastInteractionKind.value = state.lastInteractionKind ?? null;
+    promotionBanner.value = state.promotionBanner ?? null;
+    withdrawals.value = state.withdrawals ?? [];
+  };
+
+  /** The user changed: drop the chat in memory and show the next user's own, if they kept one. */
+  const _resetForSession = (): void => {
+    _dropSave();
+    storageOwner = aiStorageOwner();
     followOff.value = false;
     findOff.value = false;
     removedPageTables.value = [];
     openFlows.value = {};
     openFlowsLoaded.value = false;
-    const next = loadPersistedAiState(undefined, undefined, storageOwner);
-    _hydrate(next);
-    if (next.agentModeAccepted) agentModeAccepted.value = true;
+    _replaceChat(loadPersistedAiState(undefined, undefined, storageOwner));
   };
   onSessionEnd(_resetForSession);
+
+  /** The chat as plain JSON: what localStorage holds (`stored`) or, for another window, every field of
+   * its messages, the send mode and the live state (`live`). No stream travels. */
+  const exportState = (variant: StateVariant = "live"): ChatState => {
+    const chat: ChatState = {
+      messages: messages.value,
+      agentModeAccepted: agentModeAccepted.value,
+      mode: mode.value,
+      agentSources: agentSources.value,
+      lastInteractionKind: lastInteractionKind.value,
+      promotionBanner: promotionBanner.value,
+      withdrawals: withdrawals.value,
+    };
+    return toPlainJson(serializeChat(chat, variant));
+  };
+
+  /** Takes another window's `exportState(variant)`; false, and nothing changed, when it is malformed. */
+  const importState = (value: unknown, variant: StateVariant = "live"): boolean => {
+    const next = parseChat(value, { variant, strict: true });
+    if (next !== null) _replaceChat(next);
+    return next !== null;
+  };
+
+  /** Reads the chat and the mode again from this window's storage, as at creation, writing nothing back. */
+  const rehydrate = (): void => {
+    const next = loadPersistedAiState(undefined, undefined, storageOwner);
+    _replaceChat(next);
+    mode.value = seedMode(next.autoPromote);
+    _dropSave();
+  };
+
+  /** Reads only the messages again from storage, keeping the send mode, the banner and the rest. */
+  const rehydrateMessages = (): void => {
+    const next = loadPersistedAiState(undefined, undefined, storageOwner);
+    const kept = {
+      agentModeAccepted: agentModeAccepted.value,
+      mode: mode.value,
+      agentSources: agentSources.value,
+      lastInteractionKind: lastInteractionKind.value,
+      promotionBanner: promotionBanner.value,
+      withdrawals: withdrawals.value,
+    };
+    _replaceChat({ ...kept, messages: next.messages });
+    _dropSave();
+  };
 
   const abortStream = (): void => {
     if (activeAbort !== null) {
@@ -905,7 +909,7 @@ export const useAiStore = defineStore("ai", () => {
       // Mark any pending placeholder as cancelled so the user sees something; a card says it itself.
       const pending = messages.value.find((m) => m.pending);
       if (pending && !pending.content && pending.askTaskId === undefined) {
-        pending.content = "[cancelled]";
+        pending.content = REPLY_CANCELLED;
       }
       if (pending) {
         pending.pending = false;
@@ -1503,23 +1507,15 @@ export const useAiStore = defineStore("ai", () => {
         if (designerFlowId.value !== flowId) await FlowApi.closeFlow(flowId).catch(() => undefined);
         return null;
       }
-      flowStore.setFlowId(flowId);
-      if (router !== null) {
-        const failure = await router.push({ name: "designer" });
-        if (signal.aborted) return null;
-        if (
-          isNavigationFailure(
-            failure,
-            NavigationFailureType.aborted | NavigationFailureType.cancelled,
-          )
-        ) {
-          refuseSend(NEW_FLOW_NOT_OPENED);
-          return null;
-        }
-      }
-      await nextTick();
+      await host.run({ type: "openFlow", flowId });
       if (signal.aborted) return null;
-      if (router && designerFlowId.value !== flowId) {
+      // Without a routed page (unit tests) there is no Designer to wait for.
+      const { routePath, routeName } = host.context;
+      if (routePath !== null && routeName !== "designer") {
+        refuseSend(NEW_FLOW_NOT_OPENED);
+        return null;
+      }
+      if (routePath !== null && designerFlowId.value !== flowId) {
         contextChanged();
         return null;
       }
@@ -2125,7 +2121,7 @@ export const useAiStore = defineStore("ai", () => {
   };
 
   const setMode = (value: AiMode): void => {
-    if (!(_AI_MODES as ReadonlyArray<string>).includes(value)) return;
+    if (!isAiMode(value)) return;
     mode.value = value;
   };
 
@@ -2314,8 +2310,6 @@ export const useAiStore = defineStore("ai", () => {
       return { succeeded, failed: nodeIds.length, aborted: false };
     }
 
-    const nodeStoreRef = useNodeStore();
-
     for (const nodeId of nodeIds) {
       if (streamingState.value === "streaming") {
         // Defensive: another stream slipped in. Bail rather than trample.
@@ -2378,7 +2372,7 @@ export const useAiStore = defineStore("ai", () => {
       }
 
       try {
-        await nodeStoreRef.setNodeDescription(nodeId, generated);
+        await host.run({ type: "setNodeDescription", nodeId, description: generated });
         succeeded += 1;
       } catch {
         failed += 1;
@@ -2500,19 +2494,16 @@ export const useAiStore = defineStore("ai", () => {
   const addBuiltFlow = async (messageId: number): Promise<void> => {
     const msg = messages.value.find((m) => m.id === messageId);
     if (!msg || !msg.buildDiffId || msg.buildAdded) return;
-    const flowStore = useFlowStore();
-    const targetFlowId = msg.buildFlowId ?? (flowStore.flowId > 0 ? flowStore.flowId : null);
+    const targetFlowId = msg.buildFlowId ?? host.context.flowId;
     if (targetFlowId === null) return;
     try {
       await acceptDiff(msg.buildDiffId, { flow_id: targetFlowId });
       msg.buildAdded = true;
-      if (flowStore.flowId === targetFlowId) {
-        try {
-          flowStore.requestReload();
-        } catch (reloadErr) {
-          console.warn("ai-store: requestReload after addBuiltFlow failed", reloadErr);
-        }
-      }
+      void host
+        .run({ type: "reloadFlow", flowId: targetFlowId })
+        .catch((reloadErr) =>
+          console.warn("ai-store: reload after addBuiltFlow failed", reloadErr),
+        );
     } catch (err) {
       const detail =
         (err as { detail?: string })?.detail ?? (err instanceof Error ? err.message : String(err));
@@ -2547,6 +2538,10 @@ export const useAiStore = defineStore("ai", () => {
     stopFollowing,
     stopFinding,
     // actions
+    exportState,
+    importState,
+    rehydrate,
+    rehydrateMessages,
     refreshOpenFlows,
     flowNameOf,
     isFlowOpen,

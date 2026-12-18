@@ -1,19 +1,31 @@
 /**
- * Pop-out windows for the designer's panels: a flow's notebook, data preview, logs or AI assistant
- * in its own window (`lib/desktop.ts`: the shell's or the browser's). Popping out is a move: the
- * designer shows a stub or hides the tab for that flow until the window comes back, so one window
- * hosts a flow's panel at a time. Each kind says here what the designer does around the move.
+ * Pop-out windows for the designer's panels: a flow's notebook, data preview or logs in its own
+ * window, and the app's one AI assistant window (`lib/desktop.ts`: the shell's or the browser's).
+ * Popping out is a move: the designer shows a stub or hides the tab for that flow (closes the
+ * assistant dock) until the window comes back, so one window hosts a panel at a time. Each kind
+ * says here what the designer does around the move. A flowless kind (`ai`) is keyed on flow id
+ * `FLOWLESS_FLOW_ID` whatever a caller passes.
  */
+import { computed } from "vue";
 import { ElMessage } from "element-plus";
-import { desktop, type PopoutMove, type PopoutRef } from "../../lib/desktop";
+import { desktop, isDesktop, type PopoutMove, type PopoutRef } from "../../lib/desktop";
 import router from "../router";
 import {
+  FLOWLESS_FLOW_ID,
+  isFlowlessKind,
+  isPopoutFlowId,
   POPOUT_TITLES,
   popoutWindowHash,
   popoutWindowName,
   type PopoutKind,
   type SelectionMessage,
 } from "../../lib/popoutWindow";
+import {
+  setAssistantMoving,
+  useAssistantBusy,
+  useAssistantWork,
+} from "../features/assistant/assistantBusy";
+import { holdAssistantHandoff } from "../features/assistant/host/mainBridge";
 import { useDrawerStore, type WindowPreview } from "../stores/drawer-store";
 import { useEditorStore } from "../stores/editor-store";
 import { useFlowStore } from "../stores/flow-store";
@@ -53,7 +65,7 @@ function takeWindowNode(flowId: number): number | undefined {
   return nodeId;
 }
 
-// `null` marks a kind that has no window yet; the record keeps the table exhaustive.
+// `null` would mark a kind that has no window yet; the record keeps the table exhaustive.
 const KINDS: Record<PopoutKind, PopoutKindDef | null> = {
   notebook: {
     afterPopOut: () => useEditorStore().setCodeGeneratorVisibility(false),
@@ -90,7 +102,15 @@ const KINDS: Record<PopoutKind, PopoutKindDef | null> = {
     // A run while the window was out set the viewer flag; the dock must not spring open on a close.
     onClosed: () => useEditorStore().hideLogViewer(),
   },
-  ai: null,
+  // One window for the app; it is handed this window's conversation, whose stores park meanwhile.
+  ai: {
+    afterPopOut: () => {
+      useEditorStore().closeAiDrawer();
+      holdAssistantHandoff();
+    },
+    bringBack: () => useEditorStore().openAiDrawer(),
+    adoptReturn: () => useEditorStore().openAiDrawer(),
+  },
 };
 
 let installed = false;
@@ -111,8 +131,9 @@ function onReturned({ kind, flowId }: PopoutRef): void {
   KINDS[kind]?.adoptReturn(flowId);
 }
 
-/** A tracked window's flow moved (a Save As): the mark follows; an untracked window stays untracked. */
+/** A tracked window's flow moved (a Save As): the mark follows; an untracked or flowless window stays as it is. */
 function moveMark({ kind, from, to }: PopoutMove): void {
+  if (isFlowlessKind(kind)) return;
   const editorStore = useEditorStore();
   if (!editorStore.isPoppedOut(kind, from)) return;
   editorStore.clearPoppedOut(kind, from);
@@ -133,7 +154,9 @@ export function selectionFor(flowId: number): SelectionMessage {
 function sendSelection({ kind, flowId }: PopoutRef): void {
   void desktop
     .postToPopoutWindow(kind, flowId, selectionFor(flowId))
-    .catch((error) => console.warn(`[popout] selection not delivered to the ${kind} window:`, error));
+    .catch((error) =>
+      console.warn(`[popout] selection not delivered to the ${kind} window:`, error),
+    );
 }
 
 /** Tell every popped-out window of the flow that follows the canvas; `Canvas` calls this on a change. */
@@ -154,7 +177,8 @@ function onReady(ref: PopoutRef): void {
 
 /**
  * Once per window, from `AppLayout`: follow closed, returned, rekeyed and ready pop-outs, adopt the
- * ones already open. The marks follow only what the windows report (the shell's registry, the
+ * ones already open (desktop: the shell's registry; web: the windows that answer this page's
+ * announcement after a reload). The marks follow only what the windows report (the shell's registry, the
  * opener's handle map), never this window's own feed, so they cannot run ahead of a pop-out that
  * has not followed a Save As yet.
  */
@@ -165,12 +189,16 @@ export function installPopoutListeners(): void {
   void desktop.onPopoutWindowReturned(onReturned);
   void desktop.onPopoutWindowRekeyed(moveMark);
   void desktop.onPopoutWindowReady(onReady);
+  void desktop.onPopoutWindowAdopted(({ kind, flowId }) =>
+    useEditorStore().markPoppedOut(kind, flowId),
+  );
   void desktop
     .listPopoutWindows()
     .then((open) => {
       for (const { kind, flowId } of open) useEditorStore().markPoppedOut(kind, flowId);
     })
     .catch(() => undefined);
+  desktop.announceToPopoutWindows();
 }
 
 export function _resetForTests(): void {
@@ -181,10 +209,20 @@ export function usePopout(kind: PopoutKind) {
   const editorStore = useEditorStore();
   const def = KINDS[kind];
   const title = POPOUT_TITLES[kind];
+  const idOf = (flowId: number): number => (isFlowlessKind(kind) ? FLOWLESS_FLOW_ID : flowId);
 
-  async function popOut(flowId: number): Promise<boolean> {
+  /** Opens the window; `proceed`, asked once it is open, can still call the move off (it closes). */
+  async function popOut(
+    requested: number,
+    { proceed }: { proceed?: () => boolean } = {},
+  ): Promise<boolean> {
+    const flowId = idOf(requested);
     if (!def) {
       console.error(`No ${title} window exists yet`);
+      return false;
+    }
+    if (!isPopoutFlowId(kind, flowId)) {
+      console.error(`No flow to open the ${title} window on`);
       return false;
     }
     try {
@@ -194,7 +232,15 @@ export function usePopout(kind: PopoutKind) {
       });
     } catch (error) {
       console.error(`Could not open the ${title} window:`, error);
-      ElMessage.error({ message: `Could not open the ${title} window.`, showClose: true });
+      // On the web the only refusal is the browser's pop-up blocker.
+      const message = isDesktop
+        ? `Could not open the ${title} window.`
+        : `The browser blocked the ${title} window. Allow pop-ups for this site and try again.`;
+      ElMessage.error({ message, showClose: true });
+      return false;
+    }
+    if (proceed && !proceed()) {
+      await desktop.closePopoutWindow(kind, flowId).catch(() => undefined);
       return false;
     }
     editorStore.markPoppedOut(kind, flowId);
@@ -203,10 +249,11 @@ export function usePopout(kind: PopoutKind) {
   }
 
   async function focus(flowId: number): Promise<void> {
-    await desktop.focusPopoutWindow(kind, flowId).catch(() => undefined);
+    await desktop.focusPopoutWindow(kind, idOf(flowId)).catch(() => undefined);
   }
 
-  async function bringBack(flowId: number): Promise<void> {
+  async function bringBack(requested: number): Promise<void> {
+    const flowId = idOf(requested);
     await desktop.closePopoutWindow(kind, flowId).catch(() => undefined);
     editorStore.clearPoppedOut(kind, flowId);
     def?.bringBack(flowId);
@@ -216,6 +263,40 @@ export function usePopout(kind: PopoutKind) {
     popOut,
     focus,
     bringBack,
-    isPoppedOut: (flowId: number) => editorStore.isPoppedOut(kind, flowId),
+    isPoppedOut: (flowId: number) => editorStore.isPoppedOut(kind, idOf(flowId)),
+  };
+}
+
+/**
+ * The AI assistant's window, one for the whole app: no flow id to pass. A second pop out focuses
+ * the window that is out instead of opening another; none opens while a response is in flight.
+ */
+export function useAssistantPopout() {
+  const editorStore = useEditorStore();
+  const popout = usePopout("ai");
+  const busy = useAssistantBusy();
+  const work = useAssistantWork();
+  const isPoppedOut = computed(() => editorStore.isPoppedOut("ai", FLOWLESS_FLOW_ID));
+
+  /** Nothing starts while the window opens; work that started anyway (an entry) calls the move off. */
+  async function popOut(): Promise<boolean> {
+    if (isPoppedOut.value) {
+      await popout.focus(FLOWLESS_FLOW_ID);
+      return true;
+    }
+    if (busy.value) return false;
+    setAssistantMoving(true);
+    try {
+      return await popout.popOut(FLOWLESS_FLOW_ID, { proceed: () => work.value === null });
+    } finally {
+      setAssistantMoving(false);
+    }
+  }
+
+  return {
+    isPoppedOut,
+    popOut,
+    focus: () => popout.focus(FLOWLESS_FLOW_ID),
+    bringBack: () => popout.bringBack(FLOWLESS_FLOW_ID),
   };
 }
