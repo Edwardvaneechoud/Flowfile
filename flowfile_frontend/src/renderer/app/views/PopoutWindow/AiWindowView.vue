@@ -178,7 +178,9 @@ onBeforeUnmount(() => {
           </el-tooltip>
           <el-tooltip
             v-if="canPin"
-            :content="pinned ? 'Stop keeping on top' : 'Keep on top of other windows'"
+            :content="
+              pinned ? 'Stop keeping on top of other apps' : 'Keep on top of other apps too'
+            "
             placement="bottom"
             :hide-after="0"
           >
@@ -186,7 +188,7 @@ onBeforeUnmount(() => {
               type="button"
               class="btn btn-ghost btn-icon btn-sm ai-window__action"
               :class="{ 'is-on': pinned }"
-              aria-label="Keep on top"
+              aria-label="Keep on top of other apps"
               :aria-pressed="pinned"
               data-testid="ai-window-pin"
               @click="togglePin"

@@ -321,7 +321,7 @@ const switchSide = (): void => {
   savePlacement();
 };
 
-const floatLabel = computed(() => (placement.value.floating ? "Dock" : "Float"));
+const floatLabel = computed(() => (placement.value.floating ? "Dock" : "Float over the app"));
 const sideLabel = computed(() =>
   placement.value.side === "right" ? "Move to the left" : "Move to the right",
 );
@@ -357,7 +357,7 @@ const sideLabel = computed(() =>
         <template #actions>
           <el-tooltip
             v-if="!railPhone"
-            :content="busy ? MOVE_WHILE_BUSY : 'Pop out into its own window'"
+            :content="busy ? MOVE_WHILE_BUSY : 'Open in its own window'"
             placement="bottom"
             :hide-after="0"
           >
@@ -365,7 +365,7 @@ const sideLabel = computed(() =>
               <button
                 type="button"
                 class="btn btn-ghost btn-icon btn-sm assistant-dock__action"
-                aria-label="Pop out the assistant"
+                aria-label="Open in its own window"
                 data-testid="assistant-dock-popout"
                 :disabled="busy"
                 @click="popOut"

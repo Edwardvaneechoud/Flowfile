@@ -8,6 +8,8 @@ use crate::popout_geometry::{self, GeometryRequest, Monitor, Rect};
 use crate::state::AppState;
 
 const POPOUT_DESTROY_DELAY: Duration = Duration::from_millis(500);
+/// Focus moving between two of the app's windows reports a blur first; wait it out before deciding.
+const APP_BLUR_DELAY: Duration = Duration::from_millis(150);
 
 /// Hide the loading window and reveal the main window. Idempotent.
 pub fn show_main(app: &AppHandle) {
@@ -75,10 +77,13 @@ pub fn open_popout_window(
     };
     let ports = *state.ports.lock();
     let geometry = popout_geometry::sanitize(geometry);
+    // It opens from the active app, so a window that stays above the app starts on top.
+    let on_top = popout::stays_above_app(kind);
     let mut builder = crate::build_app_window(app, &label, &format!("index.html{hash}"), ports)
         .title(title)
         .inner_size(geometry.width, geometry.height)
         .min_inner_size(geometry.min_width, geometry.min_height)
+        .always_on_top(on_top)
         .visible(true);
     if let Some((x, y)) = geometry.position {
         let window = Rect {
@@ -99,7 +104,11 @@ pub fn open_popout_window(
             return Err(err.to_string());
         }
     };
-    state.popouts.lock().mark_built(&label);
+    {
+        let mut popouts = state.popouts.lock();
+        popouts.mark_built(&label);
+        popouts.mark_applied(&label, on_top);
+    }
 
     // Every close lands here: the window's close button, Return, Bring back and `main` closing.
     let handle = app.clone();
@@ -278,19 +287,70 @@ fn calling_popout(app: &AppHandle, label: &str) -> Result<PopoutRef, String> {
         .ok_or_else(|| format!("window '{label}' is not a pop-out window"))
 }
 
-/// Keep the calling pop-out above other windows, or stop. Commands are not capability-gated and no
-/// capability grants `set-always-on-top`, so this acts on the caller only and only on a pop-out.
+/// Pin the calling pop-out above every app, or stop. Unpinned, a kind that stays above the app
+/// still floats while the app is active (`popout::floats`). Commands are not capability-gated and
+/// no capability grants `set-always-on-top`, so this acts on the caller only and only on a pop-out.
 pub fn set_popout_always_on_top(
     app: &AppHandle,
     window: &tauri::Window,
     pinned: bool,
 ) -> Result<(), String> {
-    calling_popout(app, window.label())?;
-    window.set_always_on_top(pinned).map_err(|e| e.to_string())
+    let label = window.label();
+    let app_active = app_is_active(app);
+    let state = app.state::<Arc<AppState>>();
+    let (before, change) = {
+        let mut popouts = state.popouts.lock();
+        let before = popouts.set_pinned(label, pinned)?;
+        (before, popouts.float_change(label, app_active))
+    };
+    if let Some(on_top) = change {
+        if let Err(err) = window.set_always_on_top(on_top) {
+            let _ = state.popouts.lock().set_pinned(label, before);
+            return Err(err.to_string());
+        }
+        state.popouts.lock().mark_applied(label, on_top);
+    }
+    Ok(())
+}
+
+/// Whether one of the app's windows has the focus.
+fn app_is_active(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false))
+}
+
+/// Give each pop-out the always-on-top value `popout::floats` asks for now, where it changed.
+fn apply_floating(app: &AppHandle, app_active: bool) {
+    let state = app.state::<Arc<AppState>>();
+    let changes = state.popouts.lock().float_changes(app_active);
+    for (label, on_top) in changes {
+        if let Some(window) = app.get_webview_window(&label) {
+            // Wayland may refuse; recorded anyway so focus churn does not retry it.
+            let _ = window.set_always_on_top(on_top);
+        }
+        state.popouts.lock().mark_applied(&label, on_top);
+    }
+}
+
+/// One of the app's windows gained or lost the focus. A gain makes the app active at once; a loss
+/// is checked again after `APP_BLUR_DELAY`, since focus moving to another of its windows blurs first.
+pub fn app_focus_changed(app: &AppHandle, focused: bool) {
+    if focused {
+        apply_floating(app, true);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(APP_BLUR_DELAY).await;
+        let app_active = app_is_active(&app);
+        apply_floating(&app, app_active);
+    });
 }
 
 /// The calling pop-out's message to the designer (`popout-command` on `main`, carrying what the
-/// registry says the window hosts), and with `focus` `main` comes to the front as on a Return.
+/// registry says the window hosts), and with `focus` `main` comes to the front as on a Return. A
+/// window that stays above the app then takes the focus back, so its keyboard is not taken away.
 /// The message must be an object with a string `type`; what it asks is the receiver's to check.
 pub fn post_to_main_window(
     app: &AppHandle,
@@ -315,6 +375,11 @@ pub fn post_to_main_window(
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.show();
             let _ = main.set_focus();
+        }
+        if popout::stays_above_app(&from.kind) {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.set_focus();
+            }
         }
     }
     Ok(())

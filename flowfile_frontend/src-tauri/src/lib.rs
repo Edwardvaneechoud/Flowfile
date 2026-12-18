@@ -142,6 +142,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(focused) = event {
+                window::app_focus_changed(window.app_handle(), *focused);
+            }
             // TODO(D): startup-phase exit race. If the user quits (closing this
             // window or the loading window → RunEvent::ExitRequested below) while
             // the setup task is still inside start_services, shutdown can run
