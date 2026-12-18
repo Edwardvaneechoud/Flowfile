@@ -135,7 +135,7 @@ export function createChatSurfaces({
           const generated = finalContent.trim();
           if (generated) {
             assistantHost()
-              .run({ type: "setNodeDescription", nodeId, description: generated })
+              .run({ type: "setNodeDescription", flowId, nodeId, description: generated })
               .catch(() => {
                 // node-store already logs; the streamed text remains
                 // visible in the chat so the user can copy-paste as a fallback.

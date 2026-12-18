@@ -134,7 +134,7 @@ describe("the remote host's commands", () => {
       { type: "buildDashboard", question: "q", tableIds: [] },
       { type: "reloadFlow", flowId: 1 },
       { type: "resetLayout", flowId: 1 },
-      { type: "setNodeDescription", nodeId: 1, description: "d" },
+      { type: "setNodeDescription", flowId: 1, nodeId: 1, description: "d" },
     ];
     for (const command of commands) void remote.host.run(command).catch(() => undefined);
     expect(posts.map((p) => [p.message.command, p.focus])).toEqual(

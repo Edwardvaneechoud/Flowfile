@@ -15,6 +15,12 @@ const state = vi.hoisted(() => ({
     nodeId: -1,
     nodeDescriptions: {} as Record<number, Record<number, { description: string }>>,
     setNodeDescription: (async () => undefined) as (id: number, text: string) => Promise<void>,
+    cacheNodeDescriptionDict: (() => undefined) as (...args: unknown[]) => void,
+  },
+  api: {
+    setNodeDescription: vi.fn<
+      (flowId: number, nodeId: number, text: string) => Promise<{ success: boolean }>
+    >(async () => ({ success: true })),
   },
   results: { runResults: {} as Record<number, unknown> },
   sync: {
@@ -33,6 +39,7 @@ const state = vi.hoisted(() => ({
 vi.mock("../../../stores/flow-store", () => ({ useFlowStore: () => state.flow }));
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => state.editor }));
 vi.mock("../../../stores/node-store", () => ({ useNodeStore: () => state.node }));
+vi.mock("../../../api/node.api", () => ({ NodeApi: state.api }));
 vi.mock("../../../stores/results-store", () => ({ useResultsStore: () => state.results }));
 vi.mock("../../../stores/flow-sync-store", () => ({ useFlowSyncStore: () => state.sync }));
 vi.mock("../../../stores/semantic-model-store", () => ({
@@ -81,12 +88,14 @@ beforeEach(() => {
       nodeId: -1,
       nodeDescriptions: {},
       setNodeDescription: vi.fn(async () => undefined),
+      cacheNodeDescriptionDict: vi.fn(),
     }),
     results: reactive({ runResults: {} }),
     sync: reactive({ rekeyedTo: null, closeCount: 0, closedFlowId: null }),
     semantic: reactive({ focusTableId: null, namespaceId: null, load: vi.fn() }),
     dashboard: { handQuestion: vi.fn() },
   });
+  state.api.setNodeDescription.mockClear();
   setAssistantRouter({ push, currentRoute: ref(route) } as never);
   setActivePinia(createPinia());
   setAssistantHost(null);
@@ -240,12 +249,37 @@ describe("the local assistant host", () => {
 
   it("writes a node's description and passes a failure on", async () => {
     const host = assistantHost();
-    await host.run({ type: "setNodeDescription", nodeId: 4, description: "Keeps open orders" });
+    const write = (description: string) =>
+      host.run({ type: "setNodeDescription", flowId: 1, nodeId: 4, description });
+    await write("Keeps open orders");
     expect(state.node.setNodeDescription).toHaveBeenCalledWith(4, "Keeps open orders");
+    expect(state.api.setNodeDescription).not.toHaveBeenCalled();
     vi.mocked(state.node.setNodeDescription).mockRejectedValueOnce(new Error("refused"));
-    await expect(
-      host.run({ type: "setNodeDescription", nodeId: 4, description: "x" }),
-    ).rejects.toThrow("refused");
+    await expect(write("x")).rejects.toThrow("refused");
+  });
+
+  it("writes a description to the flow it was made for when the window shows another", async () => {
+    const host = assistantHost();
+    state.flow.flowId = 2;
+    const write = () =>
+      host.run({
+        type: "setNodeDescription",
+        flowId: 1,
+        nodeId: 4,
+        description: "Keeps open orders",
+      });
+    await write();
+    expect(state.node.setNodeDescription).not.toHaveBeenCalled();
+    expect(state.api.setNodeDescription).toHaveBeenCalledExactlyOnceWith(1, 4, "Keeps open orders");
+    expect(state.node.cacheNodeDescriptionDict).toHaveBeenCalledWith(
+      1,
+      4,
+      "Keeps open orders",
+      false,
+    );
+    state.api.setNodeDescription.mockResolvedValueOnce({ success: false });
+    await expect(write()).rejects.toThrow("could not be saved");
+    expect(state.node.cacheNodeDescriptionDict).toHaveBeenCalledOnce();
   });
 
   it("calls back when Save As moves a flow, until unsubscribed", async () => {

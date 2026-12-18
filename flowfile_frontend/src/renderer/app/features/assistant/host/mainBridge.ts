@@ -34,7 +34,7 @@ import {
 } from "./bridge";
 import { assistantHost } from "./index";
 import { mainAssistant, type MainAssistant } from "./mainAssistant";
-import type { AssistantContext, AssistantHost } from "./types";
+import type { AssistantContext, AssistantHost, FlowRekey } from "./types";
 
 export const PATCH_DEBOUNCE_MS = 120;
 
@@ -60,6 +60,7 @@ export interface MainBridgeOptions {
 
 let holdHandoff: (() => void) | null = null;
 let entryRoute: ((entry: AssistantEntry) => Promise<void>) | null = null;
+let rekeyRoute: ((move: FlowRekey) => void) | null = null;
 
 /** The pop out from this window, once the AI window opened: the conversation it is handed on ready. */
 export const holdAssistantHandoff = (): void => holdHandoff?.();
@@ -70,6 +71,9 @@ export const holdAssistantHandoff = (): void => holdHandoff?.();
  */
 export const sendEntryToAiWindow = (entry: AssistantEntry): Promise<void> | null =>
   entryRoute ? entryRoute(entry) : null;
+
+/** Tells the AI window of a Save As made in this window, once this window's stores moved their ids. */
+export const sendRekeyToAiWindow = (move: FlowRekey): void => rekeyRoute?.(move);
 
 type Key = keyof AssistantContext;
 
@@ -97,6 +101,8 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
   let pumping = false;
   let wantReady = false;
   let wantEntries = false;
+  // The last Save As the window was told of, which the change feed may report again.
+  let toldRekey: string | null = null;
 
   const post = (message: ToAiWindow): Promise<void> => transport.post(aiWindowMessage(message));
   const send = (message: ToAiWindow): void => {
@@ -213,6 +219,7 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     ready = false;
     wantReady = false;
     wantEntries = false;
+    toldRekey = null;
     const back = {
       state: mirrored?.state ?? null,
       final: mirrored?.final ?? false,
@@ -358,13 +365,22 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
     }),
   );
 
-  offs.push(
-    host.onFlowRekeyed(({ from, to }) => {
-      if (!options.poppedOut() || !ready) return;
-      flush();
-      send({ kind: "rekeyed", from, to });
-    }),
-  );
+  /** A Save As, from the change feed or made in this window: told to the AI window once. */
+  const tellRekeyed = ({ from, to }: FlowRekey): void => {
+    if (!options.poppedOut()) return;
+    // A conversation still held for the window is this window's own, exported before the move.
+    if (handoff !== null) handoff = assistant.exportState();
+    const move = `${from}:${to}`;
+    if (!ready || toldRekey === move) return;
+    toldRekey = move;
+    flush();
+    send({ kind: "rekeyed", from, to });
+  };
+  offs.push(host.onFlowRekeyed(tellRekeyed));
+  rekeyRoute = tellRekeyed;
+  offs.push(() => {
+    if (rekeyRoute === tellRekeyed) rekeyRoute = null;
+  });
 
   const keep = (subscription: Promise<() => void>): void => {
     void subscription.then((off) => (stopped ? off() : offs.push(off))).catch(() => undefined);

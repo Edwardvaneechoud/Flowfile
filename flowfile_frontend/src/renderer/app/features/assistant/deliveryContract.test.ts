@@ -39,6 +39,7 @@ const WORK = [
   "showAnswer",
   "forgetAsk",
   "setCurrentDiff",
+  "rekeyFlow",
 ];
 const CALL = new RegExp(`\\.\\s*(${WORK.join("|")})\\s*\\(`, "g");
 

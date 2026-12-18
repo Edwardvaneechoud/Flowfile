@@ -11,7 +11,7 @@ import { useAiStore } from "../../stores/ai-store";
 import type { AssistantEntry, AssistantEntryKind } from "./assistantEntries";
 import { isAssistantParked } from "./assistantParking";
 import { assistantHost } from "./host";
-import { sendEntryToAiWindow } from "./host/mainBridge";
+import { sendEntryToAiWindow, sendRekeyToAiWindow } from "./host/mainBridge";
 
 export type { AssistantEntry } from "./assistantEntries";
 
@@ -112,4 +112,13 @@ export const deliverToAssistant = async (entry: AssistantEntry): Promise<boolean
   }
   if (REVEALS[entry.kind]) void assistantHost().run({ type: "revealAssistant" });
   return true;
+};
+
+/**
+ * A Save As made in this window gave a flow a new id: the conversation's references move here and,
+ * while the assistant has its own window, there too, since this window's stores only mirror it.
+ */
+export const rekeyAssistantFlow = (from: number, to: number): void => {
+  useAiStore().rekeyFlow(from, to);
+  if (isAssistantParked()) sendRekeyToAiWindow({ from, to });
 };

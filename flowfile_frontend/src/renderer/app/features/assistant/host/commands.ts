@@ -28,10 +28,11 @@ export const parseAssistantCommand = (value: unknown): AssistantCommand | null =
         ? { type: v.type, flowId: v.flowId, nodeId: v.nodeId }
         : null;
     case "setNodeDescription":
-      return hasOnly(v, ["nodeId", "description"]) &&
+      return hasOnly(v, ["flowId", "nodeId", "description"]) &&
+        isId(v.flowId) &&
         isId(v.nodeId) &&
         typeof v.description === "string"
-        ? { type: v.type, nodeId: v.nodeId, description: v.description }
+        ? { type: v.type, flowId: v.flowId, nodeId: v.nodeId, description: v.description }
         : null;
     case "openAiSettings": {
       const tab = AI_SETTINGS_TAB_KEYS.find((key) => key === v.tab);

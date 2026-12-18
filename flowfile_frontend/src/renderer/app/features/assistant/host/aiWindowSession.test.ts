@@ -231,6 +231,9 @@ describe("the AI window's session", () => {
     expect(await docking).toBe(false);
     expect(returnWindow).not.toHaveBeenCalled();
     expect(moving).toEqual([true, false]);
+    const [marked, unmarked] = states().slice(-2);
+    expect(marked).toMatchObject({ final: true });
+    expect(unmarked).toMatchObject({ final: false, state: marked.state });
   });
 
   it("starts from its own storage when an announced handoff does not come", async () => {

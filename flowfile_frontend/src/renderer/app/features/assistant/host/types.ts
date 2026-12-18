@@ -77,8 +77,8 @@ export type AssistantCommand =
   | { type: "reloadFlow"; flowId: number }
   /** Lays the canvas out again when it shows `flowId`. */
   | { type: "resetLayout"; flowId: number }
-  /** Writes a node's description on the open flow. */
-  | { type: "setNodeDescription"; nodeId: number; description: string }
+  /** Writes a node's description on `flowId`, whichever flow the window shows by then. */
+  | { type: "setNodeDescription"; flowId: number; nodeId: number; description: string }
   | { type: "openAiSettings"; tab: AiSettingsTabKey }
   | { type: "openCatalogTable"; tableId: number }
   /** The catalog page of a registered flow. */

@@ -2372,7 +2372,7 @@ export const useAiStore = defineStore("ai", () => {
       }
 
       try {
-        await host.run({ type: "setNodeDescription", nodeId, description: generated });
+        await host.run({ type: "setNodeDescription", flowId, nodeId, description: generated });
         succeeded += 1;
       } catch {
         failed += 1;

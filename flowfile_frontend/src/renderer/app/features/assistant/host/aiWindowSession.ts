@@ -117,12 +117,12 @@ export function startAssistantWindow(options: AssistantWindowOptions): Assistant
       .catch((error) => console.warn("[assistant] the app window did not take the state:", error));
   };
 
-  /** The state Dock back hands over, sent whatever `busy` says (the move itself makes it busy). */
-  const syncFinal = (state: Record<string, unknown>): Promise<void> => {
+  /** A state Dock back exported, sent whatever `busy` says (the move itself makes it busy). */
+  const sendState = (state: Record<string, unknown>, final: boolean): Promise<void> => {
     clearTimer();
     if (!started.value) return Promise.resolve();
     return remote
-      .request({ type: "assistant.state", state, final: true })
+      .request({ type: "assistant.state", state, final })
       .catch((error) => console.warn("[assistant] the app window did not take the state:", error));
   };
 
@@ -204,7 +204,8 @@ export function startAssistantWindow(options: AssistantWindowOptions): Assistant
   offs.push(options.onSettingsSaved(() => post({ type: "assistant.settings" })));
 
   /** The last state, then the window goes; refused while busy, and given up when work started while
-   * the state went (an entry from the main window). Nothing new starts meanwhile. */
+   * the state went (an entry from the main window), the state then sent again as not the last.
+   * Nothing new starts meanwhile. */
   const dockBack = async (returnWindow: () => Promise<void>): Promise<boolean> => {
     if (busy.value) return false;
     const last = options.exportState();
@@ -212,9 +213,13 @@ export function startAssistantWindow(options: AssistantWindowOptions): Assistant
     try {
       let waited: ReturnType<typeof setTimeout> | null = null;
       const giveUp = new Promise<void>((resolve) => (waited = setTimeout(resolve, ackWaitMs)));
-      await Promise.race([syncFinal(last), giveUp]);
+      await Promise.race([sendState(last, true), giveUp]);
       if (waited) clearTimeout(waited);
-      if (options.busyKind() !== null) return false;
+      if (options.busyKind() !== null) {
+        // The window stays, so the state just sent is not its last: the app window is told.
+        void sendState(last, false);
+        return false;
+      }
       await returnWindow();
       return true;
     } finally {

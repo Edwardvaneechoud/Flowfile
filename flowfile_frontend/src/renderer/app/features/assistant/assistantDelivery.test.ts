@@ -13,21 +13,26 @@ const m = vi.hoisted(() => ({
     showAnswer: vi.fn(),
     forgetAsk: vi.fn(),
     openAiDrawer: vi.fn(),
+    rekeyFlow: vi.fn(),
   },
   diff: { setCurrentDiff: vi.fn() },
   send: vi.fn(async (entry: unknown) => void entry),
+  rekey: vi.fn(),
   run: vi.fn(async () => undefined),
 }));
 
 vi.mock("../../stores/ai-store", () => ({ useAiStore: () => m.chat }));
 vi.mock("../../stores/ai-diff-store", () => ({ useAiDiffStore: () => m.diff }));
 vi.mock("./host", () => ({ assistantHost: () => ({ run: m.run }) }));
-vi.mock("./host/mainBridge", () => ({ sendEntryToAiWindow: (entry: unknown) => m.send(entry) }));
+vi.mock("./host/mainBridge", () => ({
+  sendEntryToAiWindow: (entry: unknown) => m.send(entry),
+  sendRekeyToAiWindow: (move: unknown) => m.rekey(move),
+}));
 
 import type { GraphDiffPayload } from "../ai/aiDiffTypes";
 import { setAssistantParked } from "./assistantParking";
 import { parseAssistantEntry, type AssistantEntry } from "./assistantEntries";
-import { bulkDescriptionsText, deliverToAssistant } from "./assistantDelivery";
+import { bulkDescriptionsText, deliverToAssistant, rekeyAssistantFlow } from "./assistantDelivery";
 
 const diff: GraphDiffPayload = {
   diff_id: "d1",
@@ -148,6 +153,16 @@ describe("delivering the main window's assistant work", () => {
   it("passes on a card's question that was refused here", async () => {
     m.chat.askFromCard.mockResolvedValueOnce(false);
     expect(await deliverToAssistant({ kind: "askFromCard", body: askBody })).toBe(false);
+  });
+
+  it("moves a flow's id here, and in the AI window too while it has the conversation", () => {
+    rekeyAssistantFlow(3, 8);
+    expect(m.chat.rekeyFlow).toHaveBeenCalledExactlyOnceWith(3, 8);
+    expect(m.rekey).not.toHaveBeenCalled();
+    setAssistantParked(true);
+    rekeyAssistantFlow(8, 9);
+    expect(m.chat.rekeyFlow).toHaveBeenLastCalledWith(8, 9);
+    expect(m.rekey).toHaveBeenCalledExactlyOnceWith({ from: 8, to: 9 });
   });
 
   it("words the bulk result as the canvas did", () => {

@@ -201,9 +201,19 @@ export function createLocalAssistantHost(
         if (flows.flowId === command.flowId) flows.requestLayoutReset();
         return;
       }
-      case "setNodeDescription":
-        await nodeStore().setNodeDescription(command.nodeId, command.description);
+      case "setNodeDescription": {
+        const { flowId, nodeId, description } = command;
+        if (flowStore().flowId === flowId) {
+          await nodeStore().setNodeDescription(nodeId, description);
+          return;
+        }
+        // The window shows another flow by now; the description goes to its own.
+        const { NodeApi } = await import("../../../api/node.api");
+        const result = await NodeApi.setNodeDescription(flowId, nodeId, description);
+        if (!result?.success) throw new Error("The description could not be saved.");
+        nodeStore().cacheNodeDescriptionDict(flowId, nodeId, description, false);
         return;
+      }
       case "openAiSettings":
         await push({ name: "ai", query: { tab: command.tab } });
         return;

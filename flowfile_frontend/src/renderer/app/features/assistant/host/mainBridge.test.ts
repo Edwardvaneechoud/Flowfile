@@ -16,6 +16,7 @@ import {
   holdAssistantHandoff,
   PATCH_DEBOUNCE_MS,
   sendEntryToAiWindow,
+  sendRekeyToAiWindow,
   startAssistantBridge,
 } from "./mainBridge";
 import type { MainAssistant, TakeBack } from "./mainAssistant";
@@ -297,6 +298,36 @@ describe("the main window's bridge", () => {
     await popOutReady();
     rekey?.({ from: 3, to: 8 });
     expect(last()).toEqual({ kind: "rekeyed", from: 3, to: 8 });
+  });
+
+  it("passes on a Save As made in this window, once, whichever way it is heard of first", async () => {
+    sendRekeyToAiWindow({ from: 3, to: 8 });
+    expect(sent).toEqual([]);
+    await popOutReady();
+    sent = [];
+    sendRekeyToAiWindow({ from: 3, to: 8 });
+    rekey?.({ from: 3, to: 8 });
+    await settle();
+    expect(sent).toEqual([{ kind: "rekeyed", from: 3, to: 8 }]);
+    rekey?.({ from: 8, to: 9 });
+    sendRekeyToAiWindow({ from: 8, to: 9 });
+    await settle();
+    expect(sent.slice(1)).toEqual([{ kind: "rekeyed", from: 8, to: 9 }]);
+  });
+
+  it("hands over the conversation as a Save As left it when the window is not ready yet", async () => {
+    poppedOut.value = true;
+    holdAssistantHandoff();
+    assistant.exportState = () => ({ version: 1, held: "moved" });
+    sendRekeyToAiWindow({ from: 3, to: 8 });
+    await settle();
+    expect(kinds()).toEqual([]);
+    ready?.(AI);
+    await settle();
+    expect(sent.filter((body) => body.kind === "handoff")).toEqual([
+      { kind: "handoff", state: { version: 1, held: "moved" } },
+    ]);
+    expect(kinds()).not.toContain("rekeyed");
   });
 
   it("parks the stores exactly while popped out, however it came out, and takes them back", () => {
