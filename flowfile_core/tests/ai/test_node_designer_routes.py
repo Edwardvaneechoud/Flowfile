@@ -17,7 +17,13 @@ from flowfile_core.ai import node_designer_routes
 from flowfile_core.ai.providers.base import ChatResponse, Usage
 from flowfile_core.auth.jwt import get_current_active_user
 from flowfile_core.auth.models import User as PydanticUser
-from flowfile_core.flowfile.node_designer.state import ExampleInput, TextInputState
+from flowfile_core.flowfile.node_designer.state import (
+    DesignerState,
+    EnvironmentState,
+    ExampleInput,
+    SectionState,
+    TextInputState,
+)
 from flowfile_core.flowfile.user_defined.registry import registry
 from shared import storage
 
@@ -197,6 +203,52 @@ def test_a_pending_proposal_for_another_draft_is_stale_and_asks_nothing(client, 
     assert provider.calls == []
 
 
+def test_a_test_run_since_the_pending_proposal_leaves_it_current(client, model) -> None:
+    pending = TRIM.model_copy(update={"intro": "The model's own description."}, deep=True)
+    ran = TRIM.model_copy(
+        update={
+            "example_inputs": [ExampleInput(data={"code": [" a "]})],
+            "example_settings": {"options": {"column": "code"}},
+        },
+        deep=True,
+    )
+    provider = model({"kind": "answer", "message": "ok"})
+    body = _body(
+        ran, pending={"candidate": pending.model_dump(mode="json"), "base_fingerprint": edits.fingerprint(TRIM)}
+    )
+
+    data = client.post(URL, json=body).json()
+
+    assert data["kind"] == "answer"
+    assert len(provider.calls) == 1
+    assert data["base_fingerprint"] == edits.fingerprint(TRIM)
+
+
+def test_a_proposal_that_only_sets_test_data_or_test_settings_is_a_change(client, model) -> None:
+    model(
+        {
+            "kind": "proposal",
+            "summary": "Adds rows.",
+            "operations": [{"op": "set_test_data", "input": 0, "data": {"code": [" a "]}}],
+        }
+    )
+    data = client.post(URL, json=_body()).json()
+    assert data["kind"] == "proposal"
+    assert data["proposal"]["candidate"]["example_inputs"] == [{"data": {"code": [" a "]}}]
+
+    design = TRIM.model_copy(update={"example_inputs": [ExampleInput(data={"code": [" a "]})]}, deep=True)
+    model(
+        {
+            "kind": "proposal",
+            "summary": "Picks the column.",
+            "operations": [{"op": "set_test_settings", "values": {"options": {"column": "code"}}}],
+        }
+    )
+    data = client.post(URL, json=_body(design, replaceable_test_settings=["options.column"])).json()
+    assert data["kind"] == "proposal"
+    assert data["proposal"]["candidate"]["example_settings"] == {"options": {"column": "code"}}
+
+
 def test_a_follow_up_builds_on_the_pending_proposal_and_reviews_against_the_draft(client, model) -> None:
     first = edits.apply_operations(
         TRIM, edits.read_operations(context.OPERATION_EXAMPLES[0][2]["operations"]), edits.DraftInfo()
@@ -284,9 +336,13 @@ def test_a_model_that_does_not_answer_is_an_error(client, monkeypatch) -> None:
 
 def test_hand_edits_are_named_to_the_model_and_a_proposal_that_overwrites_one_is_flagged(client, model) -> None:
     design = TRIM.model_copy(update={"intro": "Typed by hand."}, deep=True)
-    provider = model({"kind": "proposal", "summary": "Rewrites the description.", "operations": [
-        {"op": "set_metadata", "intro": "The model's own description."}
-    ]})
+    provider = model(
+        {
+            "kind": "proposal",
+            "summary": "Rewrites the description.",
+            "operations": [{"op": "set_metadata", "intro": "The model's own description."}],
+        }
+    )
 
     data = client.post(URL, json=_body(design, hand_edits=["intro", "options.column", "bad name!"])).json()
 
@@ -331,9 +387,13 @@ def test_a_proposed_name_another_node_has_is_flagged_before_save(client, model, 
 
 def test_a_rework_keeps_the_node_fields_edited_by_hand(client, model) -> None:
     design = TRIM.model_copy(update={"intro": "Typed by hand."}, deep=True)
-    model({"kind": "proposal", "summary": "Builds it again.", "operations": [
-        {"op": "set_metadata", "intro": "The model's own description.", "title": "Trim it"}
-    ]})
+    model(
+        {
+            "kind": "proposal",
+            "summary": "Builds it again.",
+            "operations": [{"op": "set_metadata", "intro": "The model's own description.", "title": "Trim it"}],
+        }
+    )
 
     data = client.post(URL, json=_body(design, hand_edits=["intro"], rework=True)).json()
 
@@ -342,3 +402,300 @@ def test_a_rework_keeps_the_node_fields_edited_by_hand(client, model) -> None:
     assert candidate["title"] == "Trim it"
     assert "Kept Description as you edited it by hand." in data["proposal"]["warnings"]
     assert not any("which you edited by hand" in w for w in data["proposal"]["warnings"])
+
+
+def test_test_data_reaches_the_candidate_and_the_persons_rows_never_reach_the_model(client, model) -> None:
+    design = context.EXAMPLES[2][1].model_copy(deep=True)
+    design.example_inputs = [
+        ExampleInput(data={"key": [SAMPLE_CELL]}),
+        ExampleInput(data={"starter": ["starter-cell-7710"]}),
+    ]
+    provider = model(
+        {
+            "kind": "proposal",
+            "summary": "Adds sample rows.",
+            "operations": [
+                {"op": "set_test_data", "input": 0, "data": {"customer_id": [1, 2, 3]}},
+                {"op": "set_test_data", "input": 1, "data": {"customer_id": [2, 3]}},
+            ],
+        }
+    )
+
+    data = client.post(URL, json=_body(design, send_values=True, replaceable_test_inputs=[1, -1, 99])).json()
+
+    assert data["kind"] == "proposal"
+    assert data["proposal"]["candidate"]["example_inputs"] == [
+        {"data": {"key": [SAMPLE_CELL]}},
+        {"data": {"customer_id": [2, 3]}},
+    ]
+    assert "Kept the test data of input 1 as it is." in data["proposal"]["warnings"]
+    test_rows = [row for row in data["proposal"]["review"]["form"] if row["label"] == "Test data"]
+    assert test_rows[0]["details"] == ["Input 2: 2 sample rows (customer_id)"]
+    seen = provider.seen()
+    assert SAMPLE_CELL not in seen and "starter-cell-7710" not in seen
+    assert "input 0 the person's own rows" in seen and "input 1 a sample you may replace" in seen
+
+
+def test_matches_follow_the_browsers_first_turn_word_whatever_the_chat_holds(client, model) -> None:
+    blank = TRIM.model_copy(update={"sections": [], "node_name": ""}, deep=True)
+    turns = [
+        {"role": "user", "content": "create a custom node that filters rows"},
+        {"role": "assistant", "content": "I asked whether to build this as a custom node."},
+    ]
+    provider = model({"kind": "answer", "message": "ok"}, {"kind": "answer", "message": "ok"})
+
+    client.post(URL, json=_body(blank, prompt="Filter rows by a condition", turns=turns, offer_matches=True))
+    client.post(URL, json=_body(blank, prompt="Filter rows by a condition", turns=turns, offer_matches=False))
+
+    assert "## Nodes that already exist" in provider.calls[0][-1].content
+    assert "builtin:filter" in provider.calls[0][-1].content
+    assert "## Nodes that already exist" not in provider.calls[1][-1].content
+
+
+def test_a_new_picker_with_test_data_gets_a_test_column_and_the_persons_settings_stay(client, model) -> None:
+    design = context.EXAMPLES[1][1].model_copy(deep=True)
+    design.example_settings = {"settings": {"flag_column": "typed-by-me-3381"}}
+    provider = model(
+        {
+            "kind": "proposal",
+            "summary": "Adds sample rows and picks the test column.",
+            "operations": [
+                {"op": "set_test_data", "input": 0, "data": {"amount": [5, 150, 90]}},
+                {
+                    "op": "set_test_settings",
+                    "values": {"settings": {"column": "amount", "flag_column": "other"}, "limit": {"mode": "ge"}},
+                },
+            ],
+        }
+    )
+
+    data = client.post(
+        URL,
+        json=_body(
+            design,
+            send_values=True,
+            replaceable_test_settings=["settings.column", "settings.use_limit", "limit.mode", "limit.threshold", "x"],
+        ),
+    ).json()
+
+    assert data["kind"] == "proposal"
+    assert data["proposal"]["candidate"]["example_settings"] == {
+        "settings": {"flag_column": "typed-by-me-3381", "column": "amount"},
+        "limit": {"mode": "ge"},
+    }
+    assert "Kept the test setting settings.flag_column as you set it." in data["proposal"]["warnings"]
+    (row,) = [row for row in data["proposal"]["review"]["form"] if row["label"] == "Test settings"]
+    assert row["details"] == ["settings.column: “amount”", "limit.mode: “ge”"]
+    seen = provider.seen()
+    assert "typed-by-me-3381" not in seen
+    assert "Test settings the person set (kept as they are, not shown): settings.flag_column" in seen
+    assert "set_test_settings" in seen
+
+
+def test_a_test_column_the_test_data_lacks_goes_back_for_repair(client, model) -> None:
+    design = context.EXAMPLES[1][1].model_copy(deep=True)
+    bad = {
+        "kind": "proposal",
+        "summary": "x",
+        "operations": [
+            {"op": "set_test_data", "input": 0, "data": {"amount": [5]}},
+            {"op": "set_test_settings", "values": {"settings": {"column": "price"}}},
+        ],
+    }
+    good = {
+        **bad,
+        "operations": [bad["operations"][0], {"op": "set_test_settings", "values": {"settings": {"column": "amount"}}}],
+    }
+    provider = model(bad, good)
+
+    data = client.post(URL, json=_body(design, replaceable_test_settings=["settings.column"])).json()
+
+    assert data["kind"] == "proposal"
+    assert "names 'price', which is no column of input 0's test data" in str(provider.calls[1][-1].content)
+
+
+FRESH = DesignerState(
+    class_name="MyCustomNode",
+    settings_class_name="MyCustomNodeSettings",
+    node_name="",
+    sections=[SectionState(name="settings", title="Settings")],
+    process_code=(
+        "def process(self, *inputs: pl.LazyFrame) -> pl.LazyFrame:\n"
+        "    # Get the first input LazyFrame\n"
+        "    lf = inputs[0]\n"
+        "\n"
+        "    return lf"
+    ),
+)
+ANOTHER = {"kind": "new_node", "message": "A node that removes @ characters from a text column."}
+
+
+def test_another_node_on_a_draft_that_holds_one_asks_instead_of_changing_it(client, model) -> None:
+    provider = model(ANOTHER)
+
+    data = client.post(
+        URL, json=_body(file_name="trim_text.py", prompt="Create another node that removes @ from a string")
+    ).json()
+
+    assert data["kind"] == "new_node"
+    assert data["message"] == "A node that removes @ characters from a text column."
+    assert data["proposal"] is None
+    assert len(provider.calls) == 1
+
+
+def test_another_node_on_an_unsaved_draft_with_a_name_asks_too(client, model) -> None:
+    model(ANOTHER)
+
+    data = client.post(URL, json=_body(prompt="Now make a node that removes @")).json()
+
+    assert data["kind"] == "new_node"
+
+
+def test_another_node_on_an_empty_new_draft_goes_back_to_build_it_there(client, model) -> None:
+    build = {
+        "kind": "proposal",
+        "summary": "Names the node.",
+        "operations": [{"op": "set_metadata", "node_name": "Remove at signs"}],
+    }
+    provider = model(ANOTHER, build)
+
+    data = client.post(URL, json=_body(FRESH, prompt="Create a node that removes @", offer_matches=False)).json()
+
+    assert data["kind"] == "proposal"
+    assert len(provider.calls) == 2
+    assert "new, empty node" in str(provider.calls[1][-1].content)
+
+
+def test_changing_this_node_instead_refuses_another_new_node_reply(client, model) -> None:
+    change = context.OPERATION_EXAMPLES[1][2]
+    provider = model(ANOTHER, change)
+
+    data = client.post(URL, json=_body(file_name="trim_text.py", prompt="Make it lowercase", change_this=True)).json()
+
+    assert data["kind"] == "proposal"
+    assert len(provider.calls) == 2
+    assert "## Change this node" in provider.calls[0][-1].content
+    assert "chose to change the open node" in str(provider.calls[1][-1].content)
+
+
+UPPERCASE_STEP = "Can you create a step that uppercases all string values"
+UPPERCASE_NODE = {"kind": "new_node", "message": "A node that uppercases every text column."}
+
+
+def test_a_step_for_another_job_on_an_open_node_is_another_node(client, model) -> None:
+    tfidf = edits.apply_operations(
+        context.NEW_DRAFT, edits.read_operations(context.PACKAGE_EXAMPLES[1][2]["operations"]), edits.DraftInfo()
+    ).candidate
+    assert node_designer_routes.holds_node(tfidf, None)
+    provider = model(UPPERCASE_NODE)
+
+    data = client.post(URL, json=_body(tfidf, prompt=UPPERCASE_STEP, offer_matches=False)).json()
+
+    assert data["kind"] == "new_node"
+    assert data["message"] == "A node that uppercases every text column."
+    assert data["proposal"] is None
+    assert len(provider.calls) == 1
+
+
+def test_the_prompt_says_a_step_is_a_node_and_an_earlier_proposal_line_is_read_against_the_draft() -> None:
+    prompt = context.system_prompt()
+    assert '"step", "node", "transform", "component" and "block" all mean a custom node' in prompt
+    assert "is ANOTHER node" in prompt
+    assert "Never give a node an unrelated switch" in prompt
+    assert UPPERCASE_STEP in prompt
+    assert json.dumps(UPPERCASE_NODE) in prompt
+    assert "also lowercase the text before counting" in prompt
+    assert 'starts with "I proposed"' in prompt
+    assert "Never ask the person to refresh or\nreload the draft." in prompt
+    assert any(reply == UPPERCASE_NODE for _request, _index, reply in context.OPERATION_EXAMPLES)
+
+
+def test_the_draft_holds_a_node_once_it_has_a_name_a_control_or_a_process() -> None:
+    assert not node_designer_routes.holds_node(FRESH, None)
+    assert node_designer_routes.holds_node(FRESH, "x.py")
+    assert node_designer_routes.holds_node(FRESH.model_copy(update={"node_name": "Clean"}), None)
+    assert node_designer_routes.holds_node(TRIM.model_copy(update={"node_name": ""}), None)
+    with_process = FRESH.model_copy(update={"process_code": TRIM.process_code})
+    assert node_designer_routes.holds_node(with_process, None)
+
+
+VECTOR_QUESTION = context.PACKAGE_EXAMPLES[0][2]
+TFIDF = context.PACKAGE_EXAMPLES[1][2]
+
+
+def test_a_vague_request_for_a_package_node_gets_its_question_card_unchanged(client, model) -> None:
+    provider = model(VECTOR_QUESTION)
+
+    data = client.post(URL, json=_body(context.NEW_DRAFT, prompt=context.VECTOR_REQUEST, offer_matches=False)).json()
+
+    assert data["kind"] == "question"
+    assert len(provider.calls) == 1
+    assert [q["id"] for q in data["questions"]] == ["vector_kind", "output_shape"]
+    for sent, got in zip(VECTOR_QUESTION["questions"], data["questions"], strict=True):
+        assert [o["label"] for o in got["options"]] == [o["label"] for o in sent["options"]]
+        assert [o["default"] for o in got["options"]] == [bool(o.get("default")) for o in sent["options"]]
+    assert "### Packages and kernels" in provider.calls[0][0].content
+
+
+def test_a_package_imported_at_the_top_of_a_local_node_goes_back_and_the_kernel_proposal_comes_through(
+    client, model
+) -> None:
+    bad = {
+        "kind": "proposal",
+        "summary": "Uses scikit-learn's TfidfVectorizer.",
+        "operations": [
+            {"op": "add_import", "statement": "from sklearn.feature_extraction.text import TfidfVectorizer"},
+            *[op for op in TFIDF["operations"] if op["op"] != "set_environment"],
+        ],
+    }
+    provider = model(bad, TFIDF)
+    answers = [{"question": q, "choices": [c]} for q, c in context.VECTOR_ANSWERS]
+
+    data = client.post(
+        URL, json=_body(context.NEW_DRAFT, prompt=context.VECTOR_REQUEST, answers=answers, offer_matches=False)
+    ).json()
+
+    assert len(provider.calls) == 2
+    repair = str(provider.calls[1][-1].content)
+    assert "The node runs locally, where only Polars and the standard library are there" in repair
+    assert "from sklearn.feature_extraction.text import TfidfVectorizer" in repair
+    assert data["kind"] == "proposal"
+    candidate = data["proposal"]["candidate"]
+    assert candidate["environment"]["kind"] == "kernel"
+    assert candidate["environment"]["dependencies"] == ["scikit-learn"]
+    assert candidate["extra_imports"] == []
+    assert (
+        "This node runs in a kernel with scikit-learn. Testing and running it needs a kernel that has that package."
+        in data["proposal"]["warnings"]
+    )
+    (row,) = [row for row in data["proposal"]["review"]["form"] if row["label"] == "Where it runs"]
+    assert row["details"] == ["Runs: locally → in a kernel", "Packages: none → scikit-learn"]
+
+
+def test_a_proposal_that_changes_where_the_node_runs_after_a_hand_edit_is_flagged(client, model) -> None:
+    design = TRIM.model_copy(
+        update={"environment": EnvironmentState(kind="kernel", dependencies=["unidecode"])}, deep=True
+    )
+    model(
+        {"kind": "proposal", "summary": "Runs it locally.", "operations": [{"op": "set_environment", "kind": "local"}]}
+    )
+
+    data = client.post(URL, json=_body(design, hand_edits=["environment"])).json()
+
+    assert data["kind"] == "proposal"
+    assert "This changes Execution, which you edited by hand." in data["proposal"]["warnings"]
+    assert not any("runs in a kernel" in w for w in data["proposal"]["warnings"])
+
+
+def test_a_kernel_node_without_packages_is_told_it_needs_a_kernel(client, model) -> None:
+    model(
+        {
+            "kind": "proposal",
+            "summary": "Runs it in a kernel.",
+            "operations": [{"op": "set_environment", "kind": "kernel"}],
+        }
+    )
+
+    data = client.post(URL, json=_body()).json()
+
+    assert data["proposal"]["warnings"] == ["This node runs in a kernel. Testing and running it needs a kernel."]

@@ -55,6 +55,7 @@ from flowfile_core.ai.intent_router import (
     classify_intent,
     is_catalog_question,
     is_dashboard_question,
+    is_node_request,
     is_data_question,
     verdict_for,
 )
@@ -499,6 +500,37 @@ def test_dashboard_prompt_drafting_and_data_cleaning_are_in_the_classifier_promp
     assert "clean, fix, convert, prepare or transform" in conversation_rule
     assert "I think we first have to clean the data. Can you do this?" in conversation_rule
     assert "can you fix these issues (date is not a date)?" in conversation_rule
+
+
+def test_the_node_rule_tells_a_custom_node_from_a_step_of_a_flow() -> None:
+    from flowfile_core.ai.intent_router import _LLM_SYSTEM_PROMPT
+
+    node_rule = _LLM_SYSTEM_PROMPT[
+        _LLM_SYSTEM_PROMPT.index("NODE RULE") : _LLM_SYSTEM_PROMPT.index("CONVERSATION RULE")
+    ]
+    assert "create a custom node that removes the spaces around text" in node_rule
+    assert "add a node that sorts by date" in node_rule
+    assert "I would like a step that gets the length of a string column" in node_rule
+    assert "I asked whether to build this as a custom node." in node_rule
+    assert '| "node"' in _LLM_SYSTEM_PROMPT
+
+
+@pytest.mark.asyncio
+async def test_a_node_reading_is_a_chat_and_counts_only_when_very_sure() -> None:
+    from flowfile_core.ai.intent_router import NODE_CONFIDENCE_THRESHOLD
+
+    async def _read(confidence: float) -> IntentClassification:
+        reply = json.dumps({"kind": "node", "confidence": confidence, "follow": True, "profile": True, "reason": "-"})
+        return await classify_intent("create a custom node", provider=_FakeProvider(content=reply), has_flow=True)
+
+    sure, almost = await _read(NODE_CONFIDENCE_THRESHOLD), await _read(NODE_CONFIDENCE_THRESHOLD - 0.05)
+    built = IntentClassification(kind="build", confidence=0.95, reason="-")
+
+    assert (sure.kind, sure.follow, sure.profile) == ("node", False, False)
+    assert [verdict_for(c, has_flow=flow) for c in (sure, almost) for flow in (True, False)] == ["chat"] * 4
+    assert [is_node_request(c) for c in (sure, almost, built)] == [True, False, False]
+    assert NODE_CONFIDENCE_THRESHOLD > PROMOTION_CONFIDENCE_THRESHOLD
+    assert (is_dashboard_question(sure), is_catalog_question(sure), is_data_question(sure)) == (False, False, False)
 
 
 @pytest.mark.asyncio

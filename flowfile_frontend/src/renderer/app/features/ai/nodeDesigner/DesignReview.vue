@@ -13,6 +13,8 @@ const props = defineProps<{
   discarded: boolean;
   superseded: boolean;
   undone?: boolean;
+  /** Made for another draft: nothing on it points at the form on screen. */
+  inert?: boolean;
 }>();
 const emit = defineEmits<{
   (e: "apply"): void;
@@ -57,7 +59,7 @@ function showCode() {
           <span class="nd-review__verb">{{ ROW_VERBS[row.kind] }}</span>
           <span class="nd-review__label">{{ row.label }}</span>
           <button
-            v-if="rowTarget(row) && !undone && (applied || row.kind === 'changed')"
+            v-if="rowTarget(row) && !undone && !inert && (applied || row.kind === 'changed')"
             type="button"
             class="btn btn-ghost btn-xs nd-review__show"
             @click="emit('show-form', rowTarget(row)!)"
@@ -80,7 +82,9 @@ function showCode() {
       >
         {{ codeOpen ? "Hide" : "Show" }} the code change ({{ changedLines }} lines)
       </button>
-      <button type="button" class="btn btn-ghost btn-xs" @click="showCode">Show code</button>
+      <button v-if="!inert" type="button" class="btn btn-ghost btn-xs" @click="showCode">
+        Show code
+      </button>
       <div v-if="codeOpen" class="nd-review__diff" data-testid="nd-review-diff">
         <div
           v-for="(line, i) in proposal.review.code"
@@ -124,6 +128,7 @@ function showCode() {
     </p>
     <p v-else-if="discarded" class="nd-review__status">Discarded.</p>
     <p v-else-if="superseded" class="nd-review__status">Replaced by the proposal below.</p>
+    <p v-else-if="inert" class="nd-review__status">Made for a draft that is no longer open.</p>
   </div>
 </template>
 

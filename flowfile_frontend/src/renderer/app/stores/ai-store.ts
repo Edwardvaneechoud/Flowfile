@@ -31,7 +31,7 @@ import type { PageContextItem } from "../features/assistant/pageContext";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { createChatSurfaces, type StreamedSurfaceOptions } from "../features/ai/chatSurfaces";
-import { dashboardTables } from "../features/ai/catalogTables";
+import { dashboardTables, offersNewFlow } from "../features/ai/catalogTables";
 import {
   generateFlow,
   isGenerateFlowFailure,
@@ -69,6 +69,9 @@ import {
   HANDED_NOTE,
   HANDED_REASON,
   NEW_FLOW_NOT_OPENED,
+  NODE_OFFER_LINE,
+  NODE_OFFER_TEXT,
+  asksRouterForNode,
   PROMOTED_VARIANT_NAMES,
   MODE_MARK,
   DECISION_LINE,
@@ -101,6 +104,7 @@ export {
   DATA_QUESTION_NOTE,
   HANDED_NOTE,
   NEW_FLOW_NOT_OPENED,
+  asksRouterForNode,
   isDecisionLine,
   agentEndingLine,
   endingAskedBack,
@@ -605,11 +609,13 @@ export const useAiStore = defineStore("ai", () => {
    * reply may name who answered and what was sent, which decides whether a later request carries it. */
   const appendMessages = (
     ...turns: (Pick<ChatMessage, "role" | "content"> &
-      Partial<Pick<ChatMessage, "answeredBy" | "sent">>)[]
-  ): void => {
+      Partial<Pick<ChatMessage, "answeredBy" | "sent" | "pending" | "nodeDesign">>)[]
+  ): ChatMessage[] => {
     for (const turn of turns) {
       messages.value.push({ ...turn, id: nextMessageId(), createdAt: Date.now() });
     }
+    // The list's own (reactive) messages, so a caller's later writes reach the view.
+    return turns.length ? messages.value.slice(-turns.length) : [];
   };
 
   // ----- stream lifecycle -----
@@ -846,9 +852,13 @@ export const useAiStore = defineStore("ai", () => {
     editorStore.isAiOpen = true;
   };
 
+  // Moves on every Clear, so what is kept beside the trail (node cards) goes with it.
+  const chatCleared = ref(0);
+
   const clearMessages = (): void => {
     abortStream();
     messages.value = [];
+    chatCleared.value++;
     promotionBanner.value = null;
     withdrawals.value = [];
     agentSources.value = null;
@@ -1078,6 +1088,12 @@ export const useAiStore = defineStore("ai", () => {
     for (const m of messages.value.slice(0, end)) {
       if (m.pending) continue;
       const isCard = m.askTaskId !== undefined;
+      // The app's offer to build a node goes as its fixed line, which holds no values.
+      if (m.nodeOffer !== undefined) {
+        const line = m.wireContent ?? NODE_OFFER_LINE;
+        if (line.trim()) turns.push({ role: m.role, content: line, values: false });
+        continue;
+      }
       const holds = !isCard && m.role === "assistant" && _holdsValues(m);
       if (holds && !mayCarryValues) continue;
       const task = m.askTaskId ? asks.tasks[m.askTaskId] : undefined;
@@ -1090,6 +1106,12 @@ export const useAiStore = defineStore("ai", () => {
       if (content.trim().length > 0) turns.push({ role: m.role, content, values });
     }
     return turns;
+  };
+
+  /** The chat's last turns for a node-building request, as the node task's model may get them. */
+  const nodeTurns = (limit: number): { role: ChatRole; content: string }[] => {
+    const { send_values, provider } = settings.requestFor("node_code");
+    return _trailFor(send_values, provider).slice(-limit);
   };
 
   /** What an ask reads of the chat: the last turns the chat would send that model, before position
@@ -1977,16 +1999,18 @@ export const useAiStore = defineStore("ai", () => {
     // The router is asked only where its answer can change what happens: an ask, or the agent.
     const hasFlow = contextFlowId.value !== null;
     const agentPossible = mode.value === "auto" && hasFlow && !settings.isLocalSelected;
-    const wantsClassification =
-      (mode.value === "auto" || mode.value === "chat") &&
-      (authService.isInDesktopMode() || agentPossible);
-    // The routing question runs on its own task's model (Settings, AI), else the main pick.
-    const routePick = settings.requestFor("intent_classifier");
-    const classifierHistory: RouteHistoryEntry[] = wantsClassification
-      ? _trailFor(routePick.send_values, routePick.provider, true).slice(-4)
-      : [];
+    const sorted = mode.value === "auto" || mode.value === "chat";
+    const wantsClassification = sorted && (authService.isInDesktopMode() || agentPossible);
     // The trail's last item before this message: a card a follow-up changes.
     const previous = messages.value[messages.value.length - 1];
+    // elsewhere the router is asked only whether this is a custom node, and only when it may be
+    const nodeOnly = sorted && !wantsClassification && asksRouterForNode(text, previous);
+    // The routing question runs on its own task's model (Settings, AI), else the main pick.
+    const routePick = settings.requestFor("intent_classifier");
+    const classifierHistory: RouteHistoryEntry[] =
+      wantsClassification || nodeOnly
+        ? _trailFor(routePick.send_values, routePick.provider, true).slice(-4)
+        : [];
     // The reply's tables shown as chips and the tables the chat was about, as they were when the
     // message was sent.
     const replyTables = replyFollowTables.value.map((t) => t.id);
@@ -2003,7 +2027,7 @@ export const useAiStore = defineStore("ai", () => {
     messages.value.push(userMessage);
 
     let routed: Awaited<ReturnType<typeof routeMessage>> | null = null;
-    if (wantsClassification) {
+    if (wantsClassification || nodeOnly) {
       // While the router is asked the chat shows it is working; Stop or a trail swap ends the wait.
       const waiting: ChatMessage = {
         id: nextMessageId(),
@@ -2050,7 +2074,6 @@ export const useAiStore = defineStore("ai", () => {
         }
       }
       if (routing.signal.aborted) return;
-      routed = result;
       activeAbort = null;
       routingId = null;
       messages.value = messages.value.filter((m) => m.id !== waiting.id);
@@ -2059,6 +2082,9 @@ export const useAiStore = defineStore("ai", () => {
         messages.value = messages.value.filter((m) => m.id !== userMessage.id);
         return contextChanged();
       }
+      // asked for a custom node alone, any other answer goes as if the router had not been asked
+      if (nodeOnly && !result?.node) result = null;
+      routed = result;
       // A failed classifier cannot tell whether ordinary chat would drop an attachment.
       if (
         (result === null || (result.kind === "chat" && result.confidence === 0)) &&
@@ -2068,6 +2094,21 @@ export const useAiStore = defineStore("ai", () => {
         if (await _askFromChat(text, { follow: false, profile: false, previous })) return;
         return refuseSend("Select a model for data questions and send again.");
       }
+      // A request for a custom node is asked about first; a "yes" right after that question builds it.
+      if (result?.node) {
+        if (previous?.nodeOffer !== undefined && !previous.nodeOfferDone) {
+          await buildNodeFromOffer(previous.id);
+          return;
+        }
+        messages.value.push({
+          id: nextMessageId(),
+          createdAt: Date.now(),
+          role: "assistant",
+          content: NODE_OFFER_TEXT,
+          nodeOffer: text,
+        });
+        return;
+      }
       if (mode.value === "auto" && result?.verdict === "agent") {
         // a request that follows the chat starts from the tables the chat was about
         const follow = result.follow ? { replyTables, aboutTables, previous } : undefined;
@@ -2075,7 +2116,11 @@ export const useAiStore = defineStore("ai", () => {
           await _dispatchPromotedAgent(text, result.reason, { follow });
           return;
         }
-        if (!hasFlow && authService.isInDesktopMode()) {
+        // on the Node Designer a build leaves the page only as the yes to a reply's new-flow offer
+        const staysOnPage =
+          route?.name === "nodeDesigner" &&
+          !(result.follow && previous?.role === "assistant" && offersNewFlow(previous.content));
+        if (!hasFlow && authService.isInDesktopMode() && !staysOnPage) {
           if (!designerFlowOpen && !settings.isLocalSelected) {
             await _dispatchNewFlowAgent(text, result.reason, {
               follow: result.follow,
@@ -2129,6 +2174,36 @@ export const useAiStore = defineStore("ai", () => {
       dashboard: routed?.dashboard === true,
       followTables: aboutTables,
     });
+  };
+
+  /** The offer's own message, while it waits for an answer. */
+  const _openOffer = (id: number): ChatMessage | null => {
+    const offer = messages.value.find((m) => m.id === id);
+    return offer && offer.nodeOffer !== undefined && !offer.nodeOfferDone ? offer : null;
+  };
+
+  /** Marks the offer to build a custom node answered. */
+  const noteNodeOffer = (id: number): void => {
+    const offer = messages.value.find((m) => m.id === id);
+    if (offer?.nodeOffer !== undefined) offer.nodeOfferDone = true;
+  };
+
+  /** "Build this node", or a typed yes: the Node Designer opens on a new node with the request. */
+  const buildNodeFromOffer = async (id: number): Promise<boolean> => {
+    const offer = _openOffer(id);
+    if (!offer) return false;
+    const { startNodeBuild } = await import("../pages/nodeDesigner/startNode");
+    return startNodeBuild(offer.nodeOffer ?? null, { ai: true, offerId: id });
+  };
+
+  /** "Answer in chat instead": the request the offer was for is answered in writing. */
+  const answerNodeOfferInChat = async (id: number): Promise<void> => {
+    const offer = _openOffer(id);
+    if (!offer || streamingState.value === "streaming") return;
+    offer.nodeOfferDone = true;
+    // The reply follows the person's request, so the offer's line goes in no request.
+    offer.wireContent = "";
+    await _openChatStream();
   };
 
   const setMode = (value: AiMode): void => {
@@ -2571,7 +2646,12 @@ export const useAiStore = defineStore("ai", () => {
     addBuiltFlow,
     openAiDrawer,
     clearMessages,
+    chatCleared,
     appendMessages,
+    nodeTurns,
+    noteNodeOffer,
+    buildNodeFromOffer,
+    answerNodeOfferInChat,
     keepVerdict,
     setPageContext,
     setRemovedPageTables,

@@ -67,16 +67,16 @@
         v-if="aiShown"
         type="button"
         class="btn btn-secondary"
-        :class="{ 'is-on': nodeDesign.active }"
+        :class="{ 'is-on': chatBuilds }"
         data-testid="designer-build-ai"
         aria-label="Build with AI"
         :disabled="store.codeOnly"
         :title="
           store.codeOnly
             ? 'Build with AI edits nodes the visual designer can open'
-            : 'Describe the node or a change; review it before it is applied'
+            : 'Open the assistant: describe the node or a change, and review it before it is applied'
         "
-        @click="nodeDesign.open()"
+        @click="nodeDesign.showChip()"
       >
         <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
         <span class="build-ai-label">Build with AI</span>
@@ -130,6 +130,8 @@ import NodeIcon from "./NodeIcon.vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
 import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
 import { useAiSettingsStore } from "@/stores/ai-settings-store";
+import { useAiStore } from "@/stores/ai-store";
+import { useEditorStore } from "@/stores/editor-store";
 import HelpButton from "./HelpButton.vue";
 import { useDryRunTest } from "../composables/useDryRunTest";
 
@@ -152,6 +154,12 @@ const runTitle = computed(() =>
 const nodeDesign = useAiNodeDesignerStore();
 const aiSettings = useAiSettingsStore();
 const aiShown = computed(() => !aiSettings.aiDisabled);
+const aiStore = useAiStore();
+const editorStore = useEditorStore();
+// On while the assistant is open with the node chip in its row.
+const chatBuilds = computed(
+  () => editorStore.isAiOpen && aiStore.pageContext.some((c) => c.kind === "customNode"),
+);
 
 const emit = defineEmits<{
   (

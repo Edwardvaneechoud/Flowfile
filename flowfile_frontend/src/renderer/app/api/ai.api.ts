@@ -1167,7 +1167,14 @@ export interface NodeDesignProposal {
   operations: number;
 }
 
-export type NodeDesignKind = "question" | "match" | "proposal" | "answer" | "stale" | "error";
+export type NodeDesignKind =
+  | "question"
+  | "match"
+  | "proposal"
+  | "answer"
+  | "new_node"
+  | "stale"
+  | "error";
 
 export interface NodeDesignTurnBody {
   request_id: string;
@@ -1182,11 +1189,20 @@ export interface NodeDesignTurnBody {
   selection: { section: string | null; control: string | null } | null;
   turns: { role: "user" | "assistant"; content: string }[];
   pending: { candidate: DesignerState; base_fingerprint: string; summary: string } | null;
+  /** The first node turn for the draft on screen: only then may core offer nodes that exist. */
   offer_matches: boolean;
   /** Draft fields (`intro`) and controls (`section.control`) the person changed by hand since the last proposal. */
   hand_edits: string[];
   /** Asked again on the latest draft: core keeps the node fields named in `hand_edits`. */
   rework: boolean;
+  /** The person chose to change the open node into what they ask rather than start a new one. */
+  change_this?: boolean;
+  /** The 0-based inputs whose Test table is the starter grid, empty, or the AI's own untouched sample,
+   * which a proposal may fill with sample data. */
+  replaceable_test_inputs: number[];
+  /** The controls (`section.control`) whose test value is still the default or the AI's own untouched one,
+   * which a proposal may set with `set_test_settings`; every other control keeps the person's value. */
+  replaceable_test_settings: string[];
   provider: string | null;
   model: string | null;
   send_values: boolean;

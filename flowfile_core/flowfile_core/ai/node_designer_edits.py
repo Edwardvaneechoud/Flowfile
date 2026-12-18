@@ -4,7 +4,13 @@ The model proposes operations from a closed, versioned set (:data:`OPERATIONS_VE
 copy of the draft (:func:`apply_operations`), checks the result (:func:`check_design`) and describes it for review
 (:func:`review`): what changed on the form and in the code. Controls are named by their section and their own name,
 never by position. A change to existing code names an exact fragment that occurs once (:class:`EditProcessBody`); a
-whole ``process`` is accepted only over the empty scaffold.
+whole ``process`` is accepted only over the empty scaffold. ``add_section`` on a group that exists changes only the
+fields it gives, as ``set_section`` would. ``set_test_data`` writes a small made-up table for one input of the Test
+dock, never over the person's own rows (:func:`person_test_inputs`); it is dropped with a warning there.
+``set_test_settings`` writes the values a test run gives the node's controls (``example_settings``), checked against
+the controls and the test data the reply leaves, never over a value the person set (:func:`person_test_settings`).
+``set_environment`` says where the node runs and the packages a kernel needs (plain PyPI specs, kernel only), and
+:func:`new_import_problems` refuses an import new to the proposal that the node could not load where it runs.
 
 When data values may not go to the model, it sees ``process`` with its literals masked (:class:`ProcessMask`): an edit
 is matched against that text and mapped back here, a mark in the new text takes the hidden literal it stood for, and a
@@ -20,30 +26,47 @@ import difflib
 import hashlib
 import io
 import json
+import math
 import re
+import sys
 import textwrap
 import tokenize
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from packaging.utils import canonicalize_name
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
 from flowfile_core.ai.data_rule import holds_mark
 from flowfile_core.flowfile.community_nodes.security_scan import scan_source
+from flowfile_core.flowfile.community_nodes.validation import _valid_dependency_spec
 from flowfile_core.flowfile.node_designer.codegen import CodegenError, generate_source
 from flowfile_core.flowfile.node_designer.parsing import parse_source
 from flowfile_core.flowfile.node_designer.state import (
+    ColumnActionInputState,
+    ColumnSelectorState,
     ComponentState,
     DesignerState,
+    EnvironmentState,
+    ExampleInput,
+    FilePickerState,
+    NumericInputState,
+    SecretSelectorState,
     SectionState,
     SelectState,
+    SliderInputState,
+    TextInputState,
     ToggleSwitchState,
     VisibleWhenState,
 )
 
-OPERATIONS_VERSION = 1
+OPERATIONS_VERSION = 4
+MAX_TEST_COLUMNS = 8
+MAX_TEST_ROWS = 10
+MAX_TEST_TEXT = 80
 MAX_OPERATIONS = 40
 MAX_PORTS = 10
+MAX_DEPENDENCIES = 10
 VALUE_MARK = "<value>"
 COMMENT_MARK = "# <value>"
 SINGLE_RETURN = "pl.LazyFrame"
@@ -150,6 +173,31 @@ class AddImport(_Op):
     statement: str
 
 
+class SetTestData(_Op):
+    op: Literal["set_test_data"]
+    input: int = Field(ge=0, lt=MAX_PORTS)
+    data: dict[str, list[Any]]
+
+
+class SetTestSettings(_Op):
+    op: Literal["set_test_settings"]
+    values: dict[str, dict[str, Any]]
+
+
+class SetEnvironment(_Op):
+    op: Literal["set_environment"]
+    kind: str | None = None
+    dependencies: list[str] | None = None
+
+    @field_validator("dependencies", mode="before")
+    @classmethod
+    def _listed(cls, value: Any) -> Any:
+        """A comma-separated string is the list it names."""
+        if isinstance(value, str):
+            return [part for part in value.split(",") if part.strip()]
+        return value
+
+
 Operation = Annotated[
     SetMetadata
     | AddSection
@@ -161,7 +209,10 @@ Operation = Annotated[
     | MoveControl
     | SetPorts
     | EditProcessBody
-    | AddImport,
+    | AddImport
+    | SetTestData
+    | SetTestSettings
+    | SetEnvironment,
     Field(discriminator="op"),
 ]
 
@@ -179,6 +230,9 @@ OPERATION_NAMES = (
     "set_ports",
     "edit_process_body",
     "add_import",
+    "set_test_data",
+    "set_test_settings",
+    "set_environment",
 )
 
 
@@ -299,10 +353,18 @@ def _column_name(previous: list[tokenize.TokenInfo]) -> bool:
 
 @dataclass
 class DraftInfo:
-    """What applying an operation needs to know about the draft besides its state."""
+    """What applying an operation needs to know about the draft besides its state.
+
+    ``person_test_inputs`` are the inputs whose test table holds the person's own rows; ``None`` reads them from the
+    state the operations apply to (:func:`person_test_inputs`). ``person_test_settings`` are the controls
+    (``section.control``) whose test value the person set; ``None`` reads them from that state
+    (:func:`person_test_settings`).
+    """
 
     saved: bool = False
     masked: bool = False
+    person_test_inputs: frozenset[int] | None = None
+    person_test_settings: frozenset[str] | None = None
 
 
 @dataclass
@@ -317,7 +379,19 @@ def apply_operations(state: DesignerState, operations: list[Operation], info: Dr
     work.process_code = _rstripped(work.process_code)
     warnings: list[str] = []
     mask = mask_process(work.process_code) if info.masked else None
+    test_data: list[tuple[int, SetTestData]] = []
+    test_settings: list[tuple[int, SetTestSettings]] = []
     for index, operation in enumerate(operations, 1):
+        if isinstance(operation, SetTestData):
+            try:
+                _check_test_table(operation.data)
+            except EditError as exc:
+                raise EditError(f"operation {index} ({operation.op}): {exc}") from None
+            test_data.append((index, operation))
+            continue
+        if isinstance(operation, SetTestSettings):
+            test_settings.append((index, operation))
+            continue
         try:
             _APPLY[type(operation)](work, operation, info, warnings, mask)
         except AmbiguousEdit as exc:
@@ -327,6 +401,10 @@ def apply_operations(state: DesignerState, operations: list[Operation], info: Dr
         if isinstance(operation, EditProcessBody) and mask is not None:
             mask = mask_process(work.process_code)
     work.process_code = with_derived_signature(work.process_code, work.number_of_outputs)
+    own = info.person_test_inputs if info.person_test_inputs is not None else person_test_inputs(state)
+    _write_test_data(work, test_data, own, warnings)
+    own_settings = info.person_test_settings if info.person_test_settings is not None else person_test_settings(state)
+    _write_test_settings(work, test_settings, own_settings, warnings)
     if info.saved and work.node_name != state.node_name:
         warnings.append(
             "The node's name changes its key, so flows that use the saved node will not find it. "
@@ -413,8 +491,10 @@ def _pascal(name: str) -> str:
 
 
 def _add_section(state: DesignerState, op: AddSection, *_: Any) -> None:
-    if any(s.name == op.section for s in state.sections):
-        raise EditError(f"a section named {op.section!r} exists already")
+    existing = next((s for s in state.sections if s.name == op.section), None)
+    if existing is not None:
+        _update_existing_section(state, existing, op)
+        return
     section = _validated_section(
         {
             "name": op.section,
@@ -428,6 +508,22 @@ def _add_section(state: DesignerState, op: AddSection, *_: Any) -> None:
     )
     index = _position([s.name for s in state.sections], op.after, op.first, "section")
     state.sections.insert(index, section)
+
+
+def _update_existing_section(state: DesignerState, section: SectionState, op: AddSection) -> None:
+    """``add_section`` naming a group that exists: the fields it gives, as ``set_section``; controls and order stay.
+
+    A new draft already holds an empty ``settings`` group, so a model that adds it again means that group.
+    """
+    given = op.model_fields_set - {"op", "section", "after", "first"}
+    data = section.model_dump()
+    for key in given:
+        value = getattr(op, key)
+        if value is not None:
+            data[key] = value.model_dump() if isinstance(value, VisibleWhenState) else value
+    if data == section.model_dump():
+        return
+    state.sections[state.sections.index(section)] = _validated_section(data)
 
 
 def _validated_section(data: dict[str, Any]) -> SectionState:
@@ -655,6 +751,7 @@ _APPLY = {
     SetPorts: _set_ports,
     EditProcessBody: _edit_process,
     AddImport: lambda state, op, *_: _add_import(state, op),
+    SetEnvironment: lambda state, op, *_: _set_environment(state, op),
 }
 
 
@@ -670,6 +767,373 @@ def _add_import(state: DesignerState, op: AddImport) -> None:
         return
     if statement not in state.extra_imports:
         state.extra_imports.append(statement)
+
+
+_PYPI_NAMES = {
+    "sklearn": "scikit-learn",
+    "cv2": "opencv-python",
+    "pil": "pillow",
+    "yaml": "pyyaml",
+    "bs4": "beautifulsoup4",
+}
+
+
+def _set_environment(state: DesignerState, op: SetEnvironment) -> None:
+    """Where the node runs and the packages its kernel needs; ``default_kernel_id`` is the person's and stays."""
+    if op.kind is None and op.dependencies is None:
+        raise EditError('give kind ("local" or "kernel"), dependencies, or both')
+    kind = state.environment.kind
+    if op.kind is not None:
+        kind = op.kind.strip().lower()
+        if kind not in ("local", "kernel"):
+            raise EditError(f'kind is "local" or "kernel", not {op.kind!r}')
+    if op.dependencies is not None:
+        dependencies = _dependencies(op.dependencies)
+    elif op.kind is not None and kind == "local":
+        dependencies = []
+    else:
+        dependencies = list(state.environment.dependencies)
+    if dependencies and kind != "kernel":
+        if op.kind is not None:
+            raise EditError('a node that runs locally takes no packages; give kind "kernel" to name dependencies')
+        raise EditError('packages need the node to run in a kernel; give kind "kernel" as well')
+    if kind == "kernel" and _has_secret(state):
+        raise EditError(
+            "a node with a SecretSelector control cannot run in a kernel, where secrets are not available; "
+            "keep it local"
+        )
+    state.environment = EnvironmentState(
+        kind=kind, dependencies=dependencies, default_kernel_id=state.environment.default_kernel_id
+    )
+
+
+def _dependencies(raw: list[str]) -> list[str]:
+    """Plain PyPI specs, stripped, a repeat of the same spec dropped; :class:`EditError` for anything else."""
+    specs: list[str] = []
+    names: dict[str, str] = {}
+    for item in raw:
+        spec = item.strip()
+        if not spec:
+            continue
+        spec = _PYPI_NAMES.get(spec.lower(), spec)
+        if not _valid_dependency_spec(spec):
+            raise EditError(
+                f"{spec!r} is not a plain PyPI package name with an optional version, such as scikit-learn "
+                "or numpy>=1.26 (no URL, path, git+ or pip option)"
+            )
+        name = canonicalize_name(re.split(r"[\[<>=!~;@\s]", spec, maxsplit=1)[0])
+        if name in names:
+            if names[name].lower() == spec.lower():
+                continue
+            raise EditError(f"{name} is named twice ({names[name]!r} and {spec!r}); name each package once")
+        names[name] = spec
+        specs.append(spec)
+    if len(specs) > MAX_DEPENDENCIES:
+        raise EditError(f"a node names at most {MAX_DEPENDENCIES} packages")
+    return specs
+
+
+def _has_secret(state: DesignerState) -> bool:
+    return any(isinstance(c, SecretSelectorState) for s in state.sections for c in s.components)
+
+
+_LOCAL_MODULES = frozenset({"polars", "flowfile"})
+
+
+def _third_party(module: str) -> bool:
+    top = module.split(".", 1)[0]
+    return bool(top) and top not in sys.stdlib_module_names and top not in _LOCAL_MODULES
+
+
+def _imports_of(tree: ast.AST) -> list[tuple[str, str]]:
+    """``(module, statement)`` for each absolute import under ``tree``; a relative import is left out."""
+    found: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend((alias.name, ast.unparse(node)) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            found.append((node.module, ast.unparse(node)))
+    return found
+
+
+def _module_imports(statements: list[str]) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for statement in statements:
+        try:
+            found.extend(_imports_of(ast.parse(statement)))
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+    return found
+
+
+def _process_imports(code: str) -> list[tuple[str, str]]:
+    try:
+        return _imports_of(ast.parse(code))
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+
+
+def _runs_locally_text(statement: str) -> str:
+    return (
+        f"The node runs locally, where only Polars and the standard library are there: `{statement}` cannot be "
+        "imported. Set the node to run in a kernel with set_environment and its packages, and import the package "
+        "inside process; or do it with Polars."
+    )
+
+
+def new_import_problems(base: DesignerState, candidate: DesignerState) -> list[str]:
+    """Imports new to ``candidate`` (not in ``base``, the person's draft) that the node could not load where it runs.
+
+    A third-party module (neither the standard library, Polars nor flowfile) imported at the top of the file is
+    always refused: core loads the module where the package is not there. Inside ``process`` it is refused for a
+    node that runs locally, and for a kernel node that names no package. The person's own imports are never judged.
+    """
+    problems: list[str] = []
+    kernel = candidate.environment.kind == "kernel"
+    known = set(_module_imports(base.extra_imports))
+    for module, statement in _module_imports(candidate.extra_imports):
+        if (module, statement) in known or not _third_party(module):
+            continue
+        text = (
+            f"Import `{module}` inside process, not at the top of the file: a package imported at the top breaks "
+            "loading the node."
+            if kernel
+            else _runs_locally_text(statement)
+        )
+        if text not in problems:
+            problems.append(text)
+    known_inside = set(_process_imports(base.process_code))
+    for module, statement in _process_imports(candidate.process_code):
+        if (module, statement) in known_inside or not _third_party(module):
+            continue
+        if not kernel:
+            text = _runs_locally_text(statement)
+        elif not candidate.environment.dependencies:
+            text = f"Name the package `{module.split('.', 1)[0]}` needs in set_environment's dependencies."
+        else:
+            continue
+        if text not in problems:
+            problems.append(text)
+    return problems
+
+
+def person_test_inputs(state: DesignerState, replaceable: Any = ()) -> frozenset[int]:
+    """The inputs whose test table holds rows and is not named in ``replaceable``: the person's own, kept as is."""
+    named = set(replaceable)
+    tables = state.example_inputs or []
+    return frozenset(i for i, table in enumerate(tables) if _has_rows(table) and i not in named)
+
+
+def _has_rows(table: ExampleInput | None) -> bool:
+    return table is not None and any(len(values) > 0 for values in table.data.values())
+
+
+def _check_test_table(data: dict[str, list[Any]]) -> None:
+    """A made-up test table within the bounds, or :class:`EditError` saying what is out of them."""
+    if not data:
+        raise EditError("data needs at least one column")
+    if len(data) > MAX_TEST_COLUMNS:
+        raise EditError(f"test data holds at most {MAX_TEST_COLUMNS} columns")
+    lengths = {len(values) for values in data.values()}
+    if len(lengths) != 1:
+        raise EditError("every column of the test data needs the same number of values")
+    rows = lengths.pop()
+    if rows < 1:
+        raise EditError("test data needs at least one row")
+    if rows > MAX_TEST_ROWS:
+        raise EditError(f"test data holds at most {MAX_TEST_ROWS} rows")
+    for name, values in data.items():
+        if not name.strip():
+            raise EditError("a test data column needs a name")
+        if holds_mark(name):
+            raise EditError("a test data column name holds a placeholder; write a real name")
+        kinds = {_cell_kind(name, value) for value in values} - {"null"}
+        if len(kinds) > 1:
+            raise EditError(f"column {name!r} mixes {' and '.join(sorted(kinds))}; give each column one kind of value")
+
+
+def _cell_kind(column: str, value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true/false"
+    if isinstance(value, int):
+        return "numbers"
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise EditError(f"column {column!r} holds a number that is not finite")
+        return "numbers"
+    if isinstance(value, str):
+        if len(value) > MAX_TEST_TEXT:
+            raise EditError(f"a text value in column {column!r} is longer than {MAX_TEST_TEXT} characters")
+        if holds_mark(value):
+            raise EditError(f"column {column!r} holds a placeholder such as <value>; invent a real value")
+        return "text"
+    raise EditError(f"column {column!r} holds a list or object; use text, numbers, true/false or null")
+
+
+def _write_test_data(
+    state: DesignerState, operations: list[tuple[int, SetTestData]], own: frozenset[int], warnings: list[str]
+) -> None:
+    """Each table at its input, once the reply's other operations settled the input count; the person's own kept."""
+    for index, op in operations:
+        inputs = state.number_of_inputs
+        if op.input >= inputs:
+            where = "no inputs" if inputs == 0 else f"{inputs} input(s), numbered from 0"
+            raise EditError(f"operation {index} ({op.op}): input {op.input} does not exist; the node has {where}")
+        if op.input in own:
+            warning = f"Kept the test data of input {op.input + 1} as it is."
+            if warning not in warnings:
+                warnings.append(warning)
+            continue
+        tables = list(state.example_inputs or [])
+        while len(tables) < inputs:
+            tables.append(ExampleInput(data={}))
+        tables[op.input] = ExampleInput(data={name: list(values) for name, values in op.data.items()})
+        state.example_inputs = tables
+
+
+def person_test_settings(state: DesignerState, replaceable: Any = None) -> frozenset[str]:
+    """The controls (``section.control``) whose test value the person set, so a proposal keeps it.
+
+    With ``replaceable`` (what the browser says still holds its default test value) every other control of ``state``;
+    without it, the controls ``example_settings`` holds a value for that differs from the control's default.
+    """
+    keys = {f"{s.name}.{c.name}": c for s in state.sections for c in s.components}
+    if replaceable is not None:
+        named = set(replaceable)
+        return frozenset(key for key in keys if key not in named)
+    stored = state.example_settings or {}
+    return frozenset(
+        key
+        for key, comp in keys.items()
+        if (value := stored.get(key.split(".", 1)[0], {}).get(comp.name)) is not None
+        and value != _default_test_value(comp)
+    )
+
+
+def _default_test_value(comp: ComponentState) -> Any:
+    """The test value a control starts with in the designer (``defaultPreviewValue`` in the node designer store)."""
+    if isinstance(comp, TextInputState | FilePickerState):
+        return comp.default or ""
+    if isinstance(comp, ColumnSelectorState):
+        return [] if comp.multiple else None
+    if isinstance(comp, ColumnActionInputState):
+        return {"rows": [], "group_by_columns": [], "order_by_column": None}
+    if isinstance(comp, SelectState) and comp.component_type == "MultiSelect":
+        return comp.default if comp.default is not None else []
+    if isinstance(comp, SecretSelectorState):
+        return None
+    return comp.default
+
+
+def _write_test_settings(
+    state: DesignerState, operations: list[tuple[int, SetTestSettings]], own: frozenset[str], warnings: list[str]
+) -> None:
+    """The test values at their controls, once the reply's controls and test data settled; the person's own kept.
+
+    Every problem of every ``set_test_settings`` is named in one :class:`EditError`, so one repair round can fix all.
+    """
+    problems: list[str] = []
+    written: dict[str, dict[str, Any]] = {}
+    for index, op in operations:
+        where = f"operation {index} ({op.op})"
+        for section_name, controls in op.values.items():
+            section = next((s for s in state.sections if s.name == section_name), None)
+            if section is None:
+                names = ", ".join(s.name for s in state.sections) or "none"
+                problems.append(f"{where}: there is no section {section_name!r} (sections: {names})")
+                continue
+            for name, value in controls.items():
+                key = f"{section_name}.{name}"
+                comp = next((c for c in section.components if c.name == name), None)
+                if comp is None:
+                    problems.append(f"{where}: section {section_name!r} has no control {name!r}")
+                    continue
+                if key in own:
+                    warning = f"Kept the test setting {key} as you set it."
+                    if warning not in warnings:
+                        warnings.append(warning)
+                    continue
+                problem = _test_value_problem(state, comp, value)
+                if problem:
+                    problems.append(f"{where}: {key} {problem}")
+                    continue
+                written.setdefault(section_name, {})[name] = value
+    if problems:
+        raise EditError("; ".join(problems))
+    if not written:
+        return
+    if state.example_inputs is None:
+        if state.number_of_inputs:
+            raise EditError(
+                "test settings go with test data; give the node's input a table with set_test_data in the same reply"
+            )
+        state.example_inputs = []
+    settings = {section: dict(values) for section, values in (state.example_settings or {}).items()}
+    for section_name, values in written.items():
+        settings.setdefault(section_name, {}).update(values)
+    state.example_settings = settings
+
+
+def _test_columns(state: DesignerState) -> list[str] | None:
+    """The columns of input 0's test table, which the designer's column pickers offer; ``None`` when it has none."""
+    tables = state.example_inputs or []
+    if state.number_of_inputs < 1 or not tables or not _has_rows(tables[0]):
+        return None
+    return list(tables[0].data)
+
+
+def _test_value_problem(state: DesignerState, comp: ComponentState, value: Any) -> str | None:
+    """Why ``value`` cannot be ``comp``'s test value, as the end of a sentence naming it; ``None`` if it can."""
+    if _holds_any_mark(value):
+        return "holds a placeholder such as <value>; write a real value"
+    if isinstance(comp, SecretSelectorState | FilePickerState | ColumnActionInputState):
+        return f"is a {comp.component_type}, whose test value the person sets; leave it out"
+    if isinstance(comp, ToggleSwitchState):
+        return None if isinstance(value, bool) else "is a toggle; give true or false"
+    if isinstance(comp, NumericInputState | SliderInputState):
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            return "takes a number"
+        if comp.min_value is not None and value < comp.min_value:
+            return f"takes a number of at least {comp.min_value:g}"
+        if comp.max_value is not None and value > comp.max_value:
+            return f"takes a number of at most {comp.max_value:g}"
+        return None
+    if isinstance(comp, TextInputState):
+        if not isinstance(value, str):
+            return "takes text"
+        return f"takes text of at most {MAX_TEST_TEXT} characters" if len(value) > MAX_TEST_TEXT else None
+    if isinstance(comp, SelectState):
+        if comp.options_source == "available_artifacts":
+            return "lists artifacts, whose test value the person sets; leave it out"
+        many = comp.component_type == "MultiSelect"
+        if comp.options_source == "static":
+            options = [o.value for o in comp.options]
+            return _picked_problem(value, options, many, f"option value ({', '.join(options) or 'none'})")
+        return _column_problem(state, value, many)
+    if isinstance(comp, ColumnSelectorState):
+        return _column_problem(state, value, comp.multiple)
+    return "cannot be set for a test"
+
+
+def _column_problem(state: DesignerState, value: Any, many: bool) -> str | None:
+    columns = _test_columns(state)
+    if columns is None:
+        return "picks a column, but input 0 has no test data to pick from; give it a table with set_test_data"
+    return _picked_problem(value, columns, many, "column of input 0's test data")
+
+
+def _picked_problem(value: Any, allowed: list[str], many: bool, what: str) -> str | None:
+    """Why ``value`` names no ``what`` of ``allowed`` (a list of them when ``many``); the column names stay unlisted."""
+    if many and (not isinstance(value, list) or not value):
+        return f"takes a list of names, each one {what}"
+    for item in value if many else [value]:
+        if not isinstance(item, str):
+            return f"takes {'a list of names, each' if many else 'the name of'} one {what}"
+        if item not in allowed:
+            return f"names {item!r}, which is no {what}"
+    return None
 
 
 _SETTINGS_REF = re.compile(r"self\.settings_schema\.([A-Za-z_]\w*)\.([A-Za-z_]\w*)")
@@ -870,10 +1334,15 @@ def review(base: DesignerState, candidate: DesignerState, base_source: str, sour
         ]
         if details:
             form.append(FormChange(kind="changed", target=target, label=label, details=details))
+    environment = _environment_change(base.environment, candidate.environment)
+    if environment:
+        form.append(FormChange(kind="changed", target="node", label="Where it runs", details=environment))
     if base.extra_imports != candidate.extra_imports:
         added = [i for i in candidate.extra_imports if i not in base.extra_imports]
         form.append(FormChange(kind="changed", target="imports", label="Imports", details=added))
     form.extend(_section_changes(base, candidate))
+    form.extend(_test_data_changes(base, candidate))
+    form.extend(_test_settings_changes(base, candidate))
     controls = [
         {"section": change.section or "", "control": change.control or ""}
         for change in form
@@ -885,6 +1354,20 @@ def review(base: DesignerState, candidate: DesignerState, base_source: str, sour
         process_lines=_changed_body_lines(base.process_code, candidate.process_code),
         controls=controls,
     )
+
+
+def _environment_change(before: EnvironmentState, after: EnvironmentState) -> list[str]:
+    """Where the node runs and its packages, as they change; ``default_kernel_id`` is the person's and not shown."""
+    details = []
+    if before.kind != after.kind:
+        details.append(f"Runs: {_runs_where(before.kind)} → {_runs_where(after.kind)}")
+    if before.dependencies != after.dependencies:
+        details.append(f"Packages: {_shown(before.dependencies)} → {_shown(after.dependencies)}")
+    return details
+
+
+def _runs_where(kind: str) -> str:
+    return "in a kernel" if kind == "kernel" else "locally"
 
 
 def _shown(value: Any) -> str:
@@ -940,6 +1423,63 @@ def _section_changes(base: DesignerState, candidate: DesignerState) -> list[Form
                 FormChange(kind="removed", target="section", section=name, label=f"Group “{section.title or name}”")
             )
     return changes
+
+
+def _test_data_changes(base: DesignerState, candidate: DesignerState) -> list[FormChange]:
+    """One row for the test tables the candidate changes: per input its row count and column names, never a value."""
+    before = base.example_inputs or []
+    after = candidate.example_inputs or []
+    details: list[str] = []
+    added = True
+    for index in range(max(len(before), len(after))):
+        old = before[index] if index < len(before) else None
+        new = after[index] if index < len(after) else None
+        if (old.data if old else {}) == (new.data if new else {}):
+            continue
+        added = added and not _has_rows(old)
+        details.append(f"Input {index + 1}: {_table_line(new)}")
+    if not details:
+        return []
+    return [FormChange(kind="added" if added else "changed", target="node", label="Test data", details=details)]
+
+
+_MISSING = object()
+
+
+def _test_settings_changes(base: DesignerState, candidate: DesignerState) -> list[FormChange]:
+    """One row for the test values the candidate sets: each control by name, with the value only when it is a column
+    or an option the proposal picked; a value typed as text or a number, and the person's own values, never show."""
+    before = base.example_settings or {}
+    details: list[str] = []
+    added = True
+    for section, values in (candidate.example_settings or {}).items():
+        for name, value in values.items():
+            old = before.get(section, {}).get(name, _MISSING)
+            if old == value:
+                continue
+            added = added and old is _MISSING
+            comp = _find_control(candidate, section, name)
+            picked = isinstance(comp, ColumnSelectorState) or (
+                isinstance(comp, SelectState) and comp.options_source != "available_artifacts"
+            )
+            details.append(f"{section}.{name}: {_shown(value)}" if picked else f"{section}.{name}")
+    if not details:
+        return []
+    return [FormChange(kind="added" if added else "changed", target="node", label="Test settings", details=details)]
+
+
+def _find_control(state: DesignerState, section: str, name: str) -> ComponentState | None:
+    for sec in state.sections:
+        if sec.name == section:
+            return next((c for c in sec.components if c.name == name), None)
+    return None
+
+
+def _table_line(table: ExampleInput | None) -> str:
+    if not _has_rows(table):
+        return "no sample rows"
+    rows = max(len(values) for values in table.data.values())
+    return f"{rows} sample {'row' if rows == 1 else 'rows'} ({', '.join(table.data)})"
 
 
 def _rule(rule: VisibleWhenState | None) -> str:
@@ -1000,8 +1540,14 @@ def _changed_body_lines(before: str, after: str) -> list[int]:
 
 
 def fingerprint(state: DesignerState) -> str:
-    """A stable hash of a draft, to tell whether the draft a reply was made for is still the one open."""
-    return hashlib.sha256(json.dumps(state.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    """A stable hash of a draft, to tell whether the draft a reply was made for is still the one open.
+
+    The test setup (``example_inputs``, ``example_settings``) is left out: a test run writes it into the draft (Save
+    test setup with node), which is no edit of the node, and the browser moves a waiting proposal's test tables and
+    values onto the test setup as it is now before it carries the proposal into the next turn.
+    """
+    node = state.model_dump(mode="json", exclude={"example_inputs", "example_settings"})
+    return hashlib.sha256(json.dumps(node, sort_keys=True).encode()).hexdigest()
 
 
 __all__ = [
@@ -1021,6 +1567,9 @@ __all__ = [
     "fingerprint",
     "is_scaffold",
     "mask_process",
+    "new_import_problems",
+    "person_test_inputs",
+    "person_test_settings",
     "read_operations",
     "render_checked",
     "review",

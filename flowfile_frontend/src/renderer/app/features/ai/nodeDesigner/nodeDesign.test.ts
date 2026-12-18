@@ -13,10 +13,13 @@ import {
   initialPicks,
   inputsLosingRows,
   locate,
+  nodeJson,
+  onTestSetupOf,
   promptPlaceholder,
+  proposalLine,
   rowTarget,
+  replyLine,
   selectionOf,
-  turnsOf,
 } from "./nodeDesign";
 
 const questions: NodeDesignQuestion[] = [
@@ -157,6 +160,54 @@ describe("applying a checked draft", () => {
   });
 });
 
+describe("the test setup a test run writes into the draft", () => {
+  const clone = (state: DesignerState) => JSON.parse(JSON.stringify(state)) as DesignerState;
+
+  it("is no change of the node, while a form edit is", () => {
+    const sent = stateWith();
+    const ran = clone(sent);
+    ran.example_inputs = [{ data: { a: [1] } }];
+    ran.example_settings = { options: { upper: true } };
+    expect(nodeJson(ran)).toBe(nodeJson(sent));
+    ran.intro = "Typed by hand.";
+    expect(nodeJson(ran)).not.toBe(nodeJson(sent));
+  });
+
+  it("moves a proposal's own test tables and values onto the test setup as it is now", () => {
+    const sent = stateWith();
+    sent.example_inputs = [{ data: { a: [1] } }, { data: {} }];
+    sent.example_settings = { options: { upper: false } };
+    const candidate = clone(sent);
+    candidate.title = "Clean codes";
+    candidate.example_inputs = [{ data: { a: [1] } }, { data: { b: ["x"] } }];
+    candidate.example_settings = { options: { upper: false, column: "b" } };
+    const now = clone(sent);
+    now.example_inputs = [{ data: { mine: [7] } }, { data: {} }];
+    now.example_settings = { options: { upper: true } };
+
+    const moved = onTestSetupOf(candidate, sent, now);
+
+    expect(moved.title).toBe("Clean codes");
+    expect(moved.example_inputs).toEqual([{ data: { mine: [7] } }, { data: { b: ["x"] } }]);
+    expect(moved.example_settings).toEqual({ options: { upper: true, column: "b" } });
+    expect(onTestSetupOf(candidate, sent, sent)).toEqual(candidate);
+  });
+
+  it("keeps the test setup as it is now when the proposal sets none", () => {
+    const sent = stateWith();
+    const candidate = clone(sent);
+    candidate.title = "Clean codes";
+    const now = clone(sent);
+    now.example_inputs = [{ data: { mine: [7] } }];
+    now.example_settings = { options: { upper: true } };
+
+    const moved = onTestSetupOf(candidate, sent, now);
+
+    expect(moved.example_inputs).toEqual(now.example_inputs);
+    expect(moved.example_settings).toEqual(now.example_settings);
+  });
+});
+
 describe("finding things by name", () => {
   it("locates a control and a group", () => {
     const state = stateWith();
@@ -201,16 +252,50 @@ describe("the rest", () => {
     expect(inputsLosingRows(3, [{ rows: [1] }])).toEqual([]);
   });
 
-  it("keeps the last turns that say something", () => {
-    const turns = turnsOf([
-      { role: "user", text: "a" },
-      { role: "assistant", text: "" },
-      { role: "assistant", text: "b" },
-    ]);
-    expect(turns).toEqual([
-      { role: "user", content: "a" },
-      { role: "assistant", content: "b" },
-    ]);
+  it("words a reply as one plain line for the chat and later requests", () => {
+    const base = {
+      request_id: "r",
+      draft_id: "1",
+      revision: 0,
+      message: "",
+      questions: [],
+      matches: [],
+      proposal: null,
+      base_fingerprint: "fp",
+      reason: null,
+      record_id: null,
+      provider: null,
+      model: null,
+      sent: null,
+    };
+    expect(replyLine({ ...base, kind: "answer", message: "It trims text." })).toBe(
+      "It trims text.",
+    );
+    expect(
+      replyLine({
+        ...base,
+        kind: "question",
+        message: "One thing first.",
+        questions: [{ text: "Which column?" }, { text: "Keep the original?" }],
+      } as never),
+    ).toBe("One thing first. Which column? Keep the original?");
+    expect(
+      replyLine({
+        ...base,
+        kind: "match",
+        message: "",
+        matches: [{ name: "Trim" }, { name: "Strip" }],
+      } as never),
+    ).toBe("These nodes may do this already: Trim, Strip");
+    expect(
+      replyLine({ ...base, kind: "proposal", proposal: { summary: "Adds a column." } } as never),
+    ).toBe("Adds a column.");
+    expect(
+      replyLine({ ...base, kind: "new_node", message: "A node that removes @ from text." }),
+    ).toBe("A node that removes @ from text. I asked whether to start a new node.");
+    expect(replyLine({ ...base, kind: "new_node", message: " " })).toBe(
+      "This sounds like a different node. I asked whether to start a new node.",
+    );
   });
 });
 
@@ -224,5 +309,26 @@ describe("hand edits", () => {
     (after.sections[0].components[1] as { label: string | null }).label = "Uppercase";
 
     expect(handEdits(before, after)).toEqual(["intro", "options.upper"]);
+  });
+});
+
+describe("proposalLine", () => {
+  it("says what became of a proposal before its summary", () => {
+    const summary = "Adds an Output column.";
+    expect(proposalLine(summary, "waiting")).toBe(
+      "I proposed, not applied yet: Adds an Output column.",
+    );
+    expect(proposalLine(summary, "applied")).toBe(
+      "I proposed and the person applied: Adds an Output column.",
+    );
+    expect(proposalLine(summary, "discarded")).toBe(
+      "I proposed, and the person discarded it: Adds an Output column.",
+    );
+    expect(proposalLine(summary, "not_applied")).toBe(
+      "I proposed, and it was not applied: Adds an Output column.",
+    );
+    expect(proposalLine(summary, "undone")).toBe(
+      "I proposed, the person applied it and then undid it: Adds an Output column.",
+    );
   });
 });

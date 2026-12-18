@@ -74,6 +74,13 @@ export interface ChatMessage {
   /** A reply to a message that asks for a dashboard: the button that opens the AI dashboard builder
    * shows under it. Stored with the chat. */
   dashboardReply?: boolean;
+  /** A node-building reply on the Node Designer page; its card lives in memory in the node store
+   * under the message id. Not stored, so after a reload it is a plain reply with its text. */
+  nodeDesign?: boolean;
+  /** The app's question whether to build a custom node; the value is the request it was asked for.
+   * Stored, with `nodeOfferDone` once it was answered. */
+  nodeOffer?: string;
+  nodeOfferDone?: boolean;
   /** A reply whose request carried a reply written with data values, which it may repeat: later
    * requests treat it as written with values, whatever its own record says. Stored with the chat. */
   fromValues?: boolean;
@@ -134,6 +141,15 @@ export const PROMOTED_VARIANT_NAMES: Record<string, string> = {
   agent_staged: "Staged",
   agent_complex: "Single-shot full",
 };
+// The app's offer to build a custom node, as the chat shows it and as later requests read it.
+export const NODE_OFFER_TEXT = "This sounds like a new custom node. Do you want to build it?";
+export const NODE_OFFER_LINE = "I asked whether to build this as a custom node.";
+
+/** Whether a send the router is otherwise not asked about is asked for a custom node alone: the
+ * message names a node, or it follows the app's offer to build one that is still unanswered, so a
+ * typed yes builds it. Every other part of that answer is left unread. */
+export const asksRouterForNode = (text: string, previous: ChatMessage | undefined): boolean =>
+  /\bnodes?\b/i.test(text) || (previous?.nodeOffer !== undefined && !previous.nodeOfferDone);
 // The marks some modes put before the person's words in the trail.
 export const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;
 // The lines the app writes in the person's place when a staged change is accepted or rejected.

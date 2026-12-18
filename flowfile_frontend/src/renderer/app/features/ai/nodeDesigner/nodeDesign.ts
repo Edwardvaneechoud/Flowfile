@@ -4,6 +4,7 @@ import type {
   NodeDesignFormChange,
   NodeDesignQuestion,
   NodeDesignTurnBody,
+  NodeDesignTurnResponse,
 } from "../../../api/ai.api";
 import type { DesignerState, SectionState } from "../../../pages/nodeDesigner/designerState";
 
@@ -157,9 +158,47 @@ export function applyInPlace(target: DesignerState, candidate: DesignerState): s
   return changed;
 }
 
-/** A draft as text, to tell whether it is still the one a reply or an applied change was for. */
+/** A draft as text, to tell what the person changed by hand since and what Undo puts back. */
 export function draftJson(state: DesignerState): string {
   return JSON.stringify(state);
+}
+
+/** A draft as text without its test setup (`example_inputs`, `example_settings`), to tell whether it is still the one a
+ * reply was made for: a test run that writes the test setup into the draft (Save test setup with node) is no edit of
+ * the node, and Apply checks each test table and test value the proposal sets against the Test dock as it is then. */
+export function nodeJson(state: DesignerState): string {
+  return JSON.stringify({ ...state, example_inputs: null, example_settings: null });
+}
+
+/** `candidate` with its test setup moved from the draft it was made from (`base`) onto `onto`: the test tables and
+ * test values it changes from `base` over the rest of the test setup as `onto` holds it. With `onto` equal to `base`
+ * this is `candidate` itself (core only writes tables and values into the test setup, never takes one out). */
+export function onTestSetupOf(
+  candidate: DesignerState,
+  base: DesignerState,
+  onto: DesignerState,
+): DesignerState {
+  let inputs = onto.example_inputs;
+  if (json(candidate.example_inputs) !== json(base.example_inputs)) {
+    const made = candidate.example_inputs ?? [];
+    const was = base.example_inputs ?? [];
+    const now = onto.example_inputs ?? [];
+    inputs = Array.from({ length: Math.max(made.length, now.length) }, (_, i) =>
+      i < made.length && json(made[i]) !== json(was[i]) ? made[i] : (now[i] ?? { data: {} }),
+    );
+  }
+  let settings = onto.example_settings;
+  if (json(candidate.example_settings) !== json(base.example_settings)) {
+    const was = base.example_settings ?? {};
+    const out: Record<string, Record<string, unknown>> = JSON.parse(json(settings ?? {}));
+    for (const [section, values] of Object.entries(candidate.example_settings ?? {})) {
+      for (const [control, value] of Object.entries(values)) {
+        if (json(value) !== json(was[section]?.[control])) (out[section] ??= {})[control] = value;
+      }
+    }
+    settings = out;
+  }
+  return JSON.parse(json({ ...candidate, example_inputs: inputs, example_settings: settings }));
 }
 
 /** Where a control or a group is, by name, as the store selects it (by position). */
@@ -213,14 +252,42 @@ export const ROW_VERBS: Record<NodeDesignFormChange["kind"], string> = {
   changed: "Changes",
 };
 
-/** Earlier turns as the request carries them: the person's words and the assistant's sentences, newest last. */
-export function turnsOf(
-  entries: { role: "user" | "assistant" | "note"; text: string }[],
-  limit = 8,
-): NodeDesignTurnBody["turns"] {
-  return entries
-    .filter((entry): entry is { role: "user" | "assistant"; text: string } => entry.role !== "note")
-    .filter((entry) => entry.text.trim())
-    .slice(-limit)
-    .map((entry) => ({ role: entry.role, content: entry.text }));
+/** A `new_node` reply's words when the model gave none. */
+export const NEW_NODE_TEXT = "This sounds like a different node.";
+/** The app's line after a `new_node` reply, which later turns read. */
+export const NEW_NODE_ASKED = "I asked whether to start a new node.";
+
+/** What became of a proposal: waiting, applied, discarded, not applied (stale, superseded, dropped) or undone. */
+export type ProposalState = "waiting" | "applied" | "discarded" | "not_applied" | "undone";
+
+/** A proposal as later turns carry it: its summary and whether it took effect. */
+export function proposalLine(summary: string, state: ProposalState): string {
+  const lead: Record<ProposalState, string> = {
+    waiting: "I proposed, not applied yet:",
+    applied: "I proposed and the person applied:",
+    discarded: "I proposed, and the person discarded it:",
+    not_applied: "I proposed, and it was not applied:",
+    undone: "I proposed, the person applied it and then undid it:",
+  };
+  return `${lead[state]} ${summary}`;
+}
+
+/** A reply as one plain line: what the chat keeps and later requests carry, card or no card; a proposal's
+ * later turns carry `proposalLine` instead. */
+export function replyLine(response: NodeDesignTurnResponse): string {
+  if (response.kind === "proposal" && response.proposal) return response.proposal.summary;
+  if (response.kind === "question") {
+    return [response.message, ...response.questions.map((q) => q.text)]
+      .filter((t) => t.trim())
+      .join(" ");
+  }
+  if (response.kind === "match") {
+    const lead = response.message.trim() || "These nodes may do this already:";
+    return `${lead} ${response.matches.map((m) => m.name).join(", ")}`;
+  }
+  if (response.kind === "new_node") {
+    const lead = response.message.trim() || NEW_NODE_TEXT;
+    return `${lead} ${NEW_NODE_ASKED}`;
+  }
+  return response.message;
 }

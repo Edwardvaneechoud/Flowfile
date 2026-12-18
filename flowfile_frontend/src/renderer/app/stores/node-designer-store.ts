@@ -975,6 +975,7 @@ export const useNodeDesignerStore = defineStore("node-designer", () => {
     resetPreviewValues,
     syncPreviewValues,
     setPreviewValues,
+    defaultPreviewValue,
     // section/component actions
     addSection,
     ensureSection,

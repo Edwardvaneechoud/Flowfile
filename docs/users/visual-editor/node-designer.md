@@ -192,20 +192,40 @@ Tick **Save test setup with node** on the Test bar to persist the samples and se
 
 ## Build with AI
 
-**Build with AI**, beside **Run test** in the header, opens the assistant with this node as its target: a chip names the node and says whether it is **New**, **Editing** or **Unsaved**. Describe the node ("Build a node to clean product codes") or a change ("Change the label to Destination"). The conversation belongs to this draft; removing the chip returns the assistant to its ordinary chat.
+Building a node with AI happens in the assistant's one chat, the same chat you use on every other page.
 
-Each reply is one of:
+**Starting from anywhere.** Ask the assistant for a new custom node in plain words, for example "create a custom node that trims the spaces around text" or "can I make my own node?". When it is sure that is what you want, it does not answer in writing. It asks "This sounds like a new custom node. Do you want to build it?" with two buttons:
+
+- **Build this node** opens the Node Designer on a fresh node with the assistant open, and your request is answered there as the first reply. Typing "yes" right after the question does the same.
+- **Answer in chat instead** answers your message in writing, as the chat always does.
+
+A request such as "add a node that filters rows" or "I'd like a step that counts words" is not asked about: steps on a flow are also called nodes, so those stay requests for the flow. The question comes in the assistant's Auto and Ask modes on any page, with or without a flow open, but not in Agent mode or Simple build; on a shared server, unless a flow is open in Auto mode, the assistant looks for it only in a message that says "node", or in a "yes" right after its question.
+
+**Starting from the Custom Nodes page.** **Extend → Custom Nodes** has **Build with AI** beside **New node**. It opens the Node Designer on a fresh node with the assistant open. **New node** opens a fresh node without the assistant.
+
+If the Node Designer holds unsaved work when you start a new node, you are asked first, because a new node discards that work. **Discard and start new** goes ahead; **Open the unsaved node** takes you to that node as it is; closing the question changes nothing.
+
+**On the Node Designer page.** Above the assistant's text box a chip names the node and says whether it is **New**, **Editing** or **Unsaved**. While the chip is there, every message you send builds this node: describe the node ("Build a node to clean product codes") or a change ("Change the label to Destination"). **Build with AI** in the designer's header opens the assistant and puts the chip back if you removed it. Remove the chip (its ✕) to chat about anything else; it comes back when you open the page again or another node.
+
+Each reply is a card in the chat, one of:
 
 - **Questions**, when the answer changes what the node does: up to three, with the safe choices ticked. **Use suggested defaults** takes them. A choice that can remove data is never picked for you.
-- **Nodes that already exist**, on a new node, when one already does what you ask. **Open existing** opens it; **Use a copy** opens a copy under a name you choose, leaving the original untouched; **Start new** builds a new one.
+- **Nodes that already exist**, on a new node and only for its first reply, when one already does what you ask. **Open existing** opens it; **Use a copy** opens a copy under a name you choose, leaving the original untouched; **Start new** builds a new one. A node kept in a mounted folder is only named: it is in the Designer's palette, and the Node Designer does not open it.
 - **A proposal**: what changes on the form, the code change, and any warnings, such as code that runs a subprocess, or a change of name or setting that flows using the saved node would notice. Ask for more before applying and the proposal grows; **Apply changes** applies it all at once.
 - **An answer** in words, when there is nothing to change or the change needs something the assistant was not shown.
+- **Another node?**, when a node is already open and you ask for a different one ("create another node that removes @"). The open node stays as it is: **Start a new node** opens a fresh node and answers your request there, asking first about unsaved work, and **Change this node instead** turns the open node into what you asked.
 
-Nothing changes until you press **Apply changes**, and nothing is written to disk until you press **Save**. Applying marks the changed controls and code lines for a moment and keeps your test data and preview values. **Undo AI change** takes the last applied change back while the draft is as it left it; once you have edited the draft since, it says so instead of overwriting your edits.
+Nothing changes until you press **Apply changes**, and nothing is written to disk until you press **Save**. Applying marks the changed controls and code lines for a moment and keeps your preview values. **Undo AI change**, under the card applied last, takes that change back while the draft is as it left it; once you have edited the draft since, it says so instead of overwriting your edits.
 
-Every proposal is checked before you see it. It must apply to the draft as it is now, read only controls the form has, keep the inputs and outputs consistent, and open again in the visual designer, and the security scanner must allow its code. Generating a proposal never runs code, installs a package or saves a file. If you edit the draft while the assistant is working, its proposal is not applied; **Rework on latest draft** asks again on your current draft.
+A proposal may also bring sample data for the **Test** tables. It fills only the inputs whose table is still empty, the starter table, or sample data the assistant wrote earlier that you left as it was. A table you filled yourself is kept, and the proposal says so. After **Apply changes** the Test tables show the new rows, and **Undo AI change** puts the old ones back.
 
-What the model is sent follows your AI data setting (**Settings → AI**). It gets the node's form, its `process` code and its descriptions, never your test rows, example settings or file paths. When data values may not go to the model, text, numbers and comments in `process` are hidden from it, as are the defaults typed into text and number controls; its edits are mapped back onto your real code, and a hidden value it would have to invent is refused. A node open in [code-only mode](#code-only-mode) cannot be changed this way.
+With sample data a proposal also sets the node's test settings where they need a value to run, such as the column a required column picker reads, to values in that sample, so **Run test** works at once. It sets only a setting still on its default value, or one the assistant set earlier that you left as it was; a setting you chose yourself is kept, and the proposal says so. The proposal lists the settings it sets under **Test settings**. After **Apply changes** the node's settings in the Test dock show them, and **Undo AI change** puts the earlier values back, leaving any you changed since. Running a test, or saving the test setup with the node, does not count as an edit, so **Undo AI change** stays available.
+
+When a node needs a Python package other than Polars, the assistant sets it to run in a kernel with that package as its dependency (see [Execution environment](#execution-environment)), imports the package inside `process` and says so in a warning. Testing or running such a node needs a kernel that has the package: pick one in the Test dock, or create one there for the node. When the request leaves the package or the kind of result open, as "calculate the vector of a string with a Python package" does, the assistant asks first which one you want.
+
+Every proposal is checked before you see it. It must apply to the draft as it is now, read only controls the form has, keep the inputs and outputs consistent, import no package the node could not load where it runs, and open again in the visual designer, and the security scanner must allow its code. Generating a proposal never runs code, installs a package or saves a file. If you edit the draft while the assistant is working, its proposal is not applied; **Rework on latest draft** asks again on your current draft. The cards belong to the node they were made for: open another node and their buttons go. After a reload the replies stay in the chat as text, without buttons.
+
+What the model is sent follows your AI data setting (**Settings → AI**). It gets the node's form, its `process` code, its descriptions and the chat's last messages, never your test rows, the values of your test settings or file paths. When data values may not go to the model, text, numbers and comments in `process` are hidden from it, as are the defaults typed into text and number controls; its edits are mapped back onto your real code, and a hidden value it would have to invent is refused. A node open in [code-only mode](#code-only-mode) shows no chip and cannot be changed this way.
 
 ---
 
@@ -293,13 +313,13 @@ A file that uses constructs outside the visual subset — builder objects, dynam
 
 The default custom-nodes directory is `~/.flowfile/user_defined_nodes/`, but you can register additional folders — for example a version-controlled repo of shared nodes. Register a directory under **Extend → Custom Nodes** (or via `POST /custom-node-mounts`); registrations persist in a `mounts.json` next to the default directory.
 
-Mounted directories are **read-only sources**: the designer edits and saves them, but a fresh save always writes to the default directory, never into a mount. Nodes from mounts appear in the palette and on the Custom Nodes page like any other.
+Mounted directories are **read-only sources**: a save always writes to the default directory, never into a mount. Nodes from mounts appear in the palette and on the Custom Nodes page like any other, but the Node Designer does not open them, so their rows on the Custom Nodes page have no **Open**.
 
 ---
 
 ## The Custom Nodes page
 
-Open **Extend → Custom Nodes** to see every custom node across the default directory and all mounts, with its source, category, and load state. From there you can **Rescan**, manage mount folders, and open a node straight into the designer (a deep link with `?openFile=<file.py>`).
+Open **Extend → Custom Nodes** to see every custom node across the default directory and all mounts, with its source, category, and load state. From there you can **Rescan**, manage mount folders, start a **New node** or **Build with AI**, and open a node of the default directory straight into the designer (a deep link with `?openFile=<file.py>`).
 
 ---
 

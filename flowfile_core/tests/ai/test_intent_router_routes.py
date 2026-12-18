@@ -848,6 +848,89 @@ def test_a_catalog_or_dashboard_reading_is_answered_and_recorded_as_a_chat_with_
     assert [(s["catalog"], s["dashboard"]) for s in states] == [(True, False), (False, True), (False, False), (False, False)]
 
 
+def test_a_node_reading_is_answered_as_a_chat_with_its_flag_only_when_very_sure(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([
+        json.dumps({"kind": "node", "confidence": 0.9, "follow": True, "profile": True, "reason": "-"}),
+        json.dumps({"kind": "node", "confidence": 0.7, "reason": "-"}),
+        json.dumps({"kind": "build", "confidence": 0.9, "reason": "-"}),
+    ])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    answers, states = [], []
+    for _ in range(3):
+        body = {"message": "create a custom node that trims text", "has_flow": True, "steps_addable": True}
+        response = authed_client.post("/ai/route", json=body)
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+        with get_db_context() as db:
+            states.append(json.loads(record.own_row(db, 1, response.json()["record_id"]).state_json))
+
+    assert [(a["verdict"], a["node"], a["dashboard"], a["catalog"], a["follow"]) for a in answers] == [
+        ("chat", True, False, False, False),
+        ("chat", False, False, False, False),
+        ("agent", False, False, False, False),
+    ]
+    assert [s["node"] for s in states] == [True, False, False]
+
+
+def test_the_apps_question_about_a_custom_node_reaches_the_router_when_values_may_not_go(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = ScriptedProvider([json.dumps({"kind": "node", "confidence": 0.9, "reason": "-"})])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    body = {
+        "message": "yes please",
+        "has_flow": False,
+        "send_values": False,
+        "history": [
+            {"role": "user", "content": "create a custom node that trims text"},
+            {"role": "assistant", "content": "A reply that may quote a value."},
+            {"role": "assistant", "content": "I asked whether to build this as a custom node."},
+        ],
+    }
+    response = authed_client.post("/ai/route", json=body)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["node"] is True
+    told = [m.content for m in model.calls[0][1:]]
+    assert "I asked whether to build this as a custom node." in told
+    assert "A reply that may quote a value." not in told
+
+
+def test_on_a_server_with_no_flow_a_custom_node_request_and_a_yes_to_the_offer_are_still_read_as_node(
+    authed_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    node = json.dumps({"kind": "node", "confidence": 0.9, "reason": "-"})
+    model = ScriptedProvider([node, node])
+    monkeypatch.setattr(routes_module, "resolve", lambda *_a, **_k: model)
+    asked = authed_client.post(
+        "/ai/route", json={"message": "create a custom node that trims text", "has_flow": False}
+    )
+    confirmed = authed_client.post(
+        "/ai/route",
+        json={
+            "message": "yes",
+            "has_flow": False,
+            "history": [
+                {"role": "user", "content": "create a custom node that trims text"},
+                {"role": "assistant", "content": "I asked whether to build this as a custom node."},
+            ],
+        },
+    )
+
+    for response in (asked, confirmed):
+        assert response.status_code == 200, response.text
+        assert (response.json()["verdict"], response.json()["node"]) == ("chat", True)
+    # a bare yes after the offer is no build-shaped reply, so the model is asked, not the fast path
+    assert len(model.calls) == 2
+    assert "I asked whether to build this as a custom node." in [m.content for m in model.calls[1][1:]]
+
+
 def test_the_router_is_told_whether_steps_can_be_added_to_the_open_flow(
     authed_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

@@ -4,8 +4,9 @@ The browser sends the draft as it is now (the editor wins over earlier messages 
 proposal still waiting for review if any, the request, the answers to an earlier question card and a few earlier
 turns. One typed result comes back: a ``question`` card, a ``match`` with nodes that already exist, a checked
 ``proposal`` (operations applied to a copy in core, the result checked, rendered, read back and scanned, with its
-review), an ``answer`` in words, ``stale`` when the draft is no longer the one a pending proposal was made for, or
-``error`` with the draft untouched.
+review), an ``answer`` in words, ``new_node`` when the request asks for another node than the one the draft
+holds (the app then asks whether to start one), ``stale`` when the draft is no longer the one a pending proposal was
+made for, or ``error`` with the draft untouched.
 
 Nothing here runs Python, places a step, installs a package, publishes or saves. The model gets a bounded projection
 of the draft (:func:`~flowfile_core.ai.node_designer_context.project_draft`) under the data rule for the model that
@@ -31,6 +32,7 @@ from flowfile_core.ai.call import ModelUnavailable, ask_json, resolve
 from flowfile_core.ai.data_rule import may_send_values, turns_that_may_go
 from flowfile_core.ai.node_designer_context import Match, find_matches, project_draft, resolve_match, system_prompt
 from flowfile_core.ai.node_designer_edits import (
+    MAX_PORTS,
     AmbiguousEdit,
     DraftInfo,
     EditError,
@@ -38,6 +40,10 @@ from flowfile_core.ai.node_designer_edits import (
     apply_operations,
     check_design,
     fingerprint,
+    is_scaffold,
+    new_import_problems,
+    person_test_inputs,
+    person_test_settings,
     read_operations,
     render_checked,
     review,
@@ -116,6 +122,16 @@ class PendingIn(BaseModel):
 
 
 class NodeDesignTurnRequest(BaseModel):
+    """One turn as the browser sends it.
+
+    ``offer_matches`` is the browser's word that this is the first node turn for the draft on screen; nodes that
+    exist are offered only then, with no pending proposal, no answers and no file. ``turns`` says nothing about it,
+    since they are the one chat's last turns, whatever they were about.
+
+    ``change_this`` says the person was asked whether the request is a new node and chose to change the open node
+    into it instead, so a ``new_node`` reply is refused for this turn.
+    """
+
     request_id: str = Field(min_length=1, max_length=64)
     draft_id: str = Field(min_length=1, max_length=64)
     revision: int
@@ -131,6 +147,9 @@ class NodeDesignTurnRequest(BaseModel):
     offer_matches: bool = True
     hand_edits: list[str] = Field(default_factory=list)
     rework: bool = False
+    change_this: bool = False
+    replaceable_test_inputs: list[int] = Field(default_factory=list)
+    replaceable_test_settings: list[str] | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
     send_values: bool | None = None
@@ -150,6 +169,20 @@ class NodeDesignTurnRequest(BaseModel):
     def _named_edits(cls, value: list[str]) -> list[str]:
         """Draft fields (``intro``) or controls (``section.control``) the person changed since the last proposal."""
         return [item for item in dict.fromkeys(value) if _EDIT_NAME.match(item)][:MAX_HAND_EDITS]
+
+    @field_validator("replaceable_test_inputs")
+    @classmethod
+    def _input_indexes(cls, value: list[int]) -> list[int]:
+        """Inputs whose test table is still the designer's own starter sample, so a proposal may replace it."""
+        return [index for index in dict.fromkeys(value) if 0 <= index < MAX_PORTS]
+
+    @field_validator("replaceable_test_settings")
+    @classmethod
+    def _control_names(cls, value: list[str] | None) -> list[str] | None:
+        """Controls (``section.control``) whose test value is still the default, so a proposal may set it."""
+        if value is None:
+            return None
+        return [item for item in dict.fromkeys(value) if "." in item and _EDIT_NAME.match(item)]
 
 
 class QuestionOption(BaseModel):
@@ -187,7 +220,7 @@ class NodeDesignTurnResponse(BaseModel):
     request_id: str
     draft_id: str
     revision: int
-    kind: Literal["question", "match", "proposal", "answer", "stale", "error"]
+    kind: Literal["question", "match", "proposal", "answer", "new_node", "stale", "error"]
     message: str = ""
     questions: list[Question] = []
     matches: list[dict[str, Any]] = []
@@ -224,6 +257,22 @@ class _Turn:
     hand_edits: list[str] = field(default_factory=list)
     file_name: str | None = None
     rework: bool = False
+    change_this: bool = False
+
+
+def holds_node(state: DesignerState, file_name: str | None) -> bool:
+    """Whether the draft already holds a node, so a request for another one is not for this draft.
+
+    A saved node always does; a new draft does once it has a name, a control or a ``process`` beyond the empty
+    template. A fresh new node holds none of those, and a request there builds the node in it.
+    """
+    if file_name:
+        return True
+    if state.node_name.strip():
+        return True
+    if any(section.components for section in state.sections):
+        return True
+    return not is_scaffold(state.process_code)
 
 
 def read_questions(raw: Any) -> list[Question]:
@@ -266,6 +315,8 @@ def evaluate(reply: dict[str, Any], turn: _Turn) -> _Outcome:
         if not message:
             return _Outcome("answer", problems=["An answer needs a message."])
         return _Outcome("answer", message=message)
+    if kind == "new_node":
+        return _new_node_outcome(message, turn)
     if kind == "question":
         try:
             return _Outcome("question", message=message, questions=read_questions(reply.get("questions")))
@@ -276,8 +327,27 @@ def evaluate(reply: dict[str, Any], turn: _Turn) -> _Outcome:
     if kind == "proposal":
         return _proposal_outcome(reply, turn)
     return _Outcome(
-        "error", problems=['Answer with one JSON object whose "kind" is proposal, question, match or answer.']
+        "error",
+        problems=['Answer with one JSON object whose "kind" is proposal, question, match, answer or new_node.'],
     )
+
+
+def _new_node_outcome(message: str, turn: _Turn) -> _Outcome:
+    """The app asks whether to start another node; refused where there is no other node to start from."""
+    if turn.change_this:
+        return _Outcome(
+            "new_node",
+            problems=[
+                "The person chose to change the open node into what they ask, not to start a new one: "
+                "propose the change to this node, or ask a question."
+            ],
+        )
+    if not holds_node(turn.start, turn.file_name):
+        return _Outcome(
+            "new_node",
+            problems=["The draft is a new, empty node: build the requested node in it with a proposal."],
+        )
+    return _Outcome("new_node", message=message)
 
 
 def _match_outcome(reply: dict[str, Any], message: str, turn: _Turn) -> _Outcome:
@@ -311,9 +381,10 @@ def _proposal_outcome(reply: dict[str, Any], turn: _Turn) -> _Outcome:
     except EditError as exc:
         return _Outcome("proposal", problems=[f"{exc}."])
     candidate, kept = _kept_hand_edits(turn, applied.candidate)
-    if fingerprint(candidate) == fingerprint(turn.start):
+    if candidate.model_dump(mode="json") == turn.start.model_dump(mode="json"):
         return _Outcome("proposal", problems=["The operations change nothing in the draft."])
     problems = check_design(candidate)
+    problems.extend(new_import_problems(turn.base, candidate))
     rendered = render_checked(candidate, turn.base)
     problems.extend(rendered.problems)
     if problems:
@@ -326,6 +397,7 @@ def _proposal_outcome(reply: dict[str, Any], turn: _Turn) -> _Outcome:
             *kept,
             *_hand_edit_warnings(turn, candidate),
             *_name_warnings(turn, candidate),
+            *_kernel_warnings(turn, candidate),
         ],
         capabilities=rendered.capabilities,
         review=review(turn.base, candidate, turn.base_source, rendered.source),
@@ -404,6 +476,19 @@ def _name_warnings(turn: _Turn, candidate: DesignerState) -> list[str]:
     return [f"Another node is already called “{candidate.node_name}”, so Save will ask for another name."]
 
 
+def _kernel_warnings(turn: _Turn, candidate: DesignerState) -> list[str]:
+    """Says what a test run needs when the proposal sets the node to run in a kernel or changes its packages."""
+    after = candidate.environment
+    before = turn.base.environment
+    if after.kind != "kernel" or (before.kind, before.dependencies) == (after.kind, after.dependencies):
+        return []
+    if not after.dependencies:
+        return ["This node runs in a kernel. Testing and running it needs a kernel."]
+    packages = ", ".join(after.dependencies)
+    which = "that package" if len(after.dependencies) == 1 else "those packages"
+    return [f"This node runs in a kernel with {packages}. Testing and running it needs a kernel that has {which}."]
+
+
 def _pending_lines(design: DesignerState, start: DesignerState, values: bool) -> list[str]:
     """What the waiting proposal changes from the person's own draft, so a follow-up can keep or undo any of it."""
     lines = []
@@ -426,11 +511,23 @@ def _repair_text(problems: list[str]) -> str:
 
 
 def _user_message(
-    body: NodeDesignTurnRequest, design: DesignerState, start: DesignerState, values: bool, offered: list[Match]
+    body: NodeDesignTurnRequest,
+    design: DesignerState,
+    start: DesignerState,
+    values: bool,
+    offered: list[Match],
+    own_tests: frozenset[int] | None = None,
+    own_settings: frozenset[str] | None = None,
 ) -> tuple[str, bool]:
     selection = (body.selection.section, body.selection.control) if body.selection else None
     projection = project_draft(
-        start, values=values, file_name=body.file_name, unsaved=body.unsaved, selection=selection
+        start,
+        values=values,
+        file_name=body.file_name,
+        unsaved=body.unsaved,
+        selection=selection,
+        own_test_inputs=own_tests,
+        own_test_settings=own_settings,
     )
     parts = ["## The draft", projection.text]
     if body.pending is not None:
@@ -460,6 +557,12 @@ def _user_message(
             extra = f"; typed: {json.dumps(answer.text)}" if answer.text else ""
             lines.append(f"- {answer.question}: {chosen}{extra}")
         parts.append("## Answers\n" + "\n".join(lines))
+    if body.change_this:
+        parts.append(
+            "## Change this node\n"
+            "The person was asked whether this is a new node and chose to change the open node into what they ask "
+            "rather than start a new one. Do not answer with kind new_node."
+        )
     parts.append(f"## Request\n{body.prompt.strip()}")
     return "\n\n".join(parts), projection.masked
 
@@ -514,22 +617,30 @@ async def node_designer_turn(
         base_source = generate_source(design)
     except CodegenError:
         base_source = ""
-    first_turn = body.pending is None and not body.turns and not body.answers
+    first_turn = body.pending is None and not body.answers
     offered = (
         await asyncio.to_thread(find_matches, body.prompt, design)
         if body.offer_matches and first_turn and not body.file_name
         else []
     )
-    content, masked = _user_message(body, design, start, values, offered)
+    own_tests = person_test_inputs(design, body.replaceable_test_inputs)
+    own_settings = person_test_settings(design, body.replaceable_test_settings)
+    content, masked = _user_message(body, design, start, values, offered, own_tests, own_settings)
     turn = _Turn(
         start=start,
         base=design,
         base_source=base_source,
-        info=DraftInfo(saved=bool(body.file_name), masked=masked),
+        info=DraftInfo(
+            saved=bool(body.file_name),
+            masked=masked,
+            person_test_inputs=own_tests,
+            person_test_settings=own_settings,
+        ),
         offered=offered,
         hand_edits=body.hand_edits,
         file_name=body.file_name,
         rework=body.rework,
+        change_this=body.change_this,
     )
     earlier = turns_that_may_go(body.turns, values)
     messages = [

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from flowfile_core.ai.node_designer_edits import mask_process
+from flowfile_core.ai.node_designer_edits import mask_process, person_test_inputs, person_test_settings
 from flowfile_core.flowfile.node_designer.codegen import generate_source
 from flowfile_core.flowfile.node_designer.state import (
     ColumnActionInputState,
@@ -288,7 +288,222 @@ OPERATION_EXAMPLES: tuple[tuple[str, int, dict[str, Any]], ...] = (
             ],
         },
     ),
+    (
+        "Give it some test data so I can try it.",
+        2,
+        {
+            "kind": "proposal",
+            "summary": (
+                "Adds a small made-up table to each input, with a customer_id column to match on, and picks "
+                "customer_id as the key column for the test run."
+            ),
+            "operations": [
+                {
+                    "op": "set_test_data",
+                    "input": 0,
+                    "data": {
+                        "customer_id": [1, 2, 3, 4],
+                        "name": ["Ada", "Ben", "Cleo", "Dev"],
+                        "amount": [12.5, 40.0, 7.25, 19.0],
+                    },
+                },
+                {"op": "set_test_data", "input": 1, "data": {"customer_id": [2, 4]}},
+                {"op": "set_test_settings", "values": {"match": {"key": "customer_id"}}},
+            ],
+        },
+    ),
+    (
+        "Now create another node that removes @ from a text column.",
+        0,
+        {"kind": "new_node", "message": "A node that removes @ characters from a text column."},
+    ),
+    (
+        "Also turn accented letters into plain ones, with the unidecode package.",
+        0,
+        {
+            "kind": "proposal",
+            "summary": (
+                "Turns accented letters into plain ones with unidecode. The node now runs in a kernel that has "
+                "unidecode, so pick one to test it."
+            ),
+            "operations": [
+                {"op": "set_environment", "kind": "kernel", "dependencies": ["unidecode"]},
+                {
+                    "op": "edit_process_body",
+                    "old": "    lf = inputs[0]\n",
+                    "new": "    from unidecode import unidecode\n\n    lf = inputs[0]\n",
+                },
+                {
+                    "op": "edit_process_body",
+                    "old": "    expr = pl.col(column).str.strip_chars()\n",
+                    "new": (
+                        "    expr = pl.col(column).str.strip_chars()\n"
+                        "    expr = expr.map_elements(unidecode, return_dtype=pl.String)\n"
+                    ),
+                },
+            ],
+        },
+    ),
+    (
+        "Can you create a step that uppercases all string values?",
+        0,
+        {"kind": "new_node", "message": "A node that uppercases every text column."},
+    ),
+    (
+        "Also remove hyphens from the text.",
+        0,
+        {
+            "kind": "proposal",
+            "summary": "Also removes hyphens from the text after trimming it.",
+            "operations": [
+                {
+                    "op": "edit_process_body",
+                    "old": "    expr = pl.col(column).str.strip_chars()\n",
+                    "new": (
+                        "    expr = pl.col(column).str.strip_chars()\n"
+                        '    expr = expr.str.replace_all("-", "", literal=True)\n'
+                    ),
+                },
+            ],
+        },
+    ),
 )
+
+NEW_DRAFT = DesignerState(
+    class_name="MyCustomNode",
+    settings_class_name="MyCustomNodeSettings",
+    node_name="",
+    sections=[SectionState(name="settings", title="Settings")],
+    process_code=_process("    # Get the first input LazyFrame\n    lf = inputs[0]\n\n    return lf"),
+)
+"""A new, empty draft as the designer starts one: the base of :data:`PACKAGE_EXAMPLES`."""
+
+VECTOR_REQUEST = (
+    "I would like to create another node that calculates the vector of a string with an external python package"
+)
+VECTOR_ANSWERS: tuple[tuple[str, str], ...] = (
+    ("Which kind of vector should it make?", "TF-IDF word weights (scikit-learn)"),
+    ("How should the vector come out?", "One column holding the list of numbers"),
+)
+
+PACKAGE_EXAMPLES: tuple[tuple[str, tuple[tuple[str, str], ...], dict[str, Any]], ...] = (
+    (
+        VECTOR_REQUEST,
+        (),
+        {
+            "kind": "question",
+            "message": "Two choices change what this node makes, so I ask before I build it.",
+            "questions": [
+                {
+                    "id": "vector_kind",
+                    "text": VECTOR_ANSWERS[0][0],
+                    "type": "single",
+                    "options": [
+                        {"id": "tfidf", "label": VECTOR_ANSWERS[0][1], "default": True},
+                        {"id": "hashed", "label": "Hashed word counts (scikit-learn)"},
+                        {
+                            "id": "embeddings",
+                            "label": "Sentence embeddings (sentence-transformers, downloads a model)",
+                        },
+                    ],
+                },
+                {
+                    "id": "output_shape",
+                    "text": VECTOR_ANSWERS[1][0],
+                    "type": "single",
+                    "options": [
+                        {"id": "list_column", "label": VECTOR_ANSWERS[1][1], "default": True},
+                        {"id": "column_per_number", "label": "One column per number"},
+                    ],
+                },
+            ],
+        },
+    ),
+    (
+        VECTOR_REQUEST,
+        VECTOR_ANSWERS,
+        {
+            "kind": "proposal",
+            "summary": (
+                "Builds a node that turns a text column into TF-IDF word weights with scikit-learn and adds them "
+                "as one column holding a list of numbers. It runs in a kernel, so pick a kernel that has "
+                "scikit-learn to test it. Empty text counts as no words."
+            ),
+            "operations": [
+                {
+                    "op": "set_metadata",
+                    "node_name": "Text to TF-IDF vector",
+                    "intro": "Turns the text in one column into a TF-IDF vector: a list of word weights per row.",
+                    "node_category": "Transform",
+                    "tags": ["text", "vectorization"],
+                },
+                {"op": "set_environment", "kind": "kernel", "dependencies": ["scikit-learn"]},
+                {
+                    "op": "add_control",
+                    "section": "settings",
+                    "control": {
+                        "component_type": "ColumnSelector",
+                        "name": "text_column",
+                        "label": "Text column",
+                        "required": True,
+                        "data_types": ["String"],
+                    },
+                },
+                {
+                    "op": "add_control",
+                    "section": "settings",
+                    "control": {
+                        "component_type": "NumericInput",
+                        "name": "max_features",
+                        "label": "Most words to keep",
+                        "default": 1000,
+                        "min_value": 1,
+                    },
+                },
+                {
+                    "op": "add_control",
+                    "section": "settings",
+                    "control": {
+                        "component_type": "TextInput",
+                        "name": "output_column",
+                        "label": "Output column",
+                        "default": "vector",
+                    },
+                },
+                {
+                    "op": "edit_process_body",
+                    "code": _process(
+                        "    from sklearn.feature_extraction.text import TfidfVectorizer\n"
+                        "\n"
+                        "    s = self.settings_schema\n"
+                        "    column = s.settings.text_column.value\n"
+                        "    df = inputs[0].collect()\n"
+                        '    texts = df.get_column(column).fill_null("").to_list()\n'
+                        "    vectorizer = TfidfVectorizer(max_features=int(s.settings.max_features.value))\n"
+                        "    weights = vectorizer.fit_transform(texts).toarray().tolist()\n"
+                        "    output = s.settings.output_column.value\n"
+                        "    vectors = pl.Series(output, weights, dtype=pl.List(pl.Float64))\n"
+                        "    return df.with_columns(vectors).lazy()"
+                    ),
+                },
+                {
+                    "op": "set_test_data",
+                    "input": 0,
+                    "data": {
+                        "review": [
+                            "Great product, works well",
+                            "Arrived late and broken",
+                            "Works as described",
+                            "Great value, would buy again",
+                        ]
+                    },
+                },
+                {"op": "set_test_settings", "values": {"settings": {"text_column": "review"}}},
+            ],
+        },
+    ),
+)
+"""Worked replies for a node that needs a package: the question a vague request gets, then the proposal after it."""
 
 
 def example_source(state: DesignerState) -> str:
@@ -311,7 +526,20 @@ def system_prompt() -> str:
         template.replace("{{components}}", component_reference())
         .replace("{{examples}}", examples)
         .replace("{{change_examples}}", changes)
+        .replace("{{package_examples}}", _package_examples())
     )
+
+
+def _package_examples() -> str:
+    parts = []
+    for request, answers, reply in PACKAGE_EXAMPLES:
+        lines = [f"Request on a new, empty draft: {request}"]
+        if answers:
+            lines.append("The person answered:")
+            lines.extend(f"- {question}: {choice}" for question, choice in answers)
+        lines.append(f"Reply:\n```json\n{json.dumps(reply, indent=1)}\n```")
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
 
 
 @dataclass
@@ -329,8 +557,15 @@ def project_draft(
     file_name: str | None,
     unsaved: bool,
     selection: tuple[str | None, str | None] | None = None,
+    own_test_inputs: frozenset[int] | None = None,
+    own_test_settings: frozenset[str] | None = None,
 ) -> Projection:
-    """The bounded view of ``state`` sent to the model (see the module docstring)."""
+    """The bounded view of ``state`` sent to the model (see the module docstring).
+
+    ``own_test_inputs`` are the inputs whose test rows are the person's own (:func:`person_test_inputs` of ``state``
+    when not given); the view says per input whether it has test rows, never what they hold.
+    ``own_test_settings`` are the controls whose test value the person set; the view names them, never their values.
+    """
     status = "a new node, not saved yet" if not file_name else f"saved as {file_name}"
     if file_name and unsaved:
         status += ", with unsaved changes"
@@ -348,6 +583,12 @@ def project_draft(
     ]
     if state.environment.dependencies:
         lines.append(f"Packages: {', '.join(state.environment.dependencies)}")
+    test_line = _test_data_line(state, own_test_inputs)
+    if test_line:
+        lines.append(test_line)
+    settings_line = _test_settings_line(state, own_test_settings)
+    if settings_line:
+        lines.append(settings_line)
     lines.append("")
     lines.append("### Form")
     if not state.sections:
@@ -356,6 +597,8 @@ def project_draft(
         lines.append(_section_line(section))
         for comp in section.components:
             lines.append(f"  - {_control_json(comp, values)}")
+        if not section.components:
+            lines.append("  (no controls yet; put them in this group with add_control)")
     lines.append("")
     code = "\n".join(line.rstrip() for line in state.process_code.split("\n"))
     mask = None if values else mask_process(code)
@@ -373,6 +616,34 @@ def project_draft(
         lines.append("")
         lines.append(f"The person has selected `{target}` on the form.")
     return Projection("\n".join(lines), mask is not None and mask.hides_anything)
+
+
+def _test_data_line(state: DesignerState, own: frozenset[int] | None) -> str:
+    """Per input whether the Test dock holds the person's own rows, a sample that may be replaced, or nothing."""
+    if state.number_of_inputs < 1:
+        return ""
+    own = person_test_inputs(state) if own is None else own
+    tables = state.example_inputs or []
+    parts = []
+    for index in range(state.number_of_inputs):
+        table = tables[index] if index < len(tables) else None
+        if index in own:
+            shown = "the person's own rows (kept as they are, not shown)"
+        elif table is not None and any(table.data.values()):
+            shown = "a sample you may replace with set_test_data"
+        else:
+            shown = "none yet"
+        parts.append(f"input {index} {shown}")
+    return "Test data: " + "; ".join(parts)
+
+
+def _test_settings_line(state: DesignerState, own: frozenset[str] | None) -> str:
+    """Which controls hold a test value the person set (kept, not shown); empty when none does."""
+    own = person_test_settings(state) if own is None else own
+    named = [f"{s.name}.{c.name}" for s in state.sections for c in s.components if f"{s.name}.{c.name}" in own]
+    if not named:
+        return ""
+    return f"Test settings the person set (kept as they are, not shown): {', '.join(named)}"
 
 
 def _section_line(section: SectionState) -> str:
@@ -591,7 +862,9 @@ def resolve_match(match_id: str, offered: list[Match]) -> Match | None:
 __all__ = [
     "EXAMPLES",
     "MAX_MATCHES",
+    "NEW_DRAFT",
     "OPERATION_EXAMPLES",
+    "PACKAGE_EXAMPLES",
     "Match",
     "Projection",
     "component_reference",

@@ -4,8 +4,9 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
-import NodeDesignPanel from "../ai/nodeDesigner/NodeDesignPanel.vue";
+import { draftStatus } from "../ai/nodeDesigner/nodeDesign";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
+import { useNodeDesignerStore } from "../../stores/node-designer-store";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import authService from "../../services/auth.service";
@@ -53,8 +54,7 @@ const nodeStore = useNodeStore();
 
 const open = computed(() => editorStore.isAiOpen);
 const nodeDesign = useAiNodeDesignerStore();
-// Build with AI on the Node Designer takes the dock's body; the chat stays mounted, untouched, beneath.
-const nodeDesignShown = computed(() => nodeDesign.active && route.name === "nodeDesigner");
+const designer = useNodeDesignerStore();
 
 // Core answers the /ai/assistant routes on a desktop only (404 wherever sharing is on), so adding
 // tables and files, Paste and Explain and fix show only there.
@@ -77,6 +77,14 @@ const items = computed(() =>
     params: route.params,
     flowId: flowStore.flowId,
     nodes: canvasNodes.value,
+    node:
+      route.name === "nodeDesigner" && !designer.codeOnly
+        ? {
+            draftId: designer.draftId,
+            name: designer.designerState.node_name,
+            status: draftStatus(designer.sourceFile, designer.isDirty),
+          }
+        : null,
   }),
 );
 
@@ -109,7 +117,17 @@ watch(
   { immediate: true },
 );
 
+// The designer's Build with AI puts the node chip back.
+watch(
+  () => nodeDesign.chipRequests,
+  () => {
+    removed.value = new Set([...removed.value].filter((key) => !key.startsWith("customNode:")));
+  },
+);
+
 const shown = computed(() => applyChecks(items.value, checks, removed.value));
+// While the node chip is there every message builds the node; the chat's sources are not used.
+const nodeChipOn = computed(() => shown.value.chips.some((c) => c.kind === "customNode"));
 const chips = computed(() => shown.value.chips);
 const dropped = computed(() => shown.value.dropped);
 
@@ -165,7 +183,7 @@ const onDragLeave = (event: DragEvent): void => {
 };
 
 const onDrop = async (event: DragEvent): Promise<void> => {
-  if (!carriesFiles(event) || nodeDesignShown.value) return;
+  if (!carriesFiles(event) || nodeChipOn.value) return;
   event.preventDefault();
   stopDropping();
   await sources.value?.addFiles(Array.from(event.dataTransfer?.files ?? []));
@@ -519,9 +537,8 @@ const sideLabel = computed(() =>
         </el-tooltip>
       </header>
       <!-- Cards and actions for the page in view go here. -->
-      <NodeDesignPanel v-if="nodeDesignShown" class="assistant-dock__body" />
       <div
-        v-if="assistantRoutes && !nodeDesignShown"
+        v-if="assistantRoutes && !nodeChipOn"
         class="assistant-dock__cards"
         data-testid="assistant-dock-cards"
       >
@@ -531,7 +548,7 @@ const sideLabel = computed(() =>
         />
         <PasteCard />
       </div>
-      <AiAssistant v-show="!nodeDesignShown" class="assistant-dock__body">
+      <AiAssistant class="assistant-dock__body">
         <template #context="{ busy, profile }">
           <AskSources
             ref="sources"
@@ -539,7 +556,7 @@ const sideLabel = computed(() =>
             :tables="aiStore.contextTables"
             :dropped="dropped"
             :busy="busy"
-            :can-add="assistantRoutes"
+            :can-add="assistantRoutes && !nodeChipOn"
             @remove-chip="removeChip"
             @profile="profile"
           />
