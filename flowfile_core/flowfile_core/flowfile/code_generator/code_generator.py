@@ -2206,7 +2206,8 @@ class FlowGraphCodeConverter(
     def _function_def_line(self) -> str:
         if not self._codegen_params:
             return f"def {self.function_name}():"
-        args = ", ".join(param_arg(p) for p in self._codegen_params)
+        body = "\n".join(self.code_lines)
+        args = ", ".join(param_arg(p, param_sentinel(p.name) in body) for p in self._codegen_params)
         return f"def {self.function_name}(*, {args}):"
 
     def _append_module_epilogue(self, lines: list[str]) -> None:
