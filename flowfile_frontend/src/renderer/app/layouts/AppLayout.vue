@@ -60,6 +60,7 @@ import {
   isGlobalSearchShortcut,
 } from "../features/search/globalSearchHotkey";
 import { installPopoutListeners } from "../composables/usePopout";
+import { installAssistantBridge } from "../features/assistant/host/mainBridge";
 import { useEditorStore } from "../stores/editor-store";
 import { useAuthStore } from "../stores/auth-store";
 import { useFlowSyncStore } from "../stores/flow-sync-store";
@@ -105,6 +106,8 @@ onMounted(() => {
   useFlowSyncStore();
   // Follow pop-out windows closing or returning, and adopt the ones already open (desktop).
   installPopoutListeners();
+  // Tell the AI window what the app shows, and carry out what it asks.
+  installAssistantBridge();
   // Pick up the active project (if any) so the header sync pill is correct on boot.
   projectStore.refreshActive();
   // The consent modal only appears once this resolves.

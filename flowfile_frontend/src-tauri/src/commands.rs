@@ -1,5 +1,6 @@
 use crate::oauth;
 use crate::popout::PopoutRef;
+use crate::popout_geometry::GeometryRequest;
 use crate::state::{AppState, ServicePorts, ServicesStatus};
 use crate::window;
 use std::sync::Arc;
@@ -92,9 +93,11 @@ pub async fn open_popout_window(
     flow_id: i64,
     hash: String,
     title: String,
+    geometry: Option<GeometryRequest>,
 ) -> Result<(), String> {
     require_main(&window)?;
-    window::open_popout_window(&app, &kind, flow_id, &hash, &title)
+    let geometry = geometry.unwrap_or_default();
+    window::open_popout_window(&app, &kind, flow_id, &hash, &title, &geometry)
 }
 
 #[tauri::command]
@@ -158,4 +161,15 @@ pub fn post_to_popout_window(
 ) -> Result<(), String> {
     require_main(&window)?;
     window::post_to_popout_window(&app, &kind, flow_id, message)
+}
+
+/// The calling pop-out's message to the designer, optionally bringing `main` to the front.
+#[tauri::command]
+pub fn post_to_main_window(
+    app: AppHandle,
+    window: Window,
+    message: serde_json::Value,
+    focus: bool,
+) -> Result<(), String> {
+    window::post_to_main_window(&app, window.label(), message, focus)
 }

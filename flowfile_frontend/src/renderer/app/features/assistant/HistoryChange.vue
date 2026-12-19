@@ -2,7 +2,6 @@
 // A flow change opened in History: the person's words and the facts its record kept, in the frame every
 // AI result sits in, with a way to the flow while it is open in the Designer.
 import { computed, onMounted, ref } from "vue";
-import { useRouter } from "vue-router";
 import {
   forgetRecord,
   readRecord,
@@ -13,9 +12,9 @@ import {
 import { FlowApi } from "../../api/flow.api";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { failureLine } from "../../stores/assistant-requests";
-import { useFlowStore } from "../../stores/flow-store";
 import AiResultFrame from "../ai/frame/AiResultFrame.vue";
 import { changeFacts, kindOf } from "./history";
+import { assistantHost } from "./host";
 
 const props = defineProps<{ line: RecordLine }>();
 const emit = defineEmits<{
@@ -23,9 +22,7 @@ const emit = defineEmits<{
   (e: "forgot", id: string): void;
 }>();
 
-const flowStore = useFlowStore();
 const diffStore = useAiDiffStore();
-const router = useRouter();
 
 const detail = ref<RecordDetail | null>(null);
 const error = ref<string | null>(null);
@@ -87,8 +84,7 @@ const judged = (verdict: AiVerdict | null, note: string | null): void => {
 const goToFlow = async (): Promise<void> => {
   const flowId = detail.value?.flow_id;
   if (flowId == null) return;
-  flowStore.setFlowId(flowId);
-  await router.push({ name: "designer" });
+  await assistantHost().run({ type: "openFlow", flowId });
 };
 
 // Forgotten for good: History goes back to its list without this row.

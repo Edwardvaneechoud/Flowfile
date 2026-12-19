@@ -16,8 +16,7 @@
 import { computed, onMounted, ref } from "vue";
 
 import { fetchNodeTemplates } from "../../composables/useNodes";
-import { useFlowStore } from "../../stores/flow-store";
-import { useNodeStore } from "../../stores/node-store";
+import { assistantHost } from "../assistant/host";
 import type { NodeTemplate } from "../../types/flow.types";
 import type {
   DiffStoreError,
@@ -35,8 +34,7 @@ import AiDiffStepIcon from "./AiDiffStepIcon.vue";
 import StagedCodeBlock from "./StagedCodeBlock.vue";
 import { codeChangeOf, codeOfNode } from "./stagedCode";
 
-const flowStore = useFlowStore();
-const nodeStore = useNodeStore();
+const context = assistantHost().context;
 
 interface Props {
   diff: GraphDiffPayload;
@@ -65,19 +63,17 @@ const emit = defineEmits<{
 }>();
 
 const canReadCanvas = computed<boolean>(
-  () => props.onScreen && (flowStore.flowId <= 0 || flowStore.flowId === props.diff.flow_id),
+  () => props.onScreen && (context.flowId === null || context.flowId === props.diff.flow_id),
 );
 
-const lookupExistingNodeType = (nodeId: number): string | undefined => {
-  if (!canReadCanvas.value) return undefined;
-  // Vue Flow keys nodes by stringified id; `node.data.nodeTemplate.item` is the
-  // canonical snake_case node type that matches what `additions` carry on the
-  // wire. Defensive about the chain since `vueFlowInstance` is null before the
-  // canvas mounts.
-  const node = flowStore.vueFlowInstance?.findNode(String(nodeId));
-  const nodeType = node?.data?.nodeTemplate?.item;
-  return typeof nodeType === "string" ? nodeType : undefined;
-};
+// The canvas's nodes by id; none before the canvas mounts.
+const canvasNodes = computed(() => new Map(context.nodes.map((node) => [node.id, node])));
+const canvasNodeOf = (nodeId: number) =>
+  canReadCanvas.value ? canvasNodes.value.get(nodeId) : undefined;
+
+// `type` is the canonical snake_case node type that matches what `additions` carry on the wire.
+const lookupExistingNodeType = (nodeId: number): string | undefined =>
+  canvasNodeOf(nodeId)?.type ?? undefined;
 
 // Inline reject-confirmation state. Lives here (not in AiDiffPanel) so the
 // textarea + Cancel/Confirm reject swap into the sticky footer where the
@@ -172,12 +168,8 @@ const formatNodeRef = (nodeId: number): string => {
 
 // A step on the canvas, as the canvas shows it: its type's name and the description above it.
 const canvasStep = (nodeId: number): StepName | null => {
-  if (!canReadCanvas.value) return null;
-  const template = flowStore.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate;
-  const type = typeof template?.name === "string" && template.name ? template.name : null;
-  if (!type) return null;
-  const name = nodeStore.nodeDescriptions[props.diff.flow_id]?.[nodeId]?.description || null;
-  return { type, name };
+  const node = canvasNodeOf(nodeId);
+  return node?.typeName ? { type: node.typeName, name: node.description } : null;
 };
 
 const additionCodes = computed(() =>
@@ -185,11 +177,7 @@ const additionCodes = computed(() =>
 );
 const codeChanges = computed(() => props.diff.modifications.map(codeChangeOf));
 
-const canvasImage = (nodeId: number): string | null => {
-  if (!canReadCanvas.value) return null;
-  const image = flowStore.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate?.image;
-  return typeof image === "string" && image ? image : null;
-};
+const canvasImage = (nodeId: number): string | null => canvasNodeOf(nodeId)?.image ?? null;
 
 // A step named in a sentence: a new step by its type, numbered only when the change adds two of it.
 const stepRef = (nodeId: number): string => {

@@ -29,6 +29,16 @@ pub fn validate_kind(kind: &str) -> Result<(), String> {
     }
 }
 
+/// Whether this kind stays above the app's other windows while the app is active (the AI window).
+pub fn stays_above_app(kind: &str) -> bool {
+    kind == "ai"
+}
+
+/// Floats only while the app is active, so it steps back when another application comes forward.
+pub fn floats(stays_above_app: bool, app_active: bool) -> bool {
+    stays_above_app && app_active
+}
+
 /// What a pop-out window hosts; serialises as the renderer's `{ kind, flowId }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +61,8 @@ pub struct PopoutRegistry {
     /// Labels registered whose window is not built yet, so an open can tell a window still being
     /// built (share it) from one already destroyed whose close has not been reported (replace it).
     building: HashSet<String>,
+    /// The always-on-top value last applied per label, so focus churn changes nothing twice.
+    on_top: HashMap<String, bool>,
 }
 
 impl PopoutRegistry {
@@ -113,7 +125,37 @@ impl PopoutRegistry {
 
     pub fn remove(&mut self, label: &str) -> Option<PopoutRef> {
         self.building.remove(label);
+        self.on_top.remove(label);
         self.windows.remove(label)
+    }
+
+    /// The always-on-top value to apply now if it changed; none for an unknown or unbuilt window.
+    pub fn float_change(&self, label: &str, app_active: bool) -> Option<bool> {
+        let popout = self.windows.get(label)?;
+        if self.building.contains(label) {
+            return None;
+        }
+        let wanted = floats(stays_above_app(&popout.kind), app_active);
+        let applied = self.on_top.get(label).copied().unwrap_or(false);
+        (wanted != applied).then_some(wanted)
+    }
+
+    /// Every window whose always-on-top value should change now, with that value.
+    pub fn float_changes(&self, app_active: bool) -> Vec<(String, bool)> {
+        self.windows
+            .keys()
+            .filter_map(|label| {
+                self.float_change(label, app_active)
+                    .map(|on_top| (label.clone(), on_top))
+            })
+            .collect()
+    }
+
+    /// The window of a registered label was set to `on_top`.
+    pub fn mark_applied(&mut self, label: &str, on_top: bool) {
+        if self.windows.contains_key(label) {
+            self.on_top.insert(label.to_string(), on_top);
+        }
     }
 
     /// Every registered window with its label, by kind then flow id.
@@ -201,6 +243,24 @@ mod tests {
     }
 
     #[test]
+    fn the_flowless_assistant_window_is_one_for_the_app() {
+        let mut registry = PopoutRegistry::default();
+        let Registration::New(label) = registry.find_or_register("ai", 0) else {
+            panic!("fresh registry");
+        };
+        assert_eq!(
+            registry.find_or_register("ai", 0),
+            Registration::Existing(label.clone())
+        );
+        assert!(matches!(
+            registry.find_or_register("notebook", 0),
+            Registration::New(_)
+        ));
+        assert_eq!(registry.get(&label), Some(&popout("ai", 0)));
+        assert_eq!(registry.list().len(), 2);
+    }
+
+    #[test]
     fn a_label_is_building_until_marked_built_and_again_when_reused() {
         let mut registry = PopoutRegistry::default();
         let Registration::New(label) = registry.find_or_register("table", 4) else {
@@ -245,6 +305,66 @@ mod tests {
         assert!(refused.contains("already has a logs window"), "{refused}");
         assert_eq!(registry.get(&label), Some(&popout("logs", 4)));
         assert_eq!(registry.find("logs", 9), Some("popout-logs-2".to_string()));
+    }
+
+    #[test]
+    fn a_window_floats_only_when_staying_above_the_active_app() {
+        assert!(floats(true, true));
+        assert!(!floats(true, false));
+        assert!(!floats(false, true));
+        assert!(!floats(false, false));
+    }
+
+    #[test]
+    fn only_the_assistant_window_stays_above_the_app() {
+        assert!(stays_above_app("ai"));
+        for kind in ["notebook", "table", "logs"] {
+            assert!(!stays_above_app(kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_assistant_window_follows_the_app_and_changes_only_once() {
+        let mut registry = PopoutRegistry::default();
+        let Registration::New(ai) = registry.find_or_register("ai", 0) else {
+            panic!("fresh registry");
+        };
+        let Registration::New(notebook) = registry.find_or_register("notebook", 4) else {
+            panic!("fresh registry");
+        };
+        assert_eq!(registry.float_change(&ai, true), None, "still building");
+        registry.mark_built(&ai);
+        registry.mark_built(&notebook);
+
+        assert_eq!(registry.float_changes(true), vec![(ai.clone(), true)]);
+        registry.mark_applied(&ai, true);
+        assert!(registry.float_changes(true).is_empty());
+
+        assert_eq!(registry.float_changes(false), vec![(ai.clone(), false)]);
+        registry.mark_applied(&ai, false);
+        assert!(registry.float_changes(false).is_empty());
+        assert_eq!(registry.float_change(&notebook, true), None);
+    }
+
+    #[test]
+    fn removing_a_window_forgets_its_applied_value() {
+        let mut registry = PopoutRegistry::default();
+        let Registration::New(ai) = registry.find_or_register("ai", 0) else {
+            panic!("fresh registry");
+        };
+        registry.mark_built(&ai);
+        registry.mark_applied(&ai, true);
+        registry.remove(&ai);
+        registry.mark_applied(&ai, true);
+        assert!(registry.float_changes(false).is_empty());
+        assert_eq!(registry.float_change("popout-ai-99", true), None);
+
+        let Registration::New(again) = registry.find_or_register("ai", 0) else {
+            panic!("removed");
+        };
+        registry.mark_built(&again);
+        assert_eq!(registry.float_change(&again, true), Some(true));
+        assert_eq!(registry.float_change(&again, false), None);
     }
 
     #[test]

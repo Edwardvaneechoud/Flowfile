@@ -16,6 +16,7 @@ import type {
   RejectDiffResponse,
   StageDiffRequest,
 } from "../../services/aiDiffClient";
+import { isPlainObject } from "../../stores/stateGuards";
 
 export interface StagedInsertionContext {
   upstream_node_ids: number[];
@@ -96,6 +97,26 @@ export interface GraphDiffPayload {
   deletions: StagedDeletion[];
   connections_removed: StagedConnection[];
 }
+
+const DIFF_LISTS = [
+  "additions",
+  "modifications",
+  "connections_added",
+  "deletions",
+  "connections_removed",
+] as const;
+
+/** A staged diff as another window hands it over: its ids, its flow and each list it holds. */
+export const isGraphDiff = (raw: unknown): raw is GraphDiffPayload => {
+  if (!isPlainObject(raw)) return false;
+  return (
+    typeof raw.diff_id === "string" &&
+    typeof raw.session_id === "string" &&
+    typeof raw.flow_id === "number" &&
+    (raw.rationale === null || typeof raw.rationale === "string") &&
+    DIFF_LISTS.every((list) => Array.isArray(raw[list]))
+  );
+};
 
 export interface DriftDetail {
   kind: "drift";

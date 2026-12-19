@@ -51,6 +51,13 @@ const routes: Array<RouteRecordRaw> = [
     meta: { requiresAuth: true },
   },
   {
+    // The app's one AI assistant window, outside AppLayout: it follows the main window over the bridge.
+    path: "/popout/ai",
+    name: "aiWindow",
+    component: () => import("../views/PopoutWindow/AiWindowView.vue"),
+    meta: { requiresAuth: true },
+  },
+  {
     path: "/main",
     component: AppLayout,
     meta: { requiresAuth: true },

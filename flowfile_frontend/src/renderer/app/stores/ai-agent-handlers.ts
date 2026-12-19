@@ -26,27 +26,14 @@ import type {
   AgentCompleteResult,
 } from "../services/aiStreamClient";
 import type { AgentDriftDetail } from "../api/ai.api";
-import type {
-  AgentEvent,
-  AgentOpKind,
-  AgentStage,
-  AgentStoreStatus,
-} from "./ai-agent-store";
+import type { AgentEvent, AgentOpKind, AgentStage, AgentStoreStatus } from "./ai-agent-store";
 
 /** Surface label the store tracks. Repeated here (not imported) to keep
  * the handler module decoupled from the store's reactive declarations. */
 type AgentSurfaceTag = "agent" | "agent_complex" | "agent_staged" | "agent_live" | null;
 
-/** Dependencies the handler factory needs.
- *
- * - **Refs** are the store's reactive state, written by the handlers
- *   to advance the lifecycle.
- * - **`appendEvent`** is the store's `_appendEvent`, hoisted so the
- *   factory doesn't need to know `events.value` exists.
- * - **`refreshFlow`, `openAiDrawer`, `setCurrentDiff`** are
- *   cross-store callbacks; passed as functions so this module never
- *   imports `useFlowStore` / `useEditorStore` / `useAiDiffStore`
- *   (which would risk circular module loads at boot). */
+/** Handler factory dependencies. Host and diff-store callbacks come in as functions so this module
+ * imports neither, which would risk circular module loads at boot. */
 export interface AgentHandlerDependencies {
   // Reactive store state
   currentSessionId: Ref<string | null>;

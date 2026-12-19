@@ -24,15 +24,6 @@
   font-weight: var(--font-weight-medium);
 }
 
-.assistant-card.is-slim {
-  margin: 0;
-  padding: var(--spacing-2) var(--spacing-3);
-  border: none;
-  border-bottom: 1px solid var(--color-border-light);
-  border-radius: 0;
-  background: transparent;
-}
-
 .assistant-action {
   align-self: flex-start;
 }

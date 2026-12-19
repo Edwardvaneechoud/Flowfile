@@ -205,7 +205,11 @@
 
         <div v-if="onServer && isAdmin" class="form-field">
           <label class="checkbox-label">
-            <input v-model="formForEveryone" type="checkbox" data-testid="ai-provider-for-everyone" />
+            <input
+              v-model="formForEveryone"
+              type="checkbox"
+              data-testid="ai-provider-for-everyone"
+            />
             <span>Use for everyone on this server</span>
           </label>
           <p class="hint-text">

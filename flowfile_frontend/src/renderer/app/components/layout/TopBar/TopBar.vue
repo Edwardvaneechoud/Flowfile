@@ -35,19 +35,25 @@
         <span class="app-topbar__search-label">Search</span>
         <kbd class="app-topbar__search-keys">{{ searchShortcut }}</kbd>
       </button>
-      <el-tooltip :content="`Assistant (${assistantShortcut})`" placement="bottom">
+      <el-tooltip :content="assistantEntry.tooltip.value" placement="bottom">
         <button
           type="button"
-          class="app-topbar__button"
-          :class="{ 'is-on': editorStore.isAiOpen }"
-          aria-label="Assistant"
-          :aria-pressed="editorStore.isAiOpen"
+          class="app-topbar__button app-topbar__assistant"
+          :class="{ 'is-on': assistantEntry.isOn.value }"
+          :aria-label="assistantEntry.poppedOut.value ? 'Focus AI Assistant' : 'Assistant'"
+          :aria-pressed="assistantEntry.isOn.value"
           data-testid="topbar-assistant"
-          @click="editorStore.toggleAiDrawer()"
+          @click="assistantEntry.activate()"
         >
           <span class="material-icons app-topbar__assistant-icon" aria-hidden="true"
             >auto_awesome</span
           >
+          <span
+            v-if="assistantEntry.poppedOut.value"
+            class="app-topbar__assistant-dot"
+            data-testid="topbar-assistant-out"
+            aria-hidden="true"
+          ></span>
         </button>
       </el-tooltip>
     </div>
@@ -211,15 +217,12 @@ import { desktop } from "../../../../lib/desktop";
 import { DISCUSSIONS_URL, DOCS_BASE_URL, ISSUES_URL, REPO_URL } from "../../../lib/docsLinks";
 import { openBugReport } from "../../../composables/useBugReport";
 import { useAuthStore } from "../../../stores/auth-store";
-import { useEditorStore } from "../../../stores/editor-store";
+import { useAssistantEntry } from "../../../composables/useAssistantEntry";
 import { useTheme } from "../../../composables/useTheme";
 import { useAppUpdate } from "../../../composables/useAppUpdate";
 import { useTutorialStore } from "../../../stores/tutorial-store";
 import { useGlobalSearchStore } from "../../../stores/global-search-store";
-import {
-  assistantShortcutLabel,
-  globalSearchShortcutLabel,
-} from "../../../features/search/globalSearchHotkey";
+import { globalSearchShortcutLabel } from "../../../features/search/globalSearchHotkey";
 import { IS_MAC } from "../../../utils/shortcuts";
 import { gettingStartedTutorial } from "../../tutorial/tutorials";
 import { designerHelp } from "../../../views/DesignerView/designerHelp";
@@ -237,8 +240,7 @@ const authStore = useAuthStore();
 const tutorialStore = useTutorialStore();
 const globalSearch = useGlobalSearchStore();
 const searchShortcut = globalSearchShortcutLabel(IS_MAC);
-const editorStore = useEditorStore();
-const assistantShortcut = assistantShortcutLabel(IS_MAC);
+const assistantEntry = useAssistantEntry("Assistant");
 const { isDark, toggleTheme } = useTheme();
 
 const foldLabel = computed(() => {
@@ -490,6 +492,21 @@ const handleLogout = async () => {
 
 .app-topbar__assistant-icon {
   font-size: 16px;
+}
+
+.app-topbar__assistant {
+  position: relative;
+}
+
+/* The assistant has its own window: the button focuses it. */
+.app-topbar__assistant-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
 }
 
 @media (max-width: 640px) {

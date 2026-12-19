@@ -82,6 +82,8 @@ export interface ChatMessage {
 // What a card in the trail says in place of an answer it cannot show.
 export const ANSWER_GONE = "This answer is no longer kept.";
 export const ANSWER_STOPPED = "Stopped waiting for this answer.";
+// What a reply says when its stream was stopped before any text came.
+export const REPLY_CANCELLED = "[cancelled]";
 export const ANSWER_READING = "Reading the answer…";
 // What the router reads for an answer or a profile: never a table, a column or a value.
 export const ANSWERED_FROM_DATA = "I answered that from the data.";
