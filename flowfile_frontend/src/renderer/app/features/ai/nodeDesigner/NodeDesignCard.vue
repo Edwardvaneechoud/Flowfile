@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// One node-building reply in the chat, in the shared AI frame: a question card, nodes that exist
-// already, a checked proposal, words, a request for another node, or why nothing changed. An inert card
-// (another draft) has no actions.
+/**
+ * One node-building reply in the chat, in the shared AI frame: a question card, nodes that exist
+ * already, a checked proposal, words, a request for another node, or why nothing changed. An inert card
+ * (another draft) has no actions.
+ */
 import { computed } from "vue";
 import type { NodeDesignMatch } from "../../../api/ai.api";
 import type { AssistantEntry } from "../../../stores/ai-node-designer-store";

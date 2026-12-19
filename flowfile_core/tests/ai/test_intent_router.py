@@ -512,6 +512,8 @@ def test_the_node_rule_tells_a_custom_node_from_a_step_of_a_flow() -> None:
     assert "add a node that sorts by date" in node_rule
     assert "I would like a step that gets the length of a string column" in node_rule
     assert "I asked whether to build this as a custom node." in node_rule
+    assert "actually, make it a custom node that turns text into upper case" in node_rule
+    assert "\"follow\" is true with 'node' only for that bare confirmation" in node_rule
     assert '| "node"' in _LLM_SYSTEM_PROMPT
 
 
@@ -526,7 +528,8 @@ async def test_a_node_reading_is_a_chat_and_counts_only_when_very_sure() -> None
     sure, almost = await _read(NODE_CONFIDENCE_THRESHOLD), await _read(NODE_CONFIDENCE_THRESHOLD - 0.05)
     built = IntentClassification(kind="build", confidence=0.95, reason="-")
 
-    assert (sure.kind, sure.follow, sure.profile) == ("node", False, False)
+    # follow stays with node: it tells a bare yes to the app's question from a request of its own
+    assert (sure.kind, sure.follow, sure.profile) == ("node", True, False)
     assert [verdict_for(c, has_flow=flow) for c in (sure, almost) for flow in (True, False)] == ["chat"] * 4
     assert [is_node_request(c) for c in (sure, almost, built)] == [True, False, False]
     assert NODE_CONFIDENCE_THRESHOLD > PROMOTION_CONFIDENCE_THRESHOLD

@@ -381,7 +381,8 @@ def _proposal_outcome(reply: dict[str, Any], turn: _Turn) -> _Outcome:
     except EditError as exc:
         return _Outcome("proposal", problems=[f"{exc}."])
     candidate, kept = _kept_hand_edits(turn, applied.candidate)
-    if candidate.model_dump(mode="json") == turn.start.model_dump(mode="json"):
+    unchanged = apply_operations(turn.start, [], turn.info).candidate
+    if candidate.model_dump(mode="json") == unchanged.model_dump(mode="json"):
         return _Outcome("proposal", problems=["The operations change nothing in the draft."])
     problems = check_design(candidate)
     problems.extend(new_import_problems(turn.base, candidate))
@@ -673,6 +674,8 @@ async def node_designer_turn(
         reason = exc.reason
     else:
         reason = "validation_error" if outcome.problems else None
+        if outcome.problems:
+            outcome = _failed(outcome)
 
     sent = record.Sent(
         level="values" if values else "structure",
@@ -680,8 +683,6 @@ async def node_designer_turn(
         calls=[SURFACE] * usage["calls"],
         turns=len(earlier),
     ).for_provider(provider)
-    if outcome.problems and reason == "validation_error":
-        outcome = _failed(outcome)
     record_id = write_after(
         background,
         owner_id=current_user.id,

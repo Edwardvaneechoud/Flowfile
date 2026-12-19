@@ -68,6 +68,7 @@ import {
   HANDED_NOTE,
   HANDED_REASON,
   NEW_FLOW_NOT_OPENED,
+  confirmsNodeOffer,
   NODE_OFFER_LINE,
   NODE_OFFER_TEXT,
   PROMOTED_VARIANT_NAMES,
@@ -2084,10 +2085,13 @@ export const useAiStore = defineStore("ai", () => {
       }
       // A request for a custom node is asked about first; a "yes" right after that question builds it.
       if (result?.node) {
-        if (previous?.nodeOffer !== undefined && !previous.nodeOfferDone) {
-          await buildNodeFromOffer(previous.id);
+        const open = previous ? _openOffer(previous.id) : null;
+        if (open && confirmsNodeOffer(text, result.confirmsNode)) {
+          await buildNodeFromOffer(open.id);
           return;
         }
+        // a request of its own takes the place of the one still waiting
+        if (open) open.nodeOfferDone = true;
         messages.value.push({
           id: nextMessageId(),
           createdAt: Date.now(),
@@ -2187,6 +2191,8 @@ export const useAiStore = defineStore("ai", () => {
   const answerNodeOfferInChat = async (id: number): Promise<void> => {
     const offer = _openOffer(id);
     if (!offer || streamingState.value === "streaming") return;
+    // the reply goes to the trail's end, so only the offer that ends it is answered this way
+    if (messages.value[messages.value.length - 1]?.id !== id) return;
     offer.nodeOfferDone = true;
     // The reply follows the person's request, so the offer's line goes in no request.
     offer.wireContent = "";

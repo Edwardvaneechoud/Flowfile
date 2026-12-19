@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// A node-building reply in the chat trail: its card, held by the node store, and what its buttons do to
-// the draft on screen. Undo sits under the card applied last.
+/**
+ * A node-building reply in the chat trail: its card, held by the node store, and what its buttons do to
+ * the draft on screen. Undo sits under the card applied last.
+ */
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";

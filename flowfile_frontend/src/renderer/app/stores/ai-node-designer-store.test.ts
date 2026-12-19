@@ -1,6 +1,8 @@
-// `useAiNodeDesignerStore`: node replies go into the one chat, a proposal applies in place only to the
-// draft it was made for, a stale or foreign reply changes nothing, Undo puts back only what it replaced,
-// sample data reaches the Test dock, and a new draft or a cleared chat leaves no card to act on.
+/**
+ * `useAiNodeDesignerStore`: node replies go into the one chat, a proposal applies in place only to the
+ * draft it was made for, a stale or foreign reply changes nothing, Undo puts back only what it replaced,
+ * sample data reaches the Test dock, and a new draft or a cleared chat leaves no card to act on.
+ */
 
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -482,10 +484,27 @@ describe("sample data", () => {
 
     await ai.send("Add sample data.");
     expect(lastBody().replaceable_test_inputs).toEqual([]);
+    // the draft keeps no test setup, so the turn gets the person's table from the Test dock
+    expect(lastBody().design.example_inputs).toEqual([{ data: { id: [7] } }]);
     await ai.apply(ai.pending!.entryId);
 
     expect(mocks.tables.value[0]).toEqual(own);
     expect(useNodeDesignerStore().designerState.example_inputs).toEqual([{ data: { id: [7] } }]);
+  });
+
+  it("leaves the draft without a test setup when a change sets none over the person's table", async () => {
+    seed();
+    const own = { columns: [{ name: "id", dtype: "int" }], rows: [{ id: "7" }] };
+    mocks.tables.value = [own];
+    proposing(withOutputColumn);
+    const ai = useAiNodeDesignerStore();
+
+    await ai.send("Add an output column.");
+    expect(lastBody().design.example_inputs).toEqual([{ data: { id: [7] } }]);
+    await ai.apply(ai.pending!.entryId);
+
+    expect(mocks.tables.value[0]).toEqual(own);
+    expect(useNodeDesignerStore().designerState.example_inputs).toBeNull();
   });
 });
 
@@ -725,6 +744,25 @@ describe("Undo", () => {
       "column",
     ]);
     expect(ai.lastApplied).toBeNull();
+  });
+
+  it("brings a control the change removed back with the test value it had", async () => {
+    seed();
+    const designer = useNodeDesignerStore();
+    designer.previewValues = { options: { column: "code" } };
+    proposing((state) => {
+      const candidate = withOutputColumn(state);
+      candidate.sections[0].components.shift();
+      return candidate;
+    });
+    const ai = useAiNodeDesignerStore();
+    await ai.send("Replace the column picker with an output column.");
+    await ai.apply(ai.pending!.entryId);
+    expect(designer.previewValues.options).not.toHaveProperty("column");
+
+    expect(await ai.undo()).toBe(true);
+
+    expect(designer.previewValues.options).toEqual({ column: "code" });
   });
 
   it("moves the node into a kernel with its packages on Apply, and puts it back to local", async () => {

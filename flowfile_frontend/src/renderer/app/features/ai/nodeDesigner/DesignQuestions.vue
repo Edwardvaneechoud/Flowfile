@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// Up to three related questions before a node is built: radios for one choice, checkboxes for
-// several, an inline field for a dependent answer. A choice that can lose data starts unpicked.
+/**
+ * Up to three related questions before a node is built: radios for one choice, checkboxes for
+ * several, an inline field for a dependent answer. A choice that can lose data starts unpicked.
+ */
 import { computed, reactive, ref } from "vue";
 import type { NodeDesignQuestion } from "../../../api/ai.api";
 import {

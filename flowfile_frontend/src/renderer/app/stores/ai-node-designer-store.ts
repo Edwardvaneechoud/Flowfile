@@ -1,8 +1,10 @@
-// Building a custom node in the assistant's one chat: the person's words and the replies are chat
-// messages, and each reply's card is held here in memory under its message id, for the draft on screen.
-// The open draft is the source of truth: every send carries it as it is now, a proposal is applied
-// only while the draft is the one it was made for, and applying keeps the draft object, its id, its
-// file, its hash and its saved baseline. Saving stays the designer's own Save.
+/**
+ * Building a custom node in the assistant's one chat: the person's words and the replies are chat
+ * messages, and each reply's card is held here in memory under its message id, for the draft on screen.
+ * The open draft is the source of truth: every send carries it as it is now, a proposal is applied
+ * only while the draft is the one it was made for, and applying keeps the draft object, its id, its
+ * file, its hash and its saved baseline. Saving stays the designer's own Save.
+ */
 import { defineStore } from "pinia";
 import { nextTick, reactive, ref, watch } from "vue";
 import {
@@ -105,6 +107,8 @@ interface Applied {
   /** The test values the change set (`section.control` → value as JSON) and what each held before. */
   settings: { section: string; control: string; value: string; before: unknown }[];
   aiSettings: Record<string, string>;
+  /** Every control's test value before the change, for the controls Undo brings back. */
+  preview: Record<string, Record<string, unknown>>;
 }
 
 export interface Highlight {
@@ -279,6 +283,19 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
     return out;
   }
 
+  /** The draft as a turn gets it: with the Test dock's tables where the person filled one the draft does not
+   * keep (Save test setup with node is off), so core keeps their rows and checks test settings against them. */
+  function draftForTurn(): DesignerState {
+    const state = JSON.parse(draftJson(designer().designerState)) as DesignerState;
+    const count = Math.max(0, state.number_of_inputs);
+    if (state.example_inputs !== null || replaceableInputs().length >= count) return state;
+    const tables = useDryRunTest().tables.value;
+    state.example_inputs = Array.from({ length: count }, (_, i) => ({
+      data: hasSampleData(tables[i]) ? tableToColumnData(tables[i]) : {},
+    }));
+    return state;
+  }
+
   /** The form, the code and the Test dock's tables, leaving out the test setup a test run writes into the draft. */
   function undoKey(): string {
     return JSON.stringify([nodeJson(designer().designerState), useDryRunTest().tables.value]);
@@ -315,7 +332,8 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
       nodeDesign: true,
     });
     const requestId = `nd-${Date.now()}-${nextRequest++}`;
-    const sentJson = draftJson(store.designerState);
+    const design = draftForTurn();
+    const sentJson = draftJson(design);
     const sentKey = nodeJson(store.designerState);
     cards[message.id] = {
       id: message.id,
@@ -342,7 +360,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
       request_id: requestId,
       draft_id: String(draftId),
       revision: store.revision,
-      design: JSON.parse(sentJson),
+      design,
       file_name: store.sourceFile,
       unsaved: store.isDirty,
       prompt: text,
@@ -360,7 +378,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
             candidate: onTestSetupOf(
               pending.value.candidate,
               JSON.parse(pending.value.sentJson) as DesignerState,
-              store.designerState,
+              design,
             ),
             base_fingerprint: pending.value.baseFingerprint,
             summary: pending.value.summary,
@@ -609,6 +627,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
       aiTables: aiTablesBefore,
       settings,
       aiSettings: aiSettingsBefore,
+      preview: previewBefore,
     };
     decisions.value = [...decisions.value, `Applied: ${p.summary}`].slice(-MAX_DECISIONS);
     pending.value = null;
@@ -636,8 +655,20 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
     if (!last) return false;
     const store = designer();
     if (undoKey() !== last.undoKey) return false;
+    const applied = JSON.parse(last.appliedJson) as DesignerState;
+    const stayed = new Set(
+      applied.sections.flatMap((s) => s.components.map((c) => `${s.name}.${c.name}`)),
+    );
     applyInPlace(store.designerState, last.before);
     store.syncPreviewValues();
+    for (const [section, values] of Object.entries(last.preview)) {
+      const bucket = store.previewValues[section];
+      if (!bucket) continue;
+      for (const [control, value] of Object.entries(values)) {
+        // a control the change took away comes back with the test value it had
+        if (control in bucket && !stayed.has(`${section}.${control}`)) bucket[control] = value;
+      }
+    }
     for (const set of last.settings) {
       const bucket = store.previewValues[set.section];
       // A test value the person changed since stays; a control the change added is gone already.

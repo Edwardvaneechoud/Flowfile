@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// A checked proposal: what it changes on the form, the code's diff, warnings and capabilities, and
-// Apply / Discard while it waits. Nothing on the draft changes until Apply.
+/**
+ * A checked proposal: what it changes on the form, the code's diff, warnings and capabilities, and
+ * Apply / Discard while it waits. Nothing on the draft changes until Apply.
+ */
 import { computed, ref } from "vue";
 import type { NodeDesignProposal } from "../../../api/ai.api";
 import { ROW_VERBS, rowTarget } from "./nodeDesign";

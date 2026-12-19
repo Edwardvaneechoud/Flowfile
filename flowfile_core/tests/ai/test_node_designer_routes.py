@@ -133,6 +133,32 @@ def test_a_reply_that_still_fails_leaves_the_draft_as_it_is(client, model) -> No
     assert "missing" in data["message"]
 
 
+def test_an_answer_that_is_no_json_object_twice_says_so_in_a_sentence(client, model) -> None:
+    model("[1, 2]", "[1, 2]")
+
+    data = client.post(URL, json=_body()).json()
+
+    assert data["kind"] == "error"
+    assert data["reason"] == "validation_error"
+    assert data["message"] == "The model's answer was not a JSON object."
+
+
+def test_operations_that_change_nothing_are_no_proposal_on_a_draft_with_trailing_spaces(client, model) -> None:
+    spaced = TRIM.model_copy(update={"process_code": TRIM.process_code.replace("\n", "  \n", 1)})
+    same = {
+        "kind": "proposal",
+        "summary": "x",
+        "operations": [{"op": "set_metadata", "node_name": TRIM.node_name}],
+    }
+    model(same, same)
+
+    data = client.post(URL, json=_body(spaced)).json()
+
+    assert data["kind"] == "error"
+    assert data["proposal"] is None
+    assert "change nothing" in data["message"]
+
+
 def test_a_question_card_keeps_its_ids_and_one_default_per_radio(client, model) -> None:
     model(
         {

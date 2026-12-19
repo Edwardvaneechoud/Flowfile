@@ -2,13 +2,15 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { API_URL, BASE_URL, authHeaders, getAuthToken } from "./helpers/api";
 import { dismissTutorial, login } from "./helpers/canvas";
 
-// Building a custom node from the assistant's one chat: the offer on another page, the Node Designer
-// answering the request as a card in the same chat, Apply and Save; Custom Nodes → Build with AI; and
-// the question about unsaved designer work. `/ai/providers`, `/ai/route` and `/ai/node_designer/turn`
-// are stubbed; everything else (the designer, saving the file) is real.
-//
-// Prerequisites: core running (API_URL) and the web UI (TEST_URL). A designer page holds requests
-// open, so the tests wait for `load` and for elements, never for `networkidle`.
+/**
+ * Building a custom node from the assistant's one chat: the offer on another page, the Node Designer
+ * answering the request as a card in the same chat, Apply and Save; Custom Nodes → Build with AI; and
+ * the question about unsaved designer work. `/ai/providers`, `/ai/route` and `/ai/node_designer/turn`
+ * are stubbed; everything else (the designer, saving the file) is real.
+ *
+ * Prerequisites: core running (API_URL) and the web UI (TEST_URL). A designer page holds requests
+ * open, so the tests wait for `load` and for elements, never for `networkidle`.
+ */
 
 type Json = Record<string, unknown>;
 

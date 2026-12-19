@@ -166,7 +166,8 @@ class IntentClassification:
     particular tables, asks to see what that reply described or only makes sense with that conversation; and, with
     no flow open, for a ``build`` request to build what the conversation described rather than something it says
     itself. The regex fast path's ``build`` always has it, since a bare confirmation has no subject of its own; the
-    route keeps it only with an ``ask`` verdict.
+    route keeps it only with an ``ask`` verdict. With ``node`` it is true for a bare yes to the app's question
+    whether to build a custom node, never for a request that says itself which node to build.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
@@ -750,7 +751,9 @@ _LLM_SYSTEM_PROMPT = (
     "string column') is never 'node': it is classified as it was before this rule. A question about a custom node "
     "that exists ('what does my Trim node do?') stays 'chat'. Right after the app's line 'I asked whether to build "
     "this as a custom node.', a bare confirmation ('yes', 'yes please', 'do it', 'build it', 'go ahead') is 'node'; "
-    "any other message there is classified on its own. When in doubt, never 'node'.\n\n"
+    "any other message there is classified on its own. \"follow\" is true with 'node' only for that bare "
+    "confirmation; a message that asks for a custom node itself is \"follow\": false, also right after that line. "
+    "When in doubt, never 'node'.\n\n"
     "Examples for this rule:\n\n"
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "user: \"create a custom node that removes the spaces around text\"\n"
@@ -773,8 +776,13 @@ _LLM_SYSTEM_PROMPT = (
     "(context: no flow is open; tables in the chat's context: 0)\n"
     "A: \"I asked whether to build this as a custom node.\"\n"
     "user: \"yes please\"\n"
-    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
     "   \"reason\": \"confirms the app's question about building a custom node\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "A: \"I asked whether to build this as a custom node.\"\n"
+    "user: \"actually, make it a custom node that turns text into upper case\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks for a custom node of its own, not a yes to the app's question\"}\n\n"
     "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
     "| \"catalog\" | \"dashboard\" | \"node\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, "
     "\"profile\": <true "
@@ -999,7 +1007,8 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
     """The classification in the model's JSON object, or ``None`` when it breaks the contract.
 
     ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx. The model's
-    ``follow`` is kept with ``data``, and with ``build`` only when ``has_flow`` says no flow is open.
+    ``follow`` is kept with ``data``, with ``build`` only when ``has_flow`` says no flow is open, and with ``node``,
+    where it says the message is a bare yes to the app's question whether to build one.
     """
     kind = _coerce_kind(payload.get("kind"))
     if kind is None:
@@ -1017,7 +1026,7 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
     # Keep reasons short — they end up in a UI banner.
     if len(reason) > 200:
         reason = reason[:197].rstrip() + "..."
-    follows = kind == "data" or (kind == "build" and has_flow is False)
+    follows = kind in ("data", "node") or (kind == "build" and has_flow is False)
     follow = follows and payload.get("follow") is True
     profile = kind == "data" and payload.get("profile") is True
     return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)

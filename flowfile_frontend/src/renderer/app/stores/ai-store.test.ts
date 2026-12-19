@@ -3884,6 +3884,44 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
       expect(mockSymbols.streamChat).not.toHaveBeenCalled();
     });
 
+    it("asks again about a request of its own right after the offer, and builds that one", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("create a custom node that trims text");
+      const first = store.messages.at(-1)!;
+
+      await store.sendMessage("actually, make it a custom node that uppercases text");
+
+      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      const second = store.messages.at(-1)!;
+      expect(second.nodeOffer).toBe("actually, make it a custom node that uppercases text");
+      expect(store.messages.find((m) => m.id === first.id)?.nodeOfferDone).toBe(true);
+
+      // a longer yes the router marks as one builds the offer above it
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true, confirmsNode: true }));
+      await store.sendMessage("yes please, go ahead and build that one");
+      expect(nodeMocks.startNodeBuild).toHaveBeenCalledWith(
+        "actually, make it a custom node that uppercases text",
+        { ai: true, offerId: second.id },
+      );
+      expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(2);
+    });
+
+    it("answers in writing only the offer that ends the trail", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("can I make my own node?");
+      const offer = store.messages.at(-1)!;
+      mockSymbols.routeMessage.mockResolvedValue(routed());
+      await store.sendMessage("what is a schedule?");
+      const sent = mockSymbols.streamChat.mock.calls.length;
+
+      await store.answerNodeOfferInChat(offer.id);
+
+      expect(mockSymbols.streamChat).toHaveBeenCalledTimes(sent);
+      expect(store.messages.find((m) => m.id === offer.id)?.nodeOfferDone).toBeUndefined();
+    });
+
     it("is answered in writing on Answer in chat instead, without the offer's line", async () => {
       const store = _withProvider();
       mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));

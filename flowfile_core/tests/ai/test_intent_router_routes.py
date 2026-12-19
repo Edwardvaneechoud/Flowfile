@@ -865,7 +865,7 @@ def test_a_node_reading_is_answered_as_a_chat_with_its_flag_only_when_very_sure(
             states.append(json.loads(record.own_row(db, 1, response.json()["record_id"]).state_json))
 
     assert [(a["verdict"], a["node"], a["dashboard"], a["catalog"], a["follow"]) for a in answers] == [
-        ("chat", True, False, False, False),
+        ("chat", True, False, False, True),
         ("chat", False, False, False, False),
         ("agent", False, False, False, False),
     ]

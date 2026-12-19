@@ -1,5 +1,7 @@
-// `startNodeBuild`: unsaved designer work is asked about first, the request is handed before the new
-// draft starts, and a navigation that fails starts nothing.
+/**
+ * `startNodeBuild`: unsaved designer work is asked about first, the request is handed before the new
+ * draft starts, and a navigation that fails starts nothing.
+ */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 

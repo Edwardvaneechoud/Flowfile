@@ -179,6 +179,8 @@ const canAnswerOffer = computed(
     !props.message.nodeOfferDone &&
     !props.answering,
 );
+// The written answer follows the trail's end, so it is offered only while the question ends it.
+const canAnswerInChat = computed(() => canAnswerOffer.value && props.last === true);
 const buildNode = (): void => {
   void aiStore.buildNodeFromOffer(props.message.id);
 };
@@ -402,6 +404,7 @@ const timeTooltip = computed<string>(() => {
           <span>Build this node</span>
         </button>
         <button
+          v-if="canAnswerInChat"
           type="button"
           class="ai-message__hand-btn"
           data-testid="chat-node-answer"

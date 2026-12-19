@@ -144,6 +144,10 @@ export const PROMOTED_VARIANT_NAMES: Record<string, string> = {
 // The app's offer to build a custom node, as the chat shows it and as later requests read it.
 export const NODE_OFFER_TEXT = "This sounds like a new custom node. Do you want to build it?";
 export const NODE_OFFER_LINE = "I asked whether to build this as a custom node.";
+/** Whether a message the router read as `node` right after the offer is a yes to it, not a request of
+ * its own: the router says so (`follow`), or it holds too few words to say what to build. */
+export const confirmsNodeOffer = (text: string, follow: boolean): boolean =>
+  follow || text.trim().split(/\s+/).length <= 3;
 
 // The marks some modes put before the person's words in the trail.
 export const MODE_MARK = /^\[(Build|Agent|Lineage)\]\s*/;

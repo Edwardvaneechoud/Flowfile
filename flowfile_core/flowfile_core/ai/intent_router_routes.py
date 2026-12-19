@@ -164,7 +164,8 @@ class RouteResponse(BaseModel):
     catalog; ``dashboard`` when it read a request for a dashboard, or whether or how one can be made, under whose reply
     the browser offers the dashboard builder. Either comes only with ``verdict="chat"``, never both.
     ``node`` is true when the model read, very sure, a request for a custom node to be built; the browser then
-    asks whether to build it in the Node Designer in place of a written reply. Only with ``verdict="chat"``.
+    asks whether to build it in the Node Designer in place of a written reply. Only with ``verdict="chat"``;
+    ``follow`` beside it says the message is a bare yes to that question, not a request of its own.
     """
 
     verdict: RouteVerdict
@@ -271,11 +272,12 @@ async def route_message(
     )
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification, has_flow=body.has_flow)
-    follow = (verdict == "ask" or (verdict == "agent" and body.has_flow is False)) and classification.follow
+    node = is_node_request(classification)
+    follows = verdict == "ask" or (verdict == "agent" and body.has_flow is False) or node
+    follow = follows and classification.follow
     profile = verdict == "ask" and classification.profile
     catalog = is_catalog_question(classification)
     dashboard = is_dashboard_question(classification)
-    node = is_node_request(classification)
 
     _emit_audit(
         user_id=current_user.id,

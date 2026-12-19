@@ -1,5 +1,7 @@
-// Build with AI in the Node Designer: the pure parts (question answers, applying a checked draft in place,
-// where a control sits, what a review row says). No Vue, no store, no requests.
+/**
+ * Build with AI in the Node Designer: the pure parts (question answers, applying a checked draft in place,
+ * where a control sits, what a review row says). No Vue, no store, no requests.
+ */
 import type {
   NodeDesignFormChange,
   NodeDesignQuestion,
