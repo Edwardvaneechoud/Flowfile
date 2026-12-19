@@ -526,12 +526,6 @@ describe("desktop pop-out windows (web mode)", () => {
     ).rejects.toThrow();
   });
 
-  it("pinning is a desktop matter", async () => {
-    const desktop = await load();
-    expect(desktop.canPinPopoutWindow()).toBe(false);
-    await expect(desktop.setPopoutAlwaysOnTop(true)).resolves.toBeUndefined();
-  });
-
   it("after a reload the designer adopts the windows that answer its announcement, for a while", async () => {
     vi.stubGlobal("BroadcastChannel", FakeChannel);
     const desktop = await load();

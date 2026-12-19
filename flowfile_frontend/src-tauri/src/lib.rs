@@ -68,7 +68,6 @@ pub fn run() {
             commands::rekey_popout_window,
             commands::popout_window_ready,
             commands::post_to_popout_window,
-            commands::set_popout_always_on_top,
             commands::post_to_main_window,
         ])
         .menu(menu::build)

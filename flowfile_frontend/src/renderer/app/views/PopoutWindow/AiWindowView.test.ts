@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The AI window: its host is installed before the assistant mounts, mirrors the main window over the
-// bridge, sends its commands there, and offers Follow/Lock, Pin on top and Dock back.
+// bridge, sends its commands there, and offers Dock back.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineComponent, h } from "vue";
 import { mount, settle, type Mounted } from "../../__fixtures__/mount";
@@ -13,7 +13,6 @@ const h0 = vi.hoisted(() => ({
   stopTracking: vi.fn(),
   stopSignedOut: vi.fn(),
   signedOut: null as (() => void) | null,
-  pinned: false,
   storeCalls: [] as string[],
   store(name: string) {
     return {
@@ -30,8 +29,6 @@ const desktop = vi.hoisted(() => ({
   reportPopoutReady: vi.fn(),
   onMainWindowAnnounced: vi.fn(async () => () => undefined),
   postToMainWindow: vi.fn(async () => undefined),
-  canPinPopoutWindow: vi.fn(() => true),
-  setPopoutAlwaysOnTop: vi.fn(async () => undefined),
   trackPopoutGeometry: vi.fn(),
   returnPopoutToDesigner: vi.fn(async () => undefined),
   closeCurrentWindow: vi.fn(async () => undefined),
@@ -39,10 +36,6 @@ const desktop = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../lib/desktop", () => ({ desktop, isDesktop: true }));
-vi.mock("../../../lib/popoutGeometry", () => ({
-  readPinned: () => h0.pinned,
-  writePinned: vi.fn((_kind: string, pinned: boolean) => (h0.pinned = pinned)),
-}));
 vi.mock("../../services/auth.service", () => ({
   default: {
     onSignedOut: (handler: () => void) => {
@@ -143,7 +136,6 @@ beforeEach(async () => {
   h0.log.length = 0;
   h0.storeCalls.length = 0;
   busy.value = false;
-  h0.pinned = false;
   h0.onMessage = null;
   vi.clearAllMocks();
   desktop.onPopoutMessage.mockImplementation(async (handler) => {
@@ -227,41 +219,14 @@ describe("the AI window", () => {
     );
   });
 
-  it("stays on its page while locked and follows the app again when unlocked", async () => {
+  it("always follows the app, with Dock back the header's only action", async () => {
     await open();
     snapshot("designer");
     await settle();
-    const follow = q("ai-window-follow")!;
-    expect(follow.getAttribute("aria-pressed")).toBe("false");
-    follow.click();
-    await settle();
-    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    expect(q("ai-window-dock-back")).not.toBeNull();
     send({ kind: "context", full: false, patch: { routeName: "catalog" } });
     await settle();
-    expect(body()).toBe("designer");
-    follow.click();
-    await settle();
     expect(body()).toBe("catalog");
-  });
-
-  it("keeps itself on top as last chosen, and remembers a change", async () => {
-    h0.pinned = true;
-    await open();
-    expect(desktop.setPopoutAlwaysOnTop).toHaveBeenCalledWith(true);
-    const pin = q("ai-window-pin")!;
-    expect(pin.getAttribute("aria-pressed")).toBe("true");
-    pin.click();
-    await settle();
-    expect(desktop.setPopoutAlwaysOnTop).toHaveBeenLastCalledWith(false);
-    expect(h0.pinned).toBe(false);
-    expect(pin.getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("offers no pin where the window cannot be kept on top", async () => {
-    desktop.canPinPopoutWindow.mockReturnValue(false);
-    await open();
-    expect(q("ai-window-pin")).toBeNull();
-    expect(desktop.setPopoutAlwaysOnTop).not.toHaveBeenCalled();
   });
 
   it("docks back into the app, but not while a response is under way", async () => {

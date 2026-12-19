@@ -13,5 +13,4 @@ export const emptyAssistantContext = (): AssistantContext => ({
   flowRunning: false,
   lastRun: null,
   closedFlows: 0,
-  closedFlowId: null,
 });

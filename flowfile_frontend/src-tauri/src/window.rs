@@ -287,32 +287,6 @@ fn calling_popout(app: &AppHandle, label: &str) -> Result<PopoutRef, String> {
         .ok_or_else(|| format!("window '{label}' is not a pop-out window"))
 }
 
-/// Pin the calling pop-out above every app, or stop. Unpinned, a kind that stays above the app
-/// still floats while the app is active (`popout::floats`). Commands are not capability-gated and
-/// no capability grants `set-always-on-top`, so this acts on the caller only and only on a pop-out.
-pub fn set_popout_always_on_top(
-    app: &AppHandle,
-    window: &tauri::Window,
-    pinned: bool,
-) -> Result<(), String> {
-    let label = window.label();
-    let app_active = app_is_active(app);
-    let state = app.state::<Arc<AppState>>();
-    let (before, change) = {
-        let mut popouts = state.popouts.lock();
-        let before = popouts.set_pinned(label, pinned)?;
-        (before, popouts.float_change(label, app_active))
-    };
-    if let Some(on_top) = change {
-        if let Err(err) = window.set_always_on_top(on_top) {
-            let _ = state.popouts.lock().set_pinned(label, before);
-            return Err(err.to_string());
-        }
-        state.popouts.lock().mark_applied(label, on_top);
-    }
-    Ok(())
-}
-
 /// Whether one of the app's windows has the focus.
 fn app_is_active(app: &AppHandle) -> bool {
     app.webview_windows()

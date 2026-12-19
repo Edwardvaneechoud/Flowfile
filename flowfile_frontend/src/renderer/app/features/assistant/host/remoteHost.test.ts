@@ -1,5 +1,5 @@
 // The AI window's host: a mirror of the main window's context, commands settled by their ack, and a
-// lock that keeps the page it showed until unlocked or until its flow was closed there.
+// Save As that moves the mirror's flow ids before the main window's context does.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { watch } from "vue";
 import type { PopoutCommand } from "../../../../lib/popoutWindow";
@@ -166,53 +166,8 @@ describe("the main window's hello", () => {
   });
 });
 
-describe("following the app or locked to a page", () => {
-  it("keeps the page while locked and applies the latest context on unlock", () => {
-    snapshot({ routeName: "designer", flowId: 3, designerFlowId: 3 });
-    remote.setLocked(true);
-    expect(remote.locked.value).toBe(true);
-    patch({ routeName: "catalog", designerFlowId: null });
-    expect(remote.host.context).toMatchObject({ routeName: "designer", designerFlowId: 3 });
-    remote.setLocked(false);
-    expect(remote.host.context).toMatchObject({ routeName: "catalog", designerFlowId: null });
-  });
-
-  it("releases itself when the locked flow was closed and another flow is open", () => {
-    snapshot({ routeName: "designer", flowId: 3, designerFlowId: 3, closedFlows: 1 });
-    remote.setLocked(true);
-    patch({ flowId: 4, designerFlowId: 4 });
-    expect(remote.locked.value).toBe(true);
-    patch({ closedFlows: 2, closedFlowId: 4 });
-    expect(remote.locked.value).toBe(true);
-    patch({ flowId: 5, designerFlowId: 5, closedFlows: 3, closedFlowId: 3 });
-    expect(remote.locked.value).toBe(false);
-    expect(remote.host.context).toMatchObject({ flowId: 5, designerFlowId: 5 });
-  });
-
-  it("follows again before a command of its own that changes the page, so it sees the result", async () => {
-    snapshot({ routeName: "catalog", flowId: null });
-    remote.setLocked(true);
-    patch({ routeName: "home" });
-    const reload = remote.host.run({ type: "reloadFlow", flowId: 3 });
-    expect(remote.locked.value).toBe(true);
-    const open = remote.host.run({ type: "openFlow", flowId: 3 });
-    expect(remote.locked.value).toBe(false);
-    expect(remote.host.context.routeName).toBe("home");
-    patch({ routeName: "designer", flowId: 3, designerFlowId: 3 });
-    ack("c1", true);
-    ack("c2", true);
-    await Promise.all([reload, open]);
-    expect(remote.host.context).toMatchObject({ routeName: "designer", designerFlowId: 3 });
-  });
-
-  it("stays locked on a page without a flow", () => {
-    snapshot({ routeName: "catalog", flowId: null, closedFlows: 0 });
-    remote.setLocked(true);
-    patch({ flowId: 2, closedFlows: 1, closedFlowId: 7 });
-    expect(remote.locked.value).toBe(true);
-  });
-
-  it("moves the locked flow with a Save As and always passes the move on", () => {
+describe("a Save As", () => {
+  it("moves the mirror's flow ids at once and passes the move on", () => {
     const moves = vi.fn();
     const off = remote.host.onFlowRekeyed(moves);
     snapshot({
@@ -220,13 +175,14 @@ describe("following the app or locked to a page", () => {
       designerFlowId: 3,
       lastRun: { flowId: 3, startTime: null, failedNode: null },
     });
-    remote.setLocked(true);
     remote.receive(aiWindowMessage({ kind: "rekeyed", from: 3, to: 8 }));
     expect(moves).toHaveBeenCalledExactlyOnceWith({ from: 3, to: 8 });
     expect(remote.host.context).toMatchObject({ flowId: 8, designerFlowId: 8 });
     expect(remote.host.context.lastRun?.flowId).toBe(8);
-    patch({ flowId: 9, closedFlows: 1, closedFlowId: 8 });
-    expect(remote.locked.value).toBe(false);
+    patch({ flowId: 8, designerFlowId: 8 });
+    expect(remote.host.context).toMatchObject({ flowId: 8, designerFlowId: 8 });
+    patch({ flowId: 9 });
+    expect(remote.host.context.flowId).toBe(9);
     off();
     remote.receive(aiWindowMessage({ kind: "rekeyed", from: 9, to: 10 }));
     expect(moves).toHaveBeenCalledOnce();

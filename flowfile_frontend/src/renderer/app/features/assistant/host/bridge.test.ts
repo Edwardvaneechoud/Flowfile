@@ -26,7 +26,6 @@ const full = () => ({
   flowRunning: true,
   lastRun: { flowId: 3, startTime: null, failedNode: { nodeId: 4, label: "Orders (node 4)" } },
   closedFlows: 2,
-  closedFlowId: 7,
 });
 
 const toWindow = (body: Record<string, unknown>) => readToAiWindow({ type: "assistant", body });
@@ -45,7 +44,7 @@ describe("the context on the wire", () => {
 
   it("refuses a full snapshot with a field missing", () => {
     const rest: Record<string, unknown> = full();
-    delete rest.closedFlowId;
+    delete rest.closedFlows;
     expect(readContextPatch(rest, true)).toBeNull();
     expect(readContextPatch(rest, false)).not.toBeNull();
   });

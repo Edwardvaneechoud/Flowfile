@@ -63,8 +63,6 @@ export interface AssistantContext {
   lastRun: AssistantRunState | null;
   /** Moves each time a flow is closed elsewhere. */
   closedFlows: number;
-  /** The flow whose closing last moved `closedFlows`; null before any closed. */
-  closedFlowId: number | null;
 }
 
 /** What the assistant asks the window showing the app to do. */

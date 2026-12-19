@@ -1,8 +1,8 @@
 /**
  * What a pop-out window remembers between openings, kept by the renderer in localStorage per kind:
- * its size and, on desktop, its place (logical pixels), and whether it was pinned on top. The
- * desktop shell's window-state plugin leaves pop-outs alone, so this is the only memory they have.
- * Only the kinds in `REMEMBERING_KINDS` keep a size and place; the others open at their default.
+ * its size and, on desktop, its place (logical pixels). The desktop shell's window-state plugin
+ * leaves pop-outs alone, so this is the only memory they have. Only the kinds in
+ * `REMEMBERING_KINDS` keep a size and place; the others open at their default.
  */
 
 import { scopedKey } from "../config/basePath";
@@ -36,10 +36,7 @@ export const remembersGeometry = (kind: PopoutKind): boolean => REMEMBERING_KIND
 export const geometryKey = (kind: PopoutKind): string =>
   scopedKey(`flowfile.popout.geometry.v1.${kind}`);
 
-export const pinnedKey = (kind: PopoutKind): string =>
-  scopedKey(`flowfile.popout.pinned.v1.${kind}`);
-
-type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+type Store = Pick<Storage, "getItem" | "setItem">;
 
 const defaultStore = (): Store | null => {
   try {
@@ -114,25 +111,4 @@ export function popoutOpenGeometry(
     geometry.y = remembered.y;
   }
   return geometry;
-}
-
-export function readPinned(kind: PopoutKind, store: Store | null = defaultStore()): boolean {
-  try {
-    return store?.getItem(pinnedKey(kind)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writePinned(
-  kind: PopoutKind,
-  pinned: boolean,
-  store: Store | null = defaultStore(),
-): void {
-  try {
-    if (pinned) store?.setItem(pinnedKey(kind), "1");
-    else store?.removeItem(pinnedKey(kind));
-  } catch {
-    // Storage full or blocked: the pin holds for this window only.
-  }
 }

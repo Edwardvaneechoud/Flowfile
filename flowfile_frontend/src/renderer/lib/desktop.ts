@@ -877,17 +877,6 @@ export const desktop = {
     return subscribe(popoutCommandHandlers, handler);
   },
 
-  /** Whether this window can be kept on top of the others: a desktop pop-out only. */
-  canPinPopoutWindow(): boolean {
-    return isDesktop;
-  },
-
-  /** Keep this pop-out window above other windows, or stop. The shell refuses a window that is no pop-out; web: nothing. */
-  async setPopoutAlwaysOnTop(pinned: boolean): Promise<void> {
-    if (!isDesktop) return;
-    await invoke<void>("set_popout_always_on_top", { pinned });
-  },
-
   /**
    * Keep what this pop-out window of `kind` remembers current while it is resized or moved
    * (debounced, logical pixels): size and place on desktop, size on the web. Nothing for a kind that

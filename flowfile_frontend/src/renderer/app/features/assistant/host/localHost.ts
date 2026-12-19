@@ -132,7 +132,6 @@ export function createLocalAssistantHost(
         flowRunning: computed(() => editorStore().isRunning),
         lastRun,
         closedFlows: computed(() => useFlowSyncStore(pinia).closeCount),
-        closedFlowId: computed(() => useFlowSyncStore(pinia).closedFlowId),
       }),
     ) as Readonly<AssistantContext>;
   })!;

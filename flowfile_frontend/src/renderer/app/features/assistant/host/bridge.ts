@@ -117,7 +117,6 @@ const CONTEXT_FIELDS: { [K in keyof AssistantContext]: (value: unknown) => boole
   flowRunning: (value) => typeof value === "boolean",
   lastRun: isRunState,
   closedFlows: isCount,
-  closedFlowId: isNullableFlowId,
 };
 
 export const CONTEXT_KEYS = Object.keys(CONTEXT_FIELDS) as (keyof AssistantContext)[];

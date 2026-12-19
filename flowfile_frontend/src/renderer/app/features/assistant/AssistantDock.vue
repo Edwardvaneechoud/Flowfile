@@ -321,7 +321,7 @@ const switchSide = (): void => {
   savePlacement();
 };
 
-const floatLabel = computed(() => (placement.value.floating ? "Dock" : "Float over the app"));
+const floatLabel = computed(() => (placement.value.floating ? "Dock" : "Float in screen"));
 const sideLabel = computed(() =>
   placement.value.side === "right" ? "Move to the left" : "Move to the right",
 );

@@ -163,16 +163,6 @@ pub fn post_to_popout_window(
     window::post_to_popout_window(&app, &kind, flow_id, message)
 }
 
-/// Keep the calling pop-out on top of other windows, or stop; refused for any window but a pop-out.
-#[tauri::command]
-pub fn set_popout_always_on_top(
-    app: AppHandle,
-    window: Window,
-    pinned: bool,
-) -> Result<(), String> {
-    window::set_popout_always_on_top(&app, &window, pinned)
-}
-
 /// The calling pop-out's message to the designer, optionally bringing `main` to the front.
 #[tauri::command]
 pub fn post_to_main_window(

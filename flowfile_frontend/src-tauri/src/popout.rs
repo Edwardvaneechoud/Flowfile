@@ -35,10 +35,10 @@ pub fn stays_above_app(kind: &str) -> bool {
     kind == "ai"
 }
 
-/// Whether a pop-out floats: always when pinned, else while the app is active for a kind that stays
-/// above it, so it steps back when another application comes forward.
-pub fn floats(pinned: bool, stays_above_app: bool, app_active: bool) -> bool {
-    pinned || (stays_above_app && app_active)
+/// Whether a pop-out floats: while the app is active, for a kind that stays above it, so it steps
+/// back when another application comes forward.
+pub fn floats(stays_above_app: bool, app_active: bool) -> bool {
+    stays_above_app && app_active
 }
 
 /// What a pop-out window hosts; serialises as the renderer's `{ kind, flowId }`.
@@ -63,8 +63,6 @@ pub struct PopoutRegistry {
     /// Labels registered whose window is not built yet, so an open can tell a window still being
     /// built (share it) from one already destroyed whose close has not been reported (replace it).
     building: HashSet<String>,
-    /// Labels the user pinned above every app.
-    pinned: HashSet<String>,
     /// The always-on-top value last applied per label, so focus churn changes nothing twice.
     on_top: HashMap<String, bool>,
 }
@@ -129,23 +127,8 @@ impl PopoutRegistry {
 
     pub fn remove(&mut self, label: &str) -> Option<PopoutRef> {
         self.building.remove(label);
-        self.pinned.remove(label);
         self.on_top.remove(label);
         self.windows.remove(label)
-    }
-
-    /// The user pinned the window above every app, or stopped; returns whether it was pinned before.
-    pub fn set_pinned(&mut self, label: &str, pinned: bool) -> Result<bool, String> {
-        if !self.windows.contains_key(label) {
-            return Err(format!("window '{label}' is not a pop-out window"));
-        }
-        let before = self.pinned.contains(label);
-        if pinned {
-            self.pinned.insert(label.to_string());
-        } else {
-            self.pinned.remove(label);
-        }
-        Ok(before)
     }
 
     /// The always-on-top value a label's window should get now, when it differs from the last one
@@ -155,11 +138,7 @@ impl PopoutRegistry {
         if self.building.contains(label) {
             return None;
         }
-        let wanted = floats(
-            self.pinned.contains(label),
-            stays_above_app(&popout.kind),
-            app_active,
-        );
+        let wanted = floats(stays_above_app(&popout.kind), app_active);
         let applied = self.on_top.get(label).copied().unwrap_or(false);
         (wanted != applied).then_some(wanted)
     }
@@ -332,13 +311,11 @@ mod tests {
     }
 
     #[test]
-    fn a_window_floats_when_pinned_or_staying_above_the_active_app() {
-        assert!(floats(true, false, false));
-        assert!(floats(true, true, false));
-        assert!(floats(false, true, true));
-        assert!(!floats(false, true, false));
-        assert!(!floats(false, false, true));
-        assert!(!floats(false, false, false));
+    fn a_window_floats_only_when_staying_above_the_active_app() {
+        assert!(floats(true, true));
+        assert!(!floats(true, false));
+        assert!(!floats(false, true));
+        assert!(!floats(false, false));
     }
 
     #[test]
@@ -373,49 +350,22 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_window_floats_while_the_app_is_inactive() {
-        let mut registry = PopoutRegistry::default();
-        let Registration::New(ai) = registry.find_or_register("ai", 0) else {
-            panic!("fresh registry");
-        };
-        let Registration::New(logs) = registry.find_or_register("logs", 4) else {
-            panic!("fresh registry");
-        };
-        registry.mark_built(&ai);
-        registry.mark_built(&logs);
-        registry.mark_applied(&ai, true);
-
-        assert_eq!(registry.set_pinned(&ai, true), Ok(false));
-        assert_eq!(registry.set_pinned(&logs, true), Ok(false));
-        let mut changes = registry.float_changes(false);
-        changes.sort();
-        assert_eq!(changes, vec![(logs.clone(), true)]);
-        registry.mark_applied(&logs, true);
-
-        assert_eq!(registry.set_pinned(&ai, false), Ok(true));
-        assert_eq!(registry.float_change(&ai, false), Some(false));
-        assert_eq!(registry.float_change(&ai, true), None);
-        assert!(registry.set_pinned("popout-ai-99", true).is_err());
-    }
-
-    #[test]
-    fn removing_a_window_forgets_its_pin_and_applied_value() {
+    fn removing_a_window_forgets_its_applied_value() {
         let mut registry = PopoutRegistry::default();
         let Registration::New(ai) = registry.find_or_register("ai", 0) else {
             panic!("fresh registry");
         };
         registry.mark_built(&ai);
-        registry.set_pinned(&ai, true).unwrap();
         registry.mark_applied(&ai, true);
         registry.remove(&ai);
         registry.mark_applied(&ai, true);
         assert!(registry.float_changes(false).is_empty());
+        assert_eq!(registry.float_change("popout-ai-99", true), None);
 
         let Registration::New(again) = registry.find_or_register("ai", 0) else {
             panic!("removed");
         };
         registry.mark_built(&again);
-        assert_eq!(registry.set_pinned(&again, false), Ok(false));
         assert_eq!(registry.float_change(&again, true), Some(true));
         assert_eq!(registry.float_change(&again, false), None);
     }

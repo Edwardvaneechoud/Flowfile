@@ -2,10 +2,8 @@
  * The assistant host of the AI window: a mirror of what the main window shows, filled from its
  * snapshots and patches, and every command posted to it and settled by its ack. The rest of what the
  * main window says (a handoff, an entry, a settings change, whether a full context announces a
- * handoff) goes to the `events` the AI window's session listens with. The window may be
- * locked to the page it showed: the mirror then stays as it was (only a Save As moves its flow ids)
- * while the latest context is kept aside, applied on unlock, or when the locked flow was closed in the
- * main window and another flow is open there.
+ * handoff) goes to the `events` the AI window's session listens with. A Save As moves the mirror's
+ * flow ids at once, since the main window tells of it before its own context moves.
  */
 import { reactive, readonly, ref, type Ref } from "vue";
 import type { PopoutCommand, PopoutMessage } from "../../../../lib/popoutWindow";
@@ -41,10 +39,6 @@ export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | 
   revealAssistant: "here",
 };
 
-/** Commands that change the page the assistant reads: a locked window follows again before sending
- * one, so its mirror shows the page the command leads to. */
-const FOLLOWS: ReadonlySet<AssistantCommandType> = new Set(["openFlow", "showAnswerStep"]);
-
 export interface RemoteHostOptions {
   /** Posts to the main window, bringing it forward when `focus`. */
   post(message: PopoutCommand, options: { focus: boolean }): Promise<void>;
@@ -77,9 +71,6 @@ export interface RemoteAssistantHost {
   receive(message: PopoutMessage): void;
   /** True once a full snapshot arrived. */
   connected: Readonly<Ref<boolean>>;
-  /** True while the mirror stays on the page it showed when locked. */
-  locked: Readonly<Ref<boolean>>;
-  setLocked(locked: boolean): void;
   /** Settles every command still waiting, as refused. */
   dispose(): void;
 }
@@ -93,11 +84,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
   const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS;
   const newId = options.newId ?? defaultId;
   const mirror = reactive(emptyAssistantContext()) as AssistantContext;
-  const latest: AssistantContext = emptyAssistantContext();
   const connected = ref(false);
-  const locked = ref(false);
-  let lockedFlowId: number | null = null;
-  let lockedClosedFlows = 0;
   const rekeyListeners = new Set<(move: FlowRekey) => void>();
   let events: RemoteHostEvents | null = null;
   const waiting = new Map<
@@ -113,21 +100,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     }
   };
 
-  const unlock = (): void => {
-    locked.value = false;
-    lockedFlowId = null;
-    writeMirror(latest);
-  };
-
-  /** The locked flow was closed in the main window, which shows another flow now. */
-  const lockedFlowClosed = (): boolean =>
-    lockedFlowId !== null &&
-    latest.flowId !== lockedFlowId &&
-    latest.closedFlows !== lockedClosedFlows &&
-    latest.closedFlowId === lockedFlowId;
-
   const rekeyMirror = ({ from, to }: FlowRekey): void => {
-    if (lockedFlowId === from) lockedFlowId = to;
     if (mirror.flowId === from) mirror.flowId = to;
     if (mirror.designerFlowId === from) mirror.designerFlowId = to;
     if (mirror.lastRun?.flowId === from) mirror.lastRun = { ...mirror.lastRun, flowId: to };
@@ -135,10 +108,8 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
 
   const HANDLERS: { [K in ToAiWindowKind]: (message: Extract<ToAiWindow, { kind: K }>) => void } = {
     context: (message) => {
-      Object.assign(latest, message.patch);
       if (message.full) connected.value = true;
-      if (!locked.value) writeMirror(message.patch);
-      else if (lockedFlowClosed()) unlock();
+      writeMirror(message.patch);
       if (message.full) events?.full(message.handoff);
     },
     handoff: ({ state }) => events?.handoff(state),
@@ -146,7 +117,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     settings: () => events?.settings(),
     hello: () => options.reportReady?.(),
     rekeyed: (move) => {
-      if (locked.value) rekeyMirror(move);
+      rekeyMirror(move);
       for (const listener of [...rekeyListeners]) listener({ from: move.from, to: move.to });
     },
     ack: ({ id, ok, error }) => {
@@ -162,17 +133,6 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
   const receive = (message: PopoutMessage): void => {
     const read = readToAiWindow(message);
     if (read) (HANDLERS[read.kind] as (message: ToAiWindow) => void)(read);
-  };
-
-  const setLocked = (value: boolean): void => {
-    if (value === locked.value) return;
-    if (!value) {
-      unlock();
-      return;
-    }
-    locked.value = true;
-    lockedFlowId = mirror.flowId;
-    lockedClosedFlows = latest.closedFlows;
   };
 
   /** Posts the message `make` builds around a new id and settles with the ack for that id. */
@@ -200,7 +160,6 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
         options.focusSelf?.();
         return Promise.resolve();
       }
-      if (FOLLOWS.has(command.type)) setLocked(false);
       return awaitAck((id) => commandMessage(id, command), place === "app");
     },
     onFlowRekeyed: (callback) => {
@@ -233,8 +192,6 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     listen,
     receive,
     connected: readonly(connected),
-    locked: readonly(locked),
-    setLocked,
     dispose,
   };
 }

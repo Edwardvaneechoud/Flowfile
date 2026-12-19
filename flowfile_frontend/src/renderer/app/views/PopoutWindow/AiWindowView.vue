@@ -4,12 +4,10 @@
  * mirrors the main window and posts its commands there. The host is installed before anything below
  * makes an assistant store, and this window starts nothing of the main window's (no change feed, no
  * pop-out listeners, no flow). While it is open it is the conversation's only writer (its session):
- * the body shows once the window knows where it stands. Follow/Lock, Pin on top and Dock back sit in
- * the header.
+ * the body shows once the window knows where it stands. Dock back sits in the header.
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { desktop, isDesktop } from "../../../lib/desktop";
-import { readPinned, writePinned } from "../../../lib/popoutGeometry";
 import { FLOWLESS_FLOW_ID, POPOUT_TITLES } from "../../../lib/popoutWindow";
 import AssistantBody from "../../features/assistant/AssistantBody.vue";
 import AssistantHeader from "../../features/assistant/AssistantHeader.vue";
@@ -43,7 +41,6 @@ setAssistantHost(remote.host);
 const busy = useAssistantBusy();
 const session = startAssistantWindow({ remote, ...assistantWindowParts(busy) });
 const { started } = session;
-const { locked } = remote;
 
 const openerGone = (): boolean => {
   if (isDesktop) return false;
@@ -82,26 +79,6 @@ const { dropping, stopDropping, onDragOver, onDragLeave, onDrop } = useAssistant
   body.value?.addFiles(files),
 );
 
-const toggleFollow = (): void => remote.setLocked(!locked.value);
-const followLabel = computed(() =>
-  locked.value
-    ? "Locked to this page. Click to follow the app again."
-    : "Following the app. Click to stay on this page.",
-);
-
-const canPin = desktop.canPinPopoutWindow();
-const pinned = ref(canPin && readPinned("ai"));
-const togglePin = async (): Promise<void> => {
-  const next = !pinned.value;
-  try {
-    await desktop.setPopoutAlwaysOnTop(next);
-    pinned.value = next;
-    writePinned("ai", next);
-  } catch (error) {
-    console.warn("[assistant] keep on top not changed:", error);
-  }
-};
-
 const dockBack = async (): Promise<void> => {
   try {
     await session.dockBack(() => desktop.returnPopoutToDesigner("ai", FLOWLESS_FLOW_ID));
@@ -121,9 +98,6 @@ let openerPoll: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   void desktop.setWindowTitle(POPOUT_TITLES.ai);
   stopTracking = desktop.trackPopoutGeometry("ai");
-  if (pinned.value) {
-    void desktop.setPopoutAlwaysOnTop(true).catch(() => undefined);
-  }
   // The session ended (signed out here or in another tab): the window goes rather than ask for a sign-in.
   stopSignedOut = authService.onSignedOut(closeWindow);
   if (!isDesktop) {
@@ -160,42 +134,6 @@ onBeforeUnmount(() => {
     <template v-if="!missing">
       <AssistantHeader data-testid="ai-window-header">
         <template #actions>
-          <el-tooltip :content="followLabel" placement="bottom" :hide-after="0">
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon btn-sm ai-window__action"
-              :class="{ 'is-on': locked }"
-              :aria-label="locked ? 'Follow the app' : 'Lock to this page'"
-              :aria-pressed="locked"
-              data-testid="ai-window-follow"
-              @click="toggleFollow"
-            >
-              <i
-                :class="['fa-solid', locked ? 'fa-lock' : 'fa-location-crosshairs']"
-                aria-hidden="true"
-              ></i>
-            </button>
-          </el-tooltip>
-          <el-tooltip
-            v-if="canPin"
-            :content="
-              pinned ? 'Stop keeping on top of other apps' : 'Keep on top of other apps too'
-            "
-            placement="bottom"
-            :hide-after="0"
-          >
-            <button
-              type="button"
-              class="btn btn-ghost btn-icon btn-sm ai-window__action"
-              :class="{ 'is-on': pinned }"
-              aria-label="Keep on top of other apps"
-              :aria-pressed="pinned"
-              data-testid="ai-window-pin"
-              @click="togglePin"
-            >
-              <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
-            </button>
-          </el-tooltip>
           <el-tooltip
             :content="busy ? MOVE_WHILE_BUSY : 'Dock back into the app'"
             placement="bottom"
@@ -267,10 +205,6 @@ onBeforeUnmount(() => {
 .ai-window__action {
   color: var(--color-text-tertiary);
   font-size: var(--font-size-sm);
-}
-
-.ai-window__action.is-on {
-  color: var(--color-accent);
 }
 
 .ai-window__waiting {

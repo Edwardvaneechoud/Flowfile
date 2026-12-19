@@ -17,7 +17,7 @@ import { buildSalaryFlow, postEditor } from "./helpers/flows";
 /**
  * The assistant pops out of its dock into one app-wide window (`#/popout/ai`), opened with
  * `window.open` in web mode. Popping out is a move: the dock closes and the AI button only focuses
- * the window. The window follows what the main window shows (or stays on a page while locked), its
+ * the window. The window follows what the main window shows, its
  * commands that navigate run in the main window, entries the main window starts land in it, and Dock
  * back or a close brings the conversation home, each message once.
  *
@@ -292,7 +292,7 @@ test.describe("The assistant in its own window", () => {
     expect(undelivered).toEqual([]);
   });
 
-  test("context follows the main window, Lock holds it, unlock catches up", async ({ page }) => {
+  test("context follows the main window", async ({ page }) => {
     await openDesigner(page);
     await page.locator(".flow-tab", { hasText: flowB.name }).first().click();
     await expect(page.locator(".flow-tab.active")).toContainText(flowB.name);
@@ -324,19 +324,10 @@ test.describe("The assistant in its own window", () => {
     // A node selected in the main window becomes the window's chip.
     await page.locator('.vue-flow__node[data-id="1"]').click();
     await expect(chips).toHaveCount(2);
-    const nodeChip = await chips.nth(1).innerText();
 
-    // Locked, the window stays on that page while the main window moves on.
-    await ai.getByTestId("ai-window-follow").click();
-    await expect(ai.getByTestId("ai-window-follow")).toHaveAttribute("aria-pressed", "true");
+    // Back on the first flow in the main window, the window follows it there too.
     await page.locator(".flow-tab", { hasText: flowA.name }).first().click();
     await expect(page.locator(".flow-tab.active")).toContainText(flowA.name);
-    await page.waitForTimeout(500);
-    expect(await mentionLabels()).toHaveLength(1);
-    await expect(chips.nth(1)).toHaveText(nodeChip);
-
-    // Unlocked, it catches up with the main window.
-    await ai.getByTestId("ai-window-follow").click();
     await expect.poll(mentionLabels).toHaveLength(2);
     await expect(chips).toHaveText(["This flow"]);
   });

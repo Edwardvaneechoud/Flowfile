@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   geometryKey,
-  pinnedKey,
   popoutOpenGeometry,
   readGeometryValue,
-  readPinned,
   readRememberedGeometry,
   remembersGeometry,
-  writePinned,
   writeRememberedGeometry,
 } from "./popoutGeometry";
 
@@ -17,7 +14,6 @@ const memoryStore = () => {
     items,
     getItem: (key: string) => items.get(key) ?? null,
     setItem: (key: string, value: string) => void items.set(key, value),
-    removeItem: (key: string) => void items.delete(key),
   };
 };
 
@@ -26,7 +22,6 @@ describe("popoutGeometry", () => {
     expect(remembersGeometry("ai")).toBe(true);
     expect(remembersGeometry("notebook")).toBe(false);
     expect(geometryKey("ai")).toBe("flowfile.popout.geometry.v1.ai");
-    expect(pinnedKey("ai")).toBe("flowfile.popout.pinned.v1.ai");
   });
 
   it("writes and reads back a size and place, rounded", () => {
@@ -105,21 +100,8 @@ describe("popoutGeometry", () => {
     });
   });
 
-  it("keeps the pin per kind", () => {
-    const store = memoryStore();
-    expect(readPinned("ai", store)).toBe(false);
-    writePinned("ai", true, store);
-    expect(readPinned("ai", store)).toBe(true);
-    expect(readPinned("notebook", store)).toBe(false);
-    writePinned("ai", false, store);
-    expect(readPinned("ai", store)).toBe(false);
-    expect(store.items.size).toBe(0);
-  });
-
   it("works without storage", () => {
     expect(readRememberedGeometry("ai", null)).toBeNull();
     expect(writeRememberedGeometry("ai", { width: 440, height: 700 }, null)).toBe(false);
-    expect(readPinned("ai", null)).toBe(false);
-    expect(() => writePinned("ai", true, null)).not.toThrow();
   });
 });
