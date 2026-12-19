@@ -1,6 +1,6 @@
 <template>
   <div ref="workbench" class="workbench" :class="{ split }">
-    <div class="center" :inert="sheet">
+    <div ref="center" class="center" :inert="sheet">
       <div
         v-show="store.expanded !== 'result'"
         class="authoring"
@@ -145,11 +145,28 @@
       </div>
 
       <section
+        ref="dock"
         class="result-dock"
-        :class="{ open: resultShown, filling: store.expanded === 'result' }"
+        :class="{ open: resultShown, filling: store.expanded === 'result', resizing: dockResizing }"
+        :style="dockStyle"
         data-testid="result-dock"
         aria-label="Test"
       >
+        <div
+          v-if="store.expanded !== 'result'"
+          class="dock-resizer"
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Test area height"
+          :aria-valuenow="resultShown && dockHeight !== null ? dockHeight : undefined"
+          tabindex="0"
+          title="Drag to resize, double-click to reset"
+          data-testid="result-resizer"
+          @pointerdown="startDockResize"
+          @dblclick="resetDockHeight"
+          @keydown.up.prevent="stepDock(1)"
+          @keydown.down.prevent="stepDock(-1)"
+        ></div>
         <header class="dock-head">
           <h2>
             <button
@@ -384,6 +401,8 @@ import { ElMessage } from "element-plus";
 import { Prec, type Extension } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
+import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { changedLines } from "../../../features/ai/nodeDesigner/changedLines";
 import ProcessCodeEditor from "../ProcessCodeEditor.vue";
 import ProcessCodeHelpModal from "../ProcessCodeHelpModal.vue";
 import MetadataPanel from "./MetadataPanel.vue";
@@ -399,6 +418,7 @@ import TestPanel from "./testPanel/TestPanel.vue";
 import InputTables from "./testPanel/InputTables.vue";
 import { useDryRunTest } from "../composables/useDryRunTest";
 import { runSummary } from "../runSummary";
+import { AUTHORING_MIN_HEIGHT, DOCK_MIN_HEIGHT, dockDrag, dockKeyStep } from "../dockResize";
 import { recheckCode } from "../loadSave";
 import CollapsibleSection from "../../../components/common/CollapsibleSection/CollapsibleSection.vue";
 
@@ -457,6 +477,103 @@ const showCode = computed(
       : store.activeTab === "code"),
 );
 const resultShown = computed(() => store.resultOpen || store.expanded === "result");
+
+const DOCK_HEIGHT_KEY = "flowfile-node-designer-test-height";
+function storedDockHeight(): number | null {
+  try {
+    return Number(window.localStorage.getItem(DOCK_HEIGHT_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+const center = ref<HTMLElement>();
+const dock = ref<HTMLElement>();
+/** The open Test dock's height as the person set it; null leaves it to the stylesheet. */
+const dockHeight = ref<number | null>(storedDockHeight());
+const dockResizing = ref(false);
+const dockStyle = computed(() => ({
+  "--dock-min": `${DOCK_MIN_HEIGHT}px`,
+  "--dock-leaves": `${AUTHORING_MIN_HEIGHT}px`,
+  ...(dockHeight.value === null ? {} : { "--dock-height": `${dockHeight.value}px` }),
+}));
+
+function saveDockHeight() {
+  try {
+    if (dockHeight.value === null) window.localStorage.removeItem(DOCK_HEIGHT_KEY);
+    else window.localStorage.setItem(DOCK_HEIGHT_KEY, String(dockHeight.value));
+  } catch {
+    // storage that refuses only loses the preference
+  }
+}
+
+let stopDockResize: (() => void) | null = null;
+/** Drag the dock's top edge: it follows the pointer and folds when dragged far down; a release keeps it. */
+function startDockResize(down: PointerEvent) {
+  if (stopDockResize || !center.value) return;
+  // Cancelling pointerdown keeps text selection and focus changes out of the drag.
+  down.preventDefault();
+  const target = down.currentTarget as HTMLElement;
+  const start = { open: store.resultOpen, height: dockHeight.value };
+  let moved = false;
+  target.setPointerCapture(down.pointerId);
+  dockResizing.value = true;
+  document.body.style.cursor = "row-resize";
+  document.body.style.userSelect = "none";
+  const move = (e: PointerEvent) => {
+    // a press that barely moves is a click, not a drag
+    if (!moved && Math.abs(e.clientY - down.clientY) < 3) return;
+    moved = true;
+    const box = center.value?.getBoundingClientRect();
+    if (!box) return;
+    const next = dockDrag(box.bottom - e.clientY, box.height);
+    store.resultOpen = next.open;
+    if (next.open) dockHeight.value = next.height;
+  };
+  // Also runs on lostpointercapture and unmount: any end but a release puts the dock back.
+  const end = (e?: PointerEvent) => {
+    if (!stopDockResize) return;
+    stopDockResize = null;
+    target.removeEventListener("pointermove", move);
+    target.removeEventListener("pointerup", end);
+    target.removeEventListener("pointercancel", end);
+    target.removeEventListener("lostpointercapture", end);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    dockResizing.value = false;
+    // a dock folded by the drag opens again at the height it had
+    if (e?.type !== "pointerup" || !store.resultOpen) dockHeight.value = start.height;
+    if (e?.type === "pointerup") {
+      if (moved) saveDockHeight();
+      return;
+    }
+    store.resultOpen = start.open;
+  };
+  stopDockResize = end;
+  target.addEventListener("pointermove", move);
+  target.addEventListener("pointerup", end);
+  target.addEventListener("pointercancel", end);
+  target.addEventListener("lostpointercapture", end);
+}
+
+function resetDockHeight() {
+  dockHeight.value = null;
+  saveDockHeight();
+}
+
+/** An arrow key on the edge: up opens a folded dock, then each key moves the height one step. */
+function stepDock(direction: -1 | 1) {
+  if (!store.resultOpen) {
+    if (direction === 1) store.resultOpen = true;
+    return;
+  }
+  if (!center.value || !dock.value) return;
+  dockHeight.value = dockKeyStep(
+    dock.value.getBoundingClientRect().height,
+    direction,
+    center.value.getBoundingClientRect().height,
+  );
+  saveDockHeight();
+}
 const summary = computed(() => runSummary(store.dryRun));
 
 // Node settings: asked for, or open by themselves while there is room and nobody closed them.
@@ -522,6 +639,7 @@ onMounted(() => {
   document.addEventListener("pointerdown", onPointerDown, true);
 });
 onBeforeUnmount(() => {
+  stopDockResize?.();
   observer.disconnect();
   workbench.value?.removeEventListener("scroll", schedulePlace, true);
   window.removeEventListener("keydown", onKeydown);
@@ -607,12 +725,13 @@ watch(
     () => store.revision,
     width,
     () => store.resultOpen,
+    dockHeight,
   ],
   schedulePlace,
   { flush: "post" },
 );
 watch(
-  [nodeFormShown, width, () => store.resultOpen, () => store.expanded, inputCount],
+  [nodeFormShown, width, () => store.resultOpen, () => store.expanded, inputCount, dockHeight],
   async () => {
     if (!nodeFormShown.value) return;
     await nextTick();
@@ -719,8 +838,12 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault();
 }
 
+const nodeDesign = useAiNodeDesignerStore();
+const aiLines = computed(() => (store.codeOnly ? [] : (nodeDesign.highlight?.lines ?? [])));
+
 // The editor binds Mod-Enter itself, so the run shortcut is given to it directly.
 const editorExtensions = computed<Extension[]>(() => [
+  ...(aiLines.value.length ? [changedLines(aiLines.value)] : []),
   Prec.highest(
     keymap.of([
       {
@@ -897,6 +1020,7 @@ function handleInsertVariable(code: string) {
 }
 
 .result-dock {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -905,11 +1029,30 @@ function handleInsertVariable(code: string) {
   border-top: 1px solid var(--color-border-primary);
 }
 .result-dock.open {
-  height: clamp(320px, 50%, 560px);
+  height: var(--dock-height, clamp(360px, 55%, 560px));
+  max-height: max(var(--dock-min), calc(100% - var(--dock-leaves)));
 }
 .result-dock.filling {
   flex: 1;
   height: auto;
+  max-height: none;
+}
+.dock-resizer {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+}
+.dock-resizer:hover,
+.dock-resizer:focus-visible,
+.result-dock.resizing .dock-resizer {
+  background: var(--color-primary);
+  opacity: 0.4;
+  outline: none;
 }
 .dock-head {
   flex-wrap: wrap;

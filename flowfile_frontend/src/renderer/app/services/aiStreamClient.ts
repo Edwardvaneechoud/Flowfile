@@ -871,6 +871,10 @@ export interface RouteResponseBody {
   catalog: boolean;
   /** With "chat": the message asks for a dashboard, or whether or how one can be made. */
   dashboard: boolean;
+  /** With "chat": the model read, very sure, a request to build a custom node. */
+  node: boolean;
+  /** With `node`: the message is a bare yes to the app's question whether to build one. */
+  confirmsNode: boolean;
 }
 
 interface PyRouteResponseBody {
@@ -884,6 +888,7 @@ interface PyRouteResponseBody {
   data_question?: boolean;
   catalog?: boolean;
   dashboard?: boolean;
+  node?: boolean;
 }
 
 export const routeMessage = async (
@@ -930,6 +935,8 @@ export const routeMessage = async (
     dataQuestion: raw.data_question ?? raw.verdict === "ask",
     catalog: raw.verdict === "chat" && raw.catalog === true,
     dashboard: raw.verdict === "chat" && raw.dashboard === true,
+    node: raw.verdict === "chat" && raw.node === true,
+    confirmsNode: raw.verdict === "chat" && raw.node === true && raw.follow === true,
   };
 };
 

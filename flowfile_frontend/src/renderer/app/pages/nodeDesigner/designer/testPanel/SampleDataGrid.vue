@@ -1,15 +1,5 @@
 <template>
   <div class="sample-grid">
-    <div class="grid-toolbar">
-      <button class="grid-btn" type="button" :disabled="atColCap" @click="addColumn">
-        <i class="fa-solid fa-plus"></i> Column
-      </button>
-      <button class="grid-btn" type="button" :disabled="atRowCap" @click="addRow">
-        <i class="fa-solid fa-plus"></i> Row
-      </button>
-      <span class="grid-info">{{ table.columns.length }} cols · {{ table.rows.length }} rows</span>
-    </div>
-
     <div class="grid-scroll">
       <table class="grid-table">
         <thead>
@@ -21,6 +11,7 @@
                   :value="col.name"
                   class="col-name-input"
                   type="text"
+                  size="1"
                   @change="renameColumn(col, ($event.target as HTMLInputElement).value)"
                 />
                 <button
@@ -52,6 +43,7 @@
                 :value="row[col.name] ?? ''"
                 class="cell-input"
                 type="text"
+                size="1"
                 @input="setCell(rIdx, col.name, ($event.target as HTMLInputElement).value)"
               />
             </td>
@@ -74,10 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
 import {
-  MAX_SAMPLE_COLS,
-  MAX_SAMPLE_ROWS,
   SAMPLE_DTYPES,
   type SampleColumn,
   type SampleDtype,
@@ -87,35 +76,11 @@ import {
 const props = defineProps<{ table: SampleTable }>();
 const emit = defineEmits<{ (e: "update:table", value: SampleTable): void }>();
 
-const atColCap = computed(() => props.table.columns.length >= MAX_SAMPLE_COLS);
-const atRowCap = computed(() => props.table.rows.length >= MAX_SAMPLE_ROWS);
-
 function clone(): SampleTable {
   return {
     columns: props.table.columns.map((c) => ({ ...c })),
     rows: props.table.rows.map((r) => ({ ...r })),
   };
-}
-
-function addColumn() {
-  if (atColCap.value) return;
-  const next = clone();
-  let n = next.columns.length + 1;
-  const taken = new Set(next.columns.map((c) => c.name));
-  while (taken.has(`column_${n}`)) n += 1;
-  const name = `column_${n}`;
-  next.columns.push({ name, dtype: "str" });
-  next.rows.forEach((r) => (r[name] = ""));
-  emit("update:table", next);
-}
-
-function addRow() {
-  if (atRowCap.value) return;
-  const next = clone();
-  const row: Record<string, string> = {};
-  next.columns.forEach((c) => (row[c.name] = ""));
-  next.rows.push(row);
-  emit("update:table", next);
 }
 
 function deleteColumn(name: string) {
@@ -163,46 +128,32 @@ function setCell(rowIndex: number, colName: string, value: string) {
 <style scoped>
 .sample-grid {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
-  gap: 0.5rem;
-}
-
-.grid-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.grid-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.25rem 0.625rem;
-  font-size: 0.75rem;
-  border: 1px solid var(--color-border-primary, #d1d5db);
-  border-radius: 4px;
-  background: var(--color-background-primary, #fff);
-  color: var(--color-text-primary, #374151);
-  cursor: pointer;
-}
-
-.grid-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.grid-info {
-  margin-left: auto;
-  font-size: 0.6875rem;
-  color: var(--color-text-secondary, #6b7280);
+  min-height: 72px;
 }
 
 .grid-scroll {
-  overflow-x: auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 240px;
+  overflow: auto;
   border: 1px solid var(--color-border-primary, #e5e7eb);
   border-radius: 6px;
-  max-height: 240px;
-  overflow-y: auto;
+}
+
+/* Beside the output the table takes the card's height; stacked, it keeps its own. */
+@container nd-dock (min-width: 700px) {
+  .grid-scroll {
+    max-height: none;
+  }
+}
+
+.grid-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 1px 0 var(--color-border-light, #e5e7eb);
 }
 
 .grid-table {
@@ -293,5 +244,9 @@ function setCell(rowIndex: number, colName: string, value: string) {
 .row-actions {
   width: 28px;
   text-align: center;
+}
+
+.actions-head {
+  background: var(--color-background-secondary, #f3f4f6);
 }
 </style>

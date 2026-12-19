@@ -4,6 +4,9 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import AiAssistant from "../ai/AiAssistant.vue";
+import { draftStatus } from "../ai/nodeDesigner/nodeDesign";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
+import { useNodeDesignerStore } from "../../stores/node-designer-store";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { DRAG_WATCHDOG_MS, hasFiles } from "../../composables/useFileDropImport";
 import { useAiStore } from "../../stores/ai-store";
@@ -49,6 +52,8 @@ const flowStore = useFlowStore();
 const nodeStore = useNodeStore();
 
 const open = computed(() => editorStore.isAiOpen);
+const nodeDesign = useAiNodeDesignerStore();
+const designer = useNodeDesignerStore();
 
 const canvasNodes = computed(() => {
   if (route.name !== "designer") return [];
@@ -67,6 +72,14 @@ const items = computed(() =>
     params: route.params,
     flowId: flowStore.flowId,
     nodes: canvasNodes.value,
+    node:
+      route.name === "nodeDesigner" && !designer.codeOnly
+        ? {
+            draftId: designer.draftId,
+            name: designer.designerState.node_name,
+            status: draftStatus(designer.sourceFile, designer.isDirty),
+          }
+        : null,
   }),
 );
 
@@ -99,7 +112,17 @@ watch(
   { immediate: true },
 );
 
+// The designer's Build with AI puts the node chip back.
+watch(
+  () => nodeDesign.chipRequests,
+  () => {
+    removed.value = new Set([...removed.value].filter((key) => !key.startsWith("customNode:")));
+  },
+);
+
 const shown = computed(() => applyChecks(items.value, checks, removed.value));
+// While the node chip is there every message builds the node; the chat's sources are not used.
+const nodeChipOn = computed(() => shown.value.chips.some((c) => c.kind === "customNode"));
 const chips = computed(() => shown.value.chips);
 const dropped = computed(() => shown.value.dropped);
 
@@ -155,7 +178,7 @@ const onDragLeave = (event: DragEvent): void => {
 };
 
 const onDrop = async (event: DragEvent): Promise<void> => {
-  if (!carriesFiles(event)) return;
+  if (!carriesFiles(event) || nodeChipOn.value) return;
   event.preventDefault();
   stopDropping();
   await sources.value?.addFiles(Array.from(event.dataTransfer?.files ?? []));
@@ -509,7 +532,7 @@ const sideLabel = computed(() =>
         </el-tooltip>
       </header>
       <!-- Cards and actions for the page in view go here. -->
-      <div class="assistant-dock__cards" data-testid="assistant-dock-cards">
+      <div v-if="!nodeChipOn" class="assistant-dock__cards" data-testid="assistant-dock-cards">
         <FixRunCard
           v-if="route.name === 'designer' && flowStore.flowId > 0"
           :flow-id="flowStore.flowId"
@@ -524,7 +547,7 @@ const sideLabel = computed(() =>
             :tables="aiStore.contextTables"
             :dropped="dropped"
             :busy="busy"
-            can-add
+            :can-add="!nodeChipOn"
             @remove-chip="removeChip"
             @profile="profile"
           />

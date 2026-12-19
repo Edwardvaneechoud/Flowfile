@@ -145,6 +145,9 @@ vi.mock("../api/ai.api", () => ({
   streamRunFailureExplanation: mockSymbols.streamRunFailureExplanation,
 }));
 
+const nodeMocks = vi.hoisted(() => ({ startNodeBuild: vi.fn() }));
+vi.mock("../pages/nodeDesigner/startNode", () => ({ startNodeBuild: nodeMocks.startNodeBuild }));
+
 vi.mock("./ai-agent-store", async () => {
   const { reactive } = await import("vue");
   mockSymbols.agentSession = reactive(mockSymbols.agentSession);
@@ -1641,6 +1644,85 @@ describe("useAiStore - a data question asks the data", () => {
       skip_plan: false,
     });
     expect(startArg).not.toHaveProperty("table_ids");
+  });
+
+  const onPage = (name: string) => {
+    const app = createApp({});
+    const location = reactive({ fullPath: `/main/${name}`, name });
+    app.provide(routeLocationKey, location as never);
+    const push = vi.fn(async () => {
+      location.name = "designer";
+    });
+    app.provide(routerKey, { push } as never);
+    const pinia = createPinia();
+    app.use(pinia);
+    setActivePinia(pinia);
+    return push;
+  };
+
+  it("answers a build in writing on the Node Designer: no draft flow, no navigation", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const push = onPage("nodeDesigner");
+    const store = _withProvider();
+    store.setPageContext([]);
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", false), kind: "build" });
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onChunk?.("Add a Formula step per text column.");
+      handlers.onDone?.("stop");
+    });
+
+    await store.sendMessage("Can you create a step that uppercases all string values");
+
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(mockSymbols.agentStoreStart).not.toHaveBeenCalled();
+    expect(mockSymbols.assistantAsk).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).toHaveBeenCalledOnce();
+  });
+
+  it("answers a build that follows the chat in writing on the Node Designer when no new flow was offered", async () => {
+    mockSymbols.desktop.on = true;
+    const push = onPage("nodeDesigner");
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = replyAboutTables();
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+    mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+      handlers.onDone?.("stop");
+    });
+
+    await store.sendMessage("Implement it");
+
+    expect(mockSymbols.createFlow).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(mockSymbols.streamChat).toHaveBeenCalledOnce();
+  });
+
+  it("opens the new flow from the Node Designer for a typed yes right after the offer to build one", async () => {
+    mockSymbols.desktop.on = true;
+    mockSymbols.createFlow.mockResolvedValue(42);
+    const push = onPage("nodeDesigner");
+    const store = _withProvider();
+    store.setPageContext([]);
+    store.messages = [
+      { id: 1, createdAt: 1, role: "user", content: "How do I uppercase the text columns?" },
+      {
+        id: 2,
+        createdAt: 2,
+        role: "assistant",
+        content: 'Use a Formula step. Say "do it" and I\'ll build this as a new flow.',
+        typedReply: true,
+      },
+    ];
+    mockSymbols.routeMessage.mockResolvedValueOnce({ ...route("agent", true), kind: "build" });
+
+    await store.sendMessage("do it");
+
+    expect(mockSymbols.createFlow).toHaveBeenCalledWith(null, null, null, false, false);
+    expect(push).toHaveBeenCalledWith({ name: "designer" });
+    expect(mockSymbols.agentStoreStart.mock.calls[0][0]).toMatchObject({ flow_id: 42 });
+    expect(mockSymbols.streamChat).not.toHaveBeenCalled();
   });
 
   it("opens a new draft flow carrying a preceding virtual-table card's table id on a follow-up build", async () => {
@@ -3457,6 +3539,7 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
     dataQuestion: false,
     catalog: false,
     dashboard: false,
+    node: false,
     ...over,
   });
   const catalogSent = () =>
@@ -3722,6 +3805,149 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
     const replies = store.messages.filter((m) => m.role === "assistant");
     expect(replies.map((m) => m.dashboardReply === true)).toEqual([true, false]);
     expect(store.questionOf(replies[0].id)).toBe("Can I build a dashboard with AI?");
+  });
+
+  describe("a request for a custom node", () => {
+    beforeEach(() => {
+      nodeMocks.startNodeBuild.mockReset();
+      nodeMocks.startNodeBuild.mockResolvedValue(true);
+      mockSymbols.streamChat.mockReset();
+      mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
+        handlers.onChunk?.("You can build one in the Node Designer.");
+        handlers.onDone?.("stop");
+      });
+    });
+
+    it("gives node turns a proposal's marked line, not the summary its bubble shows", () => {
+      const store = _withProvider();
+      store.messages = [
+        { id: 1, createdAt: 1, role: "user", content: "Fix the TypeError" },
+        {
+          id: 2,
+          createdAt: 2,
+          role: "assistant",
+          content: "Fixes the TypeError.",
+          wireContent: "I proposed, and the person discarded it: Fixes the TypeError.",
+          nodeDesign: true,
+          sent: { level: "structure", sources: [], facts: {}, calls: ["node_designer"] },
+        },
+      ];
+
+      expect(store.nodeTurns(8)).toEqual([
+        { role: "user", content: "Fix the TypeError" },
+        {
+          role: "assistant",
+          content: "I proposed, and the person discarded it: Fixes the TypeError.",
+        },
+      ]);
+    });
+
+    it("is asked about instead of answered, and goes to later requests as the app's fixed line", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("create a custom node that trims text");
+
+      expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+      const offer = store.messages.at(-1)!;
+      expect(offer.content).toBe("This sounds like a new custom node. Do you want to build it?");
+      expect(offer.nodeOffer).toBe("create a custom node that trims text");
+      expect(offer.nodeOfferDone).toBeUndefined();
+
+      // values may not go, yet the offer's line still does
+      useAiSettingsStore().setShareData(false);
+      mockSymbols.routeMessage.mockResolvedValue(routed());
+      await store.sendMessage("what else can I do?");
+      const wire = mockSymbols.streamChat.mock.calls[0][0].messages;
+      expect(wire).toContainEqual({
+        role: "assistant",
+        content: "I asked whether to build this as a custom node.",
+      });
+      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+    });
+
+    it("builds on a typed yes right after the offer, with the offer's request", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("create a custom node that trims text");
+      const offer = store.messages.at(-1)!;
+
+      await store.sendMessage("yes");
+
+      expect(nodeMocks.startNodeBuild).toHaveBeenCalledWith(
+        "create a custom node that trims text",
+        {
+          ai: true,
+          offerId: offer.id,
+        },
+      );
+      expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(1);
+      expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+    });
+
+    it("asks again about a request of its own right after the offer, and builds that one", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("create a custom node that trims text");
+      const first = store.messages.at(-1)!;
+
+      await store.sendMessage("actually, make it a custom node that uppercases text");
+
+      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      const second = store.messages.at(-1)!;
+      expect(second.nodeOffer).toBe("actually, make it a custom node that uppercases text");
+      expect(store.messages.find((m) => m.id === first.id)?.nodeOfferDone).toBe(true);
+
+      // a longer yes the router marks as one builds the offer above it
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true, confirmsNode: true }));
+      await store.sendMessage("yes please, go ahead and build that one");
+      expect(nodeMocks.startNodeBuild).toHaveBeenCalledWith(
+        "actually, make it a custom node that uppercases text",
+        { ai: true, offerId: second.id },
+      );
+      expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(2);
+    });
+
+    it("answers in writing only the offer that ends the trail", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("can I make my own node?");
+      const offer = store.messages.at(-1)!;
+      mockSymbols.routeMessage.mockResolvedValue(routed());
+      await store.sendMessage("what is a schedule?");
+      const sent = mockSymbols.streamChat.mock.calls.length;
+
+      await store.answerNodeOfferInChat(offer.id);
+
+      expect(mockSymbols.streamChat).toHaveBeenCalledTimes(sent);
+      expect(store.messages.find((m) => m.id === offer.id)?.nodeOfferDone).toBeUndefined();
+    });
+
+    it("is answered in writing on Answer in chat instead, without the offer's line", async () => {
+      const store = _withProvider();
+      mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+      await store.sendMessage("can I make my own node?");
+      const offer = store.messages.at(-1)!;
+
+      await store.answerNodeOfferInChat(offer.id);
+
+      expect(store.messages.find((m) => m.id === offer.id)?.nodeOfferDone).toBe(true);
+      const wire = mockSymbols.streamChat.mock.calls[0][0].messages;
+      expect(wire.at(-1)).toEqual({ role: "user", content: "can I make my own node?" });
+      expect(store.messages.at(-1)?.content).toBe("You can build one in the Node Designer.");
+
+      // an answered offer builds nothing on a later yes
+      await store.buildNodeFromOffer(offer.id);
+      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+    });
+
+    it("is not asked in Agent mode", async () => {
+      const store = _withProvider();
+      store.setPageContext([]);
+      store.setMode("agent");
+      await store.sendMessage("create a custom node that trims text");
+
+      expect(mockSymbols.routeMessage).not.toHaveBeenCalled();
+    });
   });
 
   describe("tablesOf", () => {

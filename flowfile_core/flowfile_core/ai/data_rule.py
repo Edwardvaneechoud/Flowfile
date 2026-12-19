@@ -140,9 +140,11 @@ APP_LINES: tuple[str, ...] = (
     "I could not answer that from the data.",
     "I could not show what the data holds.",
     "I answered that from the names and types.",
+    "I asked whether to build this as a custom node.",
 )
-"""The browser's own fixed lines for an answer card, which name nothing and carry no value: an earlier assistant turn
-that is exactly one of them goes also when values may not, so a model can tell a retry and a follow-up."""
+"""The browser's own fixed lines for an answer card and for its question whether to build a custom node, which name
+nothing and carry no value: an earlier assistant turn that is exactly one of them goes also when values may not, so a
+model can tell a retry, a follow-up and a confirmation."""
 
 
 def turns_that_may_go(turns: Iterable[Any], values: bool) -> list[Any]:
