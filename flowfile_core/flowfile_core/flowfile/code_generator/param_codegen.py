@@ -83,17 +83,30 @@ PARAM_TYPE_TO_ANNOTATION = {
 }
 
 
-def param_arg(parameter: FlowParameter, referenced: bool = True) -> str:
+def referenced_parameters(code: str) -> set[str]:
+    """Names of the parameters whose sentinel occurs in *code*."""
+    return {match.group(1) for match in _SENTINEL_RE.finditer(code)}
+
+
+def is_numeric_without_default(parameter: FlowParameter) -> bool:
+    return parameter.default_value == "" and parameter.type in ("integer", "float")
+
+
+def param_arg(parameter: FlowParameter, referenced: bool = True, gated: bool = False) -> str:
     """``name: type = default`` for a generated function signature.
 
-    A numeric parameter without a default is required only when the flow actually
-    references it; otherwise it becomes optional so an exported pipeline still runs
-    without arguments.
+    A numeric parameter without a default is required only when a node's settings
+    reference it. One only a gate reads (``gated``) keeps the empty value the flow
+    itself runs with, so the exported gate routes as the flow does; one nothing
+    reads becomes optional. Either way the exported pipeline still runs without
+    arguments.
     """
     annotation = PARAM_TYPE_TO_ANNOTATION.get(parameter.type, "str")
-    if parameter.default_value == "" and parameter.type in ("integer", "float"):
+    if is_numeric_without_default(parameter):
         if referenced:
             return f"{parameter.name}: {annotation}"
+        if gated:
+            return f"{parameter.name}: {annotation} | str = ''"
         return f"{parameter.name}: {annotation} | None = None"
     return f"{parameter.name}: {annotation} = {parameter_default_repr(parameter)}"
 

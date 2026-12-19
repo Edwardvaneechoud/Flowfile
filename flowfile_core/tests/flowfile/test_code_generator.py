@@ -2569,6 +2569,50 @@ def test_referenced_numeric_parameter_without_default_stays_required(export_func
 
     assert "def run_etl_pipeline(*, n: int):" in code
     assert "n: int | None" not in code
+    assert normalize_result(exec_script(code)["run_etl_pipeline"](n=2))["a"].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+def test_parameter_named_like_a_prefix_of_a_referenced_one_stays_optional(export_func):
+    flow = _sql_query_flow("SELECT a FROM input_1\nLIMIT ${n__x}", ("a", [1, 2, 3]))
+    flow.flow_settings.parameters = [
+        FlowParameter(name="n", default_value="", type="integer"),
+        FlowParameter(name="n__x", default_value="2", type="integer"),
+    ]
+    code = export_func(flow)
+
+    assert "def run_etl_pipeline(*, n: int | None = None, n__x: int = 2):" in code
+
+
+@pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+@pytest.mark.parametrize(
+    "gate_input, expected",
+    [
+        (transform_schema.GateInput(parameter="n", operator="is_set", value=""), []),
+        (transform_schema.GateInput(condition_source="formula", formula='${n} = ""'), [2, 1]),
+    ],
+    ids=["parameter", "formula"],
+)
+def test_numeric_parameter_only_a_gate_reads_keeps_its_empty_default(export_func, gate_input, expected):
+    flow = _sql_query_flow("SELECT a FROM input_1", ("a", [1, 2]))
+    flow.flow_settings.parameters = [FlowParameter(name="n", default_value="", type="integer")]
+    flow.add_gate(
+        input_schema.NodeGate(flow_id=1, node_id=11, depending_on_id=10, is_setup=True, gate_input=gate_input)
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(10, 11))
+    flow.add_sort(
+        input_schema.NodeSort(
+            flow_id=1,
+            node_id=12,
+            depending_on_id=11,
+            sort_input=[transform_schema.SortByInput(column="a", how="desc")],
+        )
+    )
+    add_connection(flow, input_schema.NodeConnection.create_from_simple_input(11, 12))
+    code = export_func(flow)
+
+    assert "def run_etl_pipeline(*, n: int | str = ''):" in code
+    assert normalize_result(get_result_from_generated_code(code))["a"].to_list() == expected
 
 
 @pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])

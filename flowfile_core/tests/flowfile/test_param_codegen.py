@@ -10,7 +10,6 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     restore_param_sentinels,
     restore_sentinels_to_refs,
 )
-from flowfile_core.flowfile.code_generator.project_exporter import _param_arg
 from flowfile_core.flowfile.param_types import FlowParameter
 from flowfile_core.schemas import input_schema
 
@@ -91,8 +90,9 @@ def test_numeric_parameter_without_default_exports_as_required_argument():
     assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0]) == "n: int = 0"
     assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0], referenced=False) == "n: int = 0"
     assert param_arg(_params({"name": "label"})[0]) == "label: str = ''"
-    assert _param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
-    assert _param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False) == "n: int | None = None"
+    # One only a gate reads keeps the empty value the flow runs with.
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False, gated=True) == "n: int | str = ''"
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=True, gated=True) == "n: int"
 
 
 def test_apply_and_restore_sentinels_on_settings():
