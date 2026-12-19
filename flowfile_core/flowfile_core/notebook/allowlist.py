@@ -81,6 +81,7 @@ FL_VERDICTS: dict[str, tuple[str, str]] = {
         name: (REFUSE, "navigates the catalog, and can create namespaces")
         for name in ("CatalogReference", "SchemaReference", "get_catalog", "list_catalogs", "default_schema")
     },
+    "TableReference": (REFUSE, "reads and writes catalog tables"),
     **{
         name: (REFUSE, "is a selector, which the notebook does not emit")
         for name in _SELECTORS
