@@ -313,6 +313,12 @@
       "doc_first_line": "Struct composite type."
     },
     {
+      "name": "TableReference",
+      "kind": "class",
+      "signature": "(schema, name, *, id=None, file_path=None, row_count=None, column_count=None, size_bytes=None, table_type='physical')",
+      "doc_first_line": "Handle to a table name in a schema, whether or not that table exists yet."
+    },
+    {
       "name": "Time",
       "kind": "class",
       "signature": "()",

@@ -2,7 +2,7 @@
 
 The Flowfile catalog organizes tables in a two-level hierarchy: **catalogs** contain **schemas**, and tables live under schemas (Unity Catalog–style). Internally each namespace is keyed by an autoincrement integer (`namespace_id`), but you don't need to know that ID to do anything useful.
 
-`CatalogReference` and `SchemaReference` are validated, name-based handles. Construct one once at the top of your script — it resolves the name to the underlying ID and either confirms the catalog/schema exists or creates it. Pass the handle around instead of looking up integer IDs by hand.
+`CatalogReference` and `SchemaReference` are validated, name-based handles. Construct one once at the top of your script — it resolves the name to the underlying ID and either confirms the catalog/schema exists or creates it. Pass the handle around instead of looking up integer IDs by hand. `schema.get_table_ref(name)` returns a `TableReference` for one table in that schema, including a table that is not registered yet.
 
 A schema handle also reaches the flows registered under it: `get_flow`, `list_flows` and `register_flow` return [`FlowRef`](native-nodes.md#flowref-and-flow_ref) handles that [`RunFlow`](native-nodes.md#runflow) calls as subflows.
 
@@ -113,6 +113,17 @@ Like `CatalogReference`, schema references are immutable, hashable, and picklabl
 
 Return tables registered in this schema. For a schema of a [catalog from elsewhere](../../visual-editor/catalog/index.md#a-catalog-from-elsewhere), it lists the tables that catalog has now, each by name with its `qualified_name` (`catalog.schema.table`) and without its columns.
 
+#### `get_table_ref(name) -> TableReference`
+
+Return a [`TableReference`](#tablereference) for `name` in this schema. The lookup matches `flowfile_ctx`'s `SchemaRef.get_table_ref`: a name that is not registered yet still returns a handle, with `id` unset, so a later `write` can create it. Table names cannot contain `.`.
+
+```python
+orders = schema.get_table_ref("sales-data")
+if not orders.exists():
+    orders = orders.write(df)
+frame = orders.read()
+```
+
 #### `read_table(name, *, delta_version=None, scd2_view=None, scd2_as_of=None, changes_since=None, changes_consumer=None, changes_start="now", include_change_preimage=False, description=None, flow_graph=None) -> FlowFrame`
 
 Convenience for [`ff.read_catalog_table(name, schema=self, ...)`](reading-data.md#catalog-reading).
@@ -177,6 +188,28 @@ child = ff.create_flow_graph()
 clean = sales.register_flow(child, name="Clean orders")
 ```
 
+## `TableReference`
+
+Handle to one table name inside a schema. `SchemaReference.get_table_ref` returns one even when that table is not registered yet (`id` is `None` and `exists()` is false). The handle is immutable, hashable, and picklable. `write` and `refresh` return a new handle.
+
+**Attributes:** `name`, `schema` (the parent `SchemaReference`), `id`, `file_path`, `row_count`, `column_count`, `size_bytes`, `table_type`.
+
+#### `exists() -> bool`
+
+`True` when `id` is set, meaning a table with this name is registered.
+
+#### `read(*, delta_version=None, ...) -> FlowFrame`
+
+Same keywords as `SchemaReference.read_table`. Reading a name that is not registered yet fails the same way.
+
+#### `write(df, *, write_mode="overwrite", ...) -> TableReference`
+
+Accepts a `FlowFrame`, `polars.DataFrame`, or `polars.LazyFrame`, and the same keywords as `SchemaReference.write_table`. Returns a fresh handle for the table just written; the handle you called `write` on stays as it was. `write` works in scripts and in a flow's notebook; in a Catalog page notebook, write with `flowfile_ctx.get_catalog(...).get_schema(...).get_table_ref(...).write(...)` for now. Outside notebook build mode, a deferred input frame runs its writer lineage without collecting output rows before metadata is re-queried; in notebook build mode the writer node stays deferred on the session graph.
+
+#### `refresh() -> TableReference`
+
+Look the name up again, bypassing any per-operation session metadata cache, and return a handle with the current catalog row. After another writer creates, updates, or deletes the table, `refresh()` reflects the current catalog state.
+
 ## Module-level helpers
 
 ### `get_catalog(name) -> CatalogReference`
@@ -188,7 +221,7 @@ clean = ff.get_catalog("Demo").get_schema("sales").get_flow("Clean orders")
 ```
 
 !!! info "Same shape as `flowfile_ctx`"
-    Inside a kernel, `flowfile_ctx.get_catalog(name).get_schema(name)` navigates the catalog the same way, so code reads alike on both sides. The flow methods (`get_flow`, `list_flows`, `register_flow`) exist only in the Python API.
+    Inside a kernel, `flowfile_ctx.get_catalog(name).get_schema(name)` navigates the catalog the same way, so lookup code reads alike on both sides. `schema.get_table_ref(name)` shares that lookup shape: a missing table comes back as a handle with `id` unset. `TableReference.write` works in scripts and in a flow's notebook; in a Catalog page notebook, write with `flowfile_ctx.get_catalog(...).get_schema(...).get_table_ref(...).write(...)` for now. The flow methods (`get_flow`, `list_flows`, `register_flow`) exist only in the Python API.
 
 ### `list_catalogs() -> list[CatalogReference]`
 

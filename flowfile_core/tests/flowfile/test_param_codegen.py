@@ -3,6 +3,7 @@
 from flowfile_core.flowfile.code_generator.param_codegen import (
     apply_param_sentinels,
     codegen_parameters,
+    param_arg,
     param_sentinel,
     parameter_default_repr,
     resolve_param_sentinels,
@@ -77,6 +78,21 @@ def test_parameter_default_repr_typed():
     assert parameter_default_repr(FlowParameter(name="i", default_value="5", type="integer")) == "5"
     assert parameter_default_repr(FlowParameter(name="b", default_value="true", type="boolean")) == "True"
     assert parameter_default_repr(FlowParameter(name="s", default_value="x y")) == "'x y'"
+
+
+def test_numeric_parameter_without_default_exports_as_required_argument():
+    assert param_arg(_params({"name": "n", "type": "integer"})[0]) == "n: int"
+    assert param_arg(_params({"name": "rate", "type": "float"})[0]) == "rate: float"
+    # Unreferenced numeric parameters without a default stay optional so the exported pipeline still runs.
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False) == "n: int | None = None"
+    assert param_arg(_params({"name": "rate", "type": "float"})[0], referenced=False) == "rate: float | None = None"
+    # An explicit default keeps its value, and other types keep their empty-string default.
+    assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0]) == "n: int = 0"
+    assert param_arg(_params({"name": "n", "type": "integer", "default_value": "0"})[0], referenced=False) == "n: int = 0"
+    assert param_arg(_params({"name": "label"})[0]) == "label: str = ''"
+    # One only a gate reads keeps the empty value the flow runs with.
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=False, gated=True) == "n: int | str = ''"
+    assert param_arg(_params({"name": "n", "type": "integer"})[0], referenced=True, gated=True) == "n: int"
 
 
 def test_apply_and_restore_sentinels_on_settings():

@@ -28,12 +28,12 @@ from flowfile_core.flowfile.code_generator.custom_node_handlers import CustomNod
 from flowfile_core.flowfile.code_generator.param_codegen import (
     SENTINEL_PREFIX,
     codegen_parameters,
-    parameter_default_repr,
+    is_numeric_without_default,
     restore_sentinels_to_refs,
 )
 from flowfile_core.flowfile.flow_graph import FlowGraph
 from flowfile_core.flowfile.flow_node.flow_node import FlowNode
-from flowfile_core.flowfile.param_types import FlowParameter, coerce_param_value
+from flowfile_core.flowfile.param_types import coerce_param_value
 from flowfile_core.schemas import input_schema
 from flowfile_core.schemas.output_model import ProjectExportFile, ProjectExportManifest
 from flowfile_core.utils.utils import camel_case_to_snake_case
@@ -46,21 +46,6 @@ _PARAM_TYPE_TO_FF_EXPR = {
     "float": "ff.Float64",
     "boolean": "ff.Boolean",
 }
-
-# ParamType -> Python annotation for generated function signatures.
-_PARAM_TYPE_TO_ANNOTATION = {
-    "string": "str",
-    "enum": "str",
-    "integer": "int",
-    "float": "float",
-    "boolean": "bool",
-}
-
-
-def _param_arg(parameter: FlowParameter) -> str:
-    annotation = _PARAM_TYPE_TO_ANNOTATION.get(parameter.type, "str")
-    return f"{parameter.name}: {annotation} = {parameter_default_repr(parameter)}"
-
 
 # flowfile_ctx APIs that talk to a running Flowfile server; the exported shim
 # raises NotImplementedError for these, so flag them in the manifest warnings.
@@ -209,14 +194,6 @@ class FlowGraphToProjectConverter(FlowGraphToFlowFrameConverter):
         self._subflow_modules: dict[str, str] = {}
         self._subflow_module_info: dict[str, dict] = {}
         self._subflow_ancestry: set[str] = set()
-
-    # --- flow parameters as function arguments -------------------------------------------
-
-    def _function_def_line(self) -> str:
-        if not self._codegen_params:
-            return super()._function_def_line()
-        args = ", ".join(_param_arg(p) for p in self._codegen_params)
-        return f"def {self.function_name}(*, {args}):"
 
     # --- python_script (notebook) nodes -------------------------------------------------
 
@@ -431,6 +408,10 @@ class FlowGraphToProjectConverter(FlowGraphToFlowFrameConverter):
             )
             column_bindings = []
 
+        # An unbound child parameter runs with its empty default in the flow; run() requires it.
+        bound = {b.parameter_name for b in constant_bindings + column_bindings}
+        call_kwargs.extend(f"{name}=''" for name in info["required"] if name not in bound)
+
         append_metadata = settings.iteration_mode == "iterate" and settings.append_run_metadata
         metadata_bindings = constant_bindings + column_bindings if append_metadata else []
         node_label = resolved.name.splitlines()[0]
@@ -590,6 +571,11 @@ class FlowGraphToProjectConverter(FlowGraphToFlowFrameConverter):
         self._subflow_module_info[path_key] = {
             "input_args": dict(child._input_args),
             "params": {p.name: p for p in child._codegen_params},
+            "required": [
+                p.name
+                for p in child._codegen_params
+                if is_numeric_without_default(p) and p.name in child._referenced_param_names()
+            ],
         }
         return module_stem
 
@@ -834,7 +820,7 @@ class SubflowModuleConverter(FlowGraphToProjectConverter):
 
     def _function_def_line(self) -> str:
         input_args = [f"{arg}: ff.FlowFrame | None = None" for arg in self._input_args.values()]
-        param_args = [_param_arg(p) for p in self._codegen_params]
+        param_args = self._param_args()
         if param_args:
             signature = ", ".join([*input_args, "*", *param_args])
         else:

@@ -258,6 +258,7 @@ class NativeHandlersMixin(ConverterMixinBase):
             if self._gate_condition_expr(gate, parameters, names) is None:
                 return self._refuse(settings.node_id, "gate", self._gate_refusal_reason(gate, parameters, names))
             param = parameters[gate.parameter]
+            self._gate_param_names.add(param.name)
             declaration = [data, json.dumps(param.name), param.name]
             if param.type != "string":
                 declaration.append(f"type={json.dumps(param.type)}")
