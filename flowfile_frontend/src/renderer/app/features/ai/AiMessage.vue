@@ -13,6 +13,7 @@ import { computed } from "vue";
 import { useRouter } from "vue-router";
 
 import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
 import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
@@ -24,6 +25,7 @@ import {
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
+import NodeDesignHost from "./nodeDesigner/NodeDesignHost.vue";
 import {
   catalogFlows,
   catalogTables,
@@ -52,6 +54,7 @@ const emit = defineEmits<{
 const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
 const aiDashboardStore = useAiDashboardStore();
+const nodeDesign = useAiNodeDesignerStore();
 const router = useRouter();
 
 const isAssistant = computed(() => props.message.role === "assistant");
@@ -67,6 +70,11 @@ const askState = computed(() => {
   if (props.message.error) return "error";
   return props.message.pending && !askLine.value ? "waiting" : "done";
 });
+
+// A node-building reply whose card is still in memory; without one it reads as a plain reply.
+const nodeCard = computed(() =>
+  props.message.nodeDesign ? (nodeDesign.cards[props.message.id] ?? null) : null,
+);
 
 // Simple-build result: show an inline "Add to canvas" button while the diff is
 // pending; flip to a confirmation once applied.
@@ -163,6 +171,23 @@ const buildDashboard = (): void => {
   const query = tables.length > 0 ? { ai: "1", tables: tableIdsQuery(tables) } : { ai: "1" };
   void router.push({ name: "dashboard-new", query });
 };
+// The app's question whether to build a custom node, until it is answered.
+const canAnswerOffer = computed(
+  () =>
+    settled.value &&
+    props.message.nodeOffer !== undefined &&
+    !props.message.nodeOfferDone &&
+    !props.answering,
+);
+// The written answer follows the trail's end, so it is offered only while the question ends it.
+const canAnswerInChat = computed(() => canAnswerOffer.value && props.last === true);
+const buildNode = (): void => {
+  void aiStore.buildNodeFromOffer(props.message.id);
+};
+const answerInChat = (): void => {
+  void aiStore.answerNodeOfferInChat(props.message.id);
+};
+
 // Streaming caret only renders once content has started arriving; the
 // pre-content "thinking" state shows the dots animation instead.
 const showCaret = computed(
@@ -226,7 +251,7 @@ const timeTooltip = computed<string>(() => {
 <template>
   <div
     class="ai-message"
-    :class="{ 'is-user': isUser, 'is-assistant': isAssistant, 'is-answer': isAsk }"
+    :class="{ 'is-user': isUser, 'is-assistant': isAssistant, 'is-answer': isAsk || !!nodeCard }"
     :data-testid="isAsk ? 'chat-answer' : undefined"
   >
     <!-- Assistant header: gradient avatar + sentence-case "AI" label + timestamp.
@@ -262,6 +287,7 @@ const timeTooltip = computed<string>(() => {
         </p>
       </AiResultFrame>
     </template>
+    <NodeDesignHost v-else-if="nodeCard" :entry="nodeCard" />
     <component
       :is="isAssistant ? AiResultFrame : 'div'"
       v-else
@@ -364,6 +390,27 @@ const timeTooltip = computed<string>(() => {
         >
           <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
           <span>Build a dashboard with AI</span>
+        </button>
+      </div>
+      <div v-if="canAnswerOffer" class="ai-message__hand ai-message__hand--row">
+        <button
+          type="button"
+          class="ai-message__hand-btn"
+          title="Opens the Node Designer on a new node and builds it from your request"
+          data-testid="chat-build-node"
+          @click="buildNode"
+        >
+          <i class="fa-solid fa-puzzle-piece" aria-hidden="true"></i>
+          <span>Build this node</span>
+        </button>
+        <button
+          v-if="canAnswerInChat"
+          type="button"
+          class="ai-message__hand-btn"
+          data-testid="chat-node-answer"
+          @click="answerInChat"
+        >
+          <span>Answer in chat instead</span>
         </button>
       </div>
       <template v-if="catalogRows.length > 0 || flowRows.length > 0" #after>
@@ -592,6 +639,12 @@ const timeTooltip = computed<string>(() => {
 
 .ai-message__hand {
   margin-top: 8px;
+}
+
+.ai-message__hand--row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .ai-message__hand-btn {

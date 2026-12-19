@@ -215,6 +215,13 @@ function formatCell(value: unknown): string {
   overflow-y: auto;
 }
 
+/* Beside the test data the card scrolls, so the table shows whole. */
+@container nd-dock (min-width: 700px) {
+  .result-scroll {
+    max-height: none;
+  }
+}
+
 .result-table {
   border-collapse: collapse;
   width: 100%;

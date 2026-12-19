@@ -13,18 +13,33 @@ vi.mock("element-plus", () => ({
     warning: vi.fn(),
     info: vi.fn(),
   }),
-  ElMessageBox: { confirm: vi.fn() },
+  ElMessageBox: { confirm: vi.fn(), prompt: vi.fn() },
 }));
 
 vi.mock("../../api/nodeDesigner", () => ({
   SaveConflictError: class SaveConflictError extends Error {},
+  NodeNameTakenError: class NodeNameTakenError extends Error {
+    constructor(
+      public code: string,
+      public detail: unknown,
+      message: string,
+    ) {
+      super(message);
+    }
+  },
   getCustomNode: vi.fn(),
   previewCustomNode: vi.fn(),
   saveCustomNode: vi.fn(),
 }));
 
-import { getCustomNode, type GetCustomNodeResponse } from "../../api/nodeDesigner";
-import { duplicateNode, loadNodeForEdit } from "./loadSave";
+import { ElMessageBox } from "element-plus";
+import {
+  NodeNameTakenError,
+  getCustomNode,
+  saveCustomNode,
+  type GetCustomNodeResponse,
+} from "../../api/nodeDesigner";
+import { duplicateNode, loadNodeForEdit, saveNode } from "./loadSave";
 import { newDesignerState } from "./designerState";
 import {
   DRAFT_KEY_PREFIX,
@@ -122,4 +137,69 @@ it("changes draft identity only on successful file switches and duplication", as
   await duplicateNode("original.py");
   expect(store.draftId).not.toBe(opened);
   expect(store.isDirty).toBe(true);
+});
+
+describe("saveNode", () => {
+  const saved = (fileName: string) => ({
+    success: true,
+    file_name: fileName,
+    node: {} as never,
+    file_hash: "h",
+    load_error: null,
+  });
+
+  it("creates a new node's file only, never replacing one", async () => {
+    const store = useNodeDesignerStore();
+    store.designerState.node_name = "Clean codes";
+    vi.mocked(saveCustomNode).mockReset().mockResolvedValue(saved("clean_codes.py"));
+
+    await saveNode();
+
+    expect(vi.mocked(saveCustomNode).mock.calls[0][0]).toMatchObject({
+      file_name: "clean_codes.py",
+      create_only: true,
+    });
+  });
+
+  it("saves an opened file in place under its hash", async () => {
+    const store = useNodeDesignerStore();
+    store.designerState.node_name = "Clean codes";
+    store.markSaved("clean_codes.py", "abc");
+    vi.mocked(saveCustomNode).mockReset().mockResolvedValue(saved("clean_codes.py"));
+
+    await saveNode();
+
+    expect(vi.mocked(saveCustomNode).mock.calls[0][0]).toMatchObject({
+      expected_hash: "abc",
+      create_only: false,
+    });
+  });
+
+  it("asks for another name when the name is taken, and never offers to overwrite", async () => {
+    const store = useNodeDesignerStore();
+    store.designerState.node_name = "Trim text";
+    vi.mocked(saveCustomNode)
+      .mockReset()
+      .mockRejectedValueOnce(
+        new NodeNameTakenError(
+          "NODE_FILE_EXISTS",
+          {},
+          "A node file named trim_text.py exists already.",
+        ),
+      )
+      .mockResolvedValueOnce(saved("clean_codes.py"));
+    vi.mocked(ElMessageBox.prompt).mockResolvedValue({
+      value: "Clean codes",
+      action: "confirm",
+    } as never);
+
+    expect(await saveNode()).toBe(true);
+
+    expect(ElMessageBox.confirm).not.toHaveBeenCalled();
+    expect(store.designerState.node_name).toBe("Clean codes");
+    expect(vi.mocked(saveCustomNode).mock.calls[1][0]).toMatchObject({
+      file_name: "clean_codes.py",
+      create_only: true,
+    });
+  });
 });

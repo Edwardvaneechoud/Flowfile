@@ -175,3 +175,76 @@ class TestAuthedHappyPath:
         response = authed_client.get("/user_defined_components/list-icons")
         assert response.status_code == 200
         assert isinstance(response.json(), list)
+
+
+class TestSaveConflictCodes:
+    """A new node is created, never written over a file; each 409 says which kind of conflict it is."""
+
+    @pytest.fixture
+    def stems(self):
+        made: list[str] = []
+
+        def new_stem() -> str:
+            stem = f"save_code_node_{uuid.uuid4().hex[:8]}"
+            made.append(stem)
+            return stem
+
+        yield new_stem
+        for stem in made:
+            file_path = storage.user_defined_nodes_directory / f"{stem}.py"
+            if file_path.exists():
+                authed_client.delete(f"/user_defined_components/delete-custom-node/{stem}.py")
+            if file_path.exists():
+                file_path.unlink()
+
+    def _save(self, stem: str, node_name: str, **extra):
+        body = {"file_name": stem, "mode": "code", "code": VALID_NODE_CODE.format(node_name=node_name), **extra}
+        return authed_client.post("/user_defined_components/save-custom-node", json=body)
+
+    def test_create_only_refuses_an_existing_file_and_leaves_it_byte_identical(self, stems):
+        stem = stems()
+        name = f"Original {stem}"
+        assert self._save(stem, name).status_code == 200
+        path = storage.user_defined_nodes_directory / f"{stem}.py"
+        before = path.read_bytes()
+
+        response = self._save(stem, f"Other {stem}", create_only=True)
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["error_code"] == "NODE_FILE_EXISTS"
+        assert path.read_bytes() == before
+
+    def test_create_only_writes_a_new_file(self, stems):
+        stem = stems()
+        response = self._save(stem, f"Fresh {stem}", create_only=True)
+        assert response.status_code == 200
+        assert response.json()["load_error"] is None
+
+    def test_a_key_another_file_provides_is_refused(self, stems):
+        first, second = stems(), stems()
+        name = f"Shared {first}"
+        assert self._save(first, name).status_code == 200
+
+        response = self._save(second, name, create_only=True)
+
+        detail = response.json()["detail"]
+        assert response.status_code == 409
+        assert detail["error_code"] == "NODE_KEY_TAKEN"
+        assert detail["file_name"] == f"{first}.py"
+        assert not (storage.user_defined_nodes_directory / f"{second}.py").exists()
+
+    def test_saving_a_file_again_under_its_own_key_is_allowed(self, stems):
+        stem = stems()
+        name = f"Same {stem}"
+        first = self._save(stem, name)
+        response = self._save(stem, name, expected_hash=first.json()["file_hash"])
+        assert response.status_code == 200
+
+    def test_a_changed_file_says_so(self, stems):
+        stem = stems()
+        assert self._save(stem, f"Changed {stem}").status_code == 200
+
+        response = self._save(stem, f"Changed {stem}", expected_hash="0" * 64)
+
+        assert response.status_code == 409
+        assert response.json()["detail"]["error_code"] == "FILE_CHANGED"

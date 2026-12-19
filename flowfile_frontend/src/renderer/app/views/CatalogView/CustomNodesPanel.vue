@@ -7,8 +7,16 @@
           <span v-if="countLabel" class="panel-count">{{ countLabel }}</span>
         </h2>
         <div class="header-actions">
-          <el-button size="small" type="primary" @click="openDesigner()">
+          <el-button size="small" type="primary" data-testid="custom-nodes-new" @click="newNode">
             <i class="fa-solid fa-plus" /> New node
+          </el-button>
+          <el-button
+            v-if="!aiSettings.aiDisabled"
+            size="small"
+            data-testid="custom-nodes-build-ai"
+            @click="buildWithAi"
+          >
+            <i class="fa-solid fa-wand-magic-sparkles" /> Build with AI
           </el-button>
           <el-button size="small" @click="openManageFolders">
             <i class="fa-solid fa-folder-tree" /> Manage folders
@@ -43,7 +51,7 @@
       description="Build one in the Node Designer, or mount a folder that already contains custom-node .py files."
     >
       <template #actions>
-        <el-button size="small" type="primary" @click="openDesigner()">
+        <el-button size="small" type="primary" @click="newNode">
           <i class="fa-solid fa-plus" /> Open Node Designer
         </el-button>
         <el-button size="small" @click="openManageFolders">
@@ -75,7 +83,7 @@
           :node="node"
           :community="communityByFile[node.file_name] ?? null"
           :readiness="readinessFor(node)"
-          @open="openDesigner(node.file_name)"
+          @open="node.source === 'default' && openDesigner(node.file_name)"
         />
       </section>
     </div>
@@ -200,8 +208,11 @@ import type { KernelMatchBatchSummary } from "../../types";
 import { EmptyState } from "../../components/common";
 import FileBrowser from "../../components/common/FileBrowser/fileBrowser.vue";
 import CustomNodeRow from "./CustomNodeRow.vue";
+import { startNodeBuild } from "../../pages/nodeDesigner/startNode";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 
 const router = useRouter();
+const aiSettings = useAiSettingsStore();
 
 const nodes = ref<CatalogCustomNode[]>([]);
 const loading = ref(false);
@@ -295,12 +306,17 @@ async function rescan() {
   }
 }
 
-function openDesigner(fileName?: string) {
+function openDesigner(fileName: string) {
   // NodeDesigner.vue reads `openFile` and loads that node for editing.
-  router.push({
-    name: "nodeDesigner",
-    query: fileName ? { openFile: fileName } : {},
-  });
+  router.push({ name: "nodeDesigner", query: { openFile: fileName } });
+}
+
+function newNode() {
+  void startNodeBuild(null, { ai: false });
+}
+
+function buildWithAi() {
+  void startNodeBuild(null, { ai: true });
 }
 
 async function openManageFolders() {

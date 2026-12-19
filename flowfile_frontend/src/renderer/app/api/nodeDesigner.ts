@@ -34,6 +34,8 @@ export interface SaveCustomNodeBody {
   designer_state?: DesignerState | null;
   code?: string | null;
   expected_hash?: string | null;
+  /** Write a new file only; a file of that name already there is a 409 `NODE_FILE_EXISTS`. */
+  create_only?: boolean;
 }
 
 export interface SaveCustomNodeResponse {
@@ -108,6 +110,35 @@ export class SaveConflictError extends Error {
   }
 }
 
+/** The codes of a 409 that a different name resolves, as opposed to a file changed on disk. */
+export const NAME_CONFLICT_CODES = [
+  "NODE_FILE_EXISTS",
+  "NODE_KEY_TAKEN",
+  "BUILTIN_NODE_KEY_COLLISION",
+] as const;
+
+export class NodeNameTakenError extends Error {
+  constructor(
+    public readonly code: (typeof NAME_CONFLICT_CODES)[number],
+    public readonly detail: unknown,
+    message: string,
+  ) {
+    super(message);
+    this.name = "NodeNameTakenError";
+  }
+}
+
+/** The error a save's 409 stands for: a name another node or file holds, else a file changed on disk. */
+export function saveConflictOf(detail: unknown): NodeNameTakenError | SaveConflictError {
+  const info = (detail ?? {}) as { error_code?: unknown; error?: unknown };
+  const code = NAME_CONFLICT_CODES.find((c) => c === info.error_code);
+  if (code) {
+    const message = typeof info.error === "string" ? info.error : "That name is taken.";
+    return new NodeNameTakenError(code, detail, message);
+  }
+  return new SaveConflictError(detail);
+}
+
 export async function listCustomNodes(): Promise<CustomNodeInfoResponse[]> {
   const response = await axios.get<CustomNodeInfoResponse[]>(`${BASE}/list-custom-nodes`);
   return response.data;
@@ -127,7 +158,8 @@ export async function saveCustomNode(body: SaveCustomNodeBody): Promise<SaveCust
   } catch (err) {
     const axiosErr = err as AxiosError;
     if (axiosErr.response?.status === 409) {
-      throw new SaveConflictError(axiosErr.response.data);
+      const data = axiosErr.response.data as { detail?: unknown } | undefined;
+      throw saveConflictOf(data?.detail ?? data);
     }
     throw err;
   }

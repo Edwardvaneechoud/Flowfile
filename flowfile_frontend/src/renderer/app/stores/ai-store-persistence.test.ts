@@ -221,6 +221,32 @@ describe("loadPersistedAiState", () => {
     expect(loadPersistedAiState(storage).messages[0].dashboardReply).toBe(true);
   });
 
+  it("keeps the offer to build a custom node and its answer, and no node reply's card mark", () => {
+    const storage = makeStorage();
+    const offer: ChatMessage = {
+      id: 3,
+      createdAt: 3,
+      role: "assistant",
+      content: "This sounds like a new custom node. Do you want to build it?",
+      nodeOffer: "create a custom node that trims text",
+      nodeOfferDone: true,
+    };
+    const reply: ChatMessage = {
+      id: 4,
+      createdAt: 4,
+      role: "assistant",
+      content: "Adds a column picker.",
+      nodeDesign: true,
+    };
+    persistAiState({ messages: [offer, reply], agentModeAccepted: null }, storage);
+
+    const [keptOffer, keptReply] = loadPersistedAiState(storage).messages;
+    expect(keptOffer.nodeOffer).toBe("create a custom node that trims text");
+    expect(keptOffer.nodeOfferDone).toBe(true);
+    expect(keptReply.content).toBe("Adds a column picker.");
+    expect(keptReply.nodeDesign).toBeUndefined();
+  });
+
   it("keeps what became of a run's change, its answer's step and whether it was taken back", () => {
     const storage = makeStorage();
     const ending = (id: number, marks: Partial<ChatMessage>): ChatMessage => ({

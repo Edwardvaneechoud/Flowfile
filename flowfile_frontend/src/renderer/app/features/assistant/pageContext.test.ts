@@ -7,7 +7,7 @@ vi.mock("../../api/catalog.api", () => ({
 }));
 
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
-import { pageContext, type PageState } from "./pageContext";
+import { chipKind, pageContext, type PageState } from "./pageContext";
 
 const page = (state: Partial<PageState>): PageState => ({
   routeName: null,
@@ -62,5 +62,29 @@ describe("the assistant dock's page context", () => {
     expect(applyChecks(items, checks, new Set()).chips).toEqual([
       { kind: "ref", key: TABLE, label: "orders", refKind: "table", id: "12" },
     ]);
+  });
+
+  it("takes the Node Designer's draft as the node chip, keyed by its draft, none for code only", () => {
+    const node = { draftId: 3, name: "Trim text", status: "Unsaved" as const };
+    const [chip] = pageContext(page({ routeName: "nodeDesigner", node }));
+    expect(chip).toEqual({
+      kind: "customNode",
+      key: "customNode:3",
+      label: "Trim text",
+      draftId: 3,
+      status: "Unsaved",
+    });
+    expect(chipKind(chip)).toBe("custom_node");
+    expect(
+      pageContext(page({ routeName: "nodeDesigner", node: { ...node, draftId: 4, name: " " } })),
+    ).toEqual([expect.objectContaining({ key: "customNode:4", label: "New node" })]);
+    expect(pageContext(page({ routeName: "nodeDesigner", node: null }))).toEqual([]);
+    // the chip is the designer's only: another page takes none
+    expect(pageContext(page({ routeName: "home", node }))).toEqual([]);
+    // a removed chip stays removed for that draft only
+    const removed = new Set(["customNode:3"]);
+    expect(applyChecks([chip], new Map(), removed).chips).toEqual([]);
+    const next = pageContext(page({ routeName: "nodeDesigner", node: { ...node, draftId: 5 } }));
+    expect(applyChecks(next, new Map(), removed).chips).toHaveLength(1);
   });
 });

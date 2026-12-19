@@ -76,7 +76,13 @@
           </template>
 
           <template #component-chrome="{ sectionKey, componentKey }">
-            <div class="control-chrome" :class="{ selected: isSelected(sectionKey, componentKey) }">
+            <div
+              class="control-chrome"
+              :class="{
+                selected: isSelected(sectionKey, componentKey),
+                'ai-changed': aiChanged(sectionKey, componentKey),
+              }"
+            >
               <div class="control-chrome-actions">
                 <span
                   class="chrome-btn chrome-grip"
@@ -161,6 +167,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
+import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
 import type { ComponentType } from "../designerState";
 import { useDryRunTest } from "../composables/useDryRunTest";
 import CustomNodeForm from "../../../components/nodes/node-types/elements/customNode/CustomNodeForm.vue";
@@ -206,6 +213,17 @@ function componentIndex(sectionKey: string, componentKey: string): number {
   const sIdx = sectionIndex(sectionKey);
   if (sIdx < 0) return -1;
   return store.sections[sIdx].components.findIndex((c) => c.name === componentKey);
+}
+
+const nodeDesign = useAiNodeDesignerStore();
+
+/** A control an applied AI change added or changed, marked for a moment. */
+function aiChanged(sectionKey: string, componentKey: string): boolean {
+  return Boolean(
+    nodeDesign.highlight?.controls.some(
+      (c) => c.section === sectionKey && c.control === componentKey,
+    ),
+  );
 }
 
 function isSelected(sectionKey: string, componentKey: string): boolean {
@@ -474,6 +492,11 @@ function onPreviewUpdate(value: Record<string, Record<string, unknown>>) {
   transition:
     border-color var(--transition-fast, 0.1s),
     background-color var(--transition-fast, 0.1s);
+}
+
+.control-chrome.ai-changed {
+  border-color: var(--color-success, #16a34a);
+  background: color-mix(in srgb, var(--color-success, #16a34a) 10%, transparent);
 }
 
 .control-chrome.selected {

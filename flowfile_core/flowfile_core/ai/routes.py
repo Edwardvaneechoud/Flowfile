@@ -32,6 +32,7 @@ from flowfile_core.ai.intent_router_routes import router as intent_router
 from flowfile_core.ai.lineage_routes import router as lineage_router
 from flowfile_core.ai.local_model_routes import router as local_model_router
 from flowfile_core.ai.node_codegen_routes import router as node_codegen_router
+from flowfile_core.ai.node_designer_routes import router as node_designer_router
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.run_failure_routes import router as run_failure_router
 from flowfile_core.ai.semantic_routes import router as semantic_router
@@ -57,6 +58,7 @@ _places.include_router(intent_router)
 _places.include_router(local_model_router)
 _places.include_router(generate_router)
 _places.include_router(node_codegen_router)
+_places.include_router(node_designer_router)
 _places.include_router(chart_router)
 _places.include_router(dashboard_router)
 _places.include_router(semantic_router)

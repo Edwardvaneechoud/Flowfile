@@ -65,6 +65,7 @@ class SaveCustomNodeRequest(BaseModel):
 
     ``mode`` defaults to ``"code"`` so the legacy ``{file_name, code}`` body keeps
     working. In designer mode the source is regenerated from ``designer_state``.
+    ``create_only`` writes a new file and never replaces one (a new node or a copy).
     """
 
     file_name: str
@@ -72,6 +73,7 @@ class SaveCustomNodeRequest(BaseModel):
     designer_state: DesignerState | None = None
     code: str | None = None
     expected_hash: str | None = None
+    create_only: bool = False
 
 
 class PreviewCustomNodeRequest(BaseModel):
@@ -285,6 +287,43 @@ def _reject_builtin_key_collision(source: str) -> None:
         )
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    return a.resolve() == b.resolve()
+
+
+def _reject_taken_key(source: str, file_path: Path) -> None:
+    """Refuse a save whose node key another registered file already provides, a mounted one included.
+
+    A file keeping the key it already has is left alone, so existing clashes still save; only a new key is checked.
+    """
+    node_name = extract_manifest(source).node_name
+    if not node_name:
+        return
+    node_key = compute_node_key(node_name)
+    current = registry.get_by_file(file_path.name) if file_path.exists() else None
+    if current is not None and current.node_key == node_key:
+        return
+    holder = next(
+        (
+            e
+            for e in registry.all(include_broken=False)
+            if e.node_key == node_key and not _same_file(e.file_path, file_path)
+        ),
+        None,
+    )
+    if holder is None:
+        return
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "error_code": "NODE_KEY_TAKEN",
+            "error": f"Another node is already called '{node_name}' ({holder.file_name}). Choose another name.",
+            "node_key": node_key,
+            "file_name": holder.file_name,
+        },
+    )
+
+
 @router.post("/save-custom-node", summary="Save a custom node definition")
 def save_custom_node(request: SaveCustomNodeRequest, current_user=Depends(require_admin)):
     """Write a custom node .py file and hot-register it (AST-only — no exec at save).
@@ -294,8 +333,13 @@ def save_custom_node(request: SaveCustomNodeRequest, current_user=Depends(requir
     Designer mode regenerates canonical source from the DesignerState; code mode
     writes the supplied source verbatim. A file that saves but fails AST validation
     is still a success — ``load_error`` carries the broken state. Import-time
-    failures surface at first placement or via the Test tab (worker dry-run). When
-    ``expected_hash`` is set and no longer matches the on-disk file, responds 409.
+    failures surface at first placement or via the Test tab (worker dry-run).
+
+    409s carry an ``error_code``: ``FILE_CHANGED`` when ``expected_hash`` no longer
+    matches the file on disk, ``NODE_FILE_EXISTS`` when ``create_only`` meets a file
+    of that name (the file is created exclusively, so two creates never both win),
+    ``NODE_KEY_TAKEN`` when another registered file provides the node's key and
+    ``BUILTIN_NODE_KEY_COLLISION`` when a built-in does.
     """
     safe_name = _safe_file_name(request.file_name)
     source = _render_save_source(request)
@@ -303,6 +347,7 @@ def save_custom_node(request: SaveCustomNodeRequest, current_user=Depends(requir
 
     nodes_dir = storage.user_defined_nodes_directory
     file_path = nodes_dir / safe_name
+    _reject_taken_key(source, file_path)
 
     if request.expected_hash is not None and file_path.exists():
         current_hash = hashlib.sha256(file_path.read_bytes()).hexdigest()
@@ -310,14 +355,28 @@ def save_custom_node(request: SaveCustomNodeRequest, current_user=Depends(requir
             raise HTTPException(
                 status_code=409,
                 detail={
+                    "error_code": "FILE_CHANGED",
                     "error": "The node file changed on disk since it was opened.",
                     "current_hash": current_hash,
                 },
             )
 
     try:
-        file_path.write_text(source, encoding="utf-8", newline="\n")
+        if request.create_only:
+            with open(file_path, "x", encoding="utf-8", newline="\n") as handle:
+                handle.write(source)
+        else:
+            file_path.write_text(source, encoding="utf-8", newline="\n")
         logger.info("Saved custom node to %s", file_path)
+    except FileExistsError as e:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error_code": "NODE_FILE_EXISTS",
+                "error": f"A node file named {safe_name} exists already. Choose another name.",
+                "file_name": safe_name,
+            },
+        ) from e
     except Exception as e:
         logger.error("Failed to save custom node: %s", e)
         raise HTTPException(status_code=500, detail=f"Failed to save file: {str(e)}") from e

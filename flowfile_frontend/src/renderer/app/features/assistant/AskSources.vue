@@ -86,6 +86,7 @@ const accept = ASK_SUFFIXES.join(",");
 
 // The flow chip stands for its tables too; "Any table" shows once it is removed.
 const FLOW_CHIP_TITLE = "Data questions use the selected step or the final output of this flow";
+const NODE_CHIP_TITLE = "Messages build this node. Remove it to chat about anything else.";
 
 const pickFile = (): void => fileInput.value?.click();
 
@@ -116,8 +117,15 @@ defineExpose({ addFiles });
       v-for="chip in chips"
       :key="chip.key"
       :label="chip.label"
-      :title="chip.kind === 'flow' ? FLOW_CHIP_TITLE : undefined"
-      :icon="iconOf(chipKind(chip))"
+      :title="
+        chip.kind === 'flow'
+          ? FLOW_CHIP_TITLE
+          : chip.kind === 'customNode'
+            ? NODE_CHIP_TITLE
+            : undefined
+      "
+      :icon="chip.kind === 'customNode' ? 'fa-puzzle-piece' : iconOf(chipKind(chip))"
+      :mark="chip.kind === 'customNode' ? chip.status : null"
       data-testid="assistant-chip"
       @remove="emit('remove-chip', chip.key)"
     />

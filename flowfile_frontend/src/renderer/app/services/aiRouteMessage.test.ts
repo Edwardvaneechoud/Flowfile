@@ -71,4 +71,16 @@ describe("the router's answer", () => {
     const chat = await answered({ ...route, verdict: "chat", kind: "chat" });
     expect([build.follow, ask.follow, chat.follow]).toEqual([true, true, false]);
   });
+
+  it("reads follow beside node as a yes to the app's question, never as a follow", async () => {
+    const route = { verdict: "chat", confidence: 0.9, reason: "-", latency_ms: 3 };
+    const yes = await answered({ ...route, kind: "node", node: true, follow: true });
+    const request = await answered({ ...route, kind: "node", node: true });
+    const chat = await answered({ ...route, kind: "chat", follow: true });
+    expect([yes, request, chat].map((r) => [r.node, r.confirmsNode, r.follow])).toEqual([
+      [true, true, false],
+      [true, false, false],
+      [false, false, false],
+    ]);
+  });
 });

@@ -13,6 +13,8 @@ import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
+import { useNodeDesignerStore } from "../../stores/node-designer-store";
 import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
@@ -28,6 +30,7 @@ import { chatTimeline, type TimelineItem } from "./chatTimeline";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
 import AiResultFrame from "./frame/AiResultFrame.vue";
 import { useMentionAutocomplete } from "./useMentionAutocomplete";
+import { promptPlaceholder } from "./nodeDesigner/nodeDesign";
 
 const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
@@ -39,6 +42,12 @@ const drawerStore = useDrawerStore();
 const editorStore = useEditorStore();
 const route = useRoute();
 const router = useRouter();
+const nodeDesign = useAiNodeDesignerStore();
+const nodeDesigner = useNodeDesignerStore();
+
+// The Node Designer's node chip: while it is in the row, every message builds that node.
+const nodeChip = computed(() => aiStore.pageContext.find((c) => c.kind === "customNode") ?? null);
+const nodeBusy = computed(() => nodeChip.value !== null && nodeDesign.busy);
 
 type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
@@ -142,15 +151,20 @@ const stageReadableLabel = computed<string>(
 // A file still uploading is not yet among the sources, so Send waits for it.
 const uploading = computed(() => askStore.uploading > 0);
 
-const canSend = computed(
-  () =>
-    !aiStore.isStreaming &&
-    !isAgentRunning.value &&
-    !uploading.value &&
-    !currentMode.value.disabled &&
-    aiSettings.hasConfiguredProvider &&
-    composerText.value.trim().length > 0 &&
-    aiSettings.selectedProvider !== null,
+const canSend = computed(() =>
+  nodeChip.value !== null
+    ? !nodeDesign.busy &&
+      !aiStore.isStreaming &&
+      !isAgentRunning.value &&
+      aiSettings.hasConfiguredProvider &&
+      composerText.value.trim().length > 0
+    : !aiStore.isStreaming &&
+      !isAgentRunning.value &&
+      !uploading.value &&
+      !currentMode.value.disabled &&
+      aiSettings.hasConfiguredProvider &&
+      composerText.value.trim().length > 0 &&
+      aiSettings.selectedProvider !== null,
 );
 
 // Whether the trail follows its end; scrolling up to read lets go, scrolling back down picks it up.
@@ -267,6 +281,26 @@ watch(
   () => scrollToBottom(),
 );
 
+// A node card grows when its reply lands or it is applied, which changes no message's content.
+watch(
+  () =>
+    Object.values(nodeDesign.cards)
+      .map((c) => `${c.id}:${c.state}:${c.applied}:${c.undone}:${c.inert}`)
+      .join(","),
+  () => scrollToBottom(),
+);
+
+// A request carried over to the Node Designer is answered there once the node chip is in the row.
+watch(
+  () => nodeChip.value?.key ?? null,
+  (key) => {
+    if (key === null) return;
+    const request = nodeDesign.take();
+    if (request) void nodeDesign.send(request, { shown: null });
+  },
+  { immediate: true },
+);
+
 // The proposed change sits under the trail, so the trail's last line stays in view above it.
 const diffStore = useAiDiffStore();
 watch(
@@ -381,6 +415,12 @@ const handleSend = async (): Promise<void> => {
 };
 
 const dispatchSend = async (text: string): Promise<void> => {
+  // On the Node Designer with the node chip in the row: no router, no mode.
+  if (nodeChip.value !== null) {
+    await nodeDesign.send(text);
+    return;
+  }
+
   // Simple build is a universal mode (local or cloud): generate a whole flow
   // in one response, surfaced with an inline "Add to canvas" button.
   if (aiStore.mode === "simple") {
@@ -453,6 +493,10 @@ const dispatchSend = async (text: string): Promise<void> => {
 };
 
 const handleAbort = (): void => {
+  if (nodeBusy.value) {
+    nodeDesign.cancel();
+    return;
+  }
   restoreDraft();
   if (agentStore.status === "running" || agentStore.status === "paused_drift") {
     void agentStore.abort();
@@ -552,9 +596,17 @@ const currentMode = computed(
   () => modes.value.find((m) => m.value === aiStore.mode) ?? modes.value[0],
 );
 const appliesLive = computed(
-  () => aiStore.mode === "agent" && liveBuild.value && !currentMode.value.disabled,
+  () =>
+    nodeChip.value === null &&
+    aiStore.mode === "agent" &&
+    liveBuild.value &&
+    !currentMode.value.disabled,
 );
 const placeholder = computed(() => {
+  if (nodeChip.value !== null) {
+    const controls = nodeDesigner.sections.reduce((n, s) => n + s.components.length, 0);
+    return promptPlaceholder(nodeDesigner.sourceFile, controls);
+  }
   if (currentMode.value.disabled) return "Open a flow or switch modes…";
   if (aiStore.mode === "simple") return "Describe a flow to generate…";
   if (aiStore.mode === "agent") return "Describe a change to this flow…";
@@ -627,7 +679,7 @@ const SUGGESTIONS = {
 } as const;
 
 const suggestionChips = computed<readonly string[]>(() => {
-  if (currentMode.value.disabled) return [];
+  if (nodeChip.value !== null || currentMode.value.disabled) return [];
   if (aiStore.mode === "simple")
     return ["Build a flow that reads a CSV and removes duplicate rows"];
   if (aiStore.mode === "agent") return SUGGESTIONS.flow.slice(1);
@@ -786,7 +838,7 @@ const handleComposerInput = (): void => {
 };
 
 const kbdHint = computed<string>(() => {
-  if (aiStore.isStreaming || isAgentRunning.value) return "";
+  if (aiStore.isStreaming || isAgentRunning.value || nodeBusy.value) return "";
   if (composerText.value.length > 0)
     return appliesLive.value ? "↵ applies live" : "↵ to send · ⇧↵ for newline";
   if (hasHistory.value) return appliesLive.value ? "↑ to recall" : "↑ to recall · ↵ to send";
@@ -1295,7 +1347,13 @@ const showStandaloneThinking = computed<boolean>(() => {
         >
           <AiAvatar size="lg" />
           <h3 class="ai-assistant__empty-heading">What can I help you with?</h3>
-          <p class="ai-assistant__empty-subtitle">{{ currentMode.hint }}</p>
+          <p class="ai-assistant__empty-subtitle">
+            {{
+              nodeChip
+                ? "Describe the node, or what to change. Each answer is checked and shown for review; nothing changes until you apply it, and nothing is saved until you press Save."
+                : currentMode.hint
+            }}
+          </p>
           <div class="ai-assistant__suggestions">
             <button
               v-for="chip in suggestionChips"
@@ -1313,7 +1371,7 @@ const showStandaloneThinking = computed<boolean>(() => {
             v-if="item.kind === 'message'"
             :message="item.data"
             :last="idx === timelineItems.length - 1"
-            :answering="aiStore.isStreaming || isAgentRunning"
+            :answering="aiStore.isStreaming || isAgentRunning || nodeBusy"
             @add-build="handleAddBuild"
             @hand-to-agent="handleHandToAgent"
             @hand-to-new-flow="handleHandToNewFlow"
@@ -1361,7 +1419,11 @@ const showStandaloneThinking = computed<boolean>(() => {
     </div>
 
     <footer v-if="!isDisabledByFlag" class="ai-assistant__composer">
-      <slot name="context" :busy="aiStore.isStreaming || isAgentRunning" :profile="profile" />
+      <slot
+        name="context"
+        :busy="aiStore.isStreaming || isAgentRunning || nodeBusy"
+        :profile="profile"
+      />
       <div class="ai-assistant__textarea-wrapper">
         <textarea
           ref="composerTextarea"
@@ -1385,7 +1447,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         />
       </div>
       <div
-        v-if="appliesLive || currentMode.disabled"
+        v-if="!nodeChip && (appliesLive || currentMode.disabled)"
         role="status"
         class="ai-assistant__mode-notice"
       >
@@ -1393,6 +1455,7 @@ const showStandaloneThinking = computed<boolean>(() => {
       </div>
       <div class="ai-assistant__actions">
         <select
+          v-if="!nodeChip"
           class="ai-assistant__mode-select"
           aria-label="Assistant mode"
           :value="aiStore.mode"
@@ -1420,7 +1483,7 @@ const showStandaloneThinking = computed<boolean>(() => {
           {{ kbdHint }}
         </span>
         <button
-          v-if="aiStore.isStreaming || isAgentRunning"
+          v-if="aiStore.isStreaming || isAgentRunning || nodeBusy"
           type="button"
           class="ai-assistant__btn ai-assistant__btn--danger"
           @click="handleAbort"
@@ -1435,7 +1498,15 @@ const showStandaloneThinking = computed<boolean>(() => {
           :title="uploading ? 'Waiting for the file to upload' : undefined"
           @click="handleSend"
         >
-          {{ appliesLive ? "Apply live" : aiStore.mode === "simple" ? "Build" : "Send" }}
+          {{
+            nodeChip
+              ? "Send"
+              : appliesLive
+                ? "Apply live"
+                : aiStore.mode === "simple"
+                  ? "Build"
+                  : "Send"
+          }}
         </button>
       </div>
     </footer>
