@@ -1,8 +1,6 @@
 /**
- * What a pop-out window remembers between openings, kept by the renderer in localStorage per kind:
- * its size and, on desktop, its place (logical pixels). The desktop shell's window-state plugin
- * leaves pop-outs alone, so this is the only memory they have. Only the kinds in
- * `REMEMBERING_KINDS` keep a size and place; the others open at their default.
+ * A pop-out's size and, on desktop, place between openings, per kind in localStorage (logical
+ * pixels); only `REMEMBERING_KINDS` keep it. The shell's window-state plugin leaves pop-outs alone.
  */
 
 import { scopedKey } from "../config/basePath";

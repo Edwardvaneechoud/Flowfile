@@ -177,8 +177,7 @@ const normaliseStatus = (raw: unknown): AgentStoreStatus => {
   return raw as AgentStoreStatus;
 };
 
-/** The agent's state that only a running session keeps: the staged state machine, the surface a
- * follow-up must match and the agent_live layout prompt. */
+/** Kept only by a running session: the staged state machine, follow-up surface, layout prompt. */
 export interface AgentLiveState {
   stage: AgentStage;
   pickedOpKind: AgentOpKind | null;
@@ -232,11 +231,7 @@ const readAgentLive = (raw: Record<string, unknown>): AgentLiveState | null => {
   };
 };
 
-/**
- * The agent's state as written to sessionStorage (`stored`: what `persistAgentState` writes) or
- * handed to another window (`live`: also `AgentLiveState`). Events are capped at
- * `MAX_PERSISTED_AGENT_EVENTS`.
- */
+/** Agent state for sessionStorage (`stored`) or another window (`live`, adds `AgentLiveState`). */
 export const serializeAgentState = (
   state: AgentState,
   variant: StateVariant = "stored",
@@ -262,12 +257,8 @@ export const serializeAgentState = (
   };
 };
 
-/**
- * Reads an agent state as `serializeAgentState` wrote it; `variant` must be the one it was written
- * with. Lenient by default (storage): a malformed event is dropped and a malformed field reads as
- * unset. `strict` refuses the whole value (null) when any part is malformed. A `running` status
- * always comes back `idle`: its stream does not travel.
- */
+/** Reads `serializeAgentState` output of the same `variant`: lenient drops bad parts, `strict`
+ * refuses all (null). A `running` status comes back `idle`, since its stream does not travel. */
 export const parseAgentState = (
   raw: unknown,
   { variant = "stored", strict = false }: StateParseOptions = {},

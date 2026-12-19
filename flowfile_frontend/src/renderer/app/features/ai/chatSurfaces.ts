@@ -107,12 +107,7 @@ export function createChatSurfaces({
     action: InlineActionType,
     nodeName?: string,
   ): Promise<void> => {
-    // Inline ✨ menu entry point. The wire-level user message is composed
-    // by the backend via ``render_prompt_context`` (surface="explain") +
-    // the ``## Action`` block; the chat-visible synthetic turn is purely
-    // cosmetic. ``add_description`` action additionally writes the
-    // generated text back to the node's description field through the
-    // assistant host — handled in the ``onSuccess`` post-stream hook.
+    // Core composes the wire message; `add_description` writes the reply to the node on success.
     const headline = nodeName ? `\`${nodeName}\`` : `node ${nodeId}`;
     const userVisibleText = inlineActionUserPrompt(action, headline);
 

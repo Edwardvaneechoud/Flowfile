@@ -1,6 +1,4 @@
-//! The size and place of a pop-out window as the renderer asks for it: the renderer owns each
-//! kind's default size and what it remembers of a window, the shell only checks the numbers and
-//! keeps a remembered place that no monitor shows any more from opening the window off screen.
+//! Checks the size and place the renderer asks for a pop-out window, so none opens off screen.
 //! All values are logical pixels.
 
 use serde::Deserialize;
@@ -60,8 +58,8 @@ fn coordinate(value: Option<f64>) -> Option<f64> {
     value.filter(|v| v.is_finite() && v.abs() <= FARTHEST)
 }
 
-/// Today's sizes for whatever is missing or not a finite number, every size within sane bounds,
-/// the size never below the minimum, and a place only when both coordinates are usable.
+/// Defaults for missing or non-finite values, sizes clamped and never below the minimum, and a
+/// place only when both coordinates are usable.
 pub fn sanitize(request: &GeometryRequest) -> Geometry {
     let min_width = size_or(request.min_width, DEFAULT_MIN_WIDTH);
     let min_height = size_or(request.min_height, DEFAULT_MIN_HEIGHT);
@@ -77,8 +75,7 @@ pub fn sanitize(request: &GeometryRequest) -> Geometry {
     }
 }
 
-/// True when one monitor shows enough of the window to find it: its title bar on that monitor
-/// and at least a strip of its width.
+/// True when one monitor shows the window's title bar and at least a strip of its width.
 pub fn is_visible(window: Rect, monitors: &[Rect]) -> bool {
     monitors.iter().any(|monitor| {
         let left = window.x.max(monitor.x);
@@ -97,9 +94,8 @@ pub struct Monitor {
     pub scale: f64,
 }
 
-/// Whether a remembered place may be given back: the window would be found on a monitor, and a
-/// logical position means one place, which holds where the logical space is global (macOS) or every
-/// monitor shares one scale factor; elsewhere the OS places the window.
+/// Whether a remembered place may be restored: it is visible, and a logical position is unambiguous
+/// (a global logical space, as on macOS, or one scale factor on every monitor).
 pub fn may_restore(window: Rect, monitors: &[Monitor], logical_space_is_global: bool) -> bool {
     let one_scale = monitors
         .windows(2)

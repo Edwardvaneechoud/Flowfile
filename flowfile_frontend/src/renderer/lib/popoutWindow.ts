@@ -1,9 +1,6 @@
 /**
- * Pop-out windows: one flow's notebook, data preview or logs in its own window
- * (`#/notebook?flow=<id>`, `#/popout/<kind>?flow=<id>`), or the app's one AI assistant window
- * (`#/popout/ai`, a flowless kind), opened as a second browser window or a native desktop window.
- * Pure and dependency-free, so `desktop.ts`, the client id (read at module load) and the views can
- * share them without pulling in the stores.
+ * Pop-out window kinds, routes and messages, pure and dependency-free so `desktop.ts`, the client
+ * id and the views can share them without pulling in the stores.
  */
 
 import { scopedKey } from "../config/basePath";
@@ -77,10 +74,7 @@ export const isPopoutHash = (hash: string): boolean =>
 export const popoutWindowName = (kind: PopoutKind, flowId: number): string =>
   scopedKey(isFlowlessKind(kind) ? `flowfile-${kind}` : `flowfile-${kind}-${flowId}`);
 
-/**
- * The route hash of a flow's window of one kind (`#/notebook?flow=4`), or of a flowless kind's
- * window (`#/popout/ai`, no `flow`): what the desktop shell opens the window on.
- */
+/** The window's route hash: `#/notebook?flow=4`, or `#/popout/ai` for a flowless kind. */
 export const popoutWindowHash = (
   kind: PopoutKind,
   flowId: number,

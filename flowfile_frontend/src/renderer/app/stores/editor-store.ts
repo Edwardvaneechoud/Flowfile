@@ -353,7 +353,7 @@ export const useEditorStore = defineStore("editor", {
     },
 
     // ========== AI Assistant Dock (AppLayout) ==========
-    /** The one gate of the dock: while the assistant has its own window, showing it focuses that window. */
+    /** The dock's one gate: while the assistant has its own window, this focuses that window. */
     openAiDrawer() {
       if (this.focusAiWindowIfOut()) return;
       this.isAiOpen = true;

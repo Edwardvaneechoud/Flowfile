@@ -31,10 +31,8 @@ export const exportAssistantState = (): AssistantStateBlob => ({
 });
 
 /**
- * Takes another window's `exportAssistantState()` in place of this window's. Every part is checked
- * before any is applied, so a blob of another version or with any malformed part changes nothing
- * (false). The diff goes first so the agent leaves it staged, and the chat last so its banner meets
- * its run and its cards read the tasks just taken.
+ * Takes another window's `exportAssistantState()`; one invalid part rejects it all (false). The
+ * diff goes first so the agent leaves it staged, the chat last so it meets its runs and tasks.
  */
 export const importAssistantState = (value: unknown): boolean => {
   if (typeof value !== "object" || value === null) return false;

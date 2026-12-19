@@ -1,7 +1,4 @@
-/**
- * The main window's assistant stores as its bridge works them while the assistant has its own window:
- * parked and mirroring that window, then taken back when it docks back, goes away or the session ends.
- */
+// Main-window assistant stores while the AI window is out: parked, mirroring, then taken back.
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import { useAiStore, type ChatMessage } from "../../../stores/ai-store";
 import { loadPersistedAiState, persistAiState } from "../../../stores/ai-store-persistence";
@@ -40,9 +37,8 @@ export interface MainAssistant {
 }
 
 /**
- * A trail whose response died with the window, as a stopped reply reads: an assistant reply with no
- * text says `REPLY_CANCELLED`, and a person's message the reply of which was never kept gets one that
- * says it. A card or a reply with text stays as it is.
+ * Marks a reply that died with the window as stopped: an empty reply says `REPLY_CANCELLED` and a
+ * message whose reply was never kept gets one. Cards and replies with text stay as they are.
  */
 export const stoppedTrail = (messages: ChatMessage[], now = Date.now()): ChatMessage[] => {
   const last = messages[messages.length - 1];
@@ -82,11 +78,8 @@ const keepStoppedReply = (): void => {
 };
 
 /**
- * Docked back (`final`): the AI window's last state, now written to this window's storage too, its
- * agent trail included. Gone without docking back: that last state, then only the chat's messages as
- * the AI window kept them in the shared storage, which are at least as new, with a reply or an agent
- * run that was in flight marked stopped (an upload, a paste or a fix leaves no reply to mark). The AI
- * settings are read again either way.
+ * Docked back (`final`): the last state, written here too. Gone: that state, then the newer chat
+ * from shared storage, an in-flight reply or run marked stopped. AI settings are reread either way.
  */
 export const takeAssistantBack = ({ state, final, busy, discard }: TakeBack): void => {
   if (discard) return;

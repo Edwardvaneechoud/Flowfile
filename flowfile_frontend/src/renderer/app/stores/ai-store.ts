@@ -519,8 +519,7 @@ export const useAiStore = defineStore("ai", () => {
     if (await _readTaskOnce(taskId)) await _followAsk(taskId);
   };
 
-  /** Reads a restored trail's cards a few at a time; a task still running is then followed. Not in a
-   * parked window, whose trail mirrors one read elsewhere. */
+  /** Rereads a restored trail's cards a few at a time, following running tasks; not when parked. */
   const readTrailAgain = (list: ChatMessage[]): void => {
     if (isAssistantParked()) return;
     // a task that travelled ended needs no read
@@ -732,8 +731,7 @@ export const useAiStore = defineStore("ai", () => {
     if (parking) _save();
   });
 
-  // `mode` lives in sessionStorage, not the localStorage chat blob, so it gets its own writer;
-  // ``immediate: true`` writes the seeded value once at store init.
+  // `mode` lives in sessionStorage, not the chat blob; `immediate` writes the seed once at init.
   watch(mode, (value) => persistMode(value), { immediate: true });
 
   // `flush: "sync"` so each mutation is evaluated against the current
@@ -807,8 +805,7 @@ export const useAiStore = defineStore("ai", () => {
     agentModeAccepted.value = false;
   };
 
-  /** Replaces the chat as the store starts with `state`, ending its stream and card reads; sets the
-   * live state too when `state` carries it (a `live` export). */
+  /** Restarts the chat from `state`, ending stream and card reads; a `live` one sets live state. */
   const _replaceChat = (state: Partial<ChatState> & Pick<ChatState, "messages">): void => {
     session++;
     clearMessages();
@@ -839,8 +836,7 @@ export const useAiStore = defineStore("ai", () => {
   };
   onSessionEnd(_resetForSession);
 
-  /** The chat as plain JSON: what localStorage holds (`stored`) or, for another window, every field of
-   * its messages, the send mode and the live state (`live`). No stream travels. */
+  /** Chat JSON for storage (`stored`) or another window (`live`: all fields, mode, live state). */
   const exportState = (variant: StateVariant = "live"): ChatState => {
     const chat: ChatState = {
       messages: messages.value,

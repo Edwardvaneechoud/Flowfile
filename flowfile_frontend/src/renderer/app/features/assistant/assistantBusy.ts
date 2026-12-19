@@ -11,8 +11,7 @@ import { useAssistantPasteStore, type PastePhase } from "../../stores/assistant-
 export const MOVE_WHILE_BUSY = "Wait for the current response to finish before moving the window";
 
 export interface AssistantActivity {
-  /** The chat's own work: a reply streaming, the router asked, an ask's card waiting on its task, a
-   * draft flow being opened (`aiStore.isStreaming`). */
+  /** `aiStore.isStreaming`: a reply, the router, an ask card's task or a draft flow opening. */
   chatStreaming: boolean;
   agentStatus: AgentStoreStatus;
   /** A change being staged, accepted or rejected. */
@@ -23,8 +22,7 @@ export interface AssistantActivity {
   uploading: number;
 }
 
-/** True while a reply streams, an agent run runs or waits on drift, a chat ask waits, a change is
- * being accepted or rejected, a paste is staged, a fix runs or a file uploads. */
+/** True while any work in `a` is in flight. */
 export const isAssistantBusy = (a: AssistantActivity): boolean =>
   a.chatStreaming ||
   a.agentStatus === "running" ||
@@ -34,8 +32,7 @@ export const isAssistantBusy = (a: AssistantActivity): boolean =>
   a.fixPhases.some((phase) => phase === "explaining" || phase === "fixing") ||
   a.uploading > 0;
 
-/** What is in flight: a reply (or a chat ask), an agent run, or other work (a change being accepted,
- * a paste, a fix, an upload). */
+/** What is in flight: a reply or chat ask, an agent run, or other work. */
 export type BusyKind = "reply" | "agent" | "other";
 
 export const busyKindOf = (a: AssistantActivity): BusyKind | null => {

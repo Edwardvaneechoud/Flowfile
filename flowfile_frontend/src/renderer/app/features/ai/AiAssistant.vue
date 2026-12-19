@@ -49,8 +49,7 @@ const messageContainerRef = ref<HTMLElement | null>(null);
 // router's 503 "AI features are disabled" contract.
 const isDisabledByFlag = computed(() => aiSettings.aiDisabled);
 
-// `@`-mention autocomplete over the canvas's nodes (none before the Designer has shown a flow, when
-// only the bare kinds `@flow` and `@selection` are offered).
+// `@`-mentions of canvas nodes; before the Designer shows a flow only `@flow` and `@selection`.
 const mention = useMentionAutocomplete(composerTextarea, composerText, () =>
   aiStore.contextFlowId === null
     ? []

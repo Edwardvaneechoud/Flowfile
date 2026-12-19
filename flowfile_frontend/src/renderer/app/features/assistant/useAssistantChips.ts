@@ -1,13 +1,11 @@
-// The page in view as the sources row's chips, read from the assistant host's context; whichever
-// window holds the assistant uses it.
+// The page in view as the sources row's chips, from the host's context, whichever window holds it.
 import { computed, reactive, ref, watch } from "vue";
 import { useAiStore } from "../../stores/ai-store";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { assistantHost } from "./host";
 import { pageContext } from "./pageContext";
 
-/** The chips the chat reads, those dropped by their check, and the flow whose failed run the Fix card
- * offers to explain; references are checked while `open` says the assistant shows. */
+/** The chips the chat reads, those dropped, and the Fix card's flow; checked while `open`. */
 export function useAssistantChips(open: () => boolean) {
   const context = assistantHost().context;
   const aiStore = useAiStore();

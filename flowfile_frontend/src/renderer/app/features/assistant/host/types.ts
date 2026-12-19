@@ -1,5 +1,4 @@
-// The assistant host: what the window showing the app tells the assistant, and what it does for it.
-// Everything here is plain JSON, so another window can receive it.
+// What the app's window tells and does for the assistant, as plain JSON another window can read.
 import type { AiSettingsTabKey } from "../../../views/AiSettingsView/aiSettingsTabs";
 
 /** A route's query as vue-router keeps it. */

@@ -1,5 +1,4 @@
-// The assistant host of the window that shows the app: its context read from the stores and the route,
-// and every command carried out in `execute`.
+// The main window's assistant host: context from its stores and route, commands run in `execute`.
 import type { Pinia } from "pinia";
 import { computed, effectScope, nextTick, reactive, readonly, watch } from "vue";
 import type { RouteLocationNormalizedLoaded, Router } from "vue-router";
@@ -36,11 +35,7 @@ type NodeFetch = (
 
 const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
-/**
- * The host for the window whose `pinia` holds the flow, editor and results stores. `routerOf` gives the
- * router the app entry registered (`setAssistantRouter`), read on each use, so a window without one (a
- * unit test) shows no routed page and navigates nowhere.
- */
+/** The host over `pinia`'s stores; `routerOf` is read on each use (none: nothing routes). */
 export function createLocalAssistantHost(
   pinia: Pinia,
   routerOf: () => Router | null,

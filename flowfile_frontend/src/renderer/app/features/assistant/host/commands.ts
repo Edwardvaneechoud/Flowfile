@@ -13,8 +13,7 @@ const hasOnly = (value: Fields, keys: string[]): boolean =>
 const ids = (value: unknown): number[] | null =>
   Array.isArray(value) && value.every(isId) ? [...value] : null;
 
-/** The command `value` names, or null for anything else: an unknown type, a missing, extra or
- * wrongly typed field, or an id that is not a positive integer. */
+/** The command `value` names, or null for an unknown type, a bad field or a non-positive id. */
 export const parseAssistantCommand = (value: unknown): AssistantCommand | null => {
   if (!isPlainObject(value)) return null;
   const v = value as Fields;

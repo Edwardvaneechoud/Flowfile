@@ -29,14 +29,12 @@ pub fn validate_kind(kind: &str) -> Result<(), String> {
     }
 }
 
-/// Whether a pop-out of this kind is kept above the app's other windows while the app is active:
-/// the assistant's window, which a click on the designer would otherwise bury.
+/// Whether this kind stays above the app's other windows while the app is active (the AI window).
 pub fn stays_above_app(kind: &str) -> bool {
     kind == "ai"
 }
 
-/// Whether a pop-out floats: while the app is active, for a kind that stays above it, so it steps
-/// back when another application comes forward.
+/// Floats only while the app is active, so it steps back when another application comes forward.
 pub fn floats(stays_above_app: bool, app_active: bool) -> bool {
     stays_above_app && app_active
 }
@@ -131,8 +129,7 @@ impl PopoutRegistry {
         self.windows.remove(label)
     }
 
-    /// The always-on-top value a label's window should get now, when it differs from the last one
-    /// applied; none for an unknown label or a window still being built.
+    /// The always-on-top value to apply now if it changed; none for an unknown or unbuilt window.
     pub fn float_change(&self, label: &str, app_active: bool) -> Option<bool> {
         let popout = self.windows.get(label)?;
         if self.building.contains(label) {

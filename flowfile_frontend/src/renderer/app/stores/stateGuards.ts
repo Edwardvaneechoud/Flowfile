@@ -1,5 +1,4 @@
-// Shape checks for state read back from storage or handed over by another window: one set, used by
-// the stores, the assistant's entries and the window bridge alike.
+// Shape checks for state from storage or another window, shared by stores, entries and the bridge.
 import { isPlainObject } from "../../lib/popoutWindow";
 
 // The strict check (a plain object, not an array or class instance), since this input crosses windows.

@@ -142,8 +142,8 @@ const parseDiffErrorDetail = (status: number, detail: unknown): DiffStoreError =
   return { kind: "http", status, message };
 };
 
-/** What the diff store hands another window: the staged diff with its error, the last accept and
- * what this session accepted. Nothing of it is stored, since a staged diff cannot be fetched again. */
+/** The staged diff, its error and the accepts, for another window. Never stored, since a staged
+ * diff cannot be fetched again. */
 export interface DiffState {
   currentDiff: GraphDiffPayload | null;
   error: DiffStoreError | null;
@@ -296,8 +296,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
     lastApplyResult.value = null;
   };
 
-  /** The staged diff and what this session accepted, as plain JSON for another window. An inflight
-   * request and the stale notice's timer do not travel. */
+  /** The diff state as plain JSON; an in-flight request and the stale notice's timer stay here. */
   const exportState = (): DiffState =>
     toPlainJson({
       currentDiff: currentDiff.value,
@@ -307,8 +306,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       appliedNodeIds: appliedNodeIds.value,
     });
 
-  /** Takes another window's `exportState()`, so the diff panel shows its staged diff; false, and
-   * nothing changed, when it is malformed. */
+  /** Takes another window's `exportState()`; false, changing nothing, when malformed. */
   const importState = (value: unknown): boolean => {
     const next = parseDiffState(value);
     if (next === null) return false;
@@ -423,8 +421,7 @@ export const useAiDiffStore = defineStore("aiDiff", () => {
       // Drop the persisted ``lastResult.diff_payload`` so a refresh after
       // a successful accept doesn't re-hydrate the (already-applied) diff.
       _clearAgentDiffPayload();
-      // The backend mutated the live FlowGraph via `apply_diff`; the window reloads its canvas
-      // when it shows that flow, and a failed reload never fails the accept.
+      // Core changed the graph; a window showing the flow reloads, ignoring a reload error.
       void assistantHost()
         .run({ type: "reloadFlow", flowId: diff.flow_id })
         .catch((reloadErr) => console.warn("ai-diff-store: requestReload failed", reloadErr));

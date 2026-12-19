@@ -1,10 +1,7 @@
 <script lang="ts" setup>
 /**
- * The app's AI assistant in its own window: the assistant's header and body over a remote host that
- * mirrors the main window and posts its commands there. The host is installed before anything below
- * makes an assistant store, and this window starts nothing of the main window's (no change feed, no
- * pop-out listeners, no flow). While it is open it is the conversation's only writer (its session):
- * the body shows once the window knows where it stands. Dock back sits in the header.
+ * The AI assistant in its own window, over a remote host installed before any assistant store. It
+ * starts none of the main window's machinery and shows the body once its session is settled.
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { desktop, isDesktop } from "../../../lib/desktop";

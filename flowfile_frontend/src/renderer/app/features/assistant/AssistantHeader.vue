@@ -1,9 +1,5 @@
 <script setup lang="ts">
-/**
- * The assistant's one header row: title, Info, Model, History and Clear, then the host's own buttons in the
- * `actions` slot. The pop-ups are placed against the nearest positioned ancestor, so the host is a positioned
- * box whose top is this row; they stay inside it, which a floating panel that clips needs.
- */
+/** Pop-ups anchor to the host, the nearest positioned ancestor, so a clipping panel keeps them. */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";

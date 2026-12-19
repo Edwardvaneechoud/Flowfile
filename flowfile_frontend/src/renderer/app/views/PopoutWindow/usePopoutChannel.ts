@@ -1,8 +1,6 @@
 /**
- * A pop-out window's side of the designer's message channel: listen first, then report ready, since
- * a message sent before the listener exists is lost on both platforms; the designer answers with the
- * state the window should show. Reported again when the flow id changes (a Save As), and in web
- * mode when the designer page reloaded and announces itself, so it can take this window back.
+ * A pop-out's side of the designer channel: listen first, then report ready, since earlier messages
+ * are lost. Reports again on a flow id change and, on the web, when a reloaded designer announces.
  */
 import { onMounted, onUnmounted, watch, type Ref } from "vue";
 import { desktop } from "../../../lib/desktop";

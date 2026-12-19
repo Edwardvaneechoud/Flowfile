@@ -65,8 +65,7 @@ export const TAKING_LONG =
 const ended = (t: AssistantTask | null): boolean =>
   t !== null && (t.status === "done" || t.status === "failed");
 
-/** What the ask store hands another window: every task's latest read, the answers forgotten, and
- * the files and tables added to the sources row. */
+/** For another window: latest task reads, forgotten answers, and the row's files and tables. */
 export interface AskState {
   tasks: Record<string, AssistantTask>;
   forgotten: string[];
@@ -136,11 +135,8 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
     if (parking) tokens.clear();
   });
 
-  /**
-   * Follows a task by id until it ends, keeping each read in `tasks`. Resolves once it ends or is no
-   * longer followed, with the line to show when it could not be read or took too long, else null.
-   * A parked window follows nothing.
-   */
+  /** Follows a task until it ends or is dropped, resolving to the line to show when it could not be
+   * read or took too long, else null. A parked window follows nothing. */
   const followTask = async (id: string): Promise<string | null> => {
     if (isAssistantParked()) return null;
     const token = ++lastToken;
@@ -249,8 +245,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
   };
   onSessionEnd(reset);
 
-  /** Every task's latest read and the row's files and tables, as plain JSON for another window. A
-   * poll, an upload in flight and its File do not travel: a card follows its task again by id. */
+  /** Task reads and the row's sources as JSON; polls and uploads stay, a card re-follows by id. */
   const exportState = (): AskState =>
     toPlainJson({
       tasks: tasks.value,
@@ -259,8 +254,7 @@ export const useAssistantAskStore = defineStore("assistant-ask", () => {
       pickedTables: pickedTables.value,
     });
 
-  /** Takes another window's `exportState()` in place of what this one held, ending this one's polls;
-   * false, and nothing changed, when it is malformed. */
+  /** Takes another window's export, ending local polls; false, changing nothing, when malformed. */
   const importState = (value: unknown): boolean => {
     const next = parseAskState(value);
     if (next === null) return false;

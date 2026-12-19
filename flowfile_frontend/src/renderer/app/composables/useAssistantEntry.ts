@@ -1,5 +1,4 @@
-// What the main window's assistant buttons show: the dock's state, or, while the assistant has its own
-// window, a dot and a tooltip saying a click focuses that window (the editor store's toggle does that).
+// The assistant buttons' state: the dock's, or a dot while the assistant has its own window.
 import { computed } from "vue";
 import { FLOWLESS_FLOW_ID } from "../../lib/popoutWindow";
 import { assistantShortcutLabel } from "../features/search/globalSearchHotkey";

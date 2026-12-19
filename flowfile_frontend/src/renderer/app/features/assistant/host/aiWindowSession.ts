@@ -1,11 +1,6 @@
 /**
- * The AI window's side of the conversation: the only writer while it exists. It takes no input before
- * it knows where it stands (the main window's first full context says whether the conversation it
- * held follows as a handoff, which it waits for a few seconds at most before it starts from its own
- * storage), keeps the main window's mirror at turn granularity (its state whenever it
- * settles, and on each full context, which is how a reloaded main window gets it back), tells it whether
- * a response is in flight, runs the work its pages start, follows AI settings changed there, and docks
- * back with a last state the main window acks.
+ * The AI window's side of the conversation, its only writer: it waits briefly for a handoff,
+ * mirrors its state to the main window per turn, runs main's page work and docks back with it.
  */
 import { effectScope, readonly, ref, watch, type Ref } from "vue";
 import type { PopoutCommand } from "../../../../lib/popoutWindow";
@@ -39,8 +34,7 @@ export interface AssistantWindowParts {
   setMoving(on: boolean): void;
   exportState(): Record<string, unknown>;
   importState(state: unknown): boolean;
-  /** Read in a deep watch: what moves when the diff, the agent, the asks, the send mode or the chat
-   * trail change (a Clear or a removed message has no busy cycle to sync after). */
+  /** Deep-watched; moves on any assistant change, even one with no busy cycle (a Clear). */
   changes(): unknown;
   rehydrateSettings(): void;
   onSettingsSaved(listener: () => void): () => void;
@@ -203,9 +197,8 @@ export function startAssistantWindow(options: AssistantWindowOptions): Assistant
   );
   offs.push(options.onSettingsSaved(() => post({ type: "assistant.settings" })));
 
-  /** The last state, then the window goes; refused while busy, and given up when work started while
-   * the state went (an entry from the main window), the state then sent again as not the last.
-   * Nothing new starts meanwhile. */
+  /** Sends the last state, then the window goes. Refused while busy; given up, the state resent as
+   * not the last, when an entry from the main window started work meanwhile. */
   const dockBack = async (returnWindow: () => Promise<void>): Promise<boolean> => {
     if (busy.value) return false;
     const last = options.exportState();

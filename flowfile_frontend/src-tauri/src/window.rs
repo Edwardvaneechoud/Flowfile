@@ -32,12 +32,8 @@ pub fn show_error(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("services-status", payload);
 }
 
-/// Open a flow's pop-out window of one kind, or focus it when it is already open. It loads the same
-/// renderer as the main window, with the same ports injected, on the route the renderer passes as
-/// `hash` (`#/notebook?flow=4`): the shell knows neither kinds nor routes. The window gets the next
-/// `popout-<kind>-<seq>` label and a registry entry; `capabilities/popout.json` grants every
-/// `popout-*` window a reduced permission set. Its size and place come from the renderer
-/// (`geometry`), checked here; a place no monitor shows is dropped and the OS places the window.
+/// Open (or focus) a flow's `popout-<kind>-<seq>` window on the renderer's `hash` route, sized by
+/// `geometry`; a remembered place no monitor shows is dropped and the OS places the window.
 pub fn open_popout_window(
     app: &AppHandle,
     kind: &str,
@@ -301,14 +297,15 @@ fn apply_floating(app: &AppHandle, app_active: bool) {
     for (label, on_top) in changes {
         if let Some(window) = app.get_webview_window(&label) {
             // Wayland may refuse; recorded anyway so focus churn does not retry it.
-            let _ = window.set_always_on_top(on_top);
+            if let Err(err) = window.set_always_on_top(on_top) {
+                log::debug!("{}: set_always_on_top({}) failed: {}", label, on_top, err);
+            }
         }
         state.popouts.lock().mark_applied(&label, on_top);
     }
 }
 
-/// One of the app's windows gained or lost the focus. A gain makes the app active at once; a loss
-/// is checked again after `APP_BLUR_DELAY`, since focus moving to another of its windows blurs first.
+/// One of the app's windows gained or lost the focus; a loss is rechecked after `APP_BLUR_DELAY`.
 pub fn app_focus_changed(app: &AppHandle, focused: bool) {
     if focused {
         apply_floating(app, true);
@@ -322,10 +319,8 @@ pub fn app_focus_changed(app: &AppHandle, focused: bool) {
     });
 }
 
-/// The calling pop-out's message to the designer (`popout-command` on `main`, carrying what the
-/// registry says the window hosts), and with `focus` `main` comes to the front as on a Return. A
-/// window that stays above the app then takes the focus back, so its keyboard is not taken away.
-/// The message must be an object with a string `type`; what it asks is the receiver's to check.
+/// Send the calling pop-out's message to `main` as `popout-command`; with `focus`, raise `main`
+/// and give the focus back to a window that stays above the app. Needs a string `type`.
 pub fn post_to_main_window(
     app: &AppHandle,
     label: &str,

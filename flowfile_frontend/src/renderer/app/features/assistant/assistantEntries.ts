@@ -168,8 +168,7 @@ const ENTRIES: {
       : null,
 };
 
-/** The entry `value` names, or null for anything else: an unknown kind, a missing, extra or wrongly
- * typed field. A copy, so nothing of the message is held. */
+/** A copy of the entry `value` names, or null for an unknown kind or a bad field. */
 export const parseAssistantEntry = (value: unknown): AssistantEntry | null => {
   if (!isPlainObject(value) || typeof value.kind !== "string") return null;
   if (!Object.prototype.hasOwnProperty.call(ENTRIES, value.kind)) return null;

@@ -1,7 +1,5 @@
 <script setup lang="ts">
-// The dock's "Paste SQL or Python": a pasted query or script rewritten as a flow and staged for review in the diff
-// preview below, on the open flow or a new one, with what did not become a node of its own listed, and Right or
-// Not right. Shown while `expanded`; the button that opens it sits in the chat's sources row.
+// "Paste SQL or Python": rewrites pasted code as a flow and stages it in the diff preview below.
 import { computed, ref } from "vue";
 import type { Verdict } from "../../api/assistant.api";
 import { useAiAgentStore } from "../../stores/ai-agent-store";

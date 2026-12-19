@@ -188,16 +188,12 @@ const resolveStorage = (storage?: StorageLike | null): StorageLike | null => {
 const isChatRole = (value: unknown): value is "user" | "assistant" =>
   value === "user" || value === "assistant";
 
-/**
- * What a serializer writes: `stored` is exactly the storage format; `live` adds what only makes sense
- * inside a running session, so the conversation can move to another window whole.
- */
+/** `stored` is the storage format; `live` adds session-only state so a conversation moves whole. */
 export type StateVariant = "stored" | "live";
 
 export interface StateParseOptions {
   variant?: StateVariant;
-  /** Refuse the whole value when any part is malformed (another window's), instead of dropping the
-   * malformed part (storage). */
+  /** Refuse the whole value on any malformed part (another window's), not drop it (storage). */
   strict?: boolean;
 }
 
@@ -306,11 +302,8 @@ const readChatLive = (raw: Record<string, unknown>): ChatLiveState | null => {
   };
 };
 
-/**
- * The chat as written to storage (`stored`) or handed to another window (`live`): the newest
- * `MAX_PERSISTED_MESSAGES`, a card as its task id only. `stored` leaves out a reply's handoff context
- * and is what `persistAiState` writes; `live` keeps every field of a message and the live state.
- */
+/** The chat for storage (`stored`, no handoff context) or another window (`live`, every field and
+ * the live state): the newest `MAX_PERSISTED_MESSAGES`, cards as task ids. */
 export const serializeChat = (state: ChatState, variant: StateVariant = "stored"): ChatState => {
   const messages = state.messages
     .slice(-MAX_PERSISTED_MESSAGES)
@@ -333,12 +326,8 @@ export const serializeChat = (state: ChatState, variant: StateVariant = "stored"
   };
 };
 
-/**
- * Reads a chat as `serializeChat` wrote it; `variant` must be the one it was written with. Lenient by
- * default (storage): a malformed message is dropped. `strict` refuses the whole value (null) when it,
- * a message or the live state is malformed or two messages share an id. No message comes back
- * pending, since no stream travels with it.
- */
+/** Reads `serializeChat` output of the same `variant`: lenient drops bad messages, `strict` refuses
+ * any bad part or duplicate id (null). No message comes back pending, since no stream travels. */
 export const parseChat = (
   raw: unknown,
   { variant = "stored", strict = false }: StateParseOptions = {},

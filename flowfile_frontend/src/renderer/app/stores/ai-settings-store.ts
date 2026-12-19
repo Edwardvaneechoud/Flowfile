@@ -89,8 +89,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     simpleBuildOutput: _legacy?.simpleBuildOutput ?? null,
   };
   const simpleBuildPreferred = ref(false);
-  /** Sets every preference from a stored bucket (or the legacy seed); an unset field takes its default.
-   * Answers whether a stale Live pick was dropped and whether a legacy simple tier was carried over. */
+  /** Applies a bucket or legacy seed; reports a dropped stale Live pick or carried simple tier. */
   const _applySettings = (seed: PersistedAiSettings, liveChosen: boolean) => {
     selectedProvider.value = seed.selectedProvider ?? null;
     selectedModel.value = seed.selectedModel ?? null;
@@ -168,8 +167,7 @@ export const useAiSettingsStore = defineStore("ai-settings", () => {
     { flush: "sync" },
   );
 
-  /** Reads the settings bucket again, as at creation, since another window may have changed a pick;
-   * nothing changes when the bucket was never written. */
+  /** Rereads the bucket another window may have changed; a bucket never written changes nothing. */
   const rehydrate = (): void => {
     const stored = loadPersistedAiSettings();
     if (stored === null) return;

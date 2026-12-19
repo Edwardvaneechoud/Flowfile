@@ -25,14 +25,13 @@ export const assistantHost = (): AssistantHost => {
   return host;
 };
 
-/** Installs the host every later `assistantHost()` returns (a window without the app's stores
- * installs its own before any assistant store is made); null goes back to the local host. */
+/** Installs the host `assistantHost()` returns; null goes back to the local host. A window without
+ * the app's stores installs its own before any assistant store is made. */
 export const setAssistantHost = (host: AssistantHost | null): void => {
   installed = host;
 };
 
-/** The router the local host reads the page from and navigates with: the app entry's, once it is
- * installed; null (unit tests, or before) shows no routed page and navigates nowhere. */
+/** The router the local host reads and navigates with; null (tests) shows no page, goes nowhere. */
 export const setAssistantRouter = (next: Router | null): void => {
   router.value = next;
 };

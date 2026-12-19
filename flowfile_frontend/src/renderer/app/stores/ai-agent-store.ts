@@ -1,18 +1,5 @@
-// Pinia store for the multi-turn planner agent.
-//
-// State machine:
-//   idle → running → (paused_drift | completed | aborted | failed)
-//   paused_drift → running (continue) | aborted (discard) | aborted (abort)
-//
-// On `complete`, the bundled GraphDiffPayload is pushed into
-// useAiDiffStore.setCurrentDiff(...) so AiDiffPanel renders the staged
-// diff for accept/reject. The drawer is opened via
-// the assistant host's `revealAssistant` so the user sees the diff immediately.
-//
-// Cancellation: each lifecycle action (start / resume / abort / discard) gets
-// a fresh AbortController that supersedes any in-flight one. Abort during a
-// paused_drift is a no-op on the wire (session is already paused server-side)
-// but flips local status so the UI clears.
+// Planner agent store: idle → running → paused_drift | completed | aborted | failed, and a
+// paused_drift resumes or aborts. Each action's AbortController supersedes any in-flight one.
 
 import { defineStore } from "pinia";
 import { ref, watch } from "vue";
@@ -715,8 +702,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
   };
   onSessionEnd(_resetForSession);
 
-  /** This store's state as plain JSON: what sessionStorage holds (`stored`) or, for another window,
-   * also what a follow-up needs (`live`). No stream or controller travels. */
+  /** Plain JSON for sessionStorage (`stored`) or another window (`live`); no stream travels. */
   const exportState = (variant: StateVariant = "live"): AgentState =>
     toPlainJson(serializeAgentState(_snapshot(), variant));
 
@@ -733,8 +719,7 @@ export const useAiAgentStore = defineStore("ai-agent", () => {
     _restoreDiff(state);
   };
 
-  /** Takes another window's `exportState(variant)`; false, and nothing changed, when it is malformed.
-   * A run that was running arrives idle; `reattach()` opens its stream again. */
+  /** Takes another window's export; false if malformed. A running run arrives idle: `reattach`. */
   const importState = (value: unknown, variant: StateVariant = "live"): boolean => {
     const next = parseAgentState(value, { variant, strict: true });
     if (next === null) return false;

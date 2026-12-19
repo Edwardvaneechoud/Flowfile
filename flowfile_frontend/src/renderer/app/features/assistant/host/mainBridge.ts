@@ -1,18 +1,6 @@
 /**
- * The main window's side of the AI window's bridge: it tells the window what the app shows and carries
- * out the window's commands through the local host's own `run`. Nothing goes to the window before it
- * reports ready (it would not listen yet), apart from the acks of what it sent and a `hello` asking it
- * to report (a window this one lost track of, after a reload or a second Pop out). A full snapshot goes
- * whenever it reports ready; changes go as debounced per-field patches only while the assistant is
- * popped out and the window is ready, and only for fields whose JSON moved, so nothing is watched or
- * sent while it is docked. Entries a page of this window starts meanwhile wait here and go, in order,
- * after the snapshot and the handoff; ones the window never got run here once it is gone. One answer
- * to a ready, or one send of the waiting entries, is in flight at a time.
- *
- * It also keeps one writer of the conversation: this window's assistant stores are parked exactly while
- * the assistant is popped out (whatever made it so), mirror the state the AI window sends, and are
- * taken back from the last one when the window docks back, goes away or the session ends. A pop out
- * from here hands the window the conversation once, after its first full context.
+ * The main window's side of the AI window bridge: context and queued page entries go once it
+ * reports ready, its commands run here, and this window's assistant stores stay parked meanwhile.
  */
 import { effectScope, watch, type EffectScope } from "vue";
 import { desktop, type PopoutCommandEvent, type PopoutRef } from "../../../../lib/desktop";
@@ -65,10 +53,7 @@ let rekeyRoute: ((move: FlowRekey) => void) | null = null;
 /** The pop out from this window, once the AI window opened: the conversation it is handed on ready. */
 export const holdAssistantHandoff = (): void => holdHandoff?.();
 
-/**
- * Sends a page's entry to the AI window through the bridge, which holds it until the window is ready;
- * null when no bridge runs in this window.
- */
+/** Sends a page's entry to the AI window once it is ready; null when no bridge runs here. */
 export const sendEntryToAiWindow = (entry: AssistantEntry): Promise<void> | null =>
   entryRoute ? entryRoute(entry) : null;
 

@@ -1,10 +1,6 @@
 /**
- * Pop-out windows for the designer's panels: a flow's notebook, data preview or logs in its own
- * window, and the app's one AI assistant window (`lib/desktop.ts`: the shell's or the browser's).
- * Popping out is a move: the designer shows a stub or hides the tab for that flow (closes the
- * assistant dock) until the window comes back, so one window hosts a panel at a time. Each kind
- * says here what the designer does around the move. A flowless kind (`ai`) is keyed on flow id
- * `FLOWLESS_FLOW_ID` whatever a caller passes.
+ * Pop-out windows for the designer's panels and the app's one AI window. Popping out is a move: the
+ * designer hides its copy until the window returns. The flowless `ai` kind uses `FLOWLESS_FLOW_ID`.
  */
 import { computed } from "vue";
 import { ElMessage } from "element-plus";
@@ -176,11 +172,8 @@ function onReady(ref: PopoutRef): void {
 }
 
 /**
- * Once per window, from `AppLayout`: follow closed, returned, rekeyed and ready pop-outs, adopt the
- * ones already open (desktop: the shell's registry; web: the windows that answer this page's
- * announcement after a reload). The marks follow only what the windows report (the shell's registry, the
- * opener's handle map), never this window's own feed, so they cannot run ahead of a pop-out that
- * has not followed a Save As yet.
+ * Once per window (`AppLayout`): track pop-outs and adopt open ones. Marks follow what the windows
+ * report, never this window's feed, so they never run ahead of a pop-out yet to follow a Save As.
  */
 export function installPopoutListeners(): void {
   if (installed) return;
@@ -267,10 +260,7 @@ export function usePopout(kind: PopoutKind) {
   };
 }
 
-/**
- * The AI assistant's window, one for the whole app: no flow id to pass. A second pop out focuses
- * the window that is out instead of opening another; none opens while a response is in flight.
- */
+/** The app's one AI window: a second pop out focuses it; none opens while a response runs. */
 export function useAssistantPopout() {
   const editorStore = useEditorStore();
   const popout = usePopout("ai");

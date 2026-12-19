@@ -1,9 +1,6 @@
 /**
- * The wire between the app's main window and the AI window: plain JSON both ways, each message read
- * strictly before use. The main window sends `{type: "assistant", body}` with a `kind` in the body; the
- * AI window sends a `PopoutCommand` whose `type` is its kind. Each direction is one table keyed by kind,
- * so a new kind is a union member and one parser entry (the receivers' handler tables are typed over the
- * same union, so the compiler asks for their entry too). Anything unknown or malformed reads as null.
+ * The wire between the main and AI windows: plain JSON, parsed strictly, anything unknown is null.
+ * One parser table per direction keyed by kind, typed over the unions the receivers' handlers use.
  */
 import type { AssistantMessage, PopoutCommand, PopoutMessage } from "../../../../lib/popoutWindow";
 import {
@@ -22,8 +19,7 @@ export type ContextPatch = Partial<AssistantContext>;
 
 /** What the main window tells the AI window. */
 export type ToAiWindow =
-  /** Context fields that changed, or every field when `full`; a full one says whether a `handoff`
-   * follows it (the conversation the main window held when the assistant popped out). */
+  /** Changed context fields, or all when `full`; a full one says whether a `handoff` follows. */
   | { kind: "context"; full: false; patch: ContextPatch }
   | { kind: "context"; full: true; patch: ContextPatch; handoff: boolean }
   /** The main window's `exportAssistantState()`, sent once after the first full context. */
@@ -39,8 +35,7 @@ export type ToAiWindow =
   /** The main window asks the AI window to report ready again (it lost track, e.g. after a reload). */
   | { kind: "hello" };
 
-/** What the AI window tells the main window; a command's `command` is null when it is not one the
- * host knows. */
+/** What the AI window tells main; `command` is null for one the host does not know. */
 export type ToMainWindow =
   | { kind: "assistant.command"; id: string; command: AssistantCommand | null }
   /** The AI window's `exportAssistantState()`; `final` when it is about to dock back. */
@@ -124,8 +119,7 @@ export const CONTEXT_KEYS = Object.keys(CONTEXT_FIELDS) as (keyof AssistantConte
 const isContextKey = (key: string): key is keyof AssistantContext =>
   Object.prototype.hasOwnProperty.call(CONTEXT_FIELDS, key);
 
-/** A copy of the patch when every field is a known one with a valid value (and all are there when
- * `full`), else null. */
+/** A copy of a valid patch (every field present when `full`), else null. */
 export const readContextPatch = (value: unknown, full: boolean): ContextPatch | null => {
   if (!isPlainObject(value)) return null;
   const keys = Object.keys(value);

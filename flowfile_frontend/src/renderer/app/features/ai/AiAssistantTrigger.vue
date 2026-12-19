@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// "Ask AI" toolbar button: toggles the assistant dock, or focuses the assistant's own window while it
-// is popped out. Its tooltip names Cmd+K, bound to the same toggle in AppLayout.
+// Toggles the dock, or focuses the AI window while it is out; Cmd+K is bound to the same toggle.
 
 import { useAssistantEntry } from "../../composables/useAssistantEntry";
 

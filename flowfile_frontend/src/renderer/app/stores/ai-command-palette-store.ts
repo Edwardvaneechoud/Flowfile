@@ -168,9 +168,7 @@ export const useAiCommandPaletteStore = defineStore("aiCommandPalette", () => {
       return;
     }
 
-    // Success path: hand the staged diff to the diff store and close
-    // the palette.
-    // Shown in the assistant's change box, which comes forward for it.
+    // The assistant's change box shows the diff and comes forward for it.
     void deliverToAssistant({ kind: "stageDiff", diff: response.diff });
 
     // Drop the rationale + refused list now that the diff has been

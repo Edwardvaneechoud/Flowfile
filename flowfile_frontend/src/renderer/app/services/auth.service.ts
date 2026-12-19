@@ -442,10 +442,7 @@ class AuthService {
     return () => window.removeEventListener("storage", onStorage);
   }
 
-  /**
-   * Calls back, before the page leaves for the sign-in page, when this window's session is gone: signed
-   * out here or in another tab, or refused by the server. Never on the desktop. Answers what stops it.
-   */
+  /** Runs before the page leaves for sign-in once this session is gone; never on desktop. */
   onSignedOut(handler: () => void): () => void {
     return watch(
       this.token,

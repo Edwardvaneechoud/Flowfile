@@ -289,10 +289,7 @@ const readCommandWire = (event: MessageEvent): PopoutCommandEvent | null => {
   return ref ? { ref, message: data.message } : null;
 };
 
-/**
- * Take a ready window this page does not hold, shortly after this page announced itself (a reload
- * lost its handles): its sender becomes the handle. A window already held under another ref is not.
- */
+/** Adopts a ready window this page lost after a reload, unless another ref already holds it. */
 function adoptWebPopout(ref: PopoutRef, event: MessageEvent): boolean {
   if (Date.now() > adoptUntil) return false;
   const handle = windowSource(event.source);
@@ -303,8 +300,7 @@ function adoptWebPopout(ref: PopoutRef, event: MessageEvent): boolean {
   return true;
 }
 
-/** The designer's message carried by an opener `postMessage` to this window, or null for anything else
- * (another origin, or a window that is not this one's opener). */
+/** The designer's message posted to this window by its opener, else null. */
 const readWindowWire = (event: MessageEvent): PopoutMessage | null => {
   if (event.origin !== window.location.origin) return null;
   if (!window.opener || event.source !== window.opener) return null;
@@ -620,12 +616,8 @@ export const desktop = {
   },
 
   /**
-   * Open (or focus) a flow's pop-out window of one kind. Desktop: a native window the shell builds
-   * with the same injected ports as the main window, on the route `hash` the renderer passes (the
-   * shell knows no kinds or routes). Web: `window.open` on that route with a per-flow target name,
-   * so a second click focuses the window that is already there instead of opening another. Both
-   * open at the kind's size (`POPOUT_SIZES`), or what the kind remembers: size and place on desktop,
-   * size on the web.
+   * Open (or focus) a flow's pop-out of one kind: a native window on desktop, `window.open` with a
+   * per-flow target on the web; at the kind's size (`POPOUT_SIZES`) or what it remembers.
    */
   async openPopoutWindow(
     kind: PopoutKind,
@@ -818,9 +810,8 @@ export const desktop = {
   },
 
   /**
-   * Web mode, the designer: tell the pop-outs this page opened before a reload that it listens again.
-   * Each answers with its ready report, and for a few seconds one this page does not hold is adopted
-   * (`onPopoutWindowAdopted`). Desktop: nothing, the shell's registry survives a reload.
+   * Web: tell pop-outs opened before a reload that this page listens again; for a few seconds one
+   * it does not hold is adopted. Desktop: nothing, the shell's registry survives a reload.
    */
   announceToPopoutWindows(): void {
     if (isDesktop || typeof BroadcastChannel === "undefined") return;
@@ -848,10 +839,8 @@ export const desktop = {
   },
 
   /**
-   * This pop-out window's message to the designer (`onPopoutCommand`), with `focus` bringing the
-   * designer to the front. Desktop: the shell emits `popout-command` to `main` naming this window as
-   * its registry knows it, and refuses a window that is no pop-out. Web: a message to the opener,
-   * which tells the sender by its handle.
+   * This pop-out's message to the designer (`onPopoutCommand`), `focus` raising it. The shell, or
+   * on the web the opener, names the sender; desktop refuses a window that is no pop-out.
    */
   async postToMainWindow(message: PopoutCommand, options: { focus?: boolean } = {}): Promise<void> {
     if (!isPopoutCommand(message)) throw new Error("A message to the designer needs a string type");
@@ -878,9 +867,8 @@ export const desktop = {
   },
 
   /**
-   * Keep what this pop-out window of `kind` remembers current while it is resized or moved
-   * (debounced, logical pixels): size and place on desktop, size on the web. Nothing for a kind that
-   * remembers nothing. The returned function stops it, saving a change still waiting.
+   * Remembers this `kind` window's size (and place on desktop) as it changes, debounced; nothing
+   * for a kind that remembers nothing. The returned function stops it, saving a pending change.
    */
   trackPopoutGeometry(kind: PopoutKind, delayMs = 400): () => void {
     if (!remembersGeometry(kind)) return () => undefined;

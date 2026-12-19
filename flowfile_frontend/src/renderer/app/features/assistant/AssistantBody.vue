@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// What every holder of the assistant shows under its header: the Fix and Paste cards over the chat,
-// whose sources row holds the page's chips; the holder passes dropped files to `addFiles`.
+// Fix and Paste cards over the chat; the holder passes dropped files to `addFiles`.
 import { ref } from "vue";
 import AiAssistant from "../ai/AiAssistant.vue";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";

@@ -1,5 +1,4 @@
-// The send mode of the assistant, kept per tab in sessionStorage (`flowfile.ai.mode`): it survives a
-// refresh and starts fresh in a new tab.
+// The send mode, per tab in sessionStorage (`flowfile.ai.mode`): kept on refresh, not in a new tab.
 
 import { isAssistantParked } from "../features/assistant/assistantParking";
 import type { AiMode } from "../features/ai/chatTrail";

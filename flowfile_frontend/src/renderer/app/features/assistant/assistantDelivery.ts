@@ -1,10 +1,6 @@
 /**
- * The one way a page of the main window starts assistant work: `deliverToAssistant(entry)`. While the
- * assistant is docked the entry runs here, as before; while it has its own window this window's stores
- * only mirror that window (they are parked), so the entry is posted there and runs in it: through the
- * main bridge, which holds it until that window listens, so an entry made while it is still opening
- * arrives after its conversation. Either way `runAssistantEntry` is the one place each entry is
- * carried out.
+ * `deliverToAssistant` is the one way a main-window page starts assistant work: here while docked,
+ * else posted to the AI window, since this window's parked stores only mirror it.
  */
 import { useAiDiffStore } from "../../stores/ai-diff-store";
 import { useAiStore } from "../../stores/ai-store";
@@ -95,11 +91,7 @@ const REVEALS: Record<AssistantEntryKind, boolean> = {
 export const runAssistantEntry = (entry: AssistantEntry): Promise<boolean> =>
   (RUNNERS[entry.kind] as Runner<AssistantEntryKind>)(entry);
 
-/**
- * Starts the entry where the conversation is: here while docked, else in the AI window, which comes
- * forward for it. False when it did not go out (the AI window could not be reached, or a card's
- * question was refused here).
- */
+/** Runs the entry here or in the AI window, which comes forward; false when it did not go out. */
 export const deliverToAssistant = async (entry: AssistantEntry): Promise<boolean> => {
   if (!isAssistantParked()) return runAssistantEntry(entry);
   try {
@@ -114,10 +106,7 @@ export const deliverToAssistant = async (entry: AssistantEntry): Promise<boolean
   return true;
 };
 
-/**
- * A Save As made in this window gave a flow a new id: the conversation's references move here and,
- * while the assistant has its own window, there too, since this window's stores only mirror it.
- */
+/** After a Save As, moves the conversation's flow references here and in the AI window if out. */
 export const rekeyAssistantFlow = (from: number, to: number): void => {
   useAiStore().rekeyFlow(from, to);
   if (isAssistantParked()) sendRekeyToAiWindow({ from, to });

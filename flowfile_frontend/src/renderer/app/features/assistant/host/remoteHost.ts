@@ -1,9 +1,6 @@
 /**
- * The assistant host of the AI window: a mirror of what the main window shows, filled from its
- * snapshots and patches, and every command posted to it and settled by its ack. The rest of what the
- * main window says (a handoff, an entry, a settings change, whether a full context announces a
- * handoff) goes to the `events` the AI window's session listens with. A Save As moves the mirror's
- * flow ids at once, since the main window tells of it before its own context moves.
+ * The AI window's assistant host: a mirror of the main window fed by its snapshots and patches, and
+ * commands posted there and settled by ack. Other messages go to `events` for the session.
  */
 import { reactive, readonly, ref, type Ref } from "vue";
 import type { PopoutCommand, PopoutMessage } from "../../../../lib/popoutWindow";
@@ -20,10 +17,7 @@ import type { AssistantCommandType, AssistantContext, AssistantHost, FlowRekey }
 
 export const COMMAND_TIMEOUT_MS = 10_000;
 
-/**
- * Where each command is carried out: `app` in the main window, which comes forward for it; `background`
- * in the main window, left where it is; `here` in the AI window itself.
- */
+/** `app`: in main, brought forward; `background`: in main, left as is; `here`: in the AI window. */
 export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | "here"> = {
   openFlow: "app",
   showAnswerStep: "app",

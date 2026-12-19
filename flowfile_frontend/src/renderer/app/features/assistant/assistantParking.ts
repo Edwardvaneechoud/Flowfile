@@ -1,13 +1,11 @@
-// Whether this window's assistant is parked: another window holds the conversation and is its only
-// writer, so the chat, agent and mode persistence here write nothing until parking ends.
+// Parked: another window owns the conversation, so this window's assistant stores write nothing.
 
 let parked = false;
 const listeners = new Set<(parking: boolean) => void>();
 
 /**
- * Parks or unparks this window's assistant stores. Listeners hear a park before it takes effect, so a
- * write a store queued earlier can still go out, and an unpark after, so a write queued while parked
- * can be dropped instead of overwriting what the other window kept.
+ * Listeners hear a park before it applies (earlier writes still go out) and an unpark after it
+ * (writes queued while parked can be dropped).
  */
 export const setAssistantParked = (on: boolean): void => {
   if (parked === on) return;

@@ -84,8 +84,7 @@ const opened = ref<RecordLine | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
 const taskLine = ref<string | null>(null);
-// The opened answer is History's own: the chat's ask store mirrors a popped-out assistant and is
-// replaced on each of its turns.
+// History keeps its own task: the ask store mirrors a popped-out assistant, replaced each turn.
 const task = ref<AssistantTask | null>(null);
 
 const taskEnded = (t: AssistantTask | undefined): boolean =>
