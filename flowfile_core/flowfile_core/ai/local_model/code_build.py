@@ -136,7 +136,7 @@ STORED_RESOURCE_NODE_TYPES: frozenset[str] = frozenset(
     {
         "database_reader", "database_writer", "cloud_storage_reader", "cloud_storage_writer", "catalog_reader",
         "catalog_writer", "kafka_source", "rest_api_reader", "google_analytics_reader", "external_source", "run_flow",
-        "apply_model", "list_files",
+        "apply_model", "list_files", "sharepoint_reader", "sharepoint_writer",
     }
 )  # fmt: skip
 """Live node types whose rendered cell reaches a stored resource when the clean run rebuilds it."""

@@ -62,11 +62,13 @@ _CLASS_OF_TYPE: dict[str, str] = {
     **dict.fromkeys(
         (
             "list_files", "database_reader", "cloud_storage_reader", "kafka_source", "google_analytics_reader",
-            "rest_api_reader", "external_source",
+            "rest_api_reader", "sharepoint_reader", "external_source",
         ),
         "source",
     ),
-    **dict.fromkeys(("output", "database_writer", "cloud_storage_writer", "catalog_writer"), "writer"),
+    **dict.fromkeys(
+        ("output", "database_writer", "cloud_storage_writer", "catalog_writer", "sharepoint_writer"), "writer",
+    ),
     **dict.fromkeys(("polars_code", "sql_query", "user_defined"), "code"),
     "python_script": "script",
     "run_flow": "runs_flow",

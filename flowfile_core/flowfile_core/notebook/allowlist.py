@@ -77,6 +77,7 @@ FL_VERDICTS: dict[str, tuple[str, str]] = {
     "transform_schema": (REFUSE, "is a module"),
     **{name: (REFUSE, "writes or reads stored connections") for name in _CONNECTION_HELPERS},
     "register_flow": (REFUSE, "writes a flow file and a catalog row"),
+    "read_sharepoint": (REFUSE, "SharePoint nodes must be run on the canvas"),
     **{
         name: (REFUSE, "navigates the catalog, and can create namespaces")
         for name in ("CatalogReference", "SchemaReference", "get_catalog", "list_catalogs", "default_schema")

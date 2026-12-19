@@ -169,6 +169,18 @@ def test_fixed_node_lists_stay_inside_the_policy() -> None:
     assert sorted(stored - code_build.STORED_RESOURCE_NODE_TYPES) == []
 
 
+def test_sharepoint_reader_is_staged_and_writer_changes_are_refused() -> None:
+    reader = "sharepoint_reader"
+    assert node_policy.decide(reader, "add", "staged") == "person"
+    assert node_policy.live_choice(_flow(), f"flowfile.graph.add_{reader}", {}, InsertionContext()) == "stage"
+    assert node_policy.refused_by_one_call(reader)
+    assert node_policy.refused_by_code_build(reader)
+
+    for surface in ("staged", "live", "key"):
+        for operation in ("add", "update", "delete"):
+            assert node_policy.decide("sharepoint_writer", operation, surface) == "refuse"
+
+
 @pytest.mark.parametrize("mode", ["electron", "docker"])
 def test_only_the_one_call_path_keeps_a_catalog_read_in_every_mode(monkeypatch, mode) -> None:
     monkeypatch.setenv("FLOWFILE_MODE", mode)

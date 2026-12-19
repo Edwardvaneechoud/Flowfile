@@ -129,7 +129,7 @@
     {
       "name": "FlowInformation",
       "kind": "class",
-      "signature": "(*, flow_id, flow_name='', flow_settings, data={}, node_starts, node_connections=[], groups=<factory>, comments=<factory>)",
+      "signature": "(*, flow_id, flow_name='', flow_settings, data={}, node_starts, node_connections=[], groups=<factory>, comments=<factory>, merge_conflicts=None)",
       "doc_first_line": "Represents the complete state of a flow, including settings, nodes, and connections."
     },
     {
@@ -725,6 +725,12 @@
       "kind": "function",
       "signature": "(source, *, flow_graph=None, description=None, convert_to_absolute_path=True, scan_mode=None, include_file_paths=None, **options)",
       "doc_first_line": "Read a Parquet file into a FlowFrame."
+    },
+    {
+      "name": "read_sharepoint",
+      "kind": "function",
+      "signature": "(connection_name, *, drive_id=None, file_path=None, list_source=None, sheet_name=None, csv_delimiter=',', flow_graph=None)",
+      "doc_first_line": "Read a document-library file or a SharePoint list using a saved connection."
     },
     {
       "name": "register_flow",
@@ -1597,6 +1603,12 @@
       "kind": "method",
       "signature": "(path, connection_name=None, compression='snappy', description=None)",
       "doc_first_line": "Write the data frame to cloud storage in Parquet format."
+    },
+    {
+      "name": "write_sharepoint",
+      "kind": "method",
+      "signature": "(connection_name, *, drive_id=None, file_path=None, format=None, conflict_mode='error', sheet_name=None, write_when_empty=False, list_target=None)",
+      "doc_first_line": "Write a file or append list items on flow run, using a saved SharePoint app connection."
     }
   ],
   "group_colors": [
