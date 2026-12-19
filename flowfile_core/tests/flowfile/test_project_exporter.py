@@ -1041,6 +1041,105 @@ class TestRunFlowProjectExport:
         assert 'ff.FlowFrame(_sf_9_outputs' not in pipeline
         ast.parse(pipeline)
 
+    def test_subflow_unreferenced_numeric_parameter_without_default_is_optional(self, tmp_path):
+        from flowfile_core.flowfile.param_types import FlowParameter
+
+        child = create_basic_flow(flow_id=61, name="unused_param_child")
+        child.flow_settings.parameters = [
+            FlowParameter(name="limit", default_value="10", type="integer"),
+            FlowParameter(name="unused", default_value="", type="integer"),
+            FlowParameter(name="unused_float", default_value="", type="float"),
+        ]
+        child.add_flow_input(
+            input_schema.NodeFlowInput(
+                flow_id=child.flow_id,
+                node_id=1,
+                input_name="customers",
+                raw_data_format=input_schema.RawData.from_pylist([{"a": 1}, {"a": 2}]),
+            )
+        )
+        child.add_polars_code(
+            input_schema.NodePolarsCode(
+                flow_id=child.flow_id,
+                node_id=2,
+                polars_code_input=transform_schema.PolarsCodeInput(
+                    polars_code="output_df = input_df.head(${limit})"
+                ),
+                depending_on_ids=[1],
+            )
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        child.add_flow_output(
+            input_schema.NodeFlowOutput(flow_id=child.flow_id, node_id=3, output_name="result", depending_on_id=2)
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(2, 3))
+        path = tmp_path / "unused_param_child.yaml"
+        child.save_flow(str(path))
+        registration_id = _register_flow_file(path, "unused_param_child")
+
+        parent = create_basic_flow(flow_id=62, name="parent_unused_param")
+        add_sample_input(parent, node_id=1)
+        parent.add_run_flow(_run_flow_settings(parent, registration_id))
+        _keyed_connect(parent, 1, 9, "input-1")
+
+        module = _manifest_file(export_flow_to_project(parent), "subflows/unused_param_child.py")
+        assert (
+            "def run(customers: ff.FlowFrame | None = None, *, limit: int = 10, "
+            "unused: int | None = None, unused_float: float | None = None) -> dict[str, ff.FlowFrame]:" in module
+        )
+        ast.parse(module)
+
+    def test_subflow_parameter_the_parent_leaves_unbound_gets_its_empty_default(self, tmp_path):
+        from flowfile_core.flowfile.param_types import FlowParameter
+
+        child = create_basic_flow(flow_id=63, name="unbound_param_child")
+        child.flow_settings.parameters = [FlowParameter(name="suffix", default_value="", type="integer")]
+        child.add_flow_input(
+            input_schema.NodeFlowInput(
+                flow_id=child.flow_id,
+                node_id=1,
+                input_name="customers",
+                raw_data_format=input_schema.RawData.from_pylist([{"a": 1}, {"a": 2}]),
+            )
+        )
+        child.add_polars_code(
+            input_schema.NodePolarsCode(
+                flow_id=child.flow_id,
+                node_id=2,
+                polars_code_input=transform_schema.PolarsCodeInput(
+                    polars_code="output_df = input_df.with_columns(pl.lit('x${suffix}').alias('tag'))"
+                ),
+                depending_on_ids=[1],
+            )
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        child.add_flow_output(
+            input_schema.NodeFlowOutput(flow_id=child.flow_id, node_id=3, output_name="result", depending_on_id=2)
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(2, 3))
+        path = tmp_path / "unbound_param_child.yaml"
+        child.save_flow(str(path))
+        registration_id = _register_flow_file(path, "unbound_param_child")
+
+        parent = create_basic_flow(flow_id=64, name="parent_unbound_param")
+        add_sample_input(parent, node_id=1)
+        parent.add_run_flow(
+            _run_flow_settings(parent, registration_id, output_slots=["result"], parameter_specs=[])
+        )
+        _keyed_connect(parent, 1, 9, "input-1")
+
+        manifest = export_flow_to_project(parent)
+        assert "*, suffix: int) -> dict[str, ff.FlowFrame]:" in _manifest_file(
+            manifest, "subflows/unbound_param_child.py"
+        )
+        assert "unbound_param_child.run(customers=source, suffix='')" in _manifest_file(manifest, "pipeline.py")
+
+        project_dir = write_project(manifest, tmp_path / "project")
+        result = subprocess.run(
+            [sys.executable, "main.py"], cwd=project_dir, capture_output=True, text=True, encoding="utf-8", timeout=300
+        )
+        assert result.returncode == 0, result.stderr
+
     def test_subflow_module_renders_else_output_split(self, tmp_path):
         """A subflow with an else_output gate exports as one ``ff.Gate`` read through
         ``.then``/``.otherwise``, and the executed module routes exactly one side per env value."""
@@ -1267,6 +1366,38 @@ class TestRunFlowProjectExport:
         assert "head({n})" in pipeline and "v {label}" in pipeline
         assert "${" not in pipeline
         ast.parse(pipeline)
+
+    def test_unreferenced_numeric_parameter_without_default_keeps_project_runnable(self, tmp_path):
+        flow = create_basic_flow(flow_id=46, name="param_pipeline")
+        flow.flow_settings.parameters = [
+            schemas.FlowParameter(name="n", default_value="", type="integer"),
+            schemas.FlowParameter(name="rate", default_value="", type="float"),
+            schemas.FlowParameter(name="limit", default_value="2", type="integer"),
+        ]
+        add_sample_input(flow, node_id=1)
+        flow.add_polars_code(
+            input_schema.NodePolarsCode(
+                flow_id=flow.flow_id,
+                node_id=2,
+                polars_code_input=transform_schema.PolarsCodeInput(
+                    polars_code="output_df = input_df.head(${limit})"
+                ),
+                depending_on_ids=[1],
+            )
+        )
+        add_connection(flow, input_schema.NodeConnection.create_from_simple_input(1, 2))
+
+        manifest = export_flow_to_project(flow)
+        pipeline = _manifest_file(manifest, "pipeline.py")
+        assert "def run_etl_pipeline(*, n: int | None = None, rate: float | None = None, limit: int = 2):" in pipeline
+        assert "head({limit})" in pipeline
+        ast.parse(pipeline)
+
+        project_dir = write_project(manifest, tmp_path)
+        result = subprocess.run(
+            [sys.executable, "main.py"], cwd=project_dir, capture_output=True, text=True, encoding="utf-8", timeout=300
+        )
+        assert result.returncode == 0, result.stderr
 
     def test_polars_export_rejects_run_flow_while_flowframe_places_it(self, tmp_path):
         from flowfile_core.flowfile.code_generator.code_generator import (

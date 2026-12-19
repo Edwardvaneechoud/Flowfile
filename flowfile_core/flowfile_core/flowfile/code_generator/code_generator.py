@@ -34,6 +34,7 @@ from flowfile_core.flowfile.code_generator.param_codegen import (
     codegen_parameters,
     param_arg,
     param_sentinel,
+    referenced_parameters,
     resolve_param_sentinels,
     restore_sentinels_to_refs,
 )
@@ -653,6 +654,8 @@ class FlowGraphCodeConverter(
         self._gate_conds: dict[int, frozenset[tuple[int, bool]]] = {}
         self._gate_exprs: dict[int, str] = {}
         self._runtime_gate_flags: dict[int, str] = {}
+        # Parameters a gate reads by bare name, which leaves no sentinel in the body.
+        self._gate_param_names: set[str] = set()
         # Union inputs gated beyond the union's own condition: union id -> {producer id -> extra atoms}.
         self._any_input_edge_conds: dict[int, dict[int, frozenset[tuple[int, bool]]]] = {}
         self._module_helpers: list[str] = []
@@ -835,6 +838,7 @@ class FlowGraphCodeConverter(
                     )
                 )
                 continue
+            self._gate_param_names.add(gate_input.parameter)
             self._gate_exprs[gate.node_id] = expr
 
         conds: dict[int, frozenset[tuple[int, bool]]] = {}
@@ -1006,6 +1010,7 @@ class FlowGraphCodeConverter(
         if not sentinel_to_name:
             return self._py_str(stripped)
         self._mark_expr_literal_needed()
+        self._gate_param_names.update(sentinel_to_name.values())
         if stripped in sentinel_to_name:
             return f"_flowfile_expr_literal({sentinel_to_name[stripped]})"
         pattern = re.compile("|".join(re.escape(s) for s in sorted(sentinel_to_name, key=len, reverse=True)))
@@ -2206,8 +2211,17 @@ class FlowGraphCodeConverter(
     def _function_def_line(self) -> str:
         if not self._codegen_params:
             return f"def {self.function_name}():"
-        args = ", ".join(param_arg(p) for p in self._codegen_params)
-        return f"def {self.function_name}(*, {args}):"
+        return f"def {self.function_name}(*, {', '.join(self._param_args())}):"
+
+    def _referenced_param_names(self) -> set[str]:
+        """Parameters a node's settings reference; read before the sentinels are resolved."""
+        return referenced_parameters("\n".join(self.code_lines))
+
+    def _param_args(self) -> list[str]:
+        referenced = self._referenced_param_names()
+        return [
+            param_arg(p, p.name in referenced, p.name in self._gate_param_names) for p in self._codegen_params
+        ]
 
     def _append_module_epilogue(self, lines: list[str]) -> None:
         lines.append("")
