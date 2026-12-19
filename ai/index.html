@@ -1,0 +1,1889 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A visual ETL tool combining drag-and-drop workflow building with Polars dataframes">
+      
+      
+      
+        <link rel="canonical" href="https://edwardvaneechoud.github.io/Flowfile/ai/index.html">
+      
+      
+        <link rel="prev" href="../users/python-api/tutorials/flowfile_frame_api.html">
+      
+      
+        <link rel="next" href="assistant.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/logo.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>AI Assistant - Flowfile</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CSource+Code+Pro:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Source Code Pro"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+      <link rel="stylesheet" href="../stylesheets/formula-reference.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#ai-assistant" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../index.html" title="Flowfile" class="md-header__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Flowfile
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              AI Assistant
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../index.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../what-is-flowfile.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get Started
+
+        </a>
+      </li>
+    
+  
+
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Visual Editor
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/connect/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Connect Your Data
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/catalog/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Catalog & Automation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/python-api/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python API
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  AI Assistant
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/deployment/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Deploy & Operate
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../for-developers/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  For Developers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../roadmap.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Roadmap
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../community.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Community
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../index.html" title="Flowfile" class="md-nav__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    Flowfile
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    
+  
+  
+  
+    <a href="../what-is-flowfile.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visual Editor
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/connect/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect Your Data
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/catalog/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Catalog & Automation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/python-api/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python API
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="index.html" class="md-nav__link md-nav__link--active">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Assistant
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link md-nav__link--active" for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    AI Assistant
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="assistant.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Assistant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="providers.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provider Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/deployment/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy & Operate
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../for-developers/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For Developers
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../roadmap.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../community.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Community
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#feature-catalog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Feature catalog
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Feature catalog">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#chat-read-only-qa" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Chat (read-only Q&amp;A)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-multi-step-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Agent (multi-step builder)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#simple-build-one-message-one-flow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Simple build (one message, one flow)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#auto-routing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Auto routing
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#k-ctrlk" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ⌘K / Ctrl+K
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#inline-actions-on-a-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inline ✨ actions on a node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#formula-and-join-key-autocomplete" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Formula and join-key autocomplete
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#ghost-node-suggestions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Ghost-node suggestions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#lineage-qa" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lineage Q&amp;A
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fix-with-ai-on-a-failed-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        "Fix with AI" on a failed run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#generate-documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Generate Documentation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dashboard-page-from-a-question" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dashboard page from a question
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ai-in-semantic-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AI in semantic models
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#diff-preview-acceptreject" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Diff preview &amp; accept/reject
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-sent-and-what-is-kept" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is sent, and what is kept
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What is sent, and what is kept">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#send-data-values" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Send data values
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#columns-kept-back" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Columns kept back
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-flowfile-keeps" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What Flowfile keeps
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#on-a-server-with-several-users" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        On a server with several users
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#ai-is-not-set-up" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        AI is not set up
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-next" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where to next
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="ai-assistant">AI Assistant</h1>
+<p>Flowfile uses LLMs to answer questions about your data and to <strong>build, document, and debug</strong> pipelines in plain language. Ask a question of a table and code writes the answer from the result; describe a transformation and the agent builds it; turn a red run into an explanation and a staged fix. This page lists every AI feature, how a change reaches your flow, and what is sent to a model and kept.</p>
+<div class="admonition info">
+<p class="admonition-title">Not in Flowfile Lite</p>
+<p>The AI features require the full desktop/server build. The browser-only <a href="../users/deployment/lite.html">Flowfile Lite</a> edition does not include any of them.</p>
+</div>
+<p>Most of it lives in <strong><a href="assistant.html">the assistant</a></strong>, a panel docked at the right of every page (the <strong>Assistant</strong> button in the top bar, or <strong>⌘K</strong> / <strong>Ctrl+K</strong>): asking files and catalog tables, profiling a table, pasting SQL or Python, explaining a failed run, and the chat, Simple build and agent below. The rest sits where you work: a node's ✨ actions, the run report, the chart builder, the dashboard library and the semantic model.</p>
+<p>Every AI place works the same way underneath. It picks its provider and model by one rule (<a href="providers.html#which-provider-and-model-answer">Provider Setup</a>), answers "AI is not set up" the same way when nothing can answer (<a href="#ai-is-not-set-up">below</a>), follows the one <strong>Send data values</strong> switch (<a href="#what-is-sent-and-what-is-kept">What is sent</a>), and shows its result in the same frame: what it was given, as the same pills as the chips above the assistant's box, which model answered, and <strong>Right</strong> / <strong>Not right</strong>.</p>
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the overview below still shows the old Designer drawer; it should show the assistant dock beside the canvas, a chat reply with its footer, and a staged change -->
+<p><img alt="Flowfile AI Assistant in action" src="../assets/images/ai/ai-overview.gif" /></p>
+<p>How a change lands depends on the feature:</p>
+<ul>
+<li><strong>Stage-and-review</strong> (the agent's <code>Staged</code> and <code>Single-shot full</code> variants, Simple build, Paste SQL or Python, Explain and fix) bundles edits into a <code>GraphDiff</code>. Nothing touches your flow until you click <em>Accept</em>; one accepted diff = one undo point. A staged code node (Polars Code, SQL Query, Python Script) shows its code in the review panel, and a changed one marks the lines that changed.</li>
+<li><strong>Live (REPL)</strong> applies transformations, typed-in data and reads of local files at once, runs the affected subgraph, and feeds the runtime observation back to the model. Failed steps are auto-undone. Everything else it may do goes into a change staged for review when the run ends: a code node, a catalog or connection reader, a flow output or API response, a deletion, and a read of a file that is neither on the canvas already nor named in your message.</li>
+<li><strong>Inline ✨ actions</strong> skip the diff layer: <em>Explain</em> is read-only, <em>Add description</em> writes straight to the node's <code>description</code> once streaming finishes, and <em>Regenerate code</em> shows the new snippet for manual copy-paste.</li>
+<li><strong>Read-only features</strong> (Chat, its answers from your data, What's in this table?, Lineage Q&amp;A, Fix with AI, Generate Documentation) never change your flow.</li>
+</ul>
+<p>The AI never adds, changes or deletes a writer, and never adds a Python Script node, on any of these paths. There is no hosted Flowfile service: bring your own key (Anthropic, OpenAI, Google, Groq, OpenRouter, or a local Ollama), or run the built-in <a href="providers.html#on-device-model-no-key-required">on-device model</a> without a key. See <a href="providers.html">Provider Setup</a>.</p>
+<hr />
+<h2 id="feature-catalog">Feature catalog</h2>
+<p>The assistant is one chat. <a href="assistant.html">Its page</a> covers the panel, how a message is sorted, questions about your data, What's in this table?, Paste SQL or Python, Explain and fix and History. Chat, the agent and Simple build are below; the mode select beside <strong>Send</strong> picks <em>Auto-agent</em>, <em>Chat</em>, <em>Agent</em> or <em>Simple build</em>.</p>
+<h3 id="chat-read-only-qa">Chat (read-only Q&amp;A)</h3>
+<p>Make sense of a flow without touching it. Ask in plain English — <em>"What does node 5 do?"</em>, <em>"Why is the join producing duplicates?"</em>, <em>"Walk me through this pipeline."</em> The model sees the node graph, settings, predicted schemas, and any last run error on a failed node, plus a few masked sample values when <strong>Send data values</strong> is on (from steps already in memory or an unrun Read from Catalog step, without running the flow), and grounds answers in those. Chat never edits the graph.</p>
+<p>In the Designer the dock's chips are the context: <strong>This flow</strong>, and the nodes selected on the canvas or open in the settings drawer. On other pages the chat reads what the page's chips name (<a href="assistant.html#what-the-chat-sees-of-the-page">What the chat sees of the page</a>). Removing a chip keeps it out of the next message. Asked which data there is, the chat answers from the catalog you may read: the tables that fit, what each holds and the metrics defined on them (<a href="assistant.html#what-the-chat-knows-of-the-catalog">What the chat knows of the catalog</a>). Asked what Flowfile can do or where something is, it names the page in the side menu. Adding <code>@flow</code> to a message pins the whole graph. Each chat call streams tokens over SSE with periodic keepalives so long thinking doesn't look like a hang.</p>
+<h3 id="agent-multi-step-builder">Agent (multi-step builder)</h3>
+<p>Describe an end-to-end pipeline in one sentence and the Agent builds it — reading the file, joining the lookup, aggregating, all in order. Pick <em>Agent</em> in the mode select, type something like <em>"Read sales.csv, filter to Q4, join with customers on customer_id, aggregate revenue by month"</em>, and the agent works through the plan.</p>
+<p>The <strong>Agent variant</strong> picker under <strong>Settings → AI → Assistant</strong>, <strong>Building flows</strong>, selects how it works (greyed out while On-device AI is the provider, with a note explaining that the agent needs a tool-capable provider):</p>
+<ul>
+<li><strong>Staged</strong> <em>(default)</em> — the agent stages its changes for review. With a strong model it first tries to make the whole change <strong>in one step</strong> (below) when no nodes are selected, and for a question about the data that the chat sends to the agent also when they are; otherwise, or when that cannot serve the run, it goes <strong>step by step</strong>: a tightly-scoped state machine makes one decision per LLM round. Either way the result is one <code>GraphDiff</code> for <strong>Accept</strong> (atomic, one undo point) or <strong>Reject</strong> with an optional note that becomes context for the next attempt.</li>
+<li><strong>Live (REPL)</strong> — the steps Live may apply (see above) take effect immediately, the affected subgraph runs (Performance) or samples (Development), and the runtime observation feeds back to the model. Failed steps auto-undo and retry. The rest is staged when the run ends.</li>
+<li><strong>Single-shot full</strong> — big-model mode (the provider's strongest tool-capable model for the <code>agent_complex</code> surface). Exposes the node and graph tools in one call (not the Staged variant's step tools), each node's settings without the fields Flowfile fills itself, and a read-only preview tool (<code>read_node_preview</code>) that inspects a few masked sample values from run steps, unrun Read from Catalog steps, or local file Read steps without running the flow. Same staged-diff review flow.</li>
+</ul>
+<p><strong>In one step.</strong> The model is shown the canvas as the <a href="../users/visual-editor/notebook.html">notebook</a> writes it, as FlowFrame code, and answers with the whole script as it should be after the change. Flowfile reads the script without running it, as the notebook's sync does, and turns the difference into added, changed and removed nodes, staged as one change. A step leaves the flow only when the model says it means to remove it: a step the script leaves out, or turns into a different kind of step, without saying so stays as it is, any rewritten step is added beside it, and the change says how many steps stayed. Changing a step's own settings, such as the value a filter keeps, is still a change. A question about the data that the chat sends to the agent (<a href="#auto-routing">Auto routing</a>) only adds steps: every step already in the flow stays as it is. Asked with nodes selected, such a question is still written in one step, and the model is told which steps are selected; only when it falls back to the steps (below) can it also propose changing a step that is there. The script passes the same refusals as Simple build. This path serves a flow built from files and transformations and, on a single-user install, one that reads catalog tables: unlike Simple build, the script may then carry the flow's own catalog reads, written as they are, and no other, so the change never adds or changes a Read from Catalog step, and removes one only when the model says it means to. A canvas holding a database, cloud or other stored-connection reader, a writer, a code node or a custom node takes the steps instead, and so does a Read from Catalog step on a server with several users, or one that reads a virtual table, a table of a catalog kept elsewhere or a table Flowfile cannot check. So does a run with <strong>Send data values</strong> off or a column kept back from AI, since this path sends the flow's settings as they are. A script that still does not build after one repair round falls back to the steps too. The run's working line says which it is ("Working on it in one step", "Working on it step by step"), and a fall-back says why.</p>
+<p>Which models count as strong is a short list of model families in <code>flowfile_core/flowfile_core/ai/providers/strength.py</code> (as of 2026-12: OpenAI's <code>gpt-6-luna</code>, Anthropic's Claude Opus and Sonnet, Google's Gemini 2.5 Pro); every other model, and every model running on your own machine (the on-device model, Ollama), takes the steps.</p>
+<p>The <strong>Verify plan completion</strong> checkbox adds one extra LLM round after the agent decides it's done, to walk its plan as a checklist — catches multi-step plans that terminate after step 1.</p>
+<p><img alt="Agent variant picker and Verify-plan-completion checkbox" src="../assets/images/ai/agent_variants_settings.png" /></p>
+<p>Every variant shows its progress and supports follow-up messages after completion. A run that stages nothing ends with "Nothing to stage.", followed by the model's words, formatted as a reply is, when the run has not shown them already; when a script written in one step changed nothing, Flowfile's own sentence follows instead (such as "The model wrote the flow back as it stands."), and when the model sent the flow back exactly as it stands and said why, its reason follows under that sentence, after "The model says:". When a run going step by step answers in words instead of adding a step, or ends by asking you something, that sentence shows once, formatted the same way. On a single-user install, a run the chat started for a question about the data that stages nothing and asks nothing back offers <strong>Answer from the tables instead</strong>, which answers the question with an answer card (<a href="assistant.html#how-a-message-is-answered">The Assistant</a>). Internals: <a href="../for-developers/ai-architecture.html#the-planner-state-machine">AI Integration Architecture</a>.</p>
+<h3 id="simple-build-one-message-one-flow">Simple build (one message, one flow)</h3>
+<p>The lightest way to start a flow, and the one that works on every provider including On-device AI: pick <em>Simple build</em> in the mode select, describe the pipeline in one message, and the reply carries an <strong>Add to canvas</strong> button that inserts the whole flow as one undo step.</p>
+<p>Under the hood the model writes the flow as <strong>FlowFrame code</strong>, Flowfile's Python dialect, the same code the Notebook pane shows for any flow:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">flowfile</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ff</span>
+<span class="n">orders</span> <span class="o">=</span> <span class="n">ff</span><span class="o">.</span><span class="n">read_csv</span><span class="p">(</span><span class="s2">"orders.csv"</span><span class="p">)</span>
+<span class="n">paid</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">ff</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"status"</span><span class="p">)</span> <span class="o">==</span> <span class="s2">"paid"</span><span class="p">)</span>
+<span class="n">totals</span> <span class="o">=</span> <span class="n">paid</span><span class="o">.</span><span class="n">group_by</span><span class="p">([</span><span class="s2">"city"</span><span class="p">])</span><span class="o">.</span><span class="n">agg</span><span class="p">(</span><span class="n">ff</span><span class="o">.</span><span class="n">col</span><span class="p">(</span><span class="s2">"amount"</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span><span class="o">.</span><span class="n">alias</span><span class="p">(</span><span class="s2">"total"</span><span class="p">))</span>
+</code></pre></div>
+<p>Models have seen far more code of this shape than Flowfile's node settings, so the result comes back faster and more often correct, especially from a small model. Flowfile <strong>never runs that code</strong>: it reads it the way the notebook sync does and places one node per step. Anything outside the dialect is refused before it is read at all: writers (<code>write_*</code>, <code>sink_*</code>), <code>collect()</code>, code nodes (<code>polars_code</code>, <code>sql</code>, Python scripts), database, cloud, catalog and Kafka sources, and plain Python (<code>def</code>, loops, other imports). A refused line goes back to the model once for a rewrite; if that fails too, the chat shows the message, the script and the offending line. The script behind a successful build sits collapsed under <strong>Generated code</strong> in the bubble.</p>
+<p>Once nodes are on the canvas, Simple build continues from them: the model sees the current flow as the same code (one line per step, with the columns each step produces) and writes only the new steps, which are inserted wired to the nodes they build on. So <em>"keep only hans"</em> after a table lands as a Filter under that table, and <em>"join customers.xlsx on customer_id"</em> adds the read and the join to the existing chain. A build you did not add to the canvas is not part of that context; the next message starts from what is on the canvas.</p>
+<p>Attach the destination (a writer node) after inserting; Simple build never creates one. <strong>Node settings</strong> under <strong>Settings → AI → Assistant</strong>, <strong>Building flows</strong>, <strong>Simple build</strong> switches the model back to writing node settings as JSON, the behaviour of earlier releases.</p>
+<h3 id="auto-routing">Auto routing</h3>
+<p>With the mode select on <em>Auto-agent</em> (default) or <em>Chat</em>, a message first goes to a short model call that sorts it as chat, a change to the flow, or a question the data answers, wherever that answer can change what happens (<a href="assistant.html#how-a-message-is-answered">How a message is answered</a>). In <em>Auto-agent</em>, a clear change (<em>"add a filter for Q4 orders"</em>) asked while a flow is open in the Designer auto-promotes to the Agent, with a banner explaining the switch, and so does a question the data answers, unless it follows an answer card or you added a table or file to the sources row: the agent stages the steps that work out the answer in the flow. Elsewhere, on a single-user install, a question the data answers gets an answer card in the chat. Everything else stays chat: a question about which data there is gets a written answer from the catalog, also with a flow open, and a request for a dashboard a reply with <strong>Build a dashboard with AI</strong> under it. The call runs on the <strong>Auto: chat or agent</strong> model under Settings → AI → Assistant, a small fast one by default. Pick <em>Agent</em> or <em>Simple build</em> to skip it.</p>
+<p><img alt="Send-mode dropdown — Chat / Auto-agent / Agent" src="../assets/images/ai/send_mode_dropdown.png" /></p>
+<h3 id="k-ctrlk">⌘K / Ctrl+K</h3>
+<p>Opens and closes the assistant on any page, the same as the top bar's <strong>Assistant</strong> button. It does nothing while you type in a field, so the editors keep their own shortcuts.</p>
+<h3 id="inline-actions-on-a-node">Inline ✨ actions on a node</h3>
+<p>Single-node fixes from the node's ✨ popover:</p>
+<ul>
+<li><strong>Explain</strong> — streams a plain-language description of what the node does in context. Read-only.</li>
+<li><strong>Add description</strong> — generates a one-sentence imperative description and <strong>writes it directly to the node's <code>description</code> field</strong>. Undo to revert.</li>
+<li><strong>Regenerate code</strong> <em>(code-bearing nodes only: <code>polars_code</code>, <code>python_script</code>, <code>sql_query</code>)</em> — rewrites the snippet and streams it into the assistant's chat for manual <strong>copy-paste</strong>. Existing code is never overwritten automatically.</li>
+</ul>
+<p>All three are read-only at the LLM layer (no tool-calling), so the model cannot propose graph mutations through this surface.</p>
+<p><img alt="Inline ✨ actions popover — Explain / Add description (and Regenerate code on code-bearing nodes)" src="../assets/images/ai/inline_actions_menu.png" /></p>
+<h3 id="formula-and-join-key-autocomplete">Formula and join-key autocomplete</h3>
+<p>Background completion while editing <em>Formula</em> or <em>Join</em> settings — formula suggestions reference the actual upstream schema; join-key suggestions pair columns by name and type. Short timeout keeps the panel responsive; on timeout, parse error, or hallucinated columns it falls back to static completions and marks the result as <code>degraded</code>.</p>
+<h3 id="ghost-node-suggestions">Ghost-node suggestions</h3>
+<p>Hover over an empty edge stub off a node to see instant next-step suggestions (<em>"filter, join, aggregate"</em>). Tuned for sub-second responses; Anthropic's Haiku is the canonical default.</p>
+<h3 id="lineage-qa">Lineage Q&amp;A</h3>
+<p>Debug intermittent failures or perf regressions across runs without scrolling the run report. In the lineage panel ask <em>"Why did node 5 fail in the last 3 runs?"</em> or <em>"Which nodes have been getting slower?"</em>. The model gets the last N runs' metadata (start/end times, success/failure, per-node runtimes and errors) plus the live flow schema. Scope to a node or the whole flow; answers stream.</p>
+<h3 id="fix-with-ai-on-a-failed-run">"Fix with AI" on a failed run</h3>
+<p>When a node fails, the run report's <strong>Fix with AI</strong> button streams a diagnosis into the assistant's chat — what went wrong, the input schema, what the error implies, and a suggested fix — as text. To have the fix staged on the canvas, use the dock's <a href="assistant.html#explain-and-fix">Explain and fix</a>. The run's error text is sent only when data values may be sent and no column is kept back; otherwise the model gets the kind of error alone.</p>
+<h3 id="generate-documentation">Generate Documentation</h3>
+<p>Streams a markdown spec for every node (what it does, input/output schemas, key settings). Drop into a wiki, README, or runbook.</p>
+<h3 id="dashboard-page-from-a-question">Dashboard page from a question</h3>
+<p>In the Catalog's <strong>Dashboards</strong> tab, <strong>Build with AI</strong> (beside <strong>New dashboard</strong>, and in the dashboard editor's toolbar) builds a whole dashboard page. Select up to six catalog tables or saved queries, ask a question, and press <strong>Build page</strong>. The list is grouped by schema; <strong>Show</strong> above it narrows it to one catalog or schema, and <strong>Add all</strong> then selects everything it shows. To start from the catalog tree instead, Cmd-click (Ctrl-click on Windows and Linux) the tables you want, or Shift-click a range within a schema, then right-click one of them and choose <strong>Build dashboard with AI</strong>, or press <strong>Build dashboard</strong> in the bar above the tree. A new dashboard opens with those tables selected. From the assistant, <strong>Build a dashboard with AI</strong> under a reply to a message that asks for a dashboard opens it the same way, with the catalog tables of the sources row and those the reply named selected, and the message in <strong>Question</strong> (<a href="assistant.html#build-a-dashboard-from-the-chat">Build a dashboard from the chat</a>). The build runs in three stages, each shown as it happens:</p>
+<ol>
+<li><strong>Plan.</strong> The model reads a profile of every selected table and plans a title, up to four KPIs and up to eight charts, each with what it is there to test. When the question asks to filter by something ("…that I can filter per month", "for a region I pick"), it also plans up to three dashboard filters.</li>
+<li><strong>Build.</strong> Each chart is built the way the chart builder's prompt bar builds one, a few at a time. Each chart reads one of the selected tables; to chart two tables together, save a query that joins them and select it.</li>
+<li><strong>Write.</strong> Flowfile runs each built chart's query and reads the result: the highest and lowest group of every measure, the KPI values, and for a scatter of two number columns their correlation. The model writes the page from those numbers: a summary that answers the question, the order of the charts, one finding per chart, and which charts to leave off.</li>
+</ol>
+<p>A planned filter becomes an ordinary dashboard filter in the strip above the page: a date column gives a period picker (the way to filter per month, week or year), a text column a list of values, a number column a range. It starts empty and reaches the page's tiles that read its table; on a dashboard that already holds tiles it targets only the new page's tiles.</p>
+<p>The page lands as one undo step: on the dashboard itself when it is empty, otherwise on a new tab named after the page. A new dashboard takes the page's title as its name. The charts of the page belong to the dashboard: they stay out of the Charts list, and a build you undo or replace takes its charts with it when you leave the editor (see <a href="../users/visual-editor/catalog/visualizations.html#charts-that-belong-to-a-dashboard">Charts that belong to a dashboard</a>). The dialog then lists the relations that were measured, the charts that were built and left off with the reason, and the charts that could not be built. Each chart's finding is the note behind the ⓘ on its tile.</p>
+<p>A relation the data does not support is reported as such ("no linear relation (r = 0.04)"), not left out silently. Only aggregated results are read: a chart of raw rows contributes no rows, only the correlation of its two columns.</p>
+<p>With <strong>Send data values</strong> off under Settings → AI → Assistant (or <code>FLOWFILE_AI_SEND_DATA=0</code> on the server), the model gets table and column names and types only, no query is run for it, and the page's text describes each chart without stating what it shows; the summary tile says so.</p>
+<p>The plan and the text run on the <strong>Dashboard pages</strong> model under Settings → AI → Assistant, <strong>Models per task</strong>, the charts on the <strong>Charts</strong> model; both default to the main model.</p>
+<hr />
+<h2 id="ai-in-semantic-models">AI in semantic models</h2>
+<p>A <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a> records what a schema's columns, joins and metrics mean. Three things use AI:</p>
+<ul>
+<li><strong>Draft.</strong> <strong>Suggest</strong> proposes column roles, joins and metrics from rules, with no AI. With AI usable, the model also writes the descriptions and metric names, one small call per table.</li>
+<li><strong>Ask.</strong> A question box in the <strong>Ask</strong> tab turns a sentence into a query of one approved metric. The model only picks from the approved metrics and the dimensions listed for them; it never writes SQL.</li>
+<li><strong>Specific suggestions.</strong> The header's <strong>Suggest</strong> box, with words in it (and the <strong>Suggest joins / metrics / descriptions and roles</strong> buttons of each tab), asks the model for exactly what a person writes, such as "a metric for average order value" or other words for a column. Flowfile checks every suggestion before storing it: names against the catalog, metrics compiled and tried, joins measured (turned round when reversed, refused when they would multiply rows), and sends what fails back once; see <a href="../users/visual-editor/catalog/semantic-models.html#ask-for-something-specific">Ask for something specific</a>.</li>
+</ul>
+<p>All three are sized for the small <a href="providers.html#on-device-model-no-key-required">on-device model</a>, which is the default and is offered in the panel when no AI is set up. Two tasks in the <strong>Semantic models</strong> group of <strong>Models per task</strong> under Settings → AI → Assistant pick the model: <strong>Questions</strong> (Ask) and <strong>Suggestions</strong> (Draft and specific suggestions); both can also be changed from the question box and the request box ("Uses … · Change"). AI facts wait in <strong>Review</strong>. Flowfile checks the model's query against the semantic model and the data (the metric, its groupings, filter columns and values, the time grain), not against the question's wording, and states which query ran; the distinct values used for checking filter values stay in Flowfile and are not sent to the model. A column marked Confidential or Restricted reaches the model by name and type only (<a href="#columns-kept-back">Columns kept back</a>). Result rows are never sent to the model, and each draft and answer is recorded in the AI audit log. With <strong>Send data values</strong> off, the draft receives names and types only.</p>
+<p>The assistant uses the same approved facts: a question in the dock over catalog tables <a href="assistant.html#answers-from-an-approved-metric">answers from an approved metric first</a>, every question over catalog tables is sent their accepted descriptions, roles, other names, joins, metrics and instructions, and a judged answer can <a href="assistant.html#keep-what-an-answer-teaches">add a fact or a join</a> to the model.</p>
+<hr />
+<h2 id="diff-preview-acceptreject">Diff preview &amp; accept/reject</h2>
+<p>The <em>Staged</em> / <em>Single-shot full</em> agent variants, Simple build, Paste SQL or Python, Explain and fix, and what Live could not apply route edits through a <code>GraphDiff</code> review:</p>
+<ul>
+<li>The diff panel renders bundled changes — added nodes, modified settings, removed nodes, deleted edges — next to the live canvas. A code node shows its code read-only; a changed one shows the code before and after, with the changed lines marked. Staged Polars Code is checked statically without running it: broken input/output contracts (such as undefined variables or missing <code>output_df</code>) are refused before staging, and references to column names absent from the input schema add a non-blocking warning naming the nearest column.</li>
+<li>In the assistant the change waits at the bottom of the chat, right above the sources row and the box you type in, and takes at most half the chat: a long change scrolls inside it, with <strong>Accept</strong> and <strong>Reject</strong> in view. When the change belongs to a flow not currently on screen, the box names that flow and offers <strong>Open the flow</strong>.</li>
+<li><strong>Accept</strong> applies atomically as one undo point. Hit Undo and the whole diff reverts. Accepting checks every step against the AI's node rules again, and refuses a settings change that names another node than the one it is for.</li>
+<li><strong>Reject</strong> discards the diff. For agent sessions, the reject reason (free-text) becomes context for the next round, so you correct course without retyping the prompt.</li>
+<li><strong>Drift detection</strong>: if you edit the canvas manually while a diff is pending, the agent pauses and asks you to <em>Resume</em> or <em>Discard</em> rather than silently applying over your changes.</li>
+</ul>
+<p>The <strong>Live (REPL)</strong> variant and Inline ✨ actions skip this layer. Drift detection still protects staged variants if you switch between them mid-session.</p>
+<p><img alt="Diff preview panel with staged operations and Accept / Reject buttons" src="../assets/images/ai/diff_preview.png" /></p>
+<hr />
+<h2 id="what-is-sent-and-what-is-kept">What is sent, and what is kept</h2>
+<p>Every AI place decides what goes to a model by the same rule, and its result's footer shows what it was given as pills (<strong>This flow</strong>, a table with the columns an answer used) followed by a few words on what of them went, for example "Names and types · 1 column kept back · 2 approved facts" (<a href="assistant.html#what-each-reply-shows-it-was-given">What each reply shows it was given</a>).</p>
+<h3 id="send-data-values">Send data values</h3>
+<p>The <strong>Send data values</strong> switch (Settings → AI → Assistant, <strong>Data sent to the AI</strong>) applies to every AI place: the assistant, chat, the agent, Simple build, the node actions, lineage and documentation, the chart and dashboard builders and the semantic model's AI. It is on by default and kept per device. An administrator can turn it off for everyone with <code>FLOWFILE_AI_SEND_DATA=0</code>, or on a server with several users in its <a href="providers.html#a-servers-own-provider-and-policy">AI policy</a>; the switch then shows as turned off on this server.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Switch on</th>
+<th>Switch off</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Names</td>
+<td>Tables, columns and their types, the flow's nodes, how they connect and their settings, and your prompt</td>
+<td>The same, with node settings stripped of the data typed into them</td>
+</tr>
+<tr>
+<td>Data values</td>
+<td>Depending on the place: sample rows (masked for emails and card numbers, each cell cut short), row counts and summary statistics, the values typed into node settings (a Manual Input's rows, filter values, the literals in formulas, code and queries), and a run's error text</td>
+<td>None. A run's error goes as its kind only, since its text can quote cells</td>
+</tr>
+</tbody>
+</table>
+<p>With the switch off only the on-device model gets data values, because it runs on this computer; no other model does. A request to any other model that does not say which way the switch is set counts as off. <code>FLOWFILE_AI_SEND_DATA=0</code> stops values for every model, the on-device one too. When values went to the on-device model, the result's footer says "kept on this computer". An earlier reply written with values is sent again only to a model that may get values, so a chat with the on-device model keeps its own earlier replies with the switch off, and a later request to another model leaves them out.</p>
+<p>Facts people approved in a semantic model (descriptions, instructions, other names, metric definitions) are sent whatever the switch says, because the assistant needs them to answer, and the footer counts them when they went. A fact that names a kept-back column is not sent.</p>
+<p>Lineage Q&amp;A also sends the last runs' times, outcomes and per-node runtimes. Never sent: your provider API key (encrypted in the Flowfile database and used only for the request to the provider), and other people's flows, sessions or answers.</p>
+<h3 id="columns-kept-back">Columns kept back</h3>
+<p>A column marked <strong>Confidential</strong> or <strong>Restricted</strong> in a <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a> (by its own level, its semantic type's or its table's, accepted or still waiting for review) is kept back from every AI place, whatever the switch says. A table marked so keeps all its columns back, and a table whose level cannot be read is treated the same.</p>
+<ul>
+<li><strong>The assistant</strong> leaves out a kept-back column's name, its facts, any join on it and its values; a question about a table kept back whole gets no answer. <strong>What's in this table?</strong> shows the column to you with a lock and leaves it out of the prompt.</li>
+<li><strong>A flow</strong> (chat, the agent, Simple build, the node actions, documentation, lineage, Explain and fix, code written from words): the kept-back columns of the tables its Catalog Reader nodes read, and every column the flow derives from one of them (a rename, an aggregate, a joined copy), are replaced by a mark in what is sent, and no sample rows or error text go. The agent then takes its steps, never the one-call path.</li>
+<li><strong>The chart and dashboard builders and the semantic model's AI</strong> see the column's name and type, and none of its values.</li>
+</ul>
+<h3 id="what-flowfile-keeps">What Flowfile keeps</h3>
+<p>Every AI request writes one record into the catalog database, <code>flowfile_catalog.db</code> (under <code>~/.flowfile/database/</code> unless <code>FLOWFILE_STORAGE_DIR</code> or <code>FLOWFILE_DB_PATH</code> says otherwise):</p>
+<table>
+<thead>
+<tr>
+<th>What</th>
+<th>Kept for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Who asked, the feature, the provider and model, your words, what was sent (the summary the footer shows, not the prompt), the token counts, the outcome and your verdict; for a flow change, the flow's name and the steps it added as Flowfile names them; an answer's sentence with the values it states and the model's own words; a profile's sentence, the model's summary and questions, and the lines on what looks off, which hold counts</td>
+<td>30 days from the request</td>
+</tr>
+<tr>
+<td>The result rows, a chat reply's text, a profile's counts and values per column</td>
+<td>24 hours</td>
+</tr>
+<tr>
+<td>An answer, profile, pasted flow or fixed run in the dock marked <strong>Right</strong> or <strong>Not right</strong>, with the flow behind it</td>
+<td>A year from the verdict</td>
+</tr>
+</tbody>
+</table>
+<p><a href="assistant.html#history">History</a> in the assistant panel lists your own answers, profiles and flow changes from these records. Taking a verdict back puts the record on the 30-day clock again; <strong>Forget this</strong> deletes it at once; deleting a user deletes their records. A record past its time is no longer shown; Flowfile deletes such records when it starts and, at most once an hour, when it writes a new one. The records are never part of a project export.</p>
+<p>The assistant's chat history and the AI settings (models, the data switch, the agent variant) are kept in the browser or the desktop app, not on the server. The prompt log, which writes every prompt in full, is off unless an operator sets <code>FLOWFILE_AI_LOG_PROMPTS</code> (see <a href="../for-developers/ai-architecture.html#prompt-logging-debug">AI Integration Architecture</a>).</p>
+<h3 id="on-a-server-with-several-users">On a server with several users</h3>
+<p>Where Flowfile runs for several people (<code>FLOWFILE_MODE=docker</code> or <code>server</code>):</p>
+<ul>
+<li>The assistant answers each person from what they may read: their own files, and the catalog tables they own or that were shared with them. A table, schema or flow of someone else's reads as if it did not exist, in an answer, in the tables the agent is told about and in a notebook cell.</li>
+<li>An AI record is its owner's alone: nobody else lists, reads, judges or deletes it, an administrator included.</li>
+<li>Only an administrator sets a provider's address (Ollama's built-in one included) and installs, starts or stops the on-device model. Anyone else uses the on-device model only while it runs.</li>
+<li>Each user's provider keys are their own. An administrator can offer a provider to everyone, so nobody needs a key of their own, and sets what AI may do on the server: which providers and models may answer, whether a person's own key is used, whether data values may be sent, and who may use AI. See <a href="providers.html#a-servers-own-provider-and-policy">A server's own provider and policy</a>.</li>
+<li>An administrator reads what AI read on the server (who asked, through which model, which tables and how many columns went with it), never a person's words, an answer or a row.</li>
+</ul>
+<hr />
+<h2 id="ai-is-not-set-up">AI is not set up</h2>
+<p>When nothing can answer a request, every AI place says so in the same words: "AI is not set up yet. Add a provider key, an Ollama address or the on-device model in Settings, AI." That happens when the request names no provider and you have none configured (a saved key, a provider's environment variable on the server, or a saved Ollama row), and the on-device model is not installed. Where the on-device model can be installed, the notice offers it with one click. On a server, someone who is not an administrator and has picked the on-device model is told instead that it is not running when it is installed but stopped. How the provider and model are picked is in <a href="providers.html#which-provider-and-model-answer">Provider Setup</a>.</p>
+<p>"AI is turned off on this server" is a different message: <code>FEATURE_FLAG_AI</code> is off, and every AI route answers 503.</p>
+<hr />
+<h2 id="where-to-next">Where to next</h2>
+<ul>
+<li><a href="assistant.html">The Assistant</a> — asking your data, an answer's parts, verdicts and what they keep.</li>
+<li><a href="providers.html">Provider Setup (BYOK)</a> — pick a provider, plug in a key, choose a model per task.</li>
+<li><a href="../for-developers/ai-architecture.html">AI Integration Architecture</a> — for developers extending the AI subsystem or debugging model behavior.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../users/python-api/tutorials/flowfile_frame_api.html" class="md-footer__link md-footer__link--prev" aria-label="Previous: Building Flows with Code">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Building Flows with Code
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="assistant.html" class="md-footer__link md-footer__link--next" aria-label="Next: The Assistant">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                The Assistant
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Flowfile is MIT-licensed. Alteryx is a trademark of Alteryx, Inc.; KNIME is a trademark of KNIME AG. Flowfile is not affiliated with or endorsed by either.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.indexes", "navigation.prune", "navigation.tracking", "navigation.top", "navigation.footer", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.tabs.link"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../javascripts/formula-reference.js"></script>
+      
+    
+  </body>
+</html>

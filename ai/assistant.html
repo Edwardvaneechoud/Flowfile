@@ -1,0 +1,2273 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A visual ETL tool combining drag-and-drop workflow building with Polars dataframes">
+      
+      
+      
+        <link rel="canonical" href="https://edwardvaneechoud.github.io/Flowfile/ai/assistant.html">
+      
+      
+        <link rel="prev" href="index.html">
+      
+      
+        <link rel="next" href="providers.html">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/logo.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>The Assistant - Flowfile</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CSource+Code+Pro:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Source Code Pro"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../stylesheets/extra.css">
+    
+      <link rel="stylesheet" href="../stylesheets/formula-reference.css">
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#the-assistant" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../index.html" title="Flowfile" class="md-header__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Flowfile
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              The Assistant
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="orange"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../index.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../what-is-flowfile.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Get Started
+
+        </a>
+      </li>
+    
+  
+
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Visual Editor
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/connect/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Connect Your Data
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/visual-editor/catalog/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Catalog & Automation
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/python-api/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Python API
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  AI Assistant
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../users/deployment/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Deploy & Operate
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../for-developers/index.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  For Developers
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../roadmap.html" class="md-tabs__link">
+          
+  
+  
+    
+  
+  Roadmap
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../community.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Community
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../index.html" title="Flowfile" class="md-nav__button md-logo" aria-label="Flowfile" data-md-component="logo">
+      
+  <img src="../assets/images/logo.png" alt="logo">
+
+    </a>
+    Flowfile
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/edwardvaneechoud/Flowfile" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    
+  
+  
+  
+    <a href="../what-is-flowfile.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Get Started
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Visual Editor
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/connect/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Connect Your Data
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/visual-editor/catalog/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Catalog & Automation
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/python-api/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python API
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+      
+    
+    
+      
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" checked>
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="index.html" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI Assistant
+  
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    AI Assistant
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Assistant
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="assistant.html" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The Assistant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#open-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Open it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-sources-row" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The sources row
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-a-message-is-answered" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How a message is answered
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-chat-sees-of-the-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the chat sees of the page
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-tables-the-chat-is-about" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The tables the chat is about
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-chat-knows-of-the-catalog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the chat knows of the catalog
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-a-dashboard-from-the-chat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build a dashboard from the chat
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#questions-about-your-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Questions about your data
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Questions about your data">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-the-tables-do-not-hold-the-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the tables do not hold the answer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-the-question-reads-more-than-one-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the question reads more than one way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-answer-card-in-the-chat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An answer card in the chat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An answer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-each-reply-shows-it-was-given" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each reply shows it was given
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#follow-up-questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Follow-up questions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#answers-from-an-approved-metric" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Answers from an approved metric
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-question-you-checked-before" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A question you checked before
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#whats-in-this-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What's in this table?
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#paste-sql-or-python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Paste SQL or Python
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain-and-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Explain and fix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#right-and-not-right" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Right and Not right
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keep-what-an-answer-teaches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep what an answer teaches
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="providers.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Provider Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../users/deployment/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploy & Operate
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../for-developers/index.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For Developers
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+    
+      
+      
+    
+    
+      
+        
+        
+      
+    
+    <li class="md-nav__item md-nav__item--pruned md-nav__item--nested">
+      
+        
+  
+  
+  
+    <a href="../roadmap.html" class="md-nav__link">
+      
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Roadmap
+  
+
+    
+  </span>
+  
+  
+
+      
+        <span class="md-nav__icon md-icon"></span>
+      
+    </a>
+  
+
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../community.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Community
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#open-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Open it
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-sources-row" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The sources row
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#how-a-message-is-answered" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How a message is answered
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-chat-sees-of-the-page" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the chat sees of the page
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-tables-the-chat-is-about" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The tables the chat is about
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-chat-knows-of-the-catalog" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the chat knows of the catalog
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#build-a-dashboard-from-the-chat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Build a dashboard from the chat
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#questions-about-your-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Questions about your data
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Questions about your data">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-the-tables-do-not-hold-the-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the tables do not hold the answer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-the-question-reads-more-than-one-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When the question reads more than one way
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-answer-card-in-the-chat" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An answer card in the chat
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#an-answer" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        An answer
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-each-reply-shows-it-was-given" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each reply shows it was given
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#follow-up-questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Follow-up questions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#answers-from-an-approved-metric" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Answers from an approved metric
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-question-you-checked-before" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A question you checked before
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#whats-in-this-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What's in this table?
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#paste-sql-or-python" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Paste SQL or Python
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#explain-and-fix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Explain and fix
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#right-and-not-right" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Right and Not right
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keep-what-an-answer-teaches" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep what an answer teaches
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="the-assistant">The Assistant</h1>
+<p>The assistant is one chat in a panel beside every page. A message is answered as a chat, turned into a change to the open flow, or, when it asks for a number, a list or rows from your data, answered from a catalog table or a file with an answer card in the chat; with a flow open, the agent can instead add the steps that work the answer out. A question about which data there is gets a written answer from the catalog. The panel also describes what is in a table, turns pasted SQL or Python into a flow, explains a failed run and stages its fix, and lists your earlier answers and flow changes in History. Chat, the agent and Simple build are described in <a href="index.html">AI Assistant</a>; this page covers the panel, questions about your data and what each part of an answer means. What each request sends to a model is in <a href="index.html#what-is-sent-and-what-is-kept">What is sent, and what is kept</a>.</p>
+<div class="admonition info">
+<p class="admonition-title">On a server with several users the assistant answers from what you may read</p>
+<p>Everything on this page works on the desktop app, on <code>flowfile run ui</code> and on a server with several users (<code>FLOWFILE_MODE=docker</code> or <code>server</code>). On a server each person is answered from their own files and from the catalog tables they own or that were shared with them; a table, schema or flow of someone else's reads as if it did not exist, and an answer, its flow and its place in <strong>History</strong> are the asker's alone.</p>
+</div>
+<!-- IMAGE-PLACEHOLDER-TO-CHANGE: the assistant panel beside a catalog table, a question in the chat and its answer card under it, showing the sentence, two notes, the first rows, the line "Looked at 14 tables, this schema's first; chose orders.", the orders pill marked chosen with its column pills, the words on what went and the thumbs -->
+
+<h2 id="open-it">Open it</h2>
+<p>Press the <strong>Assistant</strong> button in the top bar (beside <strong>Search</strong>), <strong>Ask AI</strong> in the Designer's toolbar, or <strong>⌘K</strong> / <strong>Ctrl+K</strong> on any page (not while typing in a field). The panel closes with its own <strong>×</strong> and stays out of a dashboard's present mode.</p>
+<p>The panel opens docked at the right and narrows the page beside it. Drag its inner edge to change its width; a double-click on the edge restores the default. In the header, <strong>Move to the left</strong> or <strong>Move to the right</strong> docks it on the other side, and <strong>Float</strong> turns it into a window over the page that you move by its header and resize from its sides and lower corners. Release the window at the left or right edge of the page to dock it there, or press <strong>Dock</strong>. The panel opens where you left it. In a phone-sized window it fills the page.</p>
+<h2 id="the-sources-row">The sources row</h2>
+<p>Above the message box, the sources row shows what the panel takes from the page, as chips you can remove:</p>
+<table>
+<thead>
+<tr>
+<th>Page</th>
+<th>Chips</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Designer</td>
+<td><strong>This flow</strong>, plus the selected nodes and the node open in the settings drawer</td>
+</tr>
+<tr>
+<td>Catalog</td>
+<td>The table, flow, schema, schedule or model open on the page</td>
+</tr>
+<tr>
+<td>Dashboard</td>
+<td>The dashboard</td>
+</tr>
+</tbody>
+</table>
+<p>A chip reads "This table", "This schema" and so on until its name is checked; one that names something you may not read is dropped, and the panel says so. A removed chip stays removed until the page changes.</p>
+<p>On a single-user install two more chips say what a question about data reads when the row holds no table or file. They are drawn with a dashed outline and no fill, since they are used only if the question calls for them, and their hover says when. Right after an answer card, that answer's tables show as chips: a follow-up reads them again, and removing one makes the next question a new one. Right after a card that could not answer from the tables or files it read, those show the same way, and asking again reads them (see <a href="#follow-up-questions">Follow-up questions</a>). When the row is empty after a written reply about particular tables, and no answer card has come since, the tables that reply named or read show the same way, and a question that only makes sense with that reply ("how many records join?") reads them. <strong>Any table</strong> says the assistant looks for a table in the catalog if your question needs one (see <a href="#questions-about-your-data">Questions about your data</a>); removing it leaves such a question to the chat. While <strong>This flow</strong> is in the row, <strong>Any table</strong> is not shown: <strong>This flow</strong> stands for the flow and the tables it reads, as its hover says, so a question about the data answered with a card is asked over the tables the flow's Read from Catalog steps read. When the assistant cannot tell those tables (a flow built from files, say), it finds a table itself, looking first at any the flow reads. Removing <strong>This flow</strong> brings <strong>Any table</strong> back.</p>
+<p>Beside the chips, <strong>Add a table</strong> opens a searchable list of the catalog tables you may read, and <strong>Choose a file</strong> (<strong>Add a file</strong> once a source is there) adds a CSV, Excel or Parquet file. A file dropped anywhere on the panel is added too; it is uploaded to your files first, and <strong>Send</strong> waits until it is. A question about data reads the tables and files in this row, at most six. The tables and files you add belong to the page you added them on: they are cleared when the page changes.</p>
+<h2 id="how-a-message-is-answered">How a message is answered</h2>
+<p>In <strong>Auto-agent</strong> and <strong>Chat</strong> mode a message first goes to one short model call that sorts it, where its answer can change what happens: on a single-user install, and on a server in <strong>Auto-agent</strong> with a flow open in the Designer and a model other than the on-device one. Anywhere else the chat answers at once.</p>
+<table>
+<thead>
+<tr>
+<th>Sorted as</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chat</td>
+<td>The chat answers: a question about Flowfile, about the open flow, or about what is on the page.</td>
+</tr>
+<tr>
+<td>A change to the flow</td>
+<td>In Auto-agent, with a flow open in the Designer, the agent stages the change. With no flow open on a single-user install and a model other than the on-device one, a build request opens a new draft flow in the Designer and the agent stages the steps in the same conversation — over the tables the chat was about for a follow-up ("implement it in a flow", "do it"), or over the sources row / catalog for a standalone request. On the on-device model, or with a Designer flow whose chip was removed, it is answered with an answer card whose <strong>Open the flow</strong> opens what it built. Otherwise the chat answers.</td>
+</tr>
+<tr>
+<td>A question the data answers</td>
+<td>A number, a list or rows worked out from a table or a file. The answer is a card in the chat, under your question. In Auto-agent, with <strong>This flow</strong> in the row and a model other than the on-device one, the agent instead stages the steps that work out the answer in the flow, starting from the step that holds the data; nothing changes until you accept them. A question that changes the answer card right above it, one that asks again the question of a card right above it that could not answer from its own tables, or one asked with a table or file you added to the row, still gets a card.</td>
+</tr>
+<tr>
+<td>A question about which data there is</td>
+<td>Which tables or sources there are, what data there is on a subject, or which table to use ("What data do we have on sales?", "What are our data sources?"). The chat answers in writing from the catalog (see <a href="#what-the-chat-knows-of-the-catalog">What the chat knows of the catalog</a>). Nothing is worked out from the data: no answer card and no agent run, also with a flow open. A question that also asks for a number or rows from that data is a question the data answers. A message about tables the chat already named ("How do those sources align?") is not such a question: the chat answers it about those tables (see <a href="#the-tables-the-chat-is-about">The tables the chat is about</a>), or, when it needs their values, it is a question the data answers. A question about which other data a table of the open flow, the selected step or the conversation goes with ("How does it relate to other data?", "What can I join this with?") is one, also with a step selected.</td>
+</tr>
+<tr>
+<td>A request for a dashboard</td>
+<td>A dashboard asked for, or whether or how one can be made ("Can I build a dashboard with AI?"), also with a flow open. The chat answers, and <strong>Build a dashboard with AI</strong> under the reply opens the dashboard builder (see <a href="#build-a-dashboard-from-the-chat">Build a dashboard from the chat</a>). One chart or one number is still a question the data answers.</td>
+</tr>
+</tbody>
+</table>
+<p>That call is told which page you are on, how many things of each kind are in view (tables, schemas, dashboards, selected nodes), whether a flow is open and how many sources the row holds, and, with a flow open, whether steps can be added to it. It is never told a name. So "what is this?" means the table on a table's page and the dashboard on a dashboard. On a table's page that question, "what is this table for?" and "what does the status column mean?" are answered by the chat, which reads the table; "what's in this table?", "describe this table" and "profile it" start <a href="#whats-in-this-table">What's in this table?</a>. While it sorts, the chat shows it is working and takes no second message; <strong>Stop</strong> ends the wait and nothing is answered. A message it cannot sort in time goes to the chat. <strong>Agent</strong> mode and <strong>Simple build</strong> skip it. It runs on the <strong>Auto: chat or agent</strong> model in <a href="providers.html#the-assistant-tab">Settings → AI → Assistant</a>.</p>
+<p>With a flow open, a message that says what the flow or its output should hold ("it should be EUR not USD", "we don't need the amount column") is a change to the flow; a question whose answer is in the data's values ("how many rows does the input have?") is a question the data answers, also when it names a step; a request for code, a formula or SQL to read or copy is answered by the chat. Where steps can be added to the flow (Auto-agent, <strong>This flow</strong> in the row, a model other than the on-device one and no table or file you added) and a step is selected in the Designer, a question about what that step puts out ("how many rows come out of this step?") is a question the data answers, so the agent adds the steps that work it out, also right after you rejected a change.</p>
+<p>On a single-user install, when a change asks for data the flow does not read yet ("join with supplier"), the agent is told the few catalog tables that may hold it and stages a Read from Catalog step for one of them with the step that uses it, both for you to review; it is told only of tables you may read of which nothing is kept back from AI, and the run's pills show the tables it was told of and the one it chose.</p>
+<p>Where steps cannot be added to the flow (Chat mode, the on-device model, or a table or file you added to the row), a question about what a step or the flow puts out, such as "how many rows come out of this filter?", is answered by the chat, which can name the step that would work it out; a question about the data the flow reads is still answered from that data.</p>
+<p>A change the assistant proposes waits at the bottom of the chat, right above the sources row and the box you type in, and takes at most half the chat: a long change scrolls inside it, with <strong>Accept</strong> and <strong>Reject</strong> in view, and messages you send meanwhile come in above it. When the change is for a flow that is not currently open on screen, the box names that flow and offers <strong>Open the flow</strong>; <strong>Accept</strong> and <strong>Reject</strong> still work from any page.</p>
+<p>When a question about the data went to the agent and the run staged its steps, the run says "Accept the change to see the answer." Once you accept, <strong>Show the answer</strong> under the run opens the Data view on the last step the change added and fetches its rows when that flow is open in the Designer; it is greyed out while the flow runs. From another page or flow, a run names the flow it worked on and offers <strong>Go to the flow</strong> while that flow is still open, or says "This flow is no longer open." once it has been closed or after a restart. The run keeps <strong>Show the answer</strong> after a reload and after the app is closed and opened again; when that step has since been taken out of the flow (by an undo, say), pressing it says so. A run whose change you rejected says nothing about an answer. When the assistant cannot tell which step it is, the run tells you instead to right-click the last step the change added, choose <strong>View Data</strong> and press <strong>Fetch Data</strong>.</p>
+<p>When the agent finds no steps to add for such a question and asks you nothing back (the flow does not read the table the question is about, say, or a step already holds the answer), the run ends "Nothing to stage." and, on a single-user install, offers <strong>Answer from the tables instead</strong>. It answers the same question as an answer card in the chat, asked together with the message you sent before it, so a follow-up such as "But I mean in the input?" still says what it is about, from catalog tables the assistant finds itself, looking first at the tables the flow reads; the message is not sorted again. The run's own lines stay. The button shows while the run is the last thing in the chat, a line for an accepted or rejected change after it aside, and nothing is being answered, so it goes once the card is there.</p>
+<p>When a message goes to the agent, a banner says why and names the agent variant the run uses (<strong>Staged</strong>, or <strong>Single-shot full</strong>; a switch from the chat never applies steps live). <strong>Continue as agent</strong> leaves that message with the agent, whether its run is still going or has ended, and the banner does not ask again in that chat; later messages are still sorted, so a question is still answered as one. <strong>Keep this as chat instead</strong> stops the run, takes back the change it already staged, so nothing is left to accept, and answers that one message as Chat mode would: a question about the data gets its answer card on a single-user install, anything else a written reply. The mode stays Auto-agent, and the run reads "Taken back: answered in the chat instead." in place of its ending, also after a reload or a restart of the app (a run taken back before it finished says so only until the app is reloaded). Hover over <strong>Keep this as chat instead</strong> to see what it does. The banner goes once the run's change is accepted or rejected, the run ends without staging anything (it answered in words or asked you something back), you stop the run, another run starts or you send the next message.</p>
+<p>The chat keeps a short line, not shown, saying what an agent run did and which flow it worked on, and later messages are sent with it like any reply, so a request typed after a run is read as a new request (and not confused with another flow). For a run that changed nothing, the line holds Flowfile's sentence and then the model's reason, when it gave one, marked as the model's.</p>
+<p>The chat sees the open flow's steps, settings and columns. With <strong>Send data values</strong> on and a model other than the on-device one, it also sees a few sample rows of each step that has run (the rows the run left in memory, masked for emails and card numbers; none when a column is kept back from AI), and the error a step last failed with, so a pasted run log or "why did this fail?" is answered from the failure itself. With the switch off it sees no rows and only the kind of error. It never runs a step to look at its data. In Auto-agent, with <strong>This flow</strong> in the row and a model other than the on-device one, a question that needs those values is answered with the step that would work it out and the step it would start from, and a reply that describes steps ends by pointing at <strong>Do this in the flow</strong> instead of telling you to type "do it". <strong>Do this in the flow</strong>, under the last reply the chat wrote for a message you typed (not under a reply from Generate documentation, Explain, a lineage question or Fix with AI, nor under one written from the catalog), then hands that message to the agent with a note telling it to apply the changes the reply described, and the agent stages the steps for you to review; <strong>Keep this as chat instead</strong> then only stops that run and takes back what it staged, and the written reply stays.</p>
+<h2 id="what-the-chat-sees-of-the-page">What the chat sees of the page</h2>
+<p>The chat reads the items in the page's chips, as you:</p>
+<table>
+<thead>
+<tr>
+<th>Item</th>
+<th>What the chat reads</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Table</td>
+<td>Its full name, description and up to 40 columns with their types</td>
+</tr>
+<tr>
+<td>Schema</td>
+<td>Its path, description and the tables in it you may read (for a catalog, its schemas)</td>
+</tr>
+<tr>
+<td>Registered flow</td>
+<td>That it is a flow, not a table; its name, description and schema, the tables it reads and writes, and how its last run ended</td>
+</tr>
+<tr>
+<td>Schedule</td>
+<td>The flow it runs, when it runs, whether it is on, and how its last run ended</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Its name, version, kind and the flow that made it</td>
+</tr>
+<tr>
+<td>Dashboard</td>
+<td>Its name, description and tabs, and each chart's name with the table it reads</td>
+</tr>
+</tbody>
+</table>
+<p>It reads no values: a table's row count goes only when data values may be sent to the model that answers. A table kept back from AI as a whole is named as kept back and nothing more; a kept-back column, and a description that names one, are left out. A kept-back column's name in the name of a flow, schedule, model, dashboard or chart is masked, also when the column is in a table you may not read. An item you may not read, or that is gone, is left out. The page goes to the model right before your newest message, so "this" means what is on the page now, even after a talk about something else. Under the reply the items that went show as pills (see <a href="#what-each-reply-shows-it-was-given">What each reply shows it was given</a>), and a table's description counts as a fact from the catalog the way an answer card counts it: the semantic model's accepted description, else the table's own description in the catalog, also while the model still has it to review. A chat with no flow and nothing on the page reads the catalog (see below) but no data: for a question that needs the data's values it says it cannot see them, and for a question about a flow that it was given no flow, instead of asking you to run a node, and it never tells you to switch to agent mode: asked for a step, it says that steps go into a flow you can open in the Designer. On a single-user install, with a model other than the on-device one, a reply that describes steps over tables instead ends by offering to build them: say "do it" and the assistant builds them as a new flow, which opens in the Designer.</p>
+<h2 id="the-tables-the-chat-is-about">The tables the chat is about</h2>
+<p>After a reply or an answer card about particular catalog tables, the chat reads those tables again for your next message, the way it reads a table on the page: the tables the latest reply named or read, else those of the latest answer card among the last six messages, at most six. A table the chat was given this way stays only while the replies name it: a reply counts it as its own only when it writes the table's full name, so after a reply about other tables the chat moves on to those, and a reply that names none of them leaves the chat on the tables of the reply before it. So "how do those sources align?" or "what do these tables have in common?" is answered about them: the chat compares their columns, names those they share and which could join them, says which looks like a summary of the other when the columns show it, and says what cannot be told without the values. It brings in no other table of the catalog unless you ask for other data. It does not do this while <strong>This flow</strong> is in the row or after you removed the dashed chips of those tables, and a table whose chip you removed from the page stays out. As for the page, no values go, a table you may not read or that is gone is left out and counted, and the tables it read show as pills under the reply.</p>
+<h2 id="what-the-chat-knows-of-the-catalog">What the chat knows of the catalog</h2>
+<p>A question about which data there is is answered by the chat from the catalog, as you: you see only what you may read. The chat reads each catalog and schema you may see with how many tables you may read in it and the names of those tables (at most 40 schemas, 40 names a schema and 3,000 characters of names in all), then up to 12 tables that may fit the question: those of the schema or dashboard on the page, or those the open flow reads, first, then those whose names hold words of the question, then those the <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a>'s search finds for the question and for your own last three messages before it, taking turns with the other tables of the schemas the open flow reads, then the most recently updated. Each of those 12 goes with its accepted description, up to 40 columns with their types for the first three tables whose names match the question and up to 12 for the rest, and up to 8 approved metrics of its semantic model by name and description. The on-device model gets 6 tables, 6 columns, 3 metrics, 12 schemas and 12 names a schema. Virtual tables and tables of a catalog kept elsewhere are not listed.</p>
+<p>It reads no values, so it goes whatever <strong>Send data values</strong> says: no rows, no row counts, no example values and no metric formulas or filters. A table kept back from AI as a whole is left off and counted, kept-back columns are left out and counted, and a description that names a kept-back column is left out, as is a metric whose name, formula, filter or time column names one. A chat with no flow and nothing on the page reads the catalog for every message, except one sorted as something else while the chat is about tables a reply or card named; anywhere else only for a message sorted as a question about which data there is.</p>
+<p>The reply names the tables that fit with a line on what each holds and their metrics; for a question about all the data it goes by catalogs and schemas. A table that fits by its name alone is named in full, saying that its columns are not listed, and while the chat saw only some tables in detail it is told never to say there is no table for something. Asked what a table of the open flow or of the conversation relates to, it names the tables with a column that could join it, both columns, and the tables of its schema whose names suggest a link, and says that whether every key has a match needs the values. Under it, each table the reply names by its full name (at most six) shows its short name (the full name on hover), <strong>Open</strong>, which opens the table's page, and, on a single-user install, <strong>Add to next question</strong>, which adds the table to the sources row for your next question. It then reads <strong>Added</strong>; while the row holds six tables and files it is greyed out. The pills say how many tables the chat looked at, where it looked first and which the reply named ("Looked at 12 tables, this schema's first; chose sales and sales_by_region.", or "Looked at 12 tables." when it named none), and the words after the pills count the descriptions and metric names that went as facts from the catalog.</p>
+<p>The chat also knows what Flowfile has and where: asked whether Flowfile can build a dashboard, schedule a flow or run SQL, or where database connections are kept, it names the place in the side menu (such as <strong>Catalog → Dashboards</strong>, <strong>Operate → Schedules</strong> or <strong>Settings → Connections</strong>) instead of another tool. Asked how to run a flow every day or how another system can call a flow, it gives the steps in the screen's words, starting with saving the flow in the catalog.</p>
+<h2 id="build-a-dashboard-from-the-chat">Build a dashboard from the chat</h2>
+<p>Under the reply to a message that asks for a dashboard, or whether or how one can be made, <strong>Build a dashboard with AI</strong> opens a new dashboard with the <a href="index.html#dashboard-page-from-a-question">AI dashboard builder</a>: your message is in its <strong>Question</strong> field, selected so that typing replaces it, and the catalog tables of the sources row are selected, then those the reply named (at most six); with none, pick them in the builder. The button shows while AI is set up, and stays with the reply after a reload. On a server with several users messages are sorted only in <strong>Auto-agent</strong> with a flow open in the Designer, so there the button shows only under a reply in a flow.</p>
+<h2 id="questions-about-your-data">Questions about your data</h2>
+<p>A question the data answers reads the tables and files in the sources row. With none there and <strong>This flow</strong> in the row, it reads the tables the flow's Read from Catalog steps read. Otherwise the assistant looks for the tables itself:</p>
+<ol>
+<li>It lists catalog tables you may read: those of the schema or dashboard on the page, or those the open flow's Catalog Readers read, first; then those whose names hold words of the question; then those the <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a>'s search finds for the question; then those it finds for your own earlier messages in the chat, so a table you named a few messages ago is on the list (the search's finds take turns with the other tables of the schemas the open flow reads); then the most recently updated. Only tables stored by this install are listed, not virtual tables or tables of a catalog kept elsewhere.</li>
+<li>The model sees each table's name, its accepted description and its column names with their types. It sees no rows, counts or statistics, and no table or column kept back from AI.</li>
+<li>It names up to three tables, or says none fits. The card then says in one line how many tables it looked at, where it looked first and which it chose ("Looked at 14 tables, this schema's first; chose orders."), and shows the chosen tables' pills marked <strong>chosen</strong>; or it says "No table fits the question." and asks which table to use (see <a href="#when-the-tables-do-not-hold-the-answer">When the tables do not hold the answer</a>).</li>
+</ol>
+<p>Every table on that list counts in that line, since its name and columns went to the model.</p>
+<p>The question goes to the model with the last few messages of the chat before it, so "this" and "it" read as the chat meant them, and the pills say "with the chat so far". The chat's replies go only when data values may go to that model, and never one that names a column kept back from AI; otherwise only your own messages and the cards' fixed lines go.</p>
+<p>The model writes FlowFrame code over the sources. Flowfile builds it into a flow without running anything the model wrote, then runs that flow where nothing can be written, and code writes the sentence from the result rows. When code refuses the script or its result (a script that could state a wrong number without saying so, a sum or average over rows that match nothing), the card states no number and says why and what to try next. It does the same when the first script grouped or summed and failed, and the second try only lists columns as they are, sorted or not: those rows no longer answer the question, so the card says why the first try could not, instead of showing them. When Flowfile's worker, which reads the data, cannot be reached, the card says so and asks you to check that it is running, with the worker's own message in the box below.</p>
+<p>A question the names and types answer by themselves, such as which columns there are, what type a column has or which table holds a column, gets no code and no flow. The card answers in writing: "Read from the names and types. No rows were read." (or "No flow was run." when sample rows went to the model), then the model's words under <strong>The model wrote</strong>, with no rows and no <strong>Open the flow</strong>. When those words hold a number the names and types do not give, other than a count of the columns, tables or files, they are not shown: the card says so and suggests asking for the count on its own.</p>
+<h3 id="when-the-tables-do-not-hold-the-answer">When the tables do not hold the answer</h3>
+<p>When no table fits the question, or the model says the data cannot answer it, the card asks you back, "Which table should I use?" or "Is the answer in another table?", with up to four catalog tables you may read suggested under it: those the assistant looked through for the question first, then the tables of the card's own schema (with none, of the schema on the page), never one it already read. <strong>More tables</strong> shows the whole searchable list, the tables it already read marked <strong>Added</strong>, and <strong>Fewer tables</strong> or <strong>Esc</strong> shrinks it again. Pick one and the same question is asked again at once, as a new card, over the card's tables and the one you picked; the first card then says "Asked again with orders." Since the answer may be in no table at all, a card where the model says the data cannot answer also says you can ask about the columns the data has instead. A card that already read six files and tables, as many as one question may, asks nothing back.</p>
+<p>The question, and the choice of tables, go to the model of <strong>Questions about data</strong> in <a href="providers.html#the-assistant-tab">Settings → AI → Assistant</a>. Sample rows, and the masked literals of an earlier answer's lines in a follow-up, go to that model when <strong>Send data values</strong> is on, and always to the on-device model, which keeps them on this computer; a follow-up to another model with the switch off sends the earlier lines with their literals masked.</p>
+<h3 id="when-the-question-reads-more-than-one-way">When the question reads more than one way</h3>
+<p>A question the columns can measure in more than one way, such as "Who is our best customer?", is answered with the likeliest reading, which the model states among its assumptions, and up to two other readings show under the answer after "Another way to read it:" as buttons. A click asks that reading as a follow-up to the answer, and the card then says "Asked: …". When no reading is likelier than another ("Which supplier is the most reliable?"), the card says "The question can be read in more than one way." and asks "Which do you mean?" with up to four readings as buttons: a click asks the question again at once, as a new card, with that reading under it, over the card's tables and a table you picked on it, and the card then says "Asked again: …". The readings are the model's words; when sample rows went to that model, they show only while data values may go to the model of <strong>Questions about data</strong>.</p>
+<h3 id="an-answer-card-in-the-chat">An answer card in the chat</h3>
+<p>Later messages in the chat send the model one line naming the tables the answer read; for an answer from the names and types that line is "I answered that from the names and types of orders.", never the model's words. They send the answer's sentence instead only when data values may go to that model and none of those tables had a column kept back from AI. A card from <a href="#whats-in-this-table">What's in this table?</a> goes the same way: a line naming what it showed, with its summary only under the same rule. Data values may go to the on-device model whatever <strong>Send data values</strong> says, and to any other model when it is on; <code>FLOWFILE_AI_SEND_DATA=0</code> on the server stops them for every model. The call that sorts messages is told only that the data answered or was shown, or that the names and types answered, never a name. For a card that ended without an answer, or whose wait you stopped, later messages and that call get one line saying the data could not answer the question (or show what it holds), with no name and no reason. When data values may not go to its model, these lines are the only earlier replies that call gets.</p>
+<p><strong>Stop</strong> stops waiting for the answer and the card says so; the answer is still worked out and shows in <a href="#history">History</a>. The chat keeps a card as a reference to its answer, not a copy: after a reload the answer is read again, and one that was forgotten or has expired reads "This answer is no longer kept."</p>
+<p>The assistant keeps one conversation across every page and every flow. Opening, switching, saving under a new name, renaming or closing a flow, and restarting the app, never change or empty it: the flow on screen only decides what a new message reads or changes. Agent runs stay in the same conversation on every page, naming their flow and offering <strong>Go to the flow</strong> while it is still open (including after a Save As) or saying it is no longer open once it is gone.</p>
+<h3 id="an-answer">An answer</h3>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>What it is</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>New answer</strong> label</td>
+<td>The sentence was written by code from the result of the flow behind it. No person has checked it yet.</td>
+</tr>
+<tr>
+<td>The sentence</td>
+<td>One value, one row, a ranking, a grouping (highest, lowest, how many groups share a value), a trend, a list of names, or a description of a table. Every number in it is a cell of the result or a count or difference worked out from cells.</td>
+</tr>
+<tr>
+<td>Notes</td>
+<td>Lines code wrote about what the code chose (below).</td>
+</tr>
+<tr>
+<td><strong>The model wrote</strong></td>
+<td>Text from the model, kept apart from code's lines: its <code>Assumes:</code> lines, and a metric it says it used that code could not confirm ("Says it used the metric revenue").</td>
+</tr>
+<tr>
+<td><strong>Used the metric …</strong></td>
+<td>An approved metric the code follows, confirmed by code.</td>
+</tr>
+<tr>
+<td><strong>Another way to read it:</strong></td>
+<td>Other readings of the question the model offers, as buttons that ask them (see <a href="#when-the-question-reads-more-than-one-way">When the question reads more than one way</a>).</td>
+</tr>
+<tr>
+<td>A chart</td>
+<td>Bars for a ranking or a grouping, a line for a trend.</td>
+</tr>
+<tr>
+<td>The checks line</td>
+<td>How many rows were read (for a profile), how many rows the result has and how many model calls it took.</td>
+</tr>
+<tr>
+<td>The rows</td>
+<td>The first ten rows of the result. Result rows are kept for 24 hours; after that the card offers <strong>Run the flow again</strong>, which runs the kept flow with no model call.</td>
+</tr>
+<tr>
+<td><strong>Open the flow</strong></td>
+<td>Opens the flow behind the answer as an unsaved flow in the Designer, in a tab of its own, keeping your conversation as it is.</td>
+</tr>
+<tr>
+<td>Footer</td>
+<td>What the answer was given, as pills (below), which model answered, and <strong>Right</strong> / <strong>Not right</strong>.</td>
+</tr>
+</tbody>
+</table>
+<p>The notes say what changes what the number covers. Code writes them from the script and from counts taken in the run, never the model. Those that change the number are marked with a warning sign.</p>
+<ul>
+<li>The rows the answer covers, when the code cut the rows before it aggregated ("Covers only the first 50 rows of orders").</li>
+<li>Each join between sources, and whether the semantic model holds it as an approved join.</li>
+<li>A join that returns more rows than its left side, followed by a sum, mean or count.</li>
+<li>What a second try changed, after a first try that matched no rows.</li>
+<li>The sheet it read, for a workbook with more than one.</li>
+<li>The step that left no rows, for a count of 0.</li>
+<li>That the model stated an assumption which is not shown, because it held a number the code does not use.</li>
+</ul>
+<p>Each <code>Assumes:</code> line has <strong>Keep this assumption</strong>, which opens the form that saves that assumption as a fact or as a metric (see <a href="#keep-what-an-answer-teaches">Keep what an answer teaches</a>), its words starting with the question it was made for (<code>For "Revenue by region?": …</code>) under "This is what the model assumed to answer that question.", and gives the answer no verdict, and <strong>Not so: mark not right</strong>, which marks the answer not right with that line as the reason. An assumption kept already shows where in place of its button: "Kept on table sales" when one of the tables, columns or schemas the answer read holds it as a fact, or "Kept as the metric revenue" when a metric the answer worked out is saved with the assumption as its description.</p>
+<h3 id="what-each-reply-shows-it-was-given">What each reply shows it was given</h3>
+<p>Under every reply (a chat answer, an answer card, a profile, an agent run, a Simple build, an explained failure) the things it was given show as pills, the same as the chips above the box, without their remove button:</p>
+<table>
+<thead>
+<tr>
+<th>Pill</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>This flow</strong> (the flow's name on hover)</td>
+<td>The open flow went: its nodes, their settings and columns</td>
+</tr>
+<tr>
+<td>The selected node by its kind (<strong>Filter data</strong>), or <strong>3 nodes</strong> (their kinds on hover, in the flow's order)</td>
+<td>Only the selected nodes and what feeds them went</td>
+</tr>
+<tr>
+<td>A table, a file, a schema, a schedule, a model, a dashboard</td>
+<td>That item went; a table or a schema shows its short name, as its chip does, the full name on hover</td>
+</tr>
+<tr>
+<td><strong>chosen</strong> after a table</td>
+<td>The assistant chose that table itself</td>
+</tr>
+<tr>
+<td>Smaller pills after a table</td>
+<td>The columns a data answer used from that table (read, filtered on, grouped by, summed, counted or sorted on), worked out by code from what the answer ran, at most six and then "+N more". A column counts for a table only when the step using it read that table's column: after a join, a column both tables have counts for the one whose column the step read. A join's key counts for both sides. A column the answer made, such as a new total, is not one of them. A profile reads every column, so it shows none.</td>
+</tr>
+</tbody>
+</table>
+<p>After the pills a few words say what of them went: "Names and types", "Names, types and 20 sample rows", "Names, types and settings" (a flow or its nodes when no row went: what is typed into the steps), "Names, types, settings and the error" (an explained failure whose error text went whole), "Names, types and values, kept on this computer" (the on-device model), and how many columns were kept back. Facts about the data from the catalog (a table's description and what its semantic model holds) and the chat so far go without a chip, so the words name them when they went ("3 facts from the catalog", "2 checked answers as examples", "with the chat so far"), and a page item left out is counted ("1 item left out"). A reply given nothing from the page says "Nothing from the page" and shows no pill. The pills come from the request's own record, so they read the same after a reload, after a chip is removed and on another page; an agent run's pills stay in the chat after its steps are gone.</p>
+<h3 id="follow-up-questions">Follow-up questions</h3>
+<p>Right after an answer, a message that only makes sense as a change to it ("and by region?", "only for 2024") changes that answer, and the card says which steps changed. It reads the answer's own sources, shown as chips above the box until you send; tables the assistant chose for the first answer stay marked <strong>chosen</strong>. While the sources row holds a table or file that answer did not read, or once you remove one of those chips, the message is a new question; a table it did read, such as the one on the page, keeps it a follow-up.</p>
+<p>Right after a card that could not answer, or whose wait you stopped, a message that asks for that question again ("Can you try again?") or only makes sense with it asks the card's question again with your message added, as a new card. With nothing in the sources row it reads that card's own tables and files, shown as chips above the box until you send, unless you removed them; a card that found no table, or that ended because its tables cannot answer, could not be read or are kept back from AI, is asked again over the sources a new question would read. The chat shows what you typed.</p>
+<h3 id="answers-from-an-approved-metric">Answers from an approved metric</h3>
+<p>A new question over catalog tables alone (not a follow-up) first tries the approved metrics of their <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a>: the model picks one metric, its groupings and filters, as the semantic model's <strong>Ask</strong> tab does. When that pick runs whole, it is the answer: the card says <strong>From the approved metric</strong> with its name, shows how the question was read ("Read as: …"), and holds no model-written code. <strong>Open the flow</strong> gives catalog readers feeding one SQL Query node. A pick that is not whole falls through to the code path, as if it had not been tried.</p>
+<h3 id="a-question-you-checked-before">A question you checked before</h3>
+<p>When you ask a question again over the same sources, and you marked an earlier answer to it right, the new answer is still worked out, and the card adds "You checked an answer to this question on 9 December 2026." <strong>Run that one again</strong> runs the checked answer's flow on today's data, with no model call, and shows it as a second card.</p>
+<h2 id="whats-in-this-table">What's in this table?</h2>
+<p>With one file or table in the sources row, <strong>What's in this table?</strong> (or <strong>What's in this file?</strong>) profiles it, and its card goes into the chat; asking "what's in this table?" or "describe this table" does the same. Code counts every column over the whole source: how many rows are empty, how many values differ, the range of a number or date, and the commonest values. It then flags what looks off: a column empty in at least half the rows, a column with one value, dates written in more than one layout, a likely key whose values repeat. The model writes a short summary and three questions to ask next, shown as <strong>The model wrote</strong> and <strong>Ask next, as the model suggests</strong>; a click on a question asks it over that table or file.</p>
+<p>A column kept back from AI shows in the table with a lock and is not put in the prompt. The counts and values per column are kept for 24 hours. The card's sentence, the model's summary and questions, and the lines on what looks off, which hold counts too, are kept with the record for 30 days, or a year from a verdict.</p>
+<h2 id="paste-sql-or-python">Paste SQL or Python</h2>
+<p><strong>Paste SQL or Python</strong> opens a box for a SQL query or a Polars or pandas script. In the Designer, choose <strong>Add to this flow</strong> or <strong>New flow</strong>, then <strong>Make a flow</strong>. The model rewrites the paste as FlowFrame code, and Flowfile turns the code into a change staged for review in the chat below, without running it. A step no node expresses can become a Polars Code or SQL Query node. Writers, stored connections, catalog tables, Python Script nodes and <code>collect()</code> are not staged. The reply lists each part the model left out, each node staged as code and each step dropped.</p>
+<p>Only the pasted text is sent: nothing of the flow or its data.</p>
+<h2 id="explain-and-fix">Explain and fix</h2>
+<p>On a flow whose last run failed, the panel shows "The last run failed at …" and <strong>Explain and fix</strong>. The explanation comes first, from the <strong>Failed runs</strong> model; then the agent stages a fix on that node in the chat below, where you accept or reject it like any staged change. The run's error text goes to a model only when data values may be sent to it and no column is kept back, since it can quote values; otherwise only the kind of error goes. Values may go to the on-device model whatever <strong>Send data values</strong> says and to any other model when it is on, so when the on-device model explains the failure, the agent that stages the fix, which runs on another model, gets the error text only with the switch on.</p>
+<h2 id="history">History</h2>
+<p><strong>History</strong>, a tab of <strong>Settings → AI</strong> that the clock button in the chat's toolbar opens, lists your answers, profiles and the changes the assistant made to flows (agent runs, Simple build, pasted flows and fixed runs), newest first under <strong>Today</strong>, <strong>Yesterday</strong> and the date; chat replies are not listed. Each row shows an icon for its kind, your question or request, the time, a second line saying what came of it, and your thumb when you gave one. The second line is an answer's sentence, "Answered from the names and types." for an answer in writing, or why there was none; what a profile shows; or for a flow change what it staged and what became of it ("2 steps added to Sales, accepted.", "Nothing staged in Sales.", "Stopped before it finished."). Small buttons above the list, <strong>All</strong>, <strong>Answers</strong>, <strong>Flow changes</strong>, <strong>Marked right</strong> and <strong>Not right</strong>, each show only when it would change the list. A question that got no answer and was asked again, such as with a picked table, is listed once, as its latest ask, besides any you gave a verdict. <strong>Show more</strong> loads older rows.</p>
+<p>Choose a row to open it inside History. Your chat stays exactly as it was: nothing is added to it and no message is sent. An answer or a profile shows as its card, where <strong>Right</strong> / <strong>Not right</strong>, <strong>Run the flow again</strong> and <strong>Forget this</strong> work as in the chat, and <strong>Open the flow</strong> opens the flow without changing your chat. A flow change shows your words, the flow's name, the steps it added by name, what became of the change and when, the pills of what was sent, which model answered and the thumbs, with <strong>Go to the flow</strong> while that flow is open in the Designer and <strong>Forget this</strong>. <strong>Back to History</strong> returns to the list where you left it.</p>
+<p><strong>Continue in the chat</strong>, at the top of an opened answer or profile, closes History and puts its card at the end of the chat, so your next question can read its tables. A new question from a card (one a profile suggests, or the card's question asked again with a picked table) also closes History and is asked in the chat.</p>
+<p>A line under the list says how long things are kept: 30 days, and an answer, profile, pasted flow or fixed run you marked right or not right a year from your verdict. A flow change keeps the flow's name and the steps it added as Flowfile names them, and nothing of your data. <strong>Forget this</strong> deletes a row at once.</p>
+<h2 id="right-and-not-right">Right and Not right</h2>
+<p>Every AI result in Flowfile ends in the same footer: the pills of what it was given, which model answered, and <strong>Right</strong> / <strong>Not right</strong>. A card that stopped before a model's reply could decide it (the data could not be read, the worker could not be reached, a table is kept from AI, the model could not be reached, it took too long, or there was no table to choose from) shows neither, since there is no reply to judge. On an answer card:</p>
+<ul>
+<li><strong>Right</strong> keeps the answer, with the flow behind it, for a year from the verdict, and makes it available as a worked example for later questions over the same sources. Up to three such answers go into a prompt.</li>
+<li><strong>Not right</strong> asks what was wrong (optional) and offers to save that reason as a fact. It keeps the answer a year from the verdict too.</li>
+<li>Pressing the lit thumb again takes the verdict back. The answer then expires when an unjudged one would: 30 days after it was asked.</li>
+<li><strong>Forget this</strong> deletes the answer and the flow kept with it at once.</li>
+<li>After <strong>Run the flow again</strong>, a verdict given earlier reads "Judged right before the last run": it no longer shows as pressed, since it does not cover the new result.</li>
+</ul>
+<p>A profile, a pasted flow and a fixed run are kept the same way: a year from a verdict, either one. On other AI results (a chat reply, a flow change the agent or Simple build staged, a chart, a schedule written from words) the verdict is kept with that request's record, which goes after 30 days whatever the verdict.</p>
+<h2 id="keep-what-an-answer-teaches">Keep what an answer teaches</h2>
+<p>A judged answer over catalog tables can add to the <a href="../users/visual-editor/catalog/semantic-models.html">semantic model</a> of the tables it read:</p>
+<ul>
+<li>After <strong>Right</strong>, each join the code made that the model does not hold yet shows as "Remember this join: orders.cust_ref = customers.acct". <strong>Remember</strong> stores it through the semantic model's join check; a join the check refuses shows its reason.</li>
+<li>After <strong>Right</strong>, each measure the code worked out that no metric holds yet shows as "Keep sum of amount as a metric". A measure is a sum, average, minimum, maximum, count or count of different values of one column of a table the answer read, over every row of that table: a filter, a join or a cut of the rows before it offers none. The line opens the form with a <strong>Name</strong> (the one the code gave it, changed when a metric of the schema has it already), a <strong>Description</strong> and <strong>What it is</strong> ("sum of amount on table sales"), and <strong>Save</strong> proposes it as a metric on that table, checked as any metric is. The form opened from <strong>Keep this assumption</strong> lists these measures first ("A metric on table sales: sum of amount"), then the places for a fact, and fills the description with the assumption. A measure a metric holds already saves nothing and the form names that metric.</li>
+<li>After <strong>Not right</strong> with a reason, <strong>Save this as a fact about the data</strong> opens a small form: <strong>Where it belongs</strong> (a column of a table it read, the table, or the schema's instructions) and <strong>The fact, in your words</strong>. With AI set up, the model drafts the words from your reason; with it off you write them. A saved fact is sent to the model with every later question about that table. A fact on a table or a column goes first in that table's or column's list of facts, with the question and the date, which the semantic model shows under <strong>Facts</strong>; a fact on the schema goes first in the schema's instructions. A fact kept there already is not added again, and the form says "Already kept on table sales."; otherwise it says where it went ("Saved as a fact on table sales.", or "Proposed as a fact on table sales. It waits for review." where review is on) and offers <strong>Open in the semantic model</strong>. The assistant reads the five newest facts of each table and column, and as much of each as it reads of a description; when a fact is longer, or the schema's instructions grow past what it reads, the form says so.</li>
+</ul>
+<p>A fact, metric or join is saved as your own edit, with a note naming the question it came from, so the semantic model's <strong>History</strong> shows where it came from. On a desktop it counts at once. An answer that read only files, or tables in a schema you may not change, offers nothing to keep and says why.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="index.html" class="md-footer__link md-footer__link--prev" aria-label="Previous: AI Assistant">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                AI Assistant
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="providers.html" class="md-footer__link md-footer__link--next" aria-label="Next: Provider Setup">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Provider Setup
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Flowfile is MIT-licensed. Alteryx is a trademark of Alteryx, Inc.; KNIME is a trademark of KNIME AG. Flowfile is not affiliated with or endorsed by either.
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.indexes", "navigation.prune", "navigation.tracking", "navigation.top", "navigation.footer", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.tabs.link"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+        <script src="../javascripts/formula-reference.js"></script>
+      
+    
+  </body>
+</html>
