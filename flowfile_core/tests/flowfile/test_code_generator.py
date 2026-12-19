@@ -2549,6 +2549,29 @@ def test_sql_query_flow_parameter_becomes_a_pipeline_argument(export_func):
 
 
 @pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+def test_unreferenced_numeric_parameter_without_default_is_optional(export_func):
+    flow = _sql_query_flow("SELECT a FROM input_1", ("a", [1, 2]))
+    flow.flow_settings.parameters = [
+        FlowParameter(name="n", default_value="", type="integer"),
+        FlowParameter(name="rate", default_value="", type="float"),
+    ]
+    code = export_func(flow)
+
+    assert "def run_etl_pipeline(*, n: int | None = None, rate: float | None = None):" in code
+    assert normalize_result(get_result_from_generated_code(code))["a"].to_list() == [1, 2]
+
+
+@pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
+def test_referenced_numeric_parameter_without_default_stays_required(export_func):
+    flow = _sql_query_flow("SELECT a FROM input_1\nLIMIT ${n}", ("a", [1, 2, 3]))
+    flow.flow_settings.parameters = [FlowParameter(name="n", default_value="", type="integer")]
+    code = export_func(flow)
+
+    assert "def run_etl_pipeline(*, n: int):" in code
+    assert "n: int | None" not in code
+
+
+@pytest.mark.parametrize("export_func", [export_flow_to_polars, export_flow_to_flowframe], ids=["polars", "flowframe"])
 @pytest.mark.parametrize(
     "sql_code, default",
     [("SELECT a FROM input_1\n${where_clause}", "WHERE a > 2"), ("${where_clause}", "SELECT a FROM input_1 WHERE a > 2")],

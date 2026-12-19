@@ -83,9 +83,18 @@ PARAM_TYPE_TO_ANNOTATION = {
 }
 
 
-def param_arg(parameter: FlowParameter) -> str:
-    """``name: type = default`` for a generated function signature."""
+def param_arg(parameter: FlowParameter, referenced: bool = True) -> str:
+    """``name: type = default`` for a generated function signature.
+
+    A numeric parameter without a default is required only when the flow actually
+    references it; otherwise it becomes optional so an exported pipeline still runs
+    without arguments.
+    """
     annotation = PARAM_TYPE_TO_ANNOTATION.get(parameter.type, "str")
+    if parameter.default_value == "" and parameter.type in ("integer", "float"):
+        if referenced:
+            return f"{parameter.name}: {annotation}"
+        return f"{parameter.name}: {annotation} | None = None"
     return f"{parameter.name}: {annotation} = {parameter_default_repr(parameter)}"
 
 
