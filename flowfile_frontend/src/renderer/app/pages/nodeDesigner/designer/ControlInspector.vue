@@ -1,8 +1,5 @@
 <template>
   <div class="panel control-inspector">
-    <div class="panel-header">
-      <h3>Control</h3>
-    </div>
     <div class="panel-content">
       <div v-if="comp" class="inspector-form">
         <div class="type-badge-row">
@@ -25,6 +22,16 @@
         <div class="field-group">
           <div class="field-group-title">Basic</div>
           <div class="field-row">
+            <label>Label</label>
+            <input
+              :value="comp.label ?? ''"
+              type="text"
+              class="ins-input"
+              placeholder="Display Label"
+              @input="update('label', ($event.target as HTMLInputElement).value)"
+            />
+          </div>
+          <div class="field-row">
             <label>Field Name <span class="req">*</span></label>
             <input
               :value="comp.name"
@@ -34,16 +41,6 @@
               @focus="captureName"
               @input="updateName(($event.target as HTMLInputElement).value)"
               @change="commitName"
-            />
-          </div>
-          <div class="field-row">
-            <label>Label</label>
-            <input
-              :value="comp.label ?? ''"
-              type="text"
-              class="ins-input"
-              placeholder="Display Label"
-              @input="update('label', ($event.target as HTMLInputElement).value)"
             />
           </div>
           <div v-if="store.sections.length > 1" class="field-row">
@@ -436,7 +433,7 @@
         </div>
 
         <div class="action-section">
-          <button class="btn btn-primary" type="button" @click="insertVariable">
+          <button class="btn btn-secondary" type="button" @click="insertVariable">
             <i class="fa-solid fa-code"></i>
             Insert Variable
           </button>
@@ -727,8 +724,10 @@ function insertVariable() {
 
 .ins-input {
   width: 100%;
-  padding: 0.5rem;
-  font-size: 0.875rem;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 var(--spacing-2-5);
+  font-size: var(--font-size-base);
   border: 1px solid var(--color-border-primary, #d1d5db);
   border-radius: var(--border-radius-md, 6px);
   background: var(--color-background-primary, #fff);
@@ -738,6 +737,7 @@ function insertVariable() {
 .ins-input:focus {
   outline: none;
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-focus-ring-accent);
 }
 
 .ins-checkbox {

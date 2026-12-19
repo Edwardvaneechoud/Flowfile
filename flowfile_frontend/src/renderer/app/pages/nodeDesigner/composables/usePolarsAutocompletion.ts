@@ -315,7 +315,7 @@ export const PY_TYPE: Record<string, string> = {
 
 export const pyType = (componentType: string): string => PY_TYPE[componentType] ?? "Any";
 
-// Must match FormFieldsOverview.vue's accessor() so click-insert and
+// Must match ControlInspector.vue's insertVariable() so click-insert and
 // autocomplete-insert produce identical code.
 export const settingsFieldAccessor = (
   sectionName: string,
@@ -368,7 +368,7 @@ const PY_KEYWORDS = new Set([
 const INDENT = "    ";
 const DEDENT_RE = /^(return|pass|raise|break|continue|\.\.\.)\b/;
 
-// The Code tab edits only the function BODY (dedented, no enclosing `def`), so
+// The Code pane edits only the function BODY (dedented, no enclosing `def`), so
 // Lezer's Python indent service sees top-level "unexpected indent" and returns 0
 // — insertNewlineAndIndent then drops to column 0. Compute the new-line indent
 // ourselves from the current line's leading whitespace instead.

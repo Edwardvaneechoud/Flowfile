@@ -89,9 +89,9 @@ Publishing a node opens a pull request to the community repository — and Flowf
 
 Build and test the node in the [Node Designer](node-designer.md) first, then make sure:
 
-- **Publishing metadata is set.** In the Node Settings panel's **Publishing** section, fill in **Author** (your GitHub login), a semver **Version** (for example `1.0.0`), and a few **Tags**.
+- **Publishing metadata is set.** In the **Node settings** panel's **Publishing** section, fill in **Author** (your GitHub login), a semver **Version** (for example `1.0.0`), and a few **Tags**.
 - **The node has an intro.** The Description you write becomes the node's registry description.
-- **A test setup is saved.** On the Test tab, tick **Save test setup with node** so your sample data persists as `example_inputs` and `example_settings`. These are **required** — the community CI actually runs your `process()` against them, and the app uses them for the browse preview. A node with no saved test setup is rejected.
+- **A test setup is saved.** On the designer's Test bar, tick **Save test setup with node** so your sample data persists as `example_inputs` and `example_settings`. These are **required** — the community CI actually runs your `process()` against them, and the app uses them for the browse preview. A node with no saved test setup is rejected.
 
 You don't have to save the node by hand first: **Publish flushes your latest edits automatically** when you open the modal, so the version and tags you just typed are exactly what it publishes.
 
@@ -99,7 +99,7 @@ You don't have to save the node by hand first: **Publish flushes your latest edi
 
 Click **Publish** in the designer toolbar. The modal opens on a **readiness checklist** — a live list of what's ready and what's still missing:
 
-- Red rows block publishing: node health, a usable name, author, semver version, a 10-character description, a selected license, and **Test setup** — the row that turns red until you've saved sample data, with a message pointing you back to the Test tab.
+- Red rows block publishing: node health, a usable name, author, semver version, a 10-character description, a selected license, and **Test setup** — the row that turns red until you've saved sample data, with a message pointing you back to the Test panel.
 - Amber rows are advisory and don't block: using the default icon, shipping no screenshot, or leaving the README empty (a TODO stub ships instead).
 
 Below the checklist, a **version banner** tells you what this publish will do: *New node — will publish v1.0.0*, or *Update — published v1.0.0 → publishing v1.1.0*. If your version isn't newer than the published one, the banner warns you before GitHub ever gets involved, and **bump buttons** (patch / minor / major) raise the version in one click.

@@ -8,6 +8,9 @@ Outside a kernel session it opens the catalog database or the file, as the frame
 core instead (:class:`SessionLookup`), so the kernel opens no database connection and no secret, not even a
 ciphertext, reaches it. Core answers a kind by calling the ``local_*`` twin of the same function, so both
 paths compute the same thing.
+
+Where sharing is on, a ``local_*`` twin reads the catalog as its ``user_id`` may (:func:`_access`): a schema, table or
+flow that is not theirs is answered like one that does not exist. A desktop, a script and an administrator read all.
 """
 
 from __future__ import annotations
@@ -120,10 +123,60 @@ def _ask(kind: str, *, fresh: bool = False, **args: Any) -> tuple[bool, Any]:
     return True, hook(kind, args)
 
 
-def _service(db):
+def _service(db, access=None):
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
 
-    return CatalogService(SQLAlchemyCatalogRepository(db))
+    return CatalogService(SQLAlchemyCatalogRepository(db), access=access)
+
+
+class _Nobody:
+    """Who an id that names no user reads the catalog as: no owner of anything, in no group."""
+
+    id = -1
+    is_admin = False
+
+
+def _access(db, user_id: int):
+    """``user_id``'s catalog access where something is kept from them, else ``None``: sharing is off, or they are an
+    administrator."""
+    from flowfile_core.auth import sharing
+
+    if not sharing.sharing_enabled():
+        return None
+    from flowfile_core.catalog.access import AccessResolver
+    from flowfile_core.database.models import User
+
+    access = AccessResolver(db, db.get(User, user_id) or _Nobody())
+    return access if access.restricted else None
+
+
+def _nameable(db, access) -> set[int] | None:
+    """The namespaces a person may name, as the catalog tree keeps them: the ones they see (their own, granted,
+    public) and every one above a table or flow they may use. ``None`` when nothing is kept from them."""
+    if access is None:
+        return None
+    from flowfile_core.database.models import CatalogNamespace, CatalogTable, FlowRegistration
+
+    shown = set(access.visible_namespace_ids())
+    for model, kind in ((CatalogTable, "catalog_table"), (FlowRegistration, "flow")):
+        usable = access.accessible_ids(kind)
+        shown.update(
+            namespace_id
+            for row_id, namespace_id in db.query(model.id, model.namespace_id)
+            if namespace_id is not None and row_id in usable
+        )
+    parent_of = dict(db.query(CatalogNamespace.id, CatalogNamespace.parent_id))
+    for namespace_id in list(shown):
+        parent = parent_of.get(namespace_id)
+        while parent is not None and parent not in shown:
+            shown.add(parent)
+            parent = parent_of.get(parent)
+    return shown
+
+
+def _may_name(db, user_id: int, namespace_id: int | None) -> bool:
+    nameable = _nameable(db, _access(db, user_id))
+    return nameable is None or namespace_id in nameable
 
 
 def namespaces(parent_id: int | None) -> list[Namespace]:
@@ -138,7 +191,9 @@ def local_namespaces(parent_id: int | None, *, user_id: int) -> list[Namespace]:
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
-        return [Namespace.from_row(row) for row in _service(db).list_namespaces(parent_id=parent_id)]
+        nameable = _nameable(db, _access(db, user_id))
+        rows = _service(db).list_namespaces(parent_id=parent_id)
+        return [Namespace.from_row(row) for row in rows if nameable is None or row.id in nameable]
 
 
 def namespace(namespace_id: int) -> Namespace | None:
@@ -153,7 +208,9 @@ def local_namespace(namespace_id: int, *, user_id: int) -> Namespace | None:
 
     with get_db_context() as db:
         row = _service(db).repo.get_namespace(namespace_id)
-        return None if row is None else Namespace.from_row(row)
+        if row is None or not _may_name(db, user_id, row.id):
+            return None
+        return Namespace.from_row(row)
 
 
 def namespace_by_name(name: str, parent_id: int | None) -> Namespace | None:
@@ -168,7 +225,9 @@ def local_namespace_by_name(name: str, parent_id: int | None, *, user_id: int) -
 
     with get_db_context() as db:
         row = _service(db).repo.get_namespace_by_name(name, parent_id=parent_id)
-        return None if row is None else Namespace.from_row(row)
+        if row is None or not _may_name(db, user_id, row.id):
+            return None
+        return Namespace.from_row(row)
 
 
 def default_namespace_id() -> int | None:
@@ -183,7 +242,8 @@ def local_default_namespace_id(*, user_id: int) -> int | None:
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
-        return _service(db).get_default_namespace_id()
+        found = _service(db).get_default_namespace_id()
+        return found if found is not None and _may_name(db, user_id, found) else None
 
 
 def namespace_full_name(namespace_id: int | None) -> str | None:
@@ -198,6 +258,8 @@ def local_namespace_full_name(namespace_id: int | None, *, user_id: int) -> str 
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
+        if namespace_id is not None and not _may_name(db, user_id, namespace_id):
+            return None
         return _service(db).resolve_namespace_full_name(namespace_id)
 
 
@@ -212,7 +274,8 @@ def local_namespace_id_by_full_name(full_name: str, *, user_id: int) -> int | No
     from flowfile_core.database.connection import get_db_context
 
     with get_db_context() as db:
-        return _service(db).resolve_namespace_id_by_full_name(full_name)
+        found = _service(db).resolve_namespace_id_by_full_name(full_name)
+        return found if found is not None and _may_name(db, user_id, found) else None
 
 
 def tables(namespace_id: int, *, fresh: bool = False) -> list[CatalogTableOut]:
@@ -241,7 +304,7 @@ def local_tables(namespace_id: int, *, user_id: int) -> list[CatalogTableOut]:
         kept_elsewhere = schema_tables(db, namespace_id, user_id)
         if kept_elsewhere is not None:
             return kept_elsewhere
-        return _service(db).list_tables(namespace_id=namespace_id, user_id=user_id)
+        return _service(db, _access(db, user_id)).list_tables(namespace_id=namespace_id, user_id=user_id)
 
 
 def flow_registrations(
@@ -277,6 +340,7 @@ def local_flow_registrations(
 
     with get_db_context() as db:
         repo = _service(db).repo
+        only_usable = _access(db, user_id) is not None
         if flow_uuid is not None:
             rows = [repo.get_flow_by_uuid(flow_uuid)]
         elif registration_id is not None:
@@ -285,7 +349,7 @@ def local_flow_registrations(
             rows = repo.list_flows_by_name(name, namespace_id)
         else:
             rows = repo.list_flows(namespace_id=namespace_id)
-        return [
+        found = [
             Registration(
                 row.id,
                 row.flow_uuid,
@@ -297,6 +361,7 @@ def local_flow_registrations(
             for row in rows
             if row is not None
         ]
+        return [registration for registration in found if registration.usable or not only_usable]
 
 
 def kernels() -> list[SavedKernel]:
@@ -422,6 +487,14 @@ def is_directory(path: str) -> bool:
 
 
 def local_is_directory(path: str, *, user_id: int) -> bool:
+    """Whether ``path`` is a folder; on a server only for a place ``user_id`` may read, else it is not one."""
+    from shared.storage_config import is_server_mode
+
+    if is_server_mode():
+        from flowfile_core.fileExplorer import workspace
+
+        place = workspace.data_place(path, user_id)
+        return place is not None and Path(place).is_dir()
     return Path(path).expanduser().is_dir()
 
 

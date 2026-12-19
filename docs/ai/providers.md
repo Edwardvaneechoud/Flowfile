@@ -32,7 +32,7 @@ The "Tools" column means the provider can return structured tool-call arguments 
 In the app:
 
 1. Open **Settings → AI** in the side menu and select the **Providers** tab.
-2. Pick a provider from the list. The panel shows class-level metadata (default model, supports tools, supports streaming) plus your current credential status: **Configured** (key saved), **Env fallback** (no key saved but a recognised env var is set on the server), or **Unconfigured**.
+2. Pick a provider from the list. The panel shows class-level metadata (default model, supports tools, supports streaming) plus your current credential status: **Configured** (key saved), **Provided by this server** (no key of your own, and [the server offers the provider to everyone](#a-servers-own-provider-and-policy)), **Env fallback** (no key saved but a recognised env var is set on the server), or **Unconfigured**.
 3. Paste the API key into the *API key* field and click **Save**. For Ollama or self-hosted endpoints, set *API base* to the server URL.
 4. Click **Test**. Flowfile issues a 1-token ping and records the result on the credential (`last_tested_at`, `last_test_status`).
 
@@ -75,7 +75,7 @@ If no credential row exists for a user, Flowfile falls back to the standard prov
 
 Every AI request is answered by the same rule:
 
-1. **The provider.** The one the request names: the task's own pick under **Models per task**, else the main model's provider. With none named, the first configured provider in the order Anthropic, OpenAI, Google, Groq, OpenRouter, Ollama (configured means a saved key, or the provider's environment variable on the server; Ollama counts only with a saved row), else the [on-device model](#on-device-model-no-key-required) when it is installed. With nothing left, the request answers [AI is not set up](index.md#ai-is-not-set-up). A named provider that is not configured answers the same way; an unknown name is a `404`.
+1. **The provider.** The one the request names: the task's own pick under **Models per task**, else the main model's provider. With none named, the first configured provider in the order Anthropic, OpenAI, Google, Groq, OpenRouter, Ollama (configured means a saved key, a provider [the server offers everyone](#a-servers-own-provider-and-policy), or the provider's environment variable on the server; Ollama counts only with a saved row), else the [on-device model](#on-device-model-no-key-required) when it is installed. With nothing left, the request answers [AI is not set up](index.md#ai-is-not-set-up). A named provider that is not configured answers the same way; an unknown name is a `404`.
 2. **The model.** The one the request sends, else the provider's model for that feature (its *surface*), else the provider's default, through the order below.
 
 The semantic model's AI is the one exception: with no provider named it goes straight to the on-device model, never to another configured provider.
@@ -95,7 +95,33 @@ The full resolution order, in priority:
 5. Provider class' `surface_models[surface]`.
 6. Provider class' `default_model`.
 
+On a server with several users, a key of your own answers first; without one, the provider the server offers answers whole, with its own default model and model list in place of yours. The server's [AI policy](#a-servers-own-provider-and-policy) then narrows the result: a provider or model it does not allow is refused in one sentence, and with a model list set, a request that names no model takes the first model on it unless the provider's own choice is on the list.
+
 A note on the Agent surface: it requires a tool-capable model. Unless you pass an explicit `model=`, it routes to the provider class' `surface_models` entry for the agent surface where the class defines one, ahead of your credential default and curated list. A provider that cannot tool-call at all — the [on-device model](#on-device-model-no-key-required) — is refused with a `422`.
+
+---
+
+## A server's own provider and policy
+
+On a server with several users (`FLOWFILE_MODE=docker` or `server`) an administrator sets AI up for everyone. A desktop has none of this.
+
+**A provider for everyone.** In **Settings → AI → Providers** an administrator saves a provider as usual and ticks **Use for everyone on this server**. Everyone without a key of their own is then answered through it. They see the provider as **provided by this server**, with its default model and nothing else: the key is shown to nobody, and the address only to the administrator who saved it. A key of a person's own still answers first, unless the policy says otherwise.
+
+**The policy.** **Settings → AI → Server**, shown to administrators only:
+
+| Setting | What it does |
+|---|---|
+| **Providers that may answer** | Any provider, or only the ones ticked. The on-device model is one of them. |
+| **Models that may answer** | Per provider, a list of model names. Empty means any model of that provider. |
+| **People may use a provider key of their own** | Off: only the server's providers answer. A key someone saved earlier is kept but not used, and saving one is refused. Administrators keep their own, since theirs is what the server offers. |
+| **Data values may be sent to a model** | Off: every model gets names and types only, the on-device model included, whatever a person's own switch says. `FLOWFILE_AI_SEND_DATA=0` does the same and cannot be switched back on here. |
+| **Who may use AI** | Everyone, or the members of the user groups ticked. Administrators always may. |
+
+A request the policy does not allow is refused in one sentence, for example "This server does not allow the model gpt-z of openai. It allows: gpt-a, gpt-b." Someone the policy leaves out sees "AI is not open to you on this server" in place of the AI settings. An administrator is held to the providers, models and data rule like everyone else.
+
+**What AI read.** The same tab lists every AI request on the server, newest first: when, who, which kind of request and how it ended, the provider and model, what was sent (only the person's words, names and types, or values too), the tables and files with their column counts, and the tokens used. It never shows what someone asked, an answer or a row. A person's own record, with their question, stays theirs alone under **History**.
+
+**A server run by a controller.** A server's extension can set the policy and the providers in the administrator's place (`ai_policy` and `ai_provider` in `shared/server_extension.py`). The Server tab then shows the policy read-only and says who sets it.
 
 ---
 

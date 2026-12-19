@@ -11,8 +11,8 @@ timeout or an answer that still fails after the retry comes back ``degraded`` wi
 
 Each request writes one AI record (``ai/record.py``, kind ``chart``) once the provider is resolved, and answers its
 id as ``record_id``. The record helpers here, which the dashboard and semantic AI places use too, write through
-:mod:`flowfile_core.ai.place_record`: a record that cannot be written is logged and the answer still goes out, and
-where sharing is on none is written and no ``record_id`` is sent.
+:mod:`flowfile_core.ai.place_record`: a record that cannot be written is logged and the answer still goes out, with
+no ``record_id``.
 """
 
 from __future__ import annotations
@@ -51,8 +51,8 @@ _FILTERS_NOT_KEPT = "The current chart's filters do not fit the new chart and we
 
 
 def begin_record(user_id: int, kind: str, request: dict[str, Any], provider: Any, model: str | None = None) -> Held:
-    """The request's AI record, written before the model is asked. ``None`` where sharing is on, or when it could not
-    be written; that is logged and the request goes on without one."""
+    """The request's AI record, written before the model is asked. ``None`` when it could not be written; that
+    is logged and the request goes on without one."""
     with get_db_context() as db:
         return place_record.write_record(
             db, owner_id=user_id, kind=kind, request=request, provider=provider, model=model

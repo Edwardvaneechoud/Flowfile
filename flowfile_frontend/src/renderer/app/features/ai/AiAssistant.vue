@@ -15,7 +15,6 @@ import { useFlowSyncStore } from "../../stores/flow-sync-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useFlowExecution } from "../../composables/useFlowExecution";
 import type { ProfileBody } from "../../api/assistant.api";
-import authService from "../../services/auth.service";
 import { LOCAL_PROVIDER_ID, LOCAL_PROVIDER_LABEL } from "../../views/AiSettingsView/localModelApi";
 import type { AiSettingsTabKey } from "../../views/AiSettingsView/aiSettingsTabs";
 import AiAgentRun from "./AiAgentRun.vue";
@@ -46,9 +45,6 @@ defineSlots<{
   // Above the box; `busy` while the chat or the agent runs, `profile` puts a profile's card in the trail.
   context?(props: { busy: boolean; profile: (source: ProfileSource) => void }): unknown;
 }>();
-
-// History shows on a desktop, where core writes the records it lists.
-const assistantRoutes = computed(() => authService.isInDesktopMode());
 
 // "What's in this table?": its card goes into the trail.
 const profile = (source: ProfileSource): void => {
@@ -157,14 +153,68 @@ const canSend = computed(
     aiSettings.selectedProvider !== null,
 );
 
+// Whether the trail follows its end; scrolling up to read lets go, scrolling back down picks it up.
+const STICK_DISTANCE_PX = 48;
+let stuckToBottom = true;
+
+const pinToBottom = (): void => {
+  const el = messageContainerRef.value;
+  if (el) el.scrollTop = el.scrollHeight;
+};
+
 const scrollToBottom = (): void => {
+  stuckToBottom = true;
   void nextTick(() => {
-    requestAnimationFrame(() => {
-      const el = messageContainerRef.value;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
+    requestAnimationFrame(pinToBottom);
   });
 };
+
+const onMessagesScroll = (): void => {
+  const el = messageContainerRef.value;
+  if (!el) return;
+  stuckToBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_DISTANCE_PX;
+};
+
+// Content that grows after it is drawn (a card's answer, a chart, an image) moves no store value.
+let trailResize: ResizeObserver | null = null;
+let trailChildren: MutationObserver | null = null;
+
+const stopObservingTrail = (): void => {
+  trailResize?.disconnect();
+  trailChildren?.disconnect();
+  trailResize = null;
+  trailChildren = null;
+};
+
+watch(
+  messageContainerRef,
+  (el, previous) => {
+    previous?.removeEventListener("scroll", onMessagesScroll);
+    stopObservingTrail();
+    if (!el || typeof ResizeObserver === "undefined") return;
+    el.addEventListener("scroll", onMessagesScroll, { passive: true });
+    const resize = new ResizeObserver(() => {
+      if (stuckToBottom) pinToBottom();
+    });
+    resize.observe(el);
+    for (const child of Array.from(el.children)) resize.observe(child);
+    const children = new MutationObserver((records) => {
+      for (const record of records) {
+        record.addedNodes.forEach((node) => {
+          if (node instanceof Element) resize.observe(node);
+        });
+        record.removedNodes.forEach((node) => {
+          if (node instanceof Element) resize.unobserve(node);
+        });
+      }
+      if (stuckToBottom) pinToBottom();
+    });
+    children.observe(el, { childList: true });
+    trailResize = resize;
+    trailChildren = children;
+  },
+  { flush: "post" },
+);
 
 watch(
   () => aiStore.messages.length,
@@ -252,6 +302,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  messageContainerRef.value?.removeEventListener("scroll", onMessagesScroll);
+  stopObservingTrail();
   document.removeEventListener("click", handleDocumentClick);
   document.removeEventListener("keydown", handleDocumentKeydown);
 });
@@ -829,9 +881,8 @@ const isLastTurn = (idx: number): boolean =>
     .slice(idx + 1)
     .every((item) => item.kind === "message" && isDecisionLine(item.data));
 
-// "Answer from the tables instead" under such a run: on a desktop, as the chat's last turn, while idle.
+// "Answer from the tables instead" under such a run: as the chat's last turn, while idle.
 const canAskTables = (idx: number): boolean =>
-  assistantRoutes.value &&
   isLastTurn(idx) &&
   !aiStore.isStreaming &&
   !isAgentRunning.value &&
@@ -1012,10 +1063,12 @@ const showStandaloneThinking = computed<boolean>(() => {
                 v-for="provider in aiSettings.providers"
                 :key="provider.provider"
                 :value="provider.provider"
-                :disabled="provider.status === 'unconfigured'"
+                :disabled="provider.status === 'unconfigured' || provider.allowed === false"
               >
                 {{ providerLabel(provider.provider) }}
-                <template v-if="provider.status === 'env_fallback'"> (env)</template>
+                <template v-if="provider.allowed === false"> (not allowed here)</template>
+                <template v-else-if="provider.status === 'env_fallback'"> (env)</template>
+                <template v-else-if="provider.status === 'server'"> (this server's)</template>
                 <template v-else-if="provider.status === 'unconfigured'">
                   (not configured)
                 </template>
@@ -1056,7 +1109,7 @@ const showStandaloneThinking = computed<boolean>(() => {
         </div>
       </div>
       <button
-        v-if="assistantRoutes && aiSettings.hasConfiguredProvider && !isDisabledByFlag"
+        v-if="aiSettings.hasConfiguredProvider && !isDisabledByFlag"
         type="button"
         class="ai-assistant__clear"
         aria-label="History"

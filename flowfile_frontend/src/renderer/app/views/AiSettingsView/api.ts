@@ -5,11 +5,15 @@
 
 import axios from "../../services/axios.config";
 import type {
+  AiActivityLine,
   AiFeatureFlagState,
+  AiPolicyRules,
   AiProvider,
   AiProviderCredential,
   AiProviderCredentialInput,
   AiProviderTestResult,
+  MyAiPolicy,
+  ServerAiPolicy,
 } from "./aiProviderTypes";
 import { AI_DISABLED_DETAIL } from "./aiProviderTypes";
 import { isAiOff } from "../../features/ai/frame/aiError";
@@ -25,6 +29,7 @@ interface PyAiProviderCredential {
   api_base: string | null;
   default_model: string | null;
   models: string[] | null;
+  for_everyone?: boolean;
   last_tested_at: string | null;
   last_test_status: "ok" | "error" | null;
   last_test_error: string | null;
@@ -38,8 +43,11 @@ interface PyAiProvider {
   supports_streaming: boolean;
   default_model: string;
   surfaces: Record<string, string>;
-  status: "configured" | "env_fallback" | "unconfigured";
+  status: "configured" | "server" | "env_fallback" | "unconfigured";
   credential: PyAiProviderCredential | null;
+  allowed?: boolean;
+  allowed_models?: string[];
+  served_models?: string[];
 }
 
 interface PyAiProviderCredentialInput {
@@ -49,6 +57,7 @@ interface PyAiProviderCredentialInput {
   default_model: string | null;
   models: string[] | null;
   clear_models: boolean;
+  for_everyone?: boolean | null;
 }
 
 interface PyAiProviderTestResult {
@@ -62,6 +71,7 @@ const fromPyCredential = (raw: PyAiProviderCredential): AiProviderCredential => 
   apiBase: raw.api_base,
   defaultModel: raw.default_model,
   models: raw.models,
+  forEveryone: raw.for_everyone === true,
   lastTestedAt: raw.last_tested_at,
   lastTestStatus: raw.last_test_status,
   lastTestError: raw.last_test_error,
@@ -77,6 +87,9 @@ const fromPyProvider = (raw: PyAiProvider): AiProvider => ({
   surfaces: raw.surfaces,
   status: raw.status,
   credential: raw.credential ? fromPyCredential(raw.credential) : null,
+  allowed: raw.allowed !== false,
+  allowedModels: raw.allowed_models ?? [],
+  servedModels: raw.served_models ?? [],
 });
 
 const toPyInput = (input: AiProviderCredentialInput): PyAiProviderCredentialInput => ({
@@ -86,6 +99,7 @@ const toPyInput = (input: AiProviderCredentialInput): PyAiProviderCredentialInpu
   default_model: input.defaultModel,
   models: input.models,
   clear_models: input.clearModels,
+  ...(input.forEveryone === undefined ? {} : { for_everyone: input.forEveryone }),
 });
 
 // Thrown by every fetcher when the backend reports the AI subsystem
@@ -172,6 +186,55 @@ export const setAiFeatureFlag = async (enabled: boolean): Promise<AiFeatureFlagS
 export const fetchAiDataPolicy = async (): Promise<boolean> => {
   const response = await axios.get<{ send_data_allowed: boolean }>("/ai/data_policy");
   return response.data.send_data_allowed !== false;
+};
+
+const detailOf = (error: unknown, fallback: string): string => {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  return typeof detail === "string" && detail ? detail : fallback;
+};
+
+/** The server's AI policy as the caller is held to it; a desktop answers `applies: false`. */
+export const fetchMyAiPolicy = async (): Promise<MyAiPolicy> => {
+  const { data } = await axios.get("/ai/policy");
+  return {
+    applies: data.applies === true,
+    mayUse: data.may_use !== false,
+    personalKeys: data.personal_keys !== false,
+    sendValues: data.send_values !== false,
+    providers: data.providers ?? null,
+    models: data.models ?? {},
+    setBy: data.set_by ?? null,
+  };
+};
+
+/** The rules of this server's AI policy, for an administrator. */
+export const fetchServerAiPolicy = async (): Promise<ServerAiPolicy> => {
+  const { data } = await axios.get("/system/ai_policy");
+  return { policy: data.policy, setBy: data.set_by ?? null };
+};
+
+export const saveServerAiPolicy = async (rules: AiPolicyRules): Promise<ServerAiPolicy> => {
+  try {
+    const { data } = await axios.put("/system/ai_policy", rules);
+    return { policy: data.policy, setBy: data.set_by ?? null };
+  } catch (error) {
+    throw new Error(detailOf(error, "The policy could not be saved."));
+  }
+};
+
+/** What AI read on this server, newest first, for an administrator. */
+export const fetchAiActivity = async (
+  limit: number,
+  before?: string,
+): Promise<{ requests: AiActivityLine[]; more: boolean; total: number }> => {
+  const { data } = await axios.get("/system/ai_activity", {
+    params: { limit, ...(before ? { before } : {}) },
+  });
+  return {
+    requests: data.requests ?? [],
+    more: data.more === true,
+    total: typeof data.total === "number" ? data.total : 0,
+  };
 };
 
 export { AI_DISABLED_DETAIL };

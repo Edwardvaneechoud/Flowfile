@@ -17,7 +17,7 @@
         <span class="status-badge status-badge--success">Success</span>
         <span class="status-badge status-badge--info">{{ executedInLabel }}</span>
         <span class="run-duration"
-          ><i class="fa-solid fa-clock"></i> {{ result.duration_ms }} ms</span
+          ><i class="fa-solid fa-clock"></i> {{ Math.round(result.duration_ms) }} ms</span
         >
       </div>
 

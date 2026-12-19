@@ -22,12 +22,18 @@ therefore always ``false`` in the response so the caller can distinguish
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from typing import Any
 
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from flowfile_core.ai import policy, record
 from flowfile_core.auth.jwt import get_current_admin_user
 from flowfile_core.auth.models import User
+from flowfile_core.auth.sharing import sharing_enabled
 from flowfile_core.configs import settings as _settings
+from flowfile_core.database.connection import get_db
 
 router = APIRouter()
 
@@ -84,3 +90,57 @@ def get_ai_feature_flag(
     memory; cross-restart persistence is the env-var's job.
     """
     return FeatureFlagState(enabled=bool(_settings.FEATURE_FLAG_AI), persisted=False)
+
+
+class PolicyState(BaseModel):
+    """A server's AI policy as its administrator reads it: the rules, and who set them when it was not them
+    (``set_by``; the policy cannot be changed here then)."""
+
+    policy: policy.AiPolicy
+    set_by: str | None = None
+
+
+def _held(db: Session) -> policy.Effective:
+    held = policy.effective(db)
+    if held is None:
+        raise HTTPException(status_code=409, detail=policy.NO_POLICY_HERE)
+    return held
+
+
+@router.get("/ai_policy", response_model=PolicyState, tags=["system"])
+def get_ai_policy(_current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)) -> PolicyState:
+    """The AI policy this server is held to. Admin-only; 409 off a server with several users, which has none."""
+    held = _held(db)
+    return PolicyState(policy=held.policy, set_by=held.set_by)
+
+
+@router.put("/ai_policy", response_model=PolicyState, tags=["system"])
+def put_ai_policy(
+    body: policy.AiPolicy, current_user: User = Depends(get_current_admin_user), db: Session = Depends(get_db)
+) -> PolicyState:
+    """Keep ``body`` as this server's AI policy, whole. Admin-only; 409 off a server with several users, and 409 with
+    one sentence when the server's extension sets the policy; 422 for a provider core does not know."""
+    return PolicyState(policy=policy.save(db, body, current_user.id))
+
+
+class ActivityOut(BaseModel):
+    """AI requests on this server, newest first, whether older ones exist and how many are listed in all."""
+
+    requests: list[dict[str, Any]]
+    more: bool
+    total: int = 0
+
+
+@router.get("/ai_activity", response_model=ActivityOut, tags=["system"])
+def get_ai_activity(
+    limit: int = Query(default=record.LISTED, ge=1, le=200),
+    before: str | None = Query(default=None, min_length=1, max_length=64),
+    _current_user: User = Depends(get_current_admin_user),
+) -> ActivityOut:
+    """Which data AI read on this server, for whom, through which model: every person's requests with the level sent
+    and each source by name. Never a person's words, an answer or a row. Admin-only; 409 off a server with several
+    users, where a person's records are theirs alone."""
+    if not sharing_enabled():
+        raise HTTPException(status_code=409, detail="Only a server with several users has an AI activity list.")
+    page = record.activity(limit=limit, before=before)
+    return ActivityOut(requests=page.lines, more=page.more, total=page.total)

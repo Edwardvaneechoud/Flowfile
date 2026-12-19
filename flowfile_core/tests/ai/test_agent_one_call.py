@@ -217,7 +217,6 @@ def test_two_statements_on_one_line_stage_one_step_each(client, opened, monkeypa
     assert not (staged["modifications"] or staged["deletions"])
 
 
-_READER_FALLBACK = "A one-step change cannot edit a Read from Catalog step, so it went step by step."
 
 
 @pytest.fixture
@@ -254,24 +253,11 @@ def _reader_canvas(world: Any) -> FlowGraph:
     return graph
 
 
-def test_where_sharing_is_on_a_canvas_with_a_catalog_reader_takes_the_stages_and_says_why(client, opened, monkeypatch):
-    monkeypatch.setenv("FLOWFILE_MODE", "docker")
-    graph = FlowGraph(flow_settings=_settings(), name="reader")
-    graph.add_catalog_reader(input_schema.NodeCatalogReader(flow_id=_FLOW_ID, node_id=1, sql_query="SELECT 1 AS x"))
-    opened(graph)
-    provider = _Scripted(_STRONG, lambda _messages: "Nothing to add.")
-
-    events = _start(client, monkeypatch, provider, send_values=True, skip_plan=True)
-
-    assert provider.calls and not _uses_one_call(provider)
-    assert provider.calls[0][1].get("tools")
-    assert any(name == "info" and "Read from Catalog" in payload["message"] for name, payload in events)
-    assert _closing(events)["fallback_reason"] == _READER_FALLBACK
-
-
-def test_on_a_desktop_a_canvas_reading_a_catalog_table_takes_one_call_and_keeps_the_reader(
-    client, opened, monkeypatch, world
+@pytest.mark.parametrize("mode", ["electron", "docker"])
+def test_a_canvas_reading_a_catalog_table_takes_one_call_and_keeps_the_reader_in_every_mode(
+    client, opened, monkeypatch, world, mode
 ):
+    monkeypatch.setenv("FLOWFILE_MODE", mode)
     flow = opened(_reader_canvas(world))
     reader_before = flow.get_node(1).setting_input.model_dump()
     provider = _Scripted(_STRONG, _editing(lambda b: f'{b}\nregions = orders.select(["region"]).unique(["region"])'))
