@@ -1089,6 +1089,57 @@ class TestRunFlowProjectExport:
         )
         ast.parse(module)
 
+    def test_subflow_parameter_the_parent_leaves_unbound_gets_its_empty_default(self, tmp_path):
+        from flowfile_core.flowfile.param_types import FlowParameter
+
+        child = create_basic_flow(flow_id=63, name="unbound_param_child")
+        child.flow_settings.parameters = [FlowParameter(name="suffix", default_value="", type="integer")]
+        child.add_flow_input(
+            input_schema.NodeFlowInput(
+                flow_id=child.flow_id,
+                node_id=1,
+                input_name="customers",
+                raw_data_format=input_schema.RawData.from_pylist([{"a": 1}, {"a": 2}]),
+            )
+        )
+        child.add_polars_code(
+            input_schema.NodePolarsCode(
+                flow_id=child.flow_id,
+                node_id=2,
+                polars_code_input=transform_schema.PolarsCodeInput(
+                    polars_code="output_df = input_df.with_columns(pl.lit('x${suffix}').alias('tag'))"
+                ),
+                depending_on_ids=[1],
+            )
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(1, 2))
+        child.add_flow_output(
+            input_schema.NodeFlowOutput(flow_id=child.flow_id, node_id=3, output_name="result", depending_on_id=2)
+        )
+        add_connection(child, input_schema.NodeConnection.create_from_simple_input(2, 3))
+        path = tmp_path / "unbound_param_child.yaml"
+        child.save_flow(str(path))
+        registration_id = _register_flow_file(path, "unbound_param_child")
+
+        parent = create_basic_flow(flow_id=64, name="parent_unbound_param")
+        add_sample_input(parent, node_id=1)
+        parent.add_run_flow(
+            _run_flow_settings(parent, registration_id, output_slots=["result"], parameter_specs=[])
+        )
+        _keyed_connect(parent, 1, 9, "input-1")
+
+        manifest = export_flow_to_project(parent)
+        assert "*, suffix: int) -> dict[str, ff.FlowFrame]:" in _manifest_file(
+            manifest, "subflows/unbound_param_child.py"
+        )
+        assert "unbound_param_child.run(customers=source, suffix='')" in _manifest_file(manifest, "pipeline.py")
+
+        project_dir = write_project(manifest, tmp_path / "project")
+        result = subprocess.run(
+            [sys.executable, "main.py"], cwd=project_dir, capture_output=True, text=True, encoding="utf-8", timeout=300
+        )
+        assert result.returncode == 0, result.stderr
+
     def test_subflow_module_renders_else_output_split(self, tmp_path):
         """A subflow with an else_output gate exports as one ``ff.Gate`` read through
         ``.then``/``.otherwise``, and the executed module routes exactly one side per env value."""
