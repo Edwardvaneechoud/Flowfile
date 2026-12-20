@@ -1,6 +1,7 @@
 // What the assistant dock takes from the page it is on: a pure table by route name, read when
 // Send is pressed. Each item shows as a removable chip; the server checks every one again.
 import type { SearchKind } from "../../types/search.types";
+import type { DraftStatus } from "../ai/nodeDesigner/nodeDesign";
 import { ID_PATTERN, type CatalogSelectionKey } from "../../views/CatalogView/catalogLastLocation";
 
 export type RefKind = Exclude<SearchKind, "column">;
@@ -8,7 +9,8 @@ export type RefKind = Exclude<SearchKind, "column">;
 export type PageContextItem =
   | { kind: "flow"; key: string; label: string; flowId: number }
   | { kind: "nodes"; key: string; label: string; flowId: number; nodeIds: number[] }
-  | { kind: "ref"; key: string; label: string; refKind: RefKind; id: string };
+  | { kind: "ref"; key: string; label: string; refKind: RefKind; id: string }
+  | { kind: "customNode"; key: string; label: string; draftId: number; status: DraftStatus };
 
 export interface PageState {
   routeName: string | null;
@@ -18,6 +20,8 @@ export interface PageState {
   flowId: number;
   /** The canvas's selected nodes and the node open in its settings drawer. */
   nodes: { id: number; label: string | null }[];
+  /** The Node Designer's draft; absent or null when none can be built in the chat (code only). */
+  node?: { draftId: number; name: string; status: DraftStatus } | null;
 }
 
 // The words a chip shows ("This table") until its check answers the item's name.
@@ -52,8 +56,26 @@ const refItem = (kind: RefKind, id: string): PageContextItem => ({
 });
 
 /** The kind a chip names, as core's record names it, for its icon. */
-export const chipKind = (item: PageContextItem): string =>
-  item.kind === "ref" ? item.refKind : item.kind === "nodes" ? "node" : "flow";
+export const chipKind = (item: PageContextItem): string => {
+  if (item.kind === "ref") return item.refKind;
+  if (item.kind === "customNode") return "custom_node";
+  return item.kind === "nodes" ? "node" : "flow";
+};
+
+// The node chip: while it is there, every message builds the node on screen.
+const nodeDesigner = (page: PageState): PageContextItem[] => {
+  const node = page.node;
+  if (!node) return [];
+  return [
+    {
+      kind: "customNode",
+      key: `customNode:${node.draftId}`,
+      label: node.name.trim() || "New node",
+      draftId: node.draftId,
+      status: node.status,
+    },
+  ];
+};
 
 const designer = (page: PageState): PageContextItem[] => {
   if (page.flowId <= 0) return [];
@@ -96,6 +118,7 @@ const contextByRoute: Record<string, (page: PageState) => PageContextItem[]> = {
   catalog,
   "dashboard-view": dashboard,
   "dashboard-edit": dashboard,
+  nodeDesigner,
   home: () => [],
 };
 

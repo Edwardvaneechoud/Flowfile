@@ -1,14 +1,30 @@
 // The page in view as the sources row's chips, from the host's context, whichever window holds it.
 import { computed, reactive, ref, watch } from "vue";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore } from "../../stores/ai-store";
+import { useNodeDesignerStore } from "../../stores/node-designer-store";
+import { draftStatus } from "../ai/nodeDesigner/nodeDesign";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { assistantHost } from "./host";
 import { pageContext } from "./pageContext";
 
 /** The chips the chat reads, those dropped, and the Fix card's flow; checked while `open`. */
 export function useAssistantChips(open: () => boolean) {
-  const context = assistantHost().context;
+  const host = assistantHost();
+  const context = host.context;
   const aiStore = useAiStore();
+
+  // The node chip only where the Node Designer is: the AI window holds no draft to build.
+  const nodeDraft = computed(() => {
+    if (!host.buildsNodes || context.routeName !== "nodeDesigner") return null;
+    const designer = useNodeDesignerStore();
+    if (designer.codeOnly) return null;
+    return {
+      draftId: designer.draftId,
+      name: designer.designerState.node_name,
+      status: draftStatus(designer.sourceFile, designer.isDirty),
+    };
+  });
 
   const items = computed(() =>
     pageContext({
@@ -17,6 +33,7 @@ export function useAssistantChips(open: () => boolean) {
       params: context.params,
       flowId: context.flowId ?? -1,
       nodes: context.selectedNodes,
+      node: nodeDraft.value,
     }),
   );
 
@@ -49,8 +66,20 @@ export function useAssistantChips(open: () => boolean) {
     { immediate: true },
   );
 
+  // The designer's Build with AI puts the node chip back.
+  if (host.buildsNodes) {
+    watch(
+      () => useAiNodeDesignerStore().chipRequests,
+      () => {
+        removed.value = new Set([...removed.value].filter((key) => !key.startsWith("customNode:")));
+      },
+    );
+  }
+
   const shown = computed(() => applyChecks(items.value, checks, removed.value));
   const chips = computed(() => shown.value.chips);
+  // While the node chip is there every message builds the node; the chat's sources are not used.
+  const nodeChipOn = computed(() => chips.value.some((c) => c.kind === "customNode"));
   const dropped = computed(() => shown.value.dropped);
 
   // The store reads these when Send is pressed.
@@ -77,5 +106,5 @@ export function useAssistantChips(open: () => boolean) {
 
   const fixFlowId = computed<number | null>(() => context.designerFlowId);
 
-  return { chips, dropped, removeChip, fixFlowId };
+  return { chips, dropped, removeChip, fixFlowId, nodeChipOn };
 }

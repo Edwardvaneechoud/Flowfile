@@ -137,14 +137,18 @@ DEFAULT_MAX_TOKENS: int = 96
 PROMOTION_CONFIDENCE_THRESHOLD: float = 0.6
 
 
+# a custom node is offered only when the model is very sure that is what was asked
+NODE_CONFIDENCE_THRESHOLD: float = 0.8
+
+
 DEFAULT_HISTORY_TURNS: int = 4
 
 
 DEFAULT_HISTORY_CHARS_PER_TURN: int = 1_000
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard")
-ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard"]
+_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard", "node"]
 RouteVerdict = Literal["chat", "agent", "ask"]
 
 
@@ -162,7 +166,8 @@ class IntentClassification:
     particular tables, asks to see what that reply described or only makes sense with that conversation; and, with
     no flow open, for a ``build`` request to build what the conversation described rather than something it says
     itself. The regex fast path's ``build`` always has it, since a bare confirmation has no subject of its own; the
-    route keeps it only with an ``ask`` verdict.
+    route keeps it only with an ``ask`` verdict. With ``node`` it is true for a bare yes to the app's question
+    whether to build a custom node, never for a request that says itself which node to build.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
     """
 
@@ -735,8 +740,52 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"how many orders does this step keep?\"\n"
     "→ {\"kind\": \"data\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a count of the selected step's output\"}\n\n"
+    "NODE RULE. Flowfile has a Node Designer, where a person builds a custom node: a new kind of step, written "
+    "once and then offered in the Designer's palette beside the built-in ones. Return 'node' only when the person "
+    "plainly asks for such a custom node to be created, designed or written, or asks whether or how one can be "
+    "made, in any language, with or without a flow open and on any page. The words must say it: a custom node, a "
+    "new kind or type of node, a node of their own, a reusable node, or the Node Designer by name. It wins over the "
+    "'how do I' line and the BARE ORDER and FLOW CHANGE rules: a custom node is not a step added to the open flow. "
+    "The steps on a flow's canvas are also called nodes, so a request to add, change or remove a node or a step of "
+    "a flow ('add a filter node', 'add a node that sorts by date', 'I would like a step that gets the length of a "
+    "string column') is never 'node': it is classified as it was before this rule. A question about a custom node "
+    "that exists ('what does my Trim node do?') stays 'chat'. Right after the app's line 'I asked whether to build "
+    "this as a custom node.', a bare confirmation ('yes', 'yes please', 'do it', 'build it', 'go ahead') is 'node'; "
+    "any other message there is classified on its own. \"follow\" is true with 'node' only for that bare "
+    "confirmation; a message that asks for a custom node itself is \"follow\": false, also right after that line. "
+    "When in doubt, never 'node'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"create a custom node that removes the spaces around text\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks for a new custom node\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"can I make my own node that masks email addresses?\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks whether a node of their own can be made\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "user: \"bouw een eigen node in de Node Designer die telefoonnummers opschoont\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"an order, in Dutch, for a custom node in the Node Designer\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "(page: the Designer; in view: no catalog item)\n"
+    "user: \"add a node that sorts by date\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"adds a step to the open flow; a node on the canvas is a step, not a custom node\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "A: \"I asked whether to build this as a custom node.\"\n"
+    "user: \"yes please\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": true, \"profile\": false,\n"
+    "   \"reason\": \"confirms the app's question about building a custom node\"}\n\n"
+    "(context: no flow is open; tables in the chat's context: 0)\n"
+    "A: \"I asked whether to build this as a custom node.\"\n"
+    "user: \"actually, make it a custom node that turns text into upper case\"\n"
+    "→ {\"kind\": \"node\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks for a custom node of its own, not a yes to the app's question\"}\n\n"
     "The full reply shape is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
-    "| \"catalog\" | \"dashboard\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, \"profile\": <true "
+    "| \"catalog\" | \"dashboard\" | \"node\", \"confidence\": <float in [0, 1]>, \"follow\": <true | false>, "
+    "\"profile\": <true "
     "| false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
     "No prose outside the JSON."
     "\n\n"
@@ -958,7 +1007,8 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
     """The classification in the model's JSON object, or ``None`` when it breaks the contract.
 
     ``None`` makes the caller fall back to a chat verdict: the classifier should fail-quiet, not 5xx. The model's
-    ``follow`` is kept with ``data``, and with ``build`` only when ``has_flow`` says no flow is open.
+    ``follow`` is kept with ``data``, with ``build`` only when ``has_flow`` says no flow is open, and with ``node``,
+    where it says the message is a bare yes to the app's question whether to build one.
     """
     kind = _coerce_kind(payload.get("kind"))
     if kind is None:
@@ -976,7 +1026,7 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
     # Keep reasons short — they end up in a UI banner.
     if len(reason) > 200:
         reason = reason[:197].rstrip() + "..."
-    follows = kind == "data" or (kind == "build" and has_flow is False)
+    follows = kind in ("data", "node") or (kind == "build" and has_flow is False)
     follow = follows and payload.get("follow") is True
     profile = kind == "data" and payload.get("profile") is True
     return IntentClassification(kind=kind, confidence=confidence, reason=reason, follow=follow, profile=profile)
@@ -1002,8 +1052,8 @@ async def classify_intent(
     selected_nodes: int = 0,
     steps_addable: bool | None = None,
 ) -> IntentClassification:
-    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard``; a model
-    call is counted in ``usage``.
+    """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard`` /
+    ``node``; a model call is counted in ``usage``.
 
     ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
     with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
@@ -1119,7 +1169,7 @@ def verdict_for(
     and runs the staged agent over its catalog tables); with ``may_ask=False``
     a no-flow build stays ``chat``.
     ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
-    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, or low confidence)
+    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, ``node``, or low confidence)
     stays as chat — the safe default.
     """
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
@@ -1148,6 +1198,13 @@ def is_dashboard_question(classification: IntentClassification) -> bool:
     """Whether the model read the message as asking for a dashboard, or whether or how one can be made, sure enough to
     act on; the chat answers it and the browser offers the dashboard builder, and the verdict stays ``chat``."""
     return classification.kind == "dashboard" and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+
+
+def is_node_request(classification: IntentClassification) -> bool:
+    """Whether the model read the message as asking for a custom node to be built, or whether or how one can be made,
+    very sure (:data:`NODE_CONFIDENCE_THRESHOLD`); the browser then asks whether to build it in the Node Designer in
+    place of a written reply, and the verdict stays ``chat``."""
+    return classification.kind == "node" and classification.confidence >= NODE_CONFIDENCE_THRESHOLD
 
 
 def message_preview(message: str, *, max_chars: int = 200) -> str:
@@ -1181,6 +1238,7 @@ __all__ = [
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_TIMEOUT_SECONDS",
     "IntentClassification",
+    "NODE_CONFIDENCE_THRESHOLD",
     "ON_DEVICE_TIMEOUT_SECONDS",
     "PROMOTION_CONFIDENCE_THRESHOLD",
     "RouteVerdict",
@@ -1189,6 +1247,7 @@ __all__ = [
     "is_catalog_question",
     "is_dashboard_question",
     "is_data_question",
+    "is_node_request",
     "message_preview",
     "now_ms",
     "page_line",

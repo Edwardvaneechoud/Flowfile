@@ -5,6 +5,7 @@
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
 import {
+  NodeNameTakenError,
   SaveConflictError,
   getCustomNode,
   previewCustomNode,
@@ -104,6 +105,8 @@ export async function saveNode(): Promise<boolean> {
   const body: SaveCustomNodeBody = {
     file_name: fileName,
     expected_hash: store.fileHash,
+    // A new node or a copy never replaces a file that is there already.
+    create_only: store.sourceFile === null,
   };
   if (store.codeOnly) {
     body.mode = "code";
@@ -128,6 +131,9 @@ export async function saveNode(): Promise<boolean> {
     }
     return true;
   } catch (err) {
+    if (err instanceof NodeNameTakenError) {
+      return handleNameTaken(err);
+    }
     if (err instanceof SaveConflictError) {
       return handleConflict(body);
     }
@@ -162,13 +168,48 @@ function finalizeSave(
   store.markSaved(fileName, hash);
 }
 
+/** A name another node or file holds: says so and offers to choose another, then saves again. */
+async function handleNameTaken(err: NodeNameTakenError): Promise<boolean> {
+  const store = useNodeDesignerStore();
+  if (store.codeOnly) {
+    ElMessage.error(err.message);
+    return false;
+  }
+  const current = store.designerState.node_name;
+  let next: string;
+  try {
+    const answer = await ElMessageBox.prompt(err.message, "Choose another name", {
+      inputValue: `${current.trim()} 2`,
+      confirmButtonText: "Save with this name",
+      cancelButtonText: "Cancel",
+      inputValidator: (value: string) => {
+        const trimmed = (value ?? "").trim();
+        if (!trimmed) return "Give the node a name.";
+        if (trimmed === current.trim()) return "Choose a name that differs from this one.";
+        return true;
+      },
+    });
+    next = String(answer.value).trim();
+  } catch {
+    return false;
+  }
+  store.nodeMetadata.node_name = next;
+  return saveNode();
+}
+
 async function handleConflict(body: SaveCustomNodeBody): Promise<boolean> {
   const store = useNodeDesignerStore();
   try {
     await ElMessageBox.confirm(
       "This node file changed on disk (another window or a manual edit). Reload the file and lose your changes, or overwrite it?",
       "File changed on disk",
-      { confirmButtonText: "Overwrite", cancelButtonText: "Reload file", type: "warning" },
+      {
+        confirmButtonText: "Overwrite",
+        cancelButtonText: "Reload file",
+        type: "warning",
+        // Closing the dialog (its x, Esc, a click outside) keeps the draft; only "Reload file" reloads.
+        distinguishCancelAndClose: true,
+      },
     );
     // Overwrite: drop the hash guard and re-save.
     const response = await doSave({ ...body, expected_hash: null });

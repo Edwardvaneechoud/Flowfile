@@ -49,6 +49,8 @@ const ALLOWED: Record<string, string> = {
     "the main window's container of the panel: opens and closes it beside the page",
   "features/ai/AiCommandPalette.vue": "the canvas's Cmd+K palette over the selected nodes",
   "features/ai/AiInlineActions.vue": "the node settings drawer's AI menu",
+  "features/ai/nodeDesigner/NodeDesignHost.vue":
+    "a node card on the Node Designer, drawn only where the host buildsNodes (never the AI window)",
 };
 
 const walk = (dir: string): string[] =>

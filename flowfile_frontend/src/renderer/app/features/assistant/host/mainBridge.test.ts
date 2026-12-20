@@ -83,6 +83,7 @@ beforeEach(async () => {
       rekey = callback;
       return () => (rekey = null);
     },
+    buildsNodes: true,
   };
   log = [];
   mirrorOk = true;
@@ -365,7 +366,7 @@ describe("the main window's bridge", () => {
     let fail = true;
     stop();
     stop = startAssistantBridge({
-      host: { context: state, run, onFlowRekeyed: () => () => undefined },
+      host: { context: state, run, onFlowRekeyed: () => () => undefined, buildsNodes: true },
       poppedOut: () => poppedOut.value === true,
       assistant,
       endPopOut: () => undefined,
@@ -497,7 +498,7 @@ describe("the main window's bridge", () => {
     stop();
     let fail = true;
     stop = startAssistantBridge({
-      host: { context: state, run, onFlowRekeyed: () => () => undefined },
+      host: { context: state, run, onFlowRekeyed: () => () => undefined, buildsNodes: true },
       poppedOut: () => poppedOut.value === true,
       assistant,
       endPopOut: () => undefined,

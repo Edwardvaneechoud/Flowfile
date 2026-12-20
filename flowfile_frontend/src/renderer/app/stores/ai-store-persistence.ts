@@ -226,6 +226,7 @@ const liveMessageFields = (obj: Record<string, unknown>): Partial<ChatMessage> =
   }
   if (isPositiveInteger(obj.buildFlowId)) out.buildFlowId = obj.buildFlowId;
   if (obj.typedReply === true) out.typedReply = true;
+  if (obj.nodeDesign === true) out.nodeDesign = true;
   const target = obj.replyTarget;
   if (
     isPlainObject(target) &&
@@ -312,7 +313,7 @@ export const serializeChat = (state: ChatState, variant: StateVariant = "stored"
         ? askCard(m.id, m.createdAt, m.askTaskId, m.error, m.askShowsQuestion)
         : variant === "live"
           ? { ...m }
-          : { ...m, typedReply: undefined, replyTarget: undefined },
+          : { ...m, typedReply: undefined, replyTarget: undefined, nodeDesign: undefined },
     );
   const stored: ChatState = { messages, agentModeAccepted: state.agentModeAccepted ?? null };
   if (variant === "stored") return stored;
@@ -405,8 +406,8 @@ const askCard = (
 
 /** Which model answered, what was sent and the AI record of a reply, an agent run's ending with what
  * became of its change, its answer's step and whether it was taken back, the mark of a question
- * about the data that went to the agent and of a reply to one asking for a dashboard, kept when they
- * are well formed. */
+ * about the data that went to the agent and of a reply to one asking for a dashboard, and the app's
+ * offer to build a custom node with whether it was answered, kept when they are well formed. */
 const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   const out: Partial<ChatMessage> = {};
   const by = obj.answeredBy as { provider?: unknown; model?: unknown } | null | undefined;
@@ -437,6 +438,8 @@ const answerFields = (obj: Record<string, unknown>): Partial<ChatMessage> => {
   }
   if (obj.dataQuestion === true) out.dataQuestion = true;
   if (obj.dashboardReply === true) out.dashboardReply = true;
+  if (typeof obj.nodeOffer === "string" && obj.nodeOffer.trim()) out.nodeOffer = obj.nodeOffer;
+  if (obj.nodeOfferDone === true) out.nodeOfferDone = true;
   if (obj.fromValues === true) out.fromValues = true;
   if (obj.verdict === "right" || obj.verdict === "not_right") out.verdict = obj.verdict;
   if (typeof obj.verdictNote === "string") out.verdictNote = obj.verdictNote;
@@ -539,6 +542,10 @@ const mergeMessageCopy = (kept: ChatMessage, incoming: ChatMessage): ChatMessage
     merged.agentFlowName = incoming.agentFlowName;
   if (!merged.dataQuestion && incoming.dataQuestion) merged.dataQuestion = true;
   if (!merged.dashboardReply && incoming.dashboardReply) merged.dashboardReply = true;
+  if (merged.nodeOffer === undefined && incoming.nodeOffer !== undefined) {
+    merged.nodeOffer = incoming.nodeOffer;
+  }
+  if (!merged.nodeOfferDone && incoming.nodeOfferDone) merged.nodeOfferDone = true;
   if (!merged.fromValues && incoming.fromValues) merged.fromValues = true;
   if (merged.askShowsQuestion && !incoming.askShowsQuestion) delete merged.askShowsQuestion;
   return merged;

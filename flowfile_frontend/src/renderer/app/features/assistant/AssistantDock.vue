@@ -4,6 +4,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { railPhone } from "../../components/layout/Sidebar/rail";
 import { useAssistantPopout } from "../../composables/usePopout";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { MOVE_WHILE_BUSY, useAssistantBusy } from "./assistantBusy";
 import AssistantBody from "./AssistantBody.vue";
@@ -37,7 +38,10 @@ const props = defineProps<{
 
 const editorStore = useEditorStore();
 const popout = useAssistantPopout();
-const busy = useAssistantBusy();
+const assistantBusy = useAssistantBusy();
+const nodeDesign = useAiNodeDesignerStore();
+// A node turn writes into this window's chat, so the panel stays here until it lands.
+const busy = computed(() => assistantBusy.value || nodeDesign.busy);
 
 const open = computed(() => editorStore.isAiOpen && !popout.isPoppedOut.value);
 

@@ -116,6 +116,10 @@ describe("the local assistant host", () => {
     expect(assistantHost()).not.toBe(local);
   });
 
+  it("holds the Node Designer, so its chat builds custom nodes", () => {
+    expect(assistantHost().buildsNodes).toBe(true);
+  });
+
   it("tells the page, the open flow and the Designer's flow", async () => {
     const { context } = assistantHost();
     expect(context).toMatchObject({

@@ -17,13 +17,14 @@ const props = defineProps<{
 const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
 
-const { chips, dropped, removeChip, fixFlowId } = useAssistantChips(() => props.open);
+const { chips, dropped, removeChip, fixFlowId, nodeChipOn } = useAssistantChips(() => props.open);
 
 const sources = ref<InstanceType<typeof AskSources> | null>(null);
 // The Paste card opens from its button in the sources row and shows with the other cards.
 const pasteOpen = ref(false);
 
 const addFiles = async (files: File[]): Promise<void> => {
+  if (nodeChipOn.value) return;
   await sources.value?.addFiles(files);
 };
 
@@ -32,7 +33,7 @@ defineExpose({ addFiles });
 
 <template>
   <div class="assistant-body">
-    <div class="assistant-body__cards" data-testid="assistant-dock-cards">
+    <div v-if="!nodeChipOn" class="assistant-body__cards" data-testid="assistant-dock-cards">
       <FixRunCard v-if="fixFlowId !== null" :flow-id="fixFlowId" />
       <PasteCard v-model:expanded="pasteOpen" />
     </div>
@@ -44,7 +45,7 @@ defineExpose({ addFiles });
           :tables="aiStore.contextTables"
           :dropped="dropped"
           :busy="busy"
-          can-add
+          :can-add="!nodeChipOn"
           @remove-chip="removeChip"
           @profile="profile"
         >

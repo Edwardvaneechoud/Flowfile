@@ -25,7 +25,7 @@ import { assistantHost } from "../features/assistant/host";
 import { sourcesOf } from "../features/assistant/answerCard";
 import { parseMentions } from "../features/ai/mentionVocabulary";
 import { createChatSurfaces, type StreamedSurfaceOptions } from "../features/ai/chatSurfaces";
-import { dashboardTables } from "../features/ai/catalogTables";
+import { dashboardTables, offersNewFlow } from "../features/ai/catalogTables";
 import {
   generateFlow,
   isGenerateFlowFailure,
@@ -67,6 +67,9 @@ import {
   HANDED_NOTE,
   HANDED_REASON,
   NEW_FLOW_NOT_OPENED,
+  confirmsNodeOffer,
+  NODE_OFFER_LINE,
+  NODE_OFFER_TEXT,
   PROMOTED_VARIANT_NAMES,
   MODE_MARK,
   DECISION_LINE,
@@ -564,11 +567,13 @@ export const useAiStore = defineStore("ai", () => {
    * reply may name who answered and what was sent, which decides whether a later request carries it. */
   const appendMessages = (
     ...turns: (Pick<ChatMessage, "role" | "content"> &
-      Partial<Pick<ChatMessage, "answeredBy" | "sent">>)[]
-  ): void => {
+      Partial<Pick<ChatMessage, "answeredBy" | "sent" | "pending" | "nodeDesign">>)[]
+  ): ChatMessage[] => {
     for (const turn of turns) {
       messages.value.push({ ...turn, id: nextMessageId(), createdAt: Date.now() });
     }
+    // The list's own (reactive) messages, so a caller's later writes reach the view.
+    return turns.length ? messages.value.slice(-turns.length) : [];
   };
 
   // ----- stream lifecycle -----
@@ -794,9 +799,13 @@ export const useAiStore = defineStore("ai", () => {
     void host.run({ type: "revealAssistant" });
   };
 
+  // Moves on every Clear, so what is kept beside the trail (node cards) goes with it.
+  const chatCleared = ref(0);
+
   const clearMessages = (): void => {
     abortStream();
     messages.value = [];
+    chatCleared.value++;
     promotionBanner.value = null;
     withdrawals.value = [];
     agentSources.value = null;
@@ -1077,6 +1086,12 @@ export const useAiStore = defineStore("ai", () => {
     for (const m of messages.value.slice(0, end)) {
       if (m.pending) continue;
       const isCard = m.askTaskId !== undefined;
+      // The app's offer to build a node goes as its fixed line, which holds no values.
+      if (m.nodeOffer !== undefined) {
+        const line = m.wireContent ?? NODE_OFFER_LINE;
+        if (line.trim()) turns.push({ role: m.role, content: line, values: false });
+        continue;
+      }
       const holds = !isCard && m.role === "assistant" && _holdsValues(m);
       if (holds && !mayCarryValues) continue;
       const task = m.askTaskId ? asks.tasks[m.askTaskId] : undefined;
@@ -1089,6 +1104,12 @@ export const useAiStore = defineStore("ai", () => {
       if (content.trim().length > 0) turns.push({ role: m.role, content, values });
     }
     return turns;
+  };
+
+  /** The chat's last turns for a node-building request, as the node task's model may get them. */
+  const nodeTurns = (limit: number): { role: ChatRole; content: string }[] => {
+    const { send_values, provider } = settings.requestFor("node_code");
+    return _trailFor(send_values, provider).slice(-limit);
   };
 
   /** What an ask reads of the chat: the last turns the chat would send that model, before position
@@ -2037,7 +2058,6 @@ export const useAiStore = defineStore("ai", () => {
         }
       }
       if (routing.signal.aborted) return;
-      routed = result;
       activeAbort = null;
       routingId = null;
       messages.value = messages.value.filter((m) => m.id !== waiting.id);
@@ -2046,6 +2066,7 @@ export const useAiStore = defineStore("ai", () => {
         messages.value = messages.value.filter((m) => m.id !== userMessage.id);
         return contextChanged();
       }
+      routed = result;
       // A failed classifier cannot tell whether ordinary chat would drop an attachment.
       if (
         (result === null || (result.kind === "chat" && result.confidence === 0)) &&
@@ -2054,6 +2075,24 @@ export const useAiStore = defineStore("ai", () => {
         if (await _askFromChat(text, { follow: false, profile: false, previous })) return;
         return refuseSend("Select a model for data questions and send again.");
       }
+      // A request for a custom node is asked about first; a "yes" right after that question builds it.
+      if (result?.node && host.buildsNodes) {
+        const open = previous ? _openOffer(previous.id) : null;
+        if (open && confirmsNodeOffer(text, result.confirmsNode)) {
+          await buildNodeFromOffer(open.id);
+          return;
+        }
+        // a request of its own takes the place of the one still waiting
+        if (open) open.nodeOfferDone = true;
+        messages.value.push({
+          id: nextMessageId(),
+          createdAt: Date.now(),
+          role: "assistant",
+          content: NODE_OFFER_TEXT,
+          nodeOffer: text,
+        });
+        return;
+      }
       if (mode.value === "auto" && result?.verdict === "agent") {
         // a request that follows the chat starts from the tables the chat was about
         const follow = result.follow ? { replyTables, aboutTables, previous } : undefined;
@@ -2061,7 +2100,11 @@ export const useAiStore = defineStore("ai", () => {
           await _dispatchPromotedAgent(text, result.reason, { follow });
           return;
         }
-        if (!hasFlow) {
+        // on the Node Designer a build leaves the page only as the yes to a reply's new-flow offer
+        const staysOnPage =
+          host.context.routeName === "nodeDesigner" &&
+          !(result.follow && previous?.role === "assistant" && offersNewFlow(previous.content));
+        if (!hasFlow && !staysOnPage) {
           if (!designerFlowOpen && !settings.isLocalSelected) {
             await _dispatchNewFlowAgent(text, result.reason, {
               follow: result.follow,
@@ -2114,6 +2157,38 @@ export const useAiStore = defineStore("ai", () => {
       dashboard: routed?.dashboard === true,
       followTables: aboutTables,
     });
+  };
+
+  /** The offer's own message, while it waits for an answer. */
+  const _openOffer = (id: number): ChatMessage | null => {
+    const offer = messages.value.find((m) => m.id === id);
+    return offer && offer.nodeOffer !== undefined && !offer.nodeOfferDone ? offer : null;
+  };
+
+  /** Marks the offer to build a custom node answered. */
+  const noteNodeOffer = (id: number): void => {
+    const offer = messages.value.find((m) => m.id === id);
+    if (offer?.nodeOffer !== undefined) offer.nodeOfferDone = true;
+  };
+
+  /** "Build this node", or a typed yes: the Node Designer opens on a new node with the request. */
+  const buildNodeFromOffer = async (id: number): Promise<boolean> => {
+    const offer = _openOffer(id);
+    if (!offer || !host.buildsNodes) return false;
+    const { startNodeBuild } = await import("../pages/nodeDesigner/startNode");
+    return startNodeBuild(offer.nodeOffer ?? null, { ai: true, offerId: id });
+  };
+
+  /** "Answer in chat instead": the request the offer was for is answered in writing. */
+  const answerNodeOfferInChat = async (id: number): Promise<void> => {
+    const offer = _openOffer(id);
+    if (!offer || streamingState.value === "streaming") return;
+    // the reply goes to the trail's end, so only the offer that ends it is answered this way
+    if (messages.value[messages.value.length - 1]?.id !== id) return;
+    offer.nodeOfferDone = true;
+    // The reply follows the person's request, so the offer's line goes in no request.
+    offer.wireContent = "";
+    await _openChatStream();
   };
 
   const setMode = (value: AiMode): void => {
@@ -2554,7 +2629,12 @@ export const useAiStore = defineStore("ai", () => {
     addBuiltFlow,
     openAiDrawer,
     clearMessages,
+    chatCleared,
     appendMessages,
+    nodeTurns,
+    noteNodeOffer,
+    buildNodeFromOffer,
+    answerNodeOfferInChat,
     keepVerdict,
     setPageContext,
     setRemovedPageTables,

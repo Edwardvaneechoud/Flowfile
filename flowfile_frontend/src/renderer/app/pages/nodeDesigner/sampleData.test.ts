@@ -9,6 +9,8 @@ import {
   sampleColumnsToFileColumns,
   tableToColumnData,
   tableToRawData,
+  withSampleColumn,
+  withSampleRow,
   type SampleTable,
 } from "./sampleData";
 
@@ -199,5 +201,41 @@ describe("parseCsv", () => {
     const table = parseCsv(`${header}\n${rows}`);
     expect(table.columns.length).toBe(MAX_SAMPLE_COLS);
     expect(table.rows.length).toBe(MAX_SAMPLE_ROWS);
+  });
+});
+
+describe("adding to a table", () => {
+  const table: SampleTable = {
+    columns: [
+      { name: "column_2", dtype: "int" },
+      { name: "name", dtype: "str" },
+    ],
+    rows: [{ column_2: "1", name: "Ada" }],
+  };
+
+  it("adds a text column under a name none has, empty in every row", () => {
+    const next = withSampleColumn(table);
+    expect(next.columns.map((c) => c.name)).toEqual(["column_2", "name", "column_3"]);
+    expect(next.rows).toEqual([{ column_2: "1", name: "Ada", column_3: "" }]);
+    expect(table.columns).toHaveLength(2);
+  });
+
+  it("adds an empty row with every column", () => {
+    const next = withSampleRow(table);
+    expect(next.rows).toEqual([
+      { column_2: "1", name: "Ada" },
+      { column_2: "", name: "" },
+    ]);
+    expect(table.rows).toHaveLength(1);
+  });
+
+  it("leaves a table at its limit as it is", () => {
+    const wide = parseCsv(Array.from({ length: MAX_SAMPLE_COLS }, (_, i) => `c${i}`).join(","));
+    expect(withSampleColumn(wide)).toBe(wide);
+    const tall: SampleTable = {
+      columns: [{ name: "a", dtype: "str" }],
+      rows: Array.from({ length: MAX_SAMPLE_ROWS }, () => ({ a: "" })),
+    };
+    expect(withSampleRow(tall)).toBe(tall);
   });
 });

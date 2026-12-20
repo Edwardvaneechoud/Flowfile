@@ -28,6 +28,7 @@
     </div>
     <div
       :id="`${uid}-table`"
+      class="input-table"
       :role="inputCount > 1 ? 'tabpanel' : undefined"
       :aria-labelledby="inputCount > 1 ? `${uid}-tab-${activeInput}` : undefined"
     >
@@ -78,8 +79,16 @@ function onTabKey(event: KeyboardEvent) {
 </script>
 
 <style scoped>
+.input-tabs,
+.input-table {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
 .input-tab-row {
   display: flex;
+  flex-shrink: 0;
   gap: var(--spacing-1);
   margin-bottom: var(--spacing-2);
   overflow-x: auto;

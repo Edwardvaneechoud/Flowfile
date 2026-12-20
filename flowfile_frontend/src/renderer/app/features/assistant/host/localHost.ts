@@ -263,6 +263,7 @@ export function createLocalAssistantHost(
   return {
     context,
     run: execute,
+    buildsNodes: true,
     onFlowRekeyed: (callback) =>
       watch(
         () => useFlowSyncStore(pinia).rekeyedTo,

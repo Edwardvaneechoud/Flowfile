@@ -160,6 +160,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
       rekeyListeners.add(callback);
       return () => rekeyListeners.delete(callback);
     },
+    buildsNodes: false,
   };
 
   const dispose = (): void => {

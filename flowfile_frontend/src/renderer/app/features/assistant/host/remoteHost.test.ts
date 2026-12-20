@@ -91,6 +91,10 @@ describe("the remote host's mirror", () => {
     expect(remote.host.context.flowId).toBeNull();
     warn.mockRestore();
   });
+
+  it("holds no Node Designer, so its chat builds no custom nodes", () => {
+    expect(remote.host.buildsNodes).toBe(false);
+  });
 });
 
 describe("the remote host's commands", () => {

@@ -97,4 +97,7 @@ export interface AssistantHost {
   run(command: AssistantCommand): Promise<void>;
   /** Calls back when Save As gave a flow a new id; returns the unsubscribe. */
   onFlowRekeyed(callback: (move: FlowRekey) => void): () => void;
+  /** Whether this window holds the Node Designer, so its chat can build custom nodes; the AI
+   * window's stores are not the page's, so it builds none. */
+  readonly buildsNodes: boolean;
 }

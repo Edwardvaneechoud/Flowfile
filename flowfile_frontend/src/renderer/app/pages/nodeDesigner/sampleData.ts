@@ -186,6 +186,31 @@ function guessScalar(raw: string): unknown {
   return raw;
 }
 
+/** `table` with one more text column under a name none has; `table` itself at the column limit. */
+export function withSampleColumn(table: SampleTable): SampleTable {
+  if (table.columns.length >= MAX_SAMPLE_COLS) return table;
+  const taken = new Set(table.columns.map((c) => c.name));
+  let n = table.columns.length + 1;
+  while (taken.has(`column_${n}`)) n += 1;
+  const name = `column_${n}`;
+  return {
+    columns: [...table.columns.map((c) => ({ ...c })), { name, dtype: "str" }],
+    rows: table.rows.map((r) => ({ ...r, [name]: "" })),
+  };
+}
+
+/** `table` with one more empty row; `table` itself at the row limit. */
+export function withSampleRow(table: SampleTable): SampleTable {
+  if (table.rows.length >= MAX_SAMPLE_ROWS) return table;
+  return {
+    columns: table.columns.map((c) => ({ ...c })),
+    rows: [
+      ...table.rows.map((r) => ({ ...r })),
+      Object.fromEntries(table.columns.map((c) => [c.name, ""])),
+    ],
+  };
+}
+
 export function emptyTable(): SampleTable {
   return {
     columns: [{ name: "column_1", dtype: "str" }],

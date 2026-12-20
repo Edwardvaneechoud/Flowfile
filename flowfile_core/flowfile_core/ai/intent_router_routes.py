@@ -24,8 +24,9 @@ id each) it is also told the page and how many things of each kind are in view,
 never a name or an id; on the Designer's page, ``selected_nodes`` (a count) says how
 many nodes are selected. ``profile`` is true only with ``"ask"``, when the message
 asks what a table or file in view holds as a whole. ``catalog`` (a question about
-which data there is) and ``dashboard`` (a request for a dashboard, or whether or how
-one can be made) come only with ``"chat"``. The router waits longer
+which data there is), ``dashboard`` (a request for a dashboard, or whether or how
+one can be made) and ``node`` (a request, read very sure, for a custom node to be
+built) come only with ``"chat"``. The router waits longer
 until a provider has answered once in this process (``intent_router.time_limit``).
 
 Provider resolution is :func:`flowfile_core.ai.call.resolve`, so BYOK
@@ -83,6 +84,7 @@ from flowfile_core.ai.intent_router import (
     is_catalog_question,
     is_dashboard_question,
     is_data_question,
+    is_node_request,
     message_preview,
     now_ms,
     page_line,
@@ -161,6 +163,9 @@ class RouteResponse(BaseModel):
     ``catalog`` is true when the model read a question about which data there is, which the chat answers from the
     catalog; ``dashboard`` when it read a request for a dashboard, or whether or how one can be made, under whose reply
     the browser offers the dashboard builder. Either comes only with ``verdict="chat"``, never both.
+    ``node`` is true when the model read, very sure, a request for a custom node to be built; the browser then
+    asks whether to build it in the Node Designer in place of a written reply. Only with ``verdict="chat"``;
+    ``follow`` beside it says the message is a bare yes to that question, not a request of its own.
     """
 
     verdict: RouteVerdict
@@ -174,6 +179,7 @@ class RouteResponse(BaseModel):
     data_question: bool = False
     catalog: bool = False
     dashboard: bool = False
+    node: bool = False
 
 
 def _emit_audit(
@@ -266,7 +272,9 @@ async def route_message(
     )
     latency_ms = max(0, now_ms() - started_at)
     verdict = verdict_for(classification, has_flow=body.has_flow)
-    follow = (verdict == "ask" or (verdict == "agent" and body.has_flow is False)) and classification.follow
+    node = is_node_request(classification)
+    follows = verdict == "ask" or (verdict == "agent" and body.has_flow is False) or node
+    follow = follows and classification.follow
     profile = verdict == "ask" and classification.profile
     catalog = is_catalog_question(classification)
     dashboard = is_dashboard_question(classification)
@@ -302,6 +310,7 @@ async def route_message(
             "data_question": is_data_question(classification),
             "catalog": catalog,
             "dashboard": dashboard,
+            "node": node,
             "has_flow": body.has_flow,
             "sources_in_context": body.sources_in_context,
             "steps_addable": body.steps_addable,
@@ -323,6 +332,7 @@ async def route_message(
         data_question=is_data_question(classification),
         catalog=catalog,
         dashboard=dashboard,
+        node=node,
     )
 
 

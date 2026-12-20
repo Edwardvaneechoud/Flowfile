@@ -18,6 +18,7 @@ export const fakeAssistantHost = (context: Partial<AssistantContext> = {}) => {
       commands.push(command);
     },
     onFlowRekeyed: () => () => undefined,
+    buildsNodes: false,
   };
   return { host, commands };
 };

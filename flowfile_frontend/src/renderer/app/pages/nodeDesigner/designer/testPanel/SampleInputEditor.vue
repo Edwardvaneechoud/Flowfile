@@ -1,22 +1,45 @@
 <template>
   <div class="sample-input-editor">
-    <div class="editor-tabs">
-      <button
-        class="editor-tab"
-        :class="{ active: mode === 'grid' }"
-        type="button"
-        @click="mode = 'grid'"
-      >
-        <i class="fa-solid fa-table-cells"></i> Grid
-      </button>
-      <button
-        class="editor-tab"
-        :class="{ active: mode === 'csv' }"
-        type="button"
-        @click="mode = 'csv'"
-      >
-        <i class="fa-solid fa-paste"></i> Paste CSV
-      </button>
+    <div class="editor-bar">
+      <div class="editor-tabs">
+        <button
+          class="editor-tab"
+          :class="{ active: mode === 'grid' }"
+          type="button"
+          @click="mode = 'grid'"
+        >
+          <i class="fa-solid fa-table-cells"></i> Grid
+        </button>
+        <button
+          class="editor-tab"
+          :class="{ active: mode === 'csv' }"
+          type="button"
+          @click="mode = 'csv'"
+        >
+          <i class="fa-solid fa-paste"></i> Paste CSV
+        </button>
+      </div>
+      <template v-if="mode === 'grid'">
+        <button
+          class="grid-btn"
+          type="button"
+          :disabled="props.table.columns.length >= MAX_SAMPLE_COLS"
+          @click="onTableUpdate(withSampleColumn(props.table))"
+        >
+          <i class="fa-solid fa-plus"></i> Column
+        </button>
+        <button
+          class="grid-btn"
+          type="button"
+          :disabled="props.table.rows.length >= MAX_SAMPLE_ROWS"
+          @click="onTableUpdate(withSampleRow(props.table))"
+        >
+          <i class="fa-solid fa-plus"></i> Row
+        </button>
+        <span class="grid-info">
+          {{ props.table.columns.length }} cols · {{ props.table.rows.length }} rows
+        </span>
+      </template>
     </div>
 
     <SampleDataGrid v-if="mode === 'grid'" :table="props.table" @update:table="onTableUpdate" />
@@ -38,7 +61,14 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import SampleDataGrid from "./SampleDataGrid.vue";
-import { parseCsv, type SampleTable } from "../../sampleData";
+import {
+  MAX_SAMPLE_COLS,
+  MAX_SAMPLE_ROWS,
+  parseCsv,
+  withSampleColumn,
+  withSampleRow,
+  type SampleTable,
+} from "../../sampleData";
 
 interface PortTableUpdate {
   port: number;
@@ -67,13 +97,49 @@ function applyCsv() {
 <style scoped>
 .sample-input-editor {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
+  gap: 0.5rem;
+  min-height: 0;
+}
+
+.editor-bar {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .editor-tabs {
   display: flex;
   gap: 0.25rem;
+  margin-right: 0.25rem;
+}
+
+.grid-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem;
+  font-size: 0.75rem;
+  border: 1px solid var(--color-border-primary, #d1d5db);
+  border-radius: 4px;
+  background: var(--color-background-primary, #fff);
+  color: var(--color-text-primary, #374151);
+  cursor: pointer;
+}
+
+.grid-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.grid-info {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  color: var(--color-text-secondary, #6b7280);
+  white-space: nowrap;
 }
 
 .editor-tab {
