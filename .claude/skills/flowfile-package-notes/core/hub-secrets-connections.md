@@ -1,0 +1,12 @@
+# flowfile_core/hub_client/secrets.py, hub_client/connections.py
+
+From `flowfile_core/CLAUDE.md`.
+
+`flowfile_core/hub_client/secrets.py`, `hub_client/connections.py` — one path on every machine signed in to a hub, a desktop's Connect and a joined server's delegation alike (`session.load`).
+A connection is settings plus secrets, whatever it reaches.
+The hub's secrets and its cloud storage, Kafka and database connections are never copied here: each list route answers the machine's own rows, then the hub's marked `source: "hub"` (read-only, ids negated, listed once per ten seconds), and the routes add, change and delete the machine's own only.
+A step's name is this machine's own first, else the hub's list row, which holds no secret; on a server joined with keys of its own, for a person signed in through the hub (`credential_sources.decides`), a connection name of no row here is asked of the hub even when its list does not hold it (`run_secrets.connections_for`), so the run's vend refuses it in the hub's own sentence before any node starts, unless the step resolves here otherwise (a Kafka source whose connection id is this machine's, which its builder takes as renamed); a step stranded on a backend that is no hub server with a name the hub does not list is told that neither this machine nor the hub has it (`run_secrets.connection_refusal`).
+`run_secrets.granted_value` is the one place core gets a hub secret, or a secret field of a hub connection (`granted_fields`: the vend names the fields), for a step: the form the run's vend sealed to the hub server whose worker runs it, a joined server's own worker included, else one sentence.
+Core opens no sealed value on any machine (`decrypt_secret` refuses one), so a hub connection gives core no database columns, no Kafka sample and no offset commit.
+A step that uses one and is on no hub server is moved to one when the run starts (`ExecutionMixin._moved`, `MixedPlacementPolicy.moved`, `node_addresses.server_for`: the hub's default server, else the first the person may run on) and its output crosses back through the hub's exchange store, which every machine signed in to a hub takes (`exchange_store.hub_store`); the store's keys are sealed to the hub's servers and, on a machine that is none, encrypted for the worker beside core (`EncryptedCredential`, `ExchangeRun.credential_for`).
+Google Analytics connections stay on the machine.

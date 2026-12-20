@@ -157,6 +157,8 @@ When you land a feature that changes a package's contracts, patterns, or gotchas
 
 **Root `CLAUDE.md` loads in full in every session, so it stays small.** A bullet in its Subsystems section is what the subsystem is plus the rules that are easy to break, about 800 characters at most; the full text lives in `.claude/skills/flowfile-subsystem-contracts/<subsystem>.md` and package detail in the package's `CLAUDE.md`. When a feature changes a contract, update those, and touch the root bullet only when one of its rules changes. Check the size with `wc -m CLAUDE.md`: Claude Code warns once the instruction files it loads at start pass 150,000 characters.
 
+**A package `CLAUDE.md` loads in full whenever a session works in that package, so it stays small too.** An entry is what it covers plus the rules that are easy to break, about 600 characters at most. When an entry needs more, its full text goes in `.claude/skills/flowfile-package-notes/<package>/<name>.md` and the entry ends with → `name.md`. New detail about an existing entry goes into that file, not into the guide.
+
 **What rots, and the fix:** exact literal counts and versions age out within weeks even with per-feature maintenance, because they require a *separate*, cross-cutting sweep that per-feature edits don't naturally trigger. When writing or editing a CLAUDE.md:
 
 - **Prefer a pointer over a literal count.** "See `pyproject.toml` for the pinned version" beats "version 0.12.7." "`ls flowfile_core/flowfile_core/alembic/versions/`" beats "28 migrations." "See `.github/workflows/`" beats "15 workflow files."

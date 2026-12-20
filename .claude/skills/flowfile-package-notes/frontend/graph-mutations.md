@@ -1,0 +1,12 @@
+# Graph mutations: one ordered channel, one request per gesture, core is the source of truth
+
+From `flowfile_frontend/CLAUDE.md`.
+
+**Graph mutations: one ordered channel, one request per gesture, core is the source of truth.** `services/mutationChannel.ts` (installed in `axios.config.ts` after the auth interceptors; request interceptors run in reverse) sends ordered requests one at a time in issue order: every non-GET `editor/*` except `editor/code_to_*`, plus `transform/*` and the `ORDERED_PATHS` set (settings, description, reference, custom-node update, flow settings, saves, standard layout, runs).
+It applies each response's `history` (`flowStore.updateHistoryState`, called only by the channel and `Canvas.loadFlow`; a history naming another flow is dropped), and for every ordered request core refused (any response but a 401) it calls `flowStore.requestReload()`, so an optimistic canvas change always resyncs whatever its call site does.
+Call sites still catch, to say why: `services/mutationFailure.ts::recoverFromFailedMutation` shows the message and reloads only for failures the channel never saw (network, local errors).
+A gesture that changes several things is one `FlowApi.applyOperations(flowId, label, ops)` (core's `POST /editor/apply_operations/`: atomic, one undo step), built with `utils/graphOperations.ts`: `connection`/`edgeConnection` are the only `NodeConnection` builders; the removals of one VueFlow tick (nodes, edges and comments) become one `buildRemovalBatch`; a drop or drag onto an edge sends `insert_on_edge` (core replaces the edge in place, so the target keeps the input's position — never delete + connect + connect, which moved the branch to the end of a polars_code/union input list); a new node plus settings uses `addConfiguredNodeOperations`; a save that must drop edges uses `useNodeSettings().saveSettingsDroppingEdges`.
+Take the channel slot before any await (issue the request first, or `reserveMutationSlot` + `registerPendingEdit` for a debounced edit like the arrow-key nudge burst), change the canvas only after core accepts, and remove edges core already deleted with `removeCommittedEdges`.
+Core keeps `pos_x`/`pos_y`/`group_id` of the live node on a settings save, so settings payloads carry no position.
+Handles that depend on settings (Filter split, Gate else, Catalog Writer SCD2) follow the **saved** settings: set on load and in `onAfterSave`, never on an unsaved toggle.
+The node-id counter never decreases (a redo may still reference an undone id).

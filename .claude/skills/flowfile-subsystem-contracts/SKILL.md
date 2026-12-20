@@ -1,6 +1,6 @@
 ---
 name: flowfile-subsystem-contracts
-description: The full cross-package contract text for each Flowfile subsystem, one file per subsystem (AI and the assistant, database and migrations, the shared layer, secrets and API keys, group sharing, custom and community nodes, conditional execution, browser share links, catalog CDC, Iceberg REST catalogs, cloud Delta, Python API native nodes, the canvas notebook and notebook kernel, the flow change feed, pop-out windows, Snowflake, semantic models, Delta Sharing, sample data), plus the full environment-variable reference and the Polars version rules. Use before changing code in one of these subsystems, when the short bullet in root CLAUDE.md is not enough, when asked what an environment variable does in detail, or when a feature changes a subsystem's contract and its text must be updated.
+description: The full contract text for each Flowfile subsystem that root CLAUDE.md only summarises, one file per subsystem, plus the full environment-variable reference, the CI workflow table, the AI debugging runbook and the Polars version rules. Use before changing code in a subsystem that root CLAUDE.md points here for, when its short bullet is not enough, or when a feature changes a subsystem's contract and its text must be updated.
 ---
 
 # Flowfile subsystem contracts
@@ -34,6 +34,8 @@ subsystem you are working on; do not read the folder.
 | `sample-data.md` | The retail and TPC-H sample sets |
 | `environment-variables.md` | Every environment variable with its default, parsing rule and reader |
 | `polars.md` | The Polars range, index dtypes, engine and bump rules |
+| `ci-workflows.md` | Every CI workflow with its trigger and what it runs |
+| `debugging-ai.md` | The prompt-log runbook for a misbehaving agent run |
 
 Each file has one sentence per line, so a change is a small diff.
 

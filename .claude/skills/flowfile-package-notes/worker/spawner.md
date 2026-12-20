@@ -1,0 +1,8 @@
+# flowfile_worker/spawner.py
+
+From `flowfile_worker/CLAUDE.md`.
+
+`flowfile_worker/spawner.py` — `start_*` helpers (`start_process`, `start_generic_process`, `start_fuzzy_process`, `start_train_model_process`, `start_apply_model_process`, `start_custom_node_process`) that build their target's keyword arguments and hand them to `_launch` (`start_process` first tries a pool lease), which builds shared mem + spawns `mp_context.Process`, plus `handle_task` monitor loop and the `process_manager` singleton.
+`in_process` (default `False`) is the host's choice: set, each `start_*` hands its target and kwargs to `run_inline` before any pool lease or primitive, which calls the target in the calling process with the three primitives (a `pool._ResultSlot` as its queue), records an `Exception` or a Polars `PanicException` that escapes it through `record_task_failure` (a panic ends the job `Error`, as it ends a child's; any other `BaseException` propagates), and writes the job's end into `status_dict` as `handle_task` writes a child's (`Completed` with `results` and `number_of_records`, `Error` with `error_kind` and `error_message`, `Unknown Error`; an entry marked `Cancelled` is left so); no `process_manager` entry, no poll, no time limit, no cancel.
+`FLOWFILE_WORKER_POOL_SIZE=0` is spawn-per-task, never in process.
+Core's embedded worker adapter (`flowfile_core/flowfile/execution/backends/embedded.py`) also calls `service._run`, which starts through `start_process`, with the task routes' operations and keyword arguments (`write_delta`, `merge_delta`, `scd2_delta`), and `viz_sessions.viz_session_registry.execute` directly.

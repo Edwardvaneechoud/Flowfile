@@ -1,0 +1,9 @@
+# excel_reader.py
+
+From `shared/CLAUDE.md`.
+
+`excel_reader.py` — `select_excel_engine` / `read_excel_table` (+ `df_from_calamine_xlsx`, `df_from_openpyxl`, `raw_data_openpyxl`, `ensure_unique`), the single excel read path for core and worker: `calamine` is the fast default, `openpyxl` the permissive one that infers dtypes and handles any read not starting at A1 (the node's 'Type inference' option selects it directly), and `xlsx2csv` covers every headerless read (calamine always takes the first row as the header — a headerless A1 table used to lose its first row to the column names). polars imports `xlsx2csv` lazily inside `pl.read_excel`, so it must stay listed in `build_backends`' `common_imports` or the PyInstaller desktop bundle raises `ModuleNotFoundError` on that one path.
+All three engines honour the same range contract (`docs/users/visual-editor/nodes/input.md`): `start_*` are 0-based offsets and `end_*` 0-based **inclusive** bounds with `0` = unbounded, so `end_row=8` reads through Excel row 9 — `shared/tests/test_excel_reader.py::test_engines_agree_on_row_and_column_selection` pins this because toggling 'Type inference' swaps the engine (xlsx2csv used to treat `end_row` as a post-skip row count and read `start_row` rows too many).
+Headerless column *names* still differ by engine (`column_1..` vs `column_0..`).
+The chosen engine is logged at INFO through the caller's `logger` (a `NodeLogger` during a run, so it reaches the flow log the user sees) and anything it cannot read degrades to `FALLBACK_ENGINE` (openpyxl) with a WARNING instead of failing the run.
+The calamine path relabels its columns from the openpyxl header row — fastexcel renames non-string headers to `__UNNAMED__n` (#356) — but **only when the widths agree**; a used range wider than the table (metadata rows above it, a stray value beside it) keeps calamine's own names, which is what used to raise `ShapeError: N column names provided for a DataFrame of width M`.
