@@ -136,6 +136,16 @@ describe("a schema's Semantic model entry", () => {
     await mount(catalogWith(64, { semantic_model_readable: false }));
     expect(entries()).toBe(0);
   });
+
+  it("shows on a hub schema the hub sends a model for, and not on one it sends none for", async () => {
+    const model = { accepted: 2, pending: 1, stale: 0 };
+    const [curated] = hub.children;
+    await mount({ ...hub, children: [{ ...curated, semantic_model: model }] });
+    expect(entries()).toBe(1);
+
+    await mount(hub);
+    expect(entries()).toBe(0);
+  });
 });
 
 describe("the owner's actions on a namespace", () => {

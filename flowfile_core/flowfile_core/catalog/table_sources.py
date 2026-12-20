@@ -32,6 +32,14 @@ _ROW_ID = re.compile(r"-?\d+")
 
 
 @dataclass(frozen=True)
+class TextAnswer:
+    """A remote catalog's answer that is no JSON (an export's YAML), handed on with its content type."""
+
+    text: str
+    media_type: str
+
+
+@dataclass(frozen=True)
 class RunStart:
     """What a run asks the remote catalog for once when it starts.
 
@@ -91,7 +99,8 @@ class RemoteCatalog(Protocol):
         """The catalogs ``user_id`` sees there with their schemas and tables; empty when it cannot be asked."""
 
     def request(self, user_id: int | None, method: str, path: str, params: dict | None, body) -> tuple[int, object]:
-        """Send a metadata request to this catalog's same route as ``user_id``: its status and answer. Never raises."""
+        """Send a metadata request to this catalog's same route as ``user_id``: its status and answer, a
+        ``TextAnswer`` when that is no JSON. Never raises."""
 
     def of_record(self) -> bool:
         """Whether this catalog is the one people's work on this install is kept in, in place of the install's own."""

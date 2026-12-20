@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from flowfile_core.catalog.table_sources import TextAnswer
 from flowfile_core.configs import logger
 
 _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=15.0, pool=5.0)
@@ -247,11 +248,15 @@ def catalog_request(
     body=None,
     http: httpx.Client | None = None,
 ) -> tuple[int, object]:
-    """One request to a catalog route the hub mounts from core: its status and answer as sent, ``None`` when empty."""
+    """One request to a catalog route the hub mounts from core: its status and answer as sent, ``None`` when empty,
+    a ``TextAnswer`` when the answer is text and no JSON (an export)."""
     kwargs = {"params": params or None, "headers": _bearer(access_token)}
     if body is not None:
         kwargs["json"] = body
     resp = _answered(method, url, path, http, **kwargs)
+    content_type = resp.headers.get("content-type", "")
+    if resp.content and content_type and "json" not in content_type.split(";")[0]:
+        return resp.status_code, TextAnswer(resp.text, content_type)
     return resp.status_code, _json(resp)
 
 

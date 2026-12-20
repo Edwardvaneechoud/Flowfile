@@ -7,19 +7,42 @@ axios interceptor reads as an expired session.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.catalog import table_sources
 from flowfile_core.catalog.access import AccessResolver
 from flowfile_core.catalog.semantic import activity
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.database.connection import get_db
-from flowfile_core.routes.catalog import handle_catalog_exceptions
+from flowfile_core.routes.catalog import _RemoteAnswer, _RemoteRoute, handle_catalog_exceptions, relay_remote
 from flowfile_core.schemas import semantic_schema as s
 
-router = APIRouter(prefix="/catalog", tags=["catalog"], dependencies=[Depends(get_current_active_user)])
+_COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "/data-rules/run", "/activity")
+"""The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
+
+NOT_FOR_A_REMOTE_SCHEMA = "This action is not available yet for a schema of a remote catalog."
+
+
+async def _remote_model(request: Request, current_user=Depends(get_current_active_user)) -> None:
+    """A model of a remote catalog's schema (a negative namespace id) is that catalog's, on its same route
+    (``relay_remote``); what computes stays here and is refused for it until it can be done here."""
+    namespace_id = request.path_params.get("namespace_id", "")
+    if not (table_sources.has_remote() and str(namespace_id).startswith("-")):
+        return
+    if request.url.path.endswith(_COMPUTED_HERE):
+        raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": NOT_FOR_A_REMOTE_SCHEMA}))
+    await relay_remote(request, current_user.id, "/catalog")
+
+
+router = APIRouter(
+    prefix="/catalog",
+    tags=["catalog"],
+    dependencies=[Depends(get_current_active_user), Depends(_remote_model)],
+    route_class=_RemoteRoute,
+)
 
 _BASE = "/namespaces/{namespace_id}/semantic-model"
 

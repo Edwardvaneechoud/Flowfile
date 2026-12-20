@@ -38,6 +38,8 @@ _ROW_REFERENCES = (
     "datasource_id",
     "datasource_viz_id",
     "notebook_id",
+    "from_table_id",
+    "to_table_id",
 )
 _NEVER_LOCAL = ("catalog_table_id", "viz_id", "dashboard_id", "datasource_id", "datasource_viz_id")
 """The references of saved work: in a request for the hub each names a hub row, so a positive one is a mistake."""
