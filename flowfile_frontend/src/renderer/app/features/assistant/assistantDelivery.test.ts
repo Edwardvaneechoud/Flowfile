@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     rekeyFlow: vi.fn(),
   },
   diff: { setCurrentDiff: vi.fn() },
+  node: { showChip: vi.fn() },
   send: vi.fn(async (entry: unknown) => void entry),
   rekey: vi.fn(),
   run: vi.fn(async () => undefined),
@@ -23,6 +24,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock("../../stores/ai-store", () => ({ useAiStore: () => m.chat }));
 vi.mock("../../stores/ai-diff-store", () => ({ useAiDiffStore: () => m.diff }));
+vi.mock("../../stores/ai-node-designer-store", () => ({ useAiNodeDesignerStore: () => m.node }));
 vi.mock("./host", () => ({ assistantHost: () => ({ run: m.run }) }));
 vi.mock("./host/mainBridge", () => ({
   sendEntryToAiWindow: (entry: unknown) => m.send(entry),
@@ -116,6 +118,7 @@ const CASES: [AssistantEntry, () => unknown, boolean][] = [
     () => expect(m.chat.forgetAsk).toHaveBeenCalledWith("t1"),
     false,
   ],
+  [{ kind: "nodeChip" }, () => expect(m.node.showChip).toHaveBeenCalled(), true],
 ];
 
 beforeEach(() => vi.clearAllMocks());

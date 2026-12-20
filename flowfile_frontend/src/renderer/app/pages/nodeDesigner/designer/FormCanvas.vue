@@ -167,7 +167,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
-import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { useAiNodeDraftStore } from "@/stores/ai-node-draft-store";
 import type { ComponentType } from "../designerState";
 import { useDryRunTest } from "../composables/useDryRunTest";
 import CustomNodeForm from "../../../components/nodes/node-types/elements/customNode/CustomNodeForm.vue";
@@ -215,7 +215,7 @@ function componentIndex(sectionKey: string, componentKey: string): number {
   return store.sections[sIdx].components.findIndex((c) => c.name === componentKey);
 }
 
-const nodeDesign = useAiNodeDesignerStore();
+const nodeDesign = useAiNodeDraftStore();
 
 /** A control an applied AI change added or changed, marked for a moment. */
 function aiChanged(sectionKey: string, componentKey: string): boolean {

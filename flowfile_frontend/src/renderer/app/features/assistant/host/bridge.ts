@@ -13,6 +13,7 @@ import {
 import type { BusyKind } from "../assistantBusy";
 import { parseAssistantEntry, type AssistantEntry } from "../assistantEntries";
 import { parseAssistantCommand } from "./commands";
+import { isNodeDraftContext, parseNodeDraftCall, type NodeDraftCall } from "./nodeDraftWire";
 import type { AssistantCommand, AssistantContext } from "./types";
 
 export type ContextPatch = Partial<AssistantContext>;
@@ -28,6 +29,8 @@ export type ToAiWindow =
   | { kind: "rekeyed"; from: number; to: number }
   /** The outcome of the AI window's command or state `id`. */
   | { kind: "ack"; id: string; ok: boolean; error?: string }
+  /** The answer to the AI window's draft call `id`; a failed call gets an `ack` instead. */
+  | { kind: "draft"; id: string; result: unknown }
   /** Assistant work a page of the main window started. */
   | { kind: "entry"; entry: AssistantEntry }
   /** The AI settings changed in the main window. */
@@ -38,6 +41,8 @@ export type ToAiWindow =
 /** What the AI window tells main; `command` is null for one the host does not know. */
 export type ToMainWindow =
   | { kind: "assistant.command"; id: string; command: AssistantCommand | null }
+  /** A call on the Node Designer's draft; `call` is null for one the host does not know. */
+  | { kind: "assistant.draft"; id: string; call: NodeDraftCall | null }
   /** The AI window's `exportAssistantState()`; `final` when it is about to dock back. */
   | { kind: "assistant.state"; id: string; state: Record<string, unknown>; final: boolean }
   /** What is in flight in the AI window, null for nothing. */
@@ -112,6 +117,7 @@ const CONTEXT_FIELDS: { [K in keyof AssistantContext]: (value: unknown) => boole
   flowRunning: (value) => typeof value === "boolean",
   lastRun: isRunState,
   closedFlows: isCount,
+  nodeDraft: isNodeDraftContext,
 };
 
 export const CONTEXT_KEYS = Object.keys(CONTEXT_FIELDS) as (keyof AssistantContext)[];
@@ -177,6 +183,10 @@ const TO_AI_WINDOW: {
       ? { kind: "ack", id: body.id, ok: body.ok, error: body.error.slice(0, MAX_ERROR_LENGTH) }
       : null;
   },
+  draft: (body) =>
+    hasExactly(body, ["kind", "id", "result"]) && isMessageId(body.id)
+      ? { kind: "draft", id: body.id, result: body.result }
+      : null,
   entry: (body) => {
     const entry = hasExactly(body, ["kind", "entry"]) ? parseAssistantEntry(body.entry) : null;
     return entry ? { kind: "entry", entry } : null;
@@ -195,6 +205,10 @@ const TO_MAIN_WINDOW: {
           id: message.id,
           command: parseAssistantCommand(message.command),
         }
+      : null,
+  "assistant.draft": (message) =>
+    hasExactly(message, ["type", "id", "call"]) && isMessageId(message.id)
+      ? { kind: "assistant.draft", id: message.id, call: parseNodeDraftCall(message.call) }
       : null,
   "assistant.state": (message) =>
     hasExactly(message, ["type", "id", "state", "final"]) &&
@@ -241,6 +255,10 @@ export const mainWindowMessage = (message: ToMainWindow): PopoutCommand => {
   const { kind, ...fields } = JSON.parse(JSON.stringify(message)) as ToMainWindow;
   return { type: kind, ...fields };
 };
+
+/** The wire form of the AI window's call on the Node Designer's draft. */
+export const draftCallMessage = (id: string, call: NodeDraftCall): PopoutCommand =>
+  mainWindowMessage({ kind: "assistant.draft", id, call });
 
 /** The wire form of the AI window's command for the main window. */
 export const commandMessage = (id: string, command: AssistantCommand): PopoutCommand =>

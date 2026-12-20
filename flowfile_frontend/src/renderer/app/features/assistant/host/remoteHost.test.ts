@@ -91,9 +91,83 @@ describe("the remote host's mirror", () => {
     expect(remote.host.context.flowId).toBeNull();
     warn.mockRestore();
   });
+});
 
-  it("holds no Node Designer, so its chat builds no custom nodes", () => {
-    expect(remote.host.buildsNodes).toBe(false);
+describe("the remote host's draft", () => {
+  const draft = (id: string, result: unknown) =>
+    remote.receive(aiWindowMessage({ kind: "draft", id, result }));
+
+  it("posts each call with a fresh id and resolves with the app window's answer", async () => {
+    const stamp = remote.host.nodeDraft.stamp();
+    const undone = remote.host.nodeDraft.undo(7);
+    const forgotten = remote.host.nodeDraft.forget();
+    expect(posts.map((p) => [p.message, p.focus])).toEqual([
+      [{ type: "assistant.draft", id: "c1", call: { op: "stamp" } }, false],
+      [{ type: "assistant.draft", id: "c2", call: { op: "undo", entryId: 7 } }, false],
+      [{ type: "assistant.draft", id: "c3", call: { op: "forget" } }, false],
+    ]);
+    draft("c1", { draftId: 4, key: "k" });
+    draft("c2", false);
+    draft("c3", null);
+    await expect(stamp).resolves.toEqual({ draftId: 4, key: "k" });
+    await expect(undone).resolves.toBe(false);
+    await expect(forgotten).resolves.toBeUndefined();
+  });
+
+  it("rejects an answer that call cannot have, and a refusal", async () => {
+    const applied = remote.host.nodeDraft.apply({
+      entryId: 7,
+      draftId: 4,
+      candidate: {} as never,
+      sentJson: "{}",
+      review: null,
+    });
+    draft("c1", { applied: true });
+    await expect(applied).rejects.toThrow("The app window's answer could not be read.");
+    const copied = remote.host.nodeDraft.copy("a.py", "A copy");
+    ack("c2", false, "That node is gone.");
+    await expect(copied).rejects.toThrow("That node is gone.");
+  });
+
+  it("times a call out like a command", async () => {
+    const input = remote.host.nodeDraft.turnInput(null);
+    const failed = expect(input).rejects.toThrow("The app window did not answer.");
+    vi.advanceTimersByTime(COMMAND_TIMEOUT_MS);
+    await failed;
+  });
+
+  it("brings the app forward to start a new node and waits for the person's answer there", async () => {
+    const started = remote.host.nodeDraft.startNew();
+    expect(posts[0]).toEqual({
+      message: { type: "assistant.draft", id: "c1", call: { op: "startNew" } },
+      focus: true,
+    });
+    vi.advanceTimersByTime(COMMAND_TIMEOUT_MS * 20);
+    draft("c1", "kept");
+    await expect(started).resolves.toBe("kept");
+  });
+
+  it("refuses a call still waiting when the window closes", async () => {
+    const started = remote.host.nodeDraft.startNew();
+    remote.dispose();
+    await expect(started).rejects.toThrow("The assistant window closed.");
+  });
+
+  it("mirrors the draft the app window shows", () => {
+    const nodeDraft = {
+      draftId: 4,
+      name: "Trim text",
+      sourceFile: null,
+      dirty: true,
+      controls: 2,
+      undoable: false,
+    };
+    snapshot({ routeName: "nodeDesigner", nodeDraft });
+    expect(remote.host.context.nodeDraft).toEqual(nodeDraft);
+    patch({ nodeDraft: { ...nodeDraft, undoable: true } });
+    expect(remote.host.context.nodeDraft?.undoable).toBe(true);
+    patch({ nodeDraft: null });
+    expect(remote.host.context.nodeDraft).toBeNull();
   });
 });
 
@@ -136,6 +210,9 @@ describe("the remote host's commands", () => {
       { type: "openCatalogFlow", registrationId: 1 },
       { type: "openSemanticModel", namespaceId: 1, focusTableId: null },
       { type: "buildDashboard", question: "q", tableIds: [] },
+      { type: "showNodeControl", section: "options", control: null },
+      { type: "showNodeCode" },
+      { type: "openNodeFile", fileName: "trim_text.py" },
       { type: "reloadFlow", flowId: 1 },
       { type: "resetLayout", flowId: 1 },
       { type: "setNodeDescription", flowId: 1, nodeId: 1, description: "d" },
@@ -144,7 +221,7 @@ describe("the remote host's commands", () => {
     expect(posts.map((p) => [p.message.command, p.focus])).toEqual(
       commands.map((command) => [command, COMMAND_PLACE[command.type] === "app"]),
     );
-    expect(posts.filter((p) => p.focus)).toHaveLength(7);
+    expect(posts.filter((p) => p.focus)).toHaveLength(10);
   });
 
   it("shows the assistant itself without asking the app window", async () => {

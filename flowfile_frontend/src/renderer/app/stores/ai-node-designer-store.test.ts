@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
     nodeTurns: (limit: number) => { role: string; content: string }[];
   },
   tables: null as unknown as { value: unknown[] },
-  startNodeBuild: vi.fn(),
+  openNewNode: vi.fn(),
 }));
 
 vi.mock("../api/ai.api", () => ({ nodeDesignTurn: mocks.nodeDesignTurn }));
@@ -28,7 +28,12 @@ vi.mock("./ai-settings-store", () => ({
 }));
 vi.mock("./editor-store", () => ({ useEditorStore: () => ({ openAiDrawer: mocks.openAiDrawer }) }));
 vi.mock("./ai-store", () => ({ useAiStore: () => mocks.chat }));
-vi.mock("../pages/nodeDesigner/startNode", () => ({ startNodeBuild: mocks.startNodeBuild }));
+vi.mock("../pages/nodeDesigner/startNode", () => ({ openNewNode: mocks.openNewNode }));
+// The stores the local host reads for a flow, which no node turn touches.
+vi.mock("./flow-store", () => ({ useFlowStore: () => ({}) }));
+vi.mock("./node-store", () => ({ useNodeStore: () => ({}) }));
+vi.mock("./results-store", () => ({ useResultsStore: () => ({}) }));
+vi.mock("./flow-sync-store", () => ({ useFlowSyncStore: () => ({}) }));
 vi.mock("../pages/nodeDesigner/composables/useDryRunTest", () => ({
   useDryRunTest: () => ({ tables: mocks.tables }),
 }));
@@ -37,6 +42,7 @@ import type { NodeDesignTurnResponse } from "../api/ai.api";
 import type { DesignerState } from "../pages/nodeDesigner/designerState";
 import { emptyTable, tableToColumnData, type SampleTable } from "../pages/nodeDesigner/sampleData";
 import { useAiNodeDesignerStore } from "./ai-node-designer-store";
+import { useAiNodeDraftStore } from "./ai-node-draft-store";
 import { useNodeDesignerStore } from "./node-designer-store";
 
 /** A stand-in for the chat: a reactive list the store writes through, with the ai-store's id rule. */
@@ -249,7 +255,9 @@ describe("a proposal", () => {
       "output_column",
     ]);
     expect(designer.previewValues.options.column).toBe("code");
-    expect(ai.highlight?.controls).toEqual([{ section: "options", control: "output_column" }]);
+    expect(useAiNodeDraftStore().highlight?.controls).toEqual([
+      { section: "options", control: "output_column" },
+    ]);
     expect(ai.pending).toBeNull();
   });
 
@@ -595,7 +603,6 @@ describe("a test run while a proposal waits", () => {
     testRun();
     await nextTick();
 
-    expect(ai.pendingCurrent()).toBe(true);
     expect(await ai.apply(ai.pending!.entryId)).toBe(true);
 
     expect(mocks.tables.value[0]).toEqual(own);
@@ -707,7 +714,6 @@ describe("a test run while a proposal waits", () => {
     designer.designerState.sections[0].components[0].label = "Code column";
     await nextTick();
 
-    expect(ai.pendingCurrent()).toBe(false);
     expect(await ai.apply(ai.pending!.entryId)).toBe(false);
     expect(designer.designerState.sections[0].components).toHaveLength(1);
   });
@@ -932,6 +938,7 @@ describe("the conversation", () => {
         ),
     );
     const stopped = ai.send("Build a node that trims text.");
+    await vi.waitFor(() => expect(mocks.nodeDesignTurn).toHaveBeenCalledOnce());
     ai.cancel();
     await stopped;
     mocks.nodeDesignTurn.mockImplementation(async (body) =>
@@ -994,22 +1001,37 @@ describe("a request for another node", () => {
 
   it("starts a new node with the card's own request", async () => {
     const { ai, id } = await askedAnother();
-    mocks.startNodeBuild.mockResolvedValueOnce(true);
+    mocks.openNewNode.mockResolvedValueOnce("new");
 
     expect(await ai.startAnother(id)).toBe(true);
 
-    expect(mocks.startNodeBuild).toHaveBeenCalledWith(ANOTHER, { ai: true });
+    expect(ai.handed).toBe(ANOTHER);
+    expect(mocks.openAiDrawer).toHaveBeenCalled();
     expect(ai.cards[id].choice).toBe("another");
   });
 
   it("keeps its buttons when the person keeps the open node", async () => {
     const { ai, id } = await askedAnother();
-    mocks.startNodeBuild.mockResolvedValueOnce(false);
+    mocks.openNewNode.mockResolvedValueOnce("kept");
 
     expect(await ai.startAnother(id)).toBe(false);
 
+    expect(ai.handed).toBeNull();
+    expect(mocks.openAiDrawer).toHaveBeenCalled();
     expect(ai.cards[id].choice).toBeNull();
     expect(ai.liveCard(id)).not.toBeNull();
+  });
+
+  it("changes nothing when the unsaved-work question is closed", async () => {
+    const { ai, id } = await askedAnother();
+    mocks.openAiDrawer.mockClear();
+    mocks.openNewNode.mockResolvedValueOnce("none");
+
+    expect(await ai.startAnother(id)).toBe(false);
+
+    expect(ai.handed).toBeNull();
+    expect(mocks.openAiDrawer).not.toHaveBeenCalled();
+    expect(ai.cards[id].choice).toBeNull();
   });
 
   it("changes this node instead by asking again with change_this", async () => {

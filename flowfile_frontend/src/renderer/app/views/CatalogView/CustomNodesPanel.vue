@@ -14,8 +14,6 @@
             v-if="!aiSettings.aiDisabled"
             size="small"
             data-testid="custom-nodes-build-ai"
-            :disabled="aiOut"
-            :title="aiOut ? DOCK_TO_BUILD_TEXT : undefined"
             @click="buildWithAi"
           >
             <i class="fa-solid fa-wand-magic-sparkles" /> Build with AI
@@ -210,16 +208,11 @@ import type { KernelMatchBatchSummary } from "../../types";
 import { EmptyState } from "../../components/common";
 import FileBrowser from "../../components/common/FileBrowser/fileBrowser.vue";
 import CustomNodeRow from "./CustomNodeRow.vue";
-import {
-  assistantInOwnWindow,
-  DOCK_TO_BUILD_TEXT,
-  startNodeBuild,
-} from "../../pages/nodeDesigner/startNode";
+import { startNewNode } from "../../pages/nodeDesigner/startNode";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 
 const router = useRouter();
 const aiSettings = useAiSettingsStore();
-const aiOut = computed(assistantInOwnWindow);
 
 const nodes = ref<CatalogCustomNode[]>([]);
 const loading = ref(false);
@@ -319,11 +312,11 @@ function openDesigner(fileName: string) {
 }
 
 function newNode() {
-  void startNodeBuild(null, { ai: false });
+  void startNewNode(false);
 }
 
 function buildWithAi() {
-  void startNodeBuild(null, { ai: true });
+  void startNewNode(true);
 }
 
 async function openManageFolders() {

@@ -8,11 +8,13 @@ import { emptyAssistantContext } from "./emptyContext";
 import type { AssistantEntry } from "../assistantEntries";
 import {
   commandMessage,
+  draftCallMessage,
   readToAiWindow,
   type ContextPatch,
   type ToAiWindow,
   type ToAiWindowKind,
 } from "./bridge";
+import { isNodeDraftResult, type NodeDraftCall } from "./nodeDraftWire";
 import type { AssistantCommandType, AssistantContext, AssistantHost, FlowRekey } from "./types";
 
 export const COMMAND_TIMEOUT_MS = 10_000;
@@ -26,6 +28,9 @@ export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | 
   openCatalogFlow: "app",
   openSemanticModel: "app",
   buildDashboard: "app",
+  showNodeControl: "app",
+  showNodeCode: "app",
+  openNodeFile: "app",
   reloadFlow: "background",
   resetLayout: "background",
   setNodeDescription: "background",
@@ -83,8 +88,21 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
   let events: RemoteHostEvents | null = null;
   const waiting = new Map<
     string,
-    { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
+    {
+      resolve: (answer: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout> | null;
+    }
   >();
+
+  /** Takes the call `id` off the waiting list, its time limit with it. */
+  const settled = (id: string) => {
+    const entry = waiting.get(id);
+    if (!entry) return null;
+    waiting.delete(id);
+    if (entry.timer) clearTimeout(entry.timer);
+    return entry;
+  };
 
   /** Writes the fields that changed into the mirror, so a field that did not move triggers nothing. */
   const writeMirror = (fields: ContextPatch): void => {
@@ -115,13 +133,12 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
       for (const listener of [...rekeyListeners]) listener({ from: move.from, to: move.to });
     },
     ack: ({ id, ok, error }) => {
-      const entry = waiting.get(id);
+      const entry = settled(id);
       if (!entry) return;
-      waiting.delete(id);
-      clearTimeout(entry.timer);
-      if (ok) entry.resolve();
+      if (ok) entry.resolve(null);
       else entry.reject(new Error(error || "The app window refused that."));
     },
+    draft: ({ id, result }) => settled(id)?.resolve(result),
   };
 
   const receive = (message: PopoutMessage): void => {
@@ -129,21 +146,42 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     if (read) (HANDLERS[read.kind] as (message: ToAiWindow) => void)(read);
   };
 
-  /** Posts the message `make` builds around a new id and settles with the ack for that id. */
-  const awaitAck = (make: (id: string) => PopoutCommand, focus: boolean): Promise<void> => {
+  /** Posts the message `make` builds around a new id and settles with the answer for that id;
+   * `limitMs` null waits as long as it takes (the app window asks the person something first). */
+  const awaitAnswer = (
+    make: (id: string) => PopoutCommand,
+    focus: boolean,
+    limitMs: number | null = timeoutMs,
+  ): Promise<unknown> => {
     const id = newId();
-    return new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        waiting.delete(id);
-        reject(new Error("The app window did not answer."));
-      }, timeoutMs);
+    return new Promise<unknown>((resolve, reject) => {
+      const timer =
+        limitMs === null
+          ? null
+          : setTimeout(() => {
+              waiting.delete(id);
+              reject(new Error("The app window did not answer."));
+            }, limitMs);
       waiting.set(id, { resolve, reject, timer });
       options.post(make(id), { focus }).catch((error) => {
-        if (!waiting.delete(id)) return;
-        clearTimeout(timer);
+        if (!settled(id)) return;
         reject(error instanceof Error ? error : new Error(String(error)));
       });
     });
+  };
+  const awaitAck = (make: (id: string) => PopoutCommand, focus: boolean): Promise<void> =>
+    awaitAnswer(make, focus).then(() => undefined);
+
+  /** One call on the main window's draft, its answer checked against what that call can answer. */
+  const draftCall = async <T>(
+    call: NodeDraftCall,
+    { focus = false, limitMs = timeoutMs }: { focus?: boolean; limitMs?: number | null } = {},
+  ): Promise<T> => {
+    const answer = await awaitAnswer((id) => draftCallMessage(id, call), focus, limitMs);
+    if (!isNodeDraftResult(call.op, answer)) {
+      throw new Error("The app window's answer could not be read.");
+    }
+    return answer as T;
   };
 
   const host: AssistantHost = {
@@ -160,14 +198,22 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
       rekeyListeners.add(callback);
       return () => rekeyListeners.delete(callback);
     },
-    buildsNodes: false,
+    nodeDraft: {
+      turnInput: (handEditsSince) => draftCall({ op: "turnInput", handEditsSince }),
+      stamp: () => draftCall({ op: "stamp" }),
+      apply: (change) => draftCall({ op: "apply", change }),
+      undo: (entryId) => draftCall({ op: "undo", entryId }),
+      forget: () => draftCall<null>({ op: "forget" }).then(() => undefined),
+      // The app window comes forward: it may ask about unsaved work before it answers.
+      startNew: () => draftCall({ op: "startNew" }, { focus: true, limitMs: null }),
+      copy: (fileName, name) =>
+        draftCall<null>({ op: "copy", fileName, name }).then(() => undefined),
+    },
   };
 
   const dispose = (): void => {
-    for (const [id, entry] of waiting) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("The assistant window closed."));
-      waiting.delete(id);
+    for (const id of [...waiting.keys()]) {
+      settled(id)?.reject(new Error("The assistant window closed."));
     }
     rekeyListeners.clear();
     events = null;

@@ -42,7 +42,9 @@ export type AssistantEntry =
   /** History's Continue in the chat. */
   | { kind: "showAnswer"; taskId: string }
   /** History's Forget this: every card of the answer says it is gone. */
-  | { kind: "forgetAnswer"; taskId: string };
+  | { kind: "forgetAnswer"; taskId: string }
+  /** The Node Designer's Build with AI: the assistant shows, the node chip back in its row. */
+  | { kind: "nodeChip" };
 
 export type AssistantEntryKind = AssistantEntry["kind"];
 
@@ -166,6 +168,7 @@ const ENTRIES: {
     hasKeys(v, ["kind", "taskId"]) && isTaskId(v.taskId)
       ? { kind: "forgetAnswer", taskId: v.taskId }
       : null,
+  nodeChip: (v) => (hasKeys(v, ["kind"]) ? { kind: "nodeChip" } : null),
 };
 
 /** A copy of the entry `value` names, or null for an unknown kind or a bad field. */

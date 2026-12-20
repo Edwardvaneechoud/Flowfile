@@ -51,8 +51,7 @@ const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
 const aiSettings = useAiSettingsStore();
 const host = assistantHost();
-// Node cards live where the Node Designer is; the AI window has none and makes no node store.
-const nodeDesign = host.buildsNodes ? useAiNodeDesignerStore() : null;
+const nodeDesign = useAiNodeDesignerStore();
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -70,7 +69,7 @@ const askState = computed(() => {
 
 // A node-building reply whose card is still in memory; without one it reads as a plain reply.
 const nodeCard = computed(() =>
-  props.message.nodeDesign ? (nodeDesign?.cards[props.message.id] ?? null) : null,
+  props.message.nodeDesign ? (nodeDesign.cards[props.message.id] ?? null) : null,
 );
 
 // Simple-build result: show an inline "Add to canvas" button while the diff is
@@ -174,8 +173,7 @@ const canAnswerOffer = computed(
     !props.message.nodeOfferDone &&
     !props.answering,
 );
-// Building opens the Node Designer, so only the window that holds it offers that.
-const canBuildNode = computed(() => canAnswerOffer.value && host.buildsNodes);
+const canBuildNode = canAnswerOffer;
 // The written answer follows the trail's end, so it is offered only while the question ends it.
 const canAnswerInChat = computed(() => canAnswerOffer.value && props.last === true);
 const buildNode = (): void => {

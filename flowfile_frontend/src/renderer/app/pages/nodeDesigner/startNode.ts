@@ -1,22 +1,13 @@
-// Opens the Node Designer on a new node, from the chat's offer or the Custom Nodes page.
+// Opens the Node Designer on a new node, for the chat (through the assistant host) and the Custom Nodes page.
 import { ElMessageBox } from "element-plus";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
-import { FLOWLESS_FLOW_ID } from "../../../lib/popoutWindow";
+import type { NewNodeOutcome } from "../../features/assistant/host/types";
 import router from "../../router";
-import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
-import { useAiStore } from "../../stores/ai-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useNodeDesignerStore } from "../../stores/node-designer-store";
 
 export const UNSAVED_NODE_TEXT =
   "The Node Designer holds a node with unsaved work. Starting a new node discards that work.";
-
-export const DOCK_TO_BUILD_TEXT =
-  "The assistant is in its own window, which cannot build nodes. Dock it back to build with AI.";
-
-/** Whether the assistant is in its own window, whose chat builds no custom nodes. */
-export const assistantInOwnWindow = (): boolean =>
-  useEditorStore().isPoppedOut("ai", FLOWLESS_FLOW_ID);
 
 /** Whether a navigation reached the page: a push to the page already on screen counts too. */
 async function reached(name: string): Promise<boolean> {
@@ -29,15 +20,11 @@ async function reached(name: string): Promise<boolean> {
 }
 
 /**
- * Starts a new node in the Node Designer, the request (if any) carried over in memory and answered
- * there as the first node reply; `ai` opens the assistant. Unsaved designer work is asked about first,
- * since a new node deletes its draft: the person may discard it, open that node as it is (no request
- * goes along), or close the question, which changes nothing. Resolves whether a new node was started.
+ * Opens the Node Designer on a new node. Unsaved designer work is asked about first, since a new
+ * node deletes its draft: the person may discard it (`new`), open that node as it is (`kept`), or
+ * close the question, which changes nothing (`none`, as when the page could not be reached).
  */
-export async function startNodeBuild(
-  request: string | null,
-  options: { ai: boolean; offerId?: number },
-): Promise<boolean> {
+export async function openNewNode(): Promise<NewNodeOutcome> {
   const designer = useNodeDesignerStore();
   designer.initialize();
   if (designer.isDirty || designer.restoreAvailable) {
@@ -49,16 +36,18 @@ export async function startNodeBuild(
         type: "warning",
       });
     } catch (action) {
-      if (action !== "cancel") return false;
-      if ((await reached("nodeDesigner")) && options.ai) useEditorStore().openAiDrawer();
-      return false;
+      if (action !== "cancel") return "none";
+      return (await reached("nodeDesigner")) ? "kept" : "none";
     }
   }
-  if (!(await reached("nodeDesigner"))) return false;
-  // Handed before the new draft, so the chat takes it when the node chip for that draft appears.
-  if (request) useAiNodeDesignerStore().hand(request);
+  if (!(await reached("nodeDesigner"))) return "none";
   designer.newNode();
-  if (options.ai) useEditorStore().openAiDrawer();
-  if (options.offerId !== undefined) useAiStore().noteNodeOffer(options.offerId);
-  return true;
+  return "new";
+}
+
+/** The Custom Nodes page's New node and Build with AI; `ai` shows the assistant, wherever it is. */
+export async function startNewNode(ai: boolean): Promise<boolean> {
+  const outcome = await openNewNode();
+  if (outcome !== "none" && ai) useEditorStore().openAiDrawer();
+  return outcome === "new";
 }

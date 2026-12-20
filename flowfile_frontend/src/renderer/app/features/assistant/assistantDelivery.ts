@@ -3,6 +3,7 @@
  * else posted to the AI window, since this window's parked stores only mirror it.
  */
 import { useAiDiffStore } from "../../stores/ai-diff-store";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore } from "../../stores/ai-store";
 import type { AssistantEntry, AssistantEntryKind } from "./assistantEntries";
 import { isAssistantParked } from "./assistantParking";
@@ -72,6 +73,10 @@ const RUNNERS: { [K in AssistantEntryKind]: Runner<K> } = {
     useAiStore().forgetAsk(taskId);
     return true;
   },
+  nodeChip: async () => {
+    useAiNodeDesignerStore().showChip();
+    return true;
+  },
 };
 
 /** Whether the AI window comes forward for the entry, as the dock opens for it today. */
@@ -85,6 +90,7 @@ const REVEALS: Record<AssistantEntryKind, boolean> = {
   askFromCard: true,
   showAnswer: true,
   forgetAnswer: false,
+  nodeChip: true,
 };
 
 /** Carries out one entry in this window. */
