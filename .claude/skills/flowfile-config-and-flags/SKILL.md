@@ -253,7 +253,7 @@ These are **container-internal contract vars** — an operator normally never se
 
 ### 3.20 Compute backends & protocol
 
-Semantics of the first two and the worker vars: root `CLAUDE.md` (Environment Variables) and `docs/for-developers/compute-protocol.md`.
+Semantics of the first two and the worker vars: `.claude/skills/flowfile-subsystem-contracts/environment-variables.md` and `docs/for-developers/compute-protocol.md`.
 
 | Var | Read at | Default | Parse | Effect |
 |---|---|---|---|---|
@@ -279,7 +279,7 @@ Semantics of the first two and the worker vars: root `CLAUDE.md` (Environment Va
 **`FLOWFILE_LSP_ENABLED` live flip:** identical pattern in `flowfile_core/flowfile_core/lsp/admin_routes.py` — `POST`/`GET /system/feature_flags/lsp` (admin_routes.py:49,60). Difference: `/lsp/*` never 503s when off — it degrades to empty-200 so the editor falls back to client-side completion. Caveat in the module docstring: open editor sessions cache `/lsp/capabilities` per session, so a live flip only reaches them on reload.
 
 **Other live-mutable state (not admin-endpoint-backed):**
-- The headless runners (`--run-flow`, `flowfile run flow`) make their run's backend (order in root `CLAUDE.md`, `FLOWFILE_COMPUTE_BACKEND`) the process default via `registry.set_default_override`; `flowfile/web/__init__.py::start_server` sets `OFFLOAD_TO_WORKER.value = True` and `SINGLE_FILE_MODE.value = True` in unified (pip) mode.
+- The headless runners (`--run-flow`, `flowfile run flow`) make their run's backend (order in `.claude/skills/flowfile-subsystem-contracts/environment-variables.md`, `FLOWFILE_COMPUTE_BACKEND`) the process default via `registry.set_default_override`; `flowfile/web/__init__.py::start_server` sets `OFFLOAD_TO_WORKER.value = True` and `SINGLE_FILE_MODE.value = True` in unified (pip) mode.
 - **`import flowfile` sets neither `FLOWFILE_WORKER_PORT` nor single-file mode**; only `start_server` (`flowfile run ui`, `ff.start_web_ui()`) turns the mode on, for its own process.
 
 **Multi-process caveat:** in a multi-worker deployment (e.g. `gunicorn -w N`), a flip via HTTP hits **one** worker process only (`MutableBool` is per process; §3.6's AI rate limits share the caveat).

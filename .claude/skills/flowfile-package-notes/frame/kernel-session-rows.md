@@ -8,4 +8,4 @@ So a script cell run again unchanged keeps its canvas rows, an edited one is run
 A read of a file a cell names keeps its canvas rows and is never re-seeded; `refresh` runs under `paths_as_written()` itself, since `_kernel_hidden_path` answers `None` without it and a `schemas` call does not set it (frames built on that read are not deferred and would compute on the placeholder).
 The calls go through `_refreshed`, which never fails the op.
 A rows file core has since removed is asked again (`_fetch`).
-A push's clean run computes nothing: `_clean_run` gives core's runner `_clean_run_rows(flow_id)` as its `canvas_rows` (`clean_run(canvas_rows=)` above).
+A push's clean run computes nothing: `_clean_run` gives core's runner `_clean_run_rows(flow_id)` as its `canvas_rows` (`clean_run(canvas_rows=)`, in `notebook-cells.md`).

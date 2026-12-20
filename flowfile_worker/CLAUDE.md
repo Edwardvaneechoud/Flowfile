@@ -2,7 +2,7 @@
 
 Standalone FastAPI compute service that offloads heavy Polars/data work from `flowfile_core`, running each job in a spawned subprocess; a process with no worker beside it embeds the same code and calls it directly. Package-specific notes; see the root `/CLAUDE.md` for monorepo-wide setup, build, lint, ports, and cross-package contracts.
 
-Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/worker/name.md` (from the repo root): read that file before changing what the entry covers, and put new detail there. Keep an entry here to what it covers and the rules that are easy to break, about 600 characters at most.
+Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/worker/name.md` (from the repo root): read that file before changing what the entry covers or reviewing a change to it, and put new detail there. Keep a new entry here to what it covers and the rules that are easy to break, about 600 characters at most; older entries without a file run longer and stay as they are.
 
 ## Role
 - Separate FastAPI service on **port 63579** (`configs.DEFAULT_SERVICE_PORT`). Core is its only client, in two shapes: beside core, called over HTTP (`Core + Worker`), or embedded, where core's `EmbeddedWorkerBackend` calls `service.py`'s bodies directly with no port (`Core(Worker)`). With `FLOWFILE_COMPUTE_PROTOCOL` on, core's default, its `WorkerBackend` speaks the versioned `/v1` wire (`protocol_routes.py`); core still calls the task routes for the Delta operations, visualisation, catalog services, the custom-node dry run and the handshake, and for everything with the flag off. → `service-shape.md`

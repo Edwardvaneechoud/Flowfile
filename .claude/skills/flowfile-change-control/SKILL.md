@@ -241,7 +241,7 @@ All facts below were spot-verified in this repo on 2026-07-03 against `v0.12.7`.
 
 ```bash
 # Workflow count and set
-ls .github/workflows/ | wc -l                                    # compare with the CI/CD table in root CLAUDE.md
+ls .github/workflows/ | wc -l                                    # compare with the table in .claude/skills/flowfile-subsystem-contracts/ci-workflows.md
 ls .github/workflows/
 
 # Version-sync machinery still shaped as described

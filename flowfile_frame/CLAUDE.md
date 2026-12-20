@@ -2,7 +2,7 @@
 
 A Polars-like programmatic Python API that builds Flowfile ETL graphs under the hood. Package-specific notes; see the root `/CLAUDE.md` for monorepo-wide setup, build, lint, ports, and cross-package contracts.
 
-Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/frame/name.md` (from the repo root): read that file before changing what the entry covers, and put new detail there. Keep an entry here to what it covers and the rules that are easy to break, about 600 characters at most.
+Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/frame/name.md` (from the repo root): read that file before changing what the entry covers or reviewing a change to it, and put new detail there. Keep a new entry here to what it covers and the rules that are easy to break, about 600 characters at most; older entries without a file run longer and stay as they are.
 
 ## Role
 `flowfile_frame` (imported as `import flowfile_frame as ff`) is a Python library giving a Polars-`LazyFrame`-like surface (`FlowFrame`, `Expr`/`Column`). Every method call appends a node to an **in-process `FlowGraph`** instead of (only) computing data.

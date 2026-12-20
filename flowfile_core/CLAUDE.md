@@ -2,7 +2,7 @@
 
 Central FastAPI backend and DAG execution engine for Flowfile: manages flows as DAGs, runs node compute on Polars, hosts auth/catalog/secrets/AI/kernel subsystems, and offloads heavy work to `flowfile_worker`. Package-specific notes only; see the root `/CLAUDE.md` for monorepo-wide setup, build, lint, ports, and cross-package contracts.
 
-Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/core/name.md` (from the repo root): read that file before changing what the entry covers, and put new detail there. Keep an entry here to what it covers and the rules that are easy to break, about 600 characters at most.
+Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/core/name.md` (from the repo root): read that file before changing what the entry covers or reviewing a change to it, and put new detail there. Keep a new entry here to what it covers and the rules that are easy to break, about 600 characters at most; older entries without a file run longer and stay as they are.
 
 ## Role
 - The hub of the system. The frontend (Tauri/web) and `flowfile`/`flowfile_frame` clients hit its REST API on **port 63578**; it calls `flowfile_worker` (63579) for compute, the kernel containers (Docker SDK) for sandboxed user code, and `flowfile_scheduler` for cron runs.

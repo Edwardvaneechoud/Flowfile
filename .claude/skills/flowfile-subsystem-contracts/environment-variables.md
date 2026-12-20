@@ -34,7 +34,7 @@ environment in local/desktop runs.
 - `FEATURE_FLAG_AI` — master switch for the `/ai/*` router. Default **on** (`true`/`1`/`yes`/`on`). With no BYOK rows saved, providers fall back to env keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, …).
 - `FLOWFILE_AI_<PROVIDER>_RPM` / `_RPD` — optional per-provider request budgets (enforced per worker process).
 - `FLOWFILE_AI_SEND_DATA` — whether any AI place may send data values (sample rows, statistics, values typed into node settings, a run's error text) to any model, the on-device one included; default on, `0`/`false`/`no`/`off` sends names and types only (`ai/feature_flag.py::send_data_allowed`, read per call, combined with each request's `send_values` and the model that answers in `ai/data_rule.py::may_send_values`: with the variable on, the on-device model gets values whatever the person's switch says; users can also turn it off for themselves in Settings → AI). Approved semantic facts go either way.
-- `FLOWFILE_AI_LOG_PROMPTS` / `FLOWFILE_AI_LOG_PROMPTS_SCRUB` — prompt logging (see [Debugging the AI](#debugging-the-ai)).
+- `FLOWFILE_AI_LOG_PROMPTS` / `FLOWFILE_AI_LOG_PROMPTS_SCRUB` — prompt logging (see `debugging-ai.md`).
 
 **Local-dev tunables (read from env, not all in `.env.example`):**
 

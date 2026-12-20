@@ -2,7 +2,7 @@
 
 Tauri 2 desktop shell + Vue 3 renderer: the VueFlow-based visual flow designer and all of Flowfile's UI (designer, AI assistant, catalog, connections, admin, dashboards). Package-specific notes; see the root `/CLAUDE.md` for monorepo-wide setup, build, lint, ports, and cross-package contracts.
 
-Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/frontend/name.md` (from the repo root): read that file before changing what the entry covers, and put new detail there. Keep an entry here to what it covers and the rules that are easy to break, about 600 characters at most.
+Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/frontend/name.md` (from the repo root): read that file before changing what the entry covers or reviewing a change to it, and put new detail there. Keep a new entry here to what it covers and the rules that are easy to break, about 600 characters at most; older entries without a file run longer and stay as they are.
 
 ## Role
 Pure client. Talks to `flowfile_core` over HTTP; never to `flowfile_worker` directly. Two run modes:

@@ -30,7 +30,13 @@ jobs:
 
             Review this pull request for the Flowfile monorepo. First read the
             repo's CLAUDE.md (and the package-level CLAUDE.md for any touched
-            package) and hold the diff to those conventions. Focus on:
+            package) and hold the diff to those conventions. Those files keep
+            short forms: where a bullet or entry that covers code in the diff
+            ends in an arrow and a file name, also read that file and hold the
+            diff to its full text. Root bullets name files in
+            .claude/skills/flowfile-subsystem-contracts/, and package entries
+            name files in .claude/skills/flowfile-package-notes/<folder>/ (the
+            package guide's opening lines give the folder). Focus on:
 
             1. Correctness — logic errors, edge cases, error handling, and any
                broken cross-package contracts (core never calls .collect(); the

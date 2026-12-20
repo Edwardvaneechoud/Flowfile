@@ -1,6 +1,6 @@
 ---
 name: flowfile-subsystem-contracts
-description: The full contract text for each Flowfile subsystem that root CLAUDE.md only summarises, one file per subsystem, plus the full environment-variable reference, the CI workflow table, the AI debugging runbook and the Polars version rules. Use before changing code in a subsystem that root CLAUDE.md points here for, when its short bullet is not enough, or when a feature changes a subsystem's contract and its text must be updated.
+description: The full contract text for each Flowfile subsystem that root CLAUDE.md only summarises, one file per subsystem, plus the full environment-variable reference, the CI workflow table, the AI debugging runbook and the Polars version rules. Use before changing, or reviewing a change to, code in a subsystem that root CLAUDE.md points here for, when its short bullet is not enough, or when a feature changes a subsystem's contract and its text must be updated.
 ---
 
 # Flowfile subsystem contracts

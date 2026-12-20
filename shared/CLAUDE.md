@@ -2,7 +2,7 @@
 
 Cross-service utility package: dependency-light helpers, wire models, and storage-path resolution importable by every other Flowfile Python package. Package-specific notes only; see the root `/CLAUDE.md` for monorepo-wide setup, build, lint, ports, and cross-package contracts.
 
-Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/shared/name.md` (from the repo root): read that file before changing what the entry covers, and put new detail there. Keep an entry here to what it covers and the rules that are easy to break, about 600 characters at most.
+Entries that end in → `name.md` are short forms. Their full text is in `.claude/skills/flowfile-package-notes/shared/name.md` (from the repo root): read that file before changing what the entry covers or reviewing a change to it, and put new detail there. Keep a new entry here to what it covers and the rules that are easy to break, about 600 characters at most; older entries without a file run longer and stay as they are.
 
 ## Role
 `shared` is the bottom of the import graph. It is imported by `flowfile_core`, `flowfile_worker`, `flowfile_scheduler`, and the CLI (`flowfile`) — but it must NEVER import from any of them (verified: no `from flowfile_core/_worker/_scheduler/_frame` imports exist outside tests). `kernel_runtime` does NOT `import shared`; it only reads/writes the same on-disk shared volume at runtime. `shared` carries only stdlib + light third-party deps (sqlalchemy, pydantic, polars, httpx, optional boto3) so lightweight consumers (scheduler, CLI run-completion) can touch the DB and storage paths without pulling in FastAPI/core's heavy stack.

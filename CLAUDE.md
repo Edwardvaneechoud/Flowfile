@@ -39,7 +39,9 @@ package. Paths in those docs are relative to the package's own directory.
 
 Deep runbooks live in `.claude/skills/` (raw discovery evidence in
 `.claude/investigation/`). Load the matching skill before working in its area;
-the session's skill list carries each one's description.
+the session's skill list carries each one's description, or only its name
+when the list is over its size budget (then read the `description` line of
+its `SKILL.md`).
 
 
 ## Architecture
@@ -62,7 +64,7 @@ WASM frontend (Pyodide) runs fully in-browser — no core/worker/kernel.
 
 ## Subsystems & Cross-Package Contracts
 
-Each bullet is the short form: what the subsystem is and the rules that are easy to break. The full contract text is in `.claude/skills/flowfile-subsystem-contracts/`, in the file named after the arrow at the end of the bullet (skill `flowfile-subsystem-contracts`). Read that file before changing the subsystem, and put new detail there or in the package's `CLAUDE.md`, not here.
+Each bullet is the short form: what the subsystem is and the rules that are easy to break. The full contract text is in `.claude/skills/flowfile-subsystem-contracts/`, in the file named after the arrow at the end of the bullet (skill `flowfile-subsystem-contracts`). Read that file before changing the subsystem or reviewing a change to it, and put new detail there or in the package's `CLAUDE.md`, not here.
 
 - **AI** (`flowfile_core/flowfile_core/ai/`, router `/ai/*`; the assistant in `flowfile_core/flowfile_core/assistant/`; frontend `features/ai/` and `features/assistant/`): LLM agent stack (`assist`, `copilot`, `planner`, the canvas agent's `one_call` path, the chat, Simple build) on **litellm-backed** providers (`ai/providers/registry.py`), with BYOK per-user encrypted keys and an on-demand local llama.cpp model. **One way of doing AI: every AI place uses the same pieces in `ai/`, and a new one must too** — `call.py` (the one provider/model rule and the one call; nothing to answer with is **409 `AI_NOT_SET_UP`**), `policy.py` (a server's own AI and its policy; each refusal a 403 with one sentence, never a 401), `data_rule.py` (the one place deciding whether data values go and which columns are kept back, for every model), `record.py` + `place_record.py` (one `assistant_tasks` row per request), `node_policy.py` (the one place deciding what an AI may do to a node) and the frontend's `features/ai/frame/`. The assistant imports `ai/`, never the reverse (`tests/ai/test_import_direction.py`). The whole router is gated by `FEATURE_FLAG_AI` (a runtime-flippable `MutableBool`, default on) → 503 when off. **Keep the package litellm-import-free at module level** — every `import litellm` is function-local, and importing `ai.credentials` / `ai.feature_flag` must do no provider I/O; lazy-contract tests enforce this. AI tests live in `flowfile_core/tests/ai/`. Also read `flowfile_core/CLAUDE.md`, `flowfile_frontend/CLAUDE.md` and the `flowfile-ai-subsystem` skill. → `ai.md`
 - **Database & migrations**: one catalog DB shared by core and the scheduler — SQLite (`flowfile_catalog.db`) by default, PostgreSQL 16 when `FLOWFILE_DATABASE_URL` holds a server URL (URL resolved in `shared/storage_config.get_database_url()`). Schema changes use **Alembic** (`flowfile_core/flowfile_core/alembic/versions/NNN_*.py`; `ls` the dir for the current head), run automatically at core startup via `flowfile_core/database/migration.py`. Add a migration when changing `flowfile_core/database/models.py`; keep the numeric `NNN_` prefix sequence. A SQLite core snapshots the DB into a sibling `db_backups/` dir before applying migrations (`database/backup.py`), and a restore is **staged, never swapped live**. → `database-migrations.md`

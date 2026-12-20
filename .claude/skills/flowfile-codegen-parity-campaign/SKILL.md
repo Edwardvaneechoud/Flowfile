@@ -139,7 +139,7 @@ Every known divergence, with a status column. Work top-down; each row links to a
 | ID | Divergence | Buggy side | Location (verify before editing) | Guard test | Status 2026-07-03 |
 |----|-----------|-----------|----------------------------------|-----------|-------------------|
 | S1 | **Stale XPASS**: IN-filter numeric quoting — flow now splits on `,` before the numeric check, matching the emitter | (already fixed in `filter_expressions.py:_build_in_expression`, splits at `:155`) | marker `test_code_generator_edge_cases.py:201` | `TestBasicFilterOperators::test_in_operator_numeric` | **closed 2026-09-12** |
-| X1 | `unique(columns=[])` (all columns): flow's unique uses `group_by` internally → "at least one key is required in a group_by operation"; emitted `.unique(keep='first')` is correct | **flow engine (executor)** | fix site `flow_data_engine.py:2686` (`make_unique`, called from `flow_graph/builders/transforms.py`); marker `test_code_generator_edge_cases.py:459` | `TestUniqueOperationVariations::test_unique_without_columns` | **closed 2026-09-12** |
+| X1 | `unique(columns=[])` (all columns): flow's unique uses `group_by` internally → "at least one key is required in a group_by operation"; emitted `.unique(keep='first')` is correct | **flow engine (executor)** | fix site `flow_data_engine.py::make_unique` (called from `flow_graph/builders/transforms.py`); marker `test_code_generator_edge_cases.py:459` | `TestUniqueOperationVariations::test_unique_without_columns` | **closed 2026-09-12** |
 | X2 | group_by concat aggregation: emitter emits `str.concat` with default `-` delimiter; flow uses `,` → `['x-y']` vs `['x,y']` | **emitter** | map `expression_helpers.py:152` (`"concat": "str.concat"`), emitted with no args at `transform_handlers.py:28`; engine truth: `transform_schema.py:119` (`string_concat`, `delimiter=","`) | `TestGroupByEdgeCases::test_groupby_with_concat_aggregation` | **closed 2026-09-12** |
 | D1 | Emitter emits deprecated `str.concat` (Polars → `str.join`; note default delim differs: `-` vs `""`) | emitter | `expression_helpers.py:152` | `test_groupby_concat_uses_deprecated_str_concat:1004` (asserts deprecated form; TODO@:1054) | **closed 2026-09-12** (emits `str.join(',')`) |
 | D2 | Emitter emits deprecated `with_row_count` (Polars → `with_row_index`) | emitter | `transform_handlers.py:370` | `test_record_id_uses_deprecated_with_row_count:960` (TODO@:1002) | **passing, documents debt** |
@@ -257,7 +257,7 @@ FLOWFILE_DB_PATH=$PARITY_DB poetry run pytest \
 ### Phase 3.4 — X1: `unique(columns=[])` (executor fix — the flow is wrong)
 
 This is the **only** row where the emitter is correct and the *flow engine* is buggy. The unique node
-calls `FlowDataEngine.make_unique` (`flow_graph/builders/transforms.py` → `flow_data_engine.py:2686`). Its guard only
+calls `FlowDataEngine.make_unique` (`flow_graph/builders/transforms.py` → `flow_data_engine.py`). Its guard only
 special-cases `columns is None`; an **empty list** `columns=[]` falls into the subset branch and emits
 `.unique([], keep=...)`, which Polars rejects ("at least one key is required in a group_by operation").
 Fix the **executor**: treat `columns in (None, [])` as all-columns → `.unique(keep=unique_input.strategy)`

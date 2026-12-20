@@ -3,7 +3,7 @@
 From `flowfile_wasm/CLAUDE.md`.
 
 **Plain-Python (teaching) flavour** (`usePlainPythonGeneration.ts`): a second mode in the Code panel that rewrites the flow as `list[dict]` + `for` loops, plus the "How would I write this myself?" panel in `NodeSettingsWrapper.vue`.
-Both are double-gated by the `teachingMode` prop and the Learning mode setting (the Learning mode bullet below is the spec).
+Both are double-gated by the `teachingMode` prop and the Learning mode setting (the Learning mode entry in `flowfile_wasm/CLAUDE.md` is the spec).
 The panel stacks the same step in Polars under the plain loop (`explainNodePolars`; shared naming pass ⇒ identical variable names), skipped for `polars_code` nodes and whenever the plain hint path is active; for a stubbed node (`NodeExplanation.isStub`) the plain block is hidden entirely and the Polars snippet is the step's only code, introduced by a neutral label.
 Formula snippets start on the `simple_function_to_expr` runtime fallback and upgrade to the translated `pl.` expression once `pyodideStore.isReady` — the watcher translates **all** formula nodes (untranslated fallbacks change fusion and other nodes' names) and never triggers Pyodide init (`useFormulaTranslation.ts`, shared with CodeGenerator.vue).
 The generated script is newspaper-ordered (`run_etl_pipeline()` first, the helpers it calls below it) and loop temporaries take the plain name (`groups`, `seen`, `wanted`); a node-id suffix appears only on a real collision, and `temp()` also refuses `RESERVED_NAMES` so a loop temporary can never shadow a Python builtin.
