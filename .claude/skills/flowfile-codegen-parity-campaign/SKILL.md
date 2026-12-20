@@ -139,7 +139,7 @@ Every known divergence, with a status column. Work top-down; each row links to a
 | ID | Divergence | Buggy side | Location (verify before editing) | Guard test | Status 2026-07-03 |
 |----|-----------|-----------|----------------------------------|-----------|-------------------|
 | S1 | **Stale XPASS**: IN-filter numeric quoting — flow now splits on `,` before the numeric check, matching the emitter | (already fixed in `filter_expressions.py:_build_in_expression`, splits at `:155`) | marker `test_code_generator_edge_cases.py:201` | `TestBasicFilterOperators::test_in_operator_numeric` | **closed 2026-09-12** |
-| X1 | `unique(columns=[])` (all columns): flow's unique uses `group_by` internally → "at least one key is required in a group_by operation"; emitted `.unique(keep='first')` is correct | **flow engine (executor)** | fix site `flow_data_engine.py:2686` (`make_unique`, called from `flow_graph.py:2415`); marker `test_code_generator_edge_cases.py:459` | `TestUniqueOperationVariations::test_unique_without_columns` | **closed 2026-09-12** |
+| X1 | `unique(columns=[])` (all columns): flow's unique uses `group_by` internally → "at least one key is required in a group_by operation"; emitted `.unique(keep='first')` is correct | **flow engine (executor)** | fix site `flow_data_engine.py:2686` (`make_unique`, called from `flow_graph/builders/transforms.py`); marker `test_code_generator_edge_cases.py:459` | `TestUniqueOperationVariations::test_unique_without_columns` | **closed 2026-09-12** |
 | X2 | group_by concat aggregation: emitter emits `str.concat` with default `-` delimiter; flow uses `,` → `['x-y']` vs `['x,y']` | **emitter** | map `expression_helpers.py:152` (`"concat": "str.concat"`), emitted with no args at `transform_handlers.py:28`; engine truth: `transform_schema.py:119` (`string_concat`, `delimiter=","`) | `TestGroupByEdgeCases::test_groupby_with_concat_aggregation` | **closed 2026-09-12** |
 | D1 | Emitter emits deprecated `str.concat` (Polars → `str.join`; note default delim differs: `-` vs `""`) | emitter | `expression_helpers.py:152` | `test_groupby_concat_uses_deprecated_str_concat:1004` (asserts deprecated form; TODO@:1054) | **closed 2026-09-12** (emits `str.join(',')`) |
 | D2 | Emitter emits deprecated `with_row_count` (Polars → `with_row_index`) | emitter | `transform_handlers.py:370` | `test_record_id_uses_deprecated_with_row_count:960` (TODO@:1002) | **passing, documents debt** |
@@ -257,7 +257,7 @@ FLOWFILE_DB_PATH=$PARITY_DB poetry run pytest \
 ### Phase 3.4 — X1: `unique(columns=[])` (executor fix — the flow is wrong)
 
 This is the **only** row where the emitter is correct and the *flow engine* is buggy. The unique node
-calls `FlowDataEngine.make_unique` (`flow_graph.py:2415` → `flow_data_engine.py:2686`). Its guard only
+calls `FlowDataEngine.make_unique` (`flow_graph/builders/transforms.py` → `flow_data_engine.py:2686`). Its guard only
 special-cases `columns is None`; an **empty list** `columns=[]` falls into the subset branch and emits
 `.unique([], keep=...)`, which Polars rejects ("at least one key is required in a group_by operation").
 Fix the **executor**: treat `columns in (None, [])` as all-columns → `.unique(keep=unique_input.strategy)`
@@ -437,7 +437,7 @@ commit `f6963c77`, branch `feature/claude-skills`). Re-verify volatile facts bef
 | Corpus dual-exporter parametrization (88 sites) | `grep -c 'parametrize("export_func"' flowfile_core/tests/flowfile/test_code_generator.py` |
 | Engine concat delimiter is hard-coded `,` (`string_concat`) | `sed -n '113,120p' flowfile_core/flowfile_core/schemas/transform_schema.py` |
 | Emitter emits agg names with no args (X2 mechanism) | `grep -n '_get_agg_function' -A4 flowfile_core/flowfile_core/flowfile/code_generator/transform_handlers.py` |
-| X1 executor fix site (`make_unique`, empty-list branch) | `grep -n 'def make_unique' flowfile_core/flowfile_core/flowfile/flow_data_engine/flow_data_engine.py; grep -n 'make_unique' flowfile_core/flowfile_core/flowfile/flow_graph.py` |
+| X1 executor fix site (`make_unique`, empty-list branch) | `grep -n 'def make_unique' flowfile_core/flowfile_core/flowfile/flow_data_engine/flow_data_engine.py; grep -n 'make_unique' flowfile_core/flowfile_core/flowfile/flow_graph/builders/transforms.py` |
 | The 3 xfail markers (edge-case) at lines 201/459/766 | `grep -n 'pytest.mark.xfail' flowfile_core/tests/flowfile/test_code_generator_edge_cases.py` |
 | `TODO(FlowFrame)` markers (grep for the live set) | `grep -rn 'TODO(FlowFrame)' flowfile_core/flowfile_core/flowfile/code_generator/` |
 | Deprecated emissions: `str.concat` / `with_row_count` | `grep -rn 'str.concat\|with_row_count' flowfile_core/flowfile_core/flowfile/code_generator/` |

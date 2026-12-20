@@ -123,7 +123,7 @@ This is maintainer-enforced, not aspirational — commit `81322109` ("Remove the
 | An **intentionally-NOT** invariant ("NOT a KDF — deliberate for 256-bit tokens, see CLAUDE.md") | Banner/header comment blocks |
 | A **gotcha** a future editor would otherwise rediscover the hard way | A history essay about how the code got this way |
 
-One short line, max. If you need more than one line to explain something, that's a signal the explanation belongs in the relevant `CLAUDE.md`'s Gotchas section (§6), not inline in the source.
+One short line, max. If you need more than one line to explain something, it belongs in a docstring or the relevant `CLAUDE.md`'s Gotchas section (§6), not inline in the source.
 
 **Two deliberate exceptions stay verbose — do not apply the trim-it doctrine to these:**
 
@@ -153,7 +153,9 @@ Every package file follows the same template — match it when adding or editing
 
 Style: dense, imperative, bold-lead the load-bearing rules, cite exact symbols and `file.py:line`, no fluff, no restating what's in the root file. The **Gotchas** section is where a non-obvious *why* that's too long for a source comment (§5) belongs — CLAUDE.md is the doc surface for exactly that content.
 
-**These files ARE actively maintained per feature** — this isn't a stale artifact. `git log -- '*/CLAUDE.md'` shows updates tied to real merges: RBAC (#502), explicit-only execution (#521), project git-tracking (#524), notebook environment (#538), object-storage-in-catalog (#555). When you land a feature that changes a package's contracts, patterns, or gotchas, update its CLAUDE.md in the same PR — that's the working norm here, not optional busywork.
+When you land a feature that changes a package's contracts, patterns, or gotchas, update its CLAUDE.md in the same PR.
+
+**Root `CLAUDE.md` loads in full in every session, so it stays small.** A bullet in its Subsystems section is what the subsystem is plus the rules that are easy to break, about 800 characters at most; the full text lives in `.claude/skills/flowfile-subsystem-contracts/<subsystem>.md` and package detail in the package's `CLAUDE.md`. When a feature changes a contract, update those, and touch the root bullet only when one of its rules changes. Check the size with `wc -m CLAUDE.md`: Claude Code warns once the instruction files it loads at start pass 150,000 characters.
 
 **What rots, and the fix:** exact literal counts and versions age out within weeks even with per-feature maintenance, because they require a *separate*, cross-cutting sweep that per-feature edits don't naturally trigger. When writing or editing a CLAUDE.md:
 
@@ -170,7 +172,6 @@ Gaps worth knowing so you don't assume something is documented when it isn't, an
 - **No PR template.** `.github/ISSUE_TEMPLATE/` holds node-request forms plus GitHub's unmodified default `bug_report.md` — it still asks for "Smartphone… Device: [e.g. iPhone6]," which makes no sense for a desktop/server ETL tool. `CONTRIBUTING.md`'s prose ("what changed, why, how you tested it; screenshots for UI changes") is the only PR-description guidance that exists.
 - **No `SECURITY.md`** at the repo root or in `.github/`. The private-vulnerability-reporting policy (GitHub's private "Report a vulnerability" form) is documented only inside `CONTRIBUTING.md`'s "Reporting security issues" section.
 - **`claude.yml` and `claude-pr-review.yml`** (interactive `@claude`-mention agent, and an automatic Claude code review posted on every non-draft PR) are real, tracked workflow files in `.github/workflows/` but are not mentioned in any docs page or in `CONTRIBUTING.md`'s workflow list — a first-time contributor gets an automated review with no explanation of where it came from.
-- ~~Flow-in-flow, project git-tracking, group-based sharing undocumented~~ — closed by the 2026-07 rebuild: `users/visual-editor/subflows.md`, `users/projects.md`, `users/deployment/sharing.md`, plus `users/deployment/cli.md` (headless runs), `users/connect/{index,kafka,apis}.md`, and `users/coming-from-excel.md` now exist and are in nav.
 
 If you're asked to fill one of these gaps, write it in register 2 (§4), put user-facing content under `users/` and internals under `for-developers/`, and don't forget the `nav:` entry (§3.3).
 
