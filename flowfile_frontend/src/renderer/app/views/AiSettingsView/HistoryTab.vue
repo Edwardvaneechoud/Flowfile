@@ -8,7 +8,7 @@
     </div>
     <div class="card">
       <div class="card-content">
-        <HistoryPanel @close="editorStore.isAiOpen = true" />
+        <HistoryPanel @close="editorStore.openAiDrawer()" />
       </div>
     </div>
   </div>

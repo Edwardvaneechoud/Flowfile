@@ -5,10 +5,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { listRecords, type AiVerdict, type RecordLine } from "../../api/ai.api";
 import { AssistantApi, type AskBody, type AssistantTask } from "../../api/assistant.api";
-import { useAiAgentStore } from "../../stores/ai-agent-store";
-import { ANSWER_GONE, useAiStore } from "../../stores/ai-store";
+import { ANSWER_GONE } from "../../stores/ai-store";
 import { GIVE_UP_MS, TAKING_LONG, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { failureLine } from "../../stores/assistant-requests";
+import { useAssistantBusy } from "./assistantBusy";
+import { deliverToAssistant } from "./assistantDelivery";
 import AnswerCardHost from "./AnswerCardHost.vue";
 import HistoryChange from "./HistoryChange.vue";
 import {
@@ -34,8 +35,6 @@ const emit = defineEmits<{
 const PAGE = 50;
 const POLL_MS = 1000;
 
-const aiStore = useAiStore();
-const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
 
 const lines = ref<RecordLine[] | null>(null);
@@ -78,19 +77,15 @@ const filters = computed(() => filtersShown(listed.value));
 const filter = computed(() => filterInForce(chosen.value, filters.value));
 const groups = computed(() => byDay(linesShown(listed.value, filter.value), new Date()));
 
-const busy = computed(
-  () =>
-    aiStore.isStreaming || agentStore.status === "running" || agentStore.status === "paused_drift",
-);
+const busy = useAssistantBusy();
 
 // The row opened in place of the list; the way back shows that row again.
 const opened = ref<RecordLine | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
 const taskLine = ref<string | null>(null);
-const task = computed<AssistantTask | null>(() =>
-  opened.value ? (askStore.tasks[opened.value.id] ?? null) : null,
-);
+// History keeps its own task: the ask store mirrors a popped-out assistant, replaced each turn.
+const task = ref<AssistantTask | null>(null);
 
 const taskEnded = (t: AssistantTask | undefined): boolean =>
   !!t && (t.status === "done" || t.status === "failed");
@@ -100,25 +95,28 @@ onBeforeUnmount(() => {
   reading += 1;
 });
 
-/** Reads an answer by id into the ask store, as a card in the chat reads it, until it ends. */
+/** Reads an answer by id, as a card in the chat reads it, until it ends. */
 const readTask = async (id: string): Promise<void> => {
   const mine = ++reading;
   taskLine.value = null;
+  task.value = askStore.tasks[id] ?? null;
   const startedAt = Date.now();
-  while (mine === reading && !taskEnded(askStore.tasks[id])) {
+  while (mine === reading && !taskEnded(task.value ?? undefined)) {
     if (Date.now() - startedAt > GIVE_UP_MS) {
       taskLine.value = TAKING_LONG;
       return;
     }
     try {
-      askStore.putTask(await AssistantApi.task(id));
+      const read = await AssistantApi.task(id);
+      if (mine !== reading) return;
+      task.value = read;
     } catch (err) {
       if (mine !== reading) return;
       const notFound = (err as { response?: { status?: number } })?.response?.status === 404;
       taskLine.value = notFound ? ANSWER_GONE : failureLine(err, "The answer could not be read.");
       return;
     }
-    if (!taskEnded(askStore.tasks[id])) await new Promise((r) => setTimeout(r, POLL_MS));
+    if (!taskEnded(task.value ?? undefined)) await new Promise((r) => setTimeout(r, POLL_MS));
   }
 };
 
@@ -132,6 +130,7 @@ const back = async (): Promise<void> => {
   const id = opened.value?.id;
   reading += 1;
   opened.value = null;
+  task.value = null;
   await nextTick();
   const row = listEl.value?.querySelector<HTMLElement>(`[data-row-id="${id}"]`);
   row?.scrollIntoView?.({ block: "center" });
@@ -149,19 +148,20 @@ const dropLine = (id: string): void => {
 
 // What a card does inside History stays there, except a new question, which goes to the chat.
 const cardChanged = (next: AssistantTask): void => {
+  task.value = next;
   askStore.putTask(next);
   setVerdict(next.id, next.verdict);
 };
 
 const cardForgot = (id: string): void => {
-  aiStore.forgetAsk(id);
+  void deliverToAssistant({ kind: "forgetAnswer", taskId: id });
   dropLine(id);
   void back();
 };
 
 const cardAsks = (body: AskBody, done?: (sent: boolean) => void): void => {
   emit("close");
-  void aiStore.askFromCard(body).then((sent) => done?.(sent));
+  void deliverToAssistant({ kind: "askFromCard", body }).then((sent) => done?.(sent));
 };
 
 const changeJudged = (verdict: AiVerdict | null, note: string | null): void => {
@@ -179,7 +179,7 @@ const continueInChat = (): void => {
   const id = opened.value?.id;
   if (!id) return;
   emit("close");
-  aiStore.showAnswer(id);
+  void deliverToAssistant({ kind: "showAnswer", taskId: id });
 };
 </script>
 

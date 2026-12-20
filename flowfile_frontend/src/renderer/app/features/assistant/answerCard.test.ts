@@ -31,8 +31,11 @@ vi.mock("../../stores/ai-settings-store", () => ({
 vi.mock("../../stores/ai-store", () => ({
   useAiStore: () => ({ pageContext: [] }),
 }));
-vi.mock("../../stores/flow-store", () => ({ useFlowStore: () => ({ setFlowId: vi.fn() }) }));
-vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("./host", async () => {
+  const { fakeAssistantHost } = await import("../../__fixtures__/assistantHost");
+  const { host } = fakeAssistantHost();
+  return { assistantHost: () => host };
+});
 const catalog = vi.hoisted(() => ({
   allTables: [] as object[],
   loadAllTables: vi.fn(),

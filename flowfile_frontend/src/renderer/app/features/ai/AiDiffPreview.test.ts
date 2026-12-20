@@ -6,12 +6,11 @@ import { ref } from "vue";
 import { mountIn, settle, text } from "../../__fixtures__/mount";
 import type { GraphDiffPayload, StagedAddition, StagedSchemaColumn } from "./aiDiffTypes";
 
-vi.mock("../../stores/flow-store", () => ({
-  useFlowStore: () => ({ flowId: 1, vueFlowInstance: null }),
-}));
-vi.mock("../../stores/node-store", () => ({
-  useNodeStore: () => ({ nodeDescriptions: {} }),
-}));
+vi.mock("../assistant/host", async () => {
+  const { fakeAssistantHost } = await import("../../__fixtures__/assistantHost");
+  const { host } = fakeAssistantHost({ flowId: 1 });
+  return { assistantHost: () => host };
+});
 vi.mock("../../composables/useNodes", () => ({
   fetchNodeTemplates: async () => [
     { item: "catalog_reader", name: "Read from Catalog", image: "catalog_reader.svg" },

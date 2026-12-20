@@ -10,19 +10,15 @@
 // indicator alongside the rendered markdown.
 
 import { computed } from "vue";
-import { useRouter } from "vue-router";
 
-import { useAiDashboardStore } from "../../stores/ai-dashboard-store";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAiStore, type ChatMessage } from "../../stores/ai-store";
 import { ASK_MAX_SOURCES, useAssistantAskStore } from "../../stores/assistant-ask-store";
 import type { AiVerdict } from "../../api/ai.api";
-import { MAX_AI_SOURCES, tableIdsQuery } from "../../views/DashboardsView/aiSourceScope";
-import {
-  flowPageLocation,
-  tablePageLocation,
-} from "../../views/CatalogView/semantic/semanticFormat";
+import { MAX_AI_SOURCES } from "../../views/DashboardsView/aiSourceScope";
 import AnswerCardHost from "../assistant/AnswerCardHost.vue";
+import { assistantHost } from "../assistant/host";
 import AiAvatar from "./AiAvatar.vue";
 import AiThinkingDots from "./AiThinkingDots.vue";
 import NodeDesignHost from "./nodeDesigner/NodeDesignHost.vue";
@@ -53,9 +49,10 @@ const emit = defineEmits<{
 
 const aiStore = useAiStore();
 const askStore = useAssistantAskStore();
-const aiDashboardStore = useAiDashboardStore();
-const nodeDesign = useAiNodeDesignerStore();
-const router = useRouter();
+const aiSettings = useAiSettingsStore();
+const host = assistantHost();
+// Node cards live where the Node Designer is; the AI window has none and makes no node store.
+const nodeDesign = host.buildsNodes ? useAiNodeDesignerStore() : null;
 
 const isAssistant = computed(() => props.message.role === "assistant");
 
@@ -73,7 +70,7 @@ const askState = computed(() => {
 
 // A node-building reply whose card is still in memory; without one it reads as a plain reply.
 const nodeCard = computed(() =>
-  props.message.nodeDesign ? (nodeDesign.cards[props.message.id] ?? null) : null,
+  props.message.nodeDesign ? (nodeDesign?.cards[props.message.id] ?? null) : null,
 );
 
 // Simple-build result: show an inline "Add to canvas" button while the diff is
@@ -143,33 +140,31 @@ const addTable = (table: CatalogTableRow): void => {
   askStore.addTable({ key: `picked:table:${table.id}`, id: table.id, label: table.name });
 };
 const openTable = (table: CatalogTableRow): void => {
-  void router.push(tablePageLocation(table.id));
+  void host.run({ type: "openCatalogTable", tableId: table.id });
 };
 // The registered flows a catalog reply named, each with Open.
 const flowRows = computed<CatalogFlowRow[]>(() =>
   settled.value ? catalogFlows(props.message.sent) : [],
 );
 const openCatalogFlow = (flow: CatalogFlowRow): void => {
-  void router.push(flowPageLocation(flow.id));
+  void host.run({ type: "openCatalogFlow", registrationId: flow.id });
 };
 
 // Under a reply to a message that asked for a dashboard, where the AI dashboard builder is offered.
 const canBuildDashboard = computed(
-  () => settled.value && props.message.dashboardReply === true && aiDashboardStore.available,
+  () => settled.value && props.message.dashboardReply === true && aiSettings.aiUsable,
 );
 // The builder opens on the row's tables, the reply's and the conversation's; the prompt goes in
 // memory (the drafted prompt from the reply when present, else the person's message).
 const buildDashboard = (): void => {
   const prompt = dashboardPrompt(props.message.content, aiStore.questionOf(props.message.id));
-  aiDashboardStore.handQuestion(prompt);
-  const tables = dashboardTables(
+  const tableIds = dashboardTables(
     props.message.sent,
     aiStore.chatSources.table_ids,
     MAX_AI_SOURCES,
     aiStore.tablesOf(props.message.id),
   );
-  const query = tables.length > 0 ? { ai: "1", tables: tableIdsQuery(tables) } : { ai: "1" };
-  void router.push({ name: "dashboard-new", query });
+  void host.run({ type: "buildDashboard", question: prompt, tableIds });
 };
 // The app's question whether to build a custom node, until it is answered.
 const canAnswerOffer = computed(
@@ -179,6 +174,8 @@ const canAnswerOffer = computed(
     !props.message.nodeOfferDone &&
     !props.answering,
 );
+// Building opens the Node Designer, so only the window that holds it offers that.
+const canBuildNode = computed(() => canAnswerOffer.value && host.buildsNodes);
 // The written answer follows the trail's end, so it is offered only while the question ends it.
 const canAnswerInChat = computed(() => canAnswerOffer.value && props.last === true);
 const buildNode = (): void => {
@@ -392,8 +389,9 @@ const timeTooltip = computed<string>(() => {
           <span>Build a dashboard with AI</span>
         </button>
       </div>
-      <div v-if="canAnswerOffer" class="ai-message__hand ai-message__hand--row">
+      <div v-if="canBuildNode || canAnswerInChat" class="ai-message__hand ai-message__hand--row">
         <button
+          v-if="canBuildNode"
           type="button"
           class="ai-message__hand-btn"
           title="Opens the Node Designer on a new node and builds it from your request"

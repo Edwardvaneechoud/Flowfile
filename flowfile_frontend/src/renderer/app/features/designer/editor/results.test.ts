@@ -8,9 +8,12 @@ const state = vi.hoisted(() => ({ run: null as unknown }));
 vi.mock("../../../stores/column-store", () => ({
   useNodeStore: () => ({ currentRunResult: state.run, flow_id: 1, nodeDescriptions: {} }),
 }));
-vi.mock("../../../stores/ai-store", () => ({ useAiStore: () => ({ isStreaming: false }) }));
+vi.mock("../../assistant/assistantBusy", () => ({ useAssistantBusy: () => ({ value: false }) }));
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => ({}) }));
 vi.mock("../../../stores/drawer-store", () => ({ useDrawerStore: () => ({}) }));
+vi.mock("../../assistant/assistantDelivery", () => ({
+  deliverToAssistant: vi.fn(async () => true),
+}));
 
 import { mount, type Mounted } from "../../../__fixtures__/mount";
 import Results from "./results.vue";

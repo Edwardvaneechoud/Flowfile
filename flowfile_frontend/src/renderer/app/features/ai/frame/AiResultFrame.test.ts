@@ -16,6 +16,11 @@ vi.mock("../../../components/ai/LocalModelSetupCard.vue", () => ({
   __esModule: true,
   default: { render: () => h("div", { "data-testid": "local-card" }) },
 }));
+vi.mock("../../assistant/host", async () => {
+  const { fakeAssistantHost } = await import("../../../__fixtures__/assistantHost");
+  const { host } = fakeAssistantHost();
+  return { assistantHost: () => host };
+});
 vi.mock("../../../views/AiSettingsView/localModelApi", () => ({
   LOCAL_PROVIDER_ID: "local",
   LOCAL_PROVIDER_LABEL: "On-device AI",

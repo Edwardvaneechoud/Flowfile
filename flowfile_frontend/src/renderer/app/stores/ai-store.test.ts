@@ -1,13 +1,7 @@
 import { setActivePinia, createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, reactive } from "vue";
-import {
-  createMemoryHistory,
-  createRouter,
-  routeLocationKey,
-  routerKey,
-  type RouteLocationNormalizedLoaded,
-} from "vue-router";
+import { nextTick, reactive, ref } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
 import type { AiProvider } from "../views/AiSettingsView/aiProviderTypes";
 
 const mockSymbols = vi.hoisted(() => {
@@ -258,6 +252,8 @@ import {
 } from "./ai-store";
 import { useAssistantAskStore } from "./assistant-ask-store";
 import { endSession } from "./sessionScoped";
+import { setAssistantHost, setAssistantRouter } from "../features/assistant/host";
+import { fakeAssistantHost } from "../__fixtures__/assistantHost";
 import type { AssistantTask } from "../api/assistant.api";
 import { chatTimeline } from "../features/ai/chatTimeline";
 import type { AgentEvent } from "./ai-agent-store";
@@ -322,6 +318,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  setAssistantRouter(null);
 });
 
 // The Designer's flow 1, as the dock sets it from the page.
@@ -1515,15 +1512,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("opens a new draft flow and starts the staged agent over the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const app = createApp({});
     const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1567,15 +1561,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("keeps the tables a draft was built from for the next request on that flow, and for no other flow", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const app = createApp({});
     const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1612,15 +1603,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("opens a new draft flow without prior tables or chat turns for a standalone build request", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const app = createApp({});
     const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1647,15 +1635,12 @@ describe("useAiStore - a data question asks the data", () => {
   });
 
   const onPage = (name: string) => {
-    const app = createApp({});
     const location = reactive({ fullPath: `/main/${name}`, name });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     return push;
   };
@@ -1728,15 +1713,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("opens a new draft flow carrying a preceding virtual-table card's table id on a follow-up build", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(42);
-    const app = createApp({});
     const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     const askStore = useAssistantAskStore();
@@ -1772,11 +1754,11 @@ describe("useAiStore - a data question asks the data", () => {
     mockSymbols.assistantAsk.mockResolvedValue({ id: "t1", status: "queued" });
     mockSymbols.assistantTask.mockImplementation(async (id: string) => answered(id));
     const push = vi.fn(async () => undefined);
-    const app = createApp({});
-    app.provide(routeLocationKey, { fullPath: "/main/designer", name: "designer" } as never);
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({
+      push,
+      currentRoute: ref({ fullPath: "/main/designer", name: "designer" }),
+    } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     // Flow 1 is open in the Designer, but its context chip was removed.
@@ -1839,11 +1821,11 @@ describe("useAiStore - a data question asks the data", () => {
     const refused = await guarded.push({ name: "designer" });
     expect(refused).toBeInstanceOf(Error);
     const push = vi.fn(async () => refused);
-    const app = createApp({});
-    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({
+      push,
+      currentRoute: ref({ fullPath: "/main/catalog", name: "catalog" }),
+    } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1887,11 +1869,11 @@ describe("useAiStore - a data question asks the data", () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockRejectedValue(new Error("disk full"));
     const push = vi.fn(async () => undefined);
-    const app = createApp({});
-    app.provide(routeLocationKey, { fullPath: "/main/catalog", name: "catalog" } as never);
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({
+      push,
+      currentRoute: ref({ fullPath: "/main/catalog", name: "catalog" }),
+    } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1909,15 +1891,12 @@ describe("useAiStore - a data question asks the data", () => {
   it("handToNewFlow opens a draft flow and starts the staged agent with the reply's tables in the same conversation", async () => {
     mockSymbols.desktop.on = true;
     mockSymbols.createFlow.mockResolvedValue(77);
-    const app = createApp({});
     const location = reactive({ fullPath: "/main/catalog", name: "catalog" });
-    app.provide(routeLocationKey, location as never);
     const push = vi.fn(async () => {
       location.name = "designer";
     });
-    app.provide(routerKey, { push } as never);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ push, currentRoute: ref(location) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -1978,10 +1957,8 @@ describe("useAiStore - a data question asks the data", () => {
 describe("useAiStore - added sources belong to the page", () => {
   it("clears the files and tables added by hand when the page changes", async () => {
     const where = reactive({ fullPath: "/main/catalog?tableId=7", name: "catalog" });
-    const app = createApp({});
-    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ currentRoute: ref(where) } as never);
     setActivePinia(pinia);
     useAiStore();
     const asks = useAssistantAskStore();
@@ -2608,10 +2585,8 @@ describe("useAiStore - Simple build in code mode", () => {
 describe("useAiStore - an agent run's ending outlives its events", () => {
   it("keeps the ending in the flow's trail and draws the run from it once its events are gone", () => {
     const where = reactive({ fullPath: "/main/designer", name: "designer" });
-    const app = createApp({});
-    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ currentRoute: ref(where) } as never);
     setActivePinia(pinia);
     const store = useAiStore();
     const sent = {
@@ -2672,10 +2647,8 @@ describe("useAiStore - an agent run's ending outlives its events", () => {
 describe("useAiStore - one conversation across pages, flow tabs, Save As and closed flows", () => {
   const withRouter = (initialName = "catalog", initialPath = "/main/catalog") => {
     const where = reactive({ fullPath: initialPath, name: initialName });
-    const app = createApp({});
-    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ currentRoute: ref(where) } as never);
     setActivePinia(pinia);
     const store = _withProvider();
     store.setPageContext([]);
@@ -3293,10 +3266,8 @@ describe("useAiStore - what the walk in the maintainer's flow found", () => {
   // the Designer's flow 1, whose trail keeps the run's ending
   const onDesigner = (): ReturnType<typeof useAiStore> => {
     const where = reactive({ fullPath: "/main/designer", name: "designer" });
-    const app = createApp({});
-    app.provide(routeLocationKey, where as unknown as RouteLocationNormalizedLoaded);
     const pinia = createPinia();
-    app.use(pinia);
+    setAssistantRouter({ currentRoute: ref(where) } as never);
     setActivePinia(pinia);
     return _withProvider();
   };
@@ -3863,6 +3834,32 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
         content: "I asked whether to build this as a custom node.",
       });
       expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+    });
+
+    it("answers a node request in writing where the window holds no Node Designer", async () => {
+      setAssistantHost(fakeAssistantHost().host);
+      try {
+        const store = _withProvider();
+        store.messages = [
+          { id: 1, createdAt: 1, role: "user", content: "a node that trims text" },
+          {
+            id: 2,
+            createdAt: 2,
+            role: "assistant",
+            content: "This sounds like a new custom node. Do you want to build it?",
+            nodeOffer: "a node that trims text",
+          },
+        ];
+        mockSymbols.routeMessage.mockResolvedValue(routed({ node: true }));
+        await store.sendMessage("yes");
+
+        expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(1);
+        expect(mockSymbols.streamChat).toHaveBeenCalledOnce();
+        expect(await store.buildNodeFromOffer(2)).toBe(false);
+        expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      } finally {
+        setAssistantHost(null);
+      }
     });
 
     it("builds on a typed yes right after the offer, with the offer's request", async () => {

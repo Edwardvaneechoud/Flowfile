@@ -58,7 +58,7 @@ import { isMultiSelectClick } from "./multiSelect";
 import { viewportStorageKey } from "./flowSessionState";
 import { useRevealNode } from "./useRevealNode";
 import NodeList from "./NodeList.vue";
-import { useAiStore } from "../../stores/ai-store";
+import { deliverToAssistant } from "../../features/assistant/assistantDelivery";
 import { useNodeStore } from "../../stores/column-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore, FLOW_ID_STORAGE_KEY } from "../../stores/flow-store";
@@ -134,7 +134,6 @@ const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
 const flowStore = useFlowStore();
 const drawerStore = useDrawerStore();
-const aiStore = useAiStore();
 const rawCustomNode = markRaw(CustomNode);
 const rawGroupNode = markRaw(GroupNode);
 const rawCommentNode = markRaw(CommentNode);
@@ -1028,7 +1027,11 @@ const handleContextMenuAction = async (actionData: ContextMenuAction) => {
     if (flowStore.flowId <= 0) return;
     const settings = await FlowApi.getFlowSettings(flowStore.flowId);
     const name = settings?.display_name?.trim() || settings?.name?.trim() || undefined;
-    await aiStore.generateDocumentation(flowStore.flowId, name);
+    await deliverToAssistant({
+      kind: "generateDocumentation",
+      flowId: flowStore.flowId,
+      flowName: name ?? null,
+    });
   } else if (actionId === "add-descriptions-all") {
     // Bulk variant of the per-node ✨ "Add description" action. Confirms
     // first since each node is a separate LLM call (cost + time scale
@@ -1058,23 +1061,18 @@ const handleContextMenuAction = async (actionData: ContextMenuAction) => {
     ElMessage.info(
       `Generating descriptions for ${nodeIds.length} node${nodeIds.length === 1 ? "" : "s"}…`,
     );
-    const { succeeded, failed, aborted } = await aiStore.runBulkAddDescriptions(
-      flowStore.flowId,
-      nodeIds,
-    );
-    if (aborted) {
-      ElMessage.warning(`Aborted. Updated ${succeeded} of ${nodeIds.length}.`);
-    } else if (failed === 0) {
-      ElMessage.success(`Updated ${succeeded} description${succeeded === 1 ? "" : "s"}.`);
-    } else {
-      ElMessage.warning(`Updated ${succeeded} of ${nodeIds.length} (${failed} failed).`);
-    }
+    await deliverToAssistant({ kind: "bulkDescriptions", flowId: flowStore.flowId, nodeIds });
   } else if (actionId === "ask-lineage") {
     // — whole-flow lineage Q&A.
     if (flowStore.flowId <= 0) return;
     const question = await promptLineageQuestion("this flow");
     if (!question) return;
-    await aiStore.askLineageQuestion(flowStore.flowId, question);
+    await deliverToAssistant({
+      kind: "lineageQuestion",
+      flowId: flowStore.flowId,
+      question,
+      focusNodeId: null,
+    });
   } else if (actionId === "ask-lineage-node") {
     // — focused lineage Q&A on a single node id.
     if (flowStore.flowId <= 0) return;
@@ -1082,7 +1080,12 @@ const handleContextMenuAction = async (actionData: ContextMenuAction) => {
     if (!Number.isFinite(focusNodeId)) return;
     const question = await promptLineageQuestion(`node ${focusNodeId}`);
     if (!question) return;
-    await aiStore.askLineageQuestion(flowStore.flowId, question, focusNodeId);
+    await deliverToAssistant({
+      kind: "lineageQuestion",
+      flowId: flowStore.flowId,
+      question,
+      focusNodeId,
+    });
   } else if (actionId === "group-selection") {
     await groupSelectedNodes();
   } else if (actionId === "add-comment") {

@@ -42,8 +42,32 @@ const on = async (subscription: Promise<() => void>): Promise<() => void> => {
   return off;
 };
 
-const post = (data: unknown, origin = window.location.origin) =>
-  window.dispatchEvent(new MessageEvent("message", { data, origin }));
+const post = (data: unknown, origin = window.location.origin, source: unknown = null) =>
+  window.dispatchEvent(
+    new MessageEvent("message", { data, origin, source: source as MessageEventSource | null }),
+  );
+
+// A BroadcastChannel stand-in: every instance of one name hears the others' posts.
+class FakeChannel {
+  static open: FakeChannel[] = [];
+  static posted: unknown[] = [];
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  closed = false;
+  constructor(public name: string) {
+    FakeChannel.open.push(this);
+  }
+  postMessage(data: unknown) {
+    FakeChannel.posted.push(data);
+    for (const other of FakeChannel.open) {
+      if (other !== this && !other.closed && other.name === this.name) {
+        other.onmessage?.(new MessageEvent("message", { data }));
+      }
+    }
+  }
+  close() {
+    this.closed = true;
+  }
+}
 
 describe("desktop pop-out windows (web mode)", () => {
   let openSpy: ReturnType<typeof vi.fn>;
@@ -52,11 +76,19 @@ describe("desktop pop-out windows (web mode)", () => {
     vi.useFakeTimers();
     openSpy = vi.fn();
     vi.stubGlobal("open", openSpy);
+    const items = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => void items.set(key, value),
+      removeItem: (key: string) => void items.delete(key),
+    });
   });
 
   afterEach(() => {
     for (const off of unlisteners.splice(0)) off();
     window.name = "";
+    FakeChannel.open = [];
+    FakeChannel.posted = [];
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -172,17 +204,19 @@ describe("desktop pop-out windows (web mode)", () => {
     expect(onReturned).toHaveBeenCalledOnce();
   });
 
-  it("a pop-out's return reaches its opener's listener and closes the pop-out", async () => {
+  it("a pop-out's return reaches its opener's listener, brings it forward and closes the pop-out", async () => {
     const desktop = await load();
     const postMessage = vi.fn();
+    const focus = vi.fn();
     const close = vi.fn();
-    vi.stubGlobal("opener", { postMessage });
+    vi.stubGlobal("opener", { postMessage, focus });
     vi.stubGlobal("close", close);
     const onReturned = vi.fn();
     await on(desktop.onPopoutWindowReturned(onReturned));
 
     await desktop.returnPopoutToDesigner("logs", 7);
     expect(postMessage).toHaveBeenCalledWith(expect.any(Object), window.location.origin);
+    expect(focus).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
 
     post(postMessage.mock.calls[0][0]);
@@ -315,24 +349,29 @@ describe("desktop pop-out windows (web mode)", () => {
     expect(handle.postMessage).toHaveBeenCalledOnce();
   });
 
-  it("a window hears well-formed messages from its origin until it stops listening", async () => {
+  it("a window hears well-formed messages from its opener on its origin until it stops listening", async () => {
     const desktop = await load();
+    const opener = fakeHandle();
+    vi.stubGlobal("opener", opener);
     const onMessage = vi.fn();
     const off = await desktop.onPopoutMessage(onMessage);
     const wire = { type: "flowfile:popout-message", kind: "table", flowId: 4, message: selection };
+    const fromOpener = (data: unknown) => post(data, window.location.origin, opener);
 
-    post(wire, "https://elsewhere.example");
-    post({ ...wire, type: "flowfile:popout" });
-    post({ ...wire, kind: "settings" });
-    post({ ...wire, message: { ...selection, previewNodeId: "2" } });
-    post({ ...wire, message: undefined });
+    post(wire, "https://elsewhere.example", opener);
+    post(wire);
+    post(wire, window.location.origin, fakeHandle());
+    fromOpener({ ...wire, type: "flowfile:popout" });
+    fromOpener({ ...wire, kind: "settings" });
+    fromOpener({ ...wire, message: { ...selection, previewNodeId: "2" } });
+    fromOpener({ ...wire, message: undefined });
     expect(onMessage).not.toHaveBeenCalled();
 
-    post(wire);
+    fromOpener(wire);
     expect(onMessage).toHaveBeenCalledExactlyOnceWith(selection);
 
     off();
-    post(wire);
+    fromOpener(wire);
     expect(onMessage).toHaveBeenCalledOnce();
   });
 
@@ -370,5 +409,200 @@ describe("desktop pop-out windows (web mode)", () => {
     post(postMessage.mock.calls[0][0]);
     expect(onRekeyed).toHaveBeenCalledExactlyOnceWith({ kind: "notebook", from: 4, to: 9 });
     expect(await desktop.listPopoutWindows()).toEqual([{ kind: "notebook", flowId: 9 }]);
+  });
+
+  it("opens each kind at its size, and the assistant at the size it remembers", async () => {
+    const desktop = await load();
+    openSpy.mockImplementation(() => fakeHandle());
+
+    await desktop.openPopoutWindow("notebook", 4, web("#/notebook?flow=4", "flowfile-notebook-4"));
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "",
+      "flowfile-notebook-4",
+      "popup=yes,width=1100,height=800",
+    );
+
+    await desktop.openPopoutWindow("ai", 0, web("#/popout/ai", "flowfile-ai"));
+    expect(openSpy).toHaveBeenLastCalledWith("", "flowfile-ai", "popup=yes,width=440,height=760");
+    expect(await desktop.listPopoutWindows()).toEqual([
+      { kind: "notebook", flowId: 4 },
+      { kind: "ai", flowId: 0 },
+    ]);
+
+    await desktop.closePopoutWindow("ai", 0);
+    localStorage.setItem(
+      "flowfile.popout.geometry.v1.ai",
+      JSON.stringify({ width: 500, height: 900, x: 5, y: 6 }),
+    );
+    await desktop.openPopoutWindow("ai", 0, web("#/popout/ai", "flowfile-ai"));
+    expect(openSpy).toHaveBeenLastCalledWith("", "flowfile-ai", "popup=yes,width=500,height=900");
+  });
+
+  it("posts the designer's assistant message to the one assistant window", async () => {
+    const desktop = await load();
+    const handle = fakeHandle();
+    openSpy.mockReturnValue(handle);
+    const message = { type: "assistant" as const, body: { question: "why" } };
+
+    await desktop.openPopoutWindow("ai", 0, web("#/popout/ai", "flowfile-ai"));
+    await desktop.postToPopoutWindow("ai", 0, message);
+    expect(handle.postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "flowfile:popout-message", kind: "ai", flowId: 0, message },
+      window.location.origin,
+    );
+
+    const onMessage = vi.fn();
+    const opener = fakeHandle();
+    vi.stubGlobal("opener", opener);
+    const off = await desktop.onPopoutMessage(onMessage);
+    const wire = { type: "flowfile:popout-message", kind: "ai", flowId: 0, message };
+    const fromOpener = (data: unknown) => post(data, window.location.origin, opener);
+    fromOpener({ ...wire, flowId: 4 });
+    fromOpener({ ...wire, message: { type: "assistant", body: [] } });
+    expect(onMessage).not.toHaveBeenCalled();
+    fromOpener(wire);
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith(message);
+    off();
+  });
+
+  it("refuses a ready report or return for a flow id its kind cannot have", async () => {
+    const desktop = await load();
+    const onReturned = vi.fn();
+    await on(desktop.onPopoutWindowReturned(onReturned));
+
+    post({ type: "flowfile:popout", event: "returned", kind: "notebook", flowId: 0 });
+    post({ type: "flowfile:popout", event: "returned", kind: "notebook", flowId: -2 });
+    post({ type: "flowfile:popout", event: "returned", kind: "ai", flowId: 4 });
+    expect(onReturned).not.toHaveBeenCalled();
+    post({ type: "flowfile:popout", event: "returned", kind: "ai", flowId: 0 });
+    expect(onReturned).toHaveBeenCalledExactlyOnceWith({ kind: "ai", flowId: 0 });
+  });
+
+  it("a pop-out's command reaches the designer only from a window it holds, on this origin", async () => {
+    const desktop = await load();
+    const handle = fakeHandle();
+    openSpy.mockReturnValue(handle);
+    const onCommand = vi.fn();
+    const unlisten = await on(desktop.onPopoutCommand(onCommand));
+    await desktop.openPopoutWindow("ai", 0, web("#/popout/ai", "flowfile-ai"));
+    const wire = { type: "flowfile:popout-command", message: { type: "open-flow", flowId: 3 } };
+
+    post(wire, window.location.origin, null);
+    post(wire, window.location.origin, fakeHandle());
+    post(wire, "https://elsewhere.example", handle);
+    post({ ...wire, message: { type: 3 } }, window.location.origin, handle);
+    post({ ...wire, message: "open-flow" }, window.location.origin, handle);
+    post({ ...wire, type: "flowfile:popout" }, window.location.origin, handle);
+    expect(onCommand).not.toHaveBeenCalled();
+
+    post(wire, window.location.origin, handle);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith({
+      ref: { kind: "ai", flowId: 0 },
+      message: { type: "open-flow", flowId: 3 },
+    });
+
+    unlisten();
+    post(wire, window.location.origin, handle);
+    expect(onCommand).toHaveBeenCalledOnce();
+  });
+
+  it("a pop-out posts its command to its opener and asks it forward", async () => {
+    const desktop = await load();
+    const postMessage = vi.fn();
+    const focus = vi.fn();
+    vi.stubGlobal("opener", { postMessage, focus });
+
+    await desktop.postToMainWindow({ type: "open-flow", flowId: 3 });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith(
+      { type: "flowfile:popout-command", message: { type: "open-flow", flowId: 3 } },
+      window.location.origin,
+    );
+    expect(focus).not.toHaveBeenCalled();
+
+    await desktop.postToMainWindow({ type: "show" }, { focus: true });
+    expect(focus).toHaveBeenCalledOnce();
+    await expect(
+      desktop.postToMainWindow({ type: 3 } as unknown as { type: string }),
+    ).rejects.toThrow();
+  });
+
+  it("after a reload the designer adopts the windows that answer its announcement, for a while", async () => {
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+    const desktop = await load();
+    const onAdopted = vi.fn();
+    const onReady = vi.fn();
+    const onClosed = vi.fn();
+    await on(desktop.onPopoutWindowAdopted(onAdopted));
+    await on(desktop.onPopoutWindowReady(onReady));
+    await on(desktop.onPopoutWindowClosed(onClosed));
+    const assistant = fakeHandle(`${window.location.origin}/#/popout/ai`);
+    const ready = { type: "flowfile:popout", event: "ready", kind: "ai", flowId: 0 };
+
+    post(ready, window.location.origin, assistant);
+    expect(onAdopted).not.toHaveBeenCalled();
+
+    desktop.announceToPopoutWindows();
+    expect(FakeChannel.posted).toEqual([{ type: "flowfile:main-ready" }]);
+    post(ready, "https://elsewhere.example", assistant);
+    post(ready, window.location.origin, null);
+    expect(onAdopted).not.toHaveBeenCalled();
+
+    post(ready, window.location.origin, assistant);
+    expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ kind: "ai", flowId: 0 });
+    expect(onReady).toHaveBeenCalledExactlyOnceWith({ kind: "ai", flowId: 0 });
+    expect(await desktop.listPopoutWindows()).toEqual([{ kind: "ai", flowId: 0 }]);
+
+    post({ ...ready, kind: "table", flowId: 4 }, window.location.origin, assistant);
+    expect(onAdopted).toHaveBeenCalledOnce();
+
+    vi.advanceTimersByTime(5001);
+    post({ ...ready, kind: "table", flowId: 4 }, window.location.origin, fakeHandle());
+    expect(onAdopted).toHaveBeenCalledOnce();
+
+    assistant.closed = true;
+    vi.advanceTimersByTime(1000);
+    expect(onClosed).toHaveBeenCalledExactlyOnceWith({ kind: "ai", flowId: 0 });
+  });
+
+  it("a pop-out hears the designer's announcement until it stops listening", async () => {
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+    const desktop = await load();
+    const heard = vi.fn();
+    const off = await desktop.onMainWindowAnnounced(heard);
+
+    desktop.announceToPopoutWindows();
+    expect(heard).toHaveBeenCalledOnce();
+    off();
+    desktop.announceToPopoutWindows();
+    expect(heard).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the assistant window's size current while it is resized, and nothing for other kinds", async () => {
+    const desktop = await load();
+    vi.stubGlobal("innerWidth", 520);
+    vi.stubGlobal("innerHeight", 880);
+
+    const stopNotebook = desktop.trackPopoutGeometry("notebook");
+    const stop = desktop.trackPopoutGeometry("ai");
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(100);
+    expect(localStorage.getItem("flowfile.popout.geometry.v1.ai")).toBeNull();
+    vi.advanceTimersByTime(400);
+    expect(JSON.parse(localStorage.getItem("flowfile.popout.geometry.v1.ai")!)).toEqual({
+      width: 520,
+      height: 880,
+    });
+    expect(localStorage.getItem("flowfile.popout.geometry.v1.notebook")).toBeNull();
+
+    vi.stubGlobal("innerWidth", 600);
+    window.dispatchEvent(new Event("resize"));
+    stop();
+    expect(JSON.parse(localStorage.getItem("flowfile.popout.geometry.v1.ai")!).width).toBe(600);
+
+    vi.stubGlobal("innerWidth", 700);
+    window.dispatchEvent(new Event("resize"));
+    vi.advanceTimersByTime(1000);
+    expect(JSON.parse(localStorage.getItem("flowfile.popout.geometry.v1.ai")!).width).toBe(600);
+    stopNotebook();
   });
 });

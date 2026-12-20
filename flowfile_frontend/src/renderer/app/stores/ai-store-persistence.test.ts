@@ -17,8 +17,10 @@ import {
   highestPersistedMessageId,
   loadPersistedAiSettings,
   loadPersistedAiState,
+  parseChat,
   persistAiSettings,
   persistAiState,
+  serializeChat,
 } from "./ai-store-persistence";
 import type { PersistedAiSettings } from "./ai-store-persistence";
 import type { ChatMessage } from "./ai-store";
@@ -895,5 +897,123 @@ describe("AI settings bucket", () => {
       throw new Error("QuotaExceededError");
     };
     expect(() => persistAiSettings(sampleSettings(), storage)).not.toThrow();
+  });
+});
+
+describe("one serializer for storage and the handoff", () => {
+  const rich = (): ChatMessage[] => [
+    { id: 1, createdAt: 10, role: "user", content: "Build it" },
+    {
+      id: 2,
+      createdAt: 11,
+      role: "assistant",
+      content: "Done",
+      pending: true,
+      error: null,
+      buildDiffId: "d1",
+      buildOpCount: 2,
+      buildAdded: false,
+      buildCode: "x = 1",
+      buildCodeLine: null,
+      buildFlowId: 4,
+      typedReply: true,
+      replyTarget: { sourceKey: "k", flowId: 4, nodes: [1], tables: [2] },
+      nodeDesign: true,
+      recordId: "r1",
+    },
+    { id: 3, createdAt: 12, role: "assistant", content: "", askTaskId: "t1", recordId: "r2" },
+  ];
+
+  it("writes exactly the stored format of earlier builds", () => {
+    const storage = makeStorage();
+    persistAiState({ messages: rich(), agentModeAccepted: true }, storage);
+    expect(storage.getItem(DEFAULT_KEY)).toBe(
+      '{"messages":[' +
+        '{"id":1,"createdAt":10,"role":"user","content":"Build it"},' +
+        '{"id":2,"createdAt":11,"role":"assistant","content":"Done","pending":true,"error":null,' +
+        '"buildDiffId":"d1","buildOpCount":2,"buildAdded":false,"buildCode":"x = 1",' +
+        '"buildCodeLine":null,"buildFlowId":4,"recordId":"r1"},' +
+        '{"id":3,"createdAt":12,"role":"assistant","content":"","pending":false,"error":null,' +
+        '"askTaskId":"t1"}' +
+        '],"agentModeAccepted":true}',
+    );
+    expect(JSON.stringify(serializeChat({ messages: rich(), agentModeAccepted: true }))).toBe(
+      storage.getItem(DEFAULT_KEY),
+    );
+  });
+
+  it("reads a blob an earlier build wrote as it always did", () => {
+    const storage = makeStorage();
+    persistAiState({ messages: rich(), agentModeAccepted: true }, storage);
+    const loaded = loadPersistedAiState(storage);
+    expect(loaded.agentModeAccepted).toBe(true);
+    expect(loaded.messages).toEqual([
+      { id: 1, createdAt: 10, role: "user", content: "Build it", pending: false, error: null },
+      {
+        id: 2,
+        createdAt: 11,
+        role: "assistant",
+        content: "Done",
+        pending: false,
+        error: null,
+        recordId: "r1",
+      },
+      {
+        id: 3,
+        createdAt: 12,
+        role: "assistant",
+        content: "",
+        pending: false,
+        error: null,
+        askTaskId: "t1",
+      },
+    ]);
+  });
+
+  it("carries a reply's session fields and the live state in the live variant", () => {
+    const state = {
+      messages: rich(),
+      agentModeAccepted: false,
+      mode: "chat" as const,
+      agentSources: { flowId: 4, tables: [7] },
+      lastInteractionKind: "agent" as const,
+      promotionBanner: { reason: "r", message: "m", variant: "Staged", since: 5, sessionId: "s" },
+      withdrawals: [{ from: 1, to: 2 }],
+    };
+    const wire = JSON.parse(JSON.stringify(serializeChat(state, "live")));
+    const read = parseChat(wire, { variant: "live", strict: true });
+    expect(read?.messages[1]).toEqual({ ...rich()[1], pending: false });
+    expect(read).toMatchObject({
+      mode: "chat",
+      agentSources: { flowId: 4, tables: [7] },
+      lastInteractionKind: "agent",
+      promotionBanner: state.promotionBanner,
+      withdrawals: [{ from: 1, to: 2 }],
+    });
+    expect(parseChat(wire)?.messages[1]).not.toHaveProperty("typedReply");
+    expect(parseChat(wire)?.messages[1]).not.toHaveProperty("nodeDesign");
+  });
+
+  it("refuses a malformed value whole when strict, and drops only the bad part when not", () => {
+    const good = JSON.parse(
+      JSON.stringify(serializeChat({ messages: rich(), agentModeAccepted: null }, "live")),
+    );
+    const bad = [
+      null,
+      [],
+      {},
+      { ...good, messages: "x" },
+      { ...good, messages: [...good.messages, { id: 9, role: "robot", content: "" }] },
+      { ...good, messages: [...good.messages, { ...good.messages[0] }] },
+      { ...good, mode: "shout" },
+      { ...good, agentSources: { flowId: -1, tables: [] } },
+      { ...good, promotionBanner: { reason: "r" } },
+      { ...good, withdrawals: [{ from: "a" }] },
+      { ...good, agentModeAccepted: "yes" },
+    ];
+    for (const value of bad) expect(parseChat(value, { variant: "live", strict: true })).toBeNull();
+    expect(parseChat(good, { variant: "live", strict: true })).not.toBeNull();
+    const lenient = parseChat({ messages: [...good.messages, { id: 9, role: "robot" }] });
+    expect(lenient?.messages).toHaveLength(3);
   });
 });

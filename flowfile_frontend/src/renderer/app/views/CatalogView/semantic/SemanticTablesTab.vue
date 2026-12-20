@@ -16,8 +16,8 @@
       v-for="table in model.tables"
       :id="`semantic-table-${table.table_id}`"
       :key="table.table_id"
-      class="box table-card"
       :ref="observeCard"
+      class="box table-card"
       :data-table-id="table.table_id"
       :class="{ focused: focusedId === table.table_id }"
     >

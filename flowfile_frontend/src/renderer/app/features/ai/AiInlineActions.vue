@@ -16,10 +16,11 @@
 
 import { computed } from "vue";
 
-import { useAiStore } from "../../stores/ai-store";
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useFlowStore } from "../../stores/flow-store";
 import type { InlineActionType } from "../../api/ai.api";
+import { useAssistantBusy } from "../assistant/assistantBusy";
+import { deliverToAssistant } from "../assistant/assistantDelivery";
 import AiNotSetUp from "./frame/AiNotSetUp.vue";
 
 const props = defineProps<{
@@ -34,7 +35,6 @@ const emit = defineEmits<{
   (e: "picked"): void;
 }>();
 
-const aiStore = useAiStore();
 const aiSettings = useAiSettingsStore();
 const flowStore = useFlowStore();
 
@@ -99,7 +99,7 @@ const visibleActions = computed<ActionItem[]>(() =>
   }),
 );
 
-const isBusy = computed(() => aiStore.isStreaming);
+const isBusy = useAssistantBusy();
 const usable = computed(() => aiSettings.aiUsable);
 
 const disabledReason = computed<string | null>(() =>
@@ -109,7 +109,13 @@ const disabledReason = computed<string | null>(() =>
 const handlePick = async (action: InlineActionType): Promise<void> => {
   if (!usable.value || disabledReason.value !== null) return;
   emit("picked");
-  await aiStore.runInlineAction(props.flowId, props.nodeId, action, props.nodeName);
+  await deliverToAssistant({
+    kind: "inlineAction",
+    flowId: props.flowId,
+    nodeId: props.nodeId,
+    action,
+    nodeName: props.nodeName ?? null,
+  });
 };
 </script>
 

@@ -4,9 +4,12 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow, WindowEvent};
 
 use crate::popout::{self, PopoutRef, Registration};
+use crate::popout_geometry::{self, GeometryRequest, Monitor, Rect};
 use crate::state::AppState;
 
 const POPOUT_DESTROY_DELAY: Duration = Duration::from_millis(500);
+/// Focus moving between two of the app's windows reports a blur first; wait it out before deciding.
+const APP_BLUR_DELAY: Duration = Duration::from_millis(150);
 
 /// Hide the loading window and reveal the main window. Idempotent.
 pub fn show_main(app: &AppHandle) {
@@ -29,17 +32,15 @@ pub fn show_error(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("services-status", payload);
 }
 
-/// Open a flow's pop-out window of one kind, or focus it when it is already open. It loads the same
-/// renderer as the main window, with the same ports injected, on the route the renderer passes as
-/// `hash` (`#/notebook?flow=4`): the shell knows neither kinds nor routes. The window gets the next
-/// `popout-<kind>-<seq>` label and a registry entry; `capabilities/popout.json` grants every
-/// `popout-*` window a reduced permission set.
+/// Open (or focus) a flow's `popout-<kind>-<seq>` window on the renderer's `hash` route, sized by
+/// `geometry`; a remembered place no monitor shows is dropped and the OS places the window.
 pub fn open_popout_window(
     app: &AppHandle,
     kind: &str,
     flow_id: i64,
     hash: &str,
     title: &str,
+    geometry: &GeometryRequest,
 ) -> Result<(), String> {
     popout::validate_kind(kind)?;
     if !hash.starts_with("#/") {
@@ -71,12 +72,27 @@ pub fn open_popout_window(
         Registration::New(label) => label,
     };
     let ports = *state.ports.lock();
-    let built = crate::build_app_window(app, &label, &format!("index.html{hash}"), ports)
+    let geometry = popout_geometry::sanitize(geometry);
+    // It opens from the active app, so a window that stays above the app starts on top.
+    let on_top = popout::stays_above_app(kind);
+    let mut builder = crate::build_app_window(app, &label, &format!("index.html{hash}"), ports)
         .title(title)
-        .inner_size(1100.0, 800.0)
-        .min_inner_size(720.0, 500.0)
-        .visible(true)
-        .build();
+        .inner_size(geometry.width, geometry.height)
+        .min_inner_size(geometry.min_width, geometry.min_height)
+        .always_on_top(on_top)
+        .visible(true);
+    if let Some((x, y)) = geometry.position {
+        let window = Rect {
+            x,
+            y,
+            width: geometry.width,
+            height: geometry.height,
+        };
+        if popout_geometry::may_restore(window, &monitors(app), cfg!(target_os = "macos")) {
+            builder = builder.position(x, y);
+        }
+    }
+    let built = builder.build();
     let window = match built {
         Ok(window) => window,
         Err(err) => {
@@ -84,7 +100,11 @@ pub fn open_popout_window(
             return Err(err.to_string());
         }
     };
-    state.popouts.lock().mark_built(&label);
+    {
+        let mut popouts = state.popouts.lock();
+        popouts.mark_built(&label);
+        popouts.mark_applied(&label, on_top);
+    }
 
     // Every close lands here: the window's close button, Return, Bring back and `main` closing.
     let handle = app.clone();
@@ -99,6 +119,27 @@ pub fn open_popout_window(
         _ => {}
     });
     Ok(())
+}
+
+/// Every monitor's work area in logical pixels, with its scale factor.
+fn monitors(app: &AppHandle) -> Vec<Monitor> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|monitor| {
+            let scale = monitor.scale_factor().max(f64::EPSILON);
+            let area = monitor.work_area();
+            Monitor {
+                area: Rect {
+                    x: f64::from(area.position.x) / scale,
+                    y: f64::from(area.position.y) / scale,
+                    width: f64::from(area.size.width) / scale,
+                    height: f64::from(area.size.height) / scale,
+                },
+                scale,
+            }
+        })
+        .collect()
 }
 
 /// Hide a closing pop-out at once and destroy it a moment later. Destroying a WKWebView that still
@@ -206,8 +247,12 @@ pub fn post_to_popout_window(
         .lock()
         .find(kind, flow_id)
         .ok_or_else(|| format!("no {kind} window hosts flow {flow_id}"))?;
-    app.emit_to(EventTarget::webview_window(label), "popout-message", message)
-        .map_err(|e| e.to_string())
+    app.emit_to(
+        EventTarget::webview_window(label),
+        "popout-message",
+        message,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// The calling pop-out listens now, so `main` answers with what the window should show (a message
@@ -226,6 +271,87 @@ pub fn popout_window_ready(app: &AppHandle, label: &str) -> Result<(), String> {
         ready,
     )
     .map_err(|e| e.to_string())
+}
+
+/// What the calling pop-out hosts, by its label; an unregistered window (`main`) is refused.
+fn calling_popout(app: &AppHandle, label: &str) -> Result<PopoutRef, String> {
+    app.state::<Arc<AppState>>()
+        .popouts
+        .lock()
+        .get(label)
+        .cloned()
+        .ok_or_else(|| format!("window '{label}' is not a pop-out window"))
+}
+
+/// Whether one of the app's windows has the focus.
+fn app_is_active(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false))
+}
+
+/// Give each pop-out the always-on-top value `popout::floats` asks for now, where it changed.
+fn apply_floating(app: &AppHandle, app_active: bool) {
+    let state = app.state::<Arc<AppState>>();
+    let changes = state.popouts.lock().float_changes(app_active);
+    for (label, on_top) in changes {
+        if let Some(window) = app.get_webview_window(&label) {
+            // Wayland may refuse; recorded anyway so focus churn does not retry it.
+            if let Err(err) = window.set_always_on_top(on_top) {
+                log::debug!("{}: set_always_on_top({}) failed: {}", label, on_top, err);
+            }
+        }
+        state.popouts.lock().mark_applied(&label, on_top);
+    }
+}
+
+/// One of the app's windows gained or lost the focus; a loss is rechecked after `APP_BLUR_DELAY`.
+pub fn app_focus_changed(app: &AppHandle, focused: bool) {
+    if focused {
+        apply_floating(app, true);
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(APP_BLUR_DELAY).await;
+        let app_active = app_is_active(&app);
+        apply_floating(&app, app_active);
+    });
+}
+
+/// Send the calling pop-out's message to `main` as `popout-command`; with `focus`, raise `main`
+/// and give the focus back to a window that stays above the app. Needs a string `type`.
+pub fn post_to_main_window(
+    app: &AppHandle,
+    label: &str,
+    message: serde_json::Value,
+    focus: bool,
+) -> Result<(), String> {
+    let from = calling_popout(app, label)?;
+    if !message
+        .get("type")
+        .is_some_and(serde_json::Value::is_string)
+    {
+        return Err("a message to the designer is an object with a string 'type'".into());
+    }
+    app.emit_to(
+        EventTarget::webview_window("main"),
+        "popout-command",
+        serde_json::json!({ "ref": from, "message": message }),
+    )
+    .map_err(|e| e.to_string())?;
+    if focus {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.set_focus();
+        }
+        if popout::stays_above_app(&from.kind) {
+            if let Some(window) = app.get_webview_window(label) {
+                let _ = window.set_focus();
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The pop-out windows open right now, by kind then flow id.

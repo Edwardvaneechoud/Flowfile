@@ -1,10 +1,7 @@
 <script setup lang="ts">
 // Under a judged answer: what it can keep, the form that keeps a fact or a metric, or why nothing.
 import { computed, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import { CatalogApi } from "../../api/catalog.api";
-import { useSemanticModelStore } from "../../stores/semantic-model-store";
-import { semanticModelLocation } from "../../views/CatalogView/semantic/semanticFormat";
 import {
   METRIC_NAME_MAX,
   keepMeasureLine,
@@ -12,10 +9,10 @@ import {
   measureWhat,
   type AnswerKnowledgeState,
 } from "./answerKnowledge";
+import { assistantHost } from "./host";
 
 const props = defineProps<{ k: AnswerKnowledgeState }>();
-const router = useRouter();
-const semanticStore = useSemanticModelStore();
+const host = assistantHost();
 
 // The form opens below the card's footer, so a press brings it into view.
 const opened = ref<HTMLElement | null>(null);
@@ -40,10 +37,7 @@ const openModel = async (tableId: number, focus: boolean): Promise<void> => {
     openError.value = "The semantic model could not be opened.";
     return;
   }
-  semanticStore.focusTableId = focus ? tableId : null;
-  // An open panel does not reload on the same location, and its model predates the save.
-  if (semanticStore.namespaceId === namespaceId) void semanticStore.load(namespaceId);
-  void router.push(semanticModelLocation(namespaceId));
+  void host.run({ type: "openSemanticModel", namespaceId, focusTableId: focus ? tableId : null });
 };
 
 // No link opens the panel on its Metrics tab, so a metric opens the model itself.

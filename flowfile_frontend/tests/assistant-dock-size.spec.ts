@@ -83,14 +83,15 @@ test.describe("Assistant panel size and place", () => {
     await expect(dock).toHaveAttribute("data-placement", "right");
     expect(Math.round((await box(dock)).width)).toBe(720);
 
-    // Float: a window over the page, which gets its full width back.
-    await page.getByRole("button", { name: "Float", exact: true }).click();
+    // Float, from the header's menu: a window over the page, which gets its full width back.
+    await dock.getByTestId("assistant-dock-more").click();
+    await page.getByTestId("assistant-dock-float").click();
     await expect(dock).toHaveAttribute("data-placement", "floating");
     await expect.poll(async () => Math.round((await box(pageArea)).width)).toBe(Math.round(room));
     const lifted = await box(dock);
 
-    // Moved by its header, clear of the page edges, so it stays floating.
-    await drag(page, page.getByTestId("assistant-dock-header"), -200, 60, { x: 120 });
+    // Moved by its header's title, clear of the page edges, so it stays floating.
+    await drag(page, page.getByTestId("assistant-dock-header"), -200, 60, { x: 60 });
     await expect(dock).toHaveAttribute("data-placement", "floating");
     const moved = await box(dock);
     expect(Math.round(moved.x - lifted.x)).toBe(-200);
@@ -108,8 +109,10 @@ test.describe("Assistant panel size and place", () => {
     expect(await box(dock)).toEqual(moved);
     await shoot(page, "3-floating");
 
-    // The same button docks it again, on the side it sits on, at the width it had there.
-    await page.getByRole("button", { name: "Dock", exact: true }).click();
+    // The same menu item docks it again, on the side it sits on, at the width it had there.
+    await dock.getByTestId("assistant-dock-more").click();
+    await expect(page.getByTestId("assistant-dock-float")).toHaveText("Dock");
+    await page.getByTestId("assistant-dock-float").click();
     await expect(dock).toHaveAttribute("data-placement", "right");
     await expect.poll(async () => Math.round((await box(dock)).width)).toBe(720);
 

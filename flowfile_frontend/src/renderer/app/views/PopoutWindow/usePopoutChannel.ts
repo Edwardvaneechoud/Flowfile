@@ -1,11 +1,10 @@
 /**
- * A pop-out window's side of the designer's message channel: listen first, then report ready, since
- * a message sent before the listener exists is lost on both platforms; the designer answers with the
- * state the window should show. Reported again when the flow id changes (a Save As).
+ * A pop-out's side of the designer channel: listen first, then report ready, since earlier messages
+ * are lost. Reports again on a flow id change and, on the web, when a reloaded designer announces.
  */
 import { onMounted, onUnmounted, watch, type Ref } from "vue";
 import { desktop } from "../../../lib/desktop";
-import type { PopoutKind, PopoutMessage } from "../../../lib/popoutWindow";
+import { isPopoutFlowId, type PopoutKind, type PopoutMessage } from "../../../lib/popoutWindow";
 
 export function usePopoutChannel(options: {
   kind: PopoutKind;
@@ -13,10 +12,11 @@ export function usePopoutChannel(options: {
   onMessage: (message: PopoutMessage) => void;
 }): void {
   let unlisten: (() => void) | null = null;
+  let unlistenMain: (() => void) | null = null;
   let unmounted = false;
 
   const report = (flowId: number) => {
-    if (flowId <= 0) return;
+    if (!isPopoutFlowId(options.kind, flowId)) return;
     void desktop
       .reportPopoutReady(options.kind, flowId)
       .catch((error) => console.warn("[popout] ready not reported to the designer:", error));
@@ -30,6 +30,9 @@ export function usePopoutChannel(options: {
     }
     unlisten = off;
     report(options.flowId.value);
+    const offMain = await desktop.onMainWindowAnnounced(() => report(options.flowId.value));
+    if (unmounted) offMain();
+    else unlistenMain = offMain;
   });
 
   watch(options.flowId, (flowId) => {
@@ -40,5 +43,7 @@ export function usePopoutChannel(options: {
     unmounted = true;
     unlisten?.();
     unlisten = null;
+    unlistenMain?.();
+    unlistenMain = null;
   });
 }

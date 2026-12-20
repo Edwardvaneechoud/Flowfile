@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The one notice for "AI is not set up" (or turned off), with the way to Settings, AI and the on-device offer.
 import { computed, defineAsyncComponent } from "vue";
-import { useRouter } from "vue-router";
+import { assistantHost } from "../../assistant/host";
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import { AI_OFF_TEXT, NOT_SET_UP_TEXT } from "./aiError";
 
@@ -19,14 +19,13 @@ const LocalModelSetupCard = defineAsyncComponent(
 );
 
 const settings = useAiSettingsStore();
-const router = useRouter();
 
 const offerLocal = computed(
   () => !settings.aiDisabled && (props.localAvailable === true || settings.canSetupLocal),
 );
 
 const openSettings = (): void => {
-  void router?.push({ name: "ai", query: { tab: "providers" } });
+  void assistantHost().run({ type: "openAiSettings", tab: "providers" });
 };
 
 const onInstalled = (): void => {

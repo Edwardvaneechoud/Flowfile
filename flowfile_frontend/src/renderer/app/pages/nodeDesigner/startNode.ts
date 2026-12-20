@@ -1,6 +1,7 @@
 // Opens the Node Designer on a new node, from the chat's offer or the Custom Nodes page.
 import { ElMessageBox } from "element-plus";
 import { isNavigationFailure, NavigationFailureType } from "vue-router";
+import { FLOWLESS_FLOW_ID } from "../../../lib/popoutWindow";
 import router from "../../router";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore } from "../../stores/ai-store";
@@ -9,6 +10,13 @@ import { useNodeDesignerStore } from "../../stores/node-designer-store";
 
 export const UNSAVED_NODE_TEXT =
   "The Node Designer holds a node with unsaved work. Starting a new node discards that work.";
+
+export const DOCK_TO_BUILD_TEXT =
+  "The assistant is in its own window, which cannot build nodes. Dock it back to build with AI.";
+
+/** Whether the assistant is in its own window, whose chat builds no custom nodes. */
+export const assistantInOwnWindow = (): boolean =>
+  useEditorStore().isPoppedOut("ai", FLOWLESS_FLOW_ID);
 
 /** Whether a navigation reached the page: a push to the page already on screen counts too. */
 async function reached(name: string): Promise<boolean> {

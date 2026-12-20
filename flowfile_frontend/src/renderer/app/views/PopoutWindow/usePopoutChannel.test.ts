@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const h = vi.hoisted(() => ({
   log: [] as string[],
   off: vi.fn(),
-  desktop: { onPopoutMessage: vi.fn(), reportPopoutReady: vi.fn() },
+  offMain: vi.fn(),
+  desktop: { onPopoutMessage: vi.fn(), reportPopoutReady: vi.fn(), onMainWindowAnnounced: vi.fn() },
 }));
 
 vi.mock("../../../lib/desktop", () => ({ desktop: h.desktop }));
 
+import type { PopoutKind } from "../../../lib/popoutWindow";
 import { usePopoutChannel } from "./usePopoutChannel";
 
 const settle = async () => {
@@ -20,12 +22,13 @@ const settle = async () => {
 describe("usePopoutChannel", () => {
   let app: App | null = null;
   let handler: ((message: unknown) => void) | null = null;
+  let announced: (() => void) | null = null;
 
-  const mount = (flowId: Ref<number>, onMessage = vi.fn()) => {
+  const mount = (flowId: Ref<number>, onMessage = vi.fn(), kind: PopoutKind = "table") => {
     app = createApp(
       defineComponent({
         setup() {
-          usePopoutChannel({ kind: "table", flowId, onMessage });
+          usePopoutChannel({ kind, flowId, onMessage });
           return () => null;
         },
       }),
@@ -45,6 +48,11 @@ describe("usePopoutChannel", () => {
     });
     h.desktop.reportPopoutReady.mockImplementation(async (_kind, flowId) => {
       h.log.push(`ready:${flowId}`);
+    });
+    announced = null;
+    h.desktop.onMainWindowAnnounced.mockImplementation(async (fn) => {
+      announced = fn;
+      return h.offMain;
     });
   });
 
@@ -79,11 +87,34 @@ describe("usePopoutChannel", () => {
     expect(h.log).toEqual(["listen"]);
   });
 
+  it("reports nothing for a flowless kind with a flow, and ready for its own id 0", async () => {
+    mount(ref(4), vi.fn(), "ai");
+    await settle();
+    expect(h.log).toEqual(["listen"]);
+    app!.unmount();
+    app = null;
+
+    h.log.length = 0;
+    mount(ref(0), vi.fn(), "ai");
+    await settle();
+    expect(h.log).toEqual(["listen", "ready:0"]);
+    expect(h.desktop.reportPopoutReady).toHaveBeenLastCalledWith("ai", 0);
+  });
+
+  it("reports again when the designer page announces itself", async () => {
+    mount(ref(4));
+    await settle();
+    expect(announced).not.toBeNull();
+    announced!();
+    expect(h.log).toEqual(["listen", "ready:4", "ready:4"]);
+  });
+
   it("stops listening when the window's view goes", async () => {
     mount(ref(4));
     await settle();
     app!.unmount();
     app = null;
     expect(h.off).toHaveBeenCalledOnce();
+    expect(h.offMain).toHaveBeenCalledOnce();
   });
 });

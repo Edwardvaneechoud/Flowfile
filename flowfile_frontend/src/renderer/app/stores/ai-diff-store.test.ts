@@ -48,7 +48,8 @@ vi.mock("../services/aiDiffClient", () => ({
 // `requestReload()` after a successful accept, and the test asserts
 // that call.
 const mockRequestReload = vi.fn();
-const mockFlowStore = { flowId: undefined as number | undefined };
+// The flow the samples stage on (42) is the one open.
+const mockFlowStore = { flowId: 42 };
 vi.mock("./flow-store", () => ({
   useFlowStore: () => ({
     get flowId() {
@@ -57,6 +58,10 @@ vi.mock("./flow-store", () => ({
     requestReload: mockRequestReload,
   }),
 }));
+
+// The assistant host's other stores, which these tests do not reach.
+vi.mock("./node-store", () => ({ useNodeStore: () => ({}) }));
+vi.mock("./flow-sync-store", () => ({ useFlowSyncStore: () => ({ rekeyedTo: null }) }));
 
 // `diff-store.reject()` coordinates with the agent store after a
 // successful backend reject. Mock the agent store so tests can drive
@@ -344,7 +349,7 @@ describe("ai-diff-store — accept", () => {
       expect(mockAccept).toHaveBeenCalledWith("diff-off", { flow_id: 42 }, expect.any(AbortSignal));
       expect(mockRequestReload).not.toHaveBeenCalled();
     } finally {
-      mockFlowStore.flowId = undefined;
+      mockFlowStore.flowId = 42;
     }
   });
 

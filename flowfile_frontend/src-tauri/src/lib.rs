@@ -4,6 +4,7 @@ mod env;
 mod menu;
 mod oauth;
 mod popout;
+mod popout_geometry;
 mod sidecar;
 mod state;
 mod webview2_drop;
@@ -67,6 +68,7 @@ pub fn run() {
             commands::rekey_popout_window,
             commands::popout_window_ready,
             commands::post_to_popout_window,
+            commands::post_to_main_window,
         ])
         .menu(menu::build)
         .on_menu_event(|app, event| menu::on_menu_event(app, event.id().as_ref()))
@@ -139,6 +141,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(focused) = event {
+                window::app_focus_changed(window.app_handle(), *focused);
+            }
             // TODO(D): startup-phase exit race. If the user quits (closing this
             // window or the loading window → RunEvent::ExitRequested below) while
             // the setup task is still inside start_services, shutdown can run

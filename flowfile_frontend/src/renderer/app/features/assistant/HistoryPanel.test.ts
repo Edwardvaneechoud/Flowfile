@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 // A row opens inside History and leaves the chat as it was: its messages, its stored trail and what a
 // later turn sends. Continue in the chat puts that one card in the chat as its last message.
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { fakeAssistantHost } from "../../__fixtures__/assistantHost";
 import { mountIn, settle, text } from "../../__fixtures__/mount";
 import type { RecordLine } from "../../api/ai.api";
 import type { AssistantTask } from "../../api/assistant.api";
@@ -25,13 +26,8 @@ const api = vi.hoisted(() => ({
   readRecord: vi.fn(),
   task: vi.fn(),
   getAllFlows: vi.fn(),
-  push: vi.fn(async () => undefined),
 }));
 
-vi.mock("vue-router", async (original) => ({
-  ...(await original<typeof import("vue-router")>()),
-  useRouter: () => ({ push: api.push }),
-}));
 vi.mock("../../api/flow.api", () => ({
   FlowApi: { getAllFlows: api.getAllFlows },
 }));
@@ -61,6 +57,8 @@ vi.mock("./AnswerCardHost.vue", async () => {
 
 import HistoryPanel from "./HistoryPanel.vue";
 import { useAiStore } from "../../stores/ai-store";
+import { useAssistantAskStore } from "../../stores/assistant-ask-store";
+import { setAssistantHost } from "./host";
 
 const line = (over: Partial<RecordLine>): RecordLine => ({
   id: "t1",
@@ -85,6 +83,28 @@ const line = (over: Partial<RecordLine>): RecordLine => ({
 const flushed = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("History", () => {
+  it("keeps an opened answer when the chat's ask store is replaced (a popped-out assistant's turn)", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    api.listRecords.mockResolvedValue({ records: [line({})], more: false });
+    api.task.mockResolvedValue({
+      id: "t1",
+      kind: "ask",
+      status: "done",
+      outcome: "answer",
+      question: "Which city sold the most?",
+      tables: [],
+      verdict: null,
+    } as unknown as AssistantTask);
+    const el = await mountIn(HistoryPanel, { pinia });
+    el.querySelector<HTMLButtonElement>('[data-testid="history-row"]')?.click();
+    await settle();
+    expect(text(el.querySelector('[data-testid="answer-card"]'))).toBe("Which city sold the most?");
+    useAssistantAskStore().importState({ tasks: {}, forgotten: [], files: [], pickedTables: [] });
+    await settle();
+    expect(text(el.querySelector('[data-testid="answer-card"]'))).toBe("Which city sold the most?");
+  });
+
   it("opens a row inside itself, leaving the chat as it was, and Continue in the chat adds that one card", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -146,7 +166,9 @@ describe("History", () => {
   it("offers Go to the flow when a flow change's flow is open, and says it is no longer open otherwise", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
-    api.push.mockReset();
+    const { host, commands } = fakeAssistantHost();
+    setAssistantHost(host);
+    onTestFinished(() => setAssistantHost(null));
     api.listRecords.mockResolvedValue({
       records: [
         line({ id: "r2", kind: "agent", outcome: "proposed", op_count: 1, flow_name: "Sales" }),
@@ -187,7 +209,7 @@ describe("History", () => {
     expect(openEl.querySelector('[data-testid="history-flow-closed"]')).toBeNull();
     goBtn?.click();
     await settle();
-    expect(api.push).toHaveBeenCalledWith({ name: "designer" });
+    expect(commands).toEqual([{ type: "openFlow", flowId: 42 }]);
 
     // Case 2: the flow is no longer open in core.
     api.readRecord.mockResolvedValueOnce(detail);

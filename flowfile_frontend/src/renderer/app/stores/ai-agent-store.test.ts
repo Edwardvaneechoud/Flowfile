@@ -96,6 +96,9 @@ vi.mock("./editor-store", () => ({
   }),
 }));
 
+// The assistant host's other stores, which these tests do not reach.
+vi.mock("./node-store", () => ({ useNodeStore: () => ({}) }));
+vi.mock("./flow-sync-store", () => ({ useFlowSyncStore: () => ({ rekeyedTo: null }) }));
 vi.mock("./ai-settings-store", () => ({
   useAiSettingsStore: () => mockSymbols.aiSettings,
 }));

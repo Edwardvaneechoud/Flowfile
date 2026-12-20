@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const messageWarning = vi.hoisted(() => vi.fn());
 const messageInfo = vi.hoisted(() => vi.fn());
 vi.mock("element-plus", () => ({ ElMessage: { warning: messageWarning, info: messageInfo } }));
+const focusPopoutWindow = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("../../lib/desktop", () => ({ desktop: { focusPopoutWindow } }));
 
 import { useEditorStore } from "./editor-store";
 
@@ -363,5 +365,48 @@ describe("pop-out window state", () => {
     expect(store.isPoppedOut("logs", 4)).toBe(false);
     store.clearPoppedOut("notebook", 4);
     expect(store.isPoppedOut("table", 4)).toBe(true);
+  });
+});
+
+describe("the assistant dock while the assistant has its own window", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    focusPopoutWindow.mockClear();
+  });
+
+  it("opens and toggles the dock while the assistant is docked", () => {
+    const store = useEditorStore();
+    store.openAiDrawer();
+    expect(store.isAiOpen).toBe(true);
+    store.toggleAiDrawer();
+    expect(store.isAiOpen).toBe(false);
+    expect(focusPopoutWindow).not.toHaveBeenCalled();
+  });
+
+  it("closes the dock when the assistant pops out", () => {
+    const store = useEditorStore();
+    store.openAiDrawer();
+    store.markPoppedOut("ai", 0);
+    expect(store.isAiOpen).toBe(false);
+  });
+
+  it("focuses the AI window instead of opening the dock, from every way in", () => {
+    const store = useEditorStore();
+    store.markPoppedOut("ai", 0);
+    store.openAiDrawer();
+    store.toggleAiDrawer();
+    store.toggleAiDrawer();
+    expect(store.isAiOpen).toBe(false);
+    expect(focusPopoutWindow).toHaveBeenCalledTimes(3);
+    expect(focusPopoutWindow).toHaveBeenCalledWith("ai", 0);
+  });
+
+  it("opens the dock again once the window came back", () => {
+    const store = useEditorStore();
+    store.markPoppedOut("ai", 0);
+    store.clearPoppedOut("ai", 0);
+    store.openAiDrawer();
+    expect(store.isAiOpen).toBe(true);
+    expect(focusPopoutWindow).not.toHaveBeenCalled();
   });
 });

@@ -70,11 +70,13 @@
         :class="{ 'is-on': chatBuilds }"
         data-testid="designer-build-ai"
         aria-label="Build with AI"
-        :disabled="store.codeOnly"
+        :disabled="store.codeOnly || aiOut"
         :title="
           store.codeOnly
             ? 'Build with AI edits nodes the visual designer can open'
-            : 'Open the assistant: describe the node or a change, and review it before it is applied'
+            : aiOut
+              ? DOCK_TO_BUILD_TEXT
+              : 'Open the assistant: describe the node or a change, and review it before it is applied'
         "
         @click="nodeDesign.showChip()"
       >
@@ -134,6 +136,7 @@ import { useAiStore } from "@/stores/ai-store";
 import { useEditorStore } from "@/stores/editor-store";
 import HelpButton from "./HelpButton.vue";
 import { useDryRunTest } from "../composables/useDryRunTest";
+import { assistantInOwnWindow, DOCK_TO_BUILD_TEXT } from "../startNode";
 
 defineProps<{ isDirty: boolean; saving: boolean; settingsActive?: boolean }>();
 const store = useNodeDesignerStore();
@@ -160,6 +163,7 @@ const editorStore = useEditorStore();
 const chatBuilds = computed(
   () => editorStore.isAiOpen && aiStore.pageContext.some((c) => c.kind === "customNode"),
 );
+const aiOut = computed(assistantInOwnWindow);
 
 const emit = defineEmits<{
   (
