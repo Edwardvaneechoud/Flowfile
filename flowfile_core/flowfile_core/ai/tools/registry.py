@@ -26,6 +26,7 @@ and dispatches accordingly.
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from typing import Any, Final, Literal, get_args, get_origin
 
@@ -54,6 +55,8 @@ from flowfile_core.schemas.schemas import (
     NODE_TYPE_TO_SETTINGS_CLASS,
     get_settings_class_for_node_type,
 )
+
+logger = logging.getLogger(__name__)
 
 MCP_TOOL_NAMESPACE: Final[str] = "flowfile"
 JSON_SCHEMA_DIALECT: Final[str] = "https://json-schema.org/draft/2020-12/schema"
@@ -397,6 +400,9 @@ def _compose_user_instructions(node_type: str) -> str:
 def _iter_node_types() -> list[str]:
     """Return every node-type registered, including UDFs from the custom store.
 
+    A custom node whose type cannot form a tool name (a hyphen, as in ``text_to_tf-idf_vector``) is left out with a
+    warning, so one such node cannot take every AI place down with it.
+
     The custom-node store is imported lazily so this module stays
     importable in isolation (mirrors the lazy-litellm contract — no
     eager side-effect imports).
@@ -411,9 +417,14 @@ def _iter_node_types() -> list[str]:
     from flowfile_core.configs.node_store import CUSTOM_NODE_STORE
 
     for node_type in CUSTOM_NODE_STORE:
-        if node_type not in seen:
-            seen.add(node_type)
-            types.append(node_type)
+        if node_type in seen:
+            continue
+        seen.add(node_type)
+        if not _MCP_NAME_RE.match(f"{MCP_TOOL_NAMESPACE}.graph.add_{node_type}"):
+            # The tool name is the node type everywhere downstream, so it cannot be rewritten: leave the node out.
+            logger.warning("Custom node %r is not a valid tool name; left out of the AI tool catalog", node_type)
+            continue
+        types.append(node_type)
     return types
 
 
