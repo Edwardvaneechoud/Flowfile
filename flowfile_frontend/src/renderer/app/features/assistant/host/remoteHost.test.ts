@@ -5,7 +5,12 @@ import { watch } from "vue";
 import type { PopoutCommand } from "../../../../lib/popoutWindow";
 import { aiWindowMessage, type ContextPatch } from "./bridge";
 import { emptyAssistantContext } from "./emptyContext";
-import { COMMAND_PLACE, COMMAND_TIMEOUT_MS, createRemoteAssistantHost } from "./remoteHost";
+import {
+  COMMAND_PLACE,
+  COMMAND_TIMEOUT_MS,
+  createRemoteAssistantHost,
+  START_NEW_TIMEOUT_MS,
+} from "./remoteHost";
 import type { AssistantCommand, AssistantContext } from "./types";
 
 let posts: { message: PopoutCommand; focus: boolean }[];
@@ -145,6 +150,21 @@ describe("the remote host's draft", () => {
     vi.advanceTimersByTime(COMMAND_TIMEOUT_MS * 20);
     draft("c1", "kept");
     await expect(started).resolves.toBe("kept");
+  });
+
+  it("gives up on a new node the app window never answers", async () => {
+    const started = remote.host.nodeDraft.startNew();
+    const failed = expect(started).rejects.toThrow("The app window did not answer.");
+    vi.advanceTimersByTime(START_NEW_TIMEOUT_MS);
+    await failed;
+  });
+
+  it("refuses what still waits when the app window says it lost track of this window", async () => {
+    const started = remote.host.nodeDraft.startNew();
+    const reloaded = remote.host.run({ type: "reloadFlow", flowId: 3 });
+    remote.receive(aiWindowMessage({ kind: "hello" }));
+    await expect(started).rejects.toThrow("The app window restarted.");
+    await expect(reloaded).rejects.toThrow("The app window restarted.");
   });
 
   it("refuses a call still waiting when the window closes", async () => {

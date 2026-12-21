@@ -261,6 +261,44 @@ describe("a proposal", () => {
     expect(ai.pending).toBeNull();
   });
 
+  it("is recorded as applied when it was discarded while the draft took it", async () => {
+    seed();
+    const designer = useNodeDesignerStore();
+    proposing(withOutputColumn);
+    const ai = useAiNodeDesignerStore();
+    await ai.send("Add an output column.");
+    const entryId = ai.pending!.entryId;
+
+    const applying = ai.apply(entryId);
+    ai.discard(entryId);
+    expect(await applying).toBe(true);
+
+    expect(designer.designerState.sections[0].components).toHaveLength(2);
+    expect(ai.cards[entryId]).toMatchObject({ applied: true, discarded: false });
+    expect(ai.lastApplied?.entryId).toBe(entryId);
+    expect(ai.undoCurrent()).toBe(true);
+    expect(mocks.chat.messages.find((m) => m.id === entryId)!.wireContent).toMatch(/applied/);
+  });
+
+  it("drops its cards on reset and leaves the draft as it is", async () => {
+    seed();
+    const designer = useNodeDesignerStore();
+    proposing(withOutputColumn);
+    const ai = useAiNodeDesignerStore();
+    await ai.send("Add an output column.");
+    const entryId = ai.pending!.entryId;
+    await ai.apply(entryId);
+    ai.hand("another request");
+
+    ai.reset();
+
+    expect(Object.keys(ai.cards)).toEqual([]);
+    expect(ai.pending).toBeNull();
+    expect(ai.lastApplied).toBeNull();
+    expect(ai.handed).toBeNull();
+    expect(designer.designerState.sections[0].components).toHaveLength(2);
+  });
+
   it("is not applied over an edit made after it came", async () => {
     seed();
     proposing(withOutputColumn);

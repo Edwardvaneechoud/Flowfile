@@ -18,6 +18,8 @@ import { isNodeDraftResult, type NodeDraftCall } from "./nodeDraftWire";
 import type { AssistantCommandType, AssistantContext, AssistantHost, FlowRekey } from "./types";
 
 export const COMMAND_TIMEOUT_MS = 10_000;
+/** How long the app window may wait on the person's answer about unsaved work before a new node. */
+export const START_NEW_TIMEOUT_MS = 10 * 60_000;
 
 /** `app`: in main, brought forward; `background`: in main, left as is; `here`: in the AI window. */
 export const COMMAND_PLACE: Record<AssistantCommandType, "app" | "background" | "here"> = {
@@ -91,7 +93,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     {
       resolve: (answer: unknown) => void;
       reject: (error: Error) => void;
-      timer: ReturnType<typeof setTimeout> | null;
+      timer: ReturnType<typeof setTimeout>;
     }
   >();
 
@@ -100,7 +102,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     const entry = waiting.get(id);
     if (!entry) return null;
     waiting.delete(id);
-    if (entry.timer) clearTimeout(entry.timer);
+    clearTimeout(entry.timer);
     return entry;
   };
 
@@ -127,7 +129,13 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     handoff: ({ state }) => events?.handoff(state),
     entry: ({ entry }) => events?.entry(entry),
     settings: () => events?.settings(),
-    hello: () => options.reportReady?.(),
+    hello: () => {
+      // It lost track of this window (a reload), so what was asked of it will never be answered.
+      for (const id of [...waiting.keys()]) {
+        settled(id)?.reject(new Error("The app window restarted."));
+      }
+      options.reportReady?.();
+    },
     rekeyed: (move) => {
       rekeyMirror(move);
       for (const listener of [...rekeyListeners]) listener({ from: move.from, to: move.to });
@@ -146,22 +154,18 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     if (read) (HANDLERS[read.kind] as (message: ToAiWindow) => void)(read);
   };
 
-  /** Posts the message `make` builds around a new id and settles with the answer for that id;
-   * `limitMs` null waits as long as it takes (the app window asks the person something first). */
+  /** Posts the message `make` builds around a new id and settles with the answer for that id. */
   const awaitAnswer = (
     make: (id: string) => PopoutCommand,
     focus: boolean,
-    limitMs: number | null = timeoutMs,
+    limitMs: number = timeoutMs,
   ): Promise<unknown> => {
     const id = newId();
     return new Promise<unknown>((resolve, reject) => {
-      const timer =
-        limitMs === null
-          ? null
-          : setTimeout(() => {
-              waiting.delete(id);
-              reject(new Error("The app window did not answer."));
-            }, limitMs);
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        reject(new Error("The app window did not answer."));
+      }, limitMs);
       waiting.set(id, { resolve, reject, timer });
       options.post(make(id), { focus }).catch((error) => {
         if (!settled(id)) return;
@@ -175,7 +179,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
   /** One call on the main window's draft, its answer checked against what that call can answer. */
   const draftCall = async <T>(
     call: NodeDraftCall,
-    { focus = false, limitMs = timeoutMs }: { focus?: boolean; limitMs?: number | null } = {},
+    { focus = false, limitMs = timeoutMs }: { focus?: boolean; limitMs?: number } = {},
   ): Promise<T> => {
     const answer = await awaitAnswer((id) => draftCallMessage(id, call), focus, limitMs);
     if (!isNodeDraftResult(call.op, answer)) {
@@ -205,7 +209,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
       undo: (entryId) => draftCall({ op: "undo", entryId }),
       forget: () => draftCall<null>({ op: "forget" }).then(() => undefined),
       // The app window comes forward: it may ask about unsaved work before it answers.
-      startNew: () => draftCall({ op: "startNew" }, { focus: true, limitMs: null }),
+      startNew: () => draftCall({ op: "startNew" }, { focus: true, limitMs: START_NEW_TIMEOUT_MS }),
       copy: (fileName, name) =>
         draftCall<null>({ op: "copy", fileName, name }).then(() => undefined),
     },

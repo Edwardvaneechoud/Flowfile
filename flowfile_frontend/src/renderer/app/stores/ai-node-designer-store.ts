@@ -170,16 +170,22 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
     { flush: "sync" },
   );
 
-  // A cleared chat drops every card and what they held.
+  /** Drops every card and what they held: the conversation they belonged to is cleared, or is
+   * another window's now. The draft itself is left as it is. */
+  function reset() {
+    cancel();
+    for (const id of Object.keys(cards)) delete cards[Number(id)];
+    pending.value = null;
+    lastApplied.value = null;
+    decisions.value = [];
+    offerMatches.value = true;
+    handed.value = null;
+  }
+
   watch(
     () => chat().chatCleared,
     () => {
-      cancel();
-      for (const id of Object.keys(cards)) delete cards[Number(id)];
-      pending.value = null;
-      lastApplied.value = null;
-      decisions.value = [];
-      offerMatches.value = true;
+      reset();
       // Only a chat that built on the draft left something there to drop.
       if (asked) void host.nodeDraft.forget().catch(() => undefined);
       asked = false;
@@ -462,18 +468,26 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
       sentJson: p.sentJson,
       review: review ? { controls: review.controls, lines: review.process_lines } : null,
     });
-    // Discarded, or its draft gone, while the window that holds the draft answered.
-    if (pending.value !== p) return written;
-    pending.value = null;
+    // Discarded, superseded or its draft gone while the window that holds the draft answered.
+    const moved = pending.value !== p;
+    if (!moved) pending.value = null;
     if (!written) {
-      card.stale = true;
-      markProposal(entryId, "not_applied");
+      if (!moved) {
+        card.stale = true;
+        markProposal(entryId, "not_applied");
+      }
       return false;
     }
-    lastApplied.value = { entryId, summary: p.summary };
-    decisions.value = [...decisions.value, `Applied: ${p.summary}`].slice(-MAX_DECISIONS);
+    // The draft holds the change whatever happened to the card meanwhile, so the card says so.
     card.applied = true;
+    card.discarded = false;
+    card.superseded = false;
     markProposal(entryId, "applied");
+    // Undo and the decisions belong to the draft on screen; a card of a draft gone gets neither.
+    if (liveCard(entryId)) {
+      lastApplied.value = { entryId, summary: p.summary };
+      decisions.value = [...decisions.value, `Applied: ${p.summary}`].slice(-MAX_DECISIONS);
+    }
     return true;
   }
 
@@ -522,6 +536,7 @@ export const useAiNodeDesignerStore = defineStore("ai-node-designer", () => {
     hand,
     take,
     showChip,
+    reset,
     startBuild,
     send,
     cancel,
