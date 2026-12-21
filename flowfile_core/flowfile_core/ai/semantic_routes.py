@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from flowfile_core.ai.call import AiNotSetUp, resolve
@@ -43,11 +43,20 @@ def resolve_semantic_provider(db: Any, user_id: int, name: str | None, model: st
     return resolve(db, user_id, provider=name or LOCAL_PROVIDER_ID, model=model, surface="semantic")
 
 
-async def _with_service(user: Any, work: Callable[[Any], Any]) -> Any:
-    """``work(service)`` in a thread, on a session of its own; its errors answer as the semantic router's do."""
+async def _with_service(user: Any, work: Callable[[Any], Any], namespace_id: int) -> Any:
+    """``work(service)`` in a thread, on a session of its own, with the service the semantic router takes for
+    ``namespace_id``; its errors answer as the semantic router's do."""
     from flowfile_core.ai.semantic_ask_service import on_service
 
-    return await asyncio.to_thread(on_service, user, work)
+    return await asyncio.to_thread(on_service, user, work, namespace_id)
+
+
+def _here_only(namespace_id: int) -> None:
+    """Draft and Suggest store what they find, which a remote catalog's schema does not take from here yet: 422."""
+    from flowfile_core.catalog.semantic import remote
+
+    if remote.is_remote_schema(namespace_id):
+        raise HTTPException(status_code=422, detail=remote.NOT_FOR_A_REMOTE_SCHEMA)
 
 
 async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
@@ -129,16 +138,18 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
         service.namespace(body.namespace_id, writable=True)
         return provider
 
+    _here_only(body.namespace_id)
+
     def prepare(service: Any) -> Any:
         sugg, model_tables, problem = service.suggest_candidates(body.namespace_id, body.table_ids)
         table_ids = body.table_ids or sorted(model_tables)
-        return sugg, problem, table_ids, read_withheld(service.db, table_ids)
+        return sugg, problem, table_ids, read_withheld(service.db, table_ids, service.user_id)
 
-    provider = await _with_service(user, resolve)
+    provider = await _with_service(user, resolve, body.namespace_id)
     model = getattr(provider, "model", None)
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
-        sugg, problem, table_ids, withheld = await _with_service(user, prepare)
+        sugg, problem, table_ids, withheld = await _with_service(user, prepare, body.namespace_id)
         share_values = may_send_values(body.send_values, provider) and sugg.stats_available
         asked = {"namespace_id": body.namespace_id, "table_ids": body.table_ids}
         held = await asyncio.to_thread(begin_record, user.id, "semantic_draft", asked, provider, _model_label(provider))
@@ -161,7 +172,9 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             run.step = "Storing the proposals"
             words, source = words_for_store(outcomes), _source(provider, model)
             stored = await _with_service(
-                user, lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source)
+                user,
+                lambda service: service.store_suggestions(body.namespace_id, sugg, words=words, ai_source=source),
+                body.namespace_id,
             )
         except Exception as exc:
             await asyncio.to_thread(fail_record, held, exc)
@@ -236,7 +249,7 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         provider = resolve_semantic_provider(service.db, user.id, body.provider, body.model)
         return provider, Menu(service, body.namespace_id, body.question)
 
-    provider, menu = await _with_service(user, prepare)
+    provider, menu = await _with_service(user, prepare, body.namespace_id)
     out = s.SemanticAskOut(question=body.question, provider=provider.name, model=_model_label(provider))
     asked = {"namespace_id": body.namespace_id, "question": body.question}
     held = await asyncio.to_thread(begin_record, user.id, "semantic_ask", asked, provider, out.model)
@@ -348,7 +361,8 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         service.namespace(body.namespace_id, writable=True)
         return provider, Context.read(service, body.namespace_id)
 
-    provider, ctx = await _with_service(user, prepare)
+    _here_only(body.namespace_id)
+    provider, ctx = await _with_service(user, prepare, body.namespace_id)
     label = _model_label(provider)
     out = s.SemanticSuggestRequestOut(
         request=body.request,
@@ -364,7 +378,9 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         async def apply(items: list[dict[str, Any]]) -> Any:
             run.step = "Storing the suggestions"
             return await _with_service(
-                user, lambda service: store_round(service, body.namespace_id, items, out, ai_source=source)
+                user,
+                lambda service: store_round(service, body.namespace_id, items, out, ai_source=source),
+                body.namespace_id,
             )
 
         asked = {"namespace_id": body.namespace_id, "request": body.request, "kinds": body.kinds}

@@ -2,8 +2,9 @@
 
 A request on a hub schema's model (a negative namespace id) goes to the hub's same route as the signed-in person, every
 id the hub's own, and comes back with the ids negative again, a join's two tables too. The export is YAML and keeps
-its content type. What computes (a metric query, a join check, Suggest, a rule run) and the record of a Suggest run
-stay with this Flowfile, which does not do them for a hub schema yet. A schema of this Flowfile is untouched.
+its content type, a refusal its own detail. What computes stays with this Flowfile: a metric query, a join check, Ask
+and the record of a Suggest run are done here (``test_hub_semantic_compute.py``); Suggest, Draft, a rule run and
+save-as-flow are not done for a hub schema yet. A schema of this Flowfile is untouched.
 """
 
 import json
@@ -19,6 +20,7 @@ from tests.hub_client.conftest import HUB_URL, FakeHubWithCatalog
 
 CONNECT = {"hub_url": HUB_URL, "username": "ana", "password": "s3cret", "device_name": "ana-laptop"}
 YAML = "semantic_model:\n  name: sales\n"
+MISSING_SUBJECT = [{"type": "missing", "loc": ["query", "subject"], "msg": "Field required", "input": None}]
 
 
 class SemanticHub(FakeHubWithCatalog):
@@ -47,6 +49,8 @@ class SemanticHub(FakeHubWithCatalog):
             return httpx.Response(200, json=[{"id": "f-1", "subject": "field:orders/amount", "table_id": 101}])
         if tail == "/review":
             return httpx.Response(200, json={"decided": body["ids"], "errors": []})
+        if tail == "/history" and "subject" not in request.url.params:
+            return httpx.Response(422, json={"detail": MISSING_SUBJECT})
         if tail == "/history":
             return httpx.Response(200, json=[{"id": "e-1", "assertion_id": "f-1", "action": "accept"}])
         if tail == "/export":
@@ -140,18 +144,31 @@ def test_a_hub_schemas_export_is_its_yaml_as_the_hub_wrote_it(api, hub):
 @pytest.mark.parametrize(
     ("method", "tail", "body"),
     [
-        ("POST", "/query", {"metric": "revenue"}),
         ("POST", "/query/save-as-flow", {"name": "revenue"}),
-        ("POST", "/joins/check", None),
         ("POST", "/suggest", None),
         ("POST", "/data-rules/run", None),
-        ("GET", "/activity", None),
     ],
 )
 def test_what_computes_here_is_not_offered_for_a_hub_schema_yet(api, hub, method, tail, body):
     answered = api.request(method, f"{MODEL}{tail}", json=body)
 
     assert answered.status_code == 422
+    assert answered.json() == {"detail": NOT_FOR_A_REMOTE_SCHEMA}
+    assert hub.semantic_calls == []
+
+
+def test_a_hubs_refusal_keeps_its_own_detail(api, hub):
+    answered = api.get(f"{MODEL}/history")
+
+    assert answered.status_code == 422
+    assert answered.json() == {"detail": MISSING_SUBJECT}
+
+
+@pytest.mark.parametrize("route", ["/ai/semantic/draft", "/ai/semantic/suggest"])
+def test_draft_and_suggest_are_not_offered_for_a_hub_schema_yet(api, hub, route):
+    answered = api.post(route, json={"namespace_id": -11, "request": "a metric"})
+
+    assert answered.status_code == 422, answered.text
     assert answered.json() == {"detail": NOT_FOR_A_REMOTE_SCHEMA}
     assert hub.semantic_calls == []
 

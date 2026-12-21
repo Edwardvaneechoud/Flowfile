@@ -102,6 +102,10 @@ class RemoteCatalog(Protocol):
         """Send a metadata request to this catalog's same route as ``user_id``: its status and answer, a
         ``TextAnswer`` when that is no JSON. Never raises."""
 
+    def connection(self, user_id: int | None) -> str | None:
+        """Who ``user_id`` is at this catalog (its address and the account signed in), ``None`` without a connection:
+        what is kept in memory for one sign-in is never answered to another."""
+
     def of_record(self) -> bool:
         """Whether this catalog is the one people's work on this install is kept in, in place of the install's own."""
 
@@ -185,6 +189,13 @@ def relayed(user_id: int | None, method: str, path: str, params: dict | None, bo
     if addressed is not None and not addressed.startswith("-"):
         return 422, {"detail": MIXED_ROWS}
     return _remote.request(user_id, method, path, params, body)
+
+
+def connection(user_id: int | None) -> str | None:
+    """Who ``user_id`` is at the remote catalog (``RemoteCatalog.connection``); ``None`` without one, and for a
+    remote catalog that has no such member."""
+    told = getattr(_remote, "connection", None) if user_id is not None else None
+    return told(user_id) if told is not None else None
 
 
 def has_remote() -> bool:

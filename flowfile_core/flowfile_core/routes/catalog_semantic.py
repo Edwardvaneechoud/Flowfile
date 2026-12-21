@@ -12,9 +12,8 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.catalog import table_sources
-from flowfile_core.catalog.access import AccessResolver
-from flowfile_core.catalog.semantic import activity
+from flowfile_core.catalog.semantic import activity, remote
+from flowfile_core.catalog.semantic.remote import NOT_FOR_A_REMOTE_SCHEMA  # noqa: F401  (the routes' sentence)
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.database.connection import get_db
 from flowfile_core.routes.catalog import _RemoteAnswer, _RemoteRoute, handle_catalog_exceptions, relay_remote
@@ -22,19 +21,29 @@ from flowfile_core.schemas import semantic_schema as s
 
 _COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "/data-rules/run", "/activity")
 """The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
-
-NOT_FOR_A_REMOTE_SCHEMA = "This action is not available yet for a schema of a remote catalog."
+_NOT_YET = ("/query/save-as-flow", "/suggest", "/data-rules/run")
+"""Of those, the ones not done here for a remote schema yet: they answer ``NOT_FOR_A_REMOTE_SCHEMA``."""
 
 
 async def _remote_model(request: Request, current_user=Depends(get_current_active_user)) -> None:
     """A model of a remote catalog's schema (a negative namespace id) is that catalog's, on its same route
-    (``relay_remote``); what computes stays here and is refused for it until it can be done here."""
-    namespace_id = request.path_params.get("namespace_id", "")
-    if not (table_sources.has_remote() and str(namespace_id).startswith("-")):
+    (``relay_remote``); what computes stays here (``remote.RemoteModelService``), and what is not done here yet is
+    refused. A change sent on ends the ledger this process keeps in memory for the person, before it is sent and again
+    once it is answered, so a read in between keeps no facts from before it."""
+    if not remote.is_remote_schema(request.path_params.get("namespace_id", "")):
         return
-    if request.url.path.endswith(_COMPUTED_HERE):
+    if request.url.path.endswith(_NOT_YET):
         raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": NOT_FOR_A_REMOTE_SCHEMA}))
-    await relay_remote(request, current_user.id, "/catalog")
+    if request.url.path.endswith(_COMPUTED_HERE):
+        return
+    if request.method == "GET":
+        await relay_remote(request, current_user.id, "/catalog")
+        return
+    remote.forget(current_user.id)
+    try:
+        await relay_remote(request, current_user.id, "/catalog")
+    finally:
+        remote.forget(current_user.id)
 
 
 router = APIRouter(
@@ -48,10 +57,11 @@ _BASE = "/namespaces/{namespace_id}/semantic-model"
 
 
 def get_semantic_service(
-    db: Session = Depends(get_db), current_user=Depends(get_current_active_user)
+    request: Request, db: Session = Depends(get_db), current_user=Depends(get_current_active_user)
 ) -> SemanticModelService:
-    """The service for the signed-in user, with the same ``AccessResolver`` the catalog router uses."""
-    return SemanticModelService(db, current_user, AccessResolver(db, current_user))
+    """The service for the signed-in user, with the same ``AccessResolver`` the catalog router uses; for a remote
+    catalog's schema the one that computes its model here (``remote.RemoteModelService``)."""
+    return remote.service_for(db, current_user, request.path_params.get("namespace_id", ""))
 
 
 Service = Annotated[SemanticModelService, Depends(get_semantic_service)]
@@ -67,6 +77,13 @@ def suggest_running(exc: activity.ActivityRunning) -> JSONResponse:
 def get_semantic_model(namespace_id: int, service: Service):
     """The model of a schema (level 1) or of a catalog (level 0), with every fact's review status."""
     return service.get_model(namespace_id)
+
+
+@router.get(f"{_BASE}/facts", response_model=s.SemanticFactsOut)
+@handle_catalog_exceptions()
+def get_semantic_facts(namespace_id: int, service: Service):
+    """The namespace's live facts as the ledger holds them for the caller: what a ledger in memory is loaded from."""
+    return service.facts(namespace_id)
 
 
 @router.put(_BASE, response_model=s.SemanticModelOut)

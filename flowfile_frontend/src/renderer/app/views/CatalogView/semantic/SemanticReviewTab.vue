@@ -32,7 +32,7 @@
             <span class="item-kind">{{ item.subject_kind }}</span>
             <span class="source-badge" :class="`kind-${item.source_kind}`" :title="item.source">
               <i :class="SOURCES[item.source_kind].icon"></i>
-              {{ SOURCES[item.source_kind].label }}
+              {{ item.source_name ?? SOURCES[item.source_kind].label }}
             </span>
             <span v-if="item.confidence !== null" class="confidence">
               {{ Math.round(item.confidence * 100) }}% confident

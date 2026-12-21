@@ -21,9 +21,9 @@ class HubUnreachable(Exception):
 
 class HubRefused(Exception):
     """The hub answered with an error, or with something that is not a hub's answer; ``payload`` is its ``detail``
-    object when it sent one (the stale-base 409 carries the versions that way)."""
+    object or list when it sent one (the stale-base 409 carries the versions that way, a 422 its validation errors)."""
 
-    def __init__(self, status: int, detail: str, payload: dict | None = None):
+    def __init__(self, status: int, detail: str, payload: dict | list | None = None):
         super().__init__(detail)
         self.status = status
         self.detail = detail
@@ -111,7 +111,7 @@ def _answered(method: str, url: str, path: str, http: httpx.Client | None, **kwa
             text = description if isinstance(description, str) and description else answered(resp.status_code)
             raise HubRefused(resp.status_code, text, oauth)
         detail = _raw_detail(resp)
-        raise HubRefused(resp.status_code, _detail(resp), detail if isinstance(detail, dict) else None)
+        raise HubRefused(resp.status_code, _detail(resp), detail if isinstance(detail, dict | list) else None)
     return resp
 
 

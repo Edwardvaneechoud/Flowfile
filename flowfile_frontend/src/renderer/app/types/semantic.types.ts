@@ -70,6 +70,8 @@ export interface SemanticMetric {
   status: SemanticFactStatus;
   version: number | null;
   approved_by: string | null;
+  /** The approver's name when they are a person of the catalog; absent from an older core. */
+  approved_by_name?: string | null;
   approved_at: string | null;
   group: string | null;
   pending_group: string | null;
@@ -174,6 +176,8 @@ export interface SemanticModel {
   joins: SemanticJoin[];
   progress: SemanticModelSummary;
   can_manage: boolean;
+  /** Whether the person may propose facts here; absent from an older answer, which offered every write. */
+  can_write?: boolean;
   review_mode: "solo" | "team";
 }
 
@@ -227,6 +231,8 @@ export interface SemanticReviewItem extends SemanticFact {
   table: string | null;
   table_id: number | null;
   column: string | null;
+  /** The name of the person who stated it; absent from an older core. */
+  source_name?: string | null;
   group_facts: SemanticFact[];
 }
 
@@ -238,6 +244,8 @@ export interface SemanticEvent {
   assertion_id: string;
   attribute: string | null;
   actor: string;
+  /** The actor's name when they are a person of the catalog; absent from an older core. */
+  actor_name?: string | null;
   via: string | null;
   comment: string | null;
   value: unknown;

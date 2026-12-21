@@ -1169,6 +1169,7 @@ async def _from_metric(
             semantic_ask_service.on_service,
             user,
             lambda service: service.metric_flow_data(namespace_id, query, result.metric.name),
+            namespace_id,
         )
         rows = _metric_rows(result)
     except Exception:  # noqa: BLE001
@@ -1230,7 +1231,7 @@ def _metric_menu(
             semantic_ask_service.Menu, namespace_id=namespace_id, question=request.question, physical_only=True
         )
         try:
-            menu = semantic_ask_service.on_service(user, work)
+            menu = semantic_ask_service.on_service(user, work, namespace_id)
         except Exception:  # noqa: BLE001
             logger.warning("assistant ask: the metrics of namespace %s were not read", namespace_id, exc_info=True)
             continue
@@ -3619,7 +3620,9 @@ def rerun_metric(kept: tasks.TaskFlow, user: Any) -> None:
         detail = result.error
     if result is not None and result.error is None:
         payload, sql = semantic_ask_service.on_service(
-            user, lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name)
+            user,
+            lambda service: service.metric_flow_data(asked["namespace_id"], query, result.metric.name),
+            asked["namespace_id"],
         )
         flow = (sql, payload)
         rows = _metric_rows(result)

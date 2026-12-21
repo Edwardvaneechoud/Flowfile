@@ -19,21 +19,22 @@ from fastapi import HTTPException
 from flowfile_core.schemas import semantic_schema as s
 
 _KNOWN_TTL = 300.0
-_known_cache: dict[tuple[int | None, int, bool], tuple[float, dict[tuple[str, str], list[str]]]] = {}
+_known_cache: dict[tuple[int | None, int, bool, str | None], tuple[float, dict[tuple[str, str], list[str]]]] = {}
 _TEXT_TYPES = ("str", "utf8", "bool", "cat", "enum")
 
 
-def on_service(user: Any, work: Callable[[Any], Any]) -> Any:
-    """``work(service)`` on a session of its own; its errors answer as the semantic router's do."""
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
+def on_service(user: Any, work: Callable[[Any], Any], namespace_id: int | None = None) -> Any:
+    """``work(service)`` on a session of its own, the service the semantic router takes for ``namespace_id``
+    (``remote.service_for``: a remote catalog's schema is computed here from its facts); its errors answer as the
+    semantic router's do."""
+    from flowfile_core.catalog.semantic import remote
     from flowfile_core.database.connection import get_db_context
     from flowfile_core.routes.catalog import handle_catalog_exceptions
 
     @handle_catalog_exceptions()
     def run() -> Any:
         with get_db_context() as db:
-            return work(SemanticModelService(db, user, AccessResolver(db, user)))
+            return work(remote.service_for(db, user, namespace_id))
 
     return run()
 
@@ -51,17 +52,18 @@ class Menu:
         from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
         self.snap, _scope = service.snapshot(namespace_id, accepted_only=True)
-        self.withheld = read_withheld(service.db, [t.uid for t in self.snap.tables])
+        self.withheld = read_withheld(service.db, [t.uid for t in self.snap.tables], service.user_id)
         self.withheld_count = sum(len(self.withheld.names(t.uid, [c.name for c in t.fields])) for t in self.snap.tables)
         self.physical_only = physical_only
-        self.virtual = _virtual_uids(service.db, [t.uid for t in self.snap.tables]) if physical_only else frozenset()
+        self.virtual = _virtual_uids(service, [t.uid for t in self.snap.tables]) if physical_only else frozenset()
         told = self.snap.value("ai_instructions")
         self.instructions = told if isinstance(told, str) and told.strip() else None
         metrics = [m for m in self.snap.metrics if self.snap.table(m.table).uid not in self.virtual]
         if len(metrics) > MAX_MENU:
             from glosslayer.ids import SubjectId
 
-            hits = service.view.search(question, kinds=["metric"], limit=MAX_MENU, for_ai=True)
+            with service.reading():
+                hits = service.view.search(question, kinds=["metric"], limit=MAX_MENU, for_ai=True)
             wanted = {SubjectId.parse(h["subject"]).name for h in hits}
             metrics = ([m for m in metrics if m.name in wanted] or metrics)[:MAX_MENU]
         dims = {m.key: self.dimensions(m) for m in metrics}
@@ -130,10 +132,11 @@ class Menu:
         """Distinct values of the menu's category columns, for matching the question's words to filter values.
 
         They stay in core, never in the prompt. One SQL statement per namespace, cached for ``_KNOWN_TTL`` seconds in
-        this process per caller; a failed read is an empty map. A column kept from AI is never asked for, and filtered
-        out of a cached answer too, so a level raised since counts at once.
+        this process per caller (and, on a remote catalog's schema, per their connection to it, so another sign-in
+        never matches the values of the one before); a failed read is an empty map. A column kept from AI is never
+        asked for, and filtered out of a cached answer too, so a level raised since counts at once.
         """
-        key = (service.user_id, namespace_id, self.physical_only)
+        key = (service.user_id, namespace_id, self.physical_only, _connection(service.user_id, namespace_id))
         hit = _known_cache.get(key)
         if hit is None or time.monotonic() - hit[0] >= _KNOWN_TTL:
             wanted = []
@@ -148,22 +151,32 @@ class Menu:
         return {ref: values for ref, values in hit[1].items() if self.column(ref) is not None}
 
 
-def _virtual_uids(db: Any, uids: list[Any]) -> frozenset[Any]:
-    """Which of the catalog tables ``uids`` are virtual tables."""
-    from flowfile_core.database.models import CatalogTable
+def _connection(user_id: int | None, namespace_id: int) -> str | None:
+    """Who the caller is at the remote catalog for a remote schema's id (``table_sources.connection``); else None."""
+    from flowfile_core.catalog import table_sources
 
-    ids = {int(u): u for u in uids if u is not None and str(u).isdigit()}
+    return table_sources.connection(user_id) if namespace_id < 0 else None
+
+
+def _virtual_uids(service: Any, uids: list[Any]) -> frozenset[Any]:
+    """Which of the catalog tables ``uids`` are virtual tables, as ``service.virtual_tables`` tells (a remote
+    catalog's ids are negative)."""
+    ids: dict[int, Any] = {}
+    for u in uids:
+        try:
+            ids[int(u)] = u
+        except (TypeError, ValueError):
+            continue
     if not ids:
         return frozenset()
-    rows = db.query(CatalogTable.id).filter(CatalogTable.id.in_(list(ids)), CatalogTable.table_type == "virtual").all()
-    return frozenset(ids[row.id] for row in rows)
+    return frozenset(ids[i] for i in service.virtual_tables(ids))
 
 
 def query(user: Any, namespace_id: int, q: s.MetricQuery) -> s.MetricQueryResult:
     """``q`` run through the catalog SQL path under ``user``'s rights; a query that does not compile raises
     ``ValueError``, the catalog's other refusals their HTTP error."""
     try:
-        return on_service(user, lambda service: service.query_metric(namespace_id, q))
+        return on_service(user, lambda service: service.query_metric(namespace_id, q), namespace_id)
     except HTTPException as exc:
         raise (ValueError(exc.detail) if exc.status_code == 422 else exc) from None
 

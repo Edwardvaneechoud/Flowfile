@@ -14,7 +14,7 @@ import logging
 import threading
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -63,6 +63,12 @@ def maybe_sync(force: bool = False) -> Any:
             return None
         _last_sync = time.monotonic()
         return report
+
+
+def review_refused(action: str, level: int) -> str:
+    """What a person who may not decide a namespace's facts is told."""
+    verb = "accept or reject" if action in ("accept", "reject") else action
+    return f"Only people who may manage this {'catalog' if level == 0 else 'schema'} can {verb} its facts."
 
 
 @contextmanager
@@ -160,6 +166,15 @@ class SemanticModelService:
         if self._view is None:
             self._view = host.view_for(self.user, self.access)
         return self._view
+
+    def _sync_ledger(self) -> None:
+        """Keep the ledger current before the model is read (``maybe_sync``)."""
+        maybe_sync()
+
+    def reading(self) -> AbstractContextManager[Any]:
+        """What a read of ``view`` made outside this service's own methods holds while it reads: nothing for the
+        ledger of this install, which gives each read a connection of its own."""
+        return nullcontext()
 
     @property
     def _restricted(self) -> bool:
@@ -264,7 +279,7 @@ class SemanticModelService:
 
     def snapshot(self, namespace_id: int, *, accepted_only: bool = False) -> tuple[Any, Scope]:
         """The model and the scope it was read in."""
-        maybe_sync()
+        self._sync_ledger()
         scope = self.scope(namespace_id)
         with _ledger_errors(self.user_id):
             return self._build(scope, accepted_only=accepted_only), scope
@@ -278,7 +293,7 @@ class SemanticModelService:
         from glosslayer.policy import PermissionDenied
 
         scope = self.scope(namespace_id, writable=preview)
-        maybe_sync()
+        self._sync_ledger()
         try:
             snap = self._build(scope, whole_catalog=True, accepted_only=not preview)
         except PermissionDenied:
@@ -294,6 +309,14 @@ class SemanticModelService:
         attrs = self.view.context.attrs if self.view.context else {}
         return bool(attrs.get("admin")) or any(path_covers(p, path) for p in attrs.get("manage") or ())
 
+    def may_write(self, namespace_id: int) -> bool:
+        """Whether the caller may propose facts in the namespace (``namespace(writable=True)``)."""
+        try:
+            self.namespace(namespace_id, writable=True)
+        except NotAuthorizedError:
+            return False
+        return True
+
     def get_model(self, namespace_id: int) -> s.SemanticModelOut:
         snap, scope = self.snapshot(namespace_id)
         out = s.SemanticModelOut(
@@ -305,6 +328,7 @@ class SemanticModelService:
             joins=snap.joins,
             progress=snap.counts(),
             can_manage=self.can_manage(scope.path),
+            can_write=self.may_write(scope.ns.id),
             review_mode="team" if host.host().sharing else "solo",
         )
         for table in out.tables:
@@ -317,7 +341,43 @@ class SemanticModelService:
         allowed = self.view.can_withdraw(x.key for x in removable)
         for x in removable:
             x.can_remove = allowed.get(x.key, False)
+        metrics = [m for t in out.tables for m in t.metrics]
+        names = self.people(m.approved_by for m in metrics)
+        for m in metrics:
+            m.approved_by_name = names.get(m.approved_by)
         return out
+
+    def people(self, actors: Iterable[str | None]) -> dict[str, str]:
+        """The name shown for each person among ``actors`` (``human:<user id>``): their full name, else their username.
+        An actor that is no person, or a person this catalog's users do not hold, is left out."""
+        from flowfile_core.database.models import User
+
+        ids = {int(a[6:]): a for a in actors if a and a.startswith("human:") and a[6:].isdigit()}
+        if not ids:
+            return {}
+        rows = self.db.query(User.id, User.full_name, User.username).filter(User.id.in_(ids))
+        return {ids[r.id]: r.full_name or r.username for r in rows if r.full_name or r.username}
+
+    def facts(self, namespace_id: int) -> s.SemanticFactsOut:
+        """The namespace's live facts as the ledger holds them for the caller (statuses, pending, a value withheld from
+        them redacted), a schema's with its catalog's joins, every semantic type (whose level a column using one
+        takes; read outside the caller's paths, since a type's definition is read by everyone, ``ReadRule.subject``,
+        and a namespaced one such as ``type:crm::email`` lies under no ``catalog.schema``), and none the caller may not
+        read (``may_read``)."""
+        from glosslayer.ids import NS_SEP, Kind
+
+        ns, path = self.namespace(namespace_id)
+        with _ledger_errors(self.user_id):
+            found = self.view.find(namespace=path, statuses=LIVE)
+            if ns.level == 1:
+                joins = f"{Kind.RELATIONSHIP.value}:{path.split('.', 1)[0]}{NS_SEP}"
+                found += self.view.find(subject_prefix=joins, statuses=LIVE)
+            every_path = host.host().embedded.view(user_id=self.user_id, read=None)
+            found += every_path.find(kind=Kind.TYPE.value, statuses=LIVE)
+            readable = {subject: self.may_read(subject) for subject in {a.subject for a in found}}
+        return s.SemanticFactsOut(
+            namespace_id=ns.id, key=path, assertions=[a.to_dict() for a in found if readable[a.subject]]
+        )
 
     def update_model(
         self, namespace_id: int, body: s.SemanticModelUpdate, *, comment: str | None = None
@@ -513,7 +573,7 @@ class SemanticModelService:
         scanned. Compute that cannot be reached raises, and nothing is logged."""
         import uuid
 
-        maybe_sync()
+        self._sync_ledger()
         scope = self.scope(namespace_id)
         tables = list(scope.model_tables.values()) if table_ids is None else [scope.model_table(i) for i in table_ids]
         with _ledger_errors(self.user_id):
@@ -570,17 +630,39 @@ class SemanticModelService:
         scope = self.scope(namespace_id)
         with _ledger_errors(self.user_id):
             entries = self.view.review_queue(scope.path, tables=scope.all_tables.values())
-        return [s.ReviewItemOut.model_validate(e) for e in entries if self.may_read(e.subject)]
+        items = [s.ReviewItemOut.model_validate(e) for e in entries if self.may_read(e.subject)]
+        names = self.people(item.source for item in items)
+        for item in items:
+            item.source_name = names.get(item.source)
+        return items
 
     def review(self, namespace_id: int, action: s.ReviewAction) -> s.ReviewResultOut:
-        from glosslayer.ids import path_covers
+        """Decide facts. A refusal of the ledger's policy is ``review_refused``'s sentence, never the policy's own."""
+        from glosslayer.policy import PermissionDenied
 
         if action.subject:
             return self.remove(namespace_id, action)
-        _ns, path = self.namespace(namespace_id)
+        ns, path = self.namespace(namespace_id)
         if not action.ids and not action.group:
             raise SemanticValueError("Give the ids or the group to decide")
         view = self.view
+        refused = review_refused(action.action, ns.level)
+        try:
+            changed, errors = self._decide(view, path, action)
+        except NotAuthorizedError as exc:
+            exc.args = (refused,)
+            raise
+        return s.ReviewResultOut(
+            changed=_facts_out(view, changed),
+            errors=[
+                s.ReviewError(id=aid, message=refused if isinstance(exc, PermissionDenied) else str(exc))
+                for aid, exc in errors
+            ],
+        )
+
+    def _decide(self, view: Any, path: str, action: s.ReviewAction) -> tuple[list[Any], list[tuple[str, Exception]]]:
+        from glosslayer.ids import path_covers
+
         with _ledger_errors(self.user_id):
             if action.group:
                 targets = view.find(group=action.group)
@@ -601,10 +683,7 @@ class SemanticModelService:
                 changed, errors = view.transition_many(action.action, [a.id for a in targets], comment=action.comment)
             if errors and not changed:
                 raise errors[0][1]
-        return s.ReviewResultOut(
-            changed=_facts_out(view, changed),
-            errors=[s.ReviewError(id=aid, message=str(exc)) for aid, exc in errors],
-        )
+        return changed, errors
 
     def remove(self, namespace_id: int, action: s.ReviewAction) -> s.ReviewResultOut:
         """Remove a metric or a join: every live fact of the subject withdrawn in one transaction.
@@ -663,6 +742,7 @@ class SemanticModelService:
         with _ledger_errors(self.user_id):
             events = self.view.history(self._subject_in_model(namespace_id, subject))
         known = self.view.store.get_many({e.assertion_id for e in events}) if events else {}
+        names = self.people(e.actor for e in events)
         return [
             s.SemanticEventOut(
                 seq=e.seq,
@@ -672,6 +752,7 @@ class SemanticModelService:
                 assertion_id=e.assertion_id,
                 attribute=known[e.assertion_id].attribute if e.assertion_id in known else e.data.get("attribute"),
                 actor=e.actor,
+                actor_name=names.get(e.actor),
                 via=e.via,
                 comment=e.data.get("comment") or e.data.get("reason"),
                 value=e.data.get("value"),
@@ -799,6 +880,16 @@ class SemanticModelService:
             if v not in (None, ""):
                 out.setdefault(pairs[int(k)], []).append(str(v))
         return {key: sorted(vals) for key, vals in out.items() if len(vals) <= cap}
+
+    def virtual_tables(self, table_ids: Iterable[int]) -> set[int]:
+        """Which of ``table_ids`` are virtual tables of this catalog."""
+        from flowfile_core.database.models import CatalogTable
+
+        ids = [int(i) for i in table_ids]
+        if not ids:
+            return set()
+        rows = self.db.query(CatalogTable.id).filter(CatalogTable.id.in_(ids), CatalogTable.table_type == "virtual")
+        return {row.id for row in rows}
 
     def _catalog_service(self) -> CatalogService:
         """The catalog service as the catalog router builds it, so table access is enforced the same way."""

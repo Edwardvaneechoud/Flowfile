@@ -19,6 +19,7 @@
               class="title-edit"
               :value="displayName"
               placeholder="Name this model"
+              :disabled="!writes"
               @commit="saveModel({ name: $event })"
             />
             <el-tooltip :content="modeHint" placement="top">
@@ -34,6 +35,7 @@
           <SemanticInlineText
             :value="model.description ?? ''"
             placeholder="Describe what this data is about"
+            :disabled="!writes"
             multiline
             @commit="saveModel({ description: $event })"
           />
@@ -41,6 +43,7 @@
             class="ai-instructions"
             :value="model.ai_instructions ?? ''"
             placeholder="Instructions for the AI"
+            :disabled="!writes"
             multiline
             data-testid="semantic-ai-instructions"
             @commit="saveModel({ ai_instructions: $event })"
@@ -48,7 +51,7 @@
         </div>
         <div class="header-actions">
           <button
-            v-if="!isEmpty || started"
+            v-if="writes && (!isEmpty || started)"
             class="btn btn-secondary btn-sm"
             :class="{ active: showSuggestBox }"
             :aria-expanded="showSuggestBox"
@@ -57,7 +60,12 @@
           >
             <i class="fa-solid fa-wand-magic-sparkles"></i> Suggest
           </button>
-          <button class="btn btn-secondary btn-sm" :disabled="store.busy" @click="resync">
+          <button
+            class="btn btn-secondary btn-sm"
+            data-testid="semantic-resync"
+            :disabled="store.busy"
+            @click="resync"
+          >
             <i class="fa-solid fa-rotate"></i> Re-sync
           </button>
           <button class="btn btn-secondary btn-sm" @click="exportYaml">
@@ -67,7 +75,7 @@
       </header>
 
       <SemanticSuggestBox
-        v-if="showSuggestBox && (!isEmpty || started)"
+        v-if="writes && showSuggestBox && (!isEmpty || started)"
         class="ask-box"
         :pending="suggesting || store.busy"
         @suggest-model="suggest()"
@@ -125,7 +133,7 @@
         </template>
       </div>
 
-      <AiNotSetUp v-if="canOfferLocal" class="local-offer" @installed="suggest(true)" />
+      <AiNotSetUp v-if="writes && canOfferLocal" class="local-offer" @installed="suggest(true)" />
 
       <section v-if="isEmpty && !started" class="empty-state" data-testid="semantic-empty">
         <h3>What is a semantic model?</h3>
@@ -138,7 +146,7 @@
           <button class="btn btn-secondary" @click="openTab('tables')">
             <i class="fa-solid fa-table"></i> Describe your tables
           </button>
-          <el-tooltip :content="SUGGEST_BUSY_TEXT" :disabled="!busy" placement="top">
+          <el-tooltip v-if="writes" :content="SUGGEST_BUSY_TEXT" :disabled="!busy" placement="top">
             <span>
               <button
                 class="btn btn-primary"
@@ -206,6 +214,7 @@ import SemanticMetricsTab from "./semantic/SemanticMetricsTab.vue";
 import SemanticReviewTab from "./semantic/SemanticReviewTab.vue";
 import SemanticSuggestBox from "./semantic/SemanticSuggestBox.vue";
 import SemanticTablesTab from "./semantic/SemanticTablesTab.vue";
+import { mayWrite } from "./semantic/semanticFormat";
 
 const props = defineProps<{ namespaceId: number }>();
 const emit = defineEmits<{ close: [] }>();
@@ -223,6 +232,8 @@ const PROGRESS = ["accepted", "pending", "stale"] as const;
 const store = useSemanticModelStore();
 const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
+// Someone who may not propose here gets no Suggest and no editable text; Re-sync is offered to every reader.
+const writes = computed(() => mayWrite(model.value));
 
 const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 

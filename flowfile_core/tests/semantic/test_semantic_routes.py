@@ -282,3 +282,17 @@ def test_a_rejected_or_accepted_role_is_not_proposed_again(world: World, client,
     region = list(found)
     assert [a.id for a in region] == [fact.id]
     assert _facts(world) >= before
+
+
+def test_the_facts_carry_the_semantic_types_a_column_takes_its_level_from(world: World, client) -> None:
+    """A server's ledger in memory of a remote schema is loaded from ``facts``: a column's type, which is ledger-wide,
+    comes with it, so the level the column takes from it keeps it from AI there too."""
+    say("type:crm::email_address", "confidentiality", "restricted")
+    say(world.field("customers", "email"), "semantic_type", "crm::email_address")
+
+    answered = client.get(f"/catalog/namespaces/{world.crm_id}/semantic-model/facts")
+
+    assert answered.status_code == 200, answered.text
+    said = {(a["subject"], a["attribute"]): a["value"] for a in answered.json()["assertions"]}
+    assert said[("type:crm::email_address", "confidentiality")] == "restricted"
+    assert said[(world.field("customers", "email"), "semantic_type")] == "crm::email_address"

@@ -1,0 +1,280 @@
+"""The semantic model of a remote catalog's schema, computed by this process.
+
+A remote catalog (``table_sources``) keeps a schema's facts and computes nothing, so what computes on one of its
+schemas (a negative namespace id) is done here: a metric query, a join check, Ask and the record of a Suggest run
+(``activity``), and what is kept from AI in its tables (``withheld``).
+``RemoteModelService`` is core's service over the remote catalog's rows. Its tables are the remote tree's; its ledger
+is one in memory (``SQLStore("sqlite://")``) loaded with ``reset_projection`` from the remote's
+``GET …/semantic-model/facts`` of the catalog (of the schema, when the catalog's is not open to the person), and kept
+``LEDGER_SECONDS`` per person, their connection to the remote (``table_sources.connection``) and the namespace it was
+loaded from, so a sign-in as another account or to another remote catalog never reads it; its SQL is core's catalog
+SQL path, which reads a remote table through its storage target with vended keys. The remote answered only what the
+person may read, so nothing is narrowed again here, and core's compile code runs on it unchanged.
+
+The ledger in memory holds facts and no events: a compiled metric names no approver and no version.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any
+
+from flowfile_core.catalog import table_sources
+from flowfile_core.catalog.exceptions import NamespaceNotFoundError, NotAuthorizedError, SemanticValueError
+from flowfile_core.catalog.semantic import host, notes
+from flowfile_core.catalog.semantic.confidentiality import Withheld
+from flowfile_core.catalog.semantic.service import Scope, SemanticModelService, TableInfo
+
+logger = logging.getLogger(__name__)
+
+NOT_FOR_A_REMOTE_SCHEMA = "This action is not available yet for a schema of a remote catalog."
+LEDGER_SECONDS = 60.0
+"""How long a ledger loaded for a person and a catalog is used before the facts are read again."""
+
+
+@dataclass
+class _Ledger:
+    gloss: Any
+    loaded_from: int
+    redacted: frozenset[str] = frozenset()
+    """The tables (dataset keys) of which the remote withheld a fact's value from the person: kept from AI whole."""
+    loaded_at: float = field(default_factory=time.monotonic)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    """One connection holds the database in memory, so its reads take turns."""
+
+
+_lock = threading.Lock()
+_ledgers: dict[tuple[int | None, str | None, int], _Ledger] = {}
+
+
+def is_remote_schema(namespace_id: Any) -> bool:
+    """Whether ``namespace_id`` names a namespace of the remote catalog (a negative id)."""
+    return table_sources.has_remote() and str(namespace_id).startswith("-")
+
+
+def service_for(db: Any, user: Any, namespace_id: Any) -> SemanticModelService:
+    """Core's service for the model of ``namespace_id`` as ``user``, with the catalog router's ``AccessResolver``: a
+    remote catalog's schema gets ``RemoteModelService``, never the local ledger."""
+    from flowfile_core.catalog.access import AccessResolver
+
+    service = RemoteModelService if is_remote_schema(namespace_id) else SemanticModelService
+    return service(db, user, AccessResolver(db, user))
+
+
+def forget(user_id: int | None) -> None:
+    """Drop the ledgers kept for ``user_id``: they changed something in a remote model."""
+    with _lock:
+        for key in [k for k in _ledgers if k[0] == user_id]:
+            del _ledgers[key]
+
+
+def _facts(user_id: int | None, namespace_id: int) -> tuple[int, Any]:
+    answered = table_sources.relayed(
+        user_id, "GET", f"/catalog/namespaces/{namespace_id}/semantic-model/facts", None, None
+    )
+    return answered if answered is not None else (404, None)
+
+
+def _load(user_id: int | None, catalog_id: int, namespace_id: int) -> _Ledger:
+    """A ledger in memory holding the facts of the catalog ``catalog_id`` the remote answers ``user_id``, else those of
+    the schema ``namespace_id``; an unknown or closed one is ``NamespaceNotFoundError``, another refusal its words."""
+    from glosslayer import Gloss
+    from glosslayer.ids import SubjectId
+    from glosslayer.model import Assertion
+    from glosslayer.store.sql import SQLStore
+    from glosslayer_flowfile import policy_for
+
+    loaded_from = catalog_id
+    status, answer = _facts(user_id, catalog_id)
+    if status in (403, 404) and namespace_id != catalog_id:
+        loaded_from = namespace_id
+        status, answer = _facts(user_id, namespace_id)
+    if status in (403, 404):
+        raise NamespaceNotFoundError(namespace_id=namespace_id)
+    if status != 200 or not isinstance(answer, dict):
+        detail = answer.get("detail") if isinstance(answer, dict) else None
+        raise SemanticValueError(str(detail or f"The remote catalog answered {status}."))
+    notes.register()
+    gloss = Gloss(SQLStore("sqlite://"), policy=policy_for(sharing=True))
+    facts = answer.get("assertions", [])
+    gloss.store.reset_projection(Assertion.from_dict(a) for a in facts if not a.get("redacted"))
+    redacted = {SubjectId.parse(a["subject"]).dataset for a in facts if a.get("redacted")}
+    return _Ledger(gloss, loaded_from, frozenset(k for k in redacted if k))
+
+
+def ledger(user_id: int | None, catalog_id: int, namespace_id: int) -> _Ledger:
+    """The ledger in memory of ``user_id`` holding the schema ``namespace_id`` of the catalog ``catalog_id``: the
+    catalog's, else the schema's own, loaded when none is younger than ``LEDGER_SECONDS`` for the person's connection
+    to the remote as it is now. One loaded while that connection changed, or when the remote tells no connection, is
+    answered once and not kept."""
+    who = table_sources.connection(user_id)
+    now = time.monotonic()
+    with _lock:
+        held = _ledgers.get((user_id, who, catalog_id)) or _ledgers.get((user_id, who, namespace_id))
+    if held is not None and now - held.loaded_at < LEDGER_SECONDS:
+        return held
+    loaded = _load(user_id, catalog_id, namespace_id)
+    unchanged = who is not None and table_sources.connection(user_id) == who
+    with _lock:
+        for key in [k for k, kept in _ledgers.items() if now - kept.loaded_at >= LEDGER_SECONDS]:
+            del _ledgers[key]
+        if unchanged:
+            _ledgers[(user_id, who, loaded.loaded_from)] = loaded
+    return loaded
+
+
+def withheld(user_id: int | None, table_ids: Iterable[int]) -> Withheld:
+    """What is kept from AI among the remote catalog's ``table_ids`` (negative ids), read from the person's ledger in
+    memory of each one's schema (``glosslayer.visibility.above``), a table with a fact withheld from them kept whole. A
+    table whose facts cannot be read (no person, the remote does not answer or does not list it) is kept whole, and a
+    column typed by a type of which the ledger holds no fact is kept (``_of_untold_types``)."""
+    ids = {int(t) for t in table_ids}
+    if user_id is None or not ids:
+        return Withheld(unreadable=frozenset(ids))
+    from glosslayer.model import Confidentiality
+    from glosslayer.visibility import above
+
+    columns: dict[int, frozenset[str]] = {}
+    whole: set[int] = set()
+    read: set[int] = set()
+    for catalog_id, schema_id, keys in _places(user_id, ids):
+        try:
+            held = ledger(user_id, catalog_id, schema_id)
+            with held.lock:
+                found = above(held.gloss.store, Confidentiality.INTERNAL)
+                untold = _of_untold_types(held.gloss.store)
+        except Exception:  # noqa: BLE001
+            logger.warning("the facts of remote tables %s could not be read; keeping them from AI", keys, exc_info=True)
+            continue
+        for key, table_id in keys.items():
+            columns[table_id] = found.columns.get(key, frozenset()) | untold.get(key, frozenset())
+            if key in found.datasets or key in held.redacted:
+                whole.add(table_id)
+            read.add(table_id)
+    return Withheld(
+        columns={i: names for i, names in columns.items() if names},
+        tables=frozenset(whole),
+        unreadable=frozenset(ids - read),
+    )
+
+
+def _of_untold_types(store: Any) -> dict[str, frozenset[str]]:
+    """The columns (by dataset key) whose ``semantic_type`` names a type the ledger holds no fact of: its level is not
+    known here, so they are kept from AI as a Restricted type's would be."""
+    from glosslayer.ids import Kind, SubjectId
+    from glosslayer.model import LIVE_STATUSES
+    from glosslayer.store.base import Query
+
+    statuses = list(LIVE_STATUSES)
+    told = {a.subject for a in store.find(Query(kind=Kind.TYPE.value, statuses=statuses))}
+    out: dict[str, set[str]] = {}
+    for a in store.find(Query(attribute="semantic_type", statuses=statuses)):
+        sid = SubjectId.parse(a.subject)
+        if sid.kind is Kind.FIELD and a.value and str(SubjectId.for_type(a.value)) not in told:
+            out.setdefault(sid.dataset or "", set()).add(sid.name or "")
+    return {key: frozenset(names) for key, names in out.items()}
+
+
+def _places(user_id: int, ids: set[int]) -> Iterable[tuple[int, int, dict[str, int]]]:
+    """Per schema of the remote tree holding some of ``ids``: its catalog's id, its own and those tables by key."""
+    catalog = table_sources.remote_of(min(ids))
+    try:
+        tree = catalog.tree(user_id) if catalog is not None else []
+    except Exception:  # noqa: BLE001
+        logger.warning("the remote catalog's tree could not be read", exc_info=True)
+        return
+    for root in tree:
+        for schema in root.children:
+            keys = {f"{root.name}.{schema.name}.{t.name}": t.id for t in schema.tables if t.id in ids}
+            if keys:
+                yield root.id, schema.id, keys
+
+
+class RemoteModelService(SemanticModelService):
+    """Core's service for a remote catalog's schema: its rows from the remote tree, its facts from a ledger in memory
+    (``ledger``), its SQL core's own catalog SQL path. Only what computes reaches it; the rest is the remote's."""
+
+    def __init__(self, db: Any, user: Any, access: Any):
+        super().__init__(db, user, access)
+        self._tree: list[Any] | None = None
+        self._held: _Ledger | None = None
+
+    @property
+    def rule(self) -> None:
+        """The remote answered only what the person may read."""
+        return None
+
+    @property
+    def view(self) -> Any:
+        if self._view is None:
+            raise RuntimeError("The ledger of a remote schema is read once its namespace is known")
+        return self._view
+
+    def _sync_ledger(self) -> None:
+        """The remote catalog keeps its own ledger current."""
+
+    def _node(self, namespace_id: int) -> tuple[Any, Any]:
+        """The remote tree's catalog holding ``namespace_id`` and the namespace itself."""
+        if self._tree is None:
+            catalog = table_sources.remote_of(namespace_id)
+            self._tree = catalog.tree(self.user_id) if catalog is not None else []
+        for root in self._tree:
+            for node in (root, *root.children):
+                if node.id == namespace_id:
+                    return root, node
+        raise NamespaceNotFoundError(namespace_id=namespace_id)
+
+    def namespace(self, namespace_id: int, *, writable: bool = False) -> tuple[Any, str]:
+        root, node = self._node(namespace_id)
+        if writable and not node.can_write:
+            raise NotAuthorizedError(self.user_id or -1, "change this namespace's semantic model")
+        if self._held is None:
+            from glosslayer_flowfile import actor_for
+
+            self._held = ledger(self.user_id, root.id, namespace_id)
+            context = {"admin": False, "manage": (), "read": None}
+            self._view = self._held.gloss.as_actor(actor_for(self.user_id), context=context)
+        return node, root.name if node is root else f"{root.name}.{node.name}"
+
+    def scope(self, namespace_id: int, *, writable: bool = False) -> Scope:
+        ns, path = self.namespace(namespace_id, writable=writable)
+        root, _ = self._node(namespace_id)
+        tables: dict[int, TableInfo] = {}
+        schema_of: dict[int, int] = {}
+        for schema in root.children:
+            for t in schema.tables:
+                key = f"{root.name}.{schema.name}.{t.name}"
+                if host.is_keyable(key):
+                    tables[t.id] = TableInfo(t.id, key, t.name, t.description, tuple(t.schema_columns or ()))
+                    schema_of[t.id] = schema.id
+        own = {i: t for i, t in tables.items() if ns.level == 0 or schema_of[i] == ns.id}
+        return Scope(ns, path, root, root.name, own, tables, schema_of)
+
+    def reading(self) -> threading.Lock:
+        """The ledger in memory's own lock: its one connection takes the reads in turn."""
+        if self._held is None:
+            raise RuntimeError("The ledger of a remote schema is read once its namespace is known")
+        return self._held.lock
+
+    def virtual_tables(self, table_ids: Iterable[int]) -> set[int]:
+        """Which of ``table_ids`` the remote tree lists as virtual tables."""
+        wanted = {int(i) for i in table_ids}
+        if not wanted:
+            return set()
+        if self._tree is None:
+            catalog = table_sources.remote_of(min(wanted))
+            self._tree = catalog.tree(self.user_id) if catalog is not None else []
+        holders = (holder for root in self._tree for holder in (root, *root.children))
+        return {t.id for holder in holders for t in holder.tables if t.id in wanted and t.table_type == "virtual"}
+
+    def people(self, actors: Iterable[str | None]) -> dict[str, str]:
+        """No names: an actor's id is a person of the remote catalog, never one of this install's users."""
+        return {}
+
+    def _build(self, scope: Scope, **kwargs: Any) -> Any:
+        with self.reading():
+            return super()._build(scope, **kwargs)

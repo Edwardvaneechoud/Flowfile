@@ -25,7 +25,7 @@
           <div class="event-line">
             <strong>{{ EVENT_LABELS[event.type] ?? event.type }}</strong>
             <span v-if="event.attribute" class="attr">{{ attributeLabel(event.attribute) }}</span>
-            <span class="actor">by {{ event.actor }}</span>
+            <span class="actor">by {{ event.actor_name ?? event.actor }}</span>
             <time class="when">{{ new Date(event.ts).toLocaleString() }}</time>
           </div>
           <p v-if="event.value !== null && event.value !== undefined" class="event-value">

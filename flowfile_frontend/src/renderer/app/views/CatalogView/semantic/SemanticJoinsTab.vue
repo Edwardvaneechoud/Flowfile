@@ -3,6 +3,7 @@
     <SemanticSuggestMore
       :kinds="['join']"
       label="Suggest joins"
+      :writable="mayWrite(model)"
       @review="emit('open-tab', 'review')"
     >
       <template #hint>
@@ -46,7 +47,7 @@
     <SemanticJoinList v-else :joins="model.joins" :namespace-id="model.namespace_id">
       <template #check-actions="{ join }">
         <button
-          v-if="canFix(join)"
+          v-if="canFix(join) && mayWrite(model)"
           type="button"
           class="btn btn-secondary btn-sm"
           data-testid="semantic-join-fix"
@@ -80,7 +81,7 @@ import { useSemanticModelStore } from "../../../stores/semantic-model-store";
 import SemanticJoinDialog from "./SemanticJoinDialog.vue";
 import SemanticJoinList from "./SemanticJoinList.vue";
 import SemanticSuggestMore from "./SemanticSuggestMore.vue";
-import { notePending, shortName } from "./semanticFormat";
+import { mayWrite, notePending, shortName } from "./semanticFormat";
 
 const props = defineProps<{ model: SemanticModel }>();
 const emit = defineEmits<{ "open-tab": [tab: string] }>();

@@ -7,6 +7,10 @@ import type {
 import { describeRules } from "./dataRules";
 import { notesText } from "./semanticFacts";
 
+/** Whether a model's write controls are offered: only to someone who may propose facts in it. */
+export const mayWrite = (model: { can_write?: boolean } | null | undefined): boolean =>
+  model?.can_write !== false;
+
 /** The catalog page of a table (the same location CatalogView pushes when a table is selected). */
 export const tablePageLocation = (tableId: number) => ({
   name: "catalog",
