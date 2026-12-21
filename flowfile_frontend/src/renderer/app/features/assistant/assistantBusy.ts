@@ -2,6 +2,7 @@
 import { computed, ref, type ComputedRef } from "vue";
 import { useAiAgentStore, type AgentStoreStatus } from "../../stores/ai-agent-store";
 import { useAiDiffStore } from "../../stores/ai-diff-store";
+import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore } from "../../stores/ai-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useAssistantFixStore, type FixPhase } from "../../stores/assistant-fix-store";
@@ -13,6 +14,8 @@ export const MOVE_WHILE_BUSY = "Wait for the current response to finish before m
 export interface AssistantActivity {
   /** `aiStore.isStreaming`: a reply, the router, an ask card's task or a draft flow opening. */
   chatStreaming: boolean;
+  /** A node-building turn waiting for its reply. */
+  nodeTurn: boolean;
   agentStatus: AgentStoreStatus;
   /** A change being staged, accepted or rejected. */
   diffLoading: boolean;
@@ -25,6 +28,7 @@ export interface AssistantActivity {
 /** True while any work in `a` is in flight. */
 export const isAssistantBusy = (a: AssistantActivity): boolean =>
   a.chatStreaming ||
+  a.nodeTurn ||
   a.agentStatus === "running" ||
   a.agentStatus === "paused_drift" ||
   a.diffLoading ||
@@ -36,7 +40,7 @@ export const isAssistantBusy = (a: AssistantActivity): boolean =>
 export type BusyKind = "reply" | "agent" | "other";
 
 export const busyKindOf = (a: AssistantActivity): BusyKind | null => {
-  if (a.chatStreaming) return "reply";
+  if (a.chatStreaming || a.nodeTurn) return "reply";
   if (a.agentStatus === "running" || a.agentStatus === "paused_drift") return "agent";
   return isAssistantBusy(a) ? "other" : null;
 };
@@ -64,9 +68,11 @@ export const useAssistantWork = (): ComputedRef<BusyKind | null> => {
   const askStore = useAssistantAskStore();
   const pasteStore = useAssistantPasteStore();
   const fixStore = useAssistantFixStore();
+  const nodeDesign = useAiNodeDesignerStore();
   return computed(() =>
     busyKindOf({
       chatStreaming: aiStore.isStreaming,
+      nodeTurn: nodeDesign.busy,
       agentStatus: agentStore.status,
       diffLoading: diffStore.loading,
       pastePhase: pasteStore.phase,

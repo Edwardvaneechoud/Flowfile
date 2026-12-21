@@ -1,0 +1,8 @@
+# snowflake_auth.py
+
+From `shared/CLAUDE.md`.
+
+`snowflake_auth.py` — Snowflake login helpers for core and the worker, stdlib at module level (`cryptography`, `httpx` at use): `normalize_account` (identifier, legacy `locator.region`, host, `https://…snowflakecomputing.com` or Snowsight URL → a hostname that always ends in `.snowflakecomputing.com`/`.cn`; a URL naming another host or carrying a user is refused), `account_from_host`, `normalize_private_key` (PEM PKCS8/traditional, encrypted or not, or the stored form → unencrypted PKCS8 DER in base64, the one secret a key-pair connection stores; RSA only; the passphrase is never kept) and `private_key_der`, and the built-in local-application OAuth client (`client_id` and secret `LOCAL_APPLICATION`, PKCE via `new_pkce_pair`, `authorize_url` (its redirect must be `http://127.0.0.1:<any port>` with an empty path, verified against the real client: a path or `localhost` is refused, so core serves it from a one-shot listener, not a route), `exchange_code` and `access_token_for` POSTing to `/oauth/token-request` with Basic auth).
+Access tokens are cached in-process per (host, sha256 of refresh token) until 60 s before expiry (`remember_access_token`, `forget_access_tokens`); token-endpoint failures are `SnowflakeAuthError` (a `ValueError`) with a plain message (`invalid_client` → the built-in client is off, use a token or key; `invalid_grant` → sign in again).
+`_base_url(host)` is the one seam tests point at a local stub server.
+`AUTH_OAUTH`/`AUTH_ACCESS_TOKEN`/`AUTH_KEY_PAIR`/`AUTH_METHODS` are the method names stored on a connection.

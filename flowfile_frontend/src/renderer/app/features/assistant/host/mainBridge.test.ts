@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computed, reactive, ref } from "vue";
 import type { PopoutCommandEvent, PopoutRef } from "../../../../lib/desktop";
 import type { AssistantMessage } from "../../../../lib/popoutWindow";
+import { fakeNodeDraftPort } from "../../../__fixtures__/assistantHost";
 import { emptyAssistantContext } from "./emptyContext";
 
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: vi.fn() }));
@@ -11,7 +12,7 @@ vi.mock("../../../services/auth.service", () => ({ default: {} }));
 vi.mock("./index", () => ({ assistantHost: vi.fn() }));
 vi.mock("./mainAssistant", () => ({ mainAssistant: vi.fn() }));
 
-import { commandMessage, mainWindowMessage, type ToMainWindow } from "./bridge";
+import { commandMessage, draftCallMessage, mainWindowMessage, type ToMainWindow } from "./bridge";
 import {
   holdAssistantHandoff,
   PATCH_DEBOUNCE_MS,
@@ -21,7 +22,13 @@ import {
 } from "./mainBridge";
 import type { MainAssistant, TakeBack } from "./mainAssistant";
 import type { AssistantEntry } from "../assistantEntries";
-import type { AssistantCommand, AssistantContext, AssistantHost, FlowRekey } from "./types";
+import type {
+  AssistantCommand,
+  AssistantContext,
+  AssistantHost,
+  FlowRekey,
+  NodeDraftPort,
+} from "./types";
 
 const AI: PopoutRef = { kind: "ai", flowId: 0 };
 
@@ -37,6 +44,7 @@ let poppedOut: ReturnType<typeof ref<boolean>>;
 let state: AssistantContext;
 let canvas: { id: number; label: string; position: { x: number; y: number } }[];
 let run: ReturnType<typeof vi.fn<(command: AssistantCommand) => Promise<void>>>;
+let nodeDraft: NodeDraftPort;
 let stop: () => void;
 let log: string[];
 let mirrorOk: boolean;
@@ -74,6 +82,7 @@ beforeEach(async () => {
     })),
   );
   run = vi.fn(async () => undefined);
+  nodeDraft = fakeNodeDraftPort();
   const host: AssistantHost = {
     context: new Proxy(state, {
       get: (target, key) => (key === "nodes" ? nodes.value : Reflect.get(target, key)),
@@ -83,7 +92,7 @@ beforeEach(async () => {
       rekey = callback;
       return () => (rekey = null);
     },
-    buildsNodes: true,
+    nodeDraft,
   };
   log = [];
   mirrorOk = true;
@@ -283,6 +292,52 @@ describe("the main window's bridge", () => {
     expect(run).toHaveBeenCalledOnce();
   });
 
+  it("answers a call on the Node Designer's draft, the draft's context sent first", async () => {
+    await popOutReady();
+    sent = [];
+    nodeDraft.apply = vi.fn(async () => {
+      state.nodeDraft = {
+        draftId: 4,
+        name: "Trim",
+        sourceFile: null,
+        dirty: true,
+        controls: 1,
+        undoable: true,
+      };
+      return true;
+    });
+    const change = { entryId: 7, draftId: 4, candidate: {}, sentJson: "{}", review: null };
+    command?.({
+      ref: AI,
+      message: draftCallMessage("d-1", { op: "apply", change: change as never }),
+    });
+    await settle();
+    expect(nodeDraft.apply).toHaveBeenCalledWith(change);
+    expect(sent).toEqual([
+      { kind: "context", full: false, patch: { nodeDraft: state.nodeDraft } },
+      { kind: "draft", id: "d-1", result: true },
+    ]);
+  });
+
+  it("answers null for a draft call that answers nothing, and acks a failed or unknown one", async () => {
+    await popOutReady();
+    command?.({ ref: AI, message: draftCallMessage("d-2", { op: "forget" }) });
+    await settle();
+    expect(last()).toEqual({ kind: "draft", id: "d-2", result: null });
+    nodeDraft.copy = async () => {
+      throw new Error("That node is gone.");
+    };
+    command?.({
+      ref: AI,
+      message: draftCallMessage("d-3", { op: "copy", fileName: "a.py", name: "A copy" }),
+    });
+    await settle();
+    expect(last()).toEqual({ kind: "ack", id: "d-3", ok: false, error: "That node is gone." });
+    command?.({ ref: AI, message: { type: "assistant.draft", id: "d-4", call: { op: "x" } } });
+    await settle();
+    expect(last()).toMatchObject({ kind: "ack", id: "d-4", ok: false });
+  });
+
   it("ignores a command from any window but the AI window, and a malformed one", async () => {
     const message = commandMessage("c-4", { type: "openFlow", flowId: 3 });
     command?.({ ref: { kind: "notebook", flowId: 3 }, message });
@@ -366,7 +421,7 @@ describe("the main window's bridge", () => {
     let fail = true;
     stop();
     stop = startAssistantBridge({
-      host: { context: state, run, onFlowRekeyed: () => () => undefined, buildsNodes: true },
+      host: { context: state, run, onFlowRekeyed: () => () => undefined, nodeDraft },
       poppedOut: () => poppedOut.value === true,
       assistant,
       endPopOut: () => undefined,
@@ -498,7 +553,7 @@ describe("the main window's bridge", () => {
     stop();
     let fail = true;
     stop = startAssistantBridge({
-      host: { context: state, run, onFlowRekeyed: () => () => undefined, buildsNodes: true },
+      host: { context: state, run, onFlowRekeyed: () => () => undefined, nodeDraft },
       poppedOut: () => poppedOut.value === true,
       assistant,
       endPopOut: () => undefined,

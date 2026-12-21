@@ -1,0 +1,13 @@
+# Migrations auto-run on import
+
+From `flowfile_core/CLAUDE.md`.
+
+**Migrations auto-run on import:** importing `flowfile_core.database.init_db` runs `database/migration.py:run_startup_migration` at module level (skipped when `FLOWFILE_SKIP_STARTUP_MIGRATION` set), handling fresh-install, legacy `flowfile.db` copy, and pending-migration cases.
+`init_db()` itself then seeds default users/catalog.
+Add schema changes as a new `alembic/versions/NNN_*.py`; do not hand-edit already-merged migrations except for the maintainer-approved PR #738 portability exception: revisions 002, 016, 020 and 026 may change dialect-specific defaults/SQL and constraint handling to support PostgreSQL, provided SQLite schema and behavior remain unchanged.
+This exception does not permit schema redesign or data-semantic changes; verify it with the SQLite DDL comparison against the pre-portability base and real PostgreSQL upgrade/downgrade tests.
+When an existing DB is behind head (or stamped at an unknown revision), `database/backup.py:snapshot_database` first copies it into a sibling `db_backups/` dir via the sqlite backup API — best-effort, never blocks startup; retention `FLOWFILE_DB_BACKUP_KEEP` (default 10, `0` disables).
+The same snapshots are taken on demand by `backup.py:create_snapshot` (reason `manual` or `pre_update`) and described by `backup.list_snapshots` (kind/revisions/timestamp from the file name, `app_version` read out of the snapshot's `db_info` row), surfaced as admin-only `GET`/`POST /system/db_backups` in `routes/system_backups.py`.
+A restore is **staged, never swapped live** (electron mode only, else 409 `RESTORE_NOT_AVAILABLE`): `POST /system/db_backups/restore` → `backup.stage_restore` checks the snapshot, refuses while a spawned run with a live pid is unfinished (409 `RUNS_IN_PROGRESS`, `backup.running_flow_runs`) and copies it to `db_backups/restore_pending.db` (the JSON written first, the pending file put in place last); `DELETE` cancels.
+Only the process that serves core applies it: `flowfile_core/__init__.py::_serves_core` (core's entry points and `flowfile run ui|core`, never `--run-flow` or a multiprocessing child) calls `backup.apply_staged_restore_at_startup()` before `init_db` is imported, and `run_startup_migration` then calls `apply_pending_restore`, which waits while a run is live or the database is locked, moves the pending file aside (`restore_applying.db`, so it applies at most once), takes the `pre-restore` snapshot (none ⇒ nothing restored) and copies through the backup API. A prune never removes the snapshot a staged restore names nor the newest `pre-restore` one.
+Elsewhere restore stays a manual, app-stopped file copy documented in `docs/users/deployment/backups.md`.

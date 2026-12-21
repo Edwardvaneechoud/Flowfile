@@ -14,6 +14,7 @@ const TREE_STORES = [
   "stores/ai-agent-store.ts",
   "stores/ai-agent-handlers.ts",
   "stores/ai-diff-store.ts",
+  "stores/ai-node-designer-store.ts",
   "stores/assistant-ask-store.ts",
   "stores/assistant-paste-store.ts",
   "stores/assistant-fix-store.ts",
@@ -40,6 +41,7 @@ const WORK = [
   "forgetAsk",
   "setCurrentDiff",
   "rekeyFlow",
+  "showChip",
 ];
 const CALL = new RegExp(`\\.\\s*(${WORK.join("|")})\\s*\\(`, "g");
 

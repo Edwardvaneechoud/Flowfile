@@ -7,6 +7,11 @@ type Fields = Record<string, unknown>;
 
 const MAX_NOTICE = 200;
 
+const MAX_NAME = 300;
+
+const isName = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= MAX_NAME;
+
 const hasOnly = (value: Fields, keys: string[]): boolean =>
   Object.keys(value).every((key) => key === "type" || keys.includes(key));
 
@@ -57,6 +62,17 @@ export const parseAssistantCommand = (value: unknown): AssistantCommand | null =
         ? { type: v.type, question: v.question, tableIds }
         : null;
     }
+    case "showNodeControl":
+      return hasOnly(v, ["section", "control"]) &&
+        isName(v.section) &&
+        (v.control === null || isName(v.control))
+        ? { type: v.type, section: v.section, control: v.control }
+        : null;
+    case "openNodeFile":
+      return hasOnly(v, ["fileName"]) && isName(v.fileName)
+        ? { type: v.type, fileName: v.fileName }
+        : null;
+    case "showNodeCode":
     case "revealAssistant":
       return hasOnly(v, []) ? { type: v.type } : null;
     case "notify":

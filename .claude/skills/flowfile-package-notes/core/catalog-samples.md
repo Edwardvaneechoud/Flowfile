@@ -1,0 +1,9 @@
+# flowfile_core/catalog/samples/
+
+From `flowfile_core/CLAUDE.md`.
+
+`flowfile_core/catalog/samples/` — sample data in a `Samples` catalog (routes `routes/catalog_samples.py` under `/catalog/samples`, CLI `flowfile samples list|load|remove`; `demo_seed.py` (the `seed-demo`/`remove-demo` CLI verbs) is a thin alias for the retail set).
+Every table is a lazy plan of pure expressions (`_random.py`: splitmix64 in wrapping `UInt64`, so a scale gives the same rows on every machine and Polars version; no `Expr.hash`, no Python UDF, no literal data beyond small word pools) written chunk by chunk through `flow_graph/catalog_write.py::write_generated_table` on the current context's backend: core holds no rows, and the worker collects each chunk (`funcs.write_delta`), so keep chunks at ~500k rows.
+`tpch.py` is TPC-H-shaped (keys, cardinalities, derived order status and total price), not dbgen output; `tpch_queries.py` holds only queries Polars SQL runs (no correlated subqueries); a TPC-H load registers each as a query virtual table in its schema (`q01_pricing_summary_report`, ...) with columns planned over empty plans (`create_query_virtual_table(schema=...)`), so registering never runs a query over the data; `tpch_flows.py` builds four of them (Q1, Q3, Q6, Q9: a mix, kept small to maintain) as benchmark flows from native nodes with `flowfile_frame` (readers and writers by `namespace_full_name`, Performance mode, answers to `bench_*` tables) and registers them in the schema without running them; the writer is added with `add_write_to_catalog`, since `FlowFrame.write_catalog_table` runs the write (and the query) at build time.
+A load is one background job at a time (`installer.py`), cancelled between chunks, and removes the schemas it created when it does not finish; a `Demo` catalog from an older release counts as the retail set.
+Loading and removing are admin-only where `sharing_enabled()`.

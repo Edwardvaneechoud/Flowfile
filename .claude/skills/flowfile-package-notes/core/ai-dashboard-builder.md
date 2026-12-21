@@ -1,0 +1,15 @@
+# AI dashboard builder
+
+From `flowfile_core/CLAUDE.md`.
+
+**AI dashboard builder** (`POST /ai/plan_dashboard` + `POST /ai/dashboard_story`, `ai/dashboard_routes.py` + `dashboard_plan.py` + `dashboard_story.py`, prompt-log surface `dashboard`): sits above the chart surface, and the browser runs the three stages (plan → one `/ai/generate_chart` per check → story), since a chart request becomes a Graphic Walker chart only there.
+Both routes read every selected table through `chart_routes._readable_table` before any model call (404/403 as the catalog answers), resolve the provider like the chart route, and after that answer 200 with `degraded` + a `reason` from the module's `REASONS`.
+**Plan**: the model gets one `render_profile` block per source (columns past 40 cut to name and type, `compact_profile`) and the columns two sources share by name and type (`possible_links`, schema only), names a source by its key (`source_keys`: the table name, made distinct) and writes a title, KPIs and *checks* (a chart brief in words, what it tests, optionally two number columns as a `relation`); core assigns the ids.
+`check_plan` sends all problems back once, then keeps the valid items and warns about the rest (a relation it cannot measure is dropped with a warning, never retried); only a plan with no valid check is `invalid_plan`.
+The plan may also name up to three **filters** (a column of a source, asked for only when the question asks to filter by something): `_filter` gives each the kind the filter dialog would (`_FILTER_KINDS`, the column type's default unless the model asks for another the type takes), keeps one per (table, column) and drops one whose table no check or KPI reads; the story route takes no filters.
+**Story**: the browser sends each built chart as a `ChartRequest` with the Graphic Walker query its tile runs; `gather_evidence` runs them in threads (own DB session and caller-scoped `CatalogService` each, three at a time, one 12 s budget): an aggregate query through `compute_ad_hoc_visualization` (400 rows read, 40 shown, ordered by the group columns unless the query sorts, the highest and lowest group of each measure worked out in `render_rows`), a KPI as one aggregate, a relation as Pearson's r through `execute_sql_query` (`relation_sql`: validated columns, quoted identifiers, the table's qualified name as one quoted identifier; a raw scatter of two number columns is a relation too, `scatter_relation`).
+**Only aggregates leave the box**: a query with no `aggregate` op gets no row evidence.
+Values go through `chart_profile._shown`.
+A failed or late item is "not measured" and the story is still written; with `send_values` off or `send_data_allowed()` false no evidence query runs at all (`withheld_evidence`) and the prompt tells the model to describe, not claim (`grounded` False).
+`check_story` places a chart the answer forgot at the end and drops unknown ids after one correction round.
+The prompts' worked examples are checked against the validators in the tests (the story's are built from dicts in `system_prompt()`, so they stay valid JSON); keep it that way when editing them.

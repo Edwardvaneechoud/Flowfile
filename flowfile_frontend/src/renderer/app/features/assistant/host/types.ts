@@ -1,4 +1,5 @@
 // What the app's window tells and does for the assistant, as plain JSON another window can read.
+import type { DesignerState } from "../../../pages/nodeDesigner/designerState";
 import type { AiSettingsTabKey } from "../../../views/AiSettingsView/aiSettingsTabs";
 
 /** A route's query as vue-router keeps it. */
@@ -35,6 +36,19 @@ export interface AssistantRunState {
   failedNode: { nodeId: number; label: string } | null;
 }
 
+/** The Node Designer's draft, as the node chip and the node cards read it. */
+export interface AssistantNodeDraft {
+  draftId: number;
+  name: string;
+  /** The file the draft was opened from; null for a node not saved yet. */
+  sourceFile: string | null;
+  dirty: boolean;
+  /** How many controls its form holds. */
+  controls: number;
+  /** Whether Undo AI change would still put back exactly what the last applied change replaced. */
+  undoable: boolean;
+}
+
 export interface FlowRekey {
   from: number;
   to: number;
@@ -62,6 +76,8 @@ export interface AssistantContext {
   lastRun: AssistantRunState | null;
   /** Moves each time a flow is closed elsewhere. */
   closedFlows: number;
+  /** The Node Designer's draft, whatever the page; null in code-only mode. */
+  nodeDraft: AssistantNodeDraft | null;
 }
 
 /** What the assistant asks the window showing the app to do. */
@@ -84,6 +100,12 @@ export type AssistantCommand =
   | { type: "openSemanticModel"; namespaceId: number; focusTableId: number | null }
   /** The AI dashboard builder, with the question handed through memory and these tables picked. */
   | { type: "buildDashboard"; question: string; tableIds: number[] }
+  /** Selects a group, or one of its controls, in the Node Designer's form. */
+  | { type: "showNodeControl"; section: string; control: string | null }
+  /** Shows the Node Designer's code. */
+  | { type: "showNodeCode" }
+  /** Opens a saved custom node in the Node Designer. */
+  | { type: "openNodeFile"; fileName: string }
   /** Shows the assistant. */
   | { type: "revealAssistant" }
   /** A short result line, shown as a toast in the window showing the app. */
@@ -91,13 +113,66 @@ export type AssistantCommand =
 
 export type AssistantCommandType = AssistantCommand["type"];
 
+/** The draft as one node turn sends it. */
+export interface NodeDraftTurnInput {
+  draftId: number;
+  revision: number;
+  /** The draft, with the Test dock's tables where the draft keeps none and the person filled one. */
+  design: DesignerState;
+  /** The draft's form and code as text; a reply is stale once this moved. */
+  key: string;
+  fileName: string | null;
+  unsaved: boolean;
+  selection: { section: string | null; control: string | null } | null;
+  handEdits: string[];
+  replaceableInputs: number[];
+  replaceableSettings: string[];
+}
+
+/** Which draft is open and what its form and code are now. */
+export interface NodeDraftStamp {
+  draftId: number;
+  key: string;
+}
+
+/** A proposal to write into the draft it was made for. */
+export interface NodeDraftChange {
+  /** The chat message of the proposal's card, which Undo names again. */
+  entryId: number;
+  draftId: number;
+  candidate: DesignerState;
+  /** The draft as it was sent for this proposal. */
+  sentJson: string;
+  /** What lights up once applied; null lights nothing. */
+  review: { controls: { section: string; control: string }[]; lines: number[] } | null;
+}
+
+/** `new`: a new node is open; `kept`: the person opened the unsaved node instead; `none`: nothing. */
+export type NewNodeOutcome = "new" | "kept" | "none";
+
+/** What node building asks of the window that holds the Node Designer. */
+export interface NodeDraftPort {
+  /** Null when there is no draft to build (code-only mode). */
+  turnInput(handEditsSince: string | null): Promise<NodeDraftTurnInput | null>;
+  stamp(): Promise<NodeDraftStamp | null>;
+  /** False when the draft is no longer the one the proposal was made for. */
+  apply(change: NodeDraftChange): Promise<boolean>;
+  /** Takes back the change applied for `entryId`; false once the draft was edited since. */
+  undo(entryId: number): Promise<boolean>;
+  /** Drops what was kept for Undo and of the AI's own test data. */
+  forget(): Promise<void>;
+  /** Opens the Node Designer on a new node, asking first about unsaved work. */
+  startNew(): Promise<NewNodeOutcome>;
+  /** Opens a copy of a saved node under `name`. */
+  copy(fileName: string, name: string): Promise<void>;
+}
+
 export interface AssistantHost {
   /** Reactive and read synchronously; each field is worked out only when read. */
   readonly context: Readonly<AssistantContext>;
   run(command: AssistantCommand): Promise<void>;
   /** Calls back when Save As gave a flow a new id; returns the unsubscribe. */
   onFlowRekeyed(callback: (move: FlowRekey) => void): () => void;
-  /** Whether this window holds the Node Designer, so its chat can build custom nodes; the AI
-   * window's stores are not the page's, so it builds none. */
-  readonly buildsNodes: boolean;
+  /** The Node Designer's draft, in whichever window holds the designer. */
+  readonly nodeDraft: NodeDraftPort;
 }

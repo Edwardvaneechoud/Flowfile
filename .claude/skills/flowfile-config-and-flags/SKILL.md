@@ -253,7 +253,7 @@ These are **container-internal contract vars** — an operator normally never se
 
 ### 3.20 Compute backends & protocol
 
-Semantics of the first two and the worker vars: root `CLAUDE.md` (Environment Variables) and `docs/for-developers/compute-protocol.md`.
+Semantics of the first two and the worker vars: `.claude/skills/flowfile-subsystem-contracts/environment-variables.md` and `docs/for-developers/compute-protocol.md`.
 
 | Var | Read at | Default | Parse | Effect |
 |---|---|---|---|---|
@@ -279,7 +279,7 @@ Semantics of the first two and the worker vars: root `CLAUDE.md` (Environment Va
 **`FLOWFILE_LSP_ENABLED` live flip:** identical pattern in `flowfile_core/flowfile_core/lsp/admin_routes.py` — `POST`/`GET /system/feature_flags/lsp` (admin_routes.py:49,60). Difference: `/lsp/*` never 503s when off — it degrades to empty-200 so the editor falls back to client-side completion. Caveat in the module docstring: open editor sessions cache `/lsp/capabilities` per session, so a live flip only reaches them on reload.
 
 **Other live-mutable state (not admin-endpoint-backed):**
-- The headless runners (`--run-flow`, `flowfile run flow`) make their run's backend (order in root `CLAUDE.md`, `FLOWFILE_COMPUTE_BACKEND`) the process default via `registry.set_default_override`; `flowfile/web/__init__.py::start_server` sets `OFFLOAD_TO_WORKER.value = True` and `SINGLE_FILE_MODE.value = True` in unified (pip) mode.
+- The headless runners (`--run-flow`, `flowfile run flow`) make their run's backend (order in `.claude/skills/flowfile-subsystem-contracts/environment-variables.md`, `FLOWFILE_COMPUTE_BACKEND`) the process default via `registry.set_default_override`; `flowfile/web/__init__.py::start_server` sets `OFFLOAD_TO_WORKER.value = True` and `SINGLE_FILE_MODE.value = True` in unified (pip) mode.
 - **`import flowfile` sets neither `FLOWFILE_WORKER_PORT` nor single-file mode**; only `start_server` (`flowfile run ui`, `ff.start_web_ui()`) turns the mode on, for its own process.
 
 **Multi-process caveat:** in a multi-worker deployment (e.g. `gunicorn -w N`), a flip via HTTP hits **one** worker process only (`MutableBool` is per process; §3.6's AI rate limits share the caveat).
@@ -332,7 +332,7 @@ When you add a new environment-variable-driven behavior:
 2. **Pick a truthy rule deliberately, matching a sibling flag.** Prefer `true/1/yes/on` (§3.3) unless you have a reason (`FLOWFILE_SINGLE_FILE_MODE`'s exact `"1"` avoids ambiguity in a mode switch). Document it inline; five rules already crept in (§5).
 3. **Give it a real default in code**, and decide whether an empty string counts as "set" (compose's `${VAR:-}` idiom means it usually shouldn't — mirror `_envvar_or_default`, manager.py:48-55, if the var can be Compose-templated).
 4. **Add a line to `.env.example`** (repo root, the only one in the repo) with a one-line comment; if the semantics are non-obvious (like `FLOWFILE_CATALOG_STORAGE_URI`'s creation-time-only caveat), write the caveat there, not just in code.
-5. **Add it to root `CLAUDE.md`'s Environment Variables table** if it's operator-facing; if it's a container-internal contract var like the ones in §3.9, a one-line mention in `docs/for-developers/kernel-architecture.md` is enough — don't bloat the root table with vars nobody sets by hand.
+5. **Add one line to root `CLAUDE.md`'s Environment Variables section and the full entry to `.claude/skills/flowfile-subsystem-contracts/environment-variables.md`** if it's operator-facing; if it's a container-internal contract var like the ones in §3.9, a one-line mention in `docs/for-developers/kernel-architecture.md` is enough — don't bloat the root table with vars nobody sets by hand.
 6. **Wire it into `docker-compose.yml`** if docker deployments need a non-default value, and make sure the compose default doesn't silently diverge from the code default (§6 has three live examples of exactly this drift — don't add a fourth).
 7. **Add or extend a test** that asserts the default behavior AND at least one non-default value takes effect. If the var is read in the worker or a kernel container, a subprocess/container-level test (not just a unit test of the getter) is the only way to catch the "set at core, but the string mismatches at the read site" class of bug.
 8. **If it's a live-flippable flag**, follow the `MutableBool` pattern (§4): mount the admin endpoint under `/system`, not the feature's own gated router, set both the `MutableBool` and `os.environ`, and return `persisted: false` honestly — do not silently write back to a `.env` file.
