@@ -5,11 +5,30 @@
   </div>
 
   <!-- Table Container -->
-  <div v-show="!isLoading" class="table-container">
-    <!-- Placeholder when no step is selected -->
-    <div v-if="currentNodeId == null" class="dp-empty">
-      <span class="material-icons dp-empty-icon">ads_click</span>
-      <p>Select a step to observe the data</p>
+  <div v-show="!isLoading" class="table-container" :data-node-id="currentNodeId">
+    <FailureCard
+      v-if="failedRow"
+      :row="failedRow"
+      compact
+      class="dp-failure"
+      :class="{ 'dp-failure--fill': failureFills }"
+    />
+    <div v-if="previewFailed" class="dp-empty" role="status">
+      <span class="material-icons dp-empty-icon" aria-hidden="true">cloud_off</span>
+      <p class="dp-empty-title">Couldn't load this data</p>
+      <p>Something went wrong while reading the preview.</p>
+      <el-button
+        size="small"
+        data-testid="retry-preview"
+        @click="currentNodeId != null && downloadData(currentNodeId)"
+      >
+        Retry preview
+      </el-button>
+    </div>
+    <div v-else-if="currentNodeId == null" class="dp-empty">
+      <span class="material-icons dp-empty-icon" aria-hidden="true">ads_click</span>
+      <p class="dp-empty-title">No node selected</p>
+      <p>Click a node on the canvas to see its data here.</p>
     </div>
     <template v-else>
       <!-- Tab Bar (only when artifacts exist for the node) -->
@@ -36,7 +55,11 @@
       </div>
 
       <!-- Data Tab Content -->
-      <div v-show="activeTab === 'data'" class="dp-tab-content">
+      <div
+        v-show="activeTab === 'data'"
+        class="dp-tab-content"
+        :class="{ 'dp-tab-content--fit': failureFills }"
+      >
         <!-- Output selector for multi-output nodes -->
         <div v-if="hasMultipleOutputs" class="output-selector">
           <span class="output-selector__label">Output:</span>
@@ -71,6 +94,7 @@
 
         <!-- AG Grid -->
         <ag-grid-vue
+          v-show="!failureFills"
           ref="gridComponentRef"
           :default-col-def="defaultColDef"
           :column-defs="columnDefs"
@@ -89,10 +113,34 @@
           @selection-changed="selectedCount = gridApi?.getSelectedNodes().length ?? 0"
         />
 
+        <div v-if="showFetchButton" class="dp-empty dp-empty--row" data-testid="fetch-data-section">
+          <span class="material-icons dp-empty-icon" aria-hidden="true">table_view</span>
+          <p v-if="failureFills">Fix the error, then fetch the data again.</p>
+          <p v-else>
+            <span class="dp-empty-title">No data to show yet.</span>
+            Fetch runs this node and the nodes before it.
+          </p>
+          <el-button
+            :type="failureFills ? undefined : 'primary'"
+            size="small"
+            data-testid="fetch-data"
+            :loading="nodeStore.isRunning || isFetching"
+            :disabled="nodeStore.isRunning || isFetching"
+            @click="handleFetchData"
+          >
+            {{ nodeStore.isRunning || isFetching ? "Fetching…" : "Fetch data" }}
+          </el-button>
+        </div>
         <div v-if="dataAvailable" class="dp-status-bar">
-          <span>
-            showing {{ formatCount(sampleRowCount) }} of {{ formatCount(dataLength) }} rows ·
-            {{ formatCount(columnLength) }} columns
+          <span class="dp-status-text">
+            <span v-if="staleNote" class="dp-stale" :title="staleNote.title">
+              <span class="material-icons" aria-hidden="true">{{ staleNote.icon }}</span>
+              {{ staleNote.text }}
+            </span>
+            <span class="dp-counts">
+              Showing {{ formatCount(sampleRowCount) }} of {{ formatCount(dataLength) }} rows ·
+              {{ formatCount(columnLength) }} columns
+            </span>
           </span>
           <TableExportMenu
             :selected-count="selectedCount"
@@ -101,24 +149,12 @@
             :table-disabled="
               dataPreview?.has_run_with_current_setup
                 ? null
-                : 'Run the flow to export this step\'s current result.'
+                : 'Run the flow to export this node\'s current result.'
             "
             :busy="exportBusy"
             @copy="onExportCopy"
             @download="onExportDownload"
           />
-        </div>
-
-        <div v-if="showFetchButton" class="fetch-data-section">
-          <p>Step has not stored any data yet. Click here to trigger a run for this node</p>
-          <button
-            class="fetch-data-button"
-            :disabled="nodeStore.isRunning || isFetching"
-            @click="handleFetchData"
-          >
-            <span v-if="!nodeStore.isRunning && !isFetching">Fetch Data</span>
-            <span v-else>Fetching...</span>
-          </button>
         </div>
       </div>
 
@@ -157,6 +193,7 @@
 //   - useTableData composable: AG Grid setup + refresh
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
 import ArtifactsPanel from "./ArtifactsPanel.vue";
+import FailureCard from "./editor/FailureCard.vue";
 import debounce from "lodash/debounce";
 import { ElMessage } from "element-plus";
 import { TableExample, FileColumn } from "../../components/nodes/baseNode/nodeInterfaces";
@@ -174,6 +211,8 @@ import {
 import { geometryCellFormatter, isGeometryColumn } from "../../utils/geometry";
 import { useNodeStore } from "../../stores/column-store";
 import { useFlowStore } from "../../stores/flow-store";
+import { useResultsStore } from "../../stores/results-store";
+import { useDrawerStore } from "../../stores/drawer-store";
 import { useFlowExecution } from "./composables/useFlowExecution";
 import ColumnStatsHeader from "./dataPreview/ColumnStatsHeader.vue";
 import GeometryCellRenderer from "./dataPreview/GeometryCellRenderer.vue";
@@ -193,6 +232,11 @@ import "@ag-grid-community/styles/ag-theme-balham.css";
 ModuleRegistry.registerModules([ClientSideRowModelModule]);
 
 const isLoading = ref(false);
+// Same-node reload: the old rows stay on screen, marked as possibly outdated.
+const refreshing = ref(false);
+const previewFailed = ref(false);
+let requestVersion = 0;
+let disposed = false;
 const activeTab = ref<"data" | "artifacts">("data");
 const flowStore = useFlowStore();
 const rowData = ref<Record<string, any>[] | Record<string, never>>([]);
@@ -232,6 +276,7 @@ const hasMultipleOutputs = computed(() => nodeOutputs.value.length > 1);
 
 async function selectOutput(handle: string) {
   if (handle === selectedOutputHandle.value) return;
+  isLoading.value = true;
   selectedOutputHandle.value = handle;
   if (currentNodeId.value != null) {
     await downloadData(currentNodeId.value);
@@ -246,6 +291,8 @@ interface Props {
   nodeId?: number | null;
   // Bump to force a re-fetch of the same node (e.g. re-clicking an empty node).
   refreshToken?: number;
+  requestedHandle?: string;
+  graphVersion?: number;
   // Only fetch while the Data tab is actually shown (the host gates this).
   active?: boolean;
   // The node's output handles when there is no canvas to read them from (the Data window).
@@ -257,6 +304,8 @@ const props = withDefaults(defineProps<Props>(), {
   flowId: undefined,
   nodeId: null,
   refreshToken: 0,
+  requestedHandle: undefined,
+  graphVersion: 0,
   active: true,
   outputs: undefined,
 });
@@ -281,6 +330,47 @@ const overlayNoRowsTemplate = computed(() => {
   return undefined;
 });
 
+const resultsStore = useResultsStore();
+const drawerStore = useDrawerStore();
+
+// Why the data is missing: this node failed, or its data was opened from a failure with no room beside.
+const failedRow = computed(() => {
+  const nodeId = props.nodeId;
+  if (nodeId == null) return null;
+  const fromFailure = props.flowId ? undefined : drawerStore.previewFromFailure;
+  // The dock already shows that failure beside the data.
+  if (fromFailure != null && drawerStore.failureBesideActive) return null;
+  const row = resultsStore.getNodeResult(props.flowId || nodeStore.flow_id, fromFailure ?? nodeId);
+  if (!row || row.success !== false || row.is_running || row.skipped || row.cancelled) return null;
+  return row;
+});
+// The failure explains the missing data: it takes the room, and a fetch is no longer the next step.
+const failureFills = computed(
+  () => failedRow.value?.node_id === props.nodeId && showFetchButton.value,
+);
+
+const staleNote = computed(() => {
+  if (nodeStore.isRunning)
+    return {
+      icon: "history",
+      text: "Showing data from the last run while the flow runs",
+      title: "This is the data the node made last time. It updates when the run finishes.",
+    };
+  if (refreshing.value)
+    return {
+      icon: "sync",
+      text: "Updating · this data may be outdated",
+      title: "Loading the latest data for this node.",
+    };
+  if (dataPreview.value && !dataPreview.value.has_run_with_current_setup)
+    return {
+      icon: "history",
+      text: "Settings changed since this data was made",
+      title: "Run the flow or fetch this node again to see data for the current settings.",
+    };
+  return null;
+});
+
 const nodeArtifacts = computed(() => {
   if (currentNodeId.value == null) return null;
   return flowStore.getNodeArtifactSummary(currentNodeId.value);
@@ -290,7 +380,6 @@ watch(
   () => currentNodeId.value,
   () => {
     activeTab.value = "data";
-    selectedOutputHandle.value = DEFAULT_OUTPUT_HANDLE;
   },
 );
 
@@ -305,6 +394,10 @@ watch(
       !nodeOutputs.value.some((o) => o.id === selectedOutputHandle.value)
     ) {
       selectedOutputHandle.value = DEFAULT_OUTPUT_HANDLE;
+      if (props.active && props.nodeId != null) {
+        isLoading.value = true;
+        debouncedDownload(props.nodeId);
+      }
     }
   },
 );
@@ -521,97 +614,106 @@ function onBodyScroll(event: BodyScrollEvent) {
 }
 
 async function downloadData(nodeId: number) {
+  if (disposed || nodeId !== props.nodeId || !props.active) return;
+  const version = ++requestVersion;
+  const flowId = nodeStore.flow_id;
+  const handle = selectedOutputHandle.value;
   clearColumnStats();
   // Spinner only when the node actually changes; a same-node refresh updates in
   // place so it doesn't blank-and-reappear (flicker).
   const isNodeSwitch = nodeId !== currentNodeId.value;
   try {
-    if (isNodeSwitch) isLoading.value = true;
+    if (isNodeSwitch) {
+      isLoading.value = true;
+      refreshing.value = false;
+    }
     showFetchButton.value = false;
     currentNodeId.value = nodeId;
 
-    let resp = await nodeStore.getTableExample(
-      nodeStore.flow_id,
-      nodeId,
-      selectedOutputHandle.value,
-    );
+    const resp = await nodeStore.getTableExample(flowId, nodeId, handle);
+    if (
+      version !== requestVersion ||
+      flowId !== nodeStore.flow_id ||
+      nodeId !== props.nodeId ||
+      handle !== selectedOutputHandle.value
+    )
+      return;
+    previewFailed.value = !resp;
+    if (!resp) {
+      rowData.value = [];
+      dataPreview.value = undefined;
+      dataAvailable.value = false;
+      showTable.value = false;
+      return;
+    }
 
-    if (resp) {
-      dataPreview.value = resp;
-      const limited = limitPreviewColumns(resp.table_schema ?? [], resp.data ?? []);
-      hiddenColumnCount.value = limited.hiddenColumnCount;
-      columnDefs.value = limited.columns.map((item) => {
-        const isGeometry = isGeometryColumn(item);
-        return {
-          field: item.name,
-          headerName: item.name,
-          resizable: true,
-          headerComponentParams: { dataType: item.data_type, semanticType: item.semantic_type },
-          valueFormatter: isGeometry ? geometryCellFormatter : cellValueFormatter,
-          cellRenderer: isGeometry ? GeometryCellRenderer : undefined,
-        };
-      });
+    dataPreview.value = resp;
+    const limited = limitPreviewColumns(resp.table_schema ?? [], resp.data ?? []);
+    hiddenColumnCount.value = limited.hiddenColumnCount;
+    columnDefs.value = limited.columns.map((item) => {
+      const isGeometry = isGeometryColumn(item);
+      return {
+        field: item.name,
+        headerName: item.name,
+        resizable: true,
+        headerComponentParams: { dataType: item.data_type, semanticType: item.semantic_type },
+        valueFormatter: isGeometry ? geometryCellFormatter : cellValueFormatter,
+        cellRenderer: isGeometry ? GeometryCellRenderer : undefined,
+      };
+    });
 
-      if (resp.has_example_data === false) {
-        showFetchButton.value = true;
-        rowData.value = [];
-        showTable.value = true;
-        dataAvailable.value = false;
-      } else {
-        if (dataPreview.value) {
-          rowData.value = limited.rows;
-          dataLength.value = dataPreview.value.number_of_records;
-          columnLength.value = dataPreview.value.number_of_columns;
-        }
-        showTable.value = true;
-        dataAvailable.value = true;
-        showFetchButton.value = false;
-      }
+    if (resp.has_example_data === false) {
+      showFetchButton.value = true;
+      rowData.value = [];
+      showTable.value = true;
+      dataAvailable.value = false;
+    } else {
+      rowData.value = limited.rows;
+      dataLength.value = resp.number_of_records;
+      columnLength.value = resp.number_of_columns;
+      showTable.value = true;
+      dataAvailable.value = true;
+      showFetchButton.value = false;
     }
   } finally {
-    isLoading.value = false;
+    if (version === requestVersion) {
+      isLoading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 
 async function handleFetchData() {
-  if (currentNodeId.value !== null) {
-    try {
-      if (isFetching.value || isPollingActive(`node_${currentNodeId.value}`)) {
-        console.log("Fetch already in progress for this node");
-        return;
-      }
+  const nodeId = currentNodeId.value;
+  if (nodeId == null || isFetching.value || isPollingActive(`node_${nodeId}`)) return;
 
-      isFetching.value = true;
-      await triggerNodeFetch(currentNodeId.value, { focusResultPanels: false });
-
-      // Polling is persistent, so poll for completion. Keep isFetching held
-      // until the grid is actually reloaded — the run flips isRunning off ~1s
-      // before the data lands, and without this the button would be clickable
-      // again in that gap even though the data is already fetched.
-      const checkInterval = setInterval(async () => {
-        if (!isPollingActive(`node_${currentNodeId.value}`)) {
-          clearInterval(checkInterval);
-          try {
-            await downloadData(currentNodeId.value!);
-          } finally {
-            isFetching.value = false;
-          }
+  // The fetch's own completion settles this, also after a status retry.
+  isFetching.value = true;
+  let reloading = false;
+  try {
+    await triggerNodeFetch(nodeId, {
+      focusResultPanels: false,
+      onComplete: async () => {
+        reloading = true;
+        try {
+          if (props.nodeId != null) await downloadData(props.nodeId);
+        } finally {
+          isFetching.value = false;
         }
-      }, 250);
-
-      // Safety timeout to prevent infinite checking
-      setTimeout(() => {
-        clearInterval(checkInterval);
-        isFetching.value = false;
-      }, 60000); // 1 minute max
-    } catch (error) {
-      console.error("Error fetching data:", error);
-      isFetching.value = false;
-    }
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching data:", error);
+  } finally {
+    // The settings save or start request may have been refused.
+    if (!reloading && !isPollingActive(`node_${nodeId}`)) isFetching.value = false;
   }
 }
 
 function removeData() {
+  previewFailed.value = false;
+  refreshing.value = false;
+  dataPreview.value = undefined;
   clearColumnStats();
   isLoading.value = false;
   rowData.value = [];
@@ -628,9 +730,25 @@ function removeData() {
 // load (or clear) accordingly. Debounced so rapid node clicks coalesce into one
 // fetch; gated on `active` so we don't fetch while another tab (e.g. Logs) is shown.
 const debouncedDownload = debounce((id: number) => downloadData(id), 150);
+function markReloading() {
+  if (dataAvailable.value && !previewFailed.value) refreshing.value = true;
+  else isLoading.value = true;
+}
 watch(
-  () => [props.nodeId, props.refreshToken, props.active] as const,
-  () => {
+  () =>
+    [
+      props.nodeId,
+      props.refreshToken,
+      props.active,
+      props.requestedHandle,
+      props.graphVersion,
+    ] as const,
+  ([id, token, , handle], previous) => {
+    requestVersion++;
+    if (id !== previous?.[0] || handle !== previous?.[3] || (handle && token !== previous?.[1])) {
+      selectedOutputHandle.value = handle ?? DEFAULT_OUTPUT_HANDLE;
+      isLoading.value = true;
+    }
     if (props.nodeId == null) {
       debouncedDownload.cancel();
       removeData();
@@ -639,7 +757,9 @@ watch(
     if (props.active) {
       // Raise the spinner up-front on a node switch so the debounce window never
       // flashes the previous node's data (or the placeholder) before loading.
+      const reload = !previous?.[2] || props.graphVersion !== previous?.[4];
       if (props.nodeId !== currentNodeId.value) isLoading.value = true;
+      else if (reload) markReloading();
       debouncedDownload(props.nodeId);
     } else {
       debouncedDownload.cancel();
@@ -709,11 +829,18 @@ const statsResizeHandler = () => {
   if (activeStatsColumn.value) closeStatsPanel();
 };
 
-// A finished run replaces node results without reloading this preview.
+// The table endpoint describes the current node, never a historical report.
 watch(
   () => nodeStore.isRunning,
   (running, wasRunning) => {
-    if (wasRunning && !running) clearColumnStats();
+    if (wasRunning && !running) {
+      clearColumnStats();
+      if (props.active && props.nodeId != null && !isFetching.value && !props.flowId) {
+        requestVersion++;
+        markReloading();
+        debouncedDownload(props.nodeId);
+      }
+    }
   },
 );
 
@@ -725,6 +852,8 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  disposed = true;
+  requestVersion++;
   window.removeEventListener("keydown", windowKeyHandler);
   window.removeEventListener("keydown", statsKeyHandler);
   window.removeEventListener("mousedown", statsOutsideHandler, true);
@@ -775,7 +904,7 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* Placeholder shown when no step is selected. */
+/* Friendly empty states: no node, no data yet, preview unreadable. */
 .dp-empty {
   flex: 1;
   min-height: 0;
@@ -783,62 +912,66 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  color: var(--color-text-tertiary, var(--color-text-secondary));
+  gap: 6px;
+  padding: 16px;
+  text-align: center;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-sm, 13px);
 }
 
 .dp-empty-icon {
-  font-size: 30px;
-  opacity: 0.55;
+  font-size: 32px;
+  color: var(--color-text-tertiary, var(--color-text-secondary));
+  opacity: 0.7;
 }
 
 .dp-empty p {
   margin: 0;
-  font-size: 13px;
+  max-width: 360px;
+  line-height: 1.45;
 }
 
-/* Fetch Data Section Styles */
-.fetch-data-section {
-  padding: 20px;
-  text-align: center;
-  background-color: var(--color-background-secondary);
-  border: 1px solid var(--color-border-primary);
-  border-top: none;
-  border-radius: 0 0 8px 8px;
+.dp-empty .dp-empty-title {
+  color: var(--color-text-primary);
+  font-weight: 600;
 }
 
-.fetch-data-section p {
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  margin-bottom: 12px;
+.dp-empty .el-button {
+  margin-top: 6px;
 }
 
-.fetch-data-button {
-  background-color: var(--color-button-secondary);
-  color: var(--color-text-inverse);
-  border: none;
-  padding: 8px 20px;
-  font-size: 14px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  position: relative;
+/* Beside the column headers: one line, so a short dock still shows the button. */
+.dp-empty--row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  padding: 10px 16px;
+  gap: 8px;
 }
 
-.fetch-data-button:hover:not(:disabled) {
-  background-color: var(--color-button-secondary-hover);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-md);
+.dp-empty--row .dp-empty-icon {
+  font-size: 20px;
 }
 
-.fetch-data-button:active:not(:disabled) {
-  transform: translateY(0);
+.dp-empty--row p {
+  max-width: none;
+  text-align: left;
 }
 
-.fetch-data-button:disabled {
-  background-color: var(--color-button-secondary-light);
-  cursor: not-allowed;
-  opacity: 0.7;
+.dp-empty--row .el-button {
+  margin-top: 0;
+}
+
+.dp-failure {
+  flex-shrink: 0;
+  max-height: 45%;
+  overflow: auto;
+  border-bottom: 1px solid var(--color-border-primary);
+}
+
+.dp-failure--fill {
+  flex: 1 1 auto;
+  max-height: none;
 }
 
 /* The grid fills the dock via flex (not an absolute px height), so it tracks
@@ -849,8 +982,9 @@ onUnmounted(() => {
   min-height: 0;
 }
 
+/* Before a fetch the header row still shows the node's columns. */
 .dp-grid--collapsed {
-  flex: 0 0 80px;
+  flex: 0 0 40px;
 }
 
 .dp-column-limit-warning {
@@ -882,6 +1016,35 @@ onUnmounted(() => {
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
   font-size: 11px;
+}
+
+.dp-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dp-counts {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dp-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--color-warning-light);
+  color: var(--color-warning-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dp-stale .material-icons {
+  font-size: 13px;
 }
 
 /* AG Grid Theme Customization */
@@ -957,6 +1120,10 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   position: relative;
+}
+
+.dp-tab-content--fit {
+  flex: none;
 }
 
 /* ============================================================

@@ -1,4 +1,5 @@
 // Results Store - Manages run results, node results, and caching
+import { onSessionEnd } from "./sessionScoped";
 import { defineStore } from "pinia";
 import type {
   RunInformation,
@@ -13,6 +14,19 @@ import type {
 export const useResultsStore = defineStore("results", {
   state: () => ({
     runResults: {} as RunInformationDictionary,
+    // The last full run per flow; runResults holds the latest operation, a node fetch included.
+    flowReports: {} as RunInformationDictionary,
+    diagnosticNode: {} as Record<number, number>,
+    // Client Date.now() when this window started the flow's current run.
+    runClock: {} as Record<number, number>,
+    // A run was started here and core has not reported it yet.
+    runPending: {} as Record<number, boolean>,
+    // The execution mode of the run started here, shown while it starts.
+    runMode: {} as Record<number, string>,
+    // A node's settings were saved with a change since the flow's last run.
+    settingsChanged: {} as Record<number, boolean>,
+    // Bumped whenever a failure is (re)selected, so a folded failure opens again.
+    failureReveal: {} as Record<number, number>,
     runNodeResults: {} as Record<number, Record<number, NodeResult>>,
     runNodeValidations: {} as Record<number, Record<number, NodeValidation>>,
     // Core's placement preview per flow: where each node would run now.
@@ -22,6 +36,17 @@ export const useResultsStore = defineStore("results", {
   }),
 
   getters: {
+    // The flow report is the headline: a single-node fetch never replaces it.
+    reportFor:
+      (state) =>
+      (id: number): RunInformation | null =>
+        state.flowReports[id] ??
+        (state.runResults[id]?.run_type !== "fetch_one" ? state.runResults[id] : null) ??
+        null,
+    latestFetch:
+      (state) =>
+      (id: number): RunInformation | null =>
+        state.runResults[id]?.run_type === "fetch_one" ? state.runResults[id] : null,
     getCurrentRunResult: (state) => state.currentRunResult,
   },
 
@@ -40,11 +65,6 @@ export const useResultsStore = defineStore("results", {
 
     getNodeResult(flowId: number, nodeId: number): NodeResult | undefined {
       return this.runNodeResults[flowId]?.[nodeId];
-    },
-
-    resetNodeResult(): void {
-      console.log("Clearing node results");
-      this.runNodeResults = {};
     },
 
     clearFlowResults(flowId: number): void {
@@ -118,9 +138,69 @@ export const useResultsStore = defineStore("results", {
     },
 
     // ========== Run Results Management ==========
-    /** Record a flow's run; `current` also makes it the run the Results pane shows. */
+    forgetReports(id: number) {
+      delete this.flowReports[id];
+      delete this.diagnosticNode[id];
+      delete this.settingsChanged[id];
+      delete this.runClock[id];
+      delete this.runPending[id];
+      delete this.runMode[id];
+      delete this.runResults[id];
+      this.clearFlowResults(id);
+      if (this.currentRunResult?.flow_id === id) this.currentRunResult = null;
+    },
+
+    /** A full run was started from this window: its clock starts now. */
+    markRunStarted(flowId: number, mode?: string) {
+      this.runClock[flowId] = Date.now();
+      this.runPending[flowId] = true;
+      delete this.settingsChanged[flowId];
+      if (mode) this.runMode[flowId] = mode;
+      else delete this.runMode[flowId];
+    },
+
+    /** Selects a failure and opens it, even when it was selected and folded before. */
+    revealFailure(flowId: number, nodeId: number) {
+      this.diagnosticNode[flowId] = nodeId;
+      this.failureReveal[flowId] = (this.failureReveal[flowId] ?? 0) + 1;
+    },
+
+    /** The run never started (core refused it): stop showing it as starting. */
+    clearRunStarted(flowId: number) {
+      delete this.runPending[flowId];
+    },
+
     insertRunResult(runResult: RunInformation, current = true): void {
-      const previous = this.runResults[runResult.flow_id];
+      const id = runResult.flow_id;
+      const previous = this.runResults[id];
+      const full = this.flowReports[id];
+      // Core may claim a new operation before replacing the last report.
+      if (runResult.is_running && (runResult.end_time || runResult.run_type === "init")) return;
+      if (runResult.run_type === "init") {
+        const clock = this.runClock[id];
+        const pending = this.runPending[id];
+        const mode = this.runMode[id];
+        this.forgetReports(id);
+        // A run started here may still be on its way.
+        if (pending) {
+          this.runClock[id] = clock;
+          this.runPending[id] = true;
+          if (mode) this.runMode[id] = mode;
+        }
+      }
+      if (runResult.run_type === "full_run") {
+        if (!full || full.start_time !== runResult.start_time) {
+          delete this.diagnosticNode[id];
+          this.clearFlowResults(id);
+          // A run started elsewhere is timed from its nodes' own start times.
+          if (!this.runPending[id]) {
+            delete this.runClock[id];
+            delete this.settingsChanged[id];
+          }
+          delete this.runPending[id];
+        }
+        this.flowReports[id] = runResult;
+      }
       let stored = runResult;
       // A fetch places only the node it runs: edges into other nodes keep the last report's badges.
       if (runResult.run_type === "fetch_one" && previous) {
@@ -142,6 +222,13 @@ export const useResultsStore = defineStore("results", {
     resetRunResults(): void {
       this.runNodeResults = {};
       this.runResults = {};
+      this.flowReports = {};
+      this.diagnosticNode = {};
+      this.runClock = {};
+      this.runPending = {};
+      this.runMode = {};
+      this.failureReveal = {};
+      this.settingsChanged = {};
       this.currentRunResult = null;
     },
 
@@ -150,3 +237,5 @@ export const useResultsStore = defineStore("results", {
     },
   },
 });
+
+onSessionEnd(() => useResultsStore().$reset());
