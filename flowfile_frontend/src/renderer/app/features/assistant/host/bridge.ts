@@ -13,7 +13,12 @@ import {
 import type { BusyKind } from "../assistantBusy";
 import { parseAssistantEntry, type AssistantEntry } from "../assistantEntries";
 import { parseAssistantCommand } from "./commands";
-import { isNodeDraftContext, parseNodeDraftCall, type NodeDraftCall } from "./nodeDraftWire";
+import {
+  isNodeDraftContext,
+  nodeDraftCallWire,
+  parseNodeDraftCall,
+  type NodeDraftCall,
+} from "./nodeDraftWire";
 import type { AssistantCommand, AssistantContext } from "./types";
 
 export type ContextPatch = Partial<AssistantContext>;
@@ -257,8 +262,11 @@ export const mainWindowMessage = (message: ToMainWindow): PopoutCommand => {
 };
 
 /** The wire form of the AI window's call on the Node Designer's draft. */
-export const draftCallMessage = (id: string, call: NodeDraftCall): PopoutCommand =>
-  mainWindowMessage({ kind: "assistant.draft", id, call });
+export const draftCallMessage = (id: string, call: NodeDraftCall): PopoutCommand => ({
+  type: "assistant.draft",
+  id,
+  call: JSON.parse(JSON.stringify(nodeDraftCallWire(call))),
+});
 
 /** The wire form of the AI window's command for the main window. */
 export const commandMessage = (id: string, command: AssistantCommand): PopoutCommand =>

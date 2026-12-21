@@ -14,7 +14,7 @@ import {
   type ToAiWindow,
   type ToAiWindowKind,
 } from "./bridge";
-import { isNodeDraftResult, type NodeDraftCall } from "./nodeDraftWire";
+import { isNodeDraftResult, readNodeDraftResult, type NodeDraftCall } from "./nodeDraftWire";
 import type { AssistantCommandType, AssistantContext, AssistantHost, FlowRekey } from "./types";
 
 export const COMMAND_TIMEOUT_MS = 10_000;
@@ -185,7 +185,7 @@ export function createRemoteAssistantHost(options: RemoteHostOptions): RemoteAss
     if (!isNodeDraftResult(call.op, answer)) {
       throw new Error("The app window's answer could not be read.");
     }
-    return answer as T;
+    return readNodeDraftResult(call.op, answer) as T;
   };
 
   const host: AssistantHost = {

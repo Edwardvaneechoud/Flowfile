@@ -4,7 +4,9 @@ import { fakeNodeDraftPort } from "../../../__fixtures__/assistantHost";
 import {
   isNodeDraftContext,
   isNodeDraftResult,
+  nodeDraftCallWire,
   parseNodeDraftCall,
+  readNodeDraftResult,
   runNodeDraftCall,
   type NodeDraftCall,
 } from "./nodeDraftWire";
@@ -17,10 +19,24 @@ const change = {
   review: { controls: [{ section: "options", control: "column" }], lines: [3, 4] },
 };
 
+const design = { node_name: "Trim text", class_name: "TrimText" };
+
+/** An object as the desktop shell relays it: every key in alphabetical order. */
+const relayed = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(relayed);
+  if (value === null || typeof value !== "object") return value;
+  const fields = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(fields)
+      .sort()
+      .map((key) => [key, relayed(fields[key])]),
+  );
+};
+
 const input = {
   draftId: 4,
   revision: 12,
-  design: { node_name: "Trim text" },
+  designJson: JSON.stringify(design),
   key: "k",
   fileName: null,
   unsaved: true,
@@ -29,6 +45,9 @@ const input = {
   replaceableInputs: [0],
   replaceableSettings: ["options.column"],
 };
+
+const { candidate: wireCandidate, ...wireRest } = change;
+const wireChange = { ...wireRest, candidateJson: JSON.stringify(wireCandidate) };
 
 const CALLS = [
   { op: "turnInput", handEditsSince: null },
@@ -45,13 +64,24 @@ const CALLS = [
 describe("a call on the draft", () => {
   it("is given back as sent, as a copy, also after a trip through JSON", () => {
     for (const call of CALLS) {
-      expect(parseNodeDraftCall(call)).toEqual(call);
-      expect(parseNodeDraftCall(JSON.parse(JSON.stringify(call)))).toEqual(call);
+      const wire = nodeDraftCallWire(call);
+      expect(parseNodeDraftCall(wire)).toEqual(call);
+      expect(parseNodeDraftCall(JSON.parse(JSON.stringify(wire)))).toEqual(call);
     }
-    const sent = { op: "apply", change: JSON.parse(JSON.stringify(change)) };
-    const read = parseNodeDraftCall(sent) as Extract<NodeDraftCall, { op: "apply" }>;
-    sent.change.candidate.node_name = "Changed later";
-    expect(read.change.candidate).toMatchObject({ node_name: "Trim text" });
+  });
+
+  it("keeps a draft's keys in their order when the shell relays the call with keys sorted", () => {
+    const candidate = {
+      node_name: "Trim text",
+      class_name: "TrimText",
+      example: { b: [1], a: [2] },
+    };
+    const call = { op: "apply", change: { ...change, candidate } } as unknown as NodeDraftCall;
+    const read = parseNodeDraftCall(relayed(nodeDraftCallWire(call))) as Extract<
+      NodeDraftCall,
+      { op: "apply" }
+    >;
+    expect(JSON.stringify(read.change.candidate)).toBe(JSON.stringify(candidate));
   });
 
   it.each([
@@ -63,14 +93,18 @@ describe("a call on the draft", () => {
     ["a negative entry", { op: "undo", entryId: -1 }],
     ["hand edits since something that is no draft", { op: "turnInput", handEditsSince: "" }],
     ["a copy without a name", { op: "copy", fileName: "a.py", name: "" }],
-    ["a change whose candidate is a list", { op: "apply", change: { ...change, candidate: [] } }],
+    ["a change whose candidate crosses as an object", { op: "apply", change }],
+    [
+      "a change whose candidate is a list",
+      { op: "apply", change: { ...wireChange, candidateJson: "[]" } },
+    ],
     [
       "a change whose sent draft is not JSON",
-      { op: "apply", change: { ...change, sentJson: "{" } },
+      { op: "apply", change: { ...wireChange, sentJson: "{" } },
     ],
     [
       "a change lighting a line that is no number",
-      { op: "apply", change: { ...change, review: { controls: [], lines: ["3"] } } },
+      { op: "apply", change: { ...wireChange, review: { controls: [], lines: ["3"] } } },
     ],
   ])("refuses %s", (_, value) => {
     expect(parseNodeDraftCall(value)).toBeNull();
@@ -93,7 +127,8 @@ describe("an answer to a call on the draft", () => {
   });
 
   it.each([
-    ["turnInput", { ...input, design: null }],
+    ["turnInput", { ...input, designJson: "[]" }],
+    ["turnInput", { ...input, design }],
     ["turnInput", { ...input, extra: 1 }],
     ["turnInput", { ...input, replaceableInputs: ["0"] }],
     ["stamp", { draftId: 4 }],
@@ -130,14 +165,20 @@ describe("the draft in the context", () => {
 describe("carrying out a call", () => {
   it("passes it to the port and answers JSON, null for a call that answers nothing", async () => {
     const port = fakeNodeDraftPort({
-      turnInput: vi.fn(async () => input as never),
+      turnInput: vi.fn(async () => ({ ...input, designJson: undefined, design }) as never),
       apply: vi.fn(async () => true),
       undo: vi.fn(async () => false),
       forget: vi.fn(async () => undefined),
       startNew: vi.fn(async () => "new" as const),
       copy: vi.fn(async () => undefined),
     });
-    expect(await runNodeDraftCall(port, { op: "turnInput", handEditsSince: "{}" })).toBe(input);
+    const answer = await runNodeDraftCall(port, { op: "turnInput", handEditsSince: "{}" });
+    expect(answer).toEqual(input);
+    // read back, the draft has its keys in the order the designer holds them, relayed or not
+    const read = readNodeDraftResult("turnInput", relayed(answer)) as { design: unknown };
+    expect(JSON.stringify(read.design)).toBe(JSON.stringify(design));
+    expect(readNodeDraftResult("turnInput", null)).toBeNull();
+    expect(readNodeDraftResult("apply", true)).toBe(true);
     expect(port.turnInput).toHaveBeenCalledWith("{}");
     expect(await runNodeDraftCall(port, { op: "stamp" })).toBeNull();
     expect(await runNodeDraftCall(port, { op: "apply", change: change as never })).toBe(true);

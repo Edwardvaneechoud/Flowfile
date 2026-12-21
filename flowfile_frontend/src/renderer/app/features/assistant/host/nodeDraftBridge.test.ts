@@ -58,6 +58,18 @@ import { createRemoteAssistantHost, type RemoteAssistantHost } from "./remoteHos
 
 const AI = { kind: "ai" as const, flowId: 0 };
 
+/** A message as the desktop shell relays it between the windows: every object's keys sorted. */
+const relayed = <T>(value: T): T => {
+  if (Array.isArray(value)) return value.map(relayed) as T;
+  if (value === null || typeof value !== "object") return value;
+  const fields = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(fields)
+      .sort()
+      .map((key) => [key, relayed(fields[key])]),
+  ) as T;
+};
+
 function fakeChat() {
   let id = 0;
   const chat = reactive({
@@ -175,7 +187,10 @@ beforeEach(async () => {
   remote = createRemoteAssistantHost({
     post: async (message) => {
       toMain.push(`${message.type}:${(message.call as { op?: string } | undefined)?.op ?? ""}`);
-      command?.({ ref: AI, message: JSON.parse(JSON.stringify(message)) as PopoutCommand });
+      command?.({
+        ref: AI,
+        message: relayed(JSON.parse(JSON.stringify(message)) as PopoutCommand),
+      });
     },
     focusSelf: () => mocks.openAiDrawer(),
   });
@@ -197,7 +212,7 @@ beforeEach(async () => {
     transport: {
       post: async (message) => {
         toAi.push(String(message.body.kind));
-        remote.receive(JSON.parse(JSON.stringify(message)) as PopoutMessage);
+        remote.receive(relayed(JSON.parse(JSON.stringify(message)) as PopoutMessage));
       },
       onReady: async (handler) => {
         ready = handler as never;
@@ -243,6 +258,8 @@ describe("building a node from the AI window", () => {
     const body = mocks.nodeDesignTurn.mock.calls[0][0];
     expect(body.draft_id).toBe(String(designer.draftId));
     expect(body.design.node_name).toBe("Clean codes");
+    // the draft reaches core with its keys as the designer holds them, not as the shell sorted them
+    expect(Object.keys(body.design)).toEqual(Object.keys(JSON.parse(JSON.stringify(state))));
     expect(body.unsaved).toBe(true);
     expect(body.replaceable_test_settings).toEqual(["options.column"]);
     expect(toMain).toEqual(["assistant.draft:turnInput", "assistant.draft:stamp"]);

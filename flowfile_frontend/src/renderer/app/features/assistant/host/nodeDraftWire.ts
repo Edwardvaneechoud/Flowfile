@@ -1,7 +1,8 @@
 /**
  * The Node Designer's draft on the wire between the main and AI windows: the calls the AI window
- * makes on the draft and their answers, read strictly like every bridge message. A draft itself is
- * checked to be plain JSON only: it is core's own shape, taken as it comes.
+ * makes on the draft and their answers, read strictly like every bridge message. A draft crosses
+ * as JSON text, never as an object: the desktop shell relays messages with their keys sorted, and
+ * a draft is compared, and its test tables keep their columns, by the order of its keys.
  */
 import {
   hasKeys,
@@ -9,7 +10,7 @@ import {
   isPlainObject,
   isStringList,
 } from "../../../stores/stateGuards";
-import type { NodeDraftChange, NodeDraftPort } from "./types";
+import type { NodeDraftChange, NodeDraftPort, NodeDraftTurnInput } from "./types";
 
 /** One call on the main window's `NodeDraftPort`. */
 export type NodeDraftCall =
@@ -72,15 +73,25 @@ const isReview = (value: unknown): boolean =>
     ) &&
     isCountList(value.lines));
 
-const readChange = (value: unknown): NodeDraftChange | null =>
-  hasKeys(value, ["entryId", "draftId", "candidate", "sentJson", "review"]) &&
-  isCount(value.entryId) &&
-  isCount(value.draftId) &&
-  isPlainObject(value.candidate) &&
-  isJsonObject(value.sentJson) &&
-  isReview(value.review)
-    ? (JSON.parse(JSON.stringify(value)) as NodeDraftChange)
-    : null;
+const readChange = (value: unknown): NodeDraftChange | null => {
+  const valid =
+    hasKeys(value, ["entryId", "draftId", "candidateJson", "sentJson", "review"]) &&
+    isCount(value.entryId) &&
+    isCount(value.draftId) &&
+    isJsonObject(value.candidateJson) &&
+    isJsonObject(value.sentJson) &&
+    isReview(value.review);
+  if (!valid) return null;
+  const { candidateJson, ...rest } = JSON.parse(JSON.stringify(value));
+  return { ...rest, candidate: JSON.parse(candidateJson) } as NodeDraftChange;
+};
+
+/** A call as it crosses: the draft an Apply carries goes as text. */
+export const nodeDraftCallWire = (call: NodeDraftCall): Record<string, unknown> => {
+  if (call.op !== "apply") return { ...call };
+  const { candidate, ...rest } = call.change;
+  return { op: "apply", change: { ...rest, candidateJson: JSON.stringify(candidate) } };
+};
 
 const CALLS: { [K in NodeDraftOp]: (v: Fields) => Extract<NodeDraftCall, { op: K }> | null } = {
   turnInput: (v) =>
@@ -115,7 +126,7 @@ const isTurnInput = (value: unknown): boolean =>
   (hasKeys(value, [
     "draftId",
     "revision",
-    "design",
+    "designJson",
     "key",
     "fileName",
     "unsaved",
@@ -126,7 +137,7 @@ const isTurnInput = (value: unknown): boolean =>
   ]) &&
     isCount(value.draftId) &&
     isCount(value.revision) &&
-    isPlainObject(value.design) &&
+    isJsonObject(value.designJson) &&
     typeof value.key === "string" &&
     isNullableString(value.fileName) &&
     typeof value.unsaved === "boolean" &&
@@ -152,17 +163,28 @@ const RESULTS: Record<NodeDraftOp, (value: unknown) => boolean> = {
   copy: isNothing,
 };
 
-/** Whether `value` is an answer the call `op` can have. */
+/** Whether `value` is an answer, as it crosses, that the call `op` can have. */
 export const isNodeDraftResult = (op: NodeDraftOp, value: unknown): boolean => RESULTS[op](value);
 
-/** Carries out one call on `port`; the answer is plain JSON, null for a call that answers nothing. */
+/** A checked answer as the port gives it: the draft of a `turnInput` read back from its text. */
+export const readNodeDraftResult = (op: NodeDraftOp, value: unknown): unknown => {
+  if (op !== "turnInput" || value === null) return value;
+  const { designJson, ...rest } = value as Record<string, unknown>;
+  return { ...rest, design: JSON.parse(designJson as string) } as NodeDraftTurnInput;
+};
+
+/** Carries out one call on `port`; the answer is as it crosses, null for a call that answers nothing. */
 export const runNodeDraftCall = async (
   port: NodeDraftPort,
   call: NodeDraftCall,
 ): Promise<unknown> => {
   switch (call.op) {
-    case "turnInput":
-      return port.turnInput(call.handEditsSince);
+    case "turnInput": {
+      const input = await port.turnInput(call.handEditsSince);
+      if (!input) return null;
+      const { design, ...rest } = input;
+      return { ...rest, designJson: JSON.stringify(design) };
+    }
     case "stamp":
       return port.stamp();
     case "apply":
