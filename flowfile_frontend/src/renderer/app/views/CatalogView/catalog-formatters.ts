@@ -50,12 +50,7 @@ export function formatNumber(n: number | null | undefined): string {
   return n.toLocaleString();
 }
 
-export function formatDuration(seconds: number | null): string {
-  if (seconds === null) return "--";
-  if (seconds < 1) return `${Math.round(seconds * 1000)}ms`;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
-}
+export { formatDuration } from "../../utils/formatDuration";
 
 export function formatScheduleType(schedule: FlowSchedule): string {
   if (schedule.schedule_type === "interval" && schedule.interval_seconds) {

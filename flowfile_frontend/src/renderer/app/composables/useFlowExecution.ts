@@ -13,20 +13,30 @@ import {
   type Component,
 } from "vue";
 import axios from "axios";
-import { ElNotification } from "element-plus";
-import { Promotion, DataLine } from "@element-plus/icons-vue";
+import { ElNotification, type NotificationHandle } from "element-plus";
 import { useNodeStore } from "../stores/column-store";
 import { useEditorStore } from "../stores/editor-store";
 import { useResultsStore } from "../stores/results-store";
+import { useDrawerStore } from "../stores/drawer-store";
 import { useFlowSyncStore } from "../stores/flow-sync-store";
 import { useTutorialStore } from "../stores/tutorial-store";
 import { useCatalogStore } from "../stores/catalog-store";
 import { useMergeConflictsStore } from "../stores/merge-conflicts-store";
 import { runRefusedMessage, unresolvedConflictsOf } from "../features/designer/mergeConflicts";
 import { VueFlowStore } from "@vue-flow/core";
-import type { RunInformation, FlowSettings } from "../types";
+import type { NodeResult, RunInformation, FlowSettings } from "../types";
 import { FlowApi } from "../api";
-import { executionLocationLabel } from "../utils/executionLocation";
+import {
+  diagnosis,
+  formatElapsed,
+  nodeTitle,
+  runDuration,
+  runSummary,
+  sharedComputeFailure,
+} from "../utils/runDiagnostics";
+import { bottomDockOpen } from "../views/DesignerView/bottomDockState";
+import { isPopoutHash } from "../../lib/popoutWindow";
+import router from "../router";
 
 interface PollingConfig {
   interval?: number;
@@ -34,10 +44,105 @@ interface PollingConfig {
   maxAttempts?: number;
 }
 
-interface NotificationConfig {
+/** What a run's end tells the user; `quiet` toasts are skipped while the dock shows the outcome. */
+export interface RunToast {
   title: string;
   message: string;
-  type: "success" | "error";
+  type?: "success" | "error";
+  quiet?: boolean;
+  /** The node a click on the toast shows: its failure, or (for a fetch) its data. */
+  target?: number;
+}
+
+const CLICK_FOR_DETAILS = "Click to see what went wrong.";
+
+const plural = (count: number, word: string) => count + " " + word + (count === 1 ? "" : "s");
+
+const failedRows = (rows: NodeResult[]) =>
+  rows.filter((row) => row.success === false && !row.skipped && !row.cancelled);
+
+/** The toast for a finished run (`fetchedNode` unset) or a one-node fetch, in plain words. */
+export function runToast(
+  report: RunInformation,
+  options: { cancelled?: boolean; fetchedNode?: number; clientStart?: number } = {},
+): RunToast {
+  const rows = report.node_step_result ?? [];
+  const full = { ...report, node_step_result: rows };
+  const ms = runDuration(full, Date.now(), options.clientStart);
+  const took = ms != null && ms > 0 ? formatElapsed(ms) : "";
+  const failed = failedRows(rows);
+  const first = failed[0];
+
+  if (options.fetchedNode != null) {
+    const fetched = rows.find((row) => row.node_id === options.fetchedNode);
+    const label = fetched ? nodeTitle(fetched, rows) : "Node " + options.fetchedNode;
+    if (options.cancelled)
+      return {
+        title: "Preview cancelled",
+        message: "Stopped before the data of " + label + " was ready.",
+      };
+    if (report.success)
+      return {
+        title: "Data ready",
+        message: took
+          ? "Preview of " + label + " refreshed in " + took + "."
+          : "Preview of " + label + " is ready.",
+        type: "success",
+        quiet: true,
+        target: options.fetchedNode,
+      };
+    const elsewhere = first && first.node_id !== options.fetchedNode;
+    return {
+      title: "Preview of " + label + " failed",
+      message: first
+        ? (elsewhere ? nodeTitle(first, rows) + " failed: " : "") + diagnosis(first)
+        : "",
+      type: "error",
+      target: first?.node_id ?? options.fetchedNode,
+    };
+  }
+
+  if (options.cancelled) {
+    const finished = rows.filter((row) => row.success === true && !row.skipped).length;
+    const had = finished ? plural(finished, "node") + " had finished." : "No nodes had finished.";
+    return { title: "Run cancelled", message: took ? "Stopped after " + took + ". " + had : had };
+  }
+
+  const summary = runSummary(full, { clientStart: options.clientStart });
+  if (report.success) {
+    const ran = summary.detail.split(" · ")[0];
+    return {
+      title: "Flow finished",
+      message: rows.length
+        ? ran + (took ? " in " + took : "") + "."
+        : took
+          ? "Finished in " + took + "."
+          : "Your flow ran without errors.",
+      type: "success",
+      quiet: true,
+    };
+  }
+
+  const compute = sharedComputeFailure(rows);
+  if (failed.length > 1)
+    return {
+      title: compute?.title ?? plural(failed.length, "node") + " failed",
+      message: compute ? diagnosis(first) : "",
+      type: "error",
+      target: first.node_id,
+    };
+  if (first)
+    return {
+      title: compute?.title ?? "Flow stopped at " + nodeTitle(first, rows),
+      message: diagnosis(first),
+      type: "error",
+      target: first.node_id,
+    };
+  return {
+    title: "Flow failed",
+    message: "The flow stopped before any node reported an error.",
+    type: "error",
+  };
 }
 
 // Timer lifecycle is shared; entries still belong to either the persistent map or one caller.
@@ -205,6 +310,15 @@ class FlowExecutionState {
 
 const isResponseSuccessful = (status: number): boolean => status >= 200 && status < 300;
 
+/** The node a one-node fetch ran for; undefined for a full run. */
+const fetchedNodeOf = (report: RunInformation, pollingKeySuffix: string): number | undefined => {
+  const match = /^node_(\d+)$/.exec(pollingKeySuffix);
+  if (match) return Number(match[1]);
+  if (report.run_type !== "fetch_one") return undefined;
+  const rows = report.node_step_result ?? [];
+  return rows[rows.length - 1]?.node_id;
+};
+
 // Starts in progress, marked synchronously: a second click during the pre-run save must not start a second run.
 const startsInProgress = new Set<string>();
 
@@ -271,6 +385,7 @@ export function useFlowExecution(
   const nodeStore = useNodeStore();
   const editorStore = useEditorStore();
   const resultsStore = useResultsStore();
+  const drawerStore = useDrawerStore();
   const flowSync = useFlowSyncStore();
   const state = FlowExecutionState.getInstance();
   const localPollingEntry = shallowRef<PollingEntry>();
@@ -308,6 +423,7 @@ export function useFlowExecution(
           if (move?.from !== target.id) return;
           const previousId = target.id;
           state.rekeyExecution(previousId, move.to);
+          resultsStore.rekeyPendingRun(previousId, move.to);
           target.id = move.to;
           if (options.persistPolling)
             state.rekeyPollingInterval(
@@ -363,6 +479,63 @@ export function useFlowExecution(
       position: "top-left",
       dangerouslyUseHTMLString,
       ...(icon ? { icon: markRaw(icon) } : {}),
+    });
+  };
+
+  const currentHash = () => globalThis.location?.hash ?? "";
+  const onDesigner = () => !currentHash() || currentHash().includes("/designer");
+
+  // The designer's dock, when it is on screen, already shows the run's outcome.
+  const dockShowsOutcome = (flowId: number) =>
+    onDesigner() &&
+    !drawerStore.dockCovered &&
+    bottomDockOpen({
+      showFlowResult: editorStore.showFlowResult,
+      previewNodeId: drawerStore.previewNodeId,
+      isShowingLogViewer: editorStore.isShowingLogViewer,
+      tableOut: editorStore.isPoppedOut("table", flowId),
+      logsOut: editorStore.isPoppedOut("logs", flowId),
+    });
+
+  const showRunToast = (toast: RunToast, flowId: number, fetch: boolean) => {
+    if (toast.quiet && dockShowsOutcome(flowId)) return;
+    const { target } = toast;
+    const reveal = () => {
+      if (!isSelectedFlow(flowId)) return;
+      if (!onDesigner()) {
+        // The canvas opens the dock once it has loaded the flow.
+        drawerStore.requestDock({
+          flowId,
+          tab: fetch ? "data" : "results",
+          nodeId: target,
+        });
+        // The page kept the user (unsaved work): forget the request.
+        void router.push({ name: "designer" }).then((refused) => {
+          if (refused) drawerStore.consumeDockRequest();
+        });
+      } else if (fetch && target != null) editorStore.requestNodeData(target);
+      else if (target != null) drawerStore.showFailure(target);
+      else drawerStore.showResults();
+    };
+    // A pop-out window has no dock to open.
+    const clickable =
+      !isPopoutHash(currentHash()) && (toast.type === "error" || (fetch && target != null));
+    const hint = clickable && toast.type === "error" ? CLICK_FOR_DETAILS : "";
+    let handle: NotificationHandle | undefined = undefined;
+    handle = ElNotification({
+      title: toast.title,
+      message: [toast.message, hint].filter(Boolean).join(" "),
+      type: toast.type,
+      position: "top-left",
+      ...(toast.type === "error" ? { duration: 8000 } : {}),
+      ...(clickable
+        ? {
+            onClick: () => {
+              reveal();
+              handle?.close();
+            },
+          }
+        : {}),
     });
   };
 
@@ -447,13 +620,9 @@ export function useFlowExecution(
     );
   };
 
-  const createNotificationConfig = (runInfo: RunInformation): NotificationConfig => ({
-    title: runInfo.success ? "Success" : "Error",
-    message: runInfo.success
-      ? "The operation has completed successfully"
-      : "There were issues with the operation, check the logging for more information",
-    type: runInfo.success ? "success" : "error",
-  });
+  /** Core no longer has the flow: a full run drops its report, a node fetch only what it brought. */
+  const forgetLost = (id: number, pollingKeySuffix: string) =>
+    pollingKeySuffix === "" ? resultsStore.forgetReports(id) : resultsStore.forgetFetch(id);
 
   const checkRunStatus = async (
     customSuccessMessage?: string,
@@ -472,6 +641,7 @@ export function useFlowExecution(
       targetId?.stop();
       if (isSelectedFlow(requestedId)) {
         unFreezeFlow();
+        editorStore.statusUnavailable = false;
         editorStore.isRunning = false;
         editorStore.isCanceled = false;
         isExecuting.value = false;
@@ -499,9 +669,15 @@ export function useFlowExecution(
       if (isResponseSuccessful(response.status) && targetId) targetId.failures = 0;
       if (!isResponseSuccessful(response.status) && response.status !== 404)
         throw new Error(`Unexpected run status: ${response.status}`);
-      if (isResponseSuccessful(response.status) && isSelectedFlow(requestedId))
-        nodeStore.insertRunResult(response.data);
+      if (isResponseSuccessful(response.status) && isSelectedFlow(requestedId)) {
+        editorStore.statusUnavailable = false;
+        // After a Save As the report still carries the id the run started under.
+        nodeStore.insertRunResult({ ...response.data, flow_id: requestedId });
+      }
 
+      // A terminal answer: no run started here is still on its way.
+      if (response.status !== 202 && pollingKeySuffix === "")
+        resultsStore.clearRunStarted(requestedId);
       if (response.status === 200) {
         finish();
         if (!isSelectedFlow(requestedId) || targetId?.silent) return;
@@ -516,30 +692,26 @@ export function useFlowExecution(
           });
         }
 
-        // Surfacing Results/Logs trips the drawer's auto-focus watcher, so a run
-        // started from inside a panel opts out and stays on that panel.
-        if (focusResultPanels && !cancelled) {
+        // A panel fetch and an explicitly collapsed dock keep their focus.
+        if (focusResultPanels && !cancelled && !editorStore.hideLogViewerForThisRun) {
           editorStore.setShowFlowResult(true);
           editorStore.updateLogViewerVisibility(true);
         }
 
-        if (cancelled) {
-          showNotification("Cancelled", "The operation was cancelled");
-          return;
+        const report: RunInformation = response.data;
+        const fetchedNode = fetchedNodeOf(report, pollingKeySuffix);
+        const toast = runToast(report, {
+          cancelled,
+          fetchedNode,
+          clientStart: resultsStore.runClock?.[requestedId],
+        });
+        if (customSuccessMessage && report.success && !cancelled) {
+          toast.message = customSuccessMessage;
         }
-        const notificationConfig = createNotificationConfig(response.data);
-        if (customSuccessMessage && response.data.success) {
-          notificationConfig.message = customSuccessMessage;
-        }
-
-        showNotification(
-          notificationConfig.title,
-          notificationConfig.message,
-          notificationConfig.type,
-        );
+        showRunToast(toast, requestedId, fetchedNode != null);
       } else if (response.status === 404) {
         finish();
-        if (isSelectedFlow(requestedId)) resultsStore.resetRunResults();
+        if (isSelectedFlow(requestedId)) forgetLost(requestedId, pollingKeySuffix);
       }
     } catch (error) {
       if (
@@ -551,8 +723,9 @@ export function useFlowExecution(
         return;
       console.error("Error checking run status:", error);
       if ((error as { response?: { status?: number } })?.response?.status === 404) {
+        if (pollingKeySuffix === "") resultsStore.clearRunStarted(requestedId);
         finish();
-        if (isSelectedFlow(requestedId)) resultsStore.resetRunResults();
+        if (isSelectedFlow(requestedId)) forgetLost(requestedId, pollingKeySuffix);
       } else if (targetId) {
         targetId.failures = (targetId.failures || 0) + 1;
         const limit = Number.isFinite(pollingConfig.maxAttempts)
@@ -565,21 +738,18 @@ export function useFlowExecution(
           if (options.persistPolling)
             state.pausePollingInterval(getPollingKey(pollingKeySuffix, requestedId));
           else localPollingEntry.value?.pause();
-          if (isSelectedFlow(requestedId))
+          if (isSelectedFlow(requestedId)) {
+            editorStore.statusUnavailable = true;
+            editorStore.statusLostOnFetch = pollingKeySuffix !== "";
             showNotification(
-              "Status unavailable",
-              "Could not check the operation after repeated failures. Its outcome is unknown. Try Cancel again to resume checking.",
+              "Lost contact with the run",
+              "Flowfile couldn't check on it after several tries. It may still be running. Use Retry status to check again.",
               "error",
             );
+          }
         }
       }
     }
-  };
-
-  const escapeHtml = (text: string): string => {
-    const div = document.createElement("div");
-    div.textContent = text;
-    return div.innerHTML;
   };
 
   /**
@@ -618,6 +788,7 @@ export function useFlowExecution(
     }
 
     state.setCancelled(target.id, false);
+    editorStore.statusUnavailable = false;
     freezeFlow();
     nodeStore.resetNodeResult();
     isExecuting.value = true;
@@ -625,22 +796,9 @@ export function useFlowExecution(
     state.setStarting(target.id, true, target);
     target.startPolling = () => startStatusPolling(target);
     target.check = () => checkRunStatus(undefined, "", true, undefined, target);
-
-    const executionLocationText = escapeHtml(
-      executionLocationLabel(flowSettings.execution_location),
-    );
-    // display_name is the registration's name; settings.name is the file stem.
-    const escapedFlowName = escapeHtml(flowSettings.display_name?.trim() || flowSettings.name);
-
-    const notificationMessage = `
-      <div style="line-height: 1.4;">
-        <div><strong>Flow:</strong> "${escapedFlowName}"</div>
-        <div><strong>Mode:</strong> ${flowSettings.execution_mode}</div>
-        <div><strong>Location:</strong> ${executionLocationText}</div>
-      </div>
-    `;
-
-    showNotification("Flow Started", notificationMessage, undefined, true, Promotion);
+    // The run's clock starts at the click; Results says "Starting your flow…" until core answers.
+    const settingsChanged = resultsStore.settingsChanged[target.id];
+    resultsStore.markRunStarted(target.id, flowSettings.execution_mode);
 
     try {
       await axios.post("/flow/run/", null, {
@@ -667,6 +825,9 @@ export function useFlowExecution(
         return;
       }
       console.error("Error starting run:", error);
+      resultsStore.clearRunStarted(target.id);
+      // No run covers the change after all.
+      if (settingsChanged) resultsStore.settingsChanged[target.id] = true;
       if (!isSelectedFlow(target.id)) return;
       unFreezeFlow();
       isExecuting.value = false;
@@ -686,8 +847,10 @@ export function useFlowExecution(
       } else {
         const detail = error?.response?.data?.detail ?? error?.message;
         showNotification(
-          "Error",
-          detail ? `Failed to start the flow: ${detail}` : "Failed to start the flow",
+          "Flow not started",
+          typeof detail === "string" && detail
+            ? `Flowfile couldn't start the run: ${detail}`
+            : "Flowfile couldn't start the run. Try again.",
           "error",
         );
       }
@@ -728,13 +891,13 @@ export function useFlowExecution(
     if (!(await saveOpenDrawer("Node not run")) || !isSelectedFlow(target.id)) return;
 
     state.setCancelled(target.id, false);
+    editorStore.statusUnavailable = false;
     freezeFlow();
-    nodeStore.resetNodeResult();
     isExecuting.value = true;
     state.setStarting(target.id, true, target);
     target.check = () =>
       checkRunStatus(
-        "Node data has been fetched successfully",
+        undefined,
         pollingKeySuffix,
         focusResultPanels,
         () => completionCallbacks.splice(0).forEach((complete) => complete()),
@@ -756,14 +919,6 @@ export function useFlowExecution(
       );
     };
 
-    showNotification(
-      "Fetching Node Data",
-      `Starting data fetch for node ${nodeId}...`,
-      undefined,
-      false,
-      DataLine,
-    );
-
     try {
       await axios.post("/node/trigger_fetch_data", null, {
         params: {
@@ -778,7 +933,10 @@ export function useFlowExecution(
       if (isSelectedFlow(target.id) && !state.isTerminal(target.id)) {
         freezeFlow();
         editorStore.isRunning = true;
-        if (focusResultPanels) nodeStore.showLogViewer();
+        if (focusResultPanels) {
+          editorStore.hideLogViewerForThisRun = false;
+          nodeStore.showLogViewer();
+        }
       }
       if (!target.polling) target.startPolling();
     } catch (error: any) {
@@ -800,8 +958,14 @@ export function useFlowExecution(
         showNotification("Node not run", runRefusedMessage(conflicts), "error");
         void useMergeConflictsStore().reveal(target.id);
       } else {
-        const errorMessage = error.response?.data?.detail || "Failed to fetch node data";
-        showNotification("Error", errorMessage, "error");
+        const detail = error.response?.data?.detail;
+        showNotification(
+          "Node not run",
+          typeof detail === "string" && detail
+            ? `Flowfile couldn't run this node: ${detail}`
+            : "Flowfile couldn't run this node. Try again.",
+          "error",
+        );
       }
       throw error;
     }
@@ -833,7 +997,7 @@ export function useFlowExecution(
       target.silent = true;
       if (isSelectedFlow(target.id)) {
         editorStore.isCanceled = true;
-        showNotification("Cancelling", "The operation is being cancelled");
+        showNotification("Cancelling…", "Stopping the run. This can take a moment.");
       }
       if (cancelTarget.value === pending) cancelTarget.value = null;
       if (owner) {
@@ -859,7 +1023,11 @@ export function useFlowExecution(
       if (isSelectedFlow(target.id)) editorStore.isCanceled = state.isCancelled(target.id);
       console.error("Error cancelling run:", error);
       if (isSelectedFlow(target.id))
-        showNotification("Error", "Failed to cancel the operation", "error");
+        showNotification(
+          "Couldn't cancel",
+          "Flowfile couldn't cancel the run. Try again.",
+          "error",
+        );
     } finally {
       if (cancelTarget.value === pending) cancelTarget.value = null;
     }
