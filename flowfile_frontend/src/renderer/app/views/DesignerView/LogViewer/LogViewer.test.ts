@@ -1,5 +1,12 @@
 // @vitest-environment happy-dom
-import { reactive, ref } from "vue";
+import {
+  reactive,
+  ref,
+  shallowRef,
+  triggerRef,
+  type FunctionalComponent,
+  type ShallowRef,
+} from "vue";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { element, mountIn, settle, text } from "../../../__fixtures__/mount";
 
@@ -24,19 +31,47 @@ vi.mock("../../../stores/results-store", () => ({
 vi.mock("./useLogStream", () => ({ useLogStream: () => h.stream }));
 
 import LogViewer from "./LogViewer.vue";
+import { appendLine, type LogEntry, type StreamedLine } from "./logLines";
 
-const LOG = [
-  "2026-12-21 14:03:05,120 - INFO - Starting to run flowfile flow...",
-  "2026-12-21 14:03:05,200 - INFO - Node ID: 1 - Reading the file",
-  "2026-12-21 14:03:06,010 - ERROR - Node ID: 3 - Formula failed",
-  "Traceback (most recent call last):",
-  "ColumnNotFoundError: price",
-  "2026-12-21 14:03:06,500 - WARNING - Node ID: 4 - Slow",
-  "2026-12-21 14:03:07,000 - INFO - Flow completed!",
-].join("\n");
+const at = (time: string) => "2026-12-21 " + time + ".000";
+const node = (node_id: number, message: string, level: StreamedLine["level"] = "INFO") => ({
+  message,
+  level,
+  node_id,
+  time: at("14:03:06"),
+});
+const LOG: StreamedLine[] = [
+  { message: "Run started: 3 nodes", level: "INFO", time: at("14:03:05"), event: "run_started" },
+  node(1, "Reading the file"),
+  node(3, "Formula failed", "ERROR"),
+  { message: "Traceback (most recent call last):", continuation: true },
+  { message: "  ColumnNotFoundError: price", continuation: true },
+  node(4, "Slow", "WARNING"),
+  { message: "Run failed after 2 s", level: "ERROR", time: at("14:03:07"), event: "run_failed" },
+];
 
+const popover: FunctionalComponent = (_, { slots }) => [slots.reference?.(), slots.default?.()];
+popover.inheritAttrs = false;
 const mountViewer = (props: Record<string, unknown> = { inDesigner: true }) =>
-  mountIn(LogViewer, { props, stubs: { "el-button": element("button") } });
+  mountIn(LogViewer, { props, stubs: { "el-button": element("button"), "el-popover": popover } });
+
+const entries = () => h.stream.entries as ShallowRef<LogEntry[]>;
+const write = (...lines: StreamedLine[]) => {
+  lines.forEach((line) => appendLine(entries().value, line));
+  triggerRef(entries());
+};
+const shown = (el: Element) =>
+  Array.from(el.querySelectorAll(".log-lines [data-line]")).map((row) =>
+    Number(row.getAttribute("data-line")),
+  );
+const click = async (el: Element | null | undefined) => {
+  (el as HTMLElement).click();
+  await settle();
+};
+const button = (el: Element, label: string) =>
+  Array.from(el.querySelectorAll("button")).find((b) => text(b) === label);
+const option = (el: Element, label: string) =>
+  Array.from(el.querySelectorAll(".node-filter-menu label")).find((l) => text(l).includes(label));
 
 beforeEach(() => {
   h.drawer = reactive({ logTarget: null });
@@ -49,7 +84,7 @@ beforeEach(() => {
     ],
   };
   h.stream = {
-    logs: ref(""),
+    entries: shallowRef([]),
     connectionStatus: ref("disconnected"),
     errorMessage: ref<string | null>(null),
     retrying: ref(false),
@@ -59,8 +94,6 @@ beforeEach(() => {
     ensureRead: vi.fn(),
   };
 });
-
-const logs = () => h.stream.logs as { value: string };
 
 describe("LogViewer", () => {
   it("greets an empty log with what to do, and says it is waiting for a run", async () => {
@@ -72,24 +105,254 @@ describe("LogViewer", () => {
     expect(text(el.querySelector(".log-status"))).toBe("Waiting for a run");
   });
 
-  it("shows a run separator, tinted error rows and named node links", async () => {
-    logs().value = LOG;
+  it("shows a run separator, one tinted row per error with its traceback, and node links", async () => {
+    write(...LOG);
     const el = await mountViewer();
-    expect(text(el.querySelector(".run-separator"))).toBe("Run started · 14:03:05");
-    const errors = Array.from(el.querySelectorAll(".line.error"));
-    expect(errors).toHaveLength(3);
-    expect(text(errors[0].querySelector(".node-link"))).toBe("Formula (#3)");
+    expect(text(el.querySelector(".run-separator"))).toBe("Run started: 3 nodes · 14:03:05");
+    const [error, ...others] = Array.from(el.querySelectorAll(".line.error"));
+    expect(others).toHaveLength(0);
+    expect(text(error.querySelector(".node-link"))).toBe("Formula (#3)");
+    expect(error.querySelector(".detail")!.textContent).toBe(
+      "Traceback (most recent call last):\n  ColumnNotFoundError: price",
+    );
+    expect(text(el.querySelector(".line.flow-failed .msg"))).toBe("Run failed after 2 s");
     expect(el.querySelectorAll(".line.warning")).toHaveLength(1);
-    expect(text(el.querySelector(".log-status"))).toBe("Run finished");
+    expect(text(el.querySelector(".log-status"))).toBe("Run failed");
 
-    (el.querySelector(".line.error .node-link") as HTMLButtonElement).click();
+    (error.querySelector(".node-link") as HTMLButtonElement).click();
     expect(h.editor.requestLocate).toHaveBeenCalledWith(3);
-    (el.querySelector(".line.error .line-action") as HTMLButtonElement).click();
+    await click(button(error, "Open settings"));
     expect(h.editor.requestNodeSettings).toHaveBeenCalledWith(3);
   });
 
-  it("says a finished run failed or was cancelled instead of showing a green dot", async () => {
-    logs().value = LOG;
+  it("the node filter shows only the picked nodes, any number of them", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const menu = el.querySelector(".node-filter-menu")!;
+    expect(Array.from(menu.querySelectorAll("label")).map(text)).toEqual([
+      "Messages about the flow2",
+      "Read (#1)1",
+      "Formula (#3)error1",
+      "Node 4warning1",
+    ]);
+
+    await click(option(el, "Formula")!.querySelector("input"));
+    expect(shown(el)).toEqual([2]);
+    expect(text(el.querySelector(".node-filter__text"))).toBe("Formula (#3)");
+    await click(option(el, "Read")!.querySelector("input"));
+    expect(shown(el)).toEqual([1, 2]);
+    expect(text(el.querySelector(".node-filter__text"))).toBe("2 picked");
+
+    await click(button(menu, "Show all nodes"));
+    expect(shown(el)).toEqual([0, 1, 2, 3, 4]);
+    expect(text(el.querySelector(".node-filter__text"))).toBe("All nodes");
+  });
+
+  it("a row filters to its node, and the pick outlives a rerun but not a move to another flow", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    await click(el.querySelector("[aria-label='Only lines from Read (#1)']"));
+    expect(shown(el)).toEqual([1]);
+
+    h.editor.isRunning = true;
+    entries().value = [];
+    await settle();
+    write(LOG[0], node(3, "Running"));
+    await settle();
+    expect(shown(el)).toEqual([]);
+    expect(option(el, "Read")).toBeDefined(); // still there to unpick, though it wrote nothing yet
+    write(node(1, "Reading again"));
+    await settle();
+    expect(shown(el)).toEqual([2]);
+
+    h.flow.flowId = 8;
+    await settle();
+    expect(shown(el)).toEqual([0, 1, 2]);
+  });
+
+  it("the level buttons count what the picked nodes logged and keep only that", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const levels = () => Array.from(el.querySelectorAll(".log-level")).map(text);
+    expect(levels()).toEqual(["1 error", "1 warning"]);
+    await click(button(el, "1 error"));
+    expect(shown(el)).toEqual([2]);
+    await click(button(el, "1 warning"));
+    expect(shown(el)).toEqual([2, 3]);
+
+    await click(option(el, "Read")!.querySelector("input"));
+    expect(shown(el)).toEqual([]);
+    expect(levels()).toEqual(["0 errors", "0 warnings"]);
+    await click(button(el, "Show all lines"));
+    expect(shown(el)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("filtering without a target keeps following the end of a live log", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const box = el.querySelector(".log-lines") as HTMLElement;
+    const tops: number[] = [];
+    Object.defineProperty(box, "scrollHeight", { get: () => 900 });
+    Object.defineProperty(box, "scrollTop", { get: () => 900, set: (v: number) => tops.push(v) });
+    await click(option(el, "Read")!.querySelector("input"));
+    write(node(1, "Still reading"));
+    await settle();
+    expect(tops).toEqual([900, 900]);
+  });
+
+  it("a filter that shortens the list neither starts following nor loses the reader's place", async () => {
+    write(...LOG);
+    const el = await mountViewer();
+    const box = el.querySelector(".log-lines") as HTMLElement;
+    let height = 2000;
+    let top = 300;
+    Object.defineProperty(box, "scrollHeight", { get: () => height });
+    Object.defineProperty(box, "clientHeight", { get: () => 150 });
+    Object.defineProperty(box, "scrollTop", { get: () => top, set: (v: number) => (top = v) });
+    const rowProperty = (name: string, get: (this: HTMLElement) => number) =>
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get });
+    rowProperty("offsetTop", function () {
+      return Number(this.dataset.line ?? 0) * 100;
+    });
+    rowProperty("offsetHeight", () => 100);
+    box.dispatchEvent(new Event("wheel"));
+    box.dispatchEvent(new Event("scroll"));
+
+    await click(option(el, "Read")!.querySelector("input"));
+    height = 150;
+    top = 0;
+    box.dispatchEvent(new Event("scroll")); // the browser clamps the shorter list
+    await settle();
+    expect(el.querySelector<HTMLButtonElement>("[aria-label='Jump to latest']")!.disabled).toBe(
+      false,
+    );
+    height = 2000;
+    await click(button(el, "Show all nodes"));
+    expect(top).toBe(300);
+  });
+
+  it("a pick for a target ends with the target, unless a rerun ended it", async () => {
+    write(...LOG);
+    h.drawer.logTarget = { flowId: 7, nodeId: 3 };
+    const el = await mountViewer();
+    const tick = async () => {
+      const only = el.querySelector(".log-target__only input") as HTMLInputElement;
+      only.checked = true;
+      only.dispatchEvent(new Event("change"));
+      await settle();
+    };
+    await tick();
+    expect(shown(el)).toEqual([2]);
+    h.drawer.logTarget = null; // the Logs tab clicked
+    await settle();
+    expect(shown(el)).toEqual([0, 1, 2, 3, 4]);
+
+    h.drawer.logTarget = { flowId: 7, nodeId: 3 };
+    await settle();
+    await tick();
+    h.editor.isRunning = true;
+    await settle();
+    expect(h.drawer.logTarget).toBeNull();
+    expect(shown(el)).toEqual([2]);
+  });
+
+  it("picking another node than the target's drops the target", async () => {
+    write(...LOG);
+    h.drawer.logTarget = { flowId: 7, nodeId: 3 };
+    const el = await mountViewer();
+    await click(option(el, "Read")!.querySelector("input"));
+    expect(h.drawer.logTarget).toBeNull();
+    expect(el.querySelector(".log-target")).toBeNull();
+    expect(shown(el)).toEqual([1]);
+  });
+
+  it("draws the last thousand records of a long log, and earlier ones on demand or for a target", async () => {
+    write(node(3, "Failed", "ERROR"));
+    write(...Array.from({ length: 2500 }, (_, i) => node(1, "line " + i)));
+    const el = await mountViewer();
+    expect(shown(el)).toHaveLength(1000);
+    expect(shown(el).at(-1)).toBe(2500);
+    await click(button(el, "Show earlier lines (1,501 above)"));
+    expect(shown(el)).toHaveLength(2000);
+    h.drawer.logTarget = { flowId: 7, nodeId: 3 };
+    await settle();
+    expect(shown(el)[0]).toBe(0);
+  });
+
+  it("a long log that arrives in bursts keeps to its last rows, and a reader elsewhere is not moved", async () => {
+    const lines = Array.from({ length: 1500 }, (_, i) => node(1, "line " + i));
+    const el = await mountViewer();
+    const box = el.querySelector(".log-lines") as HTMLElement;
+    let top = 0;
+    Object.defineProperty(box, "scrollHeight", { get: () => 90000 });
+    Object.defineProperty(box, "scrollTop", { get: () => top, set: (v: number) => (top = v) });
+    write(...lines);
+    await settle();
+    top = 100; // the event of an earlier jump to the end, seen after more lines came
+    box.dispatchEvent(new Event("scroll"));
+    write(...lines);
+    await settle();
+    expect(shown(el)).toHaveLength(1000);
+    expect(shown(el).at(-1)).toBe(2999);
+
+    top = 100;
+    box.dispatchEvent(new Event("wheel"));
+    box.dispatchEvent(new Event("scroll"));
+    await settle();
+    const before = shown(el);
+    write(...lines);
+    await settle();
+    expect(shown(el)).toEqual(before);
+    await click(button(el, "Show later lines (1,500 below)"));
+    expect(shown(el)).toHaveLength(2000);
+    await click(el.querySelector("[aria-label='Jump to latest']"));
+    expect(shown(el)).toHaveLength(1000);
+    expect(shown(el).at(-1)).toBe(4499);
+  });
+
+  it("folds a long plan until it is opened or the search finds a line in it", async () => {
+    write(node(2, "Plan of the write:"));
+    for (const step of ["FILTER", "FROM", "CSV SCAN", "PROJECT 3/16"])
+      write({ message: step, continuation: true });
+    const el = await mountViewer();
+    expect(el.querySelector(".detail")).toBeNull();
+    await click(button(el, "Show 4 more lines"));
+    expect(text(el.querySelector(".detail"))).toContain("CSV SCAN");
+    await click(button(el, "Hide them"));
+    expect(el.querySelector(".detail")).toBeNull();
+
+    const input = el.querySelector("input[type='search']") as HTMLInputElement;
+    input.value = "csv scan";
+    input.dispatchEvent(new Event("input"));
+    await settle();
+    expect(shown(el)).toEqual([0]);
+    expect(text(el.querySelector(".detail"))).toContain("CSV SCAN");
+  });
+
+  it("a record that grows while it is shown shows its new lines", async () => {
+    write(node(3, "Failed", "ERROR"));
+    const el = await mountViewer();
+    write({ message: "KeyError: 'a'", continuation: true });
+    await settle();
+    expect(text(el.querySelector(".detail"))).toBe("KeyError: 'a'");
+  });
+
+  it("says how the run ended as soon as the log does, before the run's report arrives", async () => {
+    write(...LOG);
+    h.editor.isRunning = true;
+    const el = await mountViewer();
+    expect(text(el.querySelector(".log-status"))).toBe("Run failed");
+    entries().value = [];
+    write({ message: "Run started: 1 node", event: "run_started" });
+    await settle();
+    expect(text(el.querySelector(".log-status"))).toBe("Connecting…");
+    write({ message: "Run finished in 2 s", event: "run_finished" });
+    await settle();
+    expect(text(el.querySelector(".log-status"))).toBe("Run finished");
+  });
+
+  it("takes the outcome from the report where the log has no end of a run", async () => {
+    write(node(1, "Fetched"));
     h.report = { ...h.report!, success: false, number_of_nodes: 2 } as typeof h.report;
     const el = await mountViewer();
     expect(text(el.querySelector(".log-status"))).toBe("Run failed");
@@ -102,7 +365,7 @@ describe("LogViewer", () => {
   it("View logs waits for the node's error while the log is still arriving", async () => {
     const status = h.stream.connectionStatus as { value: string };
     status.value = "connected";
-    logs().value = "2026-12-21 14:03:05,200 - INFO - Node ID: 3 - Starting";
+    write(node(3, "Starting"));
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     const el = await mountViewer();
     const box = el.querySelector(".log-lines") as HTMLElement;
@@ -114,36 +377,44 @@ describe("LogViewer", () => {
         return Number(this.dataset.line ?? 0) * 100;
       },
     });
-    logs().value += "\n2026-12-21 14:03:05,300 - INFO - Node ID: 3 - Still going";
+    write(node(3, "Still going"));
     await settle();
     expect(tops).toEqual([]); // no second jump to the same line
-    logs().value += "\n2026-12-21 14:03:05,400 - ERROR - Node ID: 3 - Failed";
+    write(node(3, "Failed", "ERROR"));
     await settle();
     expect(tops).toEqual([200]);
   });
 
   it("View logs survives the re-read that empties and scrolls the log", async () => {
     const status = h.stream.connectionStatus as { value: string };
-    logs().value = "2026-12-21 14:03:05,100 - INFO - Node ID: 1 - Reading";
+    write(node(1, "Reading"));
     const el = await mountViewer();
     const box = el.querySelector(".log-lines") as HTMLElement;
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     status.value = "connected";
-    logs().value = "";
+    entries().value = [];
     await settle();
     box.dispatchEvent(new Event("scroll")); // the emptied box clamps to its top
     const tops: number[] = [];
     Object.defineProperty(box, "scrollTop", { get: () => 0, set: (v: number) => tops.push(v) });
-    logs().value = "2026-12-21 14:03:05,100 - INFO - Node ID: 1 - Reading";
+    write(node(1, "Reading"));
     await settle();
     expect(tops).toEqual([]);
-    logs().value += "\n2026-12-21 14:03:05,400 - ERROR - Node ID: 3 - Failed";
+    write(node(3, "Failed", "ERROR"));
     await settle();
     expect(tops).toHaveLength(1);
   });
 
+  it("names a node by the type core sent where there is no canvas and no report", async () => {
+    h.report = null;
+    h.flow.vueFlowInstance = null;
+    write({ ...node(5, "Sorting"), node_type: "group_by" });
+    const el = await mountViewer({});
+    expect(text(el.querySelector(".node-link"))).toBe("Group by (#5)");
+  });
+
   it("names a node the run never reached by its canvas type", async () => {
-    logs().value = "2026-12-21 14:03:05,200 - INFO - Node ID: 9 - Skipping node 9";
+    write(node(9, "Not run"));
     h.flow.vueFlowInstance = {
       findNode: () => ({ data: { nodeTemplate: { name: "Write data" } } }),
     };
@@ -152,30 +423,29 @@ describe("LogViewer", () => {
   });
 
   it("a target shows one chip, a thin bar on its lines, and its filter keeps the traceback", async () => {
-    logs().value = LOG;
+    write(...LOG);
     h.drawer.logTarget = { flowId: 7, nodeId: 3 };
     const el = await mountViewer();
     expect(text(el.querySelector(".log-target__chip"))).toContain("Showing Formula (#3)");
     expect(text(el.querySelector(".log-target__only"))).toBe("Only lines from Formula");
-    expect(el.querySelectorAll(".line.targeted")).toHaveLength(3);
+    expect(el.querySelectorAll(".line.targeted")).toHaveLength(1);
 
     const only = el.querySelector(".log-target__only input") as HTMLInputElement;
     only.checked = true;
     only.dispatchEvent(new Event("change"));
     await settle();
-    const shown = Array.from(el.querySelectorAll(".log-lines [data-line]")).map((row) =>
-      row.getAttribute("data-line"),
-    );
-    expect(shown).toEqual(["2", "3", "4"]);
+    expect(shown(el)).toEqual([2]);
+    expect(text(el.querySelector(".detail"))).toContain("ColumnNotFoundError");
 
     (el.querySelector(".log-target__close") as HTMLButtonElement).click();
     await settle();
     expect(h.drawer.logTarget).toBeNull();
     expect(el.querySelector(".log-target")).toBeNull();
+    expect(shown(el)).toEqual([0, 1, 2, 3, 4]);
   });
 
   it("a search with no match offers to clear it", async () => {
-    logs().value = LOG;
+    write(...LOG);
     const el = await mountViewer();
     const input = el.querySelector("input[type='search']") as HTMLInputElement;
     input.value = "nothing like this";
@@ -185,8 +455,8 @@ describe("LogViewer", () => {
   });
 
   it("a cleared view says so and how to get the log back", async () => {
-    logs().value = LOG;
-    h.stream.clearLogs = vi.fn(() => (logs().value = ""));
+    write(...LOG);
+    h.stream.clearLogs = vi.fn(() => (entries().value = []));
     const el = await mountViewer();
     (el.querySelector("[aria-label='Clear view']") as HTMLButtonElement).click();
     await settle();
@@ -214,12 +484,13 @@ describe("LogViewer", () => {
   });
 
   it("is live while the stream is open; a pop-out names what it shows and links nothing", async () => {
-    logs().value = LOG;
+    write(...LOG);
     (h.stream.connectionStatus as { value: string }).value = "connected";
     const el = await mountViewer({});
     expect(text(el.querySelector(".log-status"))).toBe("Live");
     expect(text(el.querySelector(".log-caption"))).toBe("Log of the latest run");
     expect(el.querySelector("button.node-link")).toBeNull();
     expect(text(el.querySelector(".node-link.is-static"))).toBe("Read (#1)");
+    expect(button(el, "Open settings")).toBeUndefined();
   });
 });

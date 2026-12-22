@@ -6,12 +6,13 @@
  * the request returned) and on a run signal from elsewhere (core rewrites the file per run, so it is
  * read again from the start) — and closes them only on unmount or when a newer one replaces them.
  */
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { onMounted, onUnmounted, ref, shallowRef, triggerRef, watch } from "vue";
 import { useNodeStore } from "../../../stores/column-store";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useFlowStore } from "../../../stores/flow-store";
 import authService from "../../../services/auth.service";
 import { LogStreamHttpError, streamFlowLogs } from "../../../services/logStreamClient";
+import { appendLine, type LogEntry, type StreamedLine } from "./logLines";
 
 export type LogConnectionStatus = "connected" | "disconnected" | "error";
 
@@ -24,7 +25,8 @@ export function useLogStream(shown: () => boolean = () => false) {
   const nodeStore = useNodeStore();
   const editorStore = useEditorStore();
   const flowStore = useFlowStore();
-  const logs = ref("");
+  // Appended in place and triggered: a copy per line would make a long log quadratic.
+  const entries = shallowRef<LogEntry[]>([]);
   const connectionStatus = ref<LogConnectionStatus>("disconnected");
   const connectionRetries = ref(0);
   const errorMessage = ref<string | null>(null);
@@ -58,7 +60,7 @@ export function useLogStream(shown: () => boolean = () => false) {
     const controller = new AbortController();
     streamController = controller;
 
-    logs.value = "";
+    entries.value = [];
     connectionRetries.value = attempt;
     errorMessage.value = null;
     connectionStatus.value = "disconnected";
@@ -86,7 +88,8 @@ export function useLogStream(shown: () => boolean = () => false) {
         onData: (data) => {
           receivedLine = true;
           try {
-            logs.value += JSON.parse(data) + "\n";
+            appendLine(entries.value, JSON.parse(data) as StreamedLine);
+            triggerRef(entries);
           } catch (error) {
             console.error("Error parsing log data:", error);
           }
@@ -143,12 +146,13 @@ export function useLogStream(shown: () => boolean = () => false) {
   const startStreamingLogs = () => open(0);
 
   const clearLogs = () => {
-    logs.value = "";
+    entries.value = [];
   };
 
   /** A viewer that became visible with nothing loaded or open reads the log once. */
   const ensureRead = () => {
-    if (!streamController && retryTimer === null && !logs.value) void startStreamingLogs();
+    if (!streamController && retryTimer === null && !entries.value.length)
+      void startStreamingLogs();
   };
 
   // A run started here: set once core answered the run request, with the run claimed and its log rewritten.
@@ -173,8 +177,8 @@ export function useLogStream(shown: () => boolean = () => false) {
     () => {
       if (shown() || editorStore.isShowingLogViewer || nodeStore.isRunning)
         void startStreamingLogs();
-      // Out of sight: drop the previous run's text, so showing the viewer reads the file again.
-      else if (!streamController) logs.value = "";
+      // Out of sight: drop the previous run's records, so showing the viewer reads the file again.
+      else if (!streamController) entries.value = [];
     },
   );
 
@@ -197,7 +201,7 @@ export function useLogStream(shown: () => boolean = () => false) {
   });
 
   return {
-    logs,
+    entries,
     connectionStatus,
     connectionRetries,
     errorMessage,

@@ -383,7 +383,7 @@ class ChattyNode(CustomNodeBase):
 
 def test_run_ships_user_logging_to_flow_log(tmp_path, monkeypatch):
     # In a real run, the node's own logging.info(...) should ship to core's /raw_logs
-    # with the `Node Id: N - ` prefix, alongside the framework lines. Debug stays local.
+    # under the node's id, alongside the framework lines. Debug stays local.
     import requests
 
     posts = []
@@ -417,7 +417,8 @@ class RunLogNode(CustomNodeBase):
     )
     assert progress == 100, error
     messages = [p["log_message"] for p in posts]
-    assert any("Node Id: 777 - hello from run" in m for m in messages), messages
+    assert "hello from run" in messages, messages
+    assert {p["node_id"] for p in posts} == {777}
     assert all("nope should not ship" not in m for m in messages)
     shipped = next(p for p in posts if "hello from run" in p["log_message"])
     assert shipped["log_type"] == "INFO"

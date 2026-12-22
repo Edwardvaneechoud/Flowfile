@@ -43,7 +43,7 @@ The bottom panel has three tabs:
 
 - **Results** — how long the flow ran and how it ended, then every node in run order with its time. A failed node opens in place: what went wrong in plain words, **Edit settings**, **View input**, **Fix with AI**, **View logs** and **Show error text**. Nodes that did not run because of it are counted below the list. Clicking a red node on the canvas keeps Results open on its failure while its settings open on the right.
 - **Data** — click a node to see its data. With the panel closed, double-click a node to open it. When the node failed, the reason shows there too.
-- **Logs** — the flow's log, live while the flow runs. **View logs** on a failed node jumps to its first error.
+- **Logs** — the flow's log, live while the flow runs: which node wrote each line, what it did, how long it took, and on the last line how the run ended. Pick one or more nodes under **All nodes** to see only their lines, or click the filter icon that appears when you point at a line; the pick stays on when you run again. The **errors** and **warnings** buttons keep only those, and the search box finds text in any line. A long plan is folded under its first line. **View logs** on a failed node jumps to its first error.
 
 On a wide panel, Results shows the log or a node's data beside it. Click a node, or **Preview data** on its row, to see its data there; the **Logs** and **Data** buttons in the panel's header switch between the two, and pressing the lit one closes that side.
 

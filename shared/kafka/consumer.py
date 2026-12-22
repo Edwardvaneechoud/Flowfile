@@ -326,20 +326,21 @@ def make_kafka_commit_callback(
         settings: Kafka connection settings.
         offsets: Mapping of ``{partition: next_offset}`` to commit.
         node_id: Node identifier for log messages.
-        flow_logger: Logger instance for the flow.
+        flow_logger: The flow's logger, whose methods take the ``node_id`` a line is about.
         decrypt_fn: Callable that decrypts encrypted secret strings.
     """
 
     def _on_complete(success: bool) -> None:
         if not success:
             flow_logger.warning(
-                f"Kafka offsets NOT committed for node {node_id} (downstream failure or cancel)"
+                "Kafka offsets not committed: a step after it did not finish, or the run was cancelled",
+                node_id=node_id,
             )
             return
         try:
             commit_offsets(settings, offsets, decrypt_fn=decrypt_fn)
-            flow_logger.info(f"Committed Kafka offsets for node {node_id}: {offsets}")
+            flow_logger.info(f"Committed Kafka offsets: {offsets}", node_id=node_id)
         except Exception as e:
-            flow_logger.error(f"Failed to commit Kafka offsets for node {node_id}: {e}")
+            flow_logger.error(f"Could not commit Kafka offsets: {e}", node_id=node_id)
 
     return _on_complete

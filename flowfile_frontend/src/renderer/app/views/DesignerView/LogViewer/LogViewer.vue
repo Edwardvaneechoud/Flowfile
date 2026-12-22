@@ -7,7 +7,22 @@ import { useResultsStore } from "../../../stores/results-store";
 import type { NodeResult } from "../../../types";
 import { runSummary } from "../../../utils/runDiagnostics";
 import { useNodeTypeName } from "../../../composables/useNodeTypeName";
-import { isErrorLevel, nodeLinkLabel, nodeShortLabel, parseLog, type LogLine } from "./logLines";
+import {
+  bySource,
+  detailMatches,
+  matchesFilter,
+  nodeLinkLabel,
+  nodeShortLabel,
+  severityOf,
+  sourceOf,
+  sourceOptions,
+  type LogEntry,
+  type LogSeverity,
+  type LogSource,
+  type RunEvent,
+} from "./logLines";
+import LogEntryRow from "./LogEntryRow.vue";
+import LogNodeFilter from "./LogNodeFilter.vue";
 import { useLogStream } from "./useLogStream";
 
 const props = withDefaults(defineProps<{ active?: boolean; inDesigner?: boolean }>(), {
@@ -19,15 +34,24 @@ const flow = useFlowStore();
 const results = useResultsStore();
 // Node links name the node's type.
 useNodeTypeName();
+/** The most rows drawn at once; a log can hold tens of thousands. */
+const ROWS = 1000;
 const container = ref<HTMLElement | null>(null);
 const following = ref(true);
+// Only the reader's own scrolling starts or ends following: a filter, or lines arriving in bursts, scroll it too.
+let readerMoved = false;
+// Where the reader was when the first filter went on, to go back to once all are off.
+let place: number | null = null;
+let rerun = false;
 let jumpPending = false;
 let jumpedTo: number | null = null;
-const filter = ref(false);
+// Whose lines show; kept over a rerun, so one node can be watched while its settings change.
+const sources = ref<ReadonlySet<LogSource>>(new Set());
+const severities = ref<ReadonlySet<LogSeverity>>(new Set());
 const query = ref("");
 const cleared = ref(false);
 const {
-  logs,
+  entries,
   connectionStatus,
   errorMessage,
   retrying,
@@ -47,37 +71,121 @@ const rows = computed<NodeResult[]>(() => [
 // A node the run never reached has no row; the canvas still knows its type.
 const canvasName = (nodeId: number): string =>
   flow.vueFlowInstance?.findNode(String(nodeId))?.data?.nodeTemplate?.name ?? "";
-const linkLabel = (nodeId: number) => nodeLinkLabel(nodeId, rows.value, canvasName(nodeId));
+// The type core sent names a node this window has no canvas or report for.
+const typeOf = computed(
+  () => new Map(entries.value.map((entry) => [entry.nodeId, entry.nodeType] as const)),
+);
+const labels = computed(
+  () =>
+    new Map(
+      [...typeOf.value].map(([nodeId, type]) => [
+        nodeId,
+        nodeId === null ? "" : nodeLinkLabel(nodeId, rows.value, canvasName(nodeId), type),
+      ]),
+    ),
+);
+const linkLabel = (nodeId: number) =>
+  labels.value.get(nodeId) ?? nodeLinkLabel(nodeId, rows.value, canvasName(nodeId));
+const sourceName = (source: LogSource) =>
+  source === "flow" ? "Messages about the flow" : linkLabel(source);
+const nameOf = (entry: LogEntry) => (entry.nodeId === null ? "" : linkLabel(entry.nodeId));
 const targetLabel = computed(() => (target.value ? linkLabel(target.value.nodeId) : ""));
 const targetName = computed(() =>
   target.value
-    ? nodeShortLabel(target.value.nodeId, rows.value, canvasName(target.value.nodeId))
+    ? nodeShortLabel(
+        target.value.nodeId,
+        rows.value,
+        canvasName(target.value.nodeId),
+        typeOf.value.get(target.value.nodeId),
+      )
     : "",
 );
 
-const lines = computed(() => parseLog(logs.value.split("\n").filter(Boolean)));
+const options = computed(() => sourceOptions(entries.value, sources.value));
+const isOnly = (source: LogSource) => sources.value.size === 1 && sources.value.has(source);
+const onlyTarget = computed({
+  get: () => !!target.value && isOnly(target.value.nodeId),
+  set: (only) => {
+    sources.value = new Set(only && target.value ? [target.value.nodeId] : []);
+  },
+});
+const counts = computed(() => {
+  const count = { error: 0, warning: 0 };
+  for (const entry of entries.value) {
+    const severity = severityOf(entry);
+    if (severity && bySource(entry, sources.value)) count[severity] += 1;
+  }
+  return count;
+});
+const LEVELS: { severity: LogSeverity; one: string; many: string }[] = [
+  { severity: "error", one: "error", many: "errors" },
+  { severity: "warning", one: "warning", many: "warnings" },
+];
+const levelChips = computed(() =>
+  LEVELS.map(({ severity, one, many }) => ({
+    severity,
+    on: severities.value.has(severity),
+    text: counts.value[severity] + " " + (counts.value[severity] === 1 ? one : many),
+  })).filter(({ severity, on }) => on || counts.value[severity]),
+);
+function toggleSeverity(severity: LogSeverity) {
+  const next = new Set(severities.value);
+  if (!next.delete(severity)) next.add(severity);
+  severities.value = next;
+}
+const filtered = computed(() => sources.value.size > 0 || severities.value.size > 0);
+function showAll() {
+  sources.value = new Set();
+  severities.value = new Set();
+}
+
 const search = computed(() => query.value.trim().toLowerCase());
 const visible = computed(() =>
-  lines.value.filter(
-    (line) =>
-      (!filter.value || !target.value || line.nodeId === target.value.nodeId) &&
-      (!search.value || line.text.toLowerCase().includes(search.value)),
+  entries.value.filter((entry) =>
+    matchesFilter(
+      entry,
+      { sources: sources.value, severities: severities.value, search: search.value },
+      nameOf,
+    ),
   ),
 );
-const match = computed<LogLine | undefined>(() => {
+// The part of `visible` that is drawn. It stays put while the reader is not at the end, so nothing moves under them.
+const firstRow = ref(0);
+const rowCount = ref(ROWS);
+const drawn = computed(() => visible.value.slice(firstRow.value, firstRow.value + rowCount.value));
+const rowsBelow = computed(() => visible.value.length - firstRow.value - drawn.value.length);
+function drawLastRows() {
+  firstRow.value = Math.max(0, visible.value.length - ROWS);
+  rowCount.value = ROWS;
+}
+const match = computed<LogEntry | undefined>(() => {
   if (!target.value) return undefined;
   const id = target.value.nodeId;
-  const ofNode = visible.value.filter((line) => line.nodeId === id);
-  return ofNode.find((line) => !line.continuation && isErrorLevel(line.level)) ?? ofNode[0];
+  const ofNode = visible.value.filter((entry) => entry.nodeId === id);
+  return ofNode.find((entry) => severityOf(entry) === "error") ?? ofNode[0];
 });
 
 type Status = "live" | "connecting" | "error" | "finished" | "failed" | "cancelled" | "waiting";
+const RUN_END_STATUS: Partial<Record<RunEvent, Status>> = {
+  run_finished: "finished",
+  run_failed: "failed",
+  run_cancelled: "cancelled",
+};
+const runEnd = computed(() => {
+  const last = entries.value.reduce<RunEvent | undefined>(
+    (seen, { event }) => event ?? seen,
+    undefined,
+  );
+  return last === "run_started" ? undefined : last;
+});
 const status = computed<Status>(() => {
   if (connectionStatus.value === "connected") return "live";
   if (retrying.value) return "connecting";
   if (connectionStatus.value === "error") return "error";
+  // The log knows how its run ended before the run's report reaches this window.
+  if (runEnd.value) return RUN_END_STATUS[runEnd.value] ?? "finished";
   if (editor.isRunning) return "connecting";
-  if (!logs.value) return "waiting";
+  if (!entries.value.length) return "waiting";
   // The same outcome the dock header shows, never a green dot beside a failed run.
   const tone = runSummary(results.reportFor(flow.flowId)).tone;
   return tone === "failed" ? "failed" : tone === "cancelled" ? "cancelled" : "finished";
@@ -95,36 +203,64 @@ const STATUS_TEXT: Record<Status, string> = {
 function canLocate(nodeId: number | null) {
   return props.inDesigner && nodeId !== null && !!flow.vueFlowInstance?.findNode(String(nodeId));
 }
-function levelBadge(line: LogLine) {
-  if (line.continuation || !line.level || line.level === "INFO") return "";
-  return line.level === "WARNING" ? "Warning" : line.level === "DEBUG" ? "Debug" : "Error";
-}
-function flowEnd(line: LogLine) {
-  if (line.continuation || line.nodeId !== null) return "";
-  // Core writes this line after a failed or cancelled run too: green only for a good one.
-  if (/^Flow completed/.test(line.message)) return status.value === "finished" ? "flow-done" : "";
-  if (/^Flow cancell?ed/.test(line.message)) return "flow-cancelled";
-  return "";
-}
 
-function bottom() {
+async function bottom() {
   jumpPending = false;
+  readerMoved = false;
   following.value = true;
+  if (rowsBelow.value) {
+    drawLastRows();
+    await nextTick();
+  }
   if (container.value) container.value.scrollTop = container.value.scrollHeight;
 }
 /** The reader moved the log themselves: a jump still waiting for an error is off. */
 function onReaderInput() {
   jumpPending = false;
+  readerMoved = true;
 }
 function onScroll() {
   const el = container.value;
   // Emptying the log for a re-read scrolls it too; that is not the reader following the end.
   if (jumpPending) return;
-  if (el && props.active) following.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+  if (!el || !props.active || !readerMoved) return;
+  following.value = !rowsBelow.value && el.scrollHeight - el.scrollTop - el.clientHeight <= 4;
+}
+/** The record at the top of the view. */
+function topRecord() {
+  const el = container.value;
+  const row = Array.from(el?.querySelectorAll<HTMLElement>("[data-line]") ?? []).find(
+    (candidate) => candidate.offsetTop + candidate.offsetHeight > el!.scrollTop,
+  );
+  return row ? Number(row.dataset.line) : null;
+}
+/** Draws a record if it is not, and scrolls it to `offset` below the top of the view. */
+async function scrollToRecord(index: number, offset = 0) {
+  // After the watcher that starts a changed list from its last rows.
+  await nextTick();
+  const position = visible.value.findIndex((entry) => entry.index >= index);
+  if (position < 0) return;
+  if (position < firstRow.value || position >= firstRow.value + rowCount.value) {
+    firstRow.value = Math.max(0, position - 50);
+    rowCount.value = ROWS;
+  }
+  await nextTick();
+  const el = container.value;
+  const line = visible.value[position]?.index;
+  const row = el?.querySelector<HTMLElement>(`[data-line="${line}"]`);
+  if (el && row) el.scrollTop = Math.max(0, row.offsetTop - offset);
+}
+function showEarlier() {
+  const top = topRecord();
+  const added = Math.min(ROWS, firstRow.value);
+  firstRow.value -= added;
+  rowCount.value += added;
+  following.value = false;
+  if (top !== null) void scrollToRecord(top);
 }
 function clearTarget() {
+  sources.value = new Set();
   drawer.logTarget = null;
-  filter.value = false;
   void nextTick(bottom);
 }
 function clearSearch() {
@@ -144,26 +280,57 @@ function clearView() {
   cleared.value = true;
 }
 
-watch(logs, (value) => {
-  if (value) cleared.value = false;
+watch(entries, (value) => {
+  if (value.length) cleared.value = false;
 });
+watch(
+  () => flow.flowId,
+  () => {
+    showAll();
+    place = null;
+  },
+);
+watch(filtered, (on) => {
+  readerMoved = false;
+  if (target.value) return;
+  if (on) place = following.value ? null : topRecord();
+  else if (place !== null) {
+    following.value = false;
+    void scrollToRecord(place);
+    place = null;
+  }
+});
+// Before the rows are drawn: a filter, a search or a new line while following starts from the last rows again.
+watch(
+  [visible, sources, severities, search],
+  ([rows, ...filters], [, ...before]) => {
+    const refiltered = filters.some((value, i) => value !== before[i]);
+    if (following.value || refiltered || firstRow.value > rows.length) drawLastRows();
+  },
+  { immediate: true },
+);
 watch(
   () => editor.isRunning,
   (running) => {
     if (!running) return;
+    // The pick made for a target is kept over the rerun, though the target is not.
+    rerun = target.value !== null;
     if (props.inDesigner) drawer.logTarget = null;
-    filter.value = false;
+    place = null;
+    severities.value = new Set();
     query.value = "";
     following.value = true;
   },
 );
 watch(
   target,
-  (value) => {
+  (value, old) => {
+    if (!value && old && !rerun && isOnly(old.nodeId)) sources.value = new Set();
+    rerun = false;
     jumpPending = !!value;
     jumpedTo = null;
-    filter.value = false;
     if (value) {
+      showAll();
       query.value = "";
       following.value = false;
     }
@@ -172,22 +339,23 @@ watch(
 );
 // A jump is explicit. Switching tabs or opening Settings does not reset the scroll position.
 watch(
-  [target, match, filter, () => props.active],
-  async ([value, line, only], previous) => {
-    if (only !== previous?.[2]) {
+  [target, match, sources, () => props.active],
+  async ([value, line, picked], previous) => {
+    if (value && picked !== previous?.[2]) {
+      if (picked.size && !picked.has(value.nodeId)) {
+        drawer.logTarget = null;
+        return;
+      }
       jumpPending = true;
       jumpedTo = null;
     }
     if (!props.active || !value || !line || !jumpPending) return;
     // While the log is still arriving, the node's error may be yet to come.
-    jumpPending = connectionStatus.value === "connected" && !isErrorLevel(line.level);
+    jumpPending = connectionStatus.value === "connected" && severityOf(line) !== "error";
     if (line.index === jumpedTo) return;
     jumpedTo = line.index;
     following.value = false;
-    await nextTick();
-    const el = container.value;
-    const row = el?.querySelector<HTMLElement>(`[data-line="${line.index}"]`);
-    if (el && row) el.scrollTop = Math.max(0, row.offsetTop - el.clientHeight / 3);
+    await scrollToRecord(line.index, (container.value?.clientHeight ?? 0) / 3);
   },
   { immediate: true },
 );
@@ -199,11 +367,11 @@ watch(
   },
   { immediate: true },
 );
-watch([logs, () => props.active], async () => {
+watch([visible, () => props.active], async () => {
   await nextTick();
   if (props.active && following.value && !jumpPending && !query.value) bottom();
 });
-defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
+defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs });
 </script>
 
 <template>
@@ -214,6 +382,18 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
         {{ STATUS_TEXT[status] }}
       </span>
       <span v-if="!inDesigner" class="log-caption">Log of the latest run</span>
+      <LogNodeFilter v-model="sources" :options="options" :name-of="sourceName" />
+      <button
+        v-for="chip in levelChips"
+        :key="chip.severity"
+        type="button"
+        class="log-level"
+        :class="['is-' + chip.severity, { 'is-on': chip.on }]"
+        :aria-pressed="chip.on"
+        @click="toggleSeverity(chip.severity)"
+      >
+        {{ chip.text }}
+      </button>
       <label class="log-search">
         <span class="material-icons" aria-hidden="true">search</span>
         <input
@@ -238,7 +418,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
           </button>
         </span>
         <label class="log-target__only">
-          <input v-model="filter" type="checkbox" /> Only lines from {{ targetName }}
+          <input v-model="onlyTarget" type="checkbox" /> Only lines from {{ targetName }}
         </label>
       </div>
       <div class="log-tools">
@@ -250,7 +430,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
           type="button"
           title="Jump to the latest line"
           aria-label="Jump to latest"
-          :disabled="!logs || following"
+          :disabled="!entries.length || following"
           @click="bottom"
         >
           <span class="material-icons" aria-hidden="true">vertical_align_bottom</span>
@@ -260,7 +440,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
           type="button"
           title="Clear this view; the log itself is kept"
           aria-label="Clear view"
-          :disabled="!logs"
+          :disabled="!entries.length"
           @click="clearView"
         >
           <span class="material-icons" aria-hidden="true">delete_sweep</span>
@@ -291,7 +471,7 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
       @pointerdown="onReaderInput"
       @keydown="onReaderInput"
     >
-      <div v-if="!lines.length && !errorMessage" class="log-empty">
+      <div v-if="!entries.length && !errorMessage" class="log-empty">
         <template v-if="cleared">
           <span class="material-icons log-empty__icon" aria-hidden="true">delete_sweep</span>
           <p class="log-empty__title">View cleared</p>
@@ -309,64 +489,46 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
           <p>Run the flow and each node writes what it is doing here.</p>
         </template>
       </div>
-      <div v-else-if="lines.length && !visible.length" class="log-empty">
+      <div v-else-if="entries.length && !visible.length" class="log-empty">
         <template v-if="search">
           <p class="log-empty__title">No lines match “{{ query.trim() }}”.</p>
           <el-button size="small" @click="clearSearch">Clear search</el-button>
         </template>
         <template v-else>
-          <p class="log-empty__title">{{ targetName }} wrote no lines.</p>
-          <el-button size="small" @click="filter = false">Show all lines</el-button>
+          <p class="log-empty__title">Nothing in this log matches the filter.</p>
         </template>
+        <el-button v-if="filtered" size="small" @click="showAll">Show all lines</el-button>
       </div>
-      <template v-for="line in visible" :key="line.index">
-        <div v-if="line.runStart" class="run-separator" :data-line="line.index">
-          <span>Run started{{ line.time ? " · " + line.time : "" }}</span>
+      <button v-if="firstRow > 0" type="button" class="log-more" @click="showEarlier">
+        Show earlier lines ({{ firstRow.toLocaleString() }} above)
+      </button>
+      <template v-for="(entry, position) in drawn" :key="entry.index">
+        <div v-if="entry.event === 'run_started'" class="run-separator" :data-line="entry.index">
+          <span>{{ entry.message }}{{ entry.time ? " · " + entry.time : "" }}</span>
         </div>
-        <div
+        <LogEntryRow
           v-else
-          class="line"
-          :data-line="line.index"
-          :class="[
-            {
-              error: isErrorLevel(line.level),
-              warning: line.level === 'WARNING',
-              debug: line.level === 'DEBUG',
-              continuation: line.continuation,
-              targeted: target !== null && line.nodeId === target.nodeId,
-            },
-            flowEnd(line),
-          ]"
-        >
-          <span class="ts" :title="line.timestamp">{{ line.continuation ? "" : line.time }}</span>
-          <span class="body"
-            ><template v-if="line.continuation">{{ line.text }}</template
-            ><template v-else
-              ><span v-if="levelBadge(line)" class="level">{{ levelBadge(line) }}</span
-              ><button
-                v-if="line.nodeId !== null && canLocate(line.nodeId)"
-                type="button"
-                class="node-link"
-                :title="'Show ' + linkLabel(line.nodeId) + ' on the canvas'"
-                @click="editor.requestLocate(line.nodeId)"
-              >
-                {{ linkLabel(line.nodeId) }}</button
-              ><span v-else-if="line.nodeId !== null" class="node-link is-static">{{
-                linkLabel(line.nodeId)
-              }}</span
-              ><span class="msg">{{ line.message }}</span
-              ><button
-                v-if="inDesigner && isErrorLevel(line.level) && canLocate(line.nodeId)"
-                type="button"
-                class="line-action"
-                @click="editor.requestNodeSettings(line.nodeId!)"
-              >
-                Open settings
-              </button></template
-            ></span
-          >
-        </div>
+          :entry="entry"
+          :detail-count="entry.detail.length"
+          :name="nameOf(entry)"
+          :repeated="
+            position > 0 &&
+            !drawn[position - 1].event &&
+            drawn[position - 1].nodeId === entry.nodeId
+          "
+          :targeted="target !== null && entry.nodeId === target.nodeId"
+          :can-locate="canLocate(entry.nodeId)"
+          :can-filter="!isOnly(sourceOf(entry))"
+          :can-edit="severityOf(entry) === 'error' && canLocate(entry.nodeId)"
+          :detail-found="detailMatches(entry, search)"
+          @locate="editor.requestLocate(entry.nodeId!)"
+          @filter="sources = new Set([sourceOf(entry)])"
+          @edit="editor.requestNodeSettings(entry.nodeId!)"
+        />
       </template>
+      <button v-if="rowsBelow" type="button" class="log-more" @click="rowCount += ROWS">
+        Show later lines ({{ rowsBelow.toLocaleString() }} below)
+      </button>
     </div>
   </div>
 </template>
@@ -467,6 +629,32 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
   color: var(--color-text-primary);
   font: inherit;
   padding: 1px 0;
+}
+.log-level {
+  padding: 1px 8px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--border-radius-full);
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.log-level.is-error {
+  color: var(--color-danger-dark);
+}
+.log-level.is-warning {
+  color: var(--color-warning-dark);
+}
+.log-level:hover,
+.log-level.is-on {
+  border-color: currentColor;
+}
+.log-level.is-on.is-error {
+  background: var(--color-danger-light);
+}
+.log-level.is-on.is-warning {
+  background: var(--color-warning-light);
 }
 .log-target {
   display: inline-flex;
@@ -613,6 +801,20 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
 .log-empty .el-button {
   margin-top: 8px;
 }
+.log-more {
+  display: block;
+  margin: 2px auto 6px;
+  padding: 2px 10px;
+  border: none;
+  background: none;
+  color: var(--color-accent-dark);
+  font: inherit;
+  font-family: var(--font-family-base, inherit);
+  cursor: pointer;
+}
+.log-more:hover {
+  text-decoration: underline;
+}
 .run-separator {
   display: flex;
   align-items: center;
@@ -627,107 +829,6 @@ defineExpose({ startStreamingLogs, stopStreamingLogs, clearLogs, logs });
   content: "";
   flex: 1;
   border-top: 1px dashed var(--color-border-secondary);
-}
-.line {
-  display: flex;
-  gap: 10px;
-  padding: 1px 10px;
-  border-left: 3px solid transparent;
-}
-.line:hover {
-  background: var(--color-background-hover);
-}
-.ts {
-  flex: none;
-  width: 8ch;
-  color: var(--color-text-tertiary);
-}
-.body {
-  flex: 1;
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.level {
-  display: inline-block;
-  margin-right: 6px;
-  padding: 0 5px;
-  border-radius: var(--border-radius-sm);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-  vertical-align: 1px;
-}
-.node-link,
-.line-action {
-  white-space: nowrap;
-}
-.node-link {
-  margin-right: 6px;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  font-weight: 600;
-  color: var(--color-accent-dark);
-  cursor: pointer;
-}
-.node-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.node-link.is-static {
-  color: var(--color-text-secondary);
-  cursor: default;
-}
-.node-link::after {
-  content: " ·";
-  color: var(--color-text-tertiary);
-  font-weight: 400;
-}
-.line-action {
-  margin-left: 8px;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  font-family: var(--font-family-base, inherit);
-  color: var(--color-accent-dark);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.line.error {
-  background: var(--color-danger-light);
-  color: var(--color-danger-dark);
-}
-.line.error .level,
-.line.warning .level {
-  background: transparent;
-  color: inherit;
-  box-shadow: inset 0 0 0 1px currentColor;
-}
-.line.warning {
-  background: var(--color-warning-light);
-  color: var(--color-warning-dark);
-}
-.line.debug {
-  color: var(--color-text-tertiary);
-}
-.line.debug .level {
-  background: var(--color-background-tertiary);
-}
-.line.flow-done .msg {
-  color: var(--color-success-dark);
-  font-weight: 600;
-}
-.line.flow-cancelled .msg {
-  color: var(--color-text-secondary);
-  font-weight: 600;
-}
-.line.targeted {
-  border-left-color: var(--color-accent);
 }
 .spin {
   animation: spin 1.2s linear infinite;

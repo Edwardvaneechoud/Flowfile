@@ -34,7 +34,7 @@ SLOW = "time.sleep(120)\noutput_df = input_df"
 # A job of an in-process run cannot be stopped mid-node, so the designer tests wait this node out.
 BRIEF = "time.sleep(5)\noutput_df = input_df"
 BROKEN = 'output_df = input_df.select(pl.col("no_such_column"))'
-RUNNING_MARK = "Starting Polars code"
+RUNNING_MARK = "Running the Polars code"
 
 
 def _client() -> TestClient:

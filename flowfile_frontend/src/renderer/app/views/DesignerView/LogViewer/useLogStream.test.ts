@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The viewer only opens log streams; core ends them. A run here opens one, a run elsewhere
 // re-reads the file, a run's end stops nothing, and a retry dies with the viewer.
-import { createApp, defineComponent, reactive, type App } from "vue";
+import { computed, createApp, defineComponent, reactive, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface Stream {
@@ -40,6 +40,10 @@ vi.mock("../../../services/logStreamClient", async (importOriginal) => ({
 
 import { LogStreamHttpError } from "../../../services/logStreamClient";
 import { useLogStream } from "./useLogStream";
+
+const line = (message: string) => JSON.stringify({ message, level: "INFO" });
+const messages = (api: ReturnType<typeof useLogStream>) =>
+  api.entries.value.map((entry) => entry.message);
 
 const settle = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -98,12 +102,24 @@ describe("useLogStream", () => {
     expect(h.streams).toHaveLength(1);
 
     h.streams[0].onOpen?.();
-    h.streams[0].onData('"line one"');
+    h.streams[0].onData(line("line one"));
     h.streams[0].end();
     await settle();
-    expect(api.logs.value).toBe("line one\n");
+    expect(messages(api)).toEqual(["line one"]);
     expect(api.connectionStatus.value).toBe("disconnected");
     expect(api.errorMessage.value).toBeNull();
+  });
+
+  it("whoever watches the records hears of each line, a further line of the last record included", async () => {
+    const api = mount();
+    api.ensureRead();
+    await settle();
+    const seen = computed(() => api.entries.value.map((entry) => [entry.message, ...entry.detail]));
+    expect(seen.value).toEqual([]);
+    h.streams[0].onData(line("Failed"));
+    expect(seen.value).toEqual([["Failed"]]);
+    h.streams[0].onData(JSON.stringify({ message: "Traceback", continuation: true }));
+    expect(seen.value).toEqual([["Failed", "Traceback"]]);
   });
 
   it("a viewer shown with nothing loaded reads the file once, and never over an open stream", async () => {
@@ -115,7 +131,7 @@ describe("useLogStream", () => {
     api.ensureRead();
     await settle();
     expect(h.streams).toHaveLength(1);
-    h.streams[0].onData('"line one"');
+    h.streams[0].onData(line("line one"));
     h.streams[0].end();
     await settle();
     api.ensureRead();
@@ -141,13 +157,13 @@ describe("useLogStream", () => {
     const api = mount(() => visible);
     api.ensureRead();
     await settle();
-    h.streams[0].onData('"old run"');
+    h.streams[0].onData(line("old run"));
     h.streams[0].end();
     await settle();
     h.stores.flow.pendingRunStateCounter += 1;
     await settle();
     expect(h.streams).toHaveLength(2);
-    h.streams[1].onData('"new run"');
+    h.streams[1].onData(line("new run"));
     h.streams[1].end();
     await settle();
 
@@ -155,7 +171,7 @@ describe("useLogStream", () => {
     h.stores.flow.pendingRunStateCounter += 1;
     await settle();
     expect(h.streams).toHaveLength(2);
-    expect(api.logs.value).toBe("");
+    expect(messages(api)).toEqual([]);
     api.ensureRead();
     await settle();
     expect(h.streams).toHaveLength(3);
@@ -169,12 +185,12 @@ describe("useLogStream", () => {
 
     h.stores.editor.isShowingLogViewer = true;
     await settle();
-    h.streams[0].onData('"old run"');
+    h.streams[0].onData(line("old run"));
     h.stores.flow.pendingRunStateCounter += 1;
     await settle();
     expect(h.streams).toHaveLength(2);
     expect(h.streams[0].signal.aborted).toBe(true);
-    expect(api.logs.value).toBe("");
+    expect(messages(api)).toEqual([]);
 
     h.stores.node.isRunning = true;
     await settle();
@@ -215,13 +231,13 @@ describe("useLogStream", () => {
     await settle();
     h.stores.node.isRunning = true;
     await settle();
-    h.streams[0].onData('"Flow completed!"');
+    h.streams[0].onData(line("Run finished"));
     h.streams[0].end();
     await settle();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(h.streams).toHaveLength(1);
     expect(api.errorMessage.value).toBeNull();
-    expect(api.logs.value).toBe("Flow completed!\n");
+    expect(messages(api)).toEqual(["Run finished"]);
   });
 
   it("distinguishes a failed read from an empty log and lets Reload recover", async () => {
@@ -234,10 +250,10 @@ describe("useLogStream", () => {
     expect(api.retrying.value).toBe(false);
     void api.startStreamingLogs();
     await settle();
-    h.streams[0].onData('"available"');
+    h.streams[0].onData(line("available"));
     h.streams[0].end();
     await settle();
-    expect(api.logs.value).toContain("available");
+    expect(messages(api)).toEqual(["available"]);
     expect(api.errorMessage.value).toBeNull();
   });
 

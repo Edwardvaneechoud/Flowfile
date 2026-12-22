@@ -22,6 +22,22 @@ class InvalidationReason(Enum):
     OUTPUT_NODE = auto()  # Output nodes always execute
     PERFORMANCE_MODE = auto()  # Running in performance mode (no caching)
 
+    @property
+    def explanation(self) -> str:
+        """The reason in words, for the flow's log."""
+        return _EXPLANATIONS[self]
+
+
+_EXPLANATIONS = {
+    InvalidationReason.NEVER_RAN: "it has no finished result with these settings and inputs",
+    InvalidationReason.SETTINGS_CHANGED: "its settings changed",
+    InvalidationReason.SOURCE_FILE_CHANGED: "its source file changed",
+    InvalidationReason.CACHE_MISSING: "no stored result to use",
+    InvalidationReason.FORCED_REFRESH: "a fresh result was asked for",
+    InvalidationReason.OUTPUT_NODE: "it runs every time",
+    InvalidationReason.PERFORMANCE_MODE: "Performance mode runs every node",
+}
+
 
 _OPAQUE_ERROR_CLASSES = frozenset({"Exception", "BaseException", "RemoteExecutionError"})
 

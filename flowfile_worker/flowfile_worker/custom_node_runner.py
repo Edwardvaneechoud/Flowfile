@@ -234,8 +234,7 @@ def execute_custom_node_task(
                 error_message, progress, f"{describe_exception(e)}\n{traceback.format_exc()}", limit=1020
             )
         else:
-            flowfile_logger.error(f"Error executing custom node: {e}")
-            flowfile_logger.error(traceback.format_exc())
+            flowfile_logger.error(f"Error executing custom node: {e}\n{traceback.format_exc()}")
             record_task_failure(error_message, progress, e, limit=1020)
         if not isinstance(e, Exception):
             raise
