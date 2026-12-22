@@ -2,7 +2,6 @@
 import { computed, reactive, ref, watch } from "vue";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
 import { useAiStore } from "../../stores/ai-store";
-import { useNodeDesignerStore } from "../../stores/node-designer-store";
 import { draftStatus } from "../ai/nodeDesigner/nodeDesign";
 import { applyChecks, checkReference, type ReferenceCheck } from "./contextCheck";
 import { assistantHost } from "./host";
@@ -14,15 +13,14 @@ export function useAssistantChips(open: () => boolean) {
   const context = host.context;
   const aiStore = useAiStore();
 
-  // The node chip only where the Node Designer is: the AI window holds no draft to build.
+  // The node chip while the app shows the Node Designer, in whichever window that is.
   const nodeDraft = computed(() => {
-    if (!host.buildsNodes || context.routeName !== "nodeDesigner") return null;
-    const designer = useNodeDesignerStore();
-    if (designer.codeOnly) return null;
+    const draft = context.nodeDraft;
+    if (!draft || context.routeName !== "nodeDesigner") return null;
     return {
-      draftId: designer.draftId,
-      name: designer.designerState.node_name,
-      status: draftStatus(designer.sourceFile, designer.isDirty),
+      draftId: draft.draftId,
+      name: draft.name,
+      status: draftStatus(draft.sourceFile, draft.dirty),
     };
   });
 
@@ -67,14 +65,12 @@ export function useAssistantChips(open: () => boolean) {
   );
 
   // The designer's Build with AI puts the node chip back.
-  if (host.buildsNodes) {
-    watch(
-      () => useAiNodeDesignerStore().chipRequests,
-      () => {
-        removed.value = new Set([...removed.value].filter((key) => !key.startsWith("customNode:")));
-      },
-    );
-  }
+  watch(
+    () => useAiNodeDesignerStore().chipRequests,
+    () => {
+      removed.value = new Set([...removed.value].filter((key) => !key.startsWith("customNode:")));
+    },
+  );
 
   const shown = computed(() => applyChecks(items.value, checks, removed.value));
   const chips = computed(() => shown.value.chips);

@@ -1,0 +1,9 @@
+# A node owns what it minted
+
+From `flowfile_core/CLAUDE.md`.
+
+**A node owns what it minted.** `results.result_ref`, the outputs stored beside it (`_stored_outputs`) and its operations' outputs (`_operation_refs`) are released together by `FlowNode.release_result`: before a rerun under another hash or backend, on `delete_node`, on `close_flow` (`delete_flow`, `evict_flow_by_path`, an in-place `import_flow`, the published-flow runner and both headless runners), and when `_store_other_outputs` fails.
+A Run Flow node adopts its child's stored results (`adopt_results`), and a preview fetch's cache reset sends the nodes downstream back to not-run (`drop_downstream_results`).
+The worker drops a result 24 h after its submit ended, whether or not it was read since; every `submit` lists each input's every held result (`held_refs`) and `run_op` probes them with `exists` first, so a gone one is a `ResultMissing` before anything runs, and a consumer that meets a gone result (`ResultMissing`, a Polars missing-file error) reruns only the inputs whose results are missing (`result_is_missing`), once per input across the parallel consumers (`_recompute_lock`, `_recompute_count`), as a `recompute` that keeps the other consumers' results, since the ids do not change, and then retries once.
+A read outside a run never recomputes: when one fails and `FlowNode.result_is_gone` (its own result, a sink's source's, or one its deferred plan scans) is true, `/node/data` answers the output's schema with `has_example_data` false, so the grid offers Fetch data, `/node/column_stats` and `/node/data/export` answer 409 `errors.RESULT_GONE`, and the Explore Data routes `NodeNotRunError` (422, the drawer's not-run state).
+A release that fails is logged and the reference dropped (`_release_or_drop`), so a close or a run's end always completes; a held result lives in core, so no cache survives a restart.

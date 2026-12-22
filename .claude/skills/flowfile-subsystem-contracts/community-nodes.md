@@ -1,0 +1,14 @@
+# Community nodes
+
+**Community nodes** (`flowfile_core/flowfile/community_nodes/` + router `routes/community_nodes.py`, mounted at `/community_nodes`, no trailing slashes): browse/install/publish for shared custom nodes.
+Registry = one public GitHub monorepo (`edwardvaneechoud/flowfile-community-nodes`), node = folder, publish = PR, merge = published; a generated `index.json` **sha256-pins** every artifact (the root of trust).
+Core proxies all fetching (renderer CSP forbids GitHub/CDN) via the `CommunityClient` singleton, verifies pins on download, and **re-scans downloaded bytes server-side** — the consent dialog is advisory, `installer.py` is authoritative.
+Install/uninstall are **admin-gated** (`require_admin`, same reasoning as mounts); consent (`acknowledged_capabilities` ⊇ scanner capabilities), the blocklist, **yanked versions** (410 `YANKED`; `index_build` also delists a yanked current version), and `min_flowfile_version` (409 `INCOMPATIBLE_VERSION`; incompatible entries are also not offered as updates) are all enforced server-side; `GET /index` returns `alerts` for installed nodes the registry later blocked/yanked (warning banner + uninstall nudge — no runtime blocking).
+Installs write flat `<id>.py` into `user_defined_nodes/` tracked by a `community_receipts.json` sidecar (`receipts.py`), plus the pinned icon (namespaced `<id>__<name>`, resolved back via `receipts.community_icon_override`) and registry screenshots/README seeded into the publish-prep dir for later updates (the Publish modal's README round-trips through the `/community_nodes/readme/{stem}` sidecar).
+The `security_scan`/`validation`/`dry_run_local`/`index_build`/`cli` modules are the **single source of truth consumed by the community repo's CI** (`pip install flowfile` → `python -m flowfile_core.flowfile.community_nodes.cli`).
+**Fixture mode**: `FLOWFILE_COMMUNITY_INDEX_URL` pointing at a local path reads index+artifacts from disk (offline UI testing, no repo needed).
+`publish.py` builds the ready-to-PR export bundle for the designer's Publish modal.
+**In-app PR publishing**: the modal can open the PR for the author via GitHub **device flow** (or a pasted PAT) — all GitHub traffic proxied through core (`github_client.py` + router `routes/community_github.py`), the per-user token stored in `app_settings` secrets and never returned to the renderer; `POST /community_nodes/publish-pr` is an idempotent fork→sync→branch→one-commit→PR ladder safe to re-invoke (a re-run force-refreshes the branch and best-effort-PATCHes the open PR's title/body — response status `updated`), and GitHub-domain failures use typed non-401 codes (the axios interceptor treats 401 as JWT expiry).
+The Publish form's optional README/changelog ship verbatim into the node folder/manifest (TODO-stub README only when empty).
+Bundle download stays the no-account escape hatch.
+Ratings are GitHub-native (`popularity.json` baked from stars + Discussion 👍; UI hides when absent).

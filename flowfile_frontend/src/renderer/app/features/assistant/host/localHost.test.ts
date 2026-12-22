@@ -34,8 +34,38 @@ const state = vi.hoisted(() => ({
     load: vi.fn(),
   },
   dashboard: { handQuestion: vi.fn() },
+  designer: {
+    codeOnly: false,
+    draftId: 4,
+    designerState: { node_name: "Trim text" },
+    sourceFile: null as string | null,
+    isDirty: true,
+    sections: [] as { name: string; components: { name: string }[] }[],
+    activeTab: "form",
+    formMode: "preview",
+    expanded: null as string | null,
+    nodeMetadata: { node_name: "Trim text" },
+    selectSection: (() => undefined) as (section: number) => void,
+    selectComponent: (() => undefined) as (section: number, control: number) => void,
+  },
+  draft: {
+    undoable: false,
+    turnInput: vi.fn(),
+    stamp: vi.fn(),
+    apply: vi.fn(),
+    undo: vi.fn(),
+    forget: vi.fn(),
+  },
+  openNewNode: vi.fn(),
+  duplicateNode: vi.fn(),
 }));
 
+vi.mock("../../../stores/node-designer-store", () => ({
+  useNodeDesignerStore: () => state.designer,
+}));
+vi.mock("../../../stores/ai-node-draft-store", () => ({ useAiNodeDraftStore: () => state.draft }));
+vi.mock("../../../pages/nodeDesigner/startNode", () => ({ openNewNode: state.openNewNode }));
+vi.mock("../../../pages/nodeDesigner/loadSave", () => ({ duplicateNode: state.duplicateNode }));
 vi.mock("../../../stores/flow-store", () => ({ useFlowStore: () => state.flow }));
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => state.editor }));
 vi.mock("../../../stores/node-store", () => ({ useNodeStore: () => state.node }));
@@ -94,7 +124,34 @@ beforeEach(() => {
     sync: reactive({ rekeyedTo: null, closeCount: 0, closedFlowId: null }),
     semantic: reactive({ focusTableId: null, namespaceId: null, load: vi.fn() }),
     dashboard: { handQuestion: vi.fn() },
+    designer: reactive({
+      codeOnly: false,
+      draftId: 4,
+      designerState: { node_name: "Trim text" },
+      sourceFile: null,
+      isDirty: true,
+      sections: [
+        { name: "options", components: [{ name: "column" }, { name: "side" }] },
+        { name: "output", components: [{ name: "name" }] },
+      ],
+      activeTab: "code",
+      formMode: "preview",
+      expanded: "result",
+      nodeMetadata: { node_name: "Trim text" },
+      selectSection: vi.fn(),
+      selectComponent: vi.fn(),
+    }),
+    draft: reactive({
+      undoable: false,
+      turnInput: vi.fn(() => null),
+      stamp: vi.fn(() => ({ draftId: 4, key: "k" })),
+      apply: vi.fn(async () => true),
+      undo: vi.fn(async () => false),
+      forget: vi.fn(),
+    }),
   });
+  state.openNewNode.mockReset();
+  state.duplicateNode.mockReset();
   state.api.setNodeDescription.mockClear();
   setAssistantRouter({ push, currentRoute: ref(route) } as never);
   setActivePinia(createPinia());
@@ -114,10 +171,6 @@ describe("the local assistant host", () => {
     expect(assistantHost()).toBe(local);
     setActivePinia(createPinia());
     expect(assistantHost()).not.toBe(local);
-  });
-
-  it("holds the Node Designer, so its chat builds custom nodes", () => {
-    expect(assistantHost().buildsNodes).toBe(true);
   });
 
   it("tells the page, the open flow and the Designer's flow", async () => {
@@ -295,5 +348,84 @@ describe("the local assistant host", () => {
     state.sync.rekeyedTo = { from: 7, to: 8 };
     await nextTick();
     expect(moves).toHaveLength(1);
+  });
+
+  describe("the Node Designer's draft", () => {
+    it("tells the draft whatever the page, and none in code-only mode", async () => {
+      const { context, nodeDraft } = assistantHost();
+      expect(context.nodeDraft).toEqual({
+        draftId: 4,
+        name: "Trim text",
+        sourceFile: null,
+        dirty: true,
+        controls: 3,
+        undoable: false,
+      });
+      state.designer.sourceFile = "trim_text.py";
+      state.designer.isDirty = false;
+      state.draft.undoable = true;
+      // Undo is told once node building asked for the draft; nothing was applied before.
+      expect(context.nodeDraft?.undoable).toBe(false);
+      await nodeDraft.stamp();
+      expect(context.nodeDraft).toMatchObject({
+        sourceFile: "trim_text.py",
+        dirty: false,
+        undoable: true,
+      });
+      state.designer.codeOnly = true;
+      expect(context.nodeDraft).toBeNull();
+    });
+
+    it("selects a group or a control in the form, by name", async () => {
+      const host = assistantHost();
+      await host.run({ type: "showNodeControl", section: "options", control: "side" });
+      expect(state.designer.selectComponent).toHaveBeenCalledWith(0, 1);
+      expect(state.designer.activeTab).toBe("form");
+      expect(state.designer.formMode).toBe("edit");
+      await host.run({ type: "showNodeControl", section: "output", control: null });
+      expect(state.designer.selectSection).toHaveBeenCalledWith(1);
+      state.designer.activeTab = "code";
+      await host.run({ type: "showNodeControl", section: "gone", control: null });
+      expect(state.designer.activeTab).toBe("code");
+    });
+
+    it("shows the code and opens a saved node", async () => {
+      const host = assistantHost();
+      state.designer.activeTab = "form";
+      await host.run({ type: "showNodeCode" });
+      expect(state.designer.activeTab).toBe("code");
+      expect(state.designer.expanded).toBeNull();
+      await host.run({ type: "openNodeFile", fileName: "trim_text.py" });
+      expect(push).toHaveBeenCalledWith({
+        name: "nodeDesigner",
+        query: { openFile: "trim_text.py" },
+      });
+    });
+
+    it("passes each call on the draft to the stores of the Node Designer", async () => {
+      const { nodeDraft } = assistantHost();
+      expect(await nodeDraft.turnInput("{}")).toBeNull();
+      expect(state.draft.turnInput).toHaveBeenCalledWith("{}");
+      expect(await nodeDraft.stamp()).toEqual({ draftId: 4, key: "k" });
+      const change = { entryId: 2, draftId: 4, candidate: {}, sentJson: "{}", review: null };
+      expect(await nodeDraft.apply(change as never)).toBe(true);
+      expect(state.draft.apply).toHaveBeenCalledWith(change);
+      expect(await nodeDraft.undo(2)).toBe(false);
+      expect(state.draft.undo).toHaveBeenCalledWith(2);
+      await nodeDraft.forget();
+      expect(state.draft.forget).toHaveBeenCalled();
+    });
+
+    it("starts a new node and names a copy of a saved one", async () => {
+      const { nodeDraft } = assistantHost();
+      state.openNewNode.mockResolvedValueOnce("kept");
+      expect(await nodeDraft.startNew()).toBe("kept");
+      await nodeDraft.copy("trim_text.py", "Trim text copy");
+      expect(state.duplicateNode).toHaveBeenCalledWith("trim_text.py");
+      expect(state.designer.nodeMetadata.node_name).toBe("Trim text copy");
+      state.duplicateNode.mockRejectedValueOnce(new Error("gone"));
+      await expect(nodeDraft.copy("x.py", "X")).rejects.toThrow("gone");
+      expect(state.designer.nodeMetadata.node_name).toBe("Trim text copy");
+    });
   });
 });

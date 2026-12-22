@@ -401,7 +401,7 @@ import { ElMessage } from "element-plus";
 import { Prec, type Extension } from "@codemirror/state";
 import { keymap } from "@codemirror/view";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
-import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { useAiNodeDraftStore } from "@/stores/ai-node-draft-store";
 import { changedLines } from "../../../features/ai/nodeDesigner/changedLines";
 import ProcessCodeEditor from "../ProcessCodeEditor.vue";
 import ProcessCodeHelpModal from "../ProcessCodeHelpModal.vue";
@@ -838,7 +838,7 @@ function onKeydown(event: KeyboardEvent) {
   event.preventDefault();
 }
 
-const nodeDesign = useAiNodeDesignerStore();
+const nodeDesign = useAiNodeDraftStore();
 const aiLines = computed(() => (store.codeOnly ? [] : (nodeDesign.highlight?.lines ?? [])));
 
 // The editor binds Mod-Enter itself, so the run shortcut is given to it directly.

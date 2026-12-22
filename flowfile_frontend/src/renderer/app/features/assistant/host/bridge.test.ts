@@ -4,6 +4,7 @@ import { emptyAssistantContext } from "./emptyContext";
 import {
   aiWindowMessage,
   commandMessage,
+  draftCallMessage,
   mainWindowMessage,
   readContextPatch,
   readToAiWindow,
@@ -26,6 +27,14 @@ const full = () => ({
   flowRunning: true,
   lastRun: { flowId: 3, startTime: null, failedNode: { nodeId: 4, label: "Orders (node 4)" } },
   closedFlows: 2,
+  nodeDraft: {
+    draftId: 4,
+    name: "Trim text",
+    sourceFile: null,
+    dirty: true,
+    controls: 2,
+    undoable: false,
+  },
 });
 
 const toWindow = (body: Record<string, unknown>) => readToAiWindow({ type: "assistant", body });
@@ -80,6 +89,8 @@ describe("messages to the AI window", () => {
       { kind: "rekeyed" as const, from: 3, to: 9 },
       { kind: "ack" as const, id: "a-1", ok: true },
       { kind: "ack" as const, id: "a-2", ok: false, error: "No such flow" },
+      { kind: "draft" as const, id: "d-1", result: { draftId: 4, key: "k" } },
+      { kind: "draft" as const, id: "d-2", result: null },
       { kind: "entry" as const, entry: { kind: "showAnswer" as const, taskId: "t1" } },
       { kind: "settings" as const },
       { kind: "hello" as const },
@@ -149,6 +160,21 @@ describe("messages to the main window", () => {
       expect(wire.type).toBe(message.kind);
       expect(readToMainWindow(wire)).toEqual(message);
     }
+  });
+
+  it("reads a call on the Node Designer's draft, and keeps the id of one it does not know", () => {
+    const call = { op: "undo" as const, entryId: 7 };
+    expect(readToMainWindow(draftCallMessage("d-1", call))).toEqual({
+      kind: "assistant.draft",
+      id: "d-1",
+      call,
+    });
+    expect(readToMainWindow({ type: "assistant.draft", id: "d-2", call: { op: "save" } })).toEqual({
+      kind: "assistant.draft",
+      id: "d-2",
+      call: null,
+    });
+    expect(readToMainWindow({ type: "assistant.draft", call })).toBeNull();
   });
 
   it("keeps the id of a command the host does not know, so it can be refused", () => {

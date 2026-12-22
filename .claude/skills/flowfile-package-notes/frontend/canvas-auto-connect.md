@@ -1,0 +1,9 @@
+# Canvas auto-connect
+
+From `flowfile_frontend/CLAUDE.md`.
+
+**Canvas auto-connect** (`utils/autoConnect.ts` + `composables/useDragAndDrop.ts`, wired through `Canvas.vue`'s `onNodeDrag`/`onNodeDragStop`): a palette drop, or a drag of a still-**unconnected** node, released within `AUTO_CONNECT_RADIUS` (180 flow px) of a neighbour's facing handle connects the two without a cable drag — existing output → new node's first side input when dropped to the right of the neighbour's centre, new output → neighbour's first free input when dropped to the left; nearest wins, upstream on ties; a split node's unused output is preferred (`preferUnusedOutputs`); `multi` inputs never fill; dynamic-input nodes never take part; an edge-splice hover takes priority over snapping.
+Candidate rectangles are read from the DOM (`.vue-flow__node[data-id]` → `screenToFlowCoordinate`, like the edge hit-test) because the composable's `useVueFlow()` handle never sees measured `dimensions` (always 0) — measured once per drag (`resetAutoConnectCandidates` at palette drag start/end and `@node-drag-start`/stop, lazily filled on the first tick), since existing nodes don't move while one is dragged.
+The drag-time cue is the `auto-connect-target` class on the neighbour (`markAutoConnectNode`, same pattern as `markHoveredEdge`).
+The geometry is pure and vitest-covered (`autoConnect.test.ts`); the same helper is mirrored in `flowfile_wasm/src/utils/autoConnect.ts` — change both.
+A palette drag over a floating panel (`[data-canvas-overlay]`) or the minimap is refused — `onDragOver` leaves `dragover` uncancelled, clears the cues, and `onDrop` re-checks — since the canvas `<main>` is the drop zone for everything inside it and the node would land hidden under the panel; drag state also resets on `dragend`, because a refused drop fires no `drop` (E2E: `tests/palette-drop.spec.ts`).

@@ -70,15 +70,13 @@
         :class="{ 'is-on': chatBuilds }"
         data-testid="designer-build-ai"
         aria-label="Build with AI"
-        :disabled="store.codeOnly || aiOut"
+        :disabled="store.codeOnly"
         :title="
           store.codeOnly
             ? 'Build with AI edits nodes the visual designer can open'
-            : aiOut
-              ? DOCK_TO_BUILD_TEXT
-              : 'Open the assistant: describe the node or a change, and review it before it is applied'
+            : 'Open the assistant: describe the node or a change, and review it before it is applied'
         "
-        @click="nodeDesign.showChip()"
+        @click="buildWithAi"
       >
         <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true" />
         <span class="build-ai-label">Build with AI</span>
@@ -130,13 +128,12 @@
 import { computed } from "vue";
 import NodeIcon from "./NodeIcon.vue";
 import { useNodeDesignerStore } from "@/stores/node-designer-store";
-import { useAiNodeDesignerStore } from "@/stores/ai-node-designer-store";
+import { deliverToAssistant } from "@/features/assistant/assistantDelivery";
 import { useAiSettingsStore } from "@/stores/ai-settings-store";
 import { useAiStore } from "@/stores/ai-store";
 import { useEditorStore } from "@/stores/editor-store";
 import HelpButton from "./HelpButton.vue";
 import { useDryRunTest } from "../composables/useDryRunTest";
-import { assistantInOwnWindow, DOCK_TO_BUILD_TEXT } from "../startNode";
 
 defineProps<{ isDirty: boolean; saving: boolean; settingsActive?: boolean }>();
 const store = useNodeDesignerStore();
@@ -154,7 +151,8 @@ const runTitle = computed(() =>
     : `Run the node on your test data (${shortcut})`,
 );
 
-const nodeDesign = useAiNodeDesignerStore();
+// The node chip is the chat's, which may be in its own window.
+const buildWithAi = () => void deliverToAssistant({ kind: "nodeChip" });
 const aiSettings = useAiSettingsStore();
 const aiShown = computed(() => !aiSettings.aiDisabled);
 const aiStore = useAiStore();
@@ -163,7 +161,6 @@ const editorStore = useEditorStore();
 const chatBuilds = computed(
   () => editorStore.isAiOpen && aiStore.pageContext.some((c) => c.kind === "customNode"),
 );
-const aiOut = computed(assistantInOwnWindow);
 
 const emit = defineEmits<{
   (

@@ -1,4 +1,10 @@
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
 import { API_URL, BASE_URL, authHeaders, getAuthToken } from "./helpers/api";
 import { dismissTutorial, login } from "./helpers/canvas";
 
@@ -18,8 +24,9 @@ const NODE_NAME = "E2E AI Trim";
 const NODE_FILE = "e2e_ai_trim.py";
 const REQUEST = "create a custom node that trims the spaces around text";
 
-/** `newNodeFirst` answers the first node turn with `new_node`, every later one with the proposal. */
-async function stubAi(page: Page, options: { newNodeFirst?: boolean } = {}) {
+/** `newNodeFirst` answers the first node turn with `new_node`, every later one with the proposal.
+ * Given a context, the stubs hold for every window of it. */
+async function stubAi(page: Page | BrowserContext, options: { newNodeFirst?: boolean } = {}) {
   await page.route(/\/ai\/providers(\?|$)/, (route) =>
     route
       .fulfill({
@@ -414,5 +421,48 @@ test.describe("Build a custom node from the chat", () => {
     await expect(page.locator(".ai-message.is-user").filter({ hasText: ANOTHER })).toHaveCount(1);
     await expect(page.getByTestId("nd-start-another")).toHaveCount(0);
     await expect(page.getByText("Started a new node.")).toBeVisible();
+  });
+  test("from the assistant's own window the offer opens the designer in the app window, and Apply and Undo change its draft", async ({
+    page,
+  }) => {
+    const { turns } = await stubAi(page.context());
+    await start(page, token, "#/main/home");
+    await page.getByTestId("topbar-assistant").click();
+    await expect(page.locator(".ai-assistant__textarea")).toBeEnabled({ timeout: 15000 });
+    const opened = page.waitForEvent("popup");
+    await page.getByTestId("assistant-dock").getByTestId("assistant-dock-popout").click();
+    const popup = await opened;
+    await popup.waitForLoadState("load");
+    const ai = popup.getByTestId("ai-window");
+    const box = ai.locator(".ai-assistant__textarea");
+    await expect(box).toBeEnabled({ timeout: 20000 });
+    await box.fill(REQUEST);
+    await box.press("Enter");
+
+    await expect(ai.getByText("This sounds like a new custom node.")).toBeVisible();
+    await ai.getByTestId("chat-build-node").click();
+
+    // the designer opens where the app is, and the request is answered in the assistant's window
+    await expect(page).toHaveURL(/nodeDesigner/);
+    await expect(nodeChip(popup)).toContainText("New node", { timeout: 15000 });
+    await expect(ai.getByTestId("nd-review")).toBeVisible({ timeout: 15000 });
+    expect(turns).toHaveLength(1);
+    expect(turns[0].prompt).toBe(REQUEST);
+    expect(turns[0].replaceable_test_inputs).toEqual([0]);
+    await expect(ai.locator(".ai-message.is-user").filter({ hasText: REQUEST })).toHaveCount(1);
+
+    await ai.getByTestId("nd-apply").click();
+    await expect(page.locator("#node-name")).toHaveValue(NODE_NAME);
+    await expect(ai.getByTestId("nd-applied")).toBeVisible();
+    await expect(nodeChip(popup)).toContainText(NODE_NAME);
+
+    // Undo takes the change back out of the app window's draft
+    await expect(ai.getByTestId("nd-undo")).toBeEnabled();
+    await ai.getByTestId("nd-undo").click();
+    await expect(page.locator("#node-name")).toHaveValue("");
+    await expect(ai.getByText("Undid the AI change.")).toBeVisible();
+
+    // the designer's own Build with AI brings the assistant's window forward, and is not switched off
+    await expect(page.getByTestId("designer-build-ai")).toBeEnabled();
   });
 });
