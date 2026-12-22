@@ -152,6 +152,8 @@ def test_a_use_grant_reads_the_model_but_may_neither_propose_nor_decide(users, c
     assert bob.get(f"{_base(world.sales_id)}/review").status_code == 200
 
     assert _propose(bob, world, "region", "Something else.").status_code == 403
+    counted_nowhere = bob.post(f"{_base(world.sales_id)}/data-rules/results", json={"tables": []})
+    assert counted_nowhere.status_code == 403, counted_nowhere.text
     for action in ("accept", "reject"):
         response = _decide(bob, world.sales_id, action, fact["id"])
         assert response.status_code == 403, (action, response.text)
@@ -208,6 +210,7 @@ SCHEMA_ROUTES = [
     ("post", "/joins/check", None),
     ("post", "/data-rules/run", None),
     ("get", "/data-rules/results", None),
+    ("post", "/data-rules/results", {"tables": []}),
     ("get", "/joins/dependents?key=relationship:x::y", None),
     ("get", "/review", None),
     ("post", "/review", {"action": "accept", "ids": ["x"]}),
@@ -778,3 +781,48 @@ def test_data_rules_run_and_answer_only_for_tables_the_reader_may_open(users, cl
     assert [t["table_id"] for t in bob.get(results).json()] == [public.bob_orders]
     hidden = bob.post(run, json={"table_ids": [world.orders_id]})
     assert hidden.status_code == 422, hidden.text
+
+
+def test_a_run_made_elsewhere_is_kept_for_the_readers_tables_and_the_rules_accepted_now(
+    users, client_for, public, monkeypatch
+):
+    """Nothing is planned here; whether a rule passed is read from what was counted, and the person who sent the
+    results is on them."""
+    world, bob, admin = public.world, client_for("bob"), client_for("admin")
+    accepted, waiting = {"check": "between", "max": 7}, {"check": "not_null"}
+    column = f"field:{world.catalog}.sales.bob_orders/total"
+    say(column, "checks", [accepted], user_id=users["alice"].id)
+    say(world.field("orders", "amount"), "checks", [accepted], user_id=users["alice"].id)
+
+    def planned(*_args, **_kwargs):
+        raise AssertionError("a table was planned")
+
+    monkeypatch.setattr(CatalogService, "stored_table_plan", planned)
+    results = f"{_base(world.sales_id)}/data-rules/results"
+
+    def told(table_id: int, *found: dict) -> dict:
+        rows = [{"column": "total", "total_rows": 3, **f} for f in found]
+        return {"tables": [{"table_id": table_id, "results": rows}]}
+
+    hidden = bob.post(results, json=told(world.orders_id, {"rule": accepted, "failed_rows": 0}))
+    assert hidden.status_code == 422, hidden.text
+    nothing = bob.post(results, json=told(public.bob_orders, {"rule": waiting, "failed_rows": 0}))
+    assert nothing.status_code == 200 and nothing.json() == {"run_id": None, "tables": []}, nothing.text
+    assert admin.get(results).json() == []
+
+    kept = bob.post(
+        results,
+        json=told(
+            public.bob_orders,
+            {"rule": accepted, "failed_rows": 1, "passed": True, "error": None},
+            {"rule": waiting, "failed_rows": 0},
+        ),
+    )
+    assert kept.status_code == 200 and kept.json()["run_id"], kept.text
+    [table] = admin.get(results).json()
+    [result] = table["results"]
+    assert (table["table_id"], result["rule"], result["passed"], result["failed_rows"], result["total_rows"]) == (
+        public.bob_orders, accepted, False, 1, 3
+    )  # fmt: skip
+    [logged] = host.host().gloss.check_history(column)
+    assert (logged["runner"], logged["run_id"]) == (f"human:{users['bob'].id}", kept.json()["run_id"])

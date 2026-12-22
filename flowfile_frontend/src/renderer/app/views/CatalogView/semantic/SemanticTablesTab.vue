@@ -130,7 +130,7 @@ import SemanticFacts from "./SemanticFacts.vue";
 import SemanticInlineText from "./SemanticInlineText.vue";
 import SemanticStatusChip from "./SemanticStatusChip.vue";
 import SemanticSuggestMore from "./SemanticSuggestMore.vue";
-import { lastRun, ranText, ruleKey, rulesOf, rulesSummary } from "./dataRules";
+import { lastRun, ranText, ruleKey, rulesOf, rulesSummary, runNote } from "./dataRules";
 import { mayWrite, notePending, noteUncheckedRules, tablePageLocation } from "./semanticFormat";
 
 const props = defineProps<{ model: SemanticModel }>();
@@ -222,10 +222,8 @@ const summaryOf = (table: SemanticTable) => {
 
 async function runRules(table: SemanticTable) {
   try {
-    const run = await store.runDataRules([table.table_id]);
-    const answered = run.tables.find((t) => t.table_id === table.table_id);
-    if (!answered) ElMessage.info("No accepted rules to run. A proposed rule runs once accepted.");
-    else if (answered.skipped) ElMessage.info(answered.skipped);
+    const note = runNote(await store.runDataRules([table.table_id]), table.table_id);
+    if (note) ElMessage.info(note);
   } catch (e) {
     ElMessage.error(errorText(e, "Could not run the rules"));
   }

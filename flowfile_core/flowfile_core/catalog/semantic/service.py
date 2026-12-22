@@ -164,8 +164,16 @@ class SemanticModelService:
     @property
     def view(self) -> Any:
         if self._view is None:
-            self._view = host.view_for(self.user, self.access)
+            self._view = self._bound()
         return self._view
+
+    takes_readers_results: bool = False
+    """Whether ``keep_data_rule_results`` takes the word of a caller who may only read the schema."""
+
+    def _bound(self, via: str | None = None) -> Any:
+        """The ledger bound to the caller, ``via`` an AI for facts it states. Every view of this service comes from
+        here, so a subclass that binds the caller's paths its own way does so for an AI's facts too."""
+        return host.view_for(self.user, self.access, via=via)
 
     def _sync_ledger(self) -> None:
         """Keep the ledger current before the model is read (``maybe_sync``)."""
@@ -454,7 +462,7 @@ class SemanticModelService:
                     if is_structural(sid, attribute):
                         raise SemanticValueError(f"{attribute!r} is read from the catalog and cannot be proposed")
                     if p.kind == "field" and attribute == data_rules.ATTRIBUTE and value:
-                        note = data_rules.check_proposed(t, p.column, value)
+                        note = self._check_new_rules(t, p.column, value)
                     if attribute == notes.ATTRIBUTE and value:
                         notes.validate(value)
                 if value is not None and value != []:
@@ -466,13 +474,18 @@ class SemanticModelService:
                     prop.comment = f"{prop.comment} {comment}" if prop.comment else comment
                 if via:
                     prop.confidence = 0.6
-            view = host.view_for(self.user, self.access, via=via) if via else self.view
+            view = self._bound(via) if via else self.view
             results = view.propose_many(props, source=source) if props else []
             view.clear(cleared, comment="cleared")
             edited = [r for r in results if r.assertion.subject in metric_edits]
             view.retract_left_out(edited, _METRIC_OPTIONAL, comment="cleared")
         stored = {r.assertion.id: r.assertion for r in results}
         return _facts_out(view, stored.values())
+
+    def _check_new_rules(self, table: TableInfo, column: str, value: Any) -> str | None:
+        """Check a proposed rules list against the table's stored columns (``data_rules.check_proposed``, which plans
+        the rules and collects an empty frame); the note for the stored fact, ``None`` when it was checked and holds."""
+        return data_rules.check_proposed(table, column, value)
 
     def _checked_metric(self, p: s.MetricProposal, t: TableInfo, existing: dict[str, Any], snapshot: Any) -> Any:
         from glosslayer.query import check_metric
@@ -577,26 +590,37 @@ class SemanticModelService:
         """Run the accepted data rules of the model's tables (or of ``table_ids``) on the compute backend and log
         the results under one run id. Reading rights suffice, and the catalog checks each table again before it is
         scanned. Compute that cannot be reached raises, and nothing is logged."""
-        import uuid
-
         self._sync_ledger()
         scope = self.scope(namespace_id)
         tables = list(scope.model_tables.values()) if table_ids is None else [scope.model_table(i) for i in table_ids]
         with _ledger_errors(self.user_id):
-            runs = data_rules.run(self.view, self._catalog_service(), tables, self.user_id)
-            ran = [result for run in runs for result in run.results]
-            run_id = uuid.uuid4().hex if ran else None
-            if ran:
-                self.view.record_check_results(ran, runner=self.view.actor, run_id=run_id)
-        out = [
-            s.DataRuleTableOut(
-                table_id=run.table.uid,
-                skipped=run.skipped,
-                results=[self._rule_result(run.table, r.to_dict()) for r in run.results],
-            )
-            for run in runs
-        ]
-        return s.DataRulesRunOut(run_id=run_id, tables=out)
+            runs = data_rules.run(self.view, self._catalog_service(), tables, self.user_id, reading=self.reading)
+            run_id = self._keep_results(namespace_id, runs) if any(run.results for run in runs) else None
+        return s.DataRulesRunOut(run_id=run_id, tables=[self._run_out(run) for run in runs])
+
+    def _keep_results(self, namespace_id: int, runs: list[data_rules.TableRun]) -> str | None:
+        """Log the results of ``runs`` under one run id, answered, with the caller as who ran them."""
+        import uuid
+
+        ran = [result for run in runs for result in run.results]
+        return self.view.record_check_results(ran, runner=self.view.actor, run_id=uuid.uuid4().hex)
+
+    def _run_out(self, run: data_rules.TableRun) -> s.DataRuleTableOut:
+        results = [self._rule_result(run.table, r.to_dict()) for r in run.results]
+        return s.DataRuleTableOut(table_id=run.table.uid, skipped=run.skipped, results=results)
+
+    def keep_data_rule_results(self, namespace_id: int, sent: list[s.DataRuleTableIn]) -> s.DataRulesRunOut:
+        """Log the results of a run the caller made elsewhere, on an install that computes what this one keeps. Nothing
+        runs here, so the results are the word of the person logged as who ran them: it takes a writer's, and a
+        reader's only where ``takes_readers_results`` says that something the catalog trusts counted them. A table the
+        caller may not read is refused, and only rules accepted now are logged (``data_rules.told``)."""
+        scope = self.scope(namespace_id, writable=not self.takes_readers_results)
+        told = {t.table_id: (scope.model_table(t.table_id), t.results) for t in sent}
+        with _ledger_errors(self.user_id):
+            runs = [data_rules.TableRun(t, data_rules.told(self.view, t.key, found)) for t, found in told.values()]
+            runs = [run for run in runs if run.results]
+            run_id = self._keep_results(namespace_id, runs) if runs else None
+        return s.DataRulesRunOut(run_id=run_id, tables=[self._run_out(run) for run in runs])
 
     def data_rule_results(self, namespace_id: int) -> list[s.DataRuleTableOut]:
         """Each table's newest logged run, kept only for the rules that are accepted now."""
@@ -862,7 +886,7 @@ class SemanticModelService:
 
     def _stating(self, namespace_id: int, scope: Scope, via: str | None = None) -> Any:
         """The view ``glosslayer.rules.propose`` stores suggestions through: the caller's, bound ``via`` an AI."""
-        return host.view_for(self.user, self.access, via=via) if via else self.view
+        return self._bound(via) if via else self.view
 
     def known_values(self, columns: list[tuple[str, str]], cap: int = 50) -> dict[tuple[str, str], list[str]]:
         """The distinct values of ``(table key, column)`` pairs, read with **one** SQL statement through the catalog

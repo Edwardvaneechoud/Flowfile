@@ -3,9 +3,9 @@
 A request on a hub schema's model (a negative namespace id) goes to the hub's same route as the signed-in person, every
 id the hub's own, and comes back with the ids negative again, a join's two tables too. The export is YAML and keeps
 its content type, a refusal its own detail. What computes stays with this Flowfile: a metric query, a join check, Ask
-the record of a Suggest run, Suggest and Draft are done here and what they find goes to the hub as typed proposals
-(``test_hub_semantic_compute.py``); a rule run and save-as-flow are not done for a hub schema yet. A schema of this
-Flowfile is untouched.
+the record of a Suggest run, Suggest, Draft and a run of the data rules are done here and what they find goes to the
+hub (``test_hub_semantic_compute.py``); save-as-flow is not done for a hub schema yet. A schema of this Flowfile is
+untouched.
 """
 
 import json
@@ -143,15 +143,8 @@ def test_a_hub_schemas_export_is_its_yaml_as_the_hub_wrote_it(api, hub):
     assert exported.text == YAML
 
 
-@pytest.mark.parametrize(
-    ("method", "tail", "body"),
-    [
-        ("POST", "/query/save-as-flow", {"name": "revenue"}),
-        ("POST", "/data-rules/run", None),
-    ],
-)
-def test_what_computes_here_is_not_offered_for_a_hub_schema_yet(api, hub, method, tail, body):
-    answered = api.request(method, f"{MODEL}{tail}", json=body)
+def test_a_query_of_a_hub_schema_is_not_saved_as_a_flow_yet(api, hub):
+    answered = api.post(f"{MODEL}/query/save-as-flow", json={"name": "revenue"})
 
     assert answered.status_code == 422
     assert answered.json() == {"detail": NOT_FOR_A_REMOTE_SCHEMA}

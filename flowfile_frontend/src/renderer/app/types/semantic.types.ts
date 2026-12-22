@@ -139,6 +139,7 @@ export interface DataRuleTable {
 }
 
 export interface DataRulesRun {
+  /** Null when no rule ran, and when the remote catalog that keeps the model did not keep the results. */
   run_id: string | null;
   tables: DataRuleTable[];
 }

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
@@ -23,6 +24,8 @@ FORMULA = "formula"
 KINDS = ("not_null", "unique", "matches", "one_of", "between", "length", FORMULA)
 ATTRIBUTE = "checks"
 UNCHECKED = "Not checked"
+TOLD_REASON_LENGTH = 1000
+"""How much of a reason is kept of a result computed elsewhere (``told``)."""
 
 logger = logging.getLogger(__name__)
 
@@ -114,8 +117,9 @@ def check_proposed(table: Any, column: str, value: Any) -> str | None:
     return None
 
 
-def _check(table: Any, column: str, value: Any) -> None:
-    import polars as pl
+def check_shape(value: Any) -> list[dict[str, Any]]:
+    """The rules of a proposed list, refused for what shows without a table: it is no list of rules, or one is of a
+    kind Flowfile does not run or has parameters that are not valid. Nothing is planned and nothing is collected."""
     from glosslayer import checks
 
     register_formula_rule()
@@ -128,6 +132,14 @@ def _check(table: Any, column: str, value: Any) -> None:
     for rule in rules:
         if rule["check"] not in KINDS:
             raise Refused(f"{rule['check']!r} is not a data rule; use one of: {', '.join(KINDS)}")
+    return rules
+
+
+def _check(table: Any, column: str, value: Any) -> None:
+    import polars as pl
+    from glosslayer import checks
+
+    rules = check_shape(value)
     untyped = untyped_columns(table)
     if untyped and (column in untyped or any(rule["check"] == FORMULA for rule in rules)):
         raise Unchecked(f"the catalog stores no type Flowfile knows for {', '.join(untyped)}")
@@ -177,6 +189,26 @@ def effective_rules(view: Any, key: str) -> dict[str, list[tuple[dict[str, Any],
         return {}
 
 
+def told(view: Any, key: str, results: Iterable[Any]) -> list[Any]:
+    """The results of a run made elsewhere (``DataRuleResultIn``) as this ledger keeps them: one per rule of the table
+    accepted now, each with the origin the ledger gives its rule and the time it was told. Whether it passed is read
+    from its counts and its error. A result of any other rule is left out."""
+    from glosslayer.checks import CheckResult
+    from glosslayer.ids import SubjectId
+
+    results = list(results)
+    out: list[Any] = []
+    for column, rules in effective_rules(view, key).items():
+        subject = str(SubjectId.for_field(key, column))
+        for rule, origin in rules:
+            found = next((r for r in results if r.column == column and r.rule == rule), None)
+            if found is not None:
+                error = found.error[:TOLD_REASON_LENGTH] if found.error else None
+                passed = error is None and found.failed_rows == 0
+                out.append(CheckResult(subject, rule, passed, found.failed_rows, found.total_rows, origin, error=error))
+    return out
+
+
 def _runs(rule: dict[str, Any]) -> bool:
     return rule["check"] in KINDS
 
@@ -189,12 +221,19 @@ def _safe_reason(reason: str) -> str:
     return _scrub_paths_not_urls(_LISTED_VALUES.sub(r"\1", reason))
 
 
-def run(view: Any, catalog: Any, tables: Iterable[Any], user_id: int | None) -> list[TableRun]:
+def run(
+    view: Any,
+    catalog: Any,
+    tables: Iterable[Any],
+    user_id: int | None,
+    *,
+    reading: Callable[[], AbstractContextManager[Any]] = nullcontext,
+) -> list[TableRun]:
     """Run the accepted rules of each of ``tables`` on the compute backend, one plan per table.
 
     A table with no rules is left out; one that holds no stored rows (a virtual table), or that is on this server's
     disk while the backend does not read it, is answered as skipped. A stored rule of a kind Flowfile does not run
-    is answered with an error and never evaluated.
+    is answered with an error and never evaluated. ``reading`` is held while ``view`` is read, never while a plan runs.
 
     Raises:
         ComputeError: The backend could not be reached, or is on another version.
@@ -218,7 +257,8 @@ def run(view: Any, catalog: Any, tables: Iterable[Any], user_id: int | None) -> 
 
     runs: list[TableRun] = []
     for table in tables:
-        rules = effective_rules(view, table.key)
+        with reading():
+            rules = effective_rules(view, table.key)
         if not rules:
             continue
         try:

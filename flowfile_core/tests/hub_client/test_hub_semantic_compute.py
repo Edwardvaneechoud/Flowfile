@@ -70,7 +70,8 @@ class SemanticHub(FakeHubWithCatalog):
     """The catalog fake plus the hub's semantic routes: ``facts`` per hub namespace id, ``facts_of`` an account's own
     answer in their place; every semantic request is kept in ``semantic_calls`` as ``(method, path)``. A write (any
     other method) calls ``during_write``, then puts ``after_write`` into ``facts``, and answers ``[]``; the body of
-    each ``…/proposals`` is kept in ``proposed`` and answered with one fact waiting for review per proposal."""
+    each ``…/proposals`` is kept in ``proposed`` and answered with one fact waiting for review per proposal, that of
+    each ``…/data-rules/results`` in ``kept`` and answered with a run id, or ``refuses_results`` with a 403."""
 
     def __init__(self, accounts: dict[str, str] | None = None):
         super().__init__()
@@ -81,6 +82,8 @@ class SemanticHub(FakeHubWithCatalog):
         self.during_write = lambda: None
         self.after_write: dict[int, dict] = {}
         self.proposed: list[dict] = []
+        self.kept: list[dict] = []
+        self.refuses_results = False
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -96,7 +99,12 @@ class SemanticHub(FakeHubWithCatalog):
             if path.endswith("/proposals"):
                 body = json.loads(request.content)
                 self.proposed.append(body)
-                return httpx.Response(200, json=[_waiting(body["stated_by"]) for _ in body["proposals"]])
+                return httpx.Response(200, json=[_waiting(body.get("stated_by")) for _ in body["proposals"]])
+            if path.endswith("/data-rules/results"):
+                if self.refuses_results:
+                    return httpx.Response(403, json={"detail": "Nothing is changed from here"})
+                self.kept.append(json.loads(request.content))
+                return httpx.Response(200, json={"run_id": "hub-run", "tables": []})
             return httpx.Response(200, json=[])
         namespace_id = int(path.split("/")[3])
         facts = self.facts_of.get(account, self.facts)
@@ -625,3 +633,86 @@ def test_the_assistants_words_on_a_hub_table_are_its_facts_without_its_kept_back
     assert "order_count" in said
     for word in [*SECRET_WORDS, "country"]:
         assert word not in said, f"{word} reached the assistant's words"
+
+
+def _accepted_rules(hub: SemanticHub, *rules: dict) -> dict[int, dict]:
+    """The hub's facts with ``rules`` accepted on ``amount`` of orders."""
+    from glosslayer.ledger import Proposal
+
+    return hub.answers([Proposal(f"field:{hub.root['name']}.sales.orders/amount", "checks", list(rules))])
+
+
+AT_MOST_30, OVER_15 = {"check": "between", "max": 30}, {"check": "formula", "expression": "[amount] > 15"}
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "not_kept"])
+def test_the_accepted_rules_of_a_hub_schema_run_here_and_their_results_go_to_the_hub(api, hub, kept):
+    """The counts are the table's on MinIO, read with vended keys; what was found goes to the hub by the hub's own
+    table id. A hub that does not keep it leaves the person their answer, with no run id."""
+    hub.facts.update(_accepted_rules(hub, AT_MOST_30, OVER_15))
+    hub.refuses_results = not kept
+
+    answered = api.post(f"{_model(hub)}/data-rules/run", json={"table_ids": [_orders_id(hub)]})
+
+    assert answered.status_code == 200, answered.text
+    [table] = answered.json()["tables"]
+    found = {r["rule"]["check"]: (r["passed"], r["failed_rows"], r["total_rows"]) for r in table["results"]}
+    assert table["table_id"] == _orders_id(hub) and found == {"between": (False, 2, 5), "formula": (False, 1, 5)}
+    assert hub.vend_calls and all(call["read_namespace_ids"] == [hub.sales["id"]] for call in hub.vend_calls)
+    results = f"/catalog/namespaces/{hub.sales['id']}/semantic-model/data-rules/results"
+    assert hub.semantic_calls[-1] == ("POST", results)
+    assert answered.json()["run_id"] == ("hub-run" if kept else None)
+    if kept:
+        [body] = hub.kept
+        [sent] = body["tables"]
+        assert sent["table_id"] == -_orders_id(hub)
+        assert [(r["column"], r["rule"], r["failed_rows"]) for r in sent["results"]] == [
+            ("amount", AT_MOST_30, 2), ("amount", OVER_15, 1)
+        ]  # fmt: skip
+
+
+def test_a_rule_accepted_elsewhere_a_moment_ago_runs(api, hub):
+    before = api.post(f"{_model(hub)}/data-rules/run")
+    hub.facts.update(_accepted_rules(hub, AT_MOST_30))
+    after = api.post(f"{_model(hub)}/data-rules/run")
+
+    assert before.status_code == 200 and before.json() == {"run_id": None, "tables": []}, before.text
+    assert [len(t["results"]) for t in after.json()["tables"]] == [1], after.text
+    assert len(hub.kept) == 1, "a run with no rule sends nothing"
+
+
+def _rule(hub: SemanticHub, *rules: dict) -> dict:
+    return {
+        "kind": "field", "table_id": _orders_id(hub), "column": "amount", "attribute": "checks", "value": list(rules)
+    }  # fmt: skip
+
+
+def test_a_data_rule_of_a_hub_schema_is_checked_here_before_it_is_sent(api, hub):
+    wrong = api.post(
+        f"{_model(hub)}/proposals",
+        json={"proposals": [_rule(hub, {"check": "formula", "expression": "[nope] > 1"})]},
+    )
+    assert wrong.status_code == 422 and "cannot run on column 'amount'" in wrong.json()["detail"], wrong.text
+    assert hub.proposed == []
+
+    right = api.post(f"{_model(hub)}/proposals", json={"proposals": [_rule(hub, OVER_15)]})
+    assert right.status_code == 200 and right.json()[0]["status"] == "proposed", right.text
+    cleared = api.post(f"{_model(hub)}/proposals", json={"proposals": [_rule(hub)]})
+    assert cleared.status_code == 200, cleared.text
+    sent = [(body["proposals"][0]["table_id"], body["proposals"][0]["value"]) for body in hub.proposed]
+    assert sent == [(-_orders_id(hub), [OVER_15]), (-_orders_id(hub), [])]
+    assert hub.proposed[0]["comment"] is None and hub.proposed[0]["stated_by"] is None
+    _nothing_stored_here(hub)
+
+
+def test_a_data_rule_that_cannot_be_checked_here_is_sent_with_a_note(api, hub, monkeypatch):
+    from flowfile_core.catalog.semantic import data_rules
+
+    monkeypatch.setattr(data_rules, "untyped_columns", lambda _table: ["amount"])
+
+    sent = api.post(f"{_model(hub)}/proposals", json={"proposals": [_rule(hub, OVER_15)], "comment": "As agreed."})
+
+    assert sent.status_code == 200, sent.text
+    assert hub.proposed[0]["comment"] == (
+        "Not checked: the catalog stores no type Flowfile knows for amount. As agreed."
+    )

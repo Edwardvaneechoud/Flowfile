@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
 from flowfile_core.auth.jwt import get_current_active_user
-from flowfile_core.catalog.semantic import activity, remote
+from flowfile_core.catalog.semantic import activity, data_rules, remote
 from flowfile_core.catalog.semantic.remote import NOT_FOR_A_REMOTE_SCHEMA  # noqa: F401  (the routes' sentence)
 from flowfile_core.catalog.semantic.service import SemanticModelService
 from flowfile_core.database.connection import get_db
@@ -21,20 +21,34 @@ from flowfile_core.schemas import semantic_schema as s
 
 _COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "/data-rules/run", "/activity")
 """The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
-_NOT_YET = ("/query/save-as-flow", "/data-rules/run")
+_NOT_YET = ("/query/save-as-flow",)
 """Of those, the ones not done here for a remote schema yet: they answer ``NOT_FOR_A_REMOTE_SCHEMA``."""
+
+
+async def _proposes_rules(request: Request) -> bool:
+    """Whether the request proposes a data rule, which is checked by planning it: here, before it is sent on."""
+    if not request.url.path.endswith("/proposals"):
+        return False
+    try:
+        body = await request.json()
+    except ValueError:
+        return False
+    proposals = body.get("proposals") if isinstance(body, dict) else None
+    return isinstance(proposals, list) and any(
+        isinstance(p, dict) and p.get("attribute") == data_rules.ATTRIBUTE and p.get("value") for p in proposals
+    )
 
 
 async def _remote_model(request: Request, current_user=Depends(get_current_active_user)) -> None:
     """A model of a remote catalog's schema (a negative namespace id) is that catalog's, on its same route
-    (``relay_remote``); what computes stays here (``remote.RemoteModelService``), and what is not done here yet is
-    refused. A change sent on ends the ledger this process keeps in memory for the person, before it is sent and again
-    once it is answered, so a read in between keeps no facts from before it."""
+    (``relay_remote``); what computes stays here (``remote.RemoteModelService``), a data rule's check before it is sent
+    on too, and what is not done here yet is refused. A change sent on ends the ledger this process keeps in memory for
+    the person, before it is sent and again once it is answered, so a read in between keeps no facts from before it."""
     if not remote.is_remote_schema(request.path_params.get("namespace_id", "")):
         return
     if request.url.path.endswith(_NOT_YET):
         raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": NOT_FOR_A_REMOTE_SCHEMA}))
-    if request.url.path.endswith(_COMPUTED_HERE):
+    if request.url.path.endswith(_COMPUTED_HERE) or await _proposes_rules(request):
         return
     if request.method == "GET":
         await relay_remote(request, current_user.id, "/catalog")
@@ -121,6 +135,14 @@ def run_semantic_data_rules(namespace_id: int, service: Service, body: s.DataRul
 def get_semantic_data_rule_results(namespace_id: int, service: Service):
     """Each table's newest run of its data rules, for the rules accepted now."""
     return service.data_rule_results(namespace_id)
+
+
+@router.post(f"{_BASE}/data-rules/results", response_model=s.DataRulesRunOut)
+@handle_catalog_exceptions()
+def keep_semantic_data_rule_results(namespace_id: int, body: s.DataRuleResultsIn, service: Service):
+    """Keep the results of a run made on another install, for the rules accepted now; nothing runs here. The
+    results are the caller's word, so it takes who may write the schema."""
+    return service.keep_data_rule_results(namespace_id, body.tables)
 
 
 @router.get(f"{_BASE}/joins/dependents", response_model=list[s.JoinDependentOut])

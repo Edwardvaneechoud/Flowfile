@@ -25,6 +25,7 @@ TOY = "shared.tests.toy_server_extension"
 RELIED_ON = {
     "flowfile.web": ("extend_app", "include_worker_routes"),
     "flowfile_core": ("flow_file_handler",),
+    "flowfile_core.ai.record": ("activity_line",),
     "flowfile_core.auth.jwt": (
         "create_access_token",
         "create_refresh_token",
@@ -52,6 +53,7 @@ RELIED_ON = {
     "flowfile_core.configs.settings": ("SERVER_HOST", "SERVER_PORT", "SINGLE_FILE_MODE", "WORKER_PORT"),
     "flowfile_core.database.connection": ("engine", "get_db", "get_db_context"),
     "flowfile_core.database.models": (
+        "AssistantTask",
         "Base",
         "CatalogNamespace",
         "FlowRegistration",
@@ -162,6 +164,8 @@ RELIED_ON_MEMBERS = {
         "tree",
     ),
     "flowfile_core.catalog.table_sources.RunStart": ("exchange", "run_id", "tables", "user_id"),
+    "flowfile_core.database.models.AssistantTask": ("expires_at", "finished_at", "id", "owner_id"),
+    "flowfile_core.database.models.User": ("id", "username"),
     "flowfile_core.flow_file_handler": ("delete_flow", "flowfile_flows"),
     "flowfile_core.flowfile.execution.exchange.ExchangeStore": ("credential", "uri"),
     "flowfile_core.hub_client.catalog.HubNamespace": ("full_name",),

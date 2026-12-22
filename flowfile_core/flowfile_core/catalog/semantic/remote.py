@@ -5,6 +5,8 @@ schemas (a negative namespace id) is done here: a metric query, a join check, As
 (``activity``), and what is kept from AI in its tables (``withheld``). What a compute leaves, Suggest's and Draft's
 proposals and an AI's suggestions, goes to the remote as the typed proposals a person sends, on
 ``POST …/semantic-model/proposals`` with ``stated_by``, so there they wait for review (``RemoteModelService.propose``).
+A data rule is checked here before it is sent on, and a run of the accepted rules is this process's too, its results
+kept by the remote (``POST …/semantic-model/data-rules/results``).
 ``RemoteModelService`` is core's service over the remote catalog's rows. Its tables are the remote tree's; its ledger
 is one in memory (``SQLStore("sqlite://")``) loaded with ``reset_projection`` from the remote's
 ``GET …/semantic-model/facts`` of the catalog (of the schema, when the catalog's is not open to the person), and kept
@@ -33,9 +35,15 @@ from flowfile_core.catalog.exceptions import (
     SemanticNotFoundError,
     SemanticValueError,
 )
-from flowfile_core.catalog.semantic import host, notes
+from flowfile_core.catalog.semantic import data_rules, host, notes
 from flowfile_core.catalog.semantic.confidentiality import Withheld
-from flowfile_core.catalog.semantic.service import RULE_SOURCE, Scope, SemanticModelService, TableInfo
+from flowfile_core.catalog.semantic.service import (
+    RULE_SOURCE,
+    Scope,
+    SemanticModelService,
+    TableInfo,
+    _ledger_errors,
+)
 from flowfile_core.schemas import semantic_schema as s
 
 logger = logging.getLogger(__name__)
@@ -298,9 +306,13 @@ class RemoteModelService(SemanticModelService):
         comment: str | None = None,
     ) -> list[s.FactOut]:
         """The typed proposals sent to the remote catalog's ``…/proposals`` as the person, ``stated_by`` (or the AI
-        ``ai_source``) saying who stated them; the remote checks and stores them. The person's ledger in memory is
-        forgotten before and after, as a relayed write does."""
+        ``ai_source``) saying who stated them; the remote checks and stores them. A data rule is checked here first
+        (``_check_new_rules``), since the remote plans nothing; the note of one that could not be checked goes first in
+        the comment. The person's ledger in memory is forgotten before and after, as a relayed write does."""
         self.namespace(namespace_id, writable=True)
+        unchecked = self._checked_rules(namespace_id, proposals)
+        if unchecked:
+            comment = " ".join([*unchecked, comment or ""]).strip()[:1000]
         body = {
             "proposals": [p.model_dump(mode="json") for p in proposals],
             "stated_by": stated_by or ai_source,
@@ -323,6 +335,37 @@ class RemoteModelService(SemanticModelService):
         if status == 404:
             raise SemanticNotFoundError(said)
         raise (SemanticConflictError if status == 409 else SemanticValueError)(said)
+
+    def _checked_rules(self, namespace_id: int, proposals: list[Any]) -> list[str]:
+        """The notes of the data rules among ``proposals`` that could not be checked; one proved wrong is refused. A
+        column the table does not have is the remote's to refuse."""
+        rules = [p for p in proposals if p.kind == "field" and p.attribute == data_rules.ATTRIBUTE and p.value]
+        if not rules:
+            return []
+        scope = self.scope(namespace_id, writable=True)
+        found: list[str | None] = []
+        with _ledger_errors(self.user_id):
+            for p in rules:
+                table = scope.model_table(p.table_id)
+                if p.column in table.column_names:
+                    found.append(self._check_new_rules(table, p.column, p.value))
+        return list(dict.fromkeys(note for note in found if note))
+
+    def run_data_rules(self, namespace_id: int, table_ids: list[int] | None = None) -> s.DataRulesRunOut:
+        """Core's run, on facts read now: a rule another person accepted a moment ago runs, and none withdrawn does."""
+        forget(self.user_id)
+        return super().run_data_rules(namespace_id, table_ids)
+
+    def _keep_results(self, namespace_id: int, runs: list[data_rules.TableRun]) -> str | None:
+        """The results sent to the remote catalog, which keeps them where the model is, and its run id. When it does not
+        keep them (the person may write nothing there, or it does not answer) the run still answers what it found."""
+        body = {"tables": [self._run_out(run).model_dump(mode="json") for run in runs if run.results]}
+        path = f"/catalog/namespaces/{namespace_id}/semantic-model/data-rules/results"
+        status, answer = table_sources.relayed(self.user_id, "POST", path, None, body) or (404, None)
+        if status == 200 and isinstance(answer, dict):
+            return answer.get("run_id")
+        logger.warning("The remote catalog did not keep a run's data rule results: %s %s", status, answer)
+        return None
 
     def _stating(self, namespace_id: int, scope: Scope, via: str | None = None) -> Any:
         """Suggestions go to the remote catalog as typed proposals (``_Relay``), not into the ledger in memory."""

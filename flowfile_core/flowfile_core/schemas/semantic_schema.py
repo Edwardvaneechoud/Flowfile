@@ -311,10 +311,32 @@ class DataRulesRunIn(BaseModel):
 
 
 class DataRulesRunOut(BaseModel):
-    """A run of data rules; ``run_id`` is ``None`` when no rule ran."""
+    """A run of data rules; ``run_id`` is ``None`` when no rule ran, and when the remote catalog that keeps the model
+    did not keep the results."""
 
     run_id: str | None = None
     tables: list[DataRuleTableOut] = Field(default_factory=list)
+
+
+class DataRuleResultIn(BaseModel):
+    """What a run made elsewhere found for one rule of a column; the rest of ``DataRuleResultOut`` is the ledger's."""
+
+    column: str
+    rule: dict[str, Any]
+    failed_rows: int = Field(ge=0)
+    total_rows: int = Field(ge=0)
+    error: str | None = None
+
+
+class DataRuleTableIn(BaseModel):
+    table_id: int
+    results: list[DataRuleResultIn]
+
+
+class DataRuleResultsIn(BaseModel):
+    """A run's results from the install that computed them, for the catalog that keeps the model to keep."""
+
+    tables: list[DataRuleTableIn]
 
 
 class SemanticEventOut(BaseModel):
