@@ -429,7 +429,15 @@ const pickReading = async (option: string): Promise<void> => {
         <p v-else-if="task.next_step" class="answer-card__next" data-testid="answer-next">
           {{ task.next_step }}
         </p>
-        <pre v-if="task.detail" class="answer-card__detail">{{ task.detail }}</pre>
+        <!-- With no table found the detail is a sentence of the app's own, not an error's text. -->
+        <p
+          v-if="task.detail && task.reason === 'no_table_found'"
+          class="answer-card__next"
+          data-testid="answer-kept-from-ai"
+        >
+          {{ task.detail }}
+        </p>
+        <pre v-else-if="task.detail" class="answer-card__detail">{{ task.detail }}</pre>
       </template>
 
       <template v-if="isProfile && task.sentence">

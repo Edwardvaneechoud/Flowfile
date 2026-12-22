@@ -318,7 +318,7 @@ def test_an_ask_that_finds_no_table_names_the_columns_kept_from_ai_that_the_mode
     compute._kept_country(hub)
     recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "Nothing listed is about places."})])
 
-    task = _ask(api, question="Which country orders most?", find_tables=True, near={"namespace_id": hub.sales["id"]})
+    task = _ask(api, question="Which country buys most?", find_tables=True, near={"namespace_id": -hub.sales["id"]})
 
     assert (task["outcome"], task["reason"]) == ("abstain", "no_table_found"), task
     assert task["detail"] == "Kept from AI, so no question about them is answered: country."
