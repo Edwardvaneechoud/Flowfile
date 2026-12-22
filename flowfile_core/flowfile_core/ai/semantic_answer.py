@@ -286,9 +286,10 @@ def render(
         text = f"The {name}{where} " + ("has no value." if v is None else f"is {format_number(v, fmt)}.")
     elif kind == "trend":
         cut = ("", "")
-        if grain_col in result.columns and values[0] is not None and values[-1] is not None:
+        if grain_col in result.columns:
             gi = result.columns.index(grain_col)
-            cut = cut_periods(query, metric.time_column, rows[0][gi], rows[-1][gi], today or date.today())
+            head, tail = cut_periods(query, metric.time_column, rows[0][gi], rows[-1][gi], today or date.today())
+            cut = (head if values[0] is not None else "", tail if values[-1] is not None else "")
         text = _trend(valued, name, fmt, grain, facts, cut)
     elif kind in ("top", "bottom"):
         text = _ranked(valued, name, metric, intent, facts)

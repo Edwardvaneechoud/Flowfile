@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import polars as pl
 import pytest
 
 from flowfile_core.ai import call
@@ -19,7 +20,7 @@ from flowfile_core.configs.settings import FEATURE_FLAG_AI
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.database.models import AssistantTask
 from tests.ai.fake_providers import RecordingProvider
-from tests.semantic.world import World, say
+from tests.semantic.world import World, add_table, say
 
 MISSING = 987654
 
@@ -218,6 +219,29 @@ def test_a_text_column_with_no_role_can_be_asked_for_and_one_kept_from_ai_is_not
     assert "- for order_count: region\n" in provider.sent
     sources = record.read(1, body["record_id"])["sent"]["sources"]
     assert [s["name"] for s in sources] == [world.key("orders")], "the table as the catalog names it"
+
+
+def test_a_long_text_column_takes_no_room_from_a_group_by_columns_known_values(
+    world: World, client, use_provider
+) -> None:
+    """A value in the wrong case is corrected, not answered as 0, beside a text column of hundreds of values."""
+    kinds = ("a", "b", "c")
+    events = {
+        "reference": [f"REF-{i:07d}" for i in range(600)],
+        "city": [f"City {i % 70}" for i in range(600)],
+        "kind": [kinds[i % 3] for i in range(600)],
+    }
+    table = add_table(world, world.sales_id, "events", pl.DataFrame(events), 1)
+    say(f"field:{world.catalog}.sales.events/kind", "role", "category")
+    metric = {"kind": "metric", "table_id": table, "name": "event_count", "expression": "COUNT(*)"}
+    assert _propose(client, world.sales_id, metric).status_code == 200
+
+    said = {"metric": "event_count", "filters": [{"field": "kind", "op": "=", "value": "A"}]}
+    use_provider(RecordingProvider(lambda _m: said))
+    asked = {"namespace_id": world.sales_id, "question": "events of kind A"}
+    body = client.post("/ai/semantic/ask", json=asked).json()
+    assert body["query"]["filters"][0]["value"] == "a" and body["result"]["rows"] == [[200]], body
+    assert not body["partial"]
 
 
 def test_an_ai_source_and_its_label_name_the_provider_once() -> None:

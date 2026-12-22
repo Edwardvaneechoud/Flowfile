@@ -134,6 +134,31 @@ def test_a_running_week_is_said_so_far_and_left_out_of_lowest_and_the_change():
     assert rendered.facts.latest.value == 25 and rendered.facts.lowest.value == 25
 
 
+def test_a_running_week_is_left_out_of_the_comparison_when_the_first_week_has_no_value():
+    from datetime import date
+
+    rows = [["2026-12-07", None], ["2026-12-14", 5], ["2026-12-21", 3]]
+    told = render(*_weeks(rows), Intent("trend"), [], today=date(2026, 12, 22)).answer
+    assert "The week of 21 December 2026 is 3 so far." in told and "lowest in the week of 21" not in told, told
+    assert "down" not in told, told
+
+
+def test_a_column_named_by_the_metric_or_the_period_is_not_one_the_answer_left_out():
+    from flowfile_core.ai.semantic_ask import MenuItem, named_unused
+
+    metric = SimpleNamespace(name="shipped_orders", time_column="order_date", format=None, aggregate="count",
+                             expression="COUNT(*)")  # fmt: skip
+    item = MenuItem(metric, None, ["sent parcels"], ["shipped", "month", "order_date", "region"], [], {}, {})
+    asked = MetricQuery(metric="shipped_orders")
+    monthly = MetricQuery(metric="shipped_orders", grain="month")
+
+    assert named_unused("Show shipped orders", item, asked) == []
+    assert named_unused("Shipped orders by month", item, monthly) == []
+    assert named_unused("Shipped orders by order date per month", item, monthly) == []
+    assert named_unused("Shipped orders by region per month", item, monthly) == ["region"]
+    assert named_unused("Shipped orders by month", item, asked) == ["month"]
+
+
 def test_a_week_the_filter_starts_or_ends_in_is_said_by_itself_and_a_whole_last_week_is_compared():
     from datetime import date
 

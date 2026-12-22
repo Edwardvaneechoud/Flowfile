@@ -905,8 +905,9 @@ class SemanticModelService:
 
     def known_values(self, columns: list[tuple[str, str]], cap: int = 50) -> dict[tuple[str, str], list[str]]:
         """The distinct values of ``(table key, column)`` pairs, read with **one** SQL statement through the catalog
-        SQL path. A column with more than ``cap`` values is left out (it is not a category). Any failure answers
-        ``{}``: the caller carries on without them.
+        SQL path. Each column is cut at ``cap`` + 1 values of its own, so a long one takes no room from the others, and
+        one with more than ``cap`` is left out (it is not a category). Any failure answers ``{}``: the caller carries
+        on without them.
         """
         from glosslayer.dialect import literal, quote
 
@@ -914,7 +915,8 @@ class SemanticModelService:
         if not pairs:
             return {}
         parts = [
-            f"SELECT DISTINCT {literal(str(i))} AS k, CAST({quote(col)} AS VARCHAR) AS v FROM {quote(table)}"
+            f"SELECT k, v FROM (SELECT DISTINCT {literal(str(i))} AS k, CAST({quote(col)} AS VARCHAR) AS v"
+            f" FROM {quote(table)} LIMIT {cap + 1}) AS t{i}"
             for i, (table, col) in enumerate(pairs)
         ]
         try:

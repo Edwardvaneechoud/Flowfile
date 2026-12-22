@@ -163,15 +163,23 @@ def _words(text: str) -> str:
 def named_unused(question: str, item: MenuItem, query: MetricQuery) -> list[str]:
     """The Group-by columns on ``item``'s menu that ``question`` names by a whole word of theirs (the column's name,
     label or another name) and ``query`` neither groups by nor filters on. A word a used column shares names that
-    one. No word list: only the model's own names are matched."""
+    one, a word of the metric's own names ("shipped" of ``shipped_orders``) names the metric, and with a time grain
+    the grain's word and the time column name the period. No word list: only the model's own names are matched."""
 
     def words(fld: str) -> set[str]:
         return {_words(w) for w in [fld.rpartition(".")[2], *item.dimension_words.get(fld, [])] if w.strip()}
 
     said = _words(question)
     used = {*query.dimensions, *(f.field for f in query.filters)}
+    if query.grain and item.metric.time_column:
+        used.add(item.metric.time_column)
     taken = set().union(*(words(f) for f in used)) if used else set()
-    return [d for d in item.dimensions if d not in used and any(w in said for w in words(d) - taken)]
+    own = [_words(name) for name in (item.name, *item.synonyms, query.grain or "")]
+    return [
+        d
+        for d in item.dimensions
+        if d not in used and any(w in said and not any(w in name for name in own) for w in words(d) - taken)
+    ]
 
 
 def read_answer(content: str | None, menu: list[MenuItem], question: str = "") -> AskAnswer:
@@ -230,7 +238,7 @@ def read_answer(content: str | None, menu: list[MenuItem], question: str = "") -
         op = str(f.get("op") or f.get("operator") or "=").strip().lower()
         value = f.get("value")
         if fld is None:
-            refuse(str(raw_field), f"{metric_name} cannot be filtered on it", None)
+            refuse(str(raw_field or value or "part of the question"), f"{metric_name} cannot be filtered on it", None)
             continue
         if op not in OPS:
             refuse(
