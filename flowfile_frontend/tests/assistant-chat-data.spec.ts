@@ -1143,7 +1143,7 @@ test.describe("The assistant asks the data", () => {
       await expect(show).toBeVisible({ timeout: 30_000 });
       await show.click();
       const data = page.locator("#bottomDock");
-      await expect(data.locator(".dp-status-bar")).toContainText("showing 3 of 3 rows", {
+      await expect(data.locator(".dp-status-bar")).toContainText("Showing 3 of 3 rows", {
         timeout: 120_000,
       });
       await expect(data).toContainText("Qorvath");
@@ -1161,7 +1161,7 @@ test.describe("The assistant asks the data", () => {
       await expect(again).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId("agent-run-answer-hint")).toHaveCount(0);
       await again.click();
-      await expect(data.locator(".dp-status-bar")).toContainText("showing 3 of 3 rows", {
+      await expect(data.locator(".dp-status-bar")).toContainText("Showing 3 of 3 rows", {
         timeout: 120_000,
       });
       await expect(data).toContainText("5817.25");

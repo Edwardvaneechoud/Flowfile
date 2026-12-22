@@ -4,7 +4,15 @@ import type { NodeInput, VueFlowInput } from "../../types/flow.types";
 import { applySelection, outputsForNode } from "./tableWindow";
 
 const node = (id: number, output: number, output_names?: string[]): NodeInput =>
-  ({ id, input: 1, output, output_names, multi: false, pos_x: 0, pos_y: 0 }) as unknown as NodeInput;
+  ({
+    id,
+    input: 1,
+    output,
+    output_names,
+    multi: false,
+    pos_x: 0,
+    pos_y: 0,
+  }) as unknown as NodeInput;
 
 const flow: VueFlowInput = {
   node_edges: [],
@@ -35,6 +43,12 @@ describe("applySelection", () => {
     previewToken,
   });
 
+  it("keeps the exact upstream output sent by Results", () => {
+    expect(
+      applySelection({ nodeId: 2, token: 1 }, { ...selection(2, 2), previewHandle: "output-1" }),
+    ).toEqual({ preview: { nodeId: 2, token: 2, handle: "output-1" }, refetch: true });
+  });
+
   it("follows a previewed node and keeps the current one on a deselect", () => {
     expect(applySelection({ nodeId: null, token: null }, selection(3))).toEqual({
       preview: { nodeId: 3, token: 1 },
@@ -48,7 +62,9 @@ describe("applySelection", () => {
       preview: { nodeId: 3, token: 1 },
       refetch: false,
     });
-    expect(applySelection({ nodeId: null, token: null }, selection(null, 0)).preview.nodeId).toBeNull();
+    expect(
+      applySelection({ nodeId: null, token: null }, selection(null, 0)).preview.nodeId,
+    ).toBeNull();
   });
 
   it("reads the same node again only when the designer sent it again", () => {
