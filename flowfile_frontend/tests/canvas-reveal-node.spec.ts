@@ -67,6 +67,7 @@ test.describe("Canvas reveals the node a panel opens over", () => {
     const settings = page.locator("#rightDrawer");
     await node(page, "2").click();
     await expect(settings).toBeVisible();
+    await expect(page.locator("#bottomDock")).toBeHidden();
     expect(overlaps(await boxOf(node(page, "2")), await boxOf(settings))).toBe(true);
 
     await expect

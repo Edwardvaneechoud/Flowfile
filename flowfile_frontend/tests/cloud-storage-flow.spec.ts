@@ -337,7 +337,8 @@ test.describe("cloud storage flow built through the UI", () => {
       expect(nodeResult(info, id)?.success, `node ${id}`).toBe(true);
       await expect(nodeStatus(page, id)).toHaveClass(/success/);
     }
-    await expect(page.locator(".el-notification", { hasText: "Success" }).first()).toBeVisible();
+    // A success shows in the run summary; it toasts only while the dock is closed.
+    await expect(page.locator(".run-summary.tone-success").first()).toBeVisible();
     // Run saved the drawer without closing it.
     await expect(page.locator("#file-path")).toHaveValue(target);
 
@@ -395,7 +396,11 @@ test.describe("cloud storage flow built through the UI", () => {
     const status = nodeStatus(page, writer);
     await expect(status).toHaveClass(/failure/);
     await expect(status.locator(".tooltip-text")).toContainText(/path/i);
-    await expect(page.locator(".el-notification", { hasText: "Error" }).first()).toBeVisible();
+    await expect(
+      page
+        .locator(".el-notification", { hasText: /Flow stopped at|nodes failed|Flow failed/ })
+        .first(),
+    ).toBeVisible();
 
     const saved = await readNodeSettings(request, token, userFlow.flowId, writer);
     expect(saved.cloud_storage_settings.connection_name ?? null).toBeNull();

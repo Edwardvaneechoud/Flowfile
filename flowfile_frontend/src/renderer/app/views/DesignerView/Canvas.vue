@@ -56,7 +56,9 @@ import { connectionPortError } from "../../utils/connectionPorts";
 import { useStaleModifierGuard } from "../../composables/useStaleModifierGuard";
 import { isMultiSelectClick } from "./multiSelect";
 import { viewportStorageKey } from "./flowSessionState";
+import { bottomDockOpen, readBottomDockState } from "./bottomDockState";
 import { useRevealNode } from "./useRevealNode";
+import { useRunInspection } from "../../features/designer/editor/useRunInspection";
 import NodeList from "./NodeList.vue";
 import { deliverToAssistant } from "../../features/assistant/assistantDelivery";
 import { useNodeStore } from "../../stores/column-store";
@@ -95,6 +97,7 @@ import { useFlowHotkeys } from "../../composables/useFlowHotkeys";
 import { broadcastSelection, usePopout } from "../../composables/usePopout";
 import { desktop, isDesktop } from "../../../lib/desktop";
 import DraggableItem from "../../components/common/DraggableItem/DraggableItem.vue";
+import { computeLayout } from "../../components/common/DraggableItem/layoutGeometry";
 import layoutControls from "../../components/common/DraggableItem/layoutControls.vue";
 import { useItemStore } from "../../components/common/DraggableItem/stateStore";
 import TabbedDrawer from "./TabbedDrawer.vue";
@@ -343,6 +346,35 @@ const {
 const fileDrop = useFileDropImport();
 const { groupSelectedNodes, removeSelectedFromGroup, layoutForMovedNodes } = useNodeGroups();
 const { addCommentAt } = useCanvasComments();
+const dockState = computed(() =>
+  readBottomDockState({
+    drawer: drawerStore,
+    editor: editorStore,
+    node: nodeStore,
+    flow: flowStore,
+  }),
+);
+
+// The dock's rect from its own intent, so the layout button and Settings leave it room.
+const dockRect = computed(() => {
+  const intent = itemStore.items.bottomDock;
+  const config = itemStore.panelConfigs.bottomDock;
+  if (
+    !bottomDockOpen(dockState.value) ||
+    !intent ||
+    !config ||
+    intent.fullScreen ||
+    intent.dock !== "bottom"
+  )
+    return null;
+  return computeLayout(intent, config, itemStore.containerBounds, false);
+});
+const inspection = useRunInspection();
+// A failed node of the current flow report: clicking it must never hide its error.
+const isCurrentFailure = (nodeId: number) =>
+  inspection.current.value &&
+  inspection.groups.value.some((g) => g.some((r) => r.node_id === nodeId));
+
 // Default drawer sizing. The bottom dock takes ~25% of the canvas height; the
 // right-side drawers span from the canvas top down to the dock, so the two
 // tile the right column without overlap. These are reactive DEFAULTS — they
@@ -350,7 +382,8 @@ const { addCommentAt } = useCanvasComments();
 const tablePreviewHeight = computed(() => Math.max(120, Math.floor(availableHeight.value * 0.25)));
 const drawerHeightOverride = (d: DrawerDef): number | undefined => {
   if (d.id === "bottomDock") return tablePreviewHeight.value;
-  if (d.side === "right") return Math.max(200, availableHeight.value - tablePreviewHeight.value);
+  if (d.side === "right")
+    return Math.max(200, dockRect.value?.top ?? availableHeight.value - tablePreviewHeight.value);
   return undefined;
 };
 const DATA_ACTIONS_WIDTH = 230;
@@ -435,9 +468,8 @@ const handleCanvasClick = async () => {
   ghostNode.onViewportClick();
   window.getSelection()?.removeAllRanges();
   if (!(await releaseOpenSettings())) return;
-  drawerStore.clearPreview();
   dismissSettingsDrawer();
-  nodeStore.hideLogViewer();
+  if (!editorStore.showFlowResult && !editorStore.isShowingLogViewer) drawerStore.clearPreview();
 };
 
 // VueFlow only emits @pane-click — there's no @pane-dblclick. We listen for
@@ -483,21 +515,26 @@ function onEdgeUpdate({ edge, connection }: { edge: any; connection: any }) {
 let loadedFlowId: number | null = null;
 
 /**
- * A window's Return asked for the dock on a tab. Only the loaded flow's request applies: a flow
+ * A window's Return, or a toast clicked on another page, asked for the dock on a tab. Only the loaded flow's request applies: a flow
  * switch hides every panel before loadFlow, which calls this at its end.
  */
 const applyDockRequest = () => {
   const request = drawerStore.dockRequest;
   if (!request || request.flowId !== loadedFlowId) return;
   drawerStore.consumeDockRequest();
+  if (request.tab === "results") {
+    if (request.nodeId === undefined) drawerStore.showResults();
+    else drawerStore.showFailure(request.nodeId);
+    return;
+  }
   if (request.tab === "data") {
     // Nothing to show without a node: the dock stays as it is.
     if (request.nodeId === undefined) return;
-    drawerStore.setPreviewNode(request.nodeId);
+    drawerStore.setPreviewNode(request.nodeId, request.handle);
   } else {
-    editorStore.showLogViewer();
+    drawerStore.showLogs();
   }
-  drawerStore.setActiveTab("bottomDock", request.tab);
+  if (request.tab === "data") drawerStore.setActiveTab("bottomDock", "data");
   nextTick().then(() => itemStore.bringToFront("bottomDock"));
 };
 
@@ -556,6 +593,12 @@ const loadFlow = async () => {
     // Fire-and-forget; fetchArtifacts re-checks flowId before writing.
     flowStore.fetchArtifacts(flowIdAtStart);
     flowStore.fetchSettingsValidation(flowIdAtStart);
+    // A toast's request for a flow the user has since left is stale.
+    if (
+      drawerStore.dockRequest?.tab === "results" &&
+      drawerStore.dockRequest.flowId !== loadedFlowId
+    )
+      drawerStore.consumeDockRequest();
     applyDockRequest();
   } finally {
     // Only clear if we're still the most recent run — otherwise the newer
@@ -777,46 +820,87 @@ const switchNodeSettings = async (nodeId: number): Promise<boolean> => {
 
 // Open + front the bottom Data preview for a node. The dock's Data tab reacts to
 // drawerStore.previewNodeId; re-selecting the same node bumps a refresh token.
-const openNodeData = (nodeId: number) => {
+const openNodeData = (nodeId: number, handle?: string, fromFailure?: number) => {
   if (isGroupNodeId(String(nodeId))) return;
-  drawerStore.setPreviewNode(nodeId);
+  // A wide Results tab shows the data beside it, so the run stays in view.
+  if (
+    !editorStore.isPoppedOut("table", flowStore.flowId) &&
+    drawerStore.showDataBeside(nodeId, handle)
+  ) {
+    revealNode(nodeId);
+    return;
+  }
+  drawerStore.setPreviewNode(nodeId, handle, fromFailure);
   // The flow's Data window hosts the preview: the node went there, so show that window.
   if (editorStore.isPoppedOut("table", flowStore.flowId)) {
     void usePopout("table").focus(flowStore.flowId);
     return;
   }
   drawerStore.setActiveTab("bottomDock", "data");
-  nextTick().then(() => itemStore.bringToFront("bottomDock"));
+  nextTick().then(() => drawerStore.frontDock());
   revealNode(nodeId);
 };
 
 /**
- * Single click opens Settings; if the dock is already open (data or logs), show this node's Data.
- * With the flow's Data in its own window the node goes there instead, and the dock is left alone.
+ * A single click feeds an open dock. Only a double-click opens a closed Data dock. A failed node
+ * of the current run shows its failure in Results, opening the dock if needed; any other node
+ * shows its Data, beside a wide Results tab whose side pane is on, else on the Data tab.
+ * With the flow's Data in its own window the node goes there instead.
  * An Alt (or Cmd/Ctrl) click only toggles the node in the selection, which VueFlow already did.
  */
 const nodeClick = async (mouseEvent: any) => {
   const rawId = String(mouseEvent.node.id);
   if (isCommentNodeId(rawId)) return; // comments have no settings or data
   if (isMultiSelectClick(mouseEvent.event)) return;
-  if (!(await openNodeSettings(parseInt(rawId)))) return;
-  const tableOut = editorStore.isPoppedOut("table", flowStore.flowId);
-  const dockOpen = drawerStore.previewNodeId !== null || editorStore.isShowingLogViewer;
-  if (!isGroupNodeId(rawId) && (dockOpen || tableOut)) {
-    drawerStore.setPreviewNode(parseInt(rawId));
-    if (!tableOut) drawerStore.setActiveTab("bottomDock", "data");
+  if (isGroupNodeId(rawId)) return;
+  const id = Number(rawId);
+  const dock = dockState.value;
+  if (!(await openNodeSettings(id))) return;
+  const open = bottomDockOpen(dock);
+  if (isCurrentFailure(id)) {
+    inspection.selectFailure(id);
+    if (open) drawerStore.setActiveTab("bottomDock", "results");
+    else drawerStore.showResults();
+    return;
+  }
+  if (open && !dock.tableOut && drawerStore.logsBeside && drawerStore.showDataBeside(id)) return;
+  if (dock.tableOut || open) {
+    drawerStore.setPreviewNode(id);
+    if (!dock.tableOut) drawerStore.setActiveTab("bottomDock", "data");
   }
 };
+
+// Select in place. Reveal only if the target is obscured or outside the viewport.
+watch(
+  () => editorStore.locateRequest.token,
+  () => {
+    const { nodeId } = editorStore.locateRequest;
+    const node = instance.findNode(String(nodeId));
+    if (!node) return;
+    if (itemStore.items.bottomDock?.fullScreen) itemStore.setFullScreen("bottomDock", false);
+    addSelectedNodes([node]);
+    revealNode(nodeId);
+  },
+);
 
 // The per-node right-click menu (NodeWrapper) can't reach Canvas-local refs, so
 // it asks via these editor-store counters. Watch the token, dispatch by node id.
 watch(
   () => editorStore.nodeSettingsOpenRequest.token,
-  () => openNodeSettings(editorStore.nodeSettingsOpenRequest.nodeId),
+  () => {
+    // A full-screen dock would cover the settings it asked for.
+    if (itemStore.items.bottomDock?.fullScreen) itemStore.setFullScreen("bottomDock", false);
+    void openNodeSettings(editorStore.nodeSettingsOpenRequest.nodeId);
+  },
 );
 watch(
   () => editorStore.nodeDataOpenRequest.token,
-  () => openNodeData(editorStore.nodeDataOpenRequest.nodeId),
+  () =>
+    openNodeData(
+      editorStore.nodeDataOpenRequest.nodeId,
+      editorStore.nodeDataOpenRequest.handle,
+      editorStore.nodeDataOpenRequest.fromFailure,
+    ),
 );
 
 const flushRemovals = async (removal: RemovalTick) => {
@@ -1117,10 +1201,21 @@ const handleContextMenuAction = async (actionData: ContextMenuAction) => {
 
 // ---- node-target context-menu actions (the per-node menu lives here now) ----
 
+// Running one node shows its data: Results never headlines a one-node run.
 const runNodeFromMenu = async (nodeId: number) => {
   if (!Number.isFinite(nodeId) || isPollingActive(`node_${nodeId}`)) return;
+  const { flowId } = flowStore;
+  openNodeData(nodeId);
   try {
-    await triggerNodeFetch(nodeId);
+    await triggerNodeFetch(nodeId, {
+      focusResultPanels: false,
+      onComplete: () => {
+        if (flowStore.flowId !== flowId) return;
+        const shown =
+          drawerStore.previewNodeId === nodeId || editorStore.isPoppedOut("table", flowId);
+        if (shown) drawerStore.setPreviewNode(nodeId);
+      },
+    });
   } catch (error) {
     console.error("Error running node:", error);
   }
@@ -1345,6 +1440,11 @@ onMounted(() => {
       // Switching flows: clear selection + overlays so a drawer/preview from the
       // previous flow can't leak (node ids collide across flows).
       editorStore.hideAllPanels({ keepCodePane: !!id && id > 0 });
+      editorStore.statusUnavailable = false;
+      editorStore.hideLogViewerForThisRun = false;
+      drawerStore.clearPreview();
+      drawerStore.logTarget = null;
+      drawerStore.setActiveTab("bottomDock", "results");
       nodeStore.nodeId = -1;
       nodeStore.nodeData = null;
       nodeStore.nodeDataFlowId = -1;
@@ -1568,7 +1668,11 @@ defineExpose({
         :left-override="drawerLeftOverride(d)"
       />
       <AiCommandPalette />
-      <layoutControls v-if="flowStore.flowId > 0" @reset-layout-graph="handleResetLayoutGraph" />
+      <layoutControls
+        v-if="flowStore.flowId > 0"
+        :dock-rect="dockRect"
+        @reset-layout-graph="handleResetLayoutGraph"
+      />
     </main>
   </div>
 </template>

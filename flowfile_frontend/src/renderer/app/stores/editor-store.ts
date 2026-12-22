@@ -32,6 +32,9 @@ export const useEditorStore = defineStore("editor", {
 
     // Log viewer state
     hideLogViewerForThisRun: false,
+    statusUnavailable: false,
+    // A preview fetch lost contact, not the flow's run: the run report is not in doubt.
+    statusLostOnFetch: false,
     isShowingLogViewer: false,
     isStreamingLogs: false,
     displayLogViewer: true,
@@ -65,10 +68,21 @@ export const useEditorStore = defineStore("editor", {
     // (e.g. the Performance-mode notice). HeaderButtons watches this counter.
     flowSettingsOpenRequest: 0,
 
+    // Incremented to ask RightActionCluster to run the flow (Results' "Run flow").
+    runRequest: 0,
+    // Incremented to ask RightActionCluster to retry a lost run status (Results' "Retry status").
+    retryStatusRequest: 0,
+
     // Request signals to open a node's panels from outside Canvas (the per-node
     // right-click menu in NodeWrapper). Canvas watches the `token`.
     nodeSettingsOpenRequest: { nodeId: -1 as number, token: 0 },
-    nodeDataOpenRequest: { nodeId: -1 as number, token: 0 },
+    nodeDataOpenRequest: {
+      nodeId: -1 as number,
+      token: 0,
+      handle: undefined as string | undefined,
+      fromFailure: undefined as number | undefined,
+    },
+    locateRequest: { nodeId: -1, token: 0 },
 
     // Request signal to open a flow by path from outside the header (the
     // run_flow node's "Go to Flow" menu). DesignerView watches the `token` and
@@ -79,6 +93,10 @@ export const useEditorStore = defineStore("editor", {
   getters: {
     drawerOpen(): boolean {
       return !!this.activeDrawerComponent;
+    },
+    /** The flow's run may still be going, but its status cannot be read. */
+    runStatusLost(): boolean {
+      return this.statusUnavailable && this.isRunning && !this.statusLostOnFetch;
     },
   },
 
@@ -282,8 +300,7 @@ export const useEditorStore = defineStore("editor", {
 
     // ========== Log Viewer ==========
     showLogViewer() {
-      console.log("triggered show log viewer");
-      this.isShowingLogViewer = this.displayLogViewer;
+      if (this.displayLogViewer && !this.hideLogViewerForThisRun) this.isShowingLogViewer = true;
     },
 
     hideLogViewer() {
@@ -296,8 +313,8 @@ export const useEditorStore = defineStore("editor", {
     },
 
     updateLogViewerVisibility(showResult: boolean) {
-      this.isShowingLogViewer =
-        this.displayLogViewer && showResult && !this.hideLogViewerForThisRun;
+      if (showResult) this.showLogViewer();
+      else this.hideLogViewer();
     },
 
     // ========== Editor Data ==========
@@ -336,14 +353,31 @@ export const useEditorStore = defineStore("editor", {
       this.flowSettingsOpenRequest += 1;
     },
 
+    requestRun() {
+      this.runRequest += 1;
+    },
+
+    requestRetryStatus() {
+      this.retryStatusRequest += 1;
+    },
+
     // Ask Canvas to open + front a node's Settings / Data panels. Reassign the
     // whole object so the token watch fires reliably.
     requestNodeSettings(nodeId: number) {
       this.nodeSettingsOpenRequest = { nodeId, token: this.nodeSettingsOpenRequest.token + 1 };
     },
 
-    requestNodeData(nodeId: number) {
-      this.nodeDataOpenRequest = { nodeId, token: this.nodeDataOpenRequest.token + 1 };
+    requestLocate(nodeId: number) {
+      this.locateRequest = { nodeId, token: this.locateRequest.token + 1 };
+    },
+
+    requestNodeData(nodeId: number, handle?: string, fromFailure?: number) {
+      this.nodeDataOpenRequest = {
+        nodeId,
+        handle,
+        fromFailure,
+        token: this.nodeDataOpenRequest.token + 1,
+      };
     },
 
     // Ask DesignerView to open a flow by path (mirrors the catalog "open" path,
