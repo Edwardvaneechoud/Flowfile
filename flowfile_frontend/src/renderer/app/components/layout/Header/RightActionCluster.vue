@@ -3,24 +3,50 @@
 // canvas event handlers binding `@run` / `@open-settings` to the
 // rightCluster ref's exposed runFlow / openSettings methods.
 
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useNodeStore } from "../../../stores/column-store";
 import { useEditorStore } from "../../../stores/editor-store";
-import { useItemStore } from "../../common/DraggableItem/stateStore";
-import { usePopout } from "../../../composables/usePopout";
+import { useDrawerStore } from "../../../stores/drawer-store";
+import { useResultsStore } from "../../../stores/results-store";
+import { runSummary as summarizeRun } from "../../../utils/runDiagnostics";
+import { bottomDockOpen, closeBottomDock } from "../../../views/DesignerView/bottomDockState";
 import AiAssistantTrigger from "../../../features/ai/AiAssistantTrigger.vue";
+import RunSummary from "../../../features/designer/editor/RunSummary.vue";
 import RunButton from "./run.vue";
 import PopOver from "../../../features/designer/editor/PopOver.vue";
 import ShareLinkDialog from "../../sharing/ShareLinkDialog.vue";
 
 const nodeStore = useNodeStore();
 const editorStore = useEditorStore();
-const draggableItemStore = useItemStore();
 
 const runButton = ref<InstanceType<typeof RunButton> | null>(null);
 const showShareLink = ref(false);
 
-const showFlowResult = computed(() => nodeStore.showFlowResult);
+const drawer = useDrawerStore();
+const results = useResultsStore();
+const dockOpen = computed(
+  () =>
+    !drawer.dockCovered &&
+    bottomDockOpen({
+      showFlowResult: editorStore.showFlowResult,
+      previewNodeId: drawer.previewNodeId,
+      isShowingLogViewer: editorStore.isShowingLogViewer,
+      tableOut: editorStore.isPoppedOut("table", nodeStore.flow_id),
+      logsOut: editorStore.isPoppedOut("logs", nodeStore.flow_id),
+    }),
+);
+const lastRun = computed(
+  () =>
+    summarizeRun(results.reportFor(nodeStore.flow_id), {
+      clientStart: results.runClock[nodeStore.flow_id],
+      starting: !!results.runPending[nodeStore.flow_id],
+      statusLost: editorStore.runStatusLost,
+    }).short,
+);
+const toggleLabel = computed(() => {
+  if (dockOpen.value) return "Hide run results and logs";
+  return "Show run results and logs" + (lastRun.value ? `. Last run: ${lastRun.value}` : "");
+});
 
 const emit = defineEmits(["open-settings"]);
 
@@ -37,17 +63,27 @@ const runFlow = (): void => {
 };
 
 const toggleResults = (): void => {
-  editorStore.showFlowResult = !editorStore.showFlowResult;
-  editorStore.isShowingLogViewer = editorStore.showFlowResult;
-  if (!editorStore.isShowingLogViewer) return;
-  // The logs live in their own window: show that one; the dock stays closed for them.
-  if (editorStore.isPoppedOut("logs", nodeStore.flow_id)) {
-    void usePopout("logs").focus(nodeStore.flow_id);
-  } else {
-    draggableItemStore.bringToFront("bottomDock");
+  if (dockOpen.value) {
+    closeBottomDock({ drawer, editor: editorStore });
+    return;
   }
-  draggableItemStore.bringToFront("rightDrawer");
+  editorStore.hideLogViewerForThisRun = false;
+  drawer.showResults();
 };
+
+const retryStatus = (): void => {
+  void runButton.value?.checkStatusPolling();
+};
+
+// Results' empty state and lost-status line ask through the editor store.
+watch(
+  () => editorStore.runRequest,
+  () => runFlow(),
+);
+watch(
+  () => editorStore.retryStatusRequest,
+  () => retryStatus(),
+);
 
 defineExpose({
   runFlow,
@@ -76,16 +112,20 @@ defineExpose({
 
     <span class="header-sep" aria-hidden="true" />
 
-    <pop-over content="Show or hide logs and status" placement="bottom">
+    <pop-over
+      :content="dockOpen ? 'Hide run results and logs' : 'Show run results and logs'"
+      placement="bottom"
+    >
       <button
-        class="header-btn header-btn--icon"
-        :class="{ 'is-on': showFlowResult }"
+        class="header-btn run-status-btn"
+        data-tutorial="run-status-btn"
+        :class="{ 'is-on': dockOpen }"
         type="button"
-        :aria-label="showFlowResult ? 'Hide results panel' : 'Show results panel'"
-        :aria-pressed="showFlowResult"
+        :aria-label="toggleLabel"
+        :aria-pressed="dockOpen"
         @click="toggleResults"
       >
-        <span class="material-icons" aria-hidden="true">terminal</span>
+        <RunSummary variant="chip" passive :icon-only="dockOpen" />
       </button>
     </pop-over>
 
@@ -112,6 +152,14 @@ defineExpose({
       </button>
     </pop-over>
 
+    <button
+      v-if="editorStore.statusUnavailable && nodeStore.isRunning"
+      type="button"
+      class="header-btn"
+      @click="retryStatus"
+    >
+      Retry status
+    </button>
     <pop-over content="Run flow (⌘E)" placement="bottom">
       <run-button ref="runButton" :flow-id="nodeStore.flow_id" data-tutorial="run-btn" />
     </pop-over>
@@ -127,5 +175,16 @@ defineExpose({
   gap: 2px;
   height: 100%;
   font-family: var(--font-family-base);
+}
+.run-status-btn {
+  max-width: 220px;
+}
+.run-status-btn :deep(.run-summary .icon) {
+  font-size: 18px;
+}
+@container designer-toolbar (max-width: 1040px) {
+  .run-status-btn :deep(.run-summary .text) {
+    display: none;
+  }
 }
 </style>

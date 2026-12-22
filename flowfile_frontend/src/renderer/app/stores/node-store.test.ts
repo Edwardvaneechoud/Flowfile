@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeData } from "../types";
 
 const mocks = vi.hoisted(() => ({
+  settingsChanged: {} as Record<number, boolean>,
   getNodeData: vi.fn(),
   getNodeDescription: vi.fn(),
   flowState: { flowId: 1 },
@@ -25,7 +26,7 @@ vi.mock("./flow-store", () => ({
 }));
 
 vi.mock("./results-store", () => ({
-  useResultsStore: () => ({}),
+  useResultsStore: () => ({ settingsChanged: mocks.settingsChanged }),
 }));
 
 vi.mock("./editor-store", () => ({
@@ -265,5 +266,17 @@ describe("node-store settings fingerprint", () => {
     store.nodeData = null;
     store.noteSettingsFingerprint(4, "late");
     expect(store.nodeData).toBeNull();
+  });
+
+  it("marks a flow as changed since its run only when a settings save changed the node", async () => {
+    const store = useNodeStore();
+    mocks.getNodeData.mockResolvedValue({ ...nodeData(4), settings_fingerprint: "loaded" });
+    await store.getNodeData(4);
+    store.noteSettingsFingerprint(4, "described"); // a description save
+    store.noteSettingsSaved(7, 4, "described"); // Apply without a change
+    expect(mocks.settingsChanged).toEqual({});
+    store.noteSettingsSaved(7, 4, "saved");
+    expect(mocks.settingsChanged).toEqual({ 7: true });
+    expect(store.nodeData?.settings_fingerprint).toBe("saved");
   });
 });

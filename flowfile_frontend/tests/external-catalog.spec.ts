@@ -311,7 +311,7 @@ test.describe("a catalog from elsewhere", () => {
       await node.click({ button: "right" });
       await page.getByText("View Data", { exact: true }).click();
       await expect(page.locator(".dp-status-bar")).toContainText(
-        "showing 100 of 1,000 rows · 4 columns",
+        "Showing 100 of 1,000 rows · 4 columns",
         {
           timeout: 20000,
         },

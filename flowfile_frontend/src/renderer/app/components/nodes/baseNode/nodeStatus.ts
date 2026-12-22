@@ -1,6 +1,7 @@
 // Canvas status-dot derivation for a node, kept pure so it is unit-testable
 // without mounting nodeButton.vue.
 import type { NodeResult, NodeValidation } from "../../../types/node.types";
+import { diagnosis } from "../../../utils/runDiagnostics";
 
 export type NodeStatusIndicator =
   | "success"
@@ -14,6 +15,7 @@ export interface NodeStatusOutput {
   success?: boolean;
   statusIndicator: NodeStatusIndicator;
   error?: string;
+  compute_error?: string | null;
   hasRun: boolean;
 }
 
@@ -42,7 +44,7 @@ export function deriveNodeStatus(
   if (nodeResult && !nodeResult.is_running) {
     if (nodeResult.skipped) {
       return {
-        success: nodeResult.success,
+        success: nodeResult.success ?? undefined,
         statusIndicator: "skipped",
         error: nodeResult.error,
         hasRun: false,
@@ -89,12 +91,13 @@ export function deriveNodeStatus(
           success: false,
           statusIndicator: "failure",
           error: nodeResult.error || nodeValidation.error,
+          compute_error: nodeResult.compute_error,
           hasRun: true,
         };
       }
     }
     return {
-      success: nodeResult.success,
+      success: nodeResult.success ?? undefined,
       statusIndicator:
         nodeResult.success === true
           ? "success"
@@ -102,6 +105,7 @@ export function deriveNodeStatus(
             ? "failure"
             : "unknown",
       error: nodeResult.error,
+      compute_error: nodeResult.compute_error,
       hasRun: true,
     };
   }
@@ -128,20 +132,29 @@ export function deriveNodeStatus(
   return undefined;
 }
 
+/** The canvas dot's tooltip, in the same words as the run results. */
 export function nodeStatusTooltip(status: NodeStatusOutput | undefined): string {
   switch (status?.statusIndicator) {
     case "success":
-      return "Operation successful";
+      return "Succeeded";
     case "failure":
-      return "Operation failed: \n" + (status?.error || "No error message available");
+      return (
+        "Failed: " +
+        diagnosis({ error: status.error ?? "", compute_error: status.compute_error }) +
+        "\nClick to see why."
+      );
     case "warning":
-      return "Operation warning: \n" + (status?.error || "No warning message available");
+      return status.error ? "Settings to check: " + status.error : "Settings to check";
     case "running":
-      return "Operation in progress...";
+      return "Running…";
     case "skipped":
-      return "Skipped — gated off this run";
+      return "Skipped: a gate was closed";
     case "unknown":
+      if (status.hasRun && status.success === false)
+        return "Settings changed since this node failed. Run again to check.";
+      if (status.hasRun) return "Did not finish in the last run";
+      return "Not run yet";
     default:
-      return "Status unknown";
+      return "Not run yet";
   }
 }

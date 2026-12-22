@@ -84,9 +84,10 @@ export interface NodeValidation extends NodeValidationInput {
 export interface NodeResult {
   node_id: number;
   node_name?: string;
+  description?: string;
   start_timestamp: number;
   end_timestamp: number;
-  success?: boolean;
+  success?: boolean | null;
   error: string;
   run_time_ms: number;
   is_running: boolean;
