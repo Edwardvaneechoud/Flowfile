@@ -114,13 +114,6 @@ def test_a_question_on_a_hub_table_is_answered_from_its_storage_equal_to_a_count
     assert all(path.endswith("/facts") for _method, path in hub.semantic_calls)
 
 
-def test_a_column_kept_from_ai_in_a_hub_table_reaches_no_prompt(api, hub, monkeypatch):
-    compute._kept_country(hub)
-    recorder = fake_litellm(monkeypatch, [TOTAL])
-
-    task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)], send_values=True)
-
-    assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
 def test_code_that_needs_a_hub_tables_columns_when_it_is_built_is_built(api, hub, monkeypatch):
     largest = '```python\nanswer = orders.sort(["amount"], descending=[True]).head(1).select(["id", "amount"])\n```'
     recorder = fake_litellm(monkeypatch, [largest, largest])
@@ -144,6 +137,13 @@ def test_what_goes_back_to_the_model_after_a_failed_build_names_no_kept_column_o
     assert "amount" in sent_back and "country" not in sent_back, "the columns that may go, and no other"
 
 
+def test_a_column_kept_from_ai_in_a_hub_table_reaches_no_prompt(api, hub, monkeypatch):
+    compute._kept_country(hub)
+    recorder = fake_litellm(monkeypatch, [TOTAL])
+
+    task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)], send_values=True)
+
+    assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
     assert task["sent"]["sources"][0]["columns_kept_back"] == 1
     said = recorder.first_prompt()
     assert "amount" in said and str(e2e.ORDERS["amount"][0]) in said, "the columns that may go went, with values"
