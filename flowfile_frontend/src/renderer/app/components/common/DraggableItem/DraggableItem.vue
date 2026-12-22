@@ -85,6 +85,8 @@
           v-for="t in tabs"
           :key="t.id"
           class="dragitem-tab"
+          type="button"
+          :aria-pressed="t.id === activeTab"
           :class="{ active: t.id === activeTab }"
           @click="emit('update:activeTab', t.id)"
         >
@@ -94,11 +96,22 @@
       <div v-else-if="title" class="dragitem-tabs" @mousedown="startMove">
         <span class="dragitem-tab dragitem-tab--static active">{{ title }}</span>
       </div>
+      <div v-if="$slots['header-status']" class="dragitem-status">
+        <slot name="header-status"></slot>
+      </div>
       <div v-if="$slots['header-actions']" class="dragitem-actions" @mousedown.stop>
         <slot name="header-actions"></slot>
       </div>
     </div>
 
+    <button
+      v-if="showBottom && intent.dock === 'bottom' && !intent.fullScreen"
+      class="keyboard-resize"
+      type="button"
+      aria-label="Resize panel with up and down arrows"
+      @keydown.up.stop.prevent="resizeHeight(24)"
+      @keydown.down.stop.prevent="resizeHeight(-24)"
+    />
     <div class="content" @click="registerClick">
       <slot v-if="!isMinimized"></slot>
     </div>
@@ -138,6 +151,7 @@
 import { computed, onBeforeUnmount, ref, watch, watchEffect, type PropType } from "vue";
 
 import {
+  MIN_PANEL_H,
   clampRectToBounds,
   computeLayout,
   defaultIntent,
@@ -325,6 +339,14 @@ const commitRect = (finalRect: RenderRect, dock: PanelDock) => {
     props.id,
     intentFromRect(settled, dock, panelCfg.value, bounds, isMinimized.value),
   );
+};
+
+const resizeHeight = (delta: number) => {
+  const height = Math.max(
+    MIN_PANEL_H,
+    Math.min(itemStore.containerBounds.height, rect.value.height + delta),
+  );
+  commitRect({ ...rect.value, height, top: rect.value.top + rect.value.height - height }, "bottom");
 };
 
 const dockTo = (side: DockSide) => {
@@ -526,10 +548,21 @@ button.dragitem-tab:hover {
   user-select: none;
   font-size: 10px;
 }
+/* The host's status line (the run summary) fills the space between tabs and actions. */
+.dragitem-status {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  margin-left: 8px;
+  overflow: hidden;
+}
 /* The host's per-tab actions (a pop-out button), after the tab strip. */
 .dragitem-actions {
   display: flex;
+  flex: none;
   align-items: center;
+  gap: 2px;
   margin-left: 4px;
 }
 .overlay.minimized {
@@ -570,6 +603,23 @@ button.dragitem-tab:hover {
   min-height: 35px;
   box-sizing: border-box;
   overflow: hidden;
+}
+#bottomDock .content {
+  padding: 0;
+}
+.keyboard-resize {
+  position: absolute;
+  top: 0;
+  left: 40%;
+  width: 20%;
+  height: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+.keyboard-resize:focus-visible {
+  background: var(--color-accent);
 }
 .content {
   flex: 1;

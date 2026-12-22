@@ -97,9 +97,9 @@ With a store configured:
 
 ## Before a run starts
 
-Core checks every node against its worker before any node runs. A node that does not fit stops the run, and its row on the run report reads `cannot run on backend "<id>": <reason>`, followed by the setting that moves it.
+Core checks every node against its worker before any node runs. A node that does not fit stops the run. The **Results** tab of the bottom panel then shows a banner, **This flow cannot run on its compute backend**, with the reason core gives: `cannot run on backend "<id>": <reason>`, followed by the setting that moves it. When other nodes failed for other reasons, the refused node's row says *This node can't run where the flow is set to run* with the same reason.
 
-![The run card of a flow refused on worker:team: the flow Failed with 1 failed and 4 not run, a banner says the flow cannot run on its compute backend, and the Read data node's row reads cannot run on backend "worker:team": it reads local files, followed by how to run it elsewhere.](../../assets/images/guides/compute/run-refused.png){ width="560px" }
+![The run report of a flow refused on worker:team, from an earlier version of the Results tab: the flow failed with 1 failed and 4 not run, a banner says the flow cannot run on its compute backend, and the Read data node's row reads cannot run on backend "worker:team": it reads local files, followed by how to run it elsewhere.](../../assets/images/guides/compute/run-refused.png){ width="560px" }
 
 The common reasons:
 

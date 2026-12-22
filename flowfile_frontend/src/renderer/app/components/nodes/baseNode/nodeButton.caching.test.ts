@@ -8,7 +8,9 @@ const state = reactive({
   cached: false,
   status: "success",
   placements: {} as Record<number, PlacementPreview>,
+  locateRequest: { nodeId: -1, token: 0 },
 });
+vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => state }));
 vi.mock("../../../stores/flow-store", () => ({
   useFlowStore: () => ({ flowId: 83, isNodeCached: () => state.cached }),
 }));
@@ -53,6 +55,27 @@ beforeEach(() => {
   state.cached = false;
   state.status = "success";
   state.placements = {};
+  state.locateRequest = { nodeId: -1, token: 0 };
+});
+it("pulses on every request to show this node, and never on mount", async () => {
+  state.locateRequest = { nodeId: 1, token: 4 };
+  const host = mountNode();
+  const ring = () => host.querySelector(".locate-ring");
+  expect(ring()).toBeNull();
+  state.locateRequest = { nodeId: 1, token: 5 };
+  await nextTick();
+  const first = ring();
+  expect(first).not.toBeNull();
+  state.locateRequest = { nodeId: 1, token: 6 };
+  await nextTick();
+  expect(ring()).not.toBeNull();
+  expect(ring()).not.toBe(first);
+  ring()!.dispatchEvent(new Event("animationend"));
+  await nextTick();
+  expect(ring()).toBeNull();
+  state.locateRequest = { nodeId: 2, token: 7 };
+  await nextTick();
+  expect(ring()).toBeNull();
 });
 it.each(["success", "running", "failure", "warning", "skipped"])(
   "preserves %s status and shows the cache marker only beside success",
@@ -63,6 +86,7 @@ it.each(["success", "running", "failure", "warning", "skipped"])(
     expect(host.querySelector('[aria-label="Cached result"]') !== null).toBe(status === "success");
     expect(host.querySelector(`.status-indicator.${status}`)).not.toBeNull();
     expect(host.querySelector("button.cached-node") !== null).toBe(status === "success");
+    expect(host.querySelector("button.failed-node") !== null).toBe(status === "failure");
   },
 );
 it("uses the cache border, icon and status tooltip alongside the placement badge", () => {

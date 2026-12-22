@@ -48,12 +48,12 @@ const settle = async () => {
 describe("useLogStream", () => {
   let app: App | null = null;
 
-  const mount = () => {
+  const mount = (shown?: () => boolean) => {
     let api!: ReturnType<typeof useLogStream>;
     app = createApp(
       defineComponent({
         setup() {
-          api = useLogStream();
+          api = useLogStream(shown);
           return () => null;
         },
       }),
@@ -106,6 +106,23 @@ describe("useLogStream", () => {
     expect(api.errorMessage.value).toBeNull();
   });
 
+  it("a viewer shown with nothing loaded reads the file once, and never over an open stream", async () => {
+    const api = mount();
+    await settle();
+    api.ensureRead();
+    await settle();
+    expect(h.streams).toHaveLength(1);
+    api.ensureRead();
+    await settle();
+    expect(h.streams).toHaveLength(1);
+    h.streams[0].onData('"line one"');
+    h.streams[0].end();
+    await settle();
+    api.ensureRead();
+    await settle();
+    expect(h.streams).toHaveLength(1);
+  });
+
   it("a run started here opens its stream, and the run's end stops nothing", async () => {
     mount();
     await settle();
@@ -117,6 +134,31 @@ describe("useLogStream", () => {
     await settle();
     expect(h.streams).toHaveLength(1);
     expect(h.streams[0].signal.aborted).toBe(false);
+  });
+
+  it("a run elsewhere re-reads a visible log whatever opened it, and drops a hidden one's text", async () => {
+    let visible = true;
+    const api = mount(() => visible);
+    api.ensureRead();
+    await settle();
+    h.streams[0].onData('"old run"');
+    h.streams[0].end();
+    await settle();
+    h.stores.flow.pendingRunStateCounter += 1;
+    await settle();
+    expect(h.streams).toHaveLength(2);
+    h.streams[1].onData('"new run"');
+    h.streams[1].end();
+    await settle();
+
+    visible = false;
+    h.stores.flow.pendingRunStateCounter += 1;
+    await settle();
+    expect(h.streams).toHaveLength(2);
+    expect(api.logs.value).toBe("");
+    api.ensureRead();
+    await settle();
+    expect(h.streams).toHaveLength(3);
   });
 
   it("a run elsewhere re-reads the file from the start; a late running read is left alone", async () => {
@@ -151,10 +193,12 @@ describe("useLogStream", () => {
     h.streams[0].end();
     await settle();
     expect(api.errorMessage.value).toMatch(/Retrying \(1\/5\)/);
+    expect(api.retrying.value).toBe(true);
 
     await vi.advanceTimersByTimeAsync(1_000);
     await settle();
     expect(h.streams).toHaveLength(2);
+    expect(api.retrying.value).toBe(false);
 
     h.streams[1].end();
     await settle();
@@ -178,6 +222,23 @@ describe("useLogStream", () => {
     expect(h.streams).toHaveLength(1);
     expect(api.errorMessage.value).toBeNull();
     expect(api.logs.value).toBe("Flow completed!\n");
+  });
+
+  it("distinguishes a failed read from an empty log and lets Reload recover", async () => {
+    h.streamFlowLogs.mockRejectedValueOnce(new LogStreamHttpError(404));
+    h.stores.editor.isShowingLogViewer = true;
+    const api = mount();
+    await settle();
+    expect(api.connectionStatus.value).toBe("error");
+    expect(api.errorMessage.value).toContain("Reload");
+    expect(api.retrying.value).toBe(false);
+    void api.startStreamingLogs();
+    await settle();
+    h.streams[0].onData('"available"');
+    h.streams[0].end();
+    await settle();
+    expect(api.logs.value).toContain("available");
+    expect(api.errorMessage.value).toBeNull();
   });
 
   it("a 401 renews the session and reads the log again with the new token", async () => {

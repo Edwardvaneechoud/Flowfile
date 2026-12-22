@@ -36,8 +36,18 @@ This page covers the canvas mechanics: creating a flow, adding and connecting no
 ## Run
 
 1. Click **Run** in the top toolbar. An open settings panel is saved first; if its settings cannot be saved, the flow does not start and a notification says so.
-2. Node borders show execution state: green success, red failure, orange warning, grey not yet executed. A hollow grey ring means the node was deliberately skipped behind a closed [Gate](nodes/combine.md#gate) — a successful outcome, not an error.
-3. Click any executed node to inspect its output in the bottom panel.
+2. Each node shows how its run went with a dot: blue while it runs, green when it succeeded, red when it failed, orange when its settings need a look, grey when it has not run yet. A failed node also gets a red ring. A hollow grey ring means the node was deliberately skipped behind a closed [Gate](nodes/combine.md#gate) — a successful outcome, not an error. Hover a dot to read what happened.
+3. When the panel at the bottom is closed, a run opens it on **Results**; an open panel keeps the tab you are on. Its header shows how the run ended and how long it took on every tab, for example *Flow finished · 5 nodes · 4.2 s* or *Stopped at Formula · 1.8 s*; the same summary sits on the panel's button in the top toolbar while the panel is closed.
+
+The bottom panel has three tabs:
+
+- **Results** — how long the flow ran and how it ended, then every node in run order with its time. A failed node opens in place: what went wrong in plain words, **Edit settings**, **View input**, **Fix with AI**, **View logs** and **Show error text**. Nodes that did not run because of it are counted below the list. Clicking a red node on the canvas keeps Results open on its failure while its settings open on the right.
+- **Data** — click a node to see its data. With the panel closed, double-click a node to open it. When the node failed, the reason shows there too.
+- **Logs** — the flow's log, live while the flow runs. **View logs** on a failed node jumps to its first error.
+
+On a wide panel, Results shows the log or a node's data beside it. Click a node, or **Preview data** on its row, to see its data there; the **Logs** and **Data** buttons in the panel's header switch between the two, and pressing the lit one closes that side.
+
+**Full table** in the same header shows that node's table over the whole canvas; **Exit full table** brings back the panel as it was.
 
 The preview's status bar has **Copy** and **Download CSV**. Copy puts the selected rows, or the node's result, on the clipboard as tab-separated text that pastes into Excel or Google Sheets; it is capped at 10,000 rows and 100,000 cells (rows × columns). Download CSV saves up to 10,000 rows; to export a full result, add a [Write data](nodes/output.md) node. Copying the result or downloading needs a run with the node's current settings and cannot include list or struct columns.
 

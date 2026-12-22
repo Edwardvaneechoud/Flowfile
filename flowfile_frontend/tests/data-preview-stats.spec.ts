@@ -157,7 +157,7 @@ test.describe("Data preview stats", () => {
       // Real count — 4 rows, 3 columns; never the old 999 sentinel or "?".
       const statusBar = page.locator(".dp-status-bar");
       await statusBar.waitFor({ state: "visible", timeout: 15000 });
-      await expect(statusBar).toHaveText(/showing 4 of 4 rows · 3 columns/);
+      await expect(statusBar).toHaveText(/Showing 4 of 4 rows · 3 columns/);
 
       // Headers carry the data-type pill from the preview schema.
       await expect(page.locator(".dp-col-header__dtype").first()).toHaveText("String");

@@ -72,9 +72,11 @@ test.describe("Placement fallback", () => {
     );
     await expect(notice.locator("li")).toHaveCount(0);
     await notice.getByRole("button", { name: "Show details" }).click();
-    await expect(notice.locator("li")).toContainText(
-      "manual_input #1 this core serves; compute runs on its worker",
-    );
-    await expect(page.locator(".compute-error-banner")).toHaveCount(0);
+    const line = notice.locator("li");
+    await expect(line).toContainText("this core serves; compute runs on its worker");
+    await expect(line.locator(".node-link")).toHaveAttribute("title", /Node #1/);
+    await expect(line.locator(".node-link")).not.toContainText("#1");
+    await expect(page.locator(".execution-strip .issue")).toHaveCount(0);
+    await expect(page.getByTestId("compute-banner")).toHaveCount(0);
   });
 });
