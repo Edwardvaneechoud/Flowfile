@@ -1,6 +1,7 @@
 """``/ai/assistant``: the assistant's routes, behind ``FEATURE_FLAG_AI`` (503 when off), for a signed-in person, in
 every mode: a file, a table, a flow or a task that is not the caller's answers as the route says for a missing one.
-No trailing slashes, and never a 401 of their own.
+No trailing slashes, and never a 401 of their own. A table is named by its id: this catalog's own, or one a remote
+catalog keeps (a negative id), read as that catalog answers the person (:func:`_table_source`).
 
 ``POST /ask`` checks the sources and the provider on one database session in a thread, writes the task and answers its
 id at once; the ask runs after the response (:func:`ask.run_task`) and ``GET /tasks/{id}`` reads it back. With
@@ -25,7 +26,7 @@ import os
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from flowfile_core import flow_file_handler
 from flowfile_core.ai import diff
@@ -37,6 +38,7 @@ from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.record_routes import VerdictIn, VerdictOut
 from flowfile_core.assistant import ask, flow_output, profile, sandbox, tasks
 from flowfile_core.auth.jwt import get_current_active_user
+from flowfile_core.catalog import table_sources
 from flowfile_core.database.connection import get_db_context
 from flowfile_core.fileExplorer.workspace import checked_data_path
 from flowfile_core.flowfile.manage.io_flowfile import (
@@ -133,6 +135,16 @@ class OutputIn(BaseModel):
     node_id: int | None = None
 
 
+def _a_row(table_id: int) -> int:
+    if table_id == 0:
+        raise ValueError("A catalog table's id is never 0")
+    return table_id
+
+
+TableId = Annotated[int, AfterValidator(_a_row)]
+"""A catalog table's id: positive for a table of this catalog, negative for one a remote catalog keeps."""
+
+
 class AskIn(BaseModel):
     """A question over files and catalog tables. ``send_values`` is the person's switch for sample rows, left out
     meaning no; the server's ``send_data_allowed`` can still withhold them. ``follows`` names the caller's earlier
@@ -144,7 +156,7 @@ class AskIn(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     flow_output: OutputIn | None = None
     files: list[str] = Field(default_factory=list)
-    table_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list)
+    table_ids: list[TableId] = Field(default_factory=list)
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
@@ -161,6 +173,8 @@ class AskIn(BaseModel):
 
 
 _NO_SOURCE = "Name a file or a catalog table to ask about."
+_NO_TABLE = "Catalog table not found"
+_BRANCH_REFUSED = "This branch cannot run in a read-only answer. Select an earlier step or attach a table."
 
 
 def _followed(user_id: int, task_uuid: str) -> tasks.Followed:
@@ -184,9 +198,27 @@ def _checked_file(path: str, user_id: int) -> str:
 
 
 def _table_source(db: Any, user: Any, table_id: int) -> ask.TableSource:
-    table = _readable_table(db, user, table_id)
+    """The table as the catalog that keeps it shows it to ``user``: this catalog's own through the chart's check, a
+    remote catalog's (a negative id) as that catalog answers the person, 404 like an unknown table when it does not."""
+    if table_sources.remote_of(table_id) is None:
+        table = _readable_table(db, user, table_id)
+    else:
+        try:
+            table = table_sources.table_row(None, table_id, user.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=_NO_TABLE) from exc
     columns = [(c.name, c.dtype) for c in table.schema_columns]
-    return ask.TableSource(table.id, table.name, table.qualified_name, table.namespace_id, columns)
+    source = getattr(table, "source", table_sources.LOCAL)
+    return ask.TableSource(table.id, table.name, table.qualified_name, table.namespace_id, columns, source=source)
+
+
+def _kept_table(db: Any, user: Any, kept: dict[str, Any]) -> ask.TableSource:
+    """The table an earlier answer kept as its source, as ``user`` reads it now. A remote catalog's id is its own
+    count, so under another sign-in it may name another table: one whose name is not the kept one is a 404."""
+    table = _table_source(db, user, int(kept["table_id"]))
+    if table_sources.is_remote(table.source) and table.qualified_name != kept.get("name"):
+        raise HTTPException(status_code=404, detail=_NO_TABLE)
+    return table
 
 
 def _output(user: Any, flow_id: int, node_id: int | None, signature: str | None = None) -> flow_output.FlowOutput:
@@ -199,13 +231,13 @@ def _output(user: Any, flow_id: int, node_id: int | None, signature: str | None 
     if isinstance(refusal, sandbox.VirtualTableRefusal):
         raise HTTPException(422, f"{refusal} Select a step that reads no virtual table, or attach another table.")
     if refusal:
-        raise HTTPException(
-            422, "This branch cannot run in a read-only answer. Select an earlier step or attach a table."
-        )
+        raise HTTPException(422, _BRANCH_REFUSED)
     ids = []
     for node in nodes:
         settings = node.get("setting_input") or {}
         if node["type"] == "catalog_reader":
+            if table_sources.is_remote(settings.get("source")):
+                raise HTTPException(422, _BRANCH_REFUSED)
             if not (table_id := settings.get("catalog_table_id")):
                 raise HTTPException(422, "Choose a catalog table for the reader and ask again.")
             ids.append(table_id)
@@ -236,15 +268,17 @@ def _prepare(user: Any, body: AskIn) -> tuple[tasks.Opened, str, Any, ask.AskReq
             raise HTTPException(422, "Ask about one step or choose files and tables separately.")
         output = _output(user, body.flow_output.flow_id, body.flow_output.node_id)
     inherited = found is not None and not table_ids and not paths
+    kept: list[dict[str, Any]] = []
     if found is not None and inherited:
-        table_ids = [int(t["table_id"]) for t in found.tables if t.get("table_id") is not None]
+        kept = [t for t in found.tables if t.get("table_id") is not None]
         paths = [t["path"] for t in found.tables if t.get("path")]
         if found.tables and "flow_id" in found.tables[0]:
             output = _original_output(user, found.tables[0])
-        elif not table_ids and not paths:
+        elif not kept and not paths:
             raise HTTPException(status_code=422, detail=_NO_SOURCE)
     with get_db_context() as db:
         tables = [_table_source(db, user, table_id) for table_id in table_ids]
+        tables += [_kept_table(db, user, source) for source in kept]
         files = [_checked_file(path, user.id) for path in paths]
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=ask.SURFACE)
         # the turns' text is never kept with the task
@@ -293,7 +327,7 @@ class ProfileIn(BaseModel):
     """One file or one catalog table to profile; ``send_values`` as for an ask."""
 
     file: str | None = Field(default=None, min_length=1)
-    table_id: int | None = Field(default=None, ge=1)
+    table_id: TableId | None = None
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
@@ -439,7 +473,7 @@ def _rerun(user: Any, task_uuid: str) -> None:
     with get_db_context() as db:
         for source in kept.tables:
             if source.get("table_id") is not None:
-                _readable_table(db, user, int(source["table_id"]))
+                _kept_table(db, user, source)
             elif source.get("path"):
                 _checked_file(source["path"], user.id)
     if kept.metric_query is not None:

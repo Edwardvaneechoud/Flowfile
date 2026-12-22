@@ -377,6 +377,15 @@ class TestSchemaReadCatalogTable:
         assert pickle.loads(pickle.dumps(table_schema)) == table_schema
 
 
+def test_a_table_of_a_remote_catalog_is_named_by_its_catalog_and_schema_only(table_schema):
+    from flowfile_frame import read_catalog_table
+
+    assert inspect.signature(read_catalog_table).parameters["source"].default == "local"
+    for named in ({}, {"namespace_full_name": "shop.sales", "namespace_id": 3}, {"schema": table_schema}):
+        with pytest.raises(ValueError, match="named by namespace_full_name"):
+            read_catalog_table("orders", source="hub", **named)
+
+
 def _table_row(name: str, **overrides) -> CatalogTableOut:
     now = datetime.now(UTC)
     fields = {

@@ -370,6 +370,7 @@ df = ff.read_catalog_table("my_table", delta_version=5)
 - `table_name`: Name of the catalog table to read (required)
 - `schema`: A [`SchemaReference`](catalog-references.md) identifying the catalog/schema to read from. Preferred over `namespace_id`.
 - `namespace_full_name`: The schema as a plain `"catalog.schema"` string, resolved when the flow runs. Exported flow code uses this form
+- `source`: The catalog that keeps the table. `"local"` (the default) is this Flowfile's own; any other value names a remote catalog this Flowfile is connected to. A remote table is named by `table_name` and `namespace_full_name` only, is read as it is now or by its changes, and gives rows when a flow runs: its storage keys are handed out per run, so code that reads one directly, outside a flow built from it, fails with that catalog's message. Exported flow code writes it for a reader of a remote table
 - `delta_version`: Optional Delta version for time-travel queries (physical tables only)
 - `description`: Optional description for the node
 

@@ -622,7 +622,7 @@ def test_an_ai_suggestion_on_a_hub_schema_is_sent_to_the_hub_as_a_typed_proposal
 def test_the_assistants_words_on_a_hub_table_are_its_facts_without_its_kept_back_column(hub):
     """The assistant's lines for a table asked about (``ask._semantic_facts``) read a hub table's model from its facts:
     its approved description, a column's other names and its approved metric go, the kept-back column and its words
-    do not. Its ask takes no hub table yet (``AskIn.table_ids`` are this install's), so the lines are read here."""
+    do not. The ask itself on a hub table is in ``test_hub_assistant_ask.py``; here the lines are read alone."""
     from types import SimpleNamespace
 
     from glosslayer.ledger import Proposal

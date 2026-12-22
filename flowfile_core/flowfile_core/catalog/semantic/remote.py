@@ -7,7 +7,8 @@ proposals and an AI's suggestions, goes to the remote as the typed proposals a p
 ``POST …/semantic-model/proposals`` with ``stated_by``, so there they wait for review (``RemoteModelService.propose``).
 A data rule is checked here before it is sent on, and a run of the accepted rules is this process's too, its results
 kept by the remote (``POST …/semantic-model/data-rules/results``).
-``RemoteModelService`` is core's service over the remote catalog's rows. Its tables are the remote tree's; its ledger
+``RemoteModelService`` is core's service over the remote catalog's rows. Its tables are the remote tree's as
+``table_sources.listed_tree`` keeps it for a few seconds, so the steps of one question read it once; its ledger
 is one in memory (``SQLStore("sqlite://")``) loaded with ``reset_projection`` from the remote's
 ``GET …/semantic-model/facts`` of the catalog (of the schema, when the catalog's is not open to the person), and kept
 ``LEDGER_SECONDS`` per person, their connection to the remote (``table_sources.connection``) and the namespace it was
@@ -198,9 +199,8 @@ def _of_untold_types(store: Any) -> dict[str, frozenset[str]]:
 
 def _places(user_id: int, ids: set[int]) -> Iterable[tuple[int, int, dict[str, int]]]:
     """Per schema of the remote tree holding some of ``ids``: its catalog's id, its own and those tables by key."""
-    catalog = table_sources.remote_of(min(ids))
     try:
-        tree = catalog.tree(user_id) if catalog is not None else []
+        tree = table_sources.listed_tree(user_id)
     except Exception:  # noqa: BLE001
         logger.warning("the remote catalog's tree could not be read", exc_info=True)
         return
@@ -237,8 +237,7 @@ class RemoteModelService(SemanticModelService):
     def _node(self, namespace_id: int) -> tuple[Any, Any]:
         """The remote tree's catalog holding ``namespace_id`` and the namespace itself."""
         if self._tree is None:
-            catalog = table_sources.remote_of(namespace_id)
-            self._tree = catalog.tree(self.user_id) if catalog is not None else []
+            self._tree = table_sources.listed_tree(self.user_id)
         for root in self._tree:
             for node in (root, *root.children):
                 if node.id == namespace_id:
@@ -285,8 +284,7 @@ class RemoteModelService(SemanticModelService):
         if not wanted:
             return set()
         if self._tree is None:
-            catalog = table_sources.remote_of(min(wanted))
-            self._tree = catalog.tree(self.user_id) if catalog is not None else []
+            self._tree = table_sources.listed_tree(self.user_id)
         holders = (holder for root in self._tree for holder in (root, *root.children))
         return {t.id for holder in holders for t in holder.tables if t.id in wanted and t.table_type == "virtual"}
 
@@ -368,6 +366,23 @@ class RemoteModelService(SemanticModelService):
             return answer.get("run_id")
         logger.warning("The remote catalog did not keep a run's data rule results: %s %s", status, answer)
         return None
+
+    def metric_flow_data(self, namespace_id: int, query: s.MetricQuery, name: str) -> tuple[dict, str]:
+        """The flow of ``query`` over the remote catalog's tables, built and not saved, with the SQL its SQL node
+        runs: a reader per table by its qualified name, as a flow reads a remote table, so nothing is looked up in
+        this install's catalog and the flow reads storage with the keys its own run is given."""
+        compiled, scope = self._compile_query(namespace_id, query)
+        renamed = {key: f"input_{i + 1}" for i, key in enumerate(compiled.tables)}
+        for_flow, _scope = self._compile_query(namespace_id, query, table_names=renamed)
+        readers = [
+            {
+                "source": scope.catalog.source,
+                "catalog_full_table_name": key,
+                "catalog_table_name": key.rpartition(".")[2],
+            }
+            for key in compiled.tables
+        ]
+        return self._catalog_service().sql_query_flow_data(for_flow.sql, name, readers=readers), for_flow.sql
 
     def _stating(self, namespace_id: int, scope: Scope, via: str | None = None) -> Any:
         """Suggestions go to the remote catalog as typed proposals (``_Relay``), not into the ledger in memory."""

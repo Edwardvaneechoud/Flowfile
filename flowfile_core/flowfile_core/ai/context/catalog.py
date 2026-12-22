@@ -105,7 +105,8 @@ _METRIC_PARTS = ["description", "expression", "filter", "time_column"]
 
 @dataclass(frozen=True)
 class TableSource:
-    """A catalog table the person may read, as the route found it."""
+    """A catalog table the person may read, as the route found it. ``source`` names the catalog that keeps it:
+    this one's own, or a remote catalog's (``table_sources``), whose id is negative."""
 
     id: int
     name: str
@@ -113,6 +114,7 @@ class TableSource:
     namespace_id: int | None
     columns: list[tuple[str, str]] = field(default_factory=list)
     virtual: bool = False
+    source: str = "local"
 
 
 @dataclass(frozen=True)

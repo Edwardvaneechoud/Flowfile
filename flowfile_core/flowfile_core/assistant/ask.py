@@ -10,7 +10,10 @@
    cannot read abstains (``source_unreadable``), one its clock stops abstains with ``timeout``, and one it cannot read
    because the compute backend cannot be reached (``SandboxResult.unreachable``) with ``worker_unreachable``. A
    virtual table is never read (``SandboxResult.virtual``): the ask abstains with ``virtual_table``, as it does when
-   the finder found no table for a question that names one (:func:`_virtual_named`).
+   the finder found no table for a question that names one (:func:`_virtual_named`). A table a remote catalog keeps
+   is read by its qualified name from that catalog (``ff.read_catalog_table(..., source=)``), each run of it asking
+   that catalog for its storage keys as a flow's run does; with no values to send it is not read here, since its
+   row lists its columns (:func:`_listed_by_its_row`) and a read of it costs the remote a vend.
 3. A column ``read_withheld`` names is taken out where a source's column list is made, so its name, its facts, a join
    on it and its sample values are all left out. Accepted semantic facts come from the tables' schema models: the
    tables' and columns' descriptions, roles in words, other names and instructions (a column's own, else its semantic
@@ -610,6 +613,9 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         if await _from_metric(o, provider, request, sources, withheld, user):
             return o
     for s in sources:
+        if not share and _listed_by_its_row(s):
+            _list_columns(s, pl.DataFrame(), withheld, share)
+            continue
         probe = await asyncio.to_thread(sandbox.run, f"{IMPORT}\n{s.line}\n", user.id, rows=SAMPLE_ROWS if share else 0)
         if probe.rows is None:
             unread = _unread_reason(probe)
@@ -2700,7 +2706,8 @@ def _file_name(path: str) -> str:
 
 
 def sources_of(request: AskRequest) -> list[_Source]:
-    """One variable and one source line per file and per table, in that order, as the model reads them."""
+    """One variable and one source line per file and per table, in that order, as the model reads them. A table a
+    remote catalog keeps is read by its qualified name from that catalog (``source``)."""
     if request.output:
         return [_Source(var="step", line=request.output.line, shown=request.output.source)]
     taken: set[str] = set()
@@ -2719,6 +2726,8 @@ def sources_of(request: AskRequest) -> list[_Source]:
             if namespace
             else f"{var} = ff.read_catalog_table({table.name!r})"
         )
+        if table.source != "local":
+            line = f"{line[:-1]}, source={table.source!r})"
         out.append(_Source(var=var, line=line, shown={"table_id": table.id, "name": table.qualified_name}, table=table))
     return out
 
@@ -2744,6 +2753,12 @@ def withheld_columns(table_ids: list[int], user_id: int | None = None) -> Any:
         return Withheld()
     with get_db_context() as db:
         return withheld_for(db, table_ids, user_id)
+
+
+def _listed_by_its_row(s: _Source) -> bool:
+    """Whether a source's columns are known without reading it: a table a remote catalog keeps, whose row there
+    lists them. Reading it would ask that catalog for keys, so it is read only for the values it may send."""
+    return s.table is not None and s.table.source != "local" and bool(s.table.columns)
 
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
