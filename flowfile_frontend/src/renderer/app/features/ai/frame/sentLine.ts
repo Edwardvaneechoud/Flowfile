@@ -185,7 +185,9 @@ function amount(sent: Sent, sources: SentSourceSummary[]): string | null {
 
 function words(sent: Sent, sources: SentSourceSummary[]): string {
   const facts = sent.facts ?? {};
-  const kept = sources.reduce((n, s) => n + (s.columns_kept_back || 0), 0);
+  // a menu nothing was chosen from still went without its kept-back columns
+  const counted = sources.length > 0 ? sources : sent.sources;
+  const kept = counted.reduce((n, s) => n + (s.columns_kept_back || 0), 0);
   const parts = [
     amount(sent, sources) ?? (sources.length === 0 ? NOTHING : null),
     kept > 0 ? `${plural(kept, "column")} kept back` : null,

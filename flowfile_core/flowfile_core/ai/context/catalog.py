@@ -7,7 +7,9 @@ open flow's Catalog Readers read, then the newest, cut at the limit. The search 
 them; every entry is a catalog row. With ``near`` (the schema or the dashboard the question was asked from) that
 schema's tables, or the tables the dashboard's tiles read, come first; a schema or dashboard the person may not read
 changes nothing. ``near.flow_id`` names the flow open in the person's session: the tables its Catalog Reader nodes
-read come first too, and a flow that is not open in their session changes nothing. It also counts the readable tables
+read come first too, and a flow that is not open in their session changes nothing. For the finder alone the tables of
+the person's remote catalogs join them (:func:`_remote_tables`): near the page, named, and as fill only where that
+catalog is of record. It also counts the readable tables
 per namespace. :func:`_offered` reads them as they may go to a model, structure only: ``read_withheld`` runs once over
 every candidate before any text is built, so a table kept from AI as a whole is left off, a kept-back column is left
 out, and a description naming a kept-back column of any candidate is left out.
@@ -55,7 +57,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -98,6 +101,8 @@ MAX_FLOW_NAME_CHARS = 1_500
 LOCAL_MAX_FLOW_NAMES_PER_SCHEMA = 6
 LOCAL_MAX_FLOW_NAME_CHARS = 400
 MIN_NAME_WORD = 3
+REMOTE_SECONDS = 3.0
+"""How long a menu asked for from this install's own pages waits for a remote catalog's tree."""
 KEPT_BACK = "kept back from AI"
 _SEARCHED = ["dataset", "field", "metric"]
 _METRIC_PARTS = ["description", "expression", "filter", "time_column"]
@@ -176,13 +181,17 @@ def candidate_tables(
     earlier: Sequence[str] = (),
     pinned: Sequence[int] = (),
     virtual: bool = False,
+    remote: bool = False,
 ) -> Candidates:
     """The physical tables kept here (with ``virtual`` the virtual ones too) that ``user`` may read, in one query:
     those ``near`` the question or ``pinned`` by id first, then those ``question`` names (:func:`_name_rank`), then
     those the ledger's search finds for ``question`` and then for each of ``earlier`` (the person's own earlier
     messages, newest first), taking turns with the other tables of the schemas the open flow's Catalog Readers read,
     so neither crowds the other out, then by most recent update, cut at ``limit``; with the ids of those near (the
-    first tier only), where they came from, and the readable tables per namespace id, counted and listed."""
+    first tier only), where they came from, and the readable tables per namespace id, counted and listed. With
+    ``remote`` the tables of the person's remote catalogs join them by the same order (:func:`_remote_tables`): near,
+    named, and before this install's newest where the remote catalog is of record; never by the search, and neither
+    counted nor listed per namespace."""
     from flowfile_core.catalog import CatalogService, SQLAlchemyCatalogRepository
     from flowfile_core.catalog.access import AccessResolver
     from flowfile_core.catalog.repository import tables_kept_here
@@ -209,12 +218,16 @@ def candidate_tables(
     pinned_order = {tid: i for i, tid in enumerate(dict.fromkeys(tid for tid in pinned if tid > 0))}
     words = _question_words(question)
     held = {key: _name_rank(row.name, words) for key, row in by_key.items()}
-    keys = list(dict.fromkeys([*found, *said, *by_key]))
+    theirs, their_near, their_place = _remote_tables(user, near, words, by_key) if remote else ({}, set(), None)
+    held |= {key: _name_rank(table.name, words) for key, table in theirs.items()}
+    ids = {key: row.id for key, row in by_key.items()} | {key: table.id for key, table in theirs.items()}
+    first, place = first | their_near, their_place or place
+    keys = list(dict.fromkeys([*found, *said, *theirs, *by_key]))
     turn = {key: 2 * i for i, key in enumerate(dict.fromkeys([*found, *said]))}
-    turn |= {key: 2 * i + 1 for i, key in enumerate(k for k in keys if by_key[k].id in beside)}
+    turn |= {key: 2 * i + 1 for i, key in enumerate(k for k in keys if ids[k] in beside)}
 
     def rank(key: str) -> tuple[int, int, bool]:
-        tid = by_key[key].id
+        tid = ids[key]
         if tid in first:
             return (0, 0, False)
         if tid in pinned_order:
@@ -224,11 +237,12 @@ def candidate_tables(
         return (2, turn[key], False) if key in turn else (3, 0, False)
 
     keys = sorted(keys, key=rank)[:limit]
-    by_name = {by_key[k].id for k in keys if held[k][0] and by_key[k].id not in first}
-    nearby = {by_key[k].id for k in keys if by_key[k].id in beside and not held[k][0]}
-    hits = {by_key[k].id for k in keys if k in found or k in said}
+    by_name = {ids[k] for k in keys if held[k][0] and ids[k] not in first}
+    nearby = {ids[k] for k in keys if ids[k] in beside and not held[k][0]}
+    hits = {ids[k] for k in keys if k in found or k in said}
     tables = [
-        TableSource(
+        theirs.get(k)
+        or TableSource(
             by_key[k].id,
             by_key[k].name,
             k,
@@ -247,6 +261,60 @@ def candidate_tables(
             TableSource(row.id, row.name, key, row.namespace_id, virtual=row.table_type == "virtual")
         )
     return Candidates(tables, first, place, counts, named, by_name, nearby, hits)
+
+
+def _remote_tables(
+    user: Any, near: Near | None, words: set[str], own: Mapping[str, Any]
+) -> tuple[dict[str, TableSource], set[int], dict[str, str] | None]:
+    """The tables of the person's remote catalogs that reach a menu, by qualified name: the physical tables their tree
+    lists (``table_sources.listed_tree``, read once for the steps of a question) in the schema or catalog ``near``
+    names, those the question's ``words`` name, and every one where the remote catalog is of record; with the ids of
+    those near and the place they are in. The tree is the remote's answer to the person, so a table they hold no
+    grant on, or are closed out of, is not in it. A name ``own``, this install's, holds stays this install's; a
+    catalog whose storage this Flowfile cannot read is left out; without a connection to a remote catalog nothing is
+    asked. A question from one of this install's own pages, on an install that keeps its own catalog, waits
+    ``REMOTE_SECONDS`` for the tree and goes on without it: a remote catalog that does not answer costs a question
+    about this install's tables no more than that."""
+    from flowfile_core.catalog import table_sources
+
+    user_id = getattr(user, "id", None)
+    if table_sources.connection(user_id) is None:
+        return {}, set(), None
+    ns = near.namespace_id if near is not None else None
+    every = not table_sources.local_catalog_offered()
+    patient = every or (ns is not None and ns < 0)
+    tree = _within(None if patient else REMOTE_SECONDS, lambda: table_sources.listed_tree(user_id)) or []
+    found: dict[str, TableSource] = {}
+    first: set[int] = set()
+    place: dict[str, str] | None = None
+    for root in tree:
+        for schema in () if root.unavailable_reason else root.children:
+            here = ns is not None and ns in (root.id, schema.id)
+            for table in schema.tables:
+                key = f"{root.name}.{schema.name}.{table.name}"
+                if table.table_type != "physical" or key in own:
+                    continue
+                if not (here or every or _name_rank(table.name, words)[0]):
+                    continue
+                columns = [(c.name, c.dtype) for c in table.schema_columns]
+                found[key] = TableSource(table.id, table.name, key, schema.id, columns, source=root.source)
+                if here:
+                    first.add(table.id)
+                    at = ("catalog", root) if ns == root.id else ("schema", schema)
+                    place = {"kind": at[0], "name": at[1].name}
+    return found, first, place
+
+
+def _within(seconds: float | None, read: Callable[[], Any]) -> Any:
+    """What ``read`` answers; with ``seconds``, ``None`` when it has not answered by then, and it ends on a thread of
+    its own."""
+    if seconds is None:
+        return read()
+    answered: list[Any] = []
+    worker = threading.Thread(target=lambda: answered.append(read()), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return answered[0] if answered else None
 
 
 _NAME_BREAK = re.compile(r"[\W_]+")
@@ -411,14 +479,17 @@ def _offered(
 
 
 def _descriptions(db: Any, user: Any, tables: list[TableSource]) -> dict[int, str]:
-    """Each table's accepted description, by table id; none when the ledger cannot be read."""
+    """Each table's accepted description, by table id; none when the ledger cannot be read. A remote catalog's table
+    has the one its schema's facts hold for the person (``remote.descriptions``)."""
     from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic import host
+    from flowfile_core.catalog.semantic import host, remote
     from flowfile_core.catalog.semantic.service import SemanticModelService
 
-    keyed = {t.qualified_name: t.id for t in tables if host.is_keyable(t.qualified_name)}
+    theirs = [t.id for t in tables if t.source != "local"]
+    told = remote.descriptions(getattr(user, "id", None), theirs) if theirs else {}
+    keyed = {t.qualified_name: t.id for t in tables if t.source == "local" and host.is_keyable(t.qualified_name)}
     if not keyed:
-        return {}
+        return told
     try:
         from glosslayer.ids import SubjectId
 
@@ -427,9 +498,9 @@ def _descriptions(db: Any, user: Any, tables: list[TableSource]) -> dict[int, st
         found = view.current_many(list(subjects), attributes=["description"])
     except Exception:  # noqa: BLE001
         logger.warning("assistant find: the tables' descriptions were not read", exc_info=True)
-        return {}
+        return told
     texts = {table_id: (found.get(subject) or {}).get("description") for subject, table_id in subjects.items()}
-    return {table_id: text for table_id, text in texts.items() if isinstance(text, str) and text.strip()}
+    return {table_id: text for table_id, text in texts.items() if isinstance(text, str) and text.strip()} | told
 
 
 @dataclass

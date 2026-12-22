@@ -6,9 +6,14 @@ asked for the tree, the table, the facts and the keys, and computes nothing. A t
 person for is an unknown table before anything is vended or sent to a model. The approved metric of a hub schema
 answers first, with the number its own query gives, and opens as a flow of readers by qualified name.
 
+A question that names no table finds a hub table when it is asked from that table's schema or catalog, or names it:
+the menu holds it with its accepted description and without a column kept from AI, and holds nothing of the hub's for
+someone the hub closes out. The chat reads a hub table and schema on the page the same way.
+
 The module skips when MinIO is not available, and every test skips without the session worker, which reads the rows.
 """
 
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -16,6 +21,8 @@ import httpx
 import pytest
 
 from flowfile_core import flow_file_handler
+from flowfile_core.ai import chat_routes
+from flowfile_core.ai.providers.base import StreamChunk
 from flowfile_core.assistant import knowledge
 from flowfile_core.catalog import table_sources
 from flowfile_core.configs.settings import FEATURE_FLAG_AI
@@ -114,13 +121,6 @@ def test_a_question_on_a_hub_table_is_answered_from_its_storage_equal_to_a_count
     assert all(path.endswith("/facts") for _method, path in hub.semantic_calls)
 
 
-def test_a_column_kept_from_ai_in_a_hub_table_reaches_no_prompt(api, hub, monkeypatch):
-    compute._kept_country(hub)
-    recorder = fake_litellm(monkeypatch, [TOTAL])
-
-    task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)], send_values=True)
-
-    assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
 def test_code_that_needs_a_hub_tables_columns_when_it_is_built_is_built(api, hub, monkeypatch):
     largest = '```python\nanswer = orders.sort(["amount"], descending=[True]).head(1).select(["id", "amount"])\n```'
     recorder = fake_litellm(monkeypatch, [largest, largest])
@@ -144,6 +144,13 @@ def test_what_goes_back_to_the_model_after_a_failed_build_names_no_kept_column_o
     assert "amount" in sent_back and "country" not in sent_back, "the columns that may go, and no other"
 
 
+def test_a_column_kept_from_ai_in_a_hub_table_reaches_no_prompt(api, hub, monkeypatch):
+    compute._kept_country(hub)
+    recorder = fake_litellm(monkeypatch, [TOTAL])
+
+    task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)], send_values=True)
+
+    assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
     assert task["sent"]["sources"][0]["columns_kept_back"] == 1
     said = recorder.first_prompt()
     assert "amount" in said and str(e2e.ORDERS["amount"][0]) in said, "the columns that may go went, with values"
@@ -268,6 +275,138 @@ def test_the_approved_metric_of_a_hub_schema_answers_first_with_its_own_number_a
 
     assert again.status_code == 200 and again.json()["sentence"] == "order_count is 5.", again.text
     assert again.json()["metric"]["name"] == "order_count" and len(recorder.calls) == 1
+
+
+NOTHING_FITS = json.dumps({"tables": [], "none": "Nothing fits."})
+
+
+def _menu(api, monkeypatch, question: str, near: int | None = None) -> tuple[list[str], dict]:
+    """The table lines of the finder's menu for ``question`` asked near the namespace ``near``, with the task; no line
+    when no menu went to a model."""
+    recorder = fake_litellm(monkeypatch, [NOTHING_FITS])
+    task = _ask(api, question=question, find_tables=True, **({"near": {"namespace_id": near}} if near else {}))
+    assert task["reason"] == "no_table_found", task
+    lines = recorder.first_prompt().splitlines() if recorder.calls else []
+    return [line for line in lines if line.startswith("- ")], task
+
+
+def test_a_question_asked_on_a_hub_schemas_page_finds_its_table_and_answers_from_it(api, hub, monkeypatch):
+    from glosslayer.ledger import Proposal
+
+    name, orders = _name(hub), compute._orders_id(hub)
+    described = Proposal(f"dataset:{name}", "description", "One row per order placed.")
+    compute._state(hub, [*compute._kept_facts(hub), described])
+    recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [name]}), TOTAL])
+
+    task = _ask(
+        api, question="What do the amounts add up to?", find_tables=True, near={"namespace_id": -hub.sales["id"]}
+    )
+
+    menu = recorder.first_prompt().split("## Tables", 1)[1]
+    assert f"- {name}: One row per order placed." in menu and "amount (Int64)" in menu
+    for word in [*compute.SECRET_WORDS, "country", *e2e.ORDERS["country"]]:
+        assert word not in menu + recorder.calls[1][-1]["content"], f"{word} reached a prompt"
+    assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
+    assert task["picked"] == task["tables"] == [{"table_id": orders, "name": name}]
+    assert task["sent"]["calls"] == ["find", "ask"]
+    assert task["sent"]["looked_first"] == {"kind": "schema", "name": "sales"}
+    [offered] = [s for s in task["sent"]["sources"] if s.get("offered")]
+    assert (offered["name"], offered["near"], offered["chosen"], offered["columns_kept_back"]) == (name, True, True, 1)
+
+
+def test_an_ask_that_finds_no_table_names_the_columns_kept_from_ai_that_the_model_was_not_shown(api, hub, monkeypatch):
+    compute._kept_country(hub)
+    recorder = fake_litellm(monkeypatch, [json.dumps({"tables": [], "none": "Nothing listed is about places."})])
+
+    task = _ask(api, question="Which country orders most?", find_tables=True, near={"namespace_id": hub.sales["id"]})
+
+    assert (task["outcome"], task["reason"]) == ("abstain", "no_table_found"), task
+    assert task["detail"] == "Kept from AI, so no question about them is answered: country."
+    menu = recorder.first_prompt().split("## Tables")[-1].split("## Question")[0]
+    assert "amount" in menu and "country" not in menu
+
+
+def test_a_hub_table_is_on_the_menu_near_its_page_or_named_and_never_for_someone_closed_out(api, hub, monkeypatch):
+    name, sales, root = _name(hub), -hub.sales["id"], -hub.root["id"]
+    table_sources._listed.clear()
+    hub.catalog_calls.clear()
+
+    elsewhere, _task = _menu(api, monkeypatch, "How much did it rain last week?")
+    named, _task = _menu(api, monkeypatch, "How many orders are there?")
+    in_schema, at_schema = _menu(api, monkeypatch, "How much did it rain last week?", sales)
+    in_catalog, at_catalog = _menu(api, monkeypatch, "How much did it rain last week?", root)
+
+    assert elsewhere == [] and named == in_schema == in_catalog == [f"- {name}"]
+    assert at_schema["sent"]["looked_first"] == {"kind": "schema", "name": "sales"}
+    assert at_catalog["sent"]["looked_first"] == {"kind": "catalog", "name": hub.root["name"]}
+    assert _hub_calls(hub)["tree"] == 1, "four menus in a row read the tree kept for the person once"
+
+    hub.closed = frozenset({"ana"})
+    table_sources._listed.clear()
+    vends = len(hub.vend_calls)
+    for near in (None, sales, root):
+        listed, task = _menu(api, monkeypatch, "How many orders are there?", near)
+        assert listed == [] and hub.root["name"] not in json.dumps(task), task
+    assert len(hub.vend_calls) == vends
+
+
+def test_an_ask_that_sends_a_kept_hub_table_again_is_refused_when_the_id_names_another_table(api, hub, monkeypatch):
+    recorder = fake_litellm(monkeypatch, [BY_COUNTRY])
+    orders = compute._orders_id(hub)
+    body = {"provider": "openai", "question": QUESTION, "table_ids": [orders]}
+
+    other = api.post("/ai/assistant/ask", json={**body, "table_names": {str(orders): "another.sales.orders"}})
+    same = _ask(api, question=QUESTION, table_ids=[orders], table_names={str(orders): _name(hub)})
+
+    many = api.post("/ai/assistant/ask", json={**body, "table_names": {str(-i): "a.b.c" for i in range(1, 9)}})
+
+    assert other.status_code == 404 and other.json()["detail"] == "Catalog table not found", other.text
+    assert same["outcome"] == "answer" and len(recorder.calls) == 1, same
+    assert many.status_code == 422, many.text
+
+
+def test_the_chat_reads_a_hub_table_and_schema_on_the_page_as_the_person(api, hub, monkeypatch):
+    compute._kept_country(hub)
+    seen: list[str] = []
+
+    class Recording:
+        name, model, supports_tools, supports_streaming = "openai", "gpt-test", True, True
+
+        def stream(self, messages, **_kw):
+            seen[:] = [m.content or "" for m in messages]
+
+            async def chunks():
+                yield StreamChunk(content_delta="ok")
+                yield StreamChunk(finish_reason="stop")
+
+            return chunks()
+
+    monkeypatch.setattr(chat_routes, "resolve", lambda *_a, **_k: Recording())
+    name = _name(hub)
+    refs = [{"kind": "table", "id": compute._orders_id(hub)}, {"kind": "namespace", "id": -hub.sales["id"]}]
+
+    def chat() -> tuple[str, list]:
+        body = {"provider": "openai", "messages": [{"role": "user", "content": "What is this?"}]}
+        response = api.post("/ai/chat/stream", json={**body, "page": {"name": "catalog", "refs": refs}})
+        assert response.status_code == 200, response.text
+        done = json.loads(response.text.split("event: done\ndata: ", 1)[1].split("\n", 1)[0])
+        return next(m for m in seen if m.startswith("## On the page")), done["sent"]["sources"]
+
+    page, sources = chat()
+
+    assert f"Table {name}" in page and "amount (Int64)" in page and "1 column kept back from AI." in page
+    assert f"Schema {hub.root['name']}.sales" in page and "Tables in it the person may read (1): orders" in page
+    for word in [*compute.SECRET_WORDS, "country"]:
+        assert word not in page, f"{word} reached the chat"
+    assert not any(word in message for word in compute.SECRET_WORDS for message in seen)
+    assert [(s["name"], s["kind"]) for s in sources] == [(name, "table"), (f"{hub.root['name']}.sales", "namespace")]
+
+    hub.closed = frozenset({"ana"})
+    table_sources._listed.clear()
+    page, sources = chat()
+
+    assert "2 more items on the page left out" in page and sources == []
+    assert hub.root["name"] not in "\n".join(seen)
 
 
 def test_the_hubs_tree_is_kept_for_the_steps_of_one_question_and_never_for_another_sign_in(hub):

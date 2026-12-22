@@ -180,6 +180,35 @@ def withheld(user_id: int | None, table_ids: Iterable[int]) -> Withheld:
     )
 
 
+def descriptions(user_id: int | None, table_ids: Iterable[int]) -> dict[int, str]:
+    """The accepted description of each of the remote catalog's ``table_ids`` (negative ids) that has one, read from
+    the person's ledger in memory of its schema; none for a table whose facts cannot be read."""
+    from glosslayer.ids import SubjectId
+
+    out: dict[int, str] = {}
+    for catalog_id, schema_id, keys in _places(user_id, {int(t) for t in table_ids}) if user_id is not None else ():
+        subjects = {str(SubjectId.for_dataset(key)): table_id for key, table_id in keys.items() if host.is_keyable(key)}
+        try:
+            held = ledger(user_id, catalog_id, schema_id)
+            with held.lock:
+                found = _as_person(held, user_id).current_many(list(subjects), attributes=["description"])
+        except Exception:  # noqa: BLE001
+            logger.warning("the descriptions of remote tables %s could not be read", list(keys), exc_info=True)
+            continue
+        for subject, table_id in subjects.items():
+            text = (found.get(subject) or {}).get("description")
+            if isinstance(text, str) and text.strip():
+                out[table_id] = text
+    return out
+
+
+def _as_person(held: _Ledger, user_id: int | None) -> Any:
+    """The ledger as the person reads it: the remote answered only what they may read, so nothing is narrowed."""
+    from glosslayer_flowfile import actor_for
+
+    return held.gloss.as_actor(actor_for(user_id), context={"admin": False, "manage": (), "read": None})
+
+
 def _of_untold_types(store: Any) -> dict[str, frozenset[str]]:
     """The columns (by dataset key) whose ``semantic_type`` names a type the ledger holds no fact of: its level is not
     known here, so they are kept from AI as a Restricted type's would be."""
@@ -249,11 +278,8 @@ class RemoteModelService(SemanticModelService):
         does not let read it gets the unknown namespace's answer and only a reader the refusal to change it."""
         root, node = self._node(namespace_id)
         if self._held is None:
-            from glosslayer_flowfile import actor_for
-
             self._held = ledger(self.user_id, root.id, namespace_id)
-            context = {"admin": False, "manage": (), "read": None}
-            self._view = self._held.gloss.as_actor(actor_for(self.user_id), context=context)
+            self._view = _as_person(self._held, self.user_id)
         if writable and not node.can_write:
             raise NotAuthorizedError(self.user_id or -1, "change this namespace's semantic model")
         return node, root.name if node is root else f"{root.name}.{node.name}"

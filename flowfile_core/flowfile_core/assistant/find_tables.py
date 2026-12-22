@@ -9,7 +9,8 @@ cut at the limit. The search only orders them; every entry is a catalog row. Wit
 dashboard the question was asked from) that schema's tables, or the tables the dashboard's tiles read, come first; a
 schema or dashboard the person may not read changes nothing. ``near.flow_id`` names the flow open in the person's
 session: the tables its Catalog Reader nodes read come first too, and a flow that is not open in their session changes
-nothing. The menu says where it looked
+nothing. A remote catalog's tables join the menu near the page, named, or where that catalog is of record
+(``candidate_tables(remote=True)``). The menu says where it looked
 first (the schema's, catalog's, dashboard's or flow's kind and name) when a table from there made it, and
 :func:`sent_of` marks every entry ``offered`` and those from there ``near``, so the card can say how many tables the
 assistant looked at and where first.
@@ -102,7 +103,7 @@ def menu_for(
     maybe_sync()
     with get_db_context() as db:
         limit = LOCAL_MAX_TABLES if local else MAX_TABLES
-        found = candidate_tables(db, user, question, limit=limit, near=near, earlier=earlier)
+        found = candidate_tables(db, user, question, limit=limit, near=near, earlier=earlier, remote=True)
         withheld = read_withheld(db, [t.id for t in found.tables], getattr(user, "id", None))
         width = LOCAL_MAX_COLUMNS if local else MAX_COLUMNS
         offered = _offered(db, user, found.tables, width, found.near_ids, withheld)

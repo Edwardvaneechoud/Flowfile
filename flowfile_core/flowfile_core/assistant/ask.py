@@ -189,6 +189,8 @@ OTHER_NAMES = 10
 FACTS_SAID = 5
 MODEL_TEXT_CHARS = 500
 TURNS = 6
+KEPT_NAMED = 8
+"""How many columns kept from AI an ask that found no table names."""
 TURN_CHARS = 1000
 FILE_SUFFIXES = (".csv", ".xlsx", ".xls", ".parquet")
 
@@ -775,17 +777,19 @@ async def _find_tables(
         return None
     if not picked.tables:
         o.model_said = picked.why
-        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why))
+        _none_found(o, await asyncio.to_thread(_virtual_named, user, question, picked.why), menu.kept)
         return None
     o.picked = [{"table_id": t.id, "name": t.qualified_name or t.name} for t in picked.tables]
     return picked.tables, list(menu.kept)
 
 
-def _none_found(o: Outcome, virtual: str | None) -> None:
+def _none_found(o: Outcome, virtual: str | None, kept: Sequence[str] = ()) -> None:
     """End an ask the finder found no table for: as ``virtual_table`` when the question (or the model's reason for
-    picking none) names one, which the menu never holds, else as ``no_table_found``."""
+    picking none) names one, which the menu never holds, else as ``no_table_found``, naming the columns ``kept`` from
+    AI in the tables looked at, since the model does not know of them and one may be what was asked for."""
     if virtual is None:
-        o.abstain("no_table_found")
+        names = ", ".join(kept[:KEPT_NAMED]) + (f" and {len(kept) - KEPT_NAMED} more" if len(kept) > KEPT_NAMED else "")
+        o.abstain("no_table_found", f"Kept from AI, so no question about them is answered: {names}." if kept else None)
         return
     # the reason is the app's own, so the model's why for picking nothing is not shown beside it
     o.model_said = None

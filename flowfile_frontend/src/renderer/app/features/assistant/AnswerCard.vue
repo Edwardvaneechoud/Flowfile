@@ -138,7 +138,7 @@ const firstSchemaIds = computed(() =>
 );
 const suggestions = computed(() =>
   suggestedTables(
-    listedTables(catalogStore.allTables, firstSchemaIds.value),
+    listedTables(catalogStore.allTables, firstSchemaIds.value, catalogStore.tree),
     cardSources.value.table_ids,
     lookedAt(props.task),
   ),
@@ -150,6 +150,7 @@ watch(
   () => asked.value !== null,
   (asks) => {
     if (asks && catalogStore.allTables.length === 0) void catalogStore.loadAllTables();
+    if (asks && !catalogStore.treeLoaded) void catalogStore.loadTree();
   },
   { immediate: true },
 );

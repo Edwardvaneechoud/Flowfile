@@ -46,16 +46,22 @@ const searchInput = ref<HTMLInputElement | null>(null);
 
 onMounted(async () => {
   if (props.autofocus) searchInput.value?.focus();
-  if (catalogStore.allTables.length > 0) return;
+  if (catalogStore.allTables.length > 0 && catalogStore.treeLoaded) return;
   loading.value = true;
   try {
-    await catalogStore.loadAllTables();
+    // the list of tables holds this install's; a remote catalog's are in the tree
+    await Promise.all([
+      catalogStore.allTables.length > 0 ? null : catalogStore.loadAllTables(),
+      catalogStore.treeLoaded ? null : catalogStore.loadTree(),
+    ]);
   } finally {
     loading.value = false;
   }
 });
 
-const tables = computed(() => listedTables(catalogStore.allTables, props.firstSchemaIds));
+const tables = computed(() =>
+  listedTables(catalogStore.allTables, props.firstSchemaIds, catalogStore.tree),
+);
 
 const matching = computed(() => {
   const words = query.value.trim().toLowerCase().split(/\s+/).filter(Boolean);

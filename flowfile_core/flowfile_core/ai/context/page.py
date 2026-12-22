@@ -4,7 +4,8 @@ The browser sends the page's route name and up to :data:`MAX_REFS` references, e
 :func:`describe` reads each one as the caller, through a ``CatalogService`` built with the caller's
 ``AccessResolver`` (a model through the same resolver's ``global_artifact`` ids, the check the artifact service
 makes), and writes a few lines per item: names, types, descriptions and what runs when. A reference the caller may
-not read, or that is gone, is left out and counted.
+not read, or that is gone, is left out and counted. A table or a schema of a remote catalog (a negative id) is read
+as that catalog answers the person, from its row and from the tree kept for them; no other kind is read there.
 
 What is kept from AI (:func:`~flowfile_core.ai.data_rule.withheld_for`) stays out: a table kept back whole is named
 as kept back and nothing more, a kept-back column is left out, a description naming a kept-back column of a table
@@ -121,6 +122,18 @@ class _Reader:
         self.values = values
         self._models: dict[int, Any] = {}
 
+    def row(self, table_id: int) -> Any:
+        """The table's row from the catalog that keeps it, as the caller reads it there: this catalog's own, or a
+        remote catalog's (a negative id) as that catalog answers the person; a ``CatalogError`` when it does not."""
+        from flowfile_core.catalog import TableNotFoundError, table_sources
+
+        if table_sources.remote_of(table_id) is None:
+            return self.service.get_table(table_id, self.user_id)
+        try:
+            return table_sources.table_row(None, table_id, self.user_id)
+        except ValueError as exc:
+            raise TableNotFoundError(table_id=table_id) from exc
+
     def table(self, table_id: int | None) -> Any | None:
         """The table as the catalog shows it to the caller, ``None`` when it is gone or not theirs to read."""
         from flowfile_core.catalog import CatalogError
@@ -153,15 +166,15 @@ class _Reader:
 
     def model_description(self, table: Any) -> str | None:
         """The table's description as the assistant's ask reads it: the one in its schema's accepted semantic model
-        snapshot (the accepted description, else the catalog's own); ``None`` when that model cannot be read. Only
-        compared, never sent."""
-        from flowfile_core.catalog.semantic.service import SemanticModelService
+        snapshot (the accepted description, else the catalog's own), a remote catalog's schema read from its facts;
+        ``None`` when that model cannot be read. Only compared, never sent."""
+        from flowfile_core.catalog.semantic import remote
 
         if table.namespace_id is None:
             return None
         if table.namespace_id not in self._models:
             try:
-                service = SemanticModelService(self.db, self.user, self.access)
+                service = remote.service_for(self.db, self.user, table.namespace_id)
                 self._models[table.namespace_id] = service.snapshot(table.namespace_id, accepted_only=True)[0]
             except Exception:  # noqa: BLE001
                 logger.warning("the semantic model of namespace %s was not read", table.namespace_id, exc_info=True)
@@ -272,7 +285,7 @@ def _every(seconds: int) -> str:
 
 
 def _table(r: _Reader, table_id: int) -> _Item | None:
-    table = r.service.get_table(table_id, r.user_id)
+    table = r.row(table_id)
     name = table.qualified_name or table.full_table_name or table.name
     withheld = withheld_for(r.db, [table.id], r.user_id)
     if withheld.whole_table(table.id):
@@ -306,25 +319,60 @@ def _table(r: _Reader, table_id: int) -> _Item | None:
 def _namespace(r: _Reader, namespace_id: int) -> _Item | None:
     from flowfile_core.catalog import NotAuthorizedError
 
+    if namespace_id < 0:
+        return _remote_namespace(r, namespace_id)
     namespace = r.service.get_namespace(namespace_id)
     if not r.may_see_namespace(namespace_id):
         raise NotAuthorizedError(r.user_id or -1, "access this namespace")
     path = r.schema_path(namespace_id) or namespace.name
+    kept = r.kept(r.table_ids_under(namespace_id))
     if namespace.level == 0:
         children = [n.name for n in r.service.list_namespaces(parent_id=namespace_id)]
-        tables: list[Any] = []
-        lines = [f"Catalog {path}"]
+        return _listed_namespace(r, path, namespace.description, kept, schemas=children)
+    tables = r.service.list_tables(namespace_id=namespace_id, user_id=r.user_id)
+    return _listed_namespace(r, path, namespace.description, kept, tables=tables)
+
+
+def _remote_namespace(r: _Reader, namespace_id: int) -> _Item | None:
+    """A catalog or schema of a remote catalog as that catalog's tree lists it for the caller
+    (``table_sources.listed_tree``): what they may not see there is not in it, so it is left out as a schema not
+    theirs to read is. What is kept from AI in its tables is read from the person's facts of them."""
+    from flowfile_core.catalog import table_sources
+
+    for root in table_sources.listed_tree(r.user_id):
+        for node in (root, *root.children):
+            if node.id != namespace_id:
+                continue
+            tables = [t for schema in ([node] if node is not root else root.children) for t in schema.tables]
+            withheld = withheld_for(r.db, [t.id for t in tables], r.user_id)
+            whole = [t for t in tables if withheld.whole_table(t.id)]
+            names = {name for t in tables for name in withheld.columns.get(t.id, ())}
+            names |= {c.name for t in whole for c in t.schema_columns}
+            kept = _Kept(frozenset(names), all(t.schema_columns for t in whole))
+            if node is root:
+                return _listed_namespace(r, root.name, root.description, kept, schemas=[n.name for n in root.children])
+            return _listed_namespace(r, f"{root.name}.{node.name}", node.description, kept, tables=list(node.tables))
+    return None
+
+
+def _listed_namespace(
+    r: _Reader,
+    path: str,
+    description: str | None,
+    kept: _Kept,
+    *,
+    schemas: list[str] | None = None,
+    tables: list[Any] | None = None,
+) -> _Item:
+    """A catalog with its ``schemas`` by name, or a schema with the ``tables`` in it the person may read."""
+    lines = [f"{'Catalog' if schemas is not None else 'Schema'} {path}"]
+    if described := _description(description, kept):
+        lines.append(f"Description: {described}")
+    if schemas is not None:
+        lines.append(f"Schemas ({len(schemas)}): " + (", ".join(schemas[:MAX_LISTED]) or "none"))
     else:
-        children = []
-        tables = r.service.list_tables(namespace_id=namespace_id, user_id=r.user_id)
-        lines = [f"Schema {path}"]
-    withheld = withheld_for(r.db, [t.id for t in tables], r.user_id)
-    kept = r.kept(r.table_ids_under(namespace_id))
-    if description := _description(namespace.description, kept):
-        lines.append(f"Description: {description}")
-    if namespace.level == 0:
-        lines.append(f"Schemas ({len(children)}): " + (", ".join(children[:MAX_LISTED]) or "none"))
-    else:
+        tables = tables or []
+        withheld = withheld_for(r.db, [t.id for t in tables], r.user_id)
         named = [t.name + (f" ({KEPT_BACK})" if withheld.whole_table(t.id) else "") for t in tables[:MAX_LISTED]]
         lines.append(f"Tables in it the person may read ({len(tables)}): " + (", ".join(named) or "none"))
     return _Item("\n".join(lines), _source(path, "namespace"))
@@ -519,10 +567,14 @@ _DESCRIBERS: dict[str, Callable[[_Reader, int], _Item | None]] = {
 }
 
 
+# the kinds a remote catalog's row (a negative id) is read for
+_REMOTE_KINDS = frozenset({"table", "namespace"})
+
+
 def _read(r: _Reader, ref: PageRef) -> _Item | None:
     from flowfile_core.catalog import CatalogError
 
-    if ref.id <= 0:
+    if ref.id == 0 or (ref.id < 0 and ref.kind not in _REMOTE_KINDS):
         return None
     try:
         return _DESCRIBERS[ref.kind](r, ref.id)

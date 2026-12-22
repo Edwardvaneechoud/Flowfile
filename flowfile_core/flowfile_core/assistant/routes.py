@@ -151,12 +151,15 @@ class AskIn(BaseModel):
     answer this question changes; with no file and no table it asks over that answer's own. ``find_tables``: with no
     file and no table, the assistant picks the tables (:mod:`find_tables`), those ``near`` first. ``turns``: the chat's
     settled turns before the question, oldest first; the last :data:`ask.TURNS` are kept, each cut to
-    :data:`ask.TURN_CHARS` characters and an empty one dropped, never refused for their number or length."""
+    :data:`ask.TURN_CHARS` characters and an empty one dropped, never refused for their number or length.
+    ``table_names``: the name the browser kept with a table id it sends again from an earlier answer; a remote
+    catalog's id that names another table now is a 404 (:func:`_kept_table`)."""
 
     question: str = Field(min_length=1, max_length=2000)
     flow_output: OutputIn | None = None
     files: list[str] = Field(default_factory=list)
     table_ids: list[TableId] = Field(default_factory=list)
+    table_names: dict[int, str] = Field(default_factory=dict, max_length=ask.MAX_SOURCES)
     send_values: bool | None = None
     provider: str | None = Field(default=None, min_length=1)
     model: str | None = None
@@ -277,12 +280,16 @@ def _prepare(user: Any, body: AskIn) -> tuple[tasks.Opened, str, Any, ask.AskReq
         elif not kept and not paths:
             raise HTTPException(status_code=422, detail=_NO_SOURCE)
     with get_db_context() as db:
-        tables = [_table_source(db, user, table_id) for table_id in table_ids]
+        named = body.table_names
+        tables = [
+            _kept_table(db, user, {"table_id": i, "name": named[i]}) if i in named else _table_source(db, user, i)
+            for i in table_ids
+        ]
         tables += [_kept_table(db, user, source) for source in kept]
         files = [_checked_file(path, user.id) for path in paths]
         provider = resolve(db, user.id, provider=body.provider, model=body.model, surface=ask.SURFACE)
-        # the turns' text is never kept with the task
-        request_kept = body.model_dump(exclude={"turns"})
+        # the turns' text is never kept with the task, and the names sent to check are the tables' own
+        request_kept = body.model_dump(exclude={"turns", "table_names"})
         task = tasks.create_for(db, owner_id=user.id, kind="ask", request=request_kept, provider=provider)
         request = ask.AskRequest(
             output=output,
