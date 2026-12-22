@@ -1,22 +1,26 @@
 // The main window's assistant host: context from its stores and route, commands run in `execute`.
 import type { Pinia } from "pinia";
-import { computed, effectScope, nextTick, reactive, readonly, watch } from "vue";
+import { computed, effectScope, nextTick, reactive, readonly, shallowRef, watch } from "vue";
 import type { RouteLocationNormalizedLoaded, Router } from "vue-router";
 import { useEditorStore } from "../../../stores/editor-store";
 import { useFlowStore } from "../../../stores/flow-store";
 import { useFlowSyncStore } from "../../../stores/flow-sync-store";
+import { useNodeDesignerStore } from "../../../stores/node-designer-store";
 import { useNodeStore } from "../../../stores/node-store";
 import { useResultsStore } from "../../../stores/results-store";
+import { locate } from "../../ai/nodeDesigner/nodeDesign";
 import { canvasNode, readCanvasSelection } from "../canvasSelection";
 import type {
   AssistantCanvasNode,
   AssistantCommand,
   AssistantContext,
   AssistantHost,
+  AssistantNodeDraft,
   AssistantNodeRef,
   AssistantParams,
   AssistantQuery,
   AssistantRunState,
+  NodeDraftPort,
 } from "./types";
 
 type LiveNode = {
@@ -47,6 +51,13 @@ export function createLocalAssistantHost(
   const flowStore = () => useFlowStore(pinia);
   const editorStore = () => useEditorStore(pinia);
   const nodeStore = () => useNodeStore(pinia);
+  const designerStore = () => useNodeDesignerStore(pinia);
+  // Loaded when node building first asks for the draft: it brings the Test dock's code along.
+  const draftModule = shallowRef<typeof import("../../../stores/ai-node-draft-store") | null>(null);
+  const draftStore = async () => {
+    draftModule.value ??= await import("../../../stores/ai-node-draft-store");
+    return draftModule.value.useAiNodeDraftStore(pinia);
+  };
 
   const scope = effectScope(true);
   const context = scope.run(() => {
@@ -114,6 +125,20 @@ export function createLocalAssistantHost(
       return { flowId: id, startTime: run.start_time ?? null, failedNode };
     });
 
+    const nodeDraft = computed<AssistantNodeDraft | null>(() => {
+      const designer = designerStore();
+      if (designer.codeOnly) return null;
+      return {
+        draftId: designer.draftId,
+        name: designer.designerState.node_name,
+        sourceFile: designer.sourceFile,
+        dirty: designer.isDirty,
+        controls: designer.sections.reduce((n, s) => n + s.components.length, 0),
+        // Nothing was applied before node building first asked for the draft.
+        undoable: draftModule.value?.useAiNodeDraftStore(pinia).undoable ?? false,
+      };
+    });
+
     return readonly(
       reactive({
         routeName,
@@ -127,6 +152,7 @@ export function createLocalAssistantHost(
         flowRunning: computed(() => editorStore().isRunning),
         lastRun,
         closedFlows: computed(() => useFlowSyncStore(pinia).closeCount),
+        nodeDraft,
       }),
     ) as Readonly<AssistantContext>;
   })!;
@@ -249,6 +275,25 @@ export function createLocalAssistantHost(
         await push({ name: "dashboard-new", query });
         return;
       }
+      case "showNodeControl": {
+        const designer = designerStore();
+        const where = locate(designer.sections, command.section, command.control);
+        if (!where) return;
+        designer.activeTab = "form";
+        designer.formMode = "edit";
+        if (where.control === null) designer.selectSection(where.section);
+        else designer.selectComponent(where.section, where.control);
+        return;
+      }
+      case "showNodeCode": {
+        const designer = designerStore();
+        designer.activeTab = "code";
+        if (designer.expanded && designer.expanded !== "code") designer.expanded = null;
+        return;
+      }
+      case "openNodeFile":
+        await push({ name: "nodeDesigner", query: { openFile: command.fileName } });
+        return;
       case "revealAssistant":
         editorStore().openAiDrawer();
         return;
@@ -260,10 +305,28 @@ export function createLocalAssistantHost(
     }
   };
 
+  // The draft is this window's: each call goes straight to the stores of the Node Designer.
+  const nodeDraft: NodeDraftPort = {
+    turnInput: async (handEditsSince) => (await draftStore()).turnInput(handEditsSince),
+    stamp: async () => (await draftStore()).stamp(),
+    apply: async (change) => (await draftStore()).apply(change),
+    undo: async (entryId) => (await draftStore()).undo(entryId),
+    forget: async () => (await draftStore()).forget(),
+    startNew: async () => {
+      const { openNewNode } = await import("../../../pages/nodeDesigner/startNode");
+      return openNewNode();
+    },
+    copy: async (fileName, name) => {
+      const { duplicateNode } = await import("../../../pages/nodeDesigner/loadSave");
+      await duplicateNode(fileName);
+      designerStore().nodeMetadata.node_name = name;
+    },
+  };
+
   return {
     context,
     run: execute,
-    buildsNodes: true,
+    nodeDraft,
     onFlowRekeyed: (callback) =>
       watch(
         () => useFlowSyncStore(pinia).rekeyedTo,

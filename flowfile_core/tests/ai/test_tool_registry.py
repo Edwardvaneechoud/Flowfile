@@ -293,6 +293,21 @@ def test_user_defined_node_appears_in_catalog() -> None:
             node_store_mod.CUSTOM_NODE_STORE.update(original)
 
 
+def test_custom_node_with_an_invalid_tool_name_is_left_out() -> None:
+    """A custom node type that cannot form a tool name is skipped instead of failing the whole catalog."""
+    from flowfile_core.configs import node_store as node_store_mod
+    from flowfile_core.schemas import schemas as schemas_mod
+
+    fake_store = {"text_to_tf-idf_vector": object(), "my_custom_udf": object()}
+    with (
+        patch.object(node_store_mod, "CUSTOM_NODE_STORE", fake_store),
+        patch.object(schemas_mod, "_custom_node_store_cache", fake_store),
+    ):
+        names = {tool.name for tool in build_tool_catalog()}
+    assert "flowfile.graph.add_my_custom_udf" in names
+    assert not any("tf-idf" in name for name in names)
+
+
 # Lazy-import contract
 
 

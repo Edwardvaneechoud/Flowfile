@@ -1,41 +1,50 @@
 <script setup lang="ts">
 /**
  * A node-building reply in the chat trail: its card, held by the node store, and what its buttons do to
- * the draft on screen. Undo sits under the card applied last.
+ * the Node Designer's draft through the assistant host, in whichever window the designer is. Undo sits
+ * under the card applied last.
  */
 import { computed, ref } from "vue";
-import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { NodeDesignMatch, NodeDesignQuestion } from "../../../api/ai.api";
-import { duplicateNode } from "../../../pages/nodeDesigner/loadSave";
 import {
   useAiNodeDesignerStore,
   type AssistantEntry,
 } from "../../../stores/ai-node-designer-store";
-import { useNodeDesignerStore } from "../../../stores/node-designer-store";
+import { assistantHost } from "../../assistant/host";
 import NodeDesignCard from "./NodeDesignCard.vue";
-import { locate, type QuestionPicks } from "./nodeDesign";
+import type { QuestionPicks } from "./nodeDesign";
 
 const props = defineProps<{ entry: AssistantEntry }>();
 
 const ai = useAiNodeDesignerStore();
-const designer = useNodeDesignerStore();
-const router = useRouter();
+const host = assistantHost();
+
+const STALE = "The draft changed since this was proposed. Rework it on the latest draft.";
+const UNDO_REFUSED =
+  "The draft was edited after this change, so Undo would replace those edits. The change is listed above; reverse it by hand or ask for it.";
 
 const undoNote = ref<string | null>(null);
 const pendingId = computed(() => ai.pending?.entryId ?? null);
 const undoShown = computed(() => !props.entry.inert && ai.lastApplied?.entryId === props.entry.id);
 
+const failure = (err: unknown): string =>
+  (err as { message?: string }).message || "The app window could not do that.";
+
 async function apply() {
-  const ok = await ai.apply(props.entry.id);
-  if (!ok)
-    ElMessage.warning("The draft changed since this was proposed. Rework it on the latest draft.");
+  try {
+    if (!(await ai.apply(props.entry.id))) ElMessage.warning(STALE);
+  } catch (err) {
+    ElMessage.error(`Could not apply the change: ${failure(err)}`);
+  }
 }
 
 async function undo() {
-  undoNote.value = (await ai.undo())
-    ? null
-    : "The draft was edited after this change, so Undo would replace those edits. The change is listed above; reverse it by hand or ask for it.";
+  try {
+    undoNote.value = (await ai.undo()) ? null : UNDO_REFUSED;
+  } catch (err) {
+    undoNote.value = `Could not undo the change: ${failure(err)}`;
+  }
 }
 
 function answer(picks: QuestionPicks) {
@@ -44,22 +53,19 @@ function answer(picks: QuestionPicks) {
 }
 
 function showForm(target: { section: string; control: string | null }) {
-  const where = locate(designer.sections, target.section, target.control);
-  if (!where) return;
-  designer.activeTab = "form";
-  designer.formMode = "edit";
-  if (where.control === null) designer.selectSection(where.section);
-  else designer.selectComponent(where.section, where.control);
+  void host
+    .run({ type: "showNodeControl", section: target.section, control: target.control })
+    .catch(() => undefined);
 }
 
 function showCode() {
-  designer.activeTab = "code";
-  if (designer.expanded && designer.expanded !== "code") designer.expanded = null;
+  void host.run({ type: "showNodeCode" }).catch(() => undefined);
 }
 
 async function confirmLeaveDraft(): Promise<boolean> {
-  if (!designer.isDirty) return true;
-  const message = designer.sourceFile
+  const draft = host.context.nodeDraft;
+  if (!draft?.dirty) return true;
+  const message = draft.sourceFile
     ? "This node has unsaved changes. They stay as a local draft you can restore when you open it again. Continue?"
     : "This new node is not saved. The copy takes its place, and its unsaved work is lost. Continue?";
   try {
@@ -76,7 +82,7 @@ async function confirmLeaveDraft(): Promise<boolean> {
 
 async function openMatch(match: NodeDesignMatch) {
   if (!match.file_name) return;
-  await router.push({ name: "nodeDesigner", query: { openFile: match.file_name } });
+  await host.run({ type: "openNodeFile", fileName: match.file_name }).catch(() => undefined);
 }
 
 async function copyMatch(match: NodeDesignMatch) {
@@ -105,16 +111,14 @@ async function copyMatch(match: NodeDesignMatch) {
     return;
   }
   try {
-    await duplicateNode(match.file_name);
-    designer.nodeMetadata.node_name = name;
+    await host.nodeDraft.copy(match.file_name, name);
     ElMessage.info(`Made a copy named “${name}”. The original is unchanged; Save writes the copy.`);
     if (!request) return;
     // The copy is the node now, so nodes that exist are not offered again.
     ai.offerMatches = false;
     await ai.send(request, { shown: `Use a copy named “${name}”: ${request}` });
   } catch (err) {
-    const message = (err as { message?: string }).message ?? "error";
-    ElMessage.error(`Could not make the copy: ${message}`);
+    ElMessage.error(`Could not make the copy: ${failure(err)}`);
   }
 }
 </script>

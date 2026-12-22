@@ -1,0 +1,8 @@
+# @python_script cell layout is a contract
+
+From `flowfile_frame/CLAUDE.md`.
+
+**`@python_script` cell layout is a contract.** `python_script._notebook_cells` emits, in order and each only when non-empty: the prelude (imports of modules the body reads from its module, then constants) / the inputs cell (`INPUTS_MARKER` `# flowfile: inputs`, then `<param> = flowfile_ctx.read_inputs()["main"][i]` per parameter) / the docstring as a `#` note / the body split at `# %%` and `# %% [markdown]`, dedented / the last cell, where the top-level `return` becomes `OUTPUTS_MARKER` `# flowfile: outputs`, `_result = <expr>` and the publish (`flowfile_ctx.publish_output(_result, "<output>")`, behind an `isinstance(_result, dict)` guard when there is no `outputs=` and the value is not a call, or the key-checked loop for a dict).
+A function without a `return` of its own is a script (`_is_raw`): no parameters, so no inputs cell, nothing rewritten, so no outputs marker, and its body must name `flowfile_ctx.publish_output` (`_check_raw`); it takes any number of frames in the call.
+The notebook render (`flowfile_core` `native_handlers._decorated_script`, a Python Script node back into a function) pattern-matches this layout and the two marker comments (refused inside the body), writes cells holding neither marker as such a script, and checks its candidate by regenerating the cells from the text through `_source_cells` (never by exec'ing the `def` and `inspect.getsource`: a PyInstaller build maps a string-compiled `co_filename` into the bundle, so the desktop app fell back to `ff.PythonScript` for every script), so change them only together with it.
+Tests: `tests/test_native_python_script.py`; `docs/examples/native_nodes.py` pins the documented example's cells verbatim.

@@ -8,6 +8,7 @@ const stores = vi.hoisted(() => ({
   ask: { uploading: 0 },
   paste: { phase: "idle" as string },
   fix: { runs: {} as Record<number, { phase: string }> },
+  node: { busy: false },
 }));
 
 vi.mock("../../stores/ai-store", () => ({ useAiStore: () => stores.ai }));
@@ -18,6 +19,9 @@ vi.mock("../../stores/assistant-paste-store", () => ({
   useAssistantPasteStore: () => stores.paste,
 }));
 vi.mock("../../stores/assistant-fix-store", () => ({ useAssistantFixStore: () => stores.fix }));
+vi.mock("../../stores/ai-node-designer-store", () => ({
+  useAiNodeDesignerStore: () => stores.node,
+}));
 
 import {
   isAssistantBusy,
@@ -28,6 +32,7 @@ import {
 
 const idle: AssistantActivity = {
   chatStreaming: false,
+  nodeTurn: false,
   agentStatus: "idle",
   diffLoading: false,
   pastePhase: "idle",
@@ -54,6 +59,7 @@ describe("isAssistantBusy", () => {
 
   it.each<[string, Partial<AssistantActivity>]>([
     ["a reply or a chat ask", { chatStreaming: true }],
+    ["a node-building turn", { nodeTurn: true }],
     ["an agent run", { agentStatus: "running" }],
     ["an agent run paused on drift", { agentStatus: "paused_drift" }],
     ["a change being accepted or rejected", { diffLoading: true }],

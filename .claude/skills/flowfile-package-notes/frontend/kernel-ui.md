@@ -1,0 +1,7 @@
+# src/renderer/app/components/kernel/
+
+From `flowfile_frontend/CLAUDE.md`.
+
+`src/renderer/app/components/kernel/` — shared kernel UI: `KernelCreateForm.vue` (the extracted create form; `views/KernelManagerView/CreateKernelForm.vue` is now a thin collapsible-card wrapper around it; it never disables a flavour: an uninstalled baked one reads "not installed yet, downloaded when you create" and the submit "Download image and create kernel", since core pulls it inside `POST /kernels/`; `needsDownload` stays false until docker-status arrives), `CreateKernelDialog.vue` (el-dialog seeded from a backend `KernelSuggestion.config` as is, create→auto-start→`created` emit), `NodeKernelSetupDialog.vue` (post-community-install kernel setup), and pure `kernelMatch.ts` / `kernelActions.ts` (match badges/sort/auto-select; stop→PATCH→start package upgrades — both vitest-covered).
+Composables: `useKernelResources.ts` (module-singleton docker-status + flavour cache), `useKernelMatch.ts` (per-instance `POST /kernels/match` state with stale-response guards), and `useKernelReadiness.ts` (module-singleton `POST /kernels/match/batch` digest cache for list-view badges — Catalog → Custom Nodes rows and the palette's `NodeListItem` kernel-badge tint).
+The custom-node drawer (`customNode/CustomNode.vue`) and the designer Test tab (`testPanel/TestPanel.vue` + `useDryRunTest.ts`, live-deps debounced re-match) rank kernels by dependency match, auto-preselect a full match when nothing is persisted, and offer "Create kernel for this node" / "Add missing packages".
