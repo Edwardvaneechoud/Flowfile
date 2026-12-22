@@ -127,11 +127,12 @@ RELIED_ON = {
     "flowfile_core.project.service": ("project_root_base", "project_sync"),
     "flowfile_core.routes.delta_sharing": ("sharing_error_response",),
     "flowfile_core.routes.project": ("require_projects_admin",),
-    "flowfile_core.schemas.catalog_schema": ("NamespaceTree",),
+    "flowfile_core.schemas.catalog_schema": ("NamespaceTree", "NotebookCellModel"),
     "flowfile_core.schemas.cloud_storage_schemas": ("FullCloudStorageConnectionWorkerInterface",),
     "flowfile_core.schemas.schemas": ("FlowfileData", "HubOrigin"),
     "flowfile_worker.configs": ("SERVICE_HOST", "SERVICE_PORT"),
     "shared._version": ("get_version",),
+    "shared.cloud_storage.storage_options": ("build_s3_client",),
     "shared.flow_merge.conflict": ("open_conflicts",),
     "shared.net": ("is_loopback_host",),
     "shared.run_logs": ("HUB_RUN_LOG_PREFIX", "run_log_path"),
@@ -144,7 +145,7 @@ RELIED_ON = {
         "Refused",
         "mark_storage_dir",
     ),
-    "shared.storage_config": ("storage",),
+    "shared.storage_config": ("is_server_mode", "storage"),
 }
 """The names a server's extension is known to use, by module. Renaming one stops that server, so it fails here first;
 an extension's own tests keep this list complete."""

@@ -23,6 +23,7 @@ _COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "
 """The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
 _NOT_YET = ("/query/save-as-flow",)
 """Of those, the ones not done here for a remote schema yet: they answer ``NOT_FOR_A_REMOTE_SCHEMA``."""
+RESULTS_OF_A_RUN_HERE = "Results of data rules on a remote catalog's schema come from running the rules here."
 
 
 async def _proposes_rules(request: Request) -> bool:
@@ -42,8 +43,10 @@ async def _proposes_rules(request: Request) -> bool:
 async def _remote_model(request: Request, current_user=Depends(get_current_active_user)) -> None:
     """A model of a remote catalog's schema (a negative namespace id) is that catalog's, on its same route
     (``relay_remote``); what computes stays here (``remote.RemoteModelService``), a data rule's check before it is sent
-    on too, and what is not done here yet is refused. A change sent on ends the ledger this process keeps in memory for
-    the person, before it is sent and again once it is answered, so a read in between keeps no facts from before it."""
+    on too, and what is not done here yet is refused. So are results of data rules that a caller sends: the remote takes
+    this server's word for what its own run counted (``RemoteModelService._keep_results``), not a person's. A change
+    sent on ends the ledger this process keeps in memory for the person, before it is sent and again once it is
+    answered, so a read in between keeps no facts from before it."""
     if not remote.is_remote_schema(request.path_params.get("namespace_id", "")):
         return
     if request.url.path.endswith(_NOT_YET):
@@ -53,6 +56,8 @@ async def _remote_model(request: Request, current_user=Depends(get_current_activ
     if request.method == "GET":
         await relay_remote(request, current_user.id, "/catalog")
         return
+    if request.url.path.endswith("/data-rules/results"):
+        raise _RemoteAnswer(JSONResponse(status_code=422, content={"detail": RESULTS_OF_A_RUN_HERE}))
     remote.forget(current_user.id)
     try:
         await relay_remote(request, current_user.id, "/catalog")

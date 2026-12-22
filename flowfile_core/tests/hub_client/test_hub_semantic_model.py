@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from flowfile_core import main
 from flowfile_core.hub_client import client
-from flowfile_core.routes.catalog_semantic import NOT_FOR_A_REMOTE_SCHEMA
+from flowfile_core.routes.catalog_semantic import NOT_FOR_A_REMOTE_SCHEMA, RESULTS_OF_A_RUN_HERE
 from tests.hub_client.conftest import HUB_URL, FakeHubWithCatalog
 
 CONNECT = {"hub_url": HUB_URL, "username": "ana", "password": "s3cret", "device_name": "ana-laptop"}
@@ -149,6 +149,19 @@ def test_a_query_of_a_hub_schema_is_not_saved_as_a_flow_yet(api, hub):
     assert answered.status_code == 422
     assert answered.json() == {"detail": NOT_FOR_A_REMOTE_SCHEMA}
     assert hub.semantic_calls == []
+
+
+def test_results_of_data_rules_a_person_sends_do_not_reach_the_hub_as_this_servers(api, hub):
+    """The hub trusts what this server counted, so counts nobody made stop here; reading the results is sent on."""
+    results = f"{MODEL}/data-rules/results"
+    counted = {"column": "amount", "rule": {"check": "not_null"}, "failed_rows": 0, "total_rows": 5}
+    forged = {"tables": [{"table_id": -101, "results": [counted]}]}
+    answered = api.post(results, json=forged)
+    assert answered.status_code == 422, answered.text
+    assert answered.json() == {"detail": RESULTS_OF_A_RUN_HERE}
+    assert hub.semantic_calls == []
+    api.get(results)
+    assert [(call[0], call[1].rsplit("/", 1)[-1]) for call in hub.semantic_calls] == [("GET", "results")]
 
 
 def test_a_hubs_refusal_keeps_its_own_detail(api, hub):
