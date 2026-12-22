@@ -67,6 +67,7 @@
           multiline
           @commit="saveTable(table, $event)"
         />
+        <SemanticStatusChip :fact="table.facts.description" />
         <div
           v-if="table.ai_instructions"
           class="ai-note table-note"

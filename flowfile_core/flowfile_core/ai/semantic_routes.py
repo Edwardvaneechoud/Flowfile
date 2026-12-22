@@ -68,7 +68,15 @@ async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
         return suggest_running(exc)
 
 
+def _bare(provider: Any, model: str | None) -> str | None:
+    """``model`` without its provider's own name in front (``openai/gpt-x`` of ``openai`` is ``gpt-x``), so a source
+    and a label name the provider once."""
+    name = getattr(provider, "name", None)
+    return model.removeprefix(f"{name}/") if model and name else model
+
+
 def _source(provider: Any, model: str | None) -> str:
+    model = _bare(provider, model)
     return f"ai:{provider.name}/{model}" if model else f"ai:{provider.name}"
 
 
@@ -78,7 +86,7 @@ def _model_label(provider: Any) -> str | None:
 
     model = getattr(provider, "model", None)
     if getattr(provider, "name", None) != LOCAL_PROVIDER_ID:
-        return model
+        return _bare(provider, model)
     try:
         from flowfile_core.ai.local_model import manager
 
@@ -136,7 +144,7 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
         return sugg, problem, table_ids, read_withheld(service.db, table_ids, service.user_id)
 
     provider = await _with_service(user, resolve, body.namespace_id)
-    model = getattr(provider, "model", None)
+    model = _bare(provider, getattr(provider, "model", None))
     with activity.tracking(body.namespace_id, "draft", "Suggesting a model…", user.id) as run:
         run.step = "Reading your tables"
         sugg, problem, table_ids, withheld = await _with_service(user, prepare, body.namespace_id)
@@ -192,10 +200,10 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
             },
             reason,
         )
-        columns = {ts.table.uid: len(ts.columns) for ts in sugg.stats.values()}
+        read = {ts.table.uid: (ts.table.key, len(ts.columns)) for ts in sugg.stats.values()}
         sent = Sent(
             level="values" if share_values else "structure",
-            sources=[table_source(o.table, columns.get(o.table_id, 0), len(o.withheld_columns)) for o in outcomes],
+            sources=[table_source(*read.get(o.table_id, (o.table, 0)), len(o.withheld_columns)) for o in outcomes],
             calls=["draft"] * usage["calls"],
         )
         record_id = await asyncio.to_thread(
@@ -264,6 +272,8 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
     if answer.no_metric:
         out.no_metric_fits = True
         out.notes.append(answer.why)
+        if menu.kept:
+            out.notes.append(kept_note(menu.kept))
     elif result is None:
         out.degraded, out.reason = True, answer.reason or "invalid_query"
         out.notes += answer.problems
@@ -312,6 +322,13 @@ async def _ask(body: s.SemanticAskIn, user: Any) -> s.SemanticAskOut:
         finish_record, held, outcome=outcome, state=state, sent=sent_of(menu, usage["calls"]), usage=usage
     )
     return out
+
+
+def kept_note(kept: list[str]) -> str:
+    """Why a question may have found no metric: the columns kept from AI, by name and never a value. Its reader may
+    read the model, whose tables these are."""
+    more = f" and {len(kept) - 8} more" if len(kept) > 8 else ""
+    return f"Kept from AI, so no question about them is answered here: {', '.join(kept[:8])}{more}."
 
 
 def _answer_sentence(out: s.SemanticAskOut, answer: Any, menu: Any) -> None:
@@ -413,7 +430,7 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         sent = Sent(
             level="structure",
             sources=[
-                table_source(t.name, len(t.fields), len(ctx.withheld.names(t.uid, [c.name for c in t.fields])))
+                table_source(t.key, len(t.fields), len(ctx.withheld.names(t.uid, [c.name for c in t.fields])))
                 for t in ctx.tables
             ],
             calls=call_words("suggest", usage["calls"]),

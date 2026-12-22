@@ -561,6 +561,18 @@ def test_suggest_on_a_hub_schema_sends_its_proposals_to_the_hub_stated_by_rules(
     _nothing_stored_here(hub)
 
 
+@pytest.mark.parametrize(("readable", "status"), [(False, 404), (True, 403)])
+def test_suggest_where_one_may_not_write_tells_no_more_than_reading_the_model_does(api, hub, readable, status):
+    hub.sales["can_write"] = False
+    if not readable:
+        hub.facts.clear()
+
+    answered = api.post(f"{_model(hub)}/suggest")
+
+    assert answered.status_code == status, answered.text
+    assert hub.proposed == []
+
+
 def _draft_answer(messages) -> dict:
     columns = [line[2:].split(" (", 1)[0] for line in messages[-1].content.splitlines() if line.startswith("- ")]
     return {"table": "One row is one order.", "columns": {c: f"About {c}." for c in columns}, "metrics": {}}

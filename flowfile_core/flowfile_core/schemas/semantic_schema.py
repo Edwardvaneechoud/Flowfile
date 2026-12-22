@@ -144,6 +144,8 @@ class SemanticModelOut(SemanticModelUpdate):
     namespace_id: int
     level: int
     key: str
+    facts: dict[str, FactOut] = Field(default_factory=dict)
+    """The shown fact behind the model's own name, description and instructions, so one that waits is marked."""
     tables: list[SemanticTableOut] = Field(default_factory=list)
     joins: list[JoinOut] = Field(default_factory=list)
     progress: SemanticModelSummary = Field(default_factory=SemanticModelSummary)

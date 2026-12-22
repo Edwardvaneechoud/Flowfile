@@ -149,6 +149,20 @@ class Scope:
         return t
 
 
+def _without_text_keys(sugg: Any) -> Any:
+    """``sugg`` without the Identifier role for a text column that is merely unique (a name, an e-mail address) in a
+    table that has a unique whole-number column: the rules take every unique column for an identifier."""
+    from dataclasses import replace
+
+    def kind(r: Any, of: str) -> bool:
+        ts = sugg.stats.get(r.table)
+        column = ts.column(r.column) if ts is not None else None
+        return r.role == "key" and column is not None and column.tc == of and bool(ts.unique(r.column))
+
+    numbered = {r.table for r in sugg.roles if kind(r, "integer")}
+    return replace(sugg, roles=[r for r in sugg.roles if not (r.table in numbered and kind(r, "string"))])
+
+
 class SemanticModelService:
     """Per-request service over one user's view of the ledger; built by the router's dependency."""
 
@@ -332,6 +346,7 @@ class SemanticModelService:
             level=scope.ns.level,
             key=scope.path,
             **{attr: snap.value(attr) for attr in s.SemanticModelUpdate.model_fields},
+            facts={attr: f for attr, f in snap.facts.items() if attr in s.SemanticModelUpdate.model_fields},
             tables=snap.tables,
             joins=snap.joins,
             progress=snap.counts(),
@@ -832,7 +847,7 @@ class SemanticModelService:
         scope = self.scope(namespace_id)
         keys = {scope.model_table(i).key for i in sorted(table_ids or scope.model_tables)}
         stats, problem = rules.collect_stats(sorted(scope.model_tables.values(), key=lambda t: t.key), self._rows)
-        return rules.suggest(stats).only(tables=keys), scope.model_tables, problem
+        return _without_text_keys(rules.suggest(stats).only(tables=keys)), scope.model_tables, problem
 
     def suggest(self, namespace_id: int, kinds: list[str] | None = None) -> s.SuggestOut:
         """Rule-based proposals (roles, joins, metrics) stored with an inferred source, so they queue for review.

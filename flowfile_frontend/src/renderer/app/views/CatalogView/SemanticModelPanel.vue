@@ -22,6 +22,7 @@
               :disabled="!writes"
               @commit="saveModel({ name: $event })"
             />
+            <SemanticStatusChip :fact="model.facts?.name" />
             <el-tooltip :content="modeHint" placement="top">
               <span
                 class="mode-chip"
@@ -39,6 +40,7 @@
             multiline
             @commit="saveModel({ description: $event })"
           />
+          <SemanticStatusChip :fact="model.facts?.description" />
           <SemanticInlineText
             class="ai-instructions"
             :value="model.ai_instructions ?? ''"
@@ -48,6 +50,7 @@
             data-testid="semantic-ai-instructions"
             @commit="saveModel({ ai_instructions: $event })"
           />
+          <SemanticStatusChip :fact="model.facts?.ai_instructions" />
         </div>
         <div class="header-actions">
           <button
@@ -108,7 +111,9 @@
         <div class="notice-row">
           <p>
             {{ activityResult.text }}
-            <a v-if="activityResult.ok" href="#" @click.prevent="openTab('review')">Review</a>
+            <a v-if="activityResult.ok && reviews" href="#" @click.prevent="openTab('review')"
+              >Review</a
+            >
           </p>
           <button
             type="button"
@@ -212,6 +217,7 @@ import SemanticInlineText from "./semantic/SemanticInlineText.vue";
 import SemanticJoinsTab from "./semantic/SemanticJoinsTab.vue";
 import SemanticMetricsTab from "./semantic/SemanticMetricsTab.vue";
 import SemanticReviewTab from "./semantic/SemanticReviewTab.vue";
+import SemanticStatusChip from "./semantic/SemanticStatusChip.vue";
 import SemanticSuggestBox from "./semantic/SemanticSuggestBox.vue";
 import SemanticTablesTab from "./semantic/SemanticTablesTab.vue";
 import { mayWrite } from "./semantic/semanticFormat";
@@ -234,6 +240,8 @@ const catalogStore = useCatalogStore();
 const model = computed(() => store.model);
 // Someone who may not propose here gets no Suggest and no editable text; Re-sync is offered to every reader.
 const writes = computed(() => mayWrite(model.value));
+// Review is offered to someone who decides or proposes here; its count is a task for those who decide.
+const reviews = computed(() => writes.value || model.value?.can_manage === true);
 
 const { aiSettings, usable, canOfferLocal, pick } = useSemanticAi();
 
@@ -260,7 +268,7 @@ const statusText = computed(
 );
 const showSuggestBox = ref(false);
 
-const tabs = computed<SemanticTabDef[]>(() => [
+const allTabs = computed<SemanticTabDef[]>(() => [
   { key: "tables", label: "Tables", icon: "fa-solid fa-table", component: SemanticTablesTab },
   { key: "ask", label: "Ask", icon: "fa-solid fa-circle-question", component: SemanticAskTab },
   { key: "joins", label: "Joins", icon: "fa-solid fa-link", component: SemanticJoinsTab },
@@ -275,7 +283,7 @@ const tabs = computed<SemanticTabDef[]>(() => [
     label: "Review",
     icon: "fa-solid fa-list-check",
     component: SemanticReviewTab,
-    count: store.reviewQueue.length,
+    count: model.value?.can_manage ? store.reviewQueue.length : 0,
   },
   {
     key: "history",
@@ -284,6 +292,8 @@ const tabs = computed<SemanticTabDef[]>(() => [
     component: SemanticHistoryTab,
   },
 ]);
+
+const tabs = computed(() => allTabs.value.filter((t) => t.key !== "review" || reviews.value));
 
 const activeComponent = computed(
   () => tabs.value.find((t) => t.key === activeTab.value)?.component ?? SemanticTablesTab,
@@ -412,11 +422,27 @@ async function exportYaml() {
   }
 }
 
+let lastRead = 0;
+
+/** Reads the model again when the window or the tab comes back: someone may have approved elsewhere. */
+function readAgain() {
+  const quiet = document.visibilityState === "visible" && !store.busy && !store.loading;
+  if (!quiet || !model.value || Date.now() - lastRead < 5000) return;
+  lastRead = Date.now();
+  void store.reloadAfterChange().catch(() => undefined);
+}
+
 onMounted(() => {
   void aiSettings.loadProviders();
+  window.addEventListener("focus", readAgain);
+  document.addEventListener("visibilitychange", readAgain);
 });
 
-onUnmounted(detach);
+onUnmounted(() => {
+  detach();
+  window.removeEventListener("focus", readAgain);
+  document.removeEventListener("visibilitychange", readAgain);
+});
 
 watch(
   () => store.focusTableId,

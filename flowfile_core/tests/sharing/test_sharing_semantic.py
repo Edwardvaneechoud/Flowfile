@@ -144,9 +144,12 @@ def test_a_use_grant_reads_the_model_but_may_neither_propose_nor_decide(users, c
     grant_factory("catalog_namespace", world.sales_id, team, permission="use", granted_by=users["alice"].id)
     alice, bob = client_for("alice"), client_for("bob")
     [fact] = _propose(alice, world, "region", "Where the order ships to.").json()
+    assert alice.put(_base(world.sales_id), json={"description": "Orders of the shop."}).status_code == 200
 
     model = bob.get(_base(world.sales_id))
     assert model.status_code == 200, model.text
+    assert model.json()["description"] == "Orders of the shop."
+    assert model.json()["facts"]["description"]["status"] == "proposed", "what waits is answered with its mark"
     assert (model.json()["can_manage"], model.json()["can_write"]) == (False, False)
     assert fact["id"] in [f["id"] for f in _field(model.json(), "orders", "region")["pending"]]
     assert bob.get(f"{_base(world.sales_id)}/review").status_code == 200

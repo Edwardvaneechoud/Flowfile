@@ -146,6 +146,16 @@ describe("a schema's Semantic model entry", () => {
     await mount(hub);
     expect(entries()).toBe(0);
   });
+
+  it("counts what waits for review only for someone who may write there", async () => {
+    const semantic_model = { accepted: 2, pending: 3, stale: 0 };
+    const badge = () => host.querySelector(".semantic-pending-badge")?.textContent ?? null;
+
+    await mount(catalogWith(66, { semantic_model, can_write: false }));
+    expect([entries(), badge()]).toEqual([1, null]);
+    await mount(catalogWith(68, { semantic_model }));
+    expect(badge()).toBe("3");
+  });
 });
 
 describe("the owner's actions on a namespace", () => {

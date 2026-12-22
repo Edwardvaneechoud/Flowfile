@@ -42,7 +42,8 @@ def on_service(user: Any, work: Callable[[Any], Any], namespace_id: int | None =
 class Menu:
     """The accepted metrics as menu items, narrowed to ``MAX_MENU`` by glosslayer's keyword search.
 
-    A column kept from AI stays on the menu by name only: no label or synonyms, no known values read. With
+    A column kept from AI stays on the menu by name only: no label or synonyms, no known values read; ``kept`` names
+    those of the tables the caller reads, for the note a question no metric answers gets. With
     ``physical_only`` (the assistant's ask, which never reads a virtual table) a virtual table's metrics are left off
     and its columns read as unknown, so no value of one is read and no dimension on one is offered.
     """
@@ -53,7 +54,10 @@ class Menu:
 
         self.snap, _scope = service.snapshot(namespace_id, accepted_only=True)
         self.withheld = read_withheld(service.db, [t.uid for t in self.snap.tables], service.user_id)
-        self.withheld_count = sum(len(self.withheld.names(t.uid, [c.name for c in t.fields])) for t in self.snap.tables)
+        self.kept = [
+            f"{t.name}.{c}" for t in self.snap.tables for c in self.withheld.names(t.uid, [f.name for f in t.fields])
+        ]
+        self.withheld_count = len(self.kept)
         self.physical_only = physical_only
         self.virtual = _virtual_uids(service, [t.uid for t in self.snap.tables]) if physical_only else frozenset()
         told = self.snap.value("ai_instructions")
@@ -105,11 +109,13 @@ class Menu:
         return [x for x in found if isinstance(x, str)]
 
     def dimensions(self, m: Any) -> list[str]:
-        """What a metric can be grouped by on the menu: its allowed dimensions, else every Group-by column it reaches.
+        """What a metric can be grouped by on the menu: its allowed dimensions, else the Group-by columns it reaches,
+        then the text and yes/no columns it reaches that have no role yet.
 
         A metric stored with no allowed dimensions may be broken down by any column it reaches; offering all of those
-        would crowd a small model's menu. A reached table whose short name another one already took is left out, since
-        that name would not say which.
+        would crowd a small model's menu, so approved Group-by columns come first (the menu shows the first
+        ``MAX_DIMENSIONS_SHOWN``) and a column with no role is offered only when it is text and not kept from AI. A
+        reached table whose short name another one already took is left out, since that name would not say which.
         """
         from glosslayer.query import reachable
 
@@ -119,12 +125,15 @@ class Menu:
         for t in map(self.snap.table, reachable(self.snap, m.table)):
             if t is not None:
                 tables.setdefault(t.name, t)
-        return [
-            c.name if t.key == m.table else f"{t.name}.{c.name}"
-            for t in tables.values()
-            for c in t.fields
-            if c.value("role") == "category"
-        ]
+        approved, plain = [], []
+        for t in tables.values():
+            for c in t.fields:
+                name = c.name if t.key == m.table else f"{t.name}.{c.name}"
+                if c.value("role") == "category":
+                    approved.append(name)
+                elif c.value("role") is None and _is_text(c) and self.column((t.key, c.name)) is not None:
+                    plain.append(name)
+        return [*approved, *plain]
 
     def known_values(
         self, service: Any, namespace_id: int, metrics: list[Any], dims: dict[str, list[str]]
@@ -144,11 +153,16 @@ class Menu:
                 own = [c.name for c in self.snap.table(m.table).fields if c.value("role") == "category"]
                 for ref in (self.ref(m, f) for f in [*dims[m.key], *own]):
                     col = self.column(ref)
-                    role, dtype = (col.value("role"), str(col.dtype or "").lower()) if col else (None, "")
-                    if role == "category" or (role is None and any(t in dtype for t in _TEXT_TYPES)):
+                    role = col.value("role") if col is not None else "unknown"
+                    if role == "category" or (role is None and _is_text(col)):
                         wanted.append(ref)
             hit = _known_cache[key] = (time.monotonic(), service.known_values(wanted))
         return {ref: values for ref, values in hit[1].items() if self.column(ref) is not None}
+
+
+def _is_text(column: Any) -> bool:
+    """Whether a column holds text or yes/no values, by its stored type."""
+    return any(t in str(column.dtype or "").lower() for t in _TEXT_TYPES)
 
 
 def _connection(user_id: int | None, namespace_id: int) -> str | None:
@@ -227,7 +241,7 @@ def sent_of(menu: Menu, calls: int) -> Any:
     if not calls:
         return Sent()
     sources = [
-        table_source(t.name, len(t.fields), len(menu.withheld.names(t.uid, [c.name for c in t.fields])))
+        table_source(t.key, len(t.fields), len(menu.withheld.names(t.uid, [c.name for c in t.fields])))
         for t in menu.snap.tables
     ]
     facts = {

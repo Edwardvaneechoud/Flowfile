@@ -139,9 +139,12 @@ const modelOf = (canWrite: boolean): SemanticModel =>
     ],
   }) as unknown as SemanticModel;
 
-const mount = async (canWrite: boolean): Promise<HTMLElement> => {
+const mount = async (
+  canWrite: boolean,
+  extra: Partial<SemanticModel> = {},
+): Promise<HTMLElement> => {
   held.store = reactive({
-    model: modelOf(canWrite),
+    model: { ...modelOf(canWrite), ...extra },
     loading: false,
     error: null,
     busy: false,
@@ -150,6 +153,7 @@ const mount = async (canWrite: boolean): Promise<HTMLElement> => {
     ruleResults: {},
     rulesRunning: [],
     load: vi.fn(),
+    reloadAfterChange: vi.fn(() => Promise.resolve()),
   });
   return mountIn(SemanticModelPanel, { props: { namespaceId: 7 }, stubs });
 };
@@ -180,6 +184,36 @@ describe("the model panel's write controls", () => {
     expect(buttons(host).some((t) => t.includes("Add metric"))).toBe(false);
     expect(host.querySelector('[data-testid="suggest-more-metric"]')).toBeNull();
     expect(host.querySelector('button[title="Edit metric"]')).toBeNull();
+  });
+
+  it("leave a reader no Review to do and no empty box to fill", async () => {
+    const waiting = {
+      value: "What sells",
+      status: "proposed",
+      source_kind: "human",
+      confidence: null,
+    };
+    const host = await mount(false, {
+      ai_instructions: null,
+      facts: { description: waiting },
+    } as unknown as Partial<SemanticModel>);
+
+    expect(host.querySelector('[data-testid="semantic-tab-review"]')).toBeNull();
+    expect(host.querySelector(".panel-header .status-chip")?.textContent).toBe("pending");
+    expect(host.querySelector(".panel-header")?.textContent).not.toContain(
+      "Instructions for the AI",
+    );
+    expect((await mount(true)).querySelector('[data-testid="semantic-tab-review"]')).not.toBeNull();
+  });
+
+  it("reads the model again when the window comes back", async () => {
+    await mount(false);
+    const store = held.store as { reloadAfterChange: ReturnType<typeof vi.fn> };
+
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+
+    expect(store.reloadAfterChange).toHaveBeenCalledTimes(1);
   });
 
   it("are offered to someone who may write", async () => {

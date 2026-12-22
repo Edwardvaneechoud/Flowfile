@@ -173,6 +173,8 @@ export interface SemanticModel {
   name: string | null;
   description: string | null;
   ai_instructions: string | null;
+  /** The shown fact behind the model's own name, description and instructions; absent from an older answer. */
+  facts?: Record<string, SemanticFact>;
   tables: SemanticTable[];
   joins: SemanticJoin[];
   progress: SemanticModelSummary;

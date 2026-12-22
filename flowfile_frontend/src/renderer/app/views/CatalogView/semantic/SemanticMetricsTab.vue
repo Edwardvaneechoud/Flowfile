@@ -41,7 +41,6 @@
           <header class="line">
             <span class="name">{{ metric.name }}</span>
             <SemanticStatusChip :status="metric.status" />
-            <span v-if="metric.version" class="version">v{{ metric.version }}</span>
             <button
               v-if="mayWrite(model)"
               class="icon-btn edit-btn"
@@ -143,11 +142,6 @@ function openEditor(metric: SemanticMetric | null) {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: var(--spacing-3);
-}
-
-.version {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
 }
 
 .edit-btn {

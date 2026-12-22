@@ -203,6 +203,32 @@ def test_the_ask_record_keeps_the_question_with_the_metric_and_the_query_it_ran(
     assert (state["query"]["metric"], state["sql"]) == ("order_count", body["result"]["sql"])
 
 
+def test_a_text_column_with_no_role_can_be_asked_for_and_one_kept_from_ai_is_not_offered(
+    world: World, client, use_provider
+) -> None:
+    from flowfile_core.ai import record
+
+    assert _propose(client, world.sales_id, _metric(world)).status_code == 200
+    say(world.field("orders", "card_number"), "confidentiality", "restricted")
+    provider = use_provider(RecordingProvider(lambda _m: {"metric": "order_count", "dimensions": ["region"]}))
+    asked = {"namespace_id": world.sales_id, "question": "orders by region"}
+    body = client.post("/ai/semantic/ask", json=asked).json()
+    assert body["query"]["dimensions"] == ["region"] and not body["partial"], body
+    assert sorted(row[0] for row in body["result"]["rows"]) == ["East", "North", "West"]
+    assert "- for order_count: region\n" in provider.sent
+    sources = record.read(1, body["record_id"])["sent"]["sources"]
+    assert [s["name"] for s in sources] == [world.key("orders")], "the table as the catalog names it"
+
+
+def test_an_ai_source_and_its_label_name_the_provider_once() -> None:
+    from flowfile_core.ai import semantic_routes
+
+    provider = SimpleNamespace(name="openai", model="openai/haiku")
+    assert semantic_routes._source(provider, provider.model) == "ai:openai/haiku"
+    assert semantic_routes._model_label(provider) == "haiku"
+    assert semantic_routes._source(SimpleNamespace(name="local", model="qwen"), "qwen") == "ai:local/qwen"
+
+
 def test_a_draft_with_values_off_sends_no_counts_or_range(world: World, client, use_provider) -> None:
     provider = use_provider(RecordingProvider(lambda _m: {"table": "One row is one order.", "columns": {}}))
     response = client.post("/ai/semantic/draft", json={"namespace_id": world.sales_id, "send_values": False})
@@ -231,6 +257,13 @@ def _facts(world: World) -> int:
     from glosslayer.store.base import Query
 
     return len(host.host().gloss.store.find(Query(namespace=world.catalog)))
+
+
+def test_a_unique_text_column_beside_a_number_identifier_is_not_proposed_as_an_identifier(world: World) -> None:
+    with get_db_context() as db:
+        sugg, _tables, _problem = SemanticModelService(db, SimpleNamespace(id=1), None).suggest_candidates(world.crm_id)
+    roles = {r.column: r.role for r in sugg.roles}
+    assert roles["customer_id"] == "key" and roles.get("email") != "key", roles
 
 
 def test_suggest_twice_stores_nothing_the_second_time(world: World, client) -> None:

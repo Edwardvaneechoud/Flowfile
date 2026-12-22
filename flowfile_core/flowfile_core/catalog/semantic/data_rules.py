@@ -128,7 +128,7 @@ def check_shape(value: Any) -> list[dict[str, Any]]:
     try:
         rules = checks.validate(value)
     except ValueError as exc:
-        raise Refused(str(exc)) from None
+        raise Refused(_plain(str(exc))) from None
     for rule in rules:
         if rule["check"] not in KINDS:
             raise Refused(f"{rule['check']!r} is not a data rule; use one of: {', '.join(KINDS)}")
@@ -152,7 +152,20 @@ def _check(table: Any, column: str, value: Any) -> None:
     # collected here: the frame is the stored columns with no rows, so no data is read
     for result in checks.run_plan(plan, lambda planned: planned.collect()):
         if result.error:
-            raise Refused(f"The {result.check['check']} rule cannot run on column {column!r}: {result.error}")
+            why = _plain(str(result.error))
+            raise Refused(f"The {result.check['check']} rule cannot run on column {column!r}: {why}")
+
+
+def _plain(error: str) -> str:
+    """A refusal as a person reads it: a column the table lacks by its name, a pattern that is no regular expression
+    said so; the engine's list of columns and its character positions are left out."""
+    missing = re.search(r'unable to find column "([^"]+)"', error)
+    if missing:
+        return f"the table has no column {missing.group(1)!r}."
+    if error.startswith("Check 'matches' is not valid: "):
+        why = re.sub(r" at position \d+.*", "", error.partition(": ")[2])
+        return f"The pattern of a matches rule is not a regular expression that can be read: {why}."
+    return error
 
 
 def _require_true_or_false(frame: Any, rule: dict[str, Any]) -> None:

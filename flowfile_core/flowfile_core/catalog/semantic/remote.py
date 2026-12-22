@@ -246,15 +246,17 @@ class RemoteModelService(SemanticModelService):
         raise NamespaceNotFoundError(namespace_id=namespace_id)
 
     def namespace(self, namespace_id: int, *, writable: bool = False) -> tuple[Any, str]:
+        """The remote's namespace and its path. The model is read before ``writable`` is judged, so someone the remote
+        does not let read it gets the unknown namespace's answer and only a reader the refusal to change it."""
         root, node = self._node(namespace_id)
-        if writable and not node.can_write:
-            raise NotAuthorizedError(self.user_id or -1, "change this namespace's semantic model")
         if self._held is None:
             from glosslayer_flowfile import actor_for
 
             self._held = ledger(self.user_id, root.id, namespace_id)
             context = {"admin": False, "manage": (), "read": None}
             self._view = self._held.gloss.as_actor(actor_for(self.user_id), context=context)
+        if writable and not node.can_write:
+            raise NotAuthorizedError(self.user_id or -1, "change this namespace's semantic model")
         return node, root.name if node is root else f"{root.name}.{node.name}"
 
     def scope(self, namespace_id: int, *, writable: bool = False) -> Scope:

@@ -586,7 +586,10 @@ const showSemanticEntry = computed(
     !searching.value &&
     props.node.semantic_model_readable !== false,
 );
-const semanticPending = computed(() => props.node.semantic_model?.pending ?? 0);
+// A count of what waits for review is a task; someone who may not write here is not given one.
+const semanticPending = computed(() =>
+  props.node.can_write === false ? 0 : (props.node.semantic_model?.pending ?? 0),
+);
 
 const rawQuery = computed(() => normalizeQuery(props.searchQuery));
 const searching = computed(() => rawQuery.value.length > 0);
