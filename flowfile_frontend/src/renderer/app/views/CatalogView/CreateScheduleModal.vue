@@ -23,6 +23,9 @@
     </template>
 
     <el-form label-position="top" class="schedule-form" @submit.prevent="handleCreate">
+      <p v-if="whereItRuns" class="where-it-runs" data-testid="schedules-note">
+        <i class="fa-solid fa-circle-info"></i> {{ whereItRuns }}
+      </p>
       <el-form-item v-if="!isEdit" label="Flow">
         <el-select
           v-model="form.registration_id"
@@ -328,7 +331,10 @@
         <el-form-item label="Runs on">
           <ScheduleBackendSelect v-model="form.backend" />
           <div class="hint-text">
-            Where each run computes. The default worker must be reachable from this server.
+            Where each run computes.
+            <template v-if="!whereItRuns">
+              The default worker must be reachable from this server.
+            </template>
           </div>
         </el-form-item>
 
@@ -403,6 +409,8 @@ import AiResultFrame from "../../features/ai/frame/AiResultFrame.vue";
 import type { Sent } from "../../features/ai/frame/sentLine";
 import { aiErrorText, aiNotSetUp } from "../../features/ai/frame/aiError";
 import { CatalogApi } from "../../api/catalog.api";
+import { useCatalogStore } from "../../stores/catalog-store";
+import { isHubRow, offersOwnCatalog } from "./hubRows";
 import ScheduleBackendSelect from "./components/ScheduleBackendSelect.vue";
 
 const props = defineProps<{
@@ -569,6 +577,16 @@ const availableFlows = computed(() => props.flows.filter((f) => f.file_exists));
 const selectedFlow = computed(
   () => props.flows.find((f) => f.id === form.value.registration_id) ?? null,
 );
+
+const catalogStore = useCatalogStore();
+
+/** Where the server says a schedule made here runs; not for a remote catalog's flow, whose own scheduler runs it. */
+const whereItRuns = computed(() => {
+  const madeHere = selectedFlow.value
+    ? !isHubRow(selectedFlow.value)
+    : offersOwnCatalog(catalogStore.tree);
+  return !isEdit.value && madeHere ? catalogStore.schedulesNote : null;
+});
 
 const readTableIds = computed(() => {
   return new Set(selectedFlow.value?.tables_read?.map((t) => t.id) ?? []);
@@ -804,6 +822,12 @@ function handleCreate() {
 .cron-preview.invalid {
   background: var(--el-color-error-light-9);
   color: var(--el-color-error);
+}
+
+.where-it-runs {
+  margin: 0 0 var(--spacing-3);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
 }
 
 .details-divider {

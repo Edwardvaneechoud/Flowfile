@@ -179,6 +179,7 @@ from flowfile_core.schemas.catalog_schema import (
 )
 from flowfile_core.schemas.delta_write import MERGE_MODES
 from flowfile_scheduler.engine import STALE_THRESHOLD
+from shared import server_extension
 from shared.path_utils import below, take_from_folder
 from shared.storage_config import is_server_mode, require_flow_in_storage, storage
 
@@ -2163,10 +2164,31 @@ def _scheduler_status(db: Session) -> SchedulerStatusOut:
     )
 
 
+def _own_scheduler(db: Session, user_id: int) -> SchedulerStatusOut:
+    """This install's scheduler; while it is not running, with where schedules made here run instead."""
+    status = _scheduler_status(db)
+    if not status.active:
+        status.note = _schedules_note(user_id)
+    return status
+
+
+def _schedules_note(user_id: int) -> str | None:
+    """The sentence of the server's extension (its ``schedules_note`` hook), ``None`` when it has none.
+
+    The catalog's whole overview is answered with it, so a hook that fails is logged and costs the sentence only.
+    """
+    try:
+        note = server_extension.call("schedules_note", user_id)
+    except Exception:
+        logger.warning("The server extension's schedules_note failed; it is left out", exc_info=True)
+        return None
+    return (note.strip() or None) if isinstance(note, str) else None
+
+
 def _schedulers(db: Session, user_id: int) -> list[SchedulerStatusOut]:
     """This install's scheduler, then a remote catalog's, which fires that catalog's listed schedules
     (``table_sources.merged_rows``); each says whose it is once both are listed."""
-    own = _scheduler_status(db)
+    own = _own_scheduler(db, user_id)
     listed = table_sources.merged_rows(user_id, "/catalog/schedulers", [own], SchedulerStatusOut)
     if len(listed) > 1:
         own.place = table_sources.own_place()
@@ -2179,7 +2201,7 @@ def scheduler_status(
     current_user=Depends(get_current_active_user),
 ):
     """Return the current scheduler lock status."""
-    return _scheduler_status(db)
+    return _own_scheduler(db, current_user.id)
 
 
 @router.get("/schedulers", response_model=list[SchedulerStatusOut])
