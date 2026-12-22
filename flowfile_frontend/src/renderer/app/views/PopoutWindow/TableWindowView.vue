@@ -14,6 +14,7 @@
         :flow-id="flowId"
         :node-id="outputs === null ? null : nodeId"
         :refresh-token="refreshToken"
+        :requested-handle="shown.handle"
         :active="true"
         :outputs="outputs ?? []"
       />

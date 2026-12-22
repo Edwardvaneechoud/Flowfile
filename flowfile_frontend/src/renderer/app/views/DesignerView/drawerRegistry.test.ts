@@ -4,6 +4,7 @@
 import { setActivePinia, createPinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("../../composables/useNodes", () => ({ fetchNodeTemplates: async () => [] }));
 vi.mock("./NodeSettingsDrawer.vue", () => ({ default: {} }));
 vi.mock("./LogViewer/LogViewer.vue", () => ({ default: {} }));
 vi.mock("../../features/designer/editor/results.vue", () => ({ default: {} }));
@@ -35,7 +36,7 @@ describe("rightDrawer.onMinimize", () => {
     setActivePinia(createPinia());
   });
 
-  it("saves, clears the save and closes every tab", async () => {
+  it("saves and closes settings without closing the execution dock", async () => {
     const save = vi.fn(async () => true);
     const { editor, minimize } = openSettings(save);
 
@@ -44,7 +45,7 @@ describe("rightDrawer.onMinimize", () => {
     expect(editor.drawCloseFunction).toBeNull();
     expect(editor.isDrawerOpen).toBe(false);
     expect(editor.activeDrawerComponent).toBeNull();
-    expect(editor.showFlowResult).toBe(false);
+    expect(editor.showFlowResult).toBe(true);
   });
 
   it("keeps the drawer, its node component and its save when the save is refused", async () => {
@@ -68,7 +69,7 @@ describe("rightDrawer.onMinimize", () => {
     expect(editor.drawCloseFunction).toBe(save);
   });
 
-  it("closes results without a settings save when no node is open, leaving the code pane", async () => {
+  it("leaves results and code alone when no settings are open", async () => {
     const editor = useEditorStore();
     const save = vi.fn(async () => false);
     editor.setCloseFunction(save);
@@ -78,7 +79,7 @@ describe("rightDrawer.onMinimize", () => {
 
     expect(await nextMinimizedState(false, () => rightDrawer.onMinimize!(ctx))).toBe(true);
     expect(save).not.toHaveBeenCalled();
-    expect(editor.showFlowResult).toBe(false);
+    expect(editor.showFlowResult).toBe(true);
     expect(editor.showCodeGenerator).toBe(true);
   });
 });
@@ -88,8 +89,9 @@ describe("rightDrawer visibility", () => {
     setActivePinia(createPinia());
   });
 
-  it("has only Settings and Results tabs", () => {
-    expect(rightDrawer.tabs.map((t) => t.id)).toEqual(["settings", "results"]);
+  it("keeps Settings independent of the execution dock", () => {
+    expect(rightDrawer.tabs.map((t) => t.id)).toEqual(["settings"]);
+    expect(bottomDock.tabs.map((t) => t.id)).toEqual(["results", "data", "logs"]);
   });
 
   it("stays closed when only the code pane is open", () => {
@@ -99,7 +101,7 @@ describe("rightDrawer visibility", () => {
     expect(rightDrawer.visibleWhen!(ctx)).toBe(false);
 
     editor.showFlowResult = true;
-    expect(rightDrawer.visibleWhen!(ctx)).toBe(true);
+    expect(rightDrawer.visibleWhen!(ctx)).toBe(false);
   });
 });
 
@@ -125,7 +127,11 @@ describe("hideAllPanels", () => {
 describe("bottomDock while a tab is popped out", () => {
   const tab = (id: string) => bottomDock.tabs.find((t) => t.id === id)!;
   const ctx = (previewNodeId: number | null = null, flowId = 4) =>
-    ({ editor: useEditorStore(), drawer: { previewNodeId }, flow: { flowId } }) as unknown as DrawerCtx;
+    ({
+      editor: useEditorStore(),
+      drawer: { previewNodeId },
+      flow: { flowId },
+    }) as unknown as DrawerCtx;
 
   beforeEach(() => {
     setActivePinia(createPinia());
@@ -145,11 +151,9 @@ describe("bottomDock while a tab is popped out", () => {
     const editor = useEditorStore();
     editor.isShowingLogViewer = true;
     expect(bottomDock.visibleWhen!(ctx())).toBe(true);
-    expect(tab("logs").focusWhen!(ctx())).toBe(true);
     editor.markPoppedOut("logs", 4);
     expect(bottomDock.visibleWhen!(ctx())).toBe(false);
     expect(tab("logs").visibleWhen(ctx())).toBe(false);
-    expect(tab("logs").focusWhen!(ctx())).toBe(false);
     expect(tab("data").visibleWhen(ctx())).toBe(true);
   });
 
@@ -158,5 +162,39 @@ describe("bottomDock while a tab is popped out", () => {
     expect(tab("logs").popout?.kind).toBe("logs");
     expect(tab("data").popout!.enabled!(ctx())).toBe(true);
     expect(tab("logs").popout!.enabled!(ctx(null, -1))).toBe(false);
+  });
+});
+
+describe("bottomDock.onMinimize", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("closes the dock for this run and resets it to Results with the plain log", async () => {
+    const editor = useEditorStore();
+    editor.showFlowResult = true;
+    editor.isShowingLogViewer = true;
+    const drawer = {
+      previewNodeId: 3 as number | null,
+      previewFromFailure: 2 as number | undefined,
+      logTarget: { flowId: 1, nodeId: 2 } as unknown,
+      activeTab: { bottomDock: "data" } as Record<string, string>,
+      clearPreview() {
+        this.previewNodeId = null;
+        this.previewFromFailure = undefined;
+      },
+      setActiveTab(id: string, tab: string) {
+        this.activeTab[id] = tab;
+      },
+    };
+    const ctx = { editor, drawer, flow: { flowId: 1 } } as unknown as DrawerCtx;
+
+    expect(await nextMinimizedState(false, () => bottomDock.onMinimize!(ctx))).toBe(true);
+    expect(bottomDock.visibleWhen!(ctx)).toBe(false);
+    expect(editor.hideLogViewerForThisRun).toBe(true);
+    expect(drawer.previewNodeId).toBeNull();
+    expect(drawer.previewFromFailure).toBeUndefined();
+    expect(drawer.logTarget).toBeNull();
+    expect(drawer.activeTab.bottomDock).toBe("results");
   });
 });

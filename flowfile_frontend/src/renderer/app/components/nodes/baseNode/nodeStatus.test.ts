@@ -103,17 +103,59 @@ describe("deriveNodeStatus", () => {
 describe("nodeStatusTooltip", () => {
   it("explains the skipped state", () => {
     expect(nodeStatusTooltip({ statusIndicator: "skipped", hasRun: false })).toBe(
-      "Skipped — gated off this run",
+      "Skipped: a gate was closed",
     );
   });
 
-  it("keeps the existing copy for the other states", () => {
-    expect(nodeStatusTooltip({ statusIndicator: "success", hasRun: true })).toBe(
-      "Operation successful",
+  it("uses the run results' words for the plain states", () => {
+    expect(nodeStatusTooltip({ statusIndicator: "success", hasRun: true })).toBe("Succeeded");
+    expect(nodeStatusTooltip({ statusIndicator: "running", hasRun: false })).toBe("Running…");
+    expect(nodeStatusTooltip(undefined)).toBe("Not run yet");
+    expect(nodeStatusTooltip({ statusIndicator: "unknown", success: true, hasRun: false })).toBe(
+      "Not run yet",
     );
-    expect(nodeStatusTooltip({ statusIndicator: "failure", error: "boom", hasRun: true })).toBe(
-      "Operation failed: \nboom",
+  });
+
+  it("shows the diagnosis of a failure and where to look", () => {
+    const status = deriveNodeStatus(
+      makeResult({
+        success: false,
+        error: 'ColumnNotFoundError: unable to find column "salry"; valid columns: ["salary"]',
+      }),
+      validation(),
     );
-    expect(nodeStatusTooltip(undefined)).toBe("Status unknown");
+    expect(nodeStatusTooltip(status)).toBe(
+      "Failed: Column “salry” is missing from the input.\nClick to see why.",
+    );
+  });
+
+  it("keeps typed compute errors in plain words", () => {
+    const status = deriveNodeStatus(
+      makeResult({ success: false, error: "connect refused", compute_error: "ComputeUnavailable" }),
+      validation(),
+    );
+    expect(status?.compute_error).toBe("ComputeUnavailable");
+    expect(nodeStatusTooltip(status)).toBe(
+      "Failed: Flowfile couldn't reach the worker that runs this flow. Check that it's running.\nClick to see why.",
+    );
+  });
+
+  it("never shows an empty failure", () => {
+    expect(nodeStatusTooltip({ statusIndicator: "failure", hasRun: true })).toContain(
+      "This node failed without saying why.",
+    );
+  });
+
+  it("tells a stale failure and a settings warning apart", () => {
+    const stale = deriveNodeStatus(
+      makeResult({ success: false, error: "boom" }),
+      validation({ validationTime: 2000 }),
+    );
+    expect(nodeStatusTooltip(stale)).toBe(
+      "Settings changed since this node failed. Run again to check.",
+    );
+    expect(
+      nodeStatusTooltip({ statusIndicator: "warning", error: "Missing column", hasRun: false }),
+    ).toBe("Settings to check: Missing column");
   });
 });
