@@ -133,6 +133,9 @@ def _catalog_reader_source_fingerprint(
             entries.append({"name": name, "virtual": sub_entries})
         return json.dumps(entries, sort_keys=True), False
 
+    # a remote catalog's table has no row here, and this catalog's table of the same name is another table
+    if settings.source != "local":
+        return None, True
     info = _resolve_catalog_table_info(settings)
     if not info.authorized:
         return None, True

@@ -121,6 +121,29 @@ def test_a_column_kept_from_ai_in_a_hub_table_reaches_no_prompt(api, hub, monkey
     task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)], send_values=True)
 
     assert task["outcome"] == "answer" and task["table"]["rows"] == [[sum(e2e.ORDERS["amount"])]], task
+def test_code_that_needs_a_hub_tables_columns_when_it_is_built_is_built(api, hub, monkeypatch):
+    largest = '```python\nanswer = orders.sort(["amount"], descending=[True]).head(1).select(["id", "amount"])\n```'
+    recorder = fake_litellm(monkeypatch, [largest, largest])
+    top = max(zip(e2e.ORDERS["amount"], e2e.ORDERS["id"], strict=True))
+
+    task = _ask(api, question="Which order is the largest?", table_ids=[compute._orders_id(hub)])
+
+    assert (task["status"], task["outcome"]) == ("done", "answer"), task
+    assert task["table"]["rows"] == [[top[1], top[0]]] and len(recorder.calls) == 1, "no repair round"
+
+
+def test_what_goes_back_to_the_model_after_a_failed_build_names_no_kept_column_of_a_hub_table(api, hub, monkeypatch):
+    compute._kept_country(hub)
+    wrong = '```python\nanswer = orders.sort(["nope"], descending=[True]).head(1)\n```'
+    recorder = fake_litellm(monkeypatch, [wrong, TOTAL])
+
+    task = _ask(api, question="What do the amounts add up to?", table_ids=[compute._orders_id(hub)])
+
+    assert task["outcome"] == "answer" and len(recorder.calls) == 2, task
+    sent_back = recorder.calls[1][-1]["content"]
+    assert "amount" in sent_back and "country" not in sent_back, "the columns that may go, and no other"
+
+
     assert task["sent"]["sources"][0]["columns_kept_back"] == 1
     said = recorder.first_prompt()
     assert "amount" in said and str(e2e.ORDERS["amount"][0]) in said, "the columns that may go went, with values"

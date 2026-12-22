@@ -213,8 +213,8 @@ def read_catalog_table(
         namespace_id: Legacy. Raw namespace id; mutually exclusive with ``schema``.
         namespace_full_name: Portable ``"catalog.schema"`` name, resolved at run time.
             Survives recreation of the catalog on another machine, unlike ``namespace_id``.
-        source: The catalog that keeps the table: ``"local"`` (the default) is this Flowfile's own, any other
-            name a remote catalog this Flowfile is connected to. A remote table is named by ``table_name`` and
+        source: The catalog that keeps the table: ``"local"`` (the default) is this Flowfile's own, ``"hub"``
+            the remote catalog this Flowfile is connected to. A remote table is named by ``table_name`` and
             ``namespace_full_name`` and read as it is now or by its changes: no version and no history view.
             Its storage keys are handed out per run, so it gives rows when a flow built from this code runs
             (a notebook's cells, a flow built from code); read directly, outside a run, it fails with that
