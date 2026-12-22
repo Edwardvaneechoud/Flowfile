@@ -905,9 +905,10 @@ class SemanticModelService:
 
     def known_values(self, columns: list[tuple[str, str]], cap: int = 50) -> dict[tuple[str, str], list[str]]:
         """The distinct values of ``(table key, column)`` pairs, read with **one** SQL statement through the catalog
-        SQL path. Each column is cut at ``cap`` + 1 values of its own, so a long one takes no room from the others, and
-        one with more than ``cap`` is left out (it is not a category). Any failure answers ``{}``: the caller carries
-        on without them.
+        SQL path. Each column is cut at ``cap`` + 3 values of its own, so a long one takes no room from the others, and
+        one with more than ``cap`` is left out (it is not a category). The cut leaves room for a NULL and an empty
+        string, which are no values and are dropped after it, beside the one value too many. Any failure answers
+        ``{}``: the caller carries on without them.
         """
         from glosslayer.dialect import literal, quote
 
@@ -916,11 +917,11 @@ class SemanticModelService:
             return {}
         parts = [
             f"SELECT k, v FROM (SELECT DISTINCT {literal(str(i))} AS k, CAST({quote(col)} AS VARCHAR) AS v"
-            f" FROM {quote(table)} LIMIT {cap + 1}) AS t{i}"
+            f" FROM {quote(table)} LIMIT {cap + 3}) AS t{i}"
             for i, (table, col) in enumerate(pairs)
         ]
         try:
-            result = self._sql(" UNION ALL ".join(parts), max_rows=(cap + 1) * len(pairs))
+            result = self._sql(" UNION ALL ".join(parts), max_rows=(cap + 3) * len(pairs))
         except Exception:  # noqa: BLE001
             logger.warning("semantic known values could not be read", exc_info=True)
             return {}

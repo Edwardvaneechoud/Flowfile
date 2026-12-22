@@ -230,6 +230,8 @@ def test_a_long_text_column_takes_no_room_from_a_group_by_columns_known_values(
         "reference": [f"REF-{i:07d}" for i in range(600)],
         "city": [f"City {i % 70}" for i in range(600)],
         "kind": [kinds[i % 3] for i in range(600)],
+        "region": [None, "", *(f"Region {i % 51}" for i in range(2, 600))],
+        "zone": [None, *(f"Zone {i % 50}" for i in range(1, 600))],
     }
     table = add_table(world, world.sales_id, "events", pl.DataFrame(events), 1)
     say(f"field:{world.catalog}.sales.events/kind", "role", "category")
@@ -242,6 +244,11 @@ def test_a_long_text_column_takes_no_room_from_a_group_by_columns_known_values(
     body = client.post("/ai/semantic/ask", json=asked).json()
     assert body["query"]["filters"][0]["value"] == "a" and body["result"]["rows"] == [[200]], body
     assert not body["partial"]
+
+    key = f"{world.catalog}.sales.events"
+    with get_db_context() as db:
+        known = SemanticModelService(db, SimpleNamespace(id=1), None).known_values([(key, "region"), (key, "zone")])
+    assert (key, "region") not in known and known[(key, "zone")] == sorted({f"Zone {i}" for i in range(50)}), known
 
 
 def test_an_ai_source_and_its_label_name_the_provider_once() -> None:
