@@ -204,7 +204,7 @@ class _Reader:
         ids = sorted({t for t in table_ids if t is not None and t > 0})
         if not ids:
             return _Kept()
-        withheld = withheld_for(self.db, ids)
+        withheld = withheld_for(self.db, ids, self.user_id)
         names: set[str] = set()
         complete = True
         for table_id in ids:
@@ -274,7 +274,7 @@ def _every(seconds: int) -> str:
 def _table(r: _Reader, table_id: int) -> _Item | None:
     table = r.service.get_table(table_id, r.user_id)
     name = table.qualified_name or table.full_table_name or table.name
-    withheld = withheld_for(r.db, [table.id])
+    withheld = withheld_for(r.db, [table.id], r.user_id)
     if withheld.whole_table(table.id):
         return _Item(f"Table {name}: {KEPT_BACK}.", _source(name, "table", 0, len(table.schema_columns)))
     kept = _Kept(frozenset(withheld.columns.get(table.id, ())))
@@ -318,7 +318,7 @@ def _namespace(r: _Reader, namespace_id: int) -> _Item | None:
         children = []
         tables = r.service.list_tables(namespace_id=namespace_id, user_id=r.user_id)
         lines = [f"Schema {path}"]
-    withheld = withheld_for(r.db, [t.id for t in tables])
+    withheld = withheld_for(r.db, [t.id for t in tables], r.user_id)
     kept = r.kept(r.table_ids_under(namespace_id))
     if description := _description(namespace.description, kept):
         lines.append(f"Description: {description}")
@@ -335,7 +335,7 @@ def _named(r: _Reader, table_ids: Iterable[int | None]) -> str:
     many are not theirs to read; ``none recorded`` when there are none."""
     ids = [i for i in dict.fromkeys(table_ids) if i is not None]
     tables = [t for t in (r.table(i) for i in ids) if t is not None]
-    withheld = withheld_for(r.db, [t.id for t in tables])
+    withheld = withheld_for(r.db, [t.id for t in tables], r.user_id)
     parts = [
         (t.qualified_name or t.name) + (f" ({KEPT_BACK})" if withheld.whole_table(t.id) else "")
         for t in tables[:MAX_LISTED]
@@ -481,7 +481,7 @@ def _dashboard(r: _Reader, dashboard_id: int) -> _Item | None:
     charts, refused = dashboard_tiles(r.service, dashboard, r.user_id)
     tables = {i: r.table(i) for i in {c.table_id for c in charts if c.table_id is not None}}
     kept = r.kept(r.dashboard_tables(dashboard.layout))
-    withheld = withheld_for(r.db, [i for i, t in tables.items() if t is not None])
+    withheld = withheld_for(r.db, [i for i, t in tables.items() if t is not None], r.user_id)
     name = _name(dashboard.name, kept)
     lines = [f'Dashboard "{name}"']
     if description := _description(dashboard.description, kept):

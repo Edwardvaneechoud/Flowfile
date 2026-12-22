@@ -296,3 +296,44 @@ def test_the_facts_carry_the_semantic_types_a_column_takes_its_level_from(world:
     said = {(a["subject"], a["attribute"]): a["value"] for a in answered.json()["assertions"]}
     assert said[("type:crm::email_address", "confidentiality")] == "restricted"
     assert said[(world.field("customers", "email"), "semantic_type")] == "crm::email_address"
+
+
+@pytest.mark.parametrize("stated_by", ["rules", "ai:test/model"])
+def test_facts_stated_by_rules_or_an_ai_wait_for_review_even_solo(world: World, client, stated_by) -> None:
+    own = _propose(client, world.sales_id, {**_field(world, "region", "description"), "value": "Where it ships."})
+    body = {"proposals": [{**_field(world, "amount", "description"), "value": "What it cost."}], "stated_by": stated_by}
+    stated = client.post(f"{_base(world.sales_id)}/proposals", json={**body, "comment": "Seen in the data."})
+
+    assert own.json()[0]["status"] == "accepted", "a person's own words are accepted solo"
+    assert stated.status_code == 200, stated.text
+    [fact] = stated.json()
+    source = "inferred:flowfile-rules" if stated_by == "rules" else stated_by
+    assert (fact["status"], fact["source"], fact["rationale"]) == ("proposed", source, "Seen in the data.")
+    assert fact["created_by"] != source
+
+
+def test_stated_by_is_only_rules_or_an_ai(world: World, client) -> None:
+    body = {"proposals": [_field(world, "amount", "description")], "stated_by": "human:1"}
+
+    assert client.post(f"{_base(world.sales_id)}/proposals", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("namespace", ["catalog_id", "sales_id"])
+def test_a_type_namespaced_by_the_answered_path_is_in_its_facts_once_and_they_load(world: World, client, namespace):
+    """A type namespaced by the catalog (or the schema) lies under the path answered and is one of every type too: the
+    facts hold it once, so a ledger in memory loads them."""
+    from glosslayer import Gloss
+    from glosslayer.model import Assertion
+    from glosslayer.store.sql import SQLStore
+
+    say(f"type:{world.catalog}::place", "confidentiality", "restricted")
+    say(f"type:{world.catalog}.sales::code", "confidentiality", "confidential")
+
+    answered = client.get(f"{_base(getattr(world, namespace))}/facts")
+
+    assert answered.status_code == 200, answered.text
+    facts = answered.json()["assertions"]
+    ids = [a["id"] for a in facts]
+    assert len(ids) == len(set(ids))
+    assert {f"type:{world.catalog}::place", f"type:{world.catalog}.sales::code"} <= {a["subject"] for a in facts}
+    Gloss(SQLStore("sqlite://")).store.reset_projection(Assertion.from_dict(a) for a in facts)

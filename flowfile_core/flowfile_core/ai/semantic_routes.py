@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from flowfile_core.ai.call import AiNotSetUp, resolve
@@ -49,14 +49,6 @@ async def _with_service(user: Any, work: Callable[[Any], Any], namespace_id: int
     from flowfile_core.ai.semantic_ask_service import on_service
 
     return await asyncio.to_thread(on_service, user, work, namespace_id)
-
-
-def _here_only(namespace_id: int) -> None:
-    """Draft and Suggest store what they find, which a remote catalog's schema does not take from here yet: 422."""
-    from flowfile_core.catalog.semantic import remote
-
-    if remote.is_remote_schema(namespace_id):
-        raise HTTPException(status_code=422, detail=remote.NOT_FOR_A_REMOTE_SCHEMA)
 
 
 async def _or_conflict(work: Coroutine[Any, Any, Any]) -> Any:
@@ -137,8 +129,6 @@ async def _draft(body: s.SemanticDraftIn, user: Any) -> s.SemanticDraftOut:
         provider = resolve_semantic_provider(service.db, user.id, body.provider, body.model)
         service.namespace(body.namespace_id, writable=True)
         return provider
-
-    _here_only(body.namespace_id)
 
     def prepare(service: Any) -> Any:
         sugg, model_tables, problem = service.suggest_candidates(body.namespace_id, body.table_ids)
@@ -361,7 +351,6 @@ async def _suggest(body: s.SemanticSuggestRequestIn, user: Any) -> s.SemanticSug
         service.namespace(body.namespace_id, writable=True)
         return provider, Context.read(service, body.namespace_id)
 
-    _here_only(body.namespace_id)
     provider, ctx = await _with_service(user, prepare, body.namespace_id)
     label = _model_label(provider)
     out = s.SemanticSuggestRequestOut(

@@ -21,7 +21,7 @@ from flowfile_core.schemas import semantic_schema as s
 
 _COMPUTED_HERE = ("/query", "/query/save-as-flow", "/joins/check", "/suggest", "/data-rules/run", "/activity")
 """The routes that compute or read this process's own state: never sent to a remote catalog, which computes nothing."""
-_NOT_YET = ("/query/save-as-flow", "/suggest", "/data-rules/run")
+_NOT_YET = ("/query/save-as-flow", "/data-rules/run")
 """Of those, the ones not done here for a remote schema yet: they answer ``NOT_FOR_A_REMOTE_SCHEMA``."""
 
 
@@ -96,8 +96,9 @@ def update_semantic_model(namespace_id: int, body: s.SemanticModelUpdate, servic
 @router.post(f"{_BASE}/proposals", response_model=list[s.FactOut])
 @handle_catalog_exceptions()
 def propose_semantic_facts(namespace_id: int, body: s.ProposalsIn, service: Service):
-    """Store proposals after checking them against the catalog; answers the stored facts with their status."""
-    return service.propose(namespace_id, body.proposals)
+    """Store proposals after checking them against the catalog; answers the stored facts with their status. Those
+    ``stated_by`` rules or an AI wait for review whoever sends them."""
+    return service.propose(namespace_id, body.proposals, stated_by=body.stated_by, comment=body.comment)
 
 
 @router.post(f"{_BASE}/joins/check", response_model=list[s.JoinCheckOut])

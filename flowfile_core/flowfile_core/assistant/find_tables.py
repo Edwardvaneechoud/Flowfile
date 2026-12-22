@@ -103,7 +103,7 @@ def menu_for(
     with get_db_context() as db:
         limit = LOCAL_MAX_TABLES if local else MAX_TABLES
         found = candidate_tables(db, user, question, limit=limit, near=near, earlier=earlier)
-        withheld = read_withheld(db, [t.id for t in found.tables])
+        withheld = read_withheld(db, [t.id for t in found.tables], getattr(user, "id", None))
         width = LOCAL_MAX_COLUMNS if local else MAX_COLUMNS
         offered = _offered(db, user, found.tables, width, found.near_ids, withheld)
     kept = list(dict.fromkeys(n for t in found.tables for n in withheld.names(t.id, [c for c, _ in t.columns])))

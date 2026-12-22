@@ -210,7 +210,13 @@ ProposalIn = Annotated[
 
 
 class ProposalsIn(BaseModel):
+    """``stated_by`` says who stated the facts when the person sending them did not: ``rules`` or
+    ``ai:<provider>/<model>``. It only lowers trust: such facts wait for review whoever sends them, and keep it as
+    their source. ``comment`` goes into each fact's rationale."""
+
     proposals: list[ProposalIn]
+    stated_by: str | None = Field(default=None, pattern=r"^(rules|ai:\S+)$", max_length=200)
+    comment: str | None = Field(default=None, max_length=1000)
 
 
 class ReviewAction(BaseModel):
@@ -239,7 +245,8 @@ class ReviewResultOut(BaseModel):
 class ReviewItemOut(FactOut):
     """One entry of the review queue. A join or a metric is one entry for its whole group: ``group_facts`` holds
     all of its open facts, this entry's own fields are the first of them. ``source_name`` is the name of the person who
-    stated it, when the source is one this catalog knows."""
+    stated it, when the source is one this catalog knows; ``created_by_name`` likewise the person who sent it, which
+    differs from the source when they sent the words of rules or an AI (``ProposalsIn.stated_by``)."""
 
     subject: str
     subject_kind: Literal["model", "dataset", "field", "relationship", "metric", "type"]
@@ -248,6 +255,7 @@ class ReviewItemOut(FactOut):
     table_id: int | None = Field(None, validation_alias=AliasChoices("table_id", "table_uid"))
     column: str | None = None
     source_name: str | None = None
+    created_by_name: str | None = None
     group_facts: list[FactOut] = Field(default_factory=list)
 
 
@@ -310,7 +318,8 @@ class DataRulesRunOut(BaseModel):
 
 
 class SemanticEventOut(BaseModel):
-    """One event of a subject's history; ``actor_name`` is the actor's name when they are a person of this catalog."""
+    """One event of a subject's history; ``actor_name`` is the actor's name when they are a person of this catalog,
+    ``stated_by`` the source of a proposal the actor sent but did not state (rules, an AI)."""
 
     seq: int | None = None
     id: str
@@ -321,6 +330,7 @@ class SemanticEventOut(BaseModel):
     actor: str
     actor_name: str | None = None
     via: str | None = None
+    stated_by: str | None = None
     comment: str | None = None
     value: Any = None
 

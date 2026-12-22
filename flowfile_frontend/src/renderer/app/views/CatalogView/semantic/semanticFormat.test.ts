@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { shortDtype, tableOutsideSchema } from "./semanticFormat";
+import { shortDtype, statedBy, tableOutsideSchema } from "./semanticFormat";
+
+describe("statedBy", () => {
+  it("names rules and an AI with its model", () => {
+    expect(statedBy("inferred:flowfile-rules")).toBe("Rules");
+    expect(statedBy("ai:openai/gpt-x")).toBe("AI openai/gpt-x");
+  });
+});
 
 describe("tableOutsideSchema", () => {
   it("names the first table of another schema", () => {

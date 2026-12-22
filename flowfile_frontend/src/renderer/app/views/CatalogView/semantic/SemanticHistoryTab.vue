@@ -26,6 +26,9 @@
             <strong>{{ EVENT_LABELS[event.type] ?? event.type }}</strong>
             <span v-if="event.attribute" class="attr">{{ attributeLabel(event.attribute) }}</span>
             <span class="actor">by {{ event.actor_name ?? event.actor }}</span>
+            <span v-if="event.stated_by" class="actor"
+              >· stated by {{ statedBy(event.stated_by) }}</span
+            >
             <time class="when">{{ new Date(event.ts).toLocaleString() }}</time>
           </div>
           <p v-if="event.value !== null && event.value !== undefined" class="event-value">
@@ -42,7 +45,7 @@
 import { computed, ref } from "vue";
 import { SemanticModelApi } from "../../../api/semanticModel.api";
 import { errorText, type SemanticEvent, type SemanticModel } from "../../../types/semantic.types";
-import { attributeLabel, displayValue } from "./semanticFormat";
+import { attributeLabel, displayValue, statedBy } from "./semanticFormat";
 
 const props = defineProps<{ model: SemanticModel }>();
 const subject = ref("");

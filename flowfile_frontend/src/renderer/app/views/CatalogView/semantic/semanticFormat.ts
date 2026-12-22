@@ -118,6 +118,13 @@ export const valueText = (value: unknown): string => {
 
 export const factText = (fact: SemanticFact | undefined): string => valueText(fact?.value);
 
+/** Who stated a proposal a person sent: "Rules", or "AI" with its provider and model. */
+export const statedBy = (source: string): string => {
+  const [kind, rest] = [source.split(":", 1)[0], source.slice(source.indexOf(":") + 1)];
+  if (kind === "inferred") return SOURCES.inferred.label;
+  return kind === "ai" ? `${SOURCES.ai.label} ${rest}` : source;
+};
+
 /** One sentence on who stated a fact that is waiting for review, for a tooltip. */
 export const sourceHint = (fact: SemanticFact): string => {
   const parts = [`Proposed by ${SOURCES[fact.source_kind].label.toLowerCase()}`];

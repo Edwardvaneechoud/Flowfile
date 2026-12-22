@@ -57,10 +57,20 @@ def _ledger_facts(table: str, stated: list | None = None) -> list[dict]:
     return [a.to_dict() for a in solo.store.find(Query())]
 
 
+def _waiting(stated_by: str | None) -> dict:
+    """A fact the hub holds for review, as ``FactOut`` answers it."""
+    source = {"rules": "inferred:flowfile-rules", None: "human:7"}.get(stated_by, stated_by)
+    return {
+        "id": uuid.uuid4().hex, "attribute": "description", "status": "proposed", "source": source,
+        "source_kind": source.split(":", 1)[0], "created_by": "human:7", "updated_at": "2026-01-01T00:00:00Z",
+    }  # fmt: skip
+
+
 class SemanticHub(FakeHubWithCatalog):
     """The catalog fake plus the hub's semantic routes: ``facts`` per hub namespace id, ``facts_of`` an account's own
     answer in their place; every semantic request is kept in ``semantic_calls`` as ``(method, path)``. A write (any
-    other method) calls ``during_write``, then puts ``after_write`` into ``facts``, and answers ``[]``."""
+    other method) calls ``during_write``, then puts ``after_write`` into ``facts``, and answers ``[]``; the body of
+    each ``…/proposals`` is kept in ``proposed`` and answered with one fact waiting for review per proposal."""
 
     def __init__(self, accounts: dict[str, str] | None = None):
         super().__init__()
@@ -70,6 +80,7 @@ class SemanticHub(FakeHubWithCatalog):
         self.semantic_calls: list[tuple[str, str]] = []
         self.during_write = lambda: None
         self.after_write: dict[int, dict] = {}
+        self.proposed: list[dict] = []
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -82,6 +93,10 @@ class SemanticHub(FakeHubWithCatalog):
         if request.method != "GET":
             self.during_write()
             self.facts.update(self.after_write)
+            if path.endswith("/proposals"):
+                body = json.loads(request.content)
+                self.proposed.append(body)
+                return httpx.Response(200, json=[_waiting(body["stated_by"]) for _ in body["proposals"]])
             return httpx.Response(200, json=[])
         namespace_id = int(path.split("/")[3])
         facts = self.facts_of.get(account, self.facts)
@@ -240,21 +255,22 @@ def _orders_id(hub: SemanticHub) -> int:
 
 def _kept_country(hub: SemanticHub) -> None:
     """``country`` of orders at Restricted with words of its own, ``id`` described as a control."""
+    _state(hub, _kept_facts(hub))
+
+
+def _kept_facts(hub: SemanticHub) -> list:
     from glosslayer.ledger import Proposal
 
     field = f"field:{hub.root['name']}.sales.orders/"
-    _state(
-        hub,
-        [
-            Proposal(f"{field}country", "confidentiality", "restricted"),
-            Proposal(f"{field}country", "description", "SECRETDESC where it ships"),
-            Proposal(f"{field}country", "synonyms", ["SECRETSYNcountry"]),
-            Proposal(f"{field}country", "label", "SECRETLABELcountry"),
-            Proposal(f"{field}country", "role", "category"),
-            Proposal(f"{field}id", "synonyms", ["PUBLICSYNid"]),
-            Proposal(f"{field}id", "role", "category"),
-        ],
-    )
+    return [
+        Proposal(f"{field}country", "confidentiality", "restricted"),
+        Proposal(f"{field}country", "description", "SECRETDESC where it ships"),
+        Proposal(f"{field}country", "synonyms", ["SECRETSYNcountry"]),
+        Proposal(f"{field}country", "label", "SECRETLABELcountry"),
+        Proposal(f"{field}country", "role", "category"),
+        Proposal(f"{field}id", "synonyms", ["PUBLICSYNid"]),
+        Proposal(f"{field}id", "role", "category"),
+    ]
 
 
 def test_a_join_of_a_hub_schema_is_measured_here(api, hub):
@@ -510,3 +526,102 @@ def test_a_remote_catalog_that_tells_no_connection_keeps_no_ledger(api, hub, mon
     assert first.json()["rows"] == second.json()["rows"] == [[5]]
     assert found.unreadable == frozenset() and not found.whole_table(orders)
     assert _facts_read(hub) == 3, "a ledger loaded without a connection is used once"
+
+
+def _nothing_stored_here(hub: SemanticHub) -> None:
+    from glosslayer.store.base import Query
+
+    from flowfile_core.catalog.semantic import host
+
+    assert host.host().gloss.store.find(Query(namespace=hub.root["name"])) == []
+    assert not [key for key in remote._ledgers if key[0] == 1], "the ledger in memory is forgotten after a write"
+
+
+def test_suggest_on_a_hub_schema_sends_its_proposals_to_the_hub_stated_by_rules(api, hub):
+    answered = api.post(f"{_model(hub)}/suggest")
+
+    assert answered.status_code == 200, answered.text
+    added, skipped = answered.json()["added"], answered.json()["skipped"]
+    assert answered.json()["stats_available"] and added["roles"], answered.json()
+    assert skipped["metrics"] == 1, "the hub's revenue, waiting for review, is not proposed again"
+    sent = [p for body in hub.proposed for p in body["proposals"]]
+    assert {body["stated_by"] for body in hub.proposed} == {"rules"}
+    assert len(hub.proposed) == added["roles"] + added["metrics"] + added["joins"], "one proposal per candidate"
+    orders = -_orders_id(hub)
+    assert {(p["kind"], p["table_id"], p["attribute"]) for p in sent} == {("field", orders, "role")}
+    assert all(body["comment"] for body in hub.proposed), "each keeps its evidence"
+    _nothing_stored_here(hub)
+
+
+def _draft_answer(messages) -> dict:
+    columns = [line[2:].split(" (", 1)[0] for line in messages[-1].content.splitlines() if line.startswith("- ")]
+    return {"table": "One row is one order.", "columns": {c: f"About {c}." for c in columns}, "metrics": {}}
+
+
+def test_draft_on_a_hub_schema_sends_the_ais_words_to_the_hub_and_keeps_back_what_its_facts_keep(
+    api, hub, ai_on, monkeypatch
+):
+    _kept_country(hub)
+    provider = RecordingProvider(_draft_answer)
+    monkeypatch.setattr(semantic_routes, "resolve_semantic_provider", lambda *_a, **_k: provider)
+
+    answered = api.post("/ai/semantic/draft", json={"namespace_id": -hub.sales["id"]})
+
+    assert answered.status_code == 200, answered.text
+    [outcome] = answered.json()["table_outcomes"]
+    assert outcome["ok"] and outcome["withheld_columns"] == ["country"], outcome
+    worded = [body for body in hub.proposed if body["stated_by"] == "ai:fake/fake-model"]
+    described = {(p["kind"], p.get("column"), p["value"]) for body in worded for p in body["proposals"]}
+    assert ("table", None, "One row is one order.") in described and ("field", "id", "About id.") in described
+    assert not any(p.get("column") == "country" for body in worded for p in body["proposals"])
+    assert {body["stated_by"] for body in hub.proposed} <= {"rules", "ai:fake/fake-model"}
+    for word in SECRET_WORDS:
+        assert word not in provider.sent
+    _nothing_stored_here(hub)
+
+
+def test_an_ai_suggestion_on_a_hub_schema_is_sent_to_the_hub_as_a_typed_proposal(api, hub, ai_on, monkeypatch):
+    metric = {"kind": "metric", "table": "orders", "name": "average_amount", "expression": "AVG(amount)"}
+    provider = RecordingProvider(lambda _m: {"suggestions": [metric]})
+    monkeypatch.setattr(semantic_routes, "resolve_semantic_provider", lambda *_a, **_k: provider)
+
+    answered = api.post("/ai/semantic/suggest", json={"namespace_id": -hub.sales["id"], "request": "an average"})
+
+    assert answered.status_code == 200, answered.text
+    [proposed] = answered.json()["proposed"]
+    assert proposed["kind"] == "metric" and proposed["fact_ids"], answered.json()
+    [body] = hub.proposed
+    assert body["stated_by"] == "ai:fake/fake-model" and body["comment"].startswith("Suggested by AI.")
+    [sent] = body["proposals"]
+    assert (sent["kind"], sent["table_id"], sent["name"], sent["expression"]) == (
+        "metric", -_orders_id(hub), "average_amount", "AVG(amount)"
+    )  # fmt: skip
+    _nothing_stored_here(hub)
+
+
+def test_the_assistants_words_on_a_hub_table_are_its_facts_without_its_kept_back_column(hub):
+    """The assistant's lines for a table asked about (``ask._semantic_facts``) read a hub table's model from its facts:
+    its approved description, a column's other names and its approved metric go, the kept-back column and its words
+    do not. Its ask takes no hub table yet (``AskIn.table_ids`` are this install's), so the lines are read here."""
+    from types import SimpleNamespace
+
+    from glosslayer.ledger import Proposal
+
+    from flowfile_core.assistant import ask
+
+    table = f"dataset:{hub.root['name']}.sales.orders"
+    hub.facts.update(hub.answers([*_kept_facts(hub), Proposal(table, "description", "PUBLICDESC one row per order")]))
+    orders = _orders_id(hub)
+    columns = [(c, str(t)) for c, t in pl.DataFrame(e2e.ORDERS).schema.items()]
+    found = ask.TableSource(orders, "orders", table.split(":", 1)[1], -hub.sales["id"], columns)
+    source = ask._Source(var="orders", line="", shown={}, table=found)
+    user = SimpleNamespace(id=1, is_admin=True)
+
+    ask._list_columns(source, pl.DataFrame(e2e.ORDERS), ask.withheld_columns([orders], user.id), share=False)
+    about = ask._semantic_facts(user, [source])
+
+    said = "\n".join([*source.facts, *about.metrics])
+    assert source.kept == ["country"] and "PUBLICDESC one row per order" in said and "PUBLICSYNid" in said, said
+    assert "order_count" in said
+    for word in [*SECRET_WORDS, "country"]:
+        assert word not in said, f"{word} reached the assistant's words"

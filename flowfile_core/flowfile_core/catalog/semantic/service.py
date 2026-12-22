@@ -362,8 +362,8 @@ class SemanticModelService:
         """The namespace's live facts as the ledger holds them for the caller (statuses, pending, a value withheld from
         them redacted), a schema's with its catalog's joins, every semantic type (whose level a column using one
         takes; read outside the caller's paths, since a type's definition is read by everyone, ``ReadRule.subject``,
-        and a namespaced one such as ``type:crm::email`` lies under no ``catalog.schema``), and none the caller may not
-        read (``may_read``)."""
+        and a namespaced one such as ``type:crm::email`` lies under no ``catalog.schema``), each once (a type namespaced
+        by the path is found twice), and none the caller may not read (``may_read``)."""
         from glosslayer.ids import NS_SEP, Kind
 
         ns, path = self.namespace(namespace_id)
@@ -374,6 +374,7 @@ class SemanticModelService:
                 found += self.view.find(subject_prefix=joins, statuses=LIVE)
             every_path = host.host().embedded.view(user_id=self.user_id, read=None)
             found += every_path.find(kind=Kind.TYPE.value, statuses=LIVE)
+            found = list({a.id: a for a in found}.values())
             readable = {subject: self.may_read(subject) for subject in {a.subject for a in found}}
         return s.SemanticFactsOut(
             namespace_id=ns.id, key=path, assertions=[a.to_dict() for a in found if readable[a.subject]]
@@ -398,13 +399,15 @@ class SemanticModelService:
         proposals: list[Any],
         *,
         ai_source: str | None = None,
+        stated_by: str | None = None,
         comment: str | None = None,
     ) -> list[s.FactOut]:
         """Check every proposal against the catalog, then store them in one ledger call.
 
-        With ``ai_source`` (``ai:<provider>/<model>``) the facts are stated by that actor through a view bound with
-        that ``via``, so glosslayer queues them for review and never lets the AI accept. ``comment`` is added to each
-        fact's rationale (a join keeps its measurement first).
+        ``stated_by`` (``ProposalsIn.stated_by``; ``ai_source`` is the same for an AI) is who stated the facts:
+        ``ai:<provider>/<model>`` through a view bound with that ``via``, ``rules`` as ``RULE_SOURCE``. Their source is
+        then not the person, so glosslayer queues them for review even solo and never lets the AI accept. ``comment``
+        is added to each fact's rationale (a join keeps its measurement first).
 
         A person's blank value for a column or table attribute (an emptied description, "Not set") removes what is
         there instead of storing an empty value. Likewise a person's metric edit that is accepted at once (solo) and
@@ -414,6 +417,9 @@ class SemanticModelService:
         from glosslayer.ledger import Proposal
         from glosslayer.model import is_structural
 
+        stated = stated_by or ai_source
+        source = RULE_SOURCE if stated == "rules" else stated
+        via = stated if stated and stated.startswith("ai:") else None
         scope = self.scope(namespace_id, writable=True)
         existing: dict[str, Any] = {}
         if any(p.kind in ("metric", "metric_synonyms") for p in proposals):
@@ -431,7 +437,7 @@ class SemanticModelService:
                     continue
                 if p.kind == "metric":
                     metric = self._checked_metric(p, scope.model_table(p.table_id), existing, metric_snapshot)
-                    if p.edit and not ai_source:
+                    if p.edit and not stated:
                         metric_edits.add(str(metric.subject))
                     props += metric.proposals()
                     continue
@@ -453,15 +459,15 @@ class SemanticModelService:
                         notes.validate(value)
                 if value is not None and value != []:
                     props.append(Proposal(str(sid), attribute, value, comment=note))
-                elif not ai_source:
+                elif not stated:
                     cleared.append((str(sid), attribute))
             for prop in props:
                 if comment:
                     prop.comment = f"{prop.comment} {comment}" if prop.comment else comment
-                if ai_source:
+                if via:
                     prop.confidence = 0.6
-            view = host.view_for(self.user, self.access, via=ai_source) if ai_source else self.view
-            results = view.propose_many(props, source=ai_source) if props else []
+            view = host.view_for(self.user, self.access, via=via) if via else self.view
+            results = view.propose_many(props, source=source) if props else []
             view.clear(cleared, comment="cleared")
             edited = [r for r in results if r.assertion.subject in metric_edits]
             view.retract_left_out(edited, _METRIC_OPTIONAL, comment="cleared")
@@ -631,9 +637,9 @@ class SemanticModelService:
         with _ledger_errors(self.user_id):
             entries = self.view.review_queue(scope.path, tables=scope.all_tables.values())
         items = [s.ReviewItemOut.model_validate(e) for e in entries if self.may_read(e.subject)]
-        names = self.people(item.source for item in items)
+        names = self.people(who for item in items for who in (item.source, item.created_by))
         for item in items:
-            item.source_name = names.get(item.source)
+            item.source_name, item.created_by_name = names.get(item.source), names.get(item.created_by)
         return items
 
     def review(self, namespace_id: int, action: s.ReviewAction) -> s.ReviewResultOut:
@@ -754,6 +760,7 @@ class SemanticModelService:
                 actor=e.actor,
                 actor_name=names.get(e.actor),
                 via=e.via,
+                stated_by=e.data.get("source") if e.data.get("source") not in (None, e.actor) else None,
                 comment=e.data.get("comment") or e.data.get("reason"),
                 value=e.data.get("value"),
             )
@@ -843,15 +850,19 @@ class SemanticModelService:
             sugg.joins = [j for j in sugg.joins if not self._held_by_hidden_join(subject(j))]
         with _ledger_errors(self.user_id):
             stored = rules.propose(
-                self.view,
+                self._stating(namespace_id, scope),
                 self._build(scope),
                 sugg,
                 source=RULE_SOURCE,
                 owner=lambda a, b: self._join_owner(by_key[a], by_key[b], scope),
                 words={tables[i].key: rules.Words(**w) for i, w in (words or {}).items() if i in tables},
-                worded_by=(host.view_for(self.user, self.access, via=ai_source), ai_source) if ai_source else None,
+                worded_by=(self._stating(namespace_id, scope, ai_source), ai_source) if ai_source else None,
             )
         return s.SuggestOut(namespace_id=namespace_id, added=stored.added, skipped=stored.skipped)
+
+    def _stating(self, namespace_id: int, scope: Scope, via: str | None = None) -> Any:
+        """The view ``glosslayer.rules.propose`` stores suggestions through: the caller's, bound ``via`` an AI."""
+        return host.view_for(self.user, self.access, via=via) if via else self.view
 
     def known_values(self, columns: list[tuple[str, str]], cap: int = 50) -> dict[tuple[str, str], list[str]]:
         """The distinct values of ``(table key, column)`` pairs, read with **one** SQL statement through the catalog

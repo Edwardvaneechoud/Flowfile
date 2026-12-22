@@ -391,7 +391,7 @@ def _offered(
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
     if withheld is None:
-        withheld = read_withheld(db, [t.id for t in tables])
+        withheld = read_withheld(db, [t.id for t in tables], getattr(user, "id", None))
     shown = [t for t in tables if not withheld.whole_table(t.id)]
     kept = {t.id: withheld.names(t.id, [n for n, _ in t.columns]) for t in tables}
     every = list(dict.fromkeys(name for names in kept.values() for name in names))
@@ -728,8 +728,8 @@ def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int
     """The accepted metrics of the listed tables, one ``find`` per schema among them: per table at most ``cap`` as
     ``name: description``, sorted by name, with how many more; the names sent; and how many metrics and descriptions
     were left out for naming a kept-back column. A metric another table's or the namespace's, or one the person may
-    not read, is no listed table's."""
-    from flowfile_core.catalog.semantic import host
+    not read, is no listed table's. A remote catalog's schema is read from its facts (``remote.service_for``)."""
+    from flowfile_core.catalog.semantic import host, remote
     from flowfile_core.catalog.semantic.service import ACCEPTED, SemanticModelService
     from flowfile_core.database.models import CatalogNamespace
 
@@ -737,25 +737,28 @@ def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int
     keys = {o.table.qualified_name: o.table.id for o in offered if o.table.qualified_name}
     if not keys:
         return out
-    service = SemanticModelService(reader.db, reader.user, reader.access)
+    local = SemanticModelService(reader.db, reader.user, reader.access)
     found: dict[str, dict[str, Any]] = {}
+    readers: dict[str, Any] = {}
     for namespace_id in sorted({o.table.namespace_id for o in offered if o.table.namespace_id is not None}):
-        namespace = reader.db.get(CatalogNamespace, namespace_id)
-        if namespace is None:
-            continue
         try:
-            rows = service.view.find(
-                namespace=host.namespace_path(namespace, reader.db),
-                kind="metric",
-                statuses=[ACCEPTED],
-                attributes=_METRIC_PARTS,
-            )
+            if remote.is_remote_schema(namespace_id):
+                service = remote.service_for(reader.db, reader.user, namespace_id)
+                _ns, path = service.namespace(namespace_id)
+            else:
+                service, namespace = local, reader.db.get(CatalogNamespace, namespace_id)
+                if namespace is None:
+                    continue
+                path = host.namespace_path(namespace, reader.db)
+            with service.reading():
+                rows = service.view.find(namespace=path, kind="metric", statuses=[ACCEPTED], attributes=_METRIC_PARTS)
         except Exception:  # noqa: BLE001
             logger.warning("the metrics of namespace %s were not read", namespace_id, exc_info=True)
             continue
         for fact in rows:
             if not getattr(fact, "redacted", False):
                 found.setdefault(fact.subject, {})[fact.attribute] = fact.value
+                readers[fact.subject] = service
     if not found:
         return out
     from glosslayer.ids import SubjectId
@@ -764,7 +767,7 @@ def _listed_metrics(reader: _Reader, offered: list[Offered], kept: Any, cap: int
     for subject, parts in found.items():
         sid = SubjectId.parse(subject)
         table_id = keys.get(sid.dataset or "")
-        if table_id is None or not sid.name or not service.may_read(subject):
+        if table_id is None or not sid.name or not readers[subject].may_read(subject):
             continue
         named = [sid.name, *(_text(parts.get(part)) for part in ("expression", "filter", "time_column"))]
         if not kept.complete or any(names_any(text, kept.names) for text in named if text):
@@ -837,7 +840,7 @@ def describe(
     found = candidate_tables(db, user, question, limit=tables, near=near, earlier=earlier, virtual=True)
     readable = [t.id for listed_here in found.named.values() for t in listed_here]
     virtual = sum(1 for listed_here in found.named.values() for t in listed_here if t.virtual)
-    withheld = withheld_for(db, readable)
+    withheld = withheld_for(db, readable, getattr(user, "id", None))
     words = _question_words(question)
     named = [t for t in found.tables if _name_rank(t.name, words)[0] and not withheld.whole_table(t.id)]
     wide_ids = set() if local else {t.id for t in named[:WIDE_NAMED_TABLES]}
@@ -1073,7 +1076,7 @@ def agent_menu(
     if not fitting:
         fitting = set(found.by_name) if named_only else found.by_name | found.beside | found.searched
     tables = [t for t in found.tables if t.id in fitting and t.id not in found.near_ids]
-    withheld = withheld_for(db, [t.id for t in tables])
+    withheld = withheld_for(db, [t.id for t in tables], getattr(user, "id", None))
     virtual_ids = [t.id for t in tables if t.virtual]
     local_kept: tuple[frozenset[str], bool] = (
         data_rule.all_local_kept_names(db) if virtual_ids else (frozenset(), True)

@@ -165,11 +165,12 @@ def holds_mark(text: Any) -> bool:
     return isinstance(text, str) and _MARK.search(text) is not None
 
 
-def withheld_for(db: Any, table_ids: list[int]):
-    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed."""
+def withheld_for(db: Any, table_ids: list[int], user_id: int | None = None):
+    """What the semantic model keeps from AI among ``table_ids``, a ``Withheld``; read fails closed. A remote
+    catalog's table is kept by its facts as ``user_id`` reads them, whole without a person."""
     from flowfile_core.catalog.semantic.confidentiality import read_withheld
 
-    return read_withheld(db, table_ids)
+    return read_withheld(db, table_ids, user_id)
 
 
 def mask_literals(expression: str) -> str:

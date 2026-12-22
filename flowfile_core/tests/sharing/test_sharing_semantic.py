@@ -170,6 +170,36 @@ def test_a_manage_grant_accepts(users, client_for, world, team, grant_factory):
     assert response.json()["changed"][0]["status"] == "accepted"
 
 
+@pytest.mark.parametrize(
+    ("stated_by", "source"), [("ai:test/model", "ai:test/model"), ("rules", "inferred:flowfile-rules")]
+)
+def test_facts_stated_by_rules_or_an_ai_wait_and_show_who_sent_them(users, client_for, world, stated_by, source):
+    """Alice manages the schema; what she sends in the words of rules or an AI waits for review all the same, and
+    Review and History show its source beside her."""
+    _set(db_models.User, users["alice"].id, full_name="Alice Admin")
+    alice = client_for("alice")
+    proposal = {"kind": "field", "table_id": world.orders_id, "column": "region", "attribute": "description"}
+    body = {"proposals": [{**proposal, "value": "Where it ships."}], "stated_by": stated_by}
+    try:
+        sent = alice.post(f"{_base(world.sales_id)}/proposals", json=body)
+        assert sent.status_code == 200, sent.text
+        [fact] = sent.json()
+        assert (fact["status"], fact["source"], fact["created_by"]) == (
+            "proposed",
+            source,
+            f"human:{users['alice'].id}",
+        )
+        assert alice.get(_base(world.sales_id)).json()["can_manage"] is True
+
+        [item] = [i for i in alice.get(f"{_base(world.sales_id)}/review").json() if i["id"] == fact["id"]]
+        assert (item["source"], item["source_name"], item["created_by_name"]) == (source, None, "Alice Admin")
+        history = alice.get(f"{_base(world.sales_id)}/history", params={"subject": world.field("orders", "region")})
+        [proposed] = [e for e in history.json() if e["assertion_id"] == fact["id"] and e["type"] == "proposed"]
+        assert (proposed["actor_name"], proposed["stated_by"]) == ("Alice Admin", source)
+    finally:
+        _set(db_models.User, users["alice"].id, full_name=users["alice"].username)
+
+
 SCHEMA_ROUTES = [
     ("get", "", None),
     ("get", "/facts", None),

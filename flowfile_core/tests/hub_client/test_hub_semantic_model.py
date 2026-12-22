@@ -3,8 +3,9 @@
 A request on a hub schema's model (a negative namespace id) goes to the hub's same route as the signed-in person, every
 id the hub's own, and comes back with the ids negative again, a join's two tables too. The export is YAML and keeps
 its content type, a refusal its own detail. What computes stays with this Flowfile: a metric query, a join check, Ask
-and the record of a Suggest run are done here (``test_hub_semantic_compute.py``); Suggest, Draft, a rule run and
-save-as-flow are not done for a hub schema yet. A schema of this Flowfile is untouched.
+the record of a Suggest run, Suggest and Draft are done here and what they find goes to the hub as typed proposals
+(``test_hub_semantic_compute.py``); a rule run and save-as-flow are not done for a hub schema yet. A schema of this
+Flowfile is untouched.
 """
 
 import json
@@ -108,12 +109,13 @@ def test_a_join_proposed_on_a_hub_schema_names_the_hubs_own_tables(api, hub):
         "to_columns": ["id"],
     }
 
-    answered = api.post(f"{MODEL}/proposals", json={"proposals": [join]})
+    answered = api.post(f"{MODEL}/proposals", json={"proposals": [join], "stated_by": "rules"})
 
     assert answered.status_code == 200, answered.text
     method, path, _, sent = hub.semantic_calls[-1]
     assert (method, path) == ("POST", "/catalog/namespaces/11/semantic-model/proposals")
     assert (sent["proposals"][0]["from_table_id"], sent["proposals"][0]["to_table_id"]) == (101, 102)
+    assert sent["stated_by"] == "rules", "who stated them goes to the hub with them"
     assert (answered.json()[0]["from_table_id"], answered.json()[0]["to_table_id"]) == (-101, -102)
 
 
@@ -145,7 +147,6 @@ def test_a_hub_schemas_export_is_its_yaml_as_the_hub_wrote_it(api, hub):
     ("method", "tail", "body"),
     [
         ("POST", "/query/save-as-flow", {"name": "revenue"}),
-        ("POST", "/suggest", None),
         ("POST", "/data-rules/run", None),
     ],
 )
@@ -162,15 +163,6 @@ def test_a_hubs_refusal_keeps_its_own_detail(api, hub):
 
     assert answered.status_code == 422
     assert answered.json() == {"detail": MISSING_SUBJECT}
-
-
-@pytest.mark.parametrize("route", ["/ai/semantic/draft", "/ai/semantic/suggest"])
-def test_draft_and_suggest_are_not_offered_for_a_hub_schema_yet(api, hub, route):
-    answered = api.post(route, json={"namespace_id": -11, "request": "a metric"})
-
-    assert answered.status_code == 422, answered.text
-    assert answered.json() == {"detail": NOT_FOR_A_REMOTE_SCHEMA}
-    assert hub.semantic_calls == []
 
 
 def test_a_schema_of_this_flowfile_is_not_sent_to_the_hub(api, hub):

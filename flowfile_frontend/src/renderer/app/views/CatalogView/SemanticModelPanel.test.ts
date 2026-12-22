@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
-// A person who may only read a schema's model is offered none of its writes, only Re-sync and the export, which
-// reading allows; one who may write is offered them all.
+// A reader is offered only Re-sync and the export; a writer every action.
 import { h, reactive, type FunctionalComponent } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { element, mountIn, settle } from "../../__fixtures__/mount";

@@ -2,7 +2,9 @@
 
 A remote catalog (``table_sources``) keeps a schema's facts and computes nothing, so what computes on one of its
 schemas (a negative namespace id) is done here: a metric query, a join check, Ask and the record of a Suggest run
-(``activity``), and what is kept from AI in its tables (``withheld``).
+(``activity``), and what is kept from AI in its tables (``withheld``). What a compute leaves, Suggest's and Draft's
+proposals and an AI's suggestions, goes to the remote as the typed proposals a person sends, on
+``POST …/semantic-model/proposals`` with ``stated_by``, so there they wait for review (``RemoteModelService.propose``).
 ``RemoteModelService`` is core's service over the remote catalog's rows. Its tables are the remote tree's; its ledger
 is one in memory (``SQLStore("sqlite://")``) loaded with ``reset_projection`` from the remote's
 ``GET …/semantic-model/facts`` of the catalog (of the schema, when the catalog's is not open to the person), and kept
@@ -24,10 +26,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from flowfile_core.catalog import table_sources
-from flowfile_core.catalog.exceptions import NamespaceNotFoundError, NotAuthorizedError, SemanticValueError
+from flowfile_core.catalog.exceptions import (
+    NamespaceNotFoundError,
+    NotAuthorizedError,
+    SemanticConflictError,
+    SemanticNotFoundError,
+    SemanticValueError,
+)
 from flowfile_core.catalog.semantic import host, notes
 from flowfile_core.catalog.semantic.confidentiality import Withheld
-from flowfile_core.catalog.semantic.service import Scope, SemanticModelService, TableInfo
+from flowfile_core.catalog.semantic.service import RULE_SOURCE, Scope, SemanticModelService, TableInfo
+from flowfile_core.schemas import semantic_schema as s
 
 logger = logging.getLogger(__name__)
 
@@ -278,3 +287,136 @@ class RemoteModelService(SemanticModelService):
     def _build(self, scope: Scope, **kwargs: Any) -> Any:
         with self.reading():
             return super()._build(scope, **kwargs)
+
+    def propose(
+        self,
+        namespace_id: int,
+        proposals: list[Any],
+        *,
+        ai_source: str | None = None,
+        stated_by: str | None = None,
+        comment: str | None = None,
+    ) -> list[s.FactOut]:
+        """The typed proposals sent to the remote catalog's ``…/proposals`` as the person, ``stated_by`` (or the AI
+        ``ai_source``) saying who stated them; the remote checks and stores them. The person's ledger in memory is
+        forgotten before and after, as a relayed write does."""
+        self.namespace(namespace_id, writable=True)
+        body = {
+            "proposals": [p.model_dump(mode="json") for p in proposals],
+            "stated_by": stated_by or ai_source,
+            "comment": comment,
+        }
+        forget(self.user_id)
+        try:
+            path = f"/catalog/namespaces/{namespace_id}/semantic-model/proposals"
+            status, answer = table_sources.relayed(self.user_id, "POST", path, None, body) or (404, None)
+        finally:
+            forget(self.user_id)
+        if status == 200 and isinstance(answer, list):
+            return [s.FactOut.model_validate(f) for f in answer]
+        detail = answer.get("detail") if isinstance(answer, dict) else None
+        said = detail if isinstance(detail, str) else f"The remote catalog answered {status}."
+        if status == 403:
+            refused = NotAuthorizedError(self.user_id or -1, "change this namespace's semantic model")
+            refused.args = (said,)
+            raise refused
+        if status == 404:
+            raise SemanticNotFoundError(said)
+        raise (SemanticConflictError if status == 409 else SemanticValueError)(said)
+
+    def _stating(self, namespace_id: int, scope: Scope, via: str | None = None) -> Any:
+        """Suggestions go to the remote catalog as typed proposals (``_Relay``), not into the ledger in memory."""
+        return _Relay(self, namespace_id, scope)
+
+    def store_suggestions(self, namespace_id: int, sugg: Any, **kwargs: Any) -> s.SuggestOut:
+        try:
+            return super().store_suggestions(namespace_id, sugg, **kwargs)
+        finally:
+            forget(self.user_id)
+
+
+class _Relay:
+    """What ``glosslayer.rules.propose`` stores through for a remote schema: each candidate's proposals turned into
+    the typed proposal a person would send (``_typed``) and sent on its own with its evidence as the comment, so one
+    the remote refuses costs only itself. A metric's new words for a metric the model holds come as its synonyms; a
+    new description of such a metric has no typed proposal and is left out."""
+
+    def __init__(self, service: RemoteModelService, namespace_id: int, scope: Scope):
+        self.service, self.namespace_id = service, namespace_id
+        self.ids = {t.key: t.uid for t in scope.all_tables.values()}
+
+    def metric_names(self, namespace: str | None = None) -> dict[str, Any]:
+        with self.service.reading():
+            return self.service.view.metric_names(namespace)
+
+    def propose_many(self, props: list[Any], source: str | None = None) -> list[Any]:
+        from types import SimpleNamespace
+
+        stated = "rules" if source == RULE_SOURCE else source
+        made: set[int] = set()
+        for indices, typed in self._typed(props):
+            if typed is None:
+                continue
+            comment = next((props[i].comment for i in indices if props[i].comment), None)
+            try:
+                self.service.propose(self.namespace_id, [typed], stated_by=stated, comment=comment)
+            except (SemanticValueError, SemanticConflictError, SemanticNotFoundError) as exc:
+                logger.info("the remote catalog refused a suggestion: %s", exc)
+                continue
+            made.update(indices)
+        return [SimpleNamespace(outcome="created" if i in made else "unchanged") for i in range(len(props))]
+
+    def _typed(self, props: list[Any]) -> list[tuple[list[int], Any]]:
+        """``props`` as typed proposals with the indices each stands for: a metric's or join's facts as one, a column's
+        or table's each alone; ``None`` for what has no typed proposal."""
+        from glosslayer.ids import Kind, SubjectId
+
+        groups: dict[str, list[int]] = {}
+        out: list[tuple[list[int], Any]] = []
+        for i, p in enumerate(props):
+            sid = SubjectId.parse(p.subject)
+            if sid.kind in (Kind.METRIC, Kind.RELATIONSHIP):
+                groups.setdefault(p.subject, []).append(i)
+            elif sid.kind is Kind.FIELD and sid.dataset in self.ids:
+                typed = s.FieldProposal(
+                    kind="field", table_id=self.ids[sid.dataset], column=sid.name, attribute=p.attribute, value=p.value
+                )
+                out.append(([i], typed))
+            elif sid.kind is Kind.DATASET and sid.dataset in self.ids:
+                out.append(([i], s.TableProposal(kind="table", table_id=self.ids[sid.dataset], attribute=p.attribute,
+                                                 value=p.value)))  # fmt: skip
+            else:
+                out.append(([i], None))
+        for subject, indices in groups.items():
+            facts = {props[i].attribute: props[i].value for i in indices}
+            out.append((indices, self._grouped(SubjectId.parse(subject), facts)))
+        return out
+
+    def _grouped(self, sid: Any, facts: dict[str, Any]) -> Any:
+        from glosslayer.ids import Kind
+
+        if sid.kind is Kind.RELATIONSHIP:
+            ends = facts.get("from"), facts.get("to")
+            if not all(end in self.ids for end in ends):
+                return None
+            return s.JoinProposal(
+                kind="join",
+                name=sid.name,
+                from_table_id=self.ids[ends[0]],
+                to_table_id=self.ids[ends[1]],
+                from_columns=facts.get("from_columns") or [],
+                to_columns=facts.get("to_columns") or [],
+                description=facts.get("description"),
+            )
+        if "expression" in facts and sid.dataset in self.ids:
+            parts = ("description", "aggregate", "filter", "time_column", "dimensions", "format", "synonyms")
+            return s.MetricProposal(
+                kind="metric",
+                table_id=self.ids[sid.dataset],
+                name=sid.name,
+                expression=facts["expression"],
+                **{part: facts[part] for part in parts if part in facts},
+            )
+        if facts.get("synonyms"):
+            return s.MetricSynonymsProposal(kind="metric_synonyms", name=sid.name, synonyms=facts["synonyms"])
+        return None

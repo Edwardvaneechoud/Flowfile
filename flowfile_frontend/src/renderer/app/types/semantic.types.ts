@@ -233,6 +233,8 @@ export interface SemanticReviewItem extends SemanticFact {
   column: string | null;
   /** The name of the person who stated it; absent from an older core. */
   source_name?: string | null;
+  /** The name of the person who sent it, when rules or an AI stated it for them; absent from an older core. */
+  created_by_name?: string | null;
   group_facts: SemanticFact[];
 }
 
@@ -247,6 +249,8 @@ export interface SemanticEvent {
   /** The actor's name when they are a person of the catalog; absent from an older core. */
   actor_name?: string | null;
   via: string | null;
+  /** Who stated a proposal the actor sent (rules, an AI); absent from an older core. */
+  stated_by?: string | null;
   comment: string | null;
   value: unknown;
 }

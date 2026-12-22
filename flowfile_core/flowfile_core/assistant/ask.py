@@ -598,7 +598,7 @@ async def _answer(provider: Any, request: AskRequest, user: Any, o: Outcome) -> 
         request.tables, menu_kept = found
     sources = sources_of(request)
     o.tables = [s.shown for s in sources]
-    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables])
+    withheld = await asyncio.to_thread(withheld_columns, [t.id for t in request.tables], user.id)
     if any(withheld.whole_table(s.table.id) for s in sources if s.table is not None):
         return o.abstain("kept_from_ai")
     if request.follows is None and not request.output:
@@ -2735,15 +2735,15 @@ def _var_name(raw: str, taken: set[str]) -> str:
     return name
 
 
-def withheld_columns(table_ids: list[int]) -> Any:
-    """What ``read_withheld`` keeps from AI in the tables asked about."""
+def withheld_columns(table_ids: list[int], user_id: int | None = None) -> Any:
+    """What ``read_withheld`` keeps from AI in the tables asked about, a remote catalog's as ``user_id`` reads it."""
     from flowfile_core.catalog.semantic.confidentiality import Withheld
     from flowfile_core.database.connection import get_db_context
 
     if not table_ids:
         return Withheld()
     with get_db_context() as db:
-        return withheld_for(db, table_ids)
+        return withheld_for(db, table_ids, user_id)
 
 
 def _list_columns(s: _Source, frame: pl.DataFrame, withheld: Any, share: bool) -> None:
@@ -2766,13 +2766,13 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     words, other names and instructions (a column's own, else its semantic type's); the approved metrics of those
     tables; the joins between them; the schemas' and their catalogs' instructions. A fact whose text names a kept-back
     column is left out and counted as kept back, and so is a metric that reads one; a metric that reads a table not
-    asked about is left out. A model that cannot be read leaves its facts out."""
+    asked about is left out. A remote catalog's schema is read from its facts (``remote.service_for``). A model that
+    cannot be read leaves its facts out."""
     about = _About()
     tables = [s for s in sources if s.table is not None and s.table.namespace_id is not None]
     if not tables:
         return about
-    from flowfile_core.catalog.access import AccessResolver
-    from flowfile_core.catalog.semantic.service import SemanticModelService
+    from flowfile_core.catalog.semantic import remote
     from flowfile_core.database.connection import get_db_context
 
     kept = [name for s in sources for name in s.kept]
@@ -2780,8 +2780,8 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
     joins: dict[str, str] = {}
     read: set[str] = set()
     with get_db_context() as db:
-        service = SemanticModelService(db, user, AccessResolver(db, user))
         for namespace_id in sorted({s.table.namespace_id for s in tables}):
+            service = remote.service_for(db, user, namespace_id)
             try:
                 snap, scope = service.snapshot(namespace_id, accepted_only=True)
             except Exception:  # noqa: BLE001
@@ -2791,7 +2791,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
             for s in tables:
                 if s.table.namespace_id == namespace_id:
                     table = snap.table(s.table.qualified_name or s.table.name)
-                    s.facts = _table_facts(s, table, _type_facts(service, table), kept, about)
+                    with service.reading():
+                        types = _type_facts(service, table)
+                    s.facts = _table_facts(s, table, types, kept, about)
                     about.metrics += _metric_lines(s, table, tables, kept, about)
             for j in snap.joins:
                 left, right = by_id.get(j.from_uid), by_id.get(j.to_uid)
@@ -2807,7 +2809,9 @@ def _semantic_facts(user: Any, sources: list[_Source]) -> _About:
                 about.approved.append((left.var, right.var, frozenset(pairs)))
             own = snap.value("ai_instructions") if scope.path not in read else None
             read.add(scope.path)
-            for told in (own, _catalog_instructions(service, scope, read)):
+            with service.reading():
+                catalog_told = _catalog_instructions(service, scope, read)
+            for told in (own, catalog_told):
                 text = one_line(told, INSTRUCTION_CHARS) if isinstance(told, str) else ""
                 if text and about.shown(text, kept):
                     about.instructions.append(text)

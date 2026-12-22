@@ -216,7 +216,7 @@ def _output(user: Any, flow_id: int, node_id: int | None, signature: str | None 
         with get_db_context() as db:
             for table_id in ids:
                 _readable_table(db, user, table_id)
-        if ask.withheld_columns(ids):
+        if ask.withheld_columns(ids, user.id):
             raise HTTPException(403, "This branch uses data kept from AI. Select a different source.")
     return output
 
