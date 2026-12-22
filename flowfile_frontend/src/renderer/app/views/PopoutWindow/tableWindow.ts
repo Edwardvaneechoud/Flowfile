@@ -7,6 +7,7 @@ import type { SelectionMessage } from "../../../lib/popoutWindow";
 export interface ShownPreview {
   nodeId: number | null;
   token: number | null;
+  handle?: string;
 }
 
 /** The node's output handles as the canvas renders them, or null when the node is not on the canvas. */
@@ -30,7 +31,11 @@ export function applySelection(
   message: SelectionMessage,
 ): { preview: ShownPreview; refetch: boolean } {
   if (message.previewNodeId === null) return { preview: current, refetch: false };
-  const preview = { nodeId: message.previewNodeId, token: message.previewToken };
+  const preview = {
+    nodeId: message.previewNodeId,
+    token: message.previewToken,
+    handle: message.previewHandle,
+  };
   if (message.previewNodeId !== current.nodeId) return { preview, refetch: false };
   return { preview, refetch: current.token !== null && message.previewToken !== current.token };
 }

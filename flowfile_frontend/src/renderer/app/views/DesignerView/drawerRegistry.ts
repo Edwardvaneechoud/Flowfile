@@ -8,8 +8,8 @@ import DataPreview from "../../features/designer/dataPreview.vue";
 import type { DrawerDef } from "../../types/drawer.types";
 import {
   bottomDockOpen,
+  closeBottomDock,
   dataTabVisible,
-  logsTabFocused,
   logsTabVisible,
   readBottomDockState,
 } from "./bottomDockState";
@@ -24,8 +24,8 @@ export const drawers: DrawerDef[] = [
     // edge meets the bottom dock.
     heightBehaviour: "scale",
     allowFullScreen: true,
-    // Settings and results only; the code generator is DesignerView's split pane.
-    visibleWhen: ({ editor }) => editor.isDrawerOpen || editor.showFlowResult,
+    // Settings only; the code generator is DesignerView's split pane.
+    visibleWhen: ({ editor }) => editor.isDrawerOpen,
     onMinimize: async ({ editor, node }) => {
       // Save first: closing unmounts the Settings tab before its nodeId watcher can.
       if (editor.isDrawerOpen && node.nodeId !== -1 && !(await editor.saveDrawerBeforeLeave())) {
@@ -33,7 +33,6 @@ export const drawers: DrawerDef[] = [
       }
       editor.isDrawerOpen = false;
       editor.activeDrawerComponent = null;
-      editor.showFlowResult = false;
     },
     tabs: [
       {
@@ -43,12 +42,6 @@ export const drawers: DrawerDef[] = [
         // Singleton (no remountKey): NodeSettingsDrawer's own watcher handles the
         // node switch + Apply/pushNodeData lifecycle while it stays mounted.
         visibleWhen: ({ editor }) => editor.isDrawerOpen,
-      },
-      {
-        id: "results",
-        label: "Results",
-        component: markRaw(FlowResults),
-        visibleWhen: ({ editor }) => editor.showFlowResult,
       },
     ],
   },
@@ -60,35 +53,39 @@ export const drawers: DrawerDef[] = [
     // so the dock starts right next to Data actions.
     widthBehaviour: "scale",
     allowFullScreen: true,
-    // Opens for a data preview or logs, unless that tab's panel is in its own window.
+    // Opens for a run, a preview or the header toggle; Results · Data · Logs, in that order.
     visibleWhen: (ctx) => bottomDockOpen(readBottomDockState(ctx)),
-    onMinimize: ({ drawer, editor }) => {
-      drawer.clearPreview();
-      editor.hideLogViewerForThisRun = true;
-      editor.hideLogViewer();
-    },
+    onMinimize: (ctx) => closeBottomDock(ctx),
     tabs: [
+      {
+        id: "results",
+        label: "Results",
+        component: markRaw(FlowResults),
+        visibleWhen: () => true,
+      },
       {
         id: "data",
         label: "Data",
         component: markRaw(DataPreview),
-        // The permanent home tab (placeholder), hidden while the flow's Data window hosts the preview.
+        // The Data window owns this tab while it is popped out.
         visibleWhen: (ctx) => dataTabVisible(readBottomDockState(ctx)),
         popout: { kind: "table", enabled: ({ flow }) => flow.flowId > 0 },
-        props: ({ drawer }) => ({
+        props: ({ drawer, editor }) => ({
+          graphVersion: editor.graphVersion,
           nodeId: drawer.previewNodeId,
+          requestedHandle: drawer.previewHandle,
           refreshToken: drawer.previewRefreshToken,
-          // Fetch only while the Data tab (the default) is shown.
-          active: (drawer.activeTab["bottomDock"] ?? "data") === "data",
         }),
       },
       {
         id: "logs",
         label: "Logs",
         component: markRaw(LogViewer),
-        // Always a tab unless popped out; the run/results signal only pulls focus to it.
+        // TabbedDrawer may also show it beside Results; one viewer, one stream.
         visibleWhen: (ctx) => logsTabVisible(readBottomDockState(ctx)),
-        focusWhen: (ctx) => logsTabFocused(readBottomDockState(ctx)),
+        props: () => ({
+          inDesigner: true,
+        }),
         popout: { kind: "logs", enabled: ({ flow }) => flow.flowId > 0 },
       },
     ],
