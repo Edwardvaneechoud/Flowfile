@@ -17,9 +17,8 @@ import { buildSalaryFlow, postEditor } from "./helpers/flows";
  * away, and the dock header carries the outcome on every tab.
  */
 
-/** The salary flow plus a formula (node 3) that reads a misspelled column, in Development mode. */
-async function buildFailingFlow(request: APIRequestContext, token: string, flowId: number) {
-  await buildSalaryFlow(request, token, flowId);
+/** Development mode keeps every node's data for the preview. */
+async function useDevelopmentMode(request: APIRequestContext, token: string, flowId: number) {
   const headers = authHeaders(token);
   const settings = await request.get(`${API_URL}/flow_settings?flow_id=${flowId}`, { headers });
   expect(settings.ok()).toBe(true);
@@ -30,6 +29,12 @@ async function buildFailingFlow(request: APIRequestContext, token: string, flowI
     {},
     { ...(await settings.json()), execution_mode: "Development" },
   );
+}
+
+/** The salary flow plus a formula (node 3) that reads a misspelled column, in Development mode. */
+async function buildFailingFlow(request: APIRequestContext, token: string, flowId: number) {
+  await buildSalaryFlow(request, token, flowId);
+  await useDevelopmentMode(request, token, flowId);
   await postEditor(request, token, "/editor/add_node/", {
     flow_id: flowId,
     node_id: 3,
@@ -302,6 +307,56 @@ test("a wide Results tab shows a node's data or the log beside it", async ({ pag
     await expect(dock.locator("#dock-data-pane")).toBeHidden();
     await dock.getByTestId("dock-beside-logs").click();
     await expect(dock.locator("#dock-log-pane")).toBeHidden();
+  } finally {
+    await closeFlow(request, token, flowId);
+  }
+});
+
+test("Full table shows a node's data over the canvas and goes back to Results", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const token = await getAuthToken(request);
+  const name = "dock_full_table_" + Date.now();
+  const flowId = await createFlow(request, token, name);
+  try {
+    await buildSalaryFlow(request, token, flowId);
+    await useDevelopmentMode(request, token, flowId);
+    await openFlow(page, token, flowId, name);
+    await minimizePalette(page);
+    const before = await lastRunStart(request, token, flowId);
+    await clickRun(page);
+    await waitForRun(request, token, flowId, before);
+    const dock = page.locator("#bottomDock");
+    const table = dock.locator("#dock-data-pane");
+    const results = dock.locator(".results");
+    const button = dock.getByTestId("dock-full-table");
+    await expect(button).toHaveCount(0);
+
+    const row = dock.locator('.results [data-node-row="1"]');
+    await row.locator(".row-head").click();
+    await row
+      .locator(".row-actions")
+      .getByRole("button", { name: /Preview data/ })
+      .click();
+    await expect(table.locator(".dp-counts")).toBeVisible();
+    const small = (await table.boundingBox())!;
+
+    await button.click();
+    await expect(results).toBeHidden();
+    await expect(button).toContainText("Exit full table");
+    const canvas = (await page.locator("main").last().boundingBox())!;
+    await expect
+      .poll(async () => (await table.boundingBox())!.width)
+      .toBeGreaterThan(canvas.width - 10);
+    expect((await table.boundingBox())!.height).toBeGreaterThan(small.height * 2);
+    await expect(table.locator(".dp-counts")).toBeVisible();
+
+    await button.click();
+    await expect(results).toBeVisible();
+    await expect(table).toBeVisible();
+    await expect.poll(async () => (await table.boundingBox())!.width).toBeCloseTo(small.width, 0);
   } finally {
     await closeFlow(request, token, flowId);
   }

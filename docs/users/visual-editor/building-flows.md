@@ -47,6 +47,8 @@ The bottom panel has three tabs:
 
 On a wide panel, Results shows the log or a node's data beside it. Click a node, or **Preview data** on its row, to see its data there; the **Logs** and **Data** buttons in the panel's header switch between the two, and pressing the lit one closes that side.
 
+**Full table** in the same header shows that node's table over the whole canvas; **Exit full table** brings back the panel as it was.
+
 The preview's status bar has **Copy** and **Download CSV**. Copy puts the selected rows, or the node's result, on the clipboard as tab-separated text that pastes into Excel or Google Sheets; it is capped at 10,000 rows and 100,000 cells (rows × columns). Download CSV saves up to 10,000 rows; to export a full result, add a [Write data](nodes/output.md) node. Copying the result or downloading needs a run with the node's current settings and cannot include list or struct columns.
 
 In **Development** mode every node's data is available for preview after a run. A new flow starts in **Performance** mode, the default; switch to **Development** while you build it. In **Performance** mode only the steps needed for outputs execute, and the query optimizer works across nodes.

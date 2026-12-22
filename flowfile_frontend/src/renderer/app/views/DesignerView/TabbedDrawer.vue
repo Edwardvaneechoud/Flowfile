@@ -151,6 +151,49 @@ function paneClass(id: string) {
   };
 }
 
+// The full table: Data alone over the whole canvas, and what the dock showed before it.
+interface BeforeFullTable {
+  tab: string;
+  fullScreen: boolean;
+  failure?: number;
+}
+const beforeFullTable = ref<BeforeFullTable | null>(null);
+const dockFullScreen = computed(() => isDock && !!itemStore.items.bottomDock?.fullScreen);
+const fullTableOffered = computed(() => {
+  if (beforeFullTable.value) return true;
+  if (!isDock || !dataPanel.value || ctx.drawer.previewNodeId === null) return false;
+  if (sideView.value === "data") return true;
+  return activeTabId.value === "data" && (!dockFullScreen.value || besideFailure.value);
+});
+function openFullTable() {
+  beforeFullTable.value = {
+    tab: activeTabId.value,
+    fullScreen: dockFullScreen.value,
+    failure: ctx.drawer.previewFromFailure,
+  };
+  activeTabId.value = "data";
+  itemStore.setFullScreen("bottomDock", true);
+}
+function closeFullTable() {
+  const before = beforeFullTable.value;
+  if (!before) return;
+  beforeFullTable.value = null;
+  ctx.drawer.setActiveTab("bottomDock", before.tab);
+  ctx.drawer.previewFromFailure = before.failure;
+  itemStore.setFullScreen("bottomDock", before.fullScreen);
+}
+// The header's own Exit Full Screen goes back too.
+watch(dockFullScreen, (full) => {
+  if (!full) closeFullTable();
+});
+// Another tab, the Data window or closing the dock ends it without going back.
+watch([visible, activeTabId], ([open, tab]) => {
+  const before = beforeFullTable.value;
+  if (!before || (open && tab === "data")) return;
+  beforeFullTable.value = null;
+  itemStore.setFullScreen("bottomDock", before.fullScreen);
+});
+
 // The active tab's pop-out; with a pane beside Results, that pane's.
 const popoutTab = computed(() => {
   const active = visibleTabs.value.find((t) => t.id === activeTabId.value);
@@ -227,7 +270,7 @@ const onMinimize = () => props.def.onMinimize?.(ctx);
         <RunSummary variant="inline" />
       </span>
     </template>
-    <template v-if="sideChoices.length || popoutKind" #header-actions>
+    <template v-if="sideChoices.length || fullTableOffered || popoutKind" #header-actions>
       <span
         v-if="sideChoices.length"
         class="side-choice"
@@ -254,6 +297,23 @@ const onMinimize = () => props.def.onMinimize?.(ctx);
           <span class="dock-action__label">{{ choice.label }}</span>
         </button>
       </span>
+      <button
+        v-if="fullTableOffered"
+        class="dock-action"
+        type="button"
+        :title="
+          beforeFullTable ? 'Go back to the smaller table' : 'Show this table over the canvas'
+        "
+        data-testid="dock-full-table"
+        @click="beforeFullTable ? closeFullTable() : openFullTable()"
+      >
+        <span class="material-icons" aria-hidden="true">{{
+          beforeFullTable ? "close_fullscreen" : "open_in_full"
+        }}</span>
+        <span class="dock-action__label">{{
+          beforeFullTable ? "Exit full table" : "Full table"
+        }}</span>
+      </button>
       <button
         v-if="popoutKind && popoutTab"
         class="dock-action dock-action--icon"

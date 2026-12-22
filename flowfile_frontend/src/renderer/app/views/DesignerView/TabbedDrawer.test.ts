@@ -65,11 +65,14 @@ vi.mock("../../components/common/DraggableItem/DraggableItem.vue", async () => {
   };
 });
 
+import { useItemStore } from "../../components/common/DraggableItem/stateStore";
+import { defaultIntent } from "../../components/common/DraggableItem/layoutGeometry";
 import { mountIn, settle, text } from "../../__fixtures__/mount";
 import { useDrawerStore } from "../../stores/drawer-store";
 import { useEditorStore } from "../../stores/editor-store";
 import { useFlowStore } from "../../stores/flow-store";
 import TabbedDrawer from "./TabbedDrawer.vue";
+import { closeBottomDock } from "./bottomDockState";
 import { drawers } from "./drawerRegistry";
 
 let resize: (width: number) => void = () => undefined;
@@ -86,6 +89,8 @@ class FakeResizeObserver {
 }
 
 const bottomDock = drawers.find((d) => d.id === "bottomDock")!;
+const axis = { behaviour: "fixed" as const, defaultSize: null, defaultOffset: 0 };
+const INTENT = defaultIntent({ defaultDock: "bottom", h: axis, v: axis });
 const pane = (el: HTMLElement, cls: string) =>
   el.querySelector(`.${cls}`)!.parentElement as HTMLElement;
 const shown = (el: HTMLElement, cls: string) => pane(el, cls).style.display !== "none";
@@ -172,6 +177,85 @@ describe("the bottom dock", () => {
     await mountDock(700);
     expect(useDrawerStore().besideAvailable).toBe(false);
     expect(useDrawerStore().showDataBeside(2)).toBe(false);
+  });
+
+  describe("the full table", () => {
+    const button = (el: HTMLElement) =>
+      el.querySelector<HTMLButtonElement>('[data-testid="dock-full-table"]');
+    const full = () => useItemStore().items.bottomDock.fullScreen;
+
+    async function openFromResults() {
+      const el = await mountDock(1200);
+      // The stubbed DraggableItem registers no panel.
+      useItemStore().items.bottomDock = { ...INTENT };
+      useDrawerStore().showDataBeside(2);
+      await settle();
+      button(el)!.click();
+      await settle();
+      return el;
+    }
+
+    it("is offered only where a node's data shows", async () => {
+      const el = await mountDock(1200);
+      expect(button(el)).toBeNull();
+      useDrawerStore().showDataBeside(2);
+      await settle();
+      expect(text(button(el)!)).toContain("Full table");
+      el.querySelector<HTMLButtonElement>('[data-testid="dock-beside-logs"]')!.click();
+      await settle();
+      expect(button(el)).toBeNull();
+    });
+
+    it("fills the canvas with the table and goes back to Results with the data beside", async () => {
+      const el = await openFromResults();
+      expect(full()).toBe(true);
+      expect(shown(el, "data-view")).toBe(true);
+      expect(shown(el, "results-view")).toBe(false);
+      expect(text(button(el)!)).toContain("Exit full table");
+      button(el)!.click();
+      await settle();
+      expect(full()).toBe(false);
+      expect(shown(el, "results-view")).toBe(true);
+      expect(shown(el, "data-view")).toBe(true);
+      expect(useDrawerStore().previewNodeId).toBe(2);
+    });
+
+    it("goes back the same way from the header's own Exit Full Screen", async () => {
+      const el = await openFromResults();
+      useItemStore().setFullScreen("bottomDock", false);
+      await settle();
+      expect(shown(el, "results-view")).toBe(true);
+      expect(shown(el, "data-view")).toBe(true);
+    });
+
+    it("ends when another tab is opened", async () => {
+      const el = await openFromResults();
+      (el.querySelector('.tab[data-id="logs"]') as HTMLButtonElement).click();
+      await settle();
+      expect(full()).toBe(false);
+      expect(useDrawerStore().activeTab.bottomDock).toBe("logs");
+      expect(button(el)).toBeNull();
+    });
+
+    it("leaves a dock that was already full screen in full screen", async () => {
+      const el = await mountDock(1200);
+      useItemStore().items.bottomDock = { ...INTENT, fullScreen: true };
+      useDrawerStore().showDataBeside(2);
+      await settle();
+      button(el)!.click();
+      await settle();
+      button(el)!.click();
+      await settle();
+      expect(full()).toBe(true);
+      expect(shown(el, "results-view")).toBe(true);
+    });
+
+    it("does not reopen in full screen after the dock was closed from it", async () => {
+      await openFromResults();
+      closeBottomDock({ drawer: useDrawerStore(), editor: useEditorStore() });
+      await settle();
+      expect(full()).toBe(false);
+    });
   });
 
   it("opens the plain log from the Logs tab", async () => {
