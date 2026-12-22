@@ -22,6 +22,7 @@ import {
 } from "./bridge";
 import { assistantHost } from "./index";
 import { mainAssistant, type MainAssistant } from "./mainAssistant";
+import { runNodeDraftCall } from "./nodeDraftWire";
 import type { AssistantContext, AssistantHost, FlowRekey } from "./types";
 
 export const PATCH_DEBOUNCE_MS = 120;
@@ -302,6 +303,23 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
       if (options.poppedOut()) setRemoteBusy(busy);
     },
     "assistant.settings": () => assistant.rehydrateSettings(),
+    "assistant.draft": ({ id, call }) => {
+      if (!call) {
+        ack(id, "The app window does not know that request.");
+        return;
+      }
+      // The context goes first, so the window reads the draft as the call left it.
+      void runNodeDraftCall(host.nodeDraft, call).then(
+        (result) => {
+          flush();
+          send({ kind: "draft", id, result: result ?? null });
+        },
+        (error: unknown) => {
+          flush();
+          ack(id, error);
+        },
+      );
+    },
     "assistant.command": ({ id, command }) => {
       if (!command) {
         ack(id, "The app window does not know that command.");

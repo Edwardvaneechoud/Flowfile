@@ -16,6 +16,10 @@ const VALID: AssistantCommand[] = [
   { type: "openSemanticModel", namespaceId: 2, focusTableId: null },
   { type: "buildDashboard", question: "Sales by region", tableIds: [12, 13] },
   { type: "buildDashboard", question: "", tableIds: [] },
+  { type: "showNodeControl", section: "options", control: "column" },
+  { type: "showNodeControl", section: "options", control: null },
+  { type: "showNodeCode" },
+  { type: "openNodeFile", fileName: "trim_text.py" },
   { type: "revealAssistant" },
   { type: "notify", level: "warning", message: "Updated 2 of 3 (1 failed)." },
 ];

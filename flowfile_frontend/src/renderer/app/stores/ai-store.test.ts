@@ -139,8 +139,10 @@ vi.mock("../api/ai.api", () => ({
   streamRunFailureExplanation: mockSymbols.streamRunFailureExplanation,
 }));
 
-const nodeMocks = vi.hoisted(() => ({ startNodeBuild: vi.fn() }));
-vi.mock("../pages/nodeDesigner/startNode", () => ({ startNodeBuild: nodeMocks.startNodeBuild }));
+const nodeMocks = vi.hoisted(() => ({ startBuild: vi.fn() }));
+vi.mock("./ai-node-designer-store", () => ({
+  useAiNodeDesignerStore: () => ({ startBuild: nodeMocks.startBuild }),
+}));
 
 vi.mock("./ai-agent-store", async () => {
   const { reactive } = await import("vue");
@@ -3780,8 +3782,8 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
 
   describe("a request for a custom node", () => {
     beforeEach(() => {
-      nodeMocks.startNodeBuild.mockReset();
-      nodeMocks.startNodeBuild.mockResolvedValue(true);
+      nodeMocks.startBuild.mockReset();
+      nodeMocks.startBuild.mockResolvedValue(true);
       mockSymbols.streamChat.mockReset();
       mockSymbols.streamChat.mockImplementation(async (_body, handlers) => {
         handlers.onChunk?.("You can build one in the Node Designer.");
@@ -3833,10 +3835,10 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
         role: "assistant",
         content: "I asked whether to build this as a custom node.",
       });
-      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      expect(nodeMocks.startBuild).not.toHaveBeenCalled();
     });
 
-    it("answers a node request in writing where the window holds no Node Designer", async () => {
+    it("builds from the offer in a window that holds no Node Designer too", async () => {
       setAssistantHost(fakeAssistantHost().host);
       try {
         const store = _withProvider();
@@ -3854,9 +3856,8 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
         await store.sendMessage("yes");
 
         expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(1);
-        expect(mockSymbols.streamChat).toHaveBeenCalledOnce();
-        expect(await store.buildNodeFromOffer(2)).toBe(false);
-        expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+        expect(mockSymbols.streamChat).not.toHaveBeenCalled();
+        expect(nodeMocks.startBuild).toHaveBeenCalledWith("a node that trims text", 2);
       } finally {
         setAssistantHost(null);
       }
@@ -3870,12 +3871,9 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
 
       await store.sendMessage("yes");
 
-      expect(nodeMocks.startNodeBuild).toHaveBeenCalledWith(
+      expect(nodeMocks.startBuild).toHaveBeenCalledWith(
         "create a custom node that trims text",
-        {
-          ai: true,
-          offerId: offer.id,
-        },
+        offer.id,
       );
       expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(1);
       expect(mockSymbols.streamChat).not.toHaveBeenCalled();
@@ -3889,7 +3887,7 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
 
       await store.sendMessage("actually, make it a custom node that uppercases text");
 
-      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      expect(nodeMocks.startBuild).not.toHaveBeenCalled();
       const second = store.messages.at(-1)!;
       expect(second.nodeOffer).toBe("actually, make it a custom node that uppercases text");
       expect(store.messages.find((m) => m.id === first.id)?.nodeOfferDone).toBe(true);
@@ -3897,9 +3895,9 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
       // a longer yes the router marks as one builds the offer above it
       mockSymbols.routeMessage.mockResolvedValue(routed({ node: true, confirmsNode: true }));
       await store.sendMessage("yes please, go ahead and build that one");
-      expect(nodeMocks.startNodeBuild).toHaveBeenCalledWith(
+      expect(nodeMocks.startBuild).toHaveBeenCalledWith(
         "actually, make it a custom node that uppercases text",
-        { ai: true, offerId: second.id },
+        second.id,
       );
       expect(store.messages.filter((m) => m.nodeOffer !== undefined)).toHaveLength(2);
     });
@@ -3934,7 +3932,7 @@ describe("useAiStore - which data there is, and a dashboard, are answered in the
 
       // an answered offer builds nothing on a later yes
       await store.buildNodeFromOffer(offer.id);
-      expect(nodeMocks.startNodeBuild).not.toHaveBeenCalled();
+      expect(nodeMocks.startBuild).not.toHaveBeenCalled();
     });
 
     it("is not asked in Agent mode", async () => {

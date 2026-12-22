@@ -1,0 +1,11 @@
+# Namespace identity & dataframe schemas
+
+From `kernel_runtime/CLAUDE.md`.
+
+**Namespace identity & dataframe schemas:** `POST /lsp/dataframe_schemas` `{flow_id, node_id?}` answers the editor's column completions with `{namespace_generation, revision, state, dataframes}`.
+The generation (uuid4 hex) is minted in `_get_namespace` — the **only** creation site, so an LRU recreation mints a new one — and the revision counts every `/execute` attempt including failures and interrupts, stamped onto `ExecuteResponse` through the single `_stamp_namespace_state` exit in `_execute_sync`; `_evict_oldest_namespace`/`_clear_namespace`/the no-`flow_id` `/clear` branch drop both with the namespace.
+`_executing_flow_ids` refcounts in-flight executions per flow and a non-zero count answers `state="busy"` with no frames rather than reading a namespace being mutated; an unseen flow is `unavailable` and **never allocates**.
+Collection (`lsp/dataframe_schemas.py`) is data-free: `type(obj)` + `issubclass` dispatch (a `__class__` property can lie), eager schemas read through `pl.DataFrame.schema.__get__` so a subclass override is never invoked, and the collector's own pass **never touches a LazyFrame** — both `.schema` and `.collect_schema()` resolve the plan, so it reports one `unresolved` with no attribute access at all.
+Resolving them is opt-in per request (`resolve_lazy_frames`, default off — the frontend does not send it yet, a later editor setting will).
+The route then resolves each unresolved entry through the separate `describe_lazy_frame` → base-class `pl.LazyFrame.collect_schema(obj)` (a subclass override is never invoked), one frame at a time on `_LAZY_SCHEMA_EXECUTOR` (a dedicated single worker, so a hung plan can never occupy the default executor `/execute` runs on) and under one `_LSP_TIMEOUT_S` deadline for the whole call — a slow plan degrades itself and every frame after it back to `unresolved` while the eager frames still ship, and a failure is caught as `BaseException` because a pyo3 panic is not an `Exception`.
+Resolution runs the query planner, not the query, but a scan may read file metadata or a dtype-inference sample, so it can do I/O and an inferred dtype can differ from what a full `collect()` would give.

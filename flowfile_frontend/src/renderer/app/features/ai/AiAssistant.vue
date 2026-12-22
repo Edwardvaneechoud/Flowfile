@@ -9,7 +9,6 @@ import { isDecisionLine, useAiStore, type AiMode, type ChatMessage } from "../..
 import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import { useAssistantAskStore } from "../../stores/assistant-ask-store";
 import { useAiNodeDesignerStore } from "../../stores/ai-node-designer-store";
-import { useNodeDesignerStore } from "../../stores/node-designer-store";
 import type { ProfileBody } from "../../api/assistant.api";
 import AiAgentRun from "./AiAgentRun.vue";
 import AiAvatar from "./AiAvatar.vue";
@@ -33,12 +32,11 @@ const agentStore = useAiAgentStore();
 const askStore = useAssistantAskStore();
 const host = assistantHost();
 const context = host.context;
-// Custom nodes are built only where the Node Designer is, so the AI window makes no node store.
-const nodeDesign = host.buildsNodes ? useAiNodeDesignerStore() : null;
+const nodeDesign = useAiNodeDesignerStore();
 
 // The Node Designer's node chip: while it is in the row, every message builds that node.
 const nodeChip = computed(() => aiStore.pageContext.find((c) => c.kind === "customNode") ?? null);
-const nodeBusy = computed(() => nodeChip.value !== null && !!nodeDesign?.busy);
+const nodeBusy = computed(() => nodeChip.value !== null && nodeDesign.busy);
 
 type ProfileSource = Pick<ProfileBody, "file" | "table_id">;
 defineSlots<{
@@ -244,17 +242,17 @@ watch(
 // A node card grows when its reply lands or it is applied, which changes no message's content.
 watch(
   () =>
-    Object.values(nodeDesign?.cards ?? {})
+    Object.values(nodeDesign.cards)
       .map((c) => `${c.id}:${c.state}:${c.applied}:${c.undone}:${c.inert}`)
       .join(","),
   () => scrollToBottom(),
 );
 
-// A request carried over to the Node Designer is answered there once the node chip is in the row.
+// A request carried over to a new node is answered once it is handed and that node's chip is in the row.
 watch(
-  () => nodeChip.value?.key ?? null,
+  () => (nodeDesign.handed === null ? null : (nodeChip.value?.key ?? null)),
   (key) => {
-    if (key === null || !nodeDesign) return;
+    if (key === null) return;
     const request = nodeDesign.take();
     if (request) void nodeDesign.send(request, { shown: null });
   },
@@ -359,7 +357,7 @@ const handleSend = async (): Promise<void> => {
 
 const dispatchSend = async (text: string): Promise<void> => {
   // On the Node Designer with the node chip in the row: no router, no mode.
-  if (nodeChip.value !== null && nodeDesign) {
+  if (nodeChip.value !== null) {
     await nodeDesign.send(text);
     return;
   }
@@ -437,7 +435,7 @@ const dispatchSend = async (text: string): Promise<void> => {
 
 const handleAbort = (): void => {
   if (nodeBusy.value) {
-    nodeDesign?.cancel();
+    nodeDesign.cancel();
     return;
   }
   restoreDraft();
@@ -505,9 +503,8 @@ const appliesLive = computed(
 );
 const placeholder = computed(() => {
   if (nodeChip.value !== null) {
-    const nodeDesigner = useNodeDesignerStore();
-    const controls = nodeDesigner.sections.reduce((n, s) => n + s.components.length, 0);
-    return promptPlaceholder(nodeDesigner.sourceFile, controls);
+    const draft = context.nodeDraft;
+    return promptPlaceholder(draft?.sourceFile ?? null, draft?.controls ?? 0);
   }
   if (currentMode.value.disabled) return "Open a flow or switch modes…";
   if (aiStore.mode === "simple") return "Describe a flow to generate…";

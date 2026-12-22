@@ -26,7 +26,7 @@ Consequence: running bare `pytest` from repo root collects **everything**, inclu
 
 **Rule: always pass an explicit directory.** `poetry run pytest flowfile_core/tests`, never bare `poetry run pytest`.
 
-### The registered markers (as of 2026-09-23; re-check `pyproject.toml`)
+### The registered markers (as of 2026-12-20; re-check `pyproject.toml`)
 
 ```toml
 markers = [
@@ -38,6 +38,8 @@ markers = [
     "lsp: Tests for the notebook LSP (Jedi) code-intelligence surface",
     "slow: Tests with a heavy workload or long runtime (deselect with -m 'not slow')",
     "cloud_e2e: Real core + worker processes driven over HTTP against MinIO (Docker)",
+    "snowflake: Tests against a live Snowflake account (opt-in via FLOWFILE_TEST_SNOWFLAKE_* env vars)",
+    "iceberg_rest: Tests against a running Iceberg REST catalog on MinIO (python -m test_utils.iceberg_rest start); skip without it",
 ]
 ```
 
@@ -51,6 +53,8 @@ markers = [
 | `lsp` | No | `flowfile_core/tests/lsp/test_lsp_routes.py` (hermetic); `test_lsp_kernel_integration.py` also carries `@pytest.mark.kernel` |
 | `slow` | No | `flowfile_worker/tests/test_catalog_visualize.py`, `flowfile_core/tests/test_kernel_dependency_gate.py` |
 | `cloud_e2e` | **Yes** (MinIO) | `tests/cloud_e2e` — spawns its own core + worker per session; skips locally without MinIO, **fails** when `CI` is set |
+| `snowflake` | No (a live account) | `shared/tests/db_dialects/test_snowflake_live.py` — skips unless the `FLOWFILE_TEST_SNOWFLAKE_*` variables are set |
+| `iceberg_rest` | Running catalogs on MinIO | start them with `python -m test_utils.iceberg_rest start`; skips without them |
 
 `requires_yaml` (and a local `slow`) is registered only by `tools/migrate/tests/conftest.py`.
 

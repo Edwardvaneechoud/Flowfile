@@ -1,0 +1,10 @@
+# flowfile_worker/routes.py
+
+From `flowfile_worker/CLAUDE.md`.
+
+`flowfile_worker/routes.py` — REST endpoints (`/submit_query/`, store_sample/write/create_table, catalog materialize/sql_query/delta/visualize, train/apply ML, add_fuzzy_join, execute_custom_node, status/cancel_task/clear_task, `GET`/`POST /pool` warm-pool state/resize).
+`GET /capabilities` answers with `service.worker_capabilities()` (re-exported by `protocol_routes`), as `GET /v1/capabilities` does: `shared/compute_protocol.py::local_capabilities()` (app, Polars, Python and protocol versions, `platform` (`sys.platform-machine`), the installed plugin versions and, per Polars expression plugin, the library path relative to `sys.prefix` exactly as a plan serialises it — the fields that have to match between the process that serialises a plan and the one that runs it) with what the worker declares (Key patterns).
+A request to any route on this router that carries a foreign `X-Protocol-Version` is answered as usual and logged as a warning (`warn_on_foreign_protocol_version`, a router dependency like the token check).
+The fifteen task routes core does not call with the protocol flag on (`/store_sample/`, the four `/store_*_read_result` reads, `GET /kafka_offsets/{task_id}`, `/create_table/{file_type}`, `/train_ml_model`, `/apply_ml_model`, `/add_fuzzy_join`, the three writes `/write_results/`, `/store_database_write_result/` and `/write_data_to_cloud/`, and `GET /memory_usage/{task_id}` and `GET /ids`, which core never calls) answer `Deprecation: true` (`deprecated_route`, a dependency on each; an error answer carries no header); `test_deprecated_routes.py` pins the set.
+Each of them, and each core symbol that only runs with the flag off (`subprocess_operations.py`'s task fetchers and triggers, `WorkerBackend`'s task-route methods), says so in its docstring, naming `FLOWFILE_COMPUTE_PROTOCOL`, so a search for the flag finds what goes with it.
+The task routes core still calls with the flag on (`/submit_query/`, `/ws/submit`, `/status`, `/cancel_task`, `/clear_task`, `/execute_custom_node`) are not marked.

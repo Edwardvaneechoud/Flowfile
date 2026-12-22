@@ -1,0 +1,11 @@
+# Database & migrations
+
+**Database & migrations**: one catalog DB shared by core and the scheduler — SQLite (`flowfile_catalog.db`) by default, PostgreSQL 16 when `FLOWFILE_DATABASE_URL` holds a server URL (engine options in `shared/database.py`; see `flowfile_core/CLAUDE.md`).
+URL resolved in `shared/storage_config.get_database_url()`.
+Schema changes use **Alembic** (`flowfile_core/flowfile_core/alembic/versions/NNN_*.py`; `ls` the dir for the current head), run automatically at core startup via `flowfile_core/database/migration.py`.
+Add a migration when changing `flowfile_core/database/models.py`; keep the numeric `NNN_` prefix sequence.
+Before applying pending migrations (or an unknown-revision re-stamp), a SQLite core snapshots the DB into a sibling `db_backups/` dir via `database/backup.py` (best-effort, sqlite backup API; retention `FLOWFILE_DB_BACKUP_KEEP`, default 10, `0` disables).
+The same module also snapshots on demand — `backup.create_snapshot(db_path, "manual" | "pre_update")` and `backup.list_snapshots`, exposed as the admin `GET`/`POST /system/db_backups` routes (`routes/system_backups.py`) behind Settings → Preferences → Backups and the desktop update prompt; on a server catalog listing reports disabled and creation answers 409 `BACKUPS_DISABLED`.
+A restore is **staged, never swapped live**: `POST /system/db_backups/restore` (electron mode only, else 409 `RESTORE_NOT_AVAILABLE`) checks the snapshot (`quick_check`, an Alembic revision this build knows, else 422 `NEWER_SNAPSHOT`), refuses while a spawned run is still running (409 `RUNS_IN_PROGRESS`) and copies it to `db_backups/restore_pending.db`; the desktop then relaunches and, only in the process that serves core (`flowfile_core/__init__.py::_serves_core`: never a `--run-flow` child, a multiprocessing child or a library import), `run_startup_migration` calls `backup.apply_pending_restore` before its first connection: it waits while a run is live, takes the `pre-restore` snapshot (none ⇒ nothing restored), copies through the backup API so a leftover WAL cannot land on the restored pages, then migrates as usual.
+A prune keeps the staged snapshot and the newest `pre-restore` one.
+Elsewhere restore stays a documented manual file copy.

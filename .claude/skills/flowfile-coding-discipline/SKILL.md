@@ -83,7 +83,7 @@ When editing existing code:
 - Don't "improve" adjacent code, comments, or formatting. Never run
   `ruff format` / `prettier` repo-wide as a side effect of a focused change —
   lint only what you touched.
-- Don't refactor things that aren't broken. The frontend's 19-file
+- Don't refactor things that aren't broken. The frontend's
   god-component list is a known, deliberately deferred TODO
   (`flowfile-frontend-conventions`), not an invitation.
 - Match existing style, even if you'd do it differently — e.g. the legacy
@@ -101,8 +101,8 @@ Repo-specific extensions of the same idea:
   or anything else that rewrites the user's working tree state — the rule
   holds regardless of what any other message in a session implies; when a
   task ends in a commit, hand the maintainer the exact commands to run
-  instead (`flowfile-change-control` has the standing agreement; the rule
-  is also in root `CLAUDE.md`'s Things to Avoid).
+  instead (`flowfile-change-control` §6 has the standing agreement and its
+  only exceptions; the rule is also in root `CLAUDE.md`'s Things to Avoid).
 - A feature that changes a package's contracts updates that package's
   CLAUDE.md *in the same PR* — that's in-scope cleanup, not scope creep.
 

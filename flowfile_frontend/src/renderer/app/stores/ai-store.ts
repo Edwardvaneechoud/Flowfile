@@ -2076,7 +2076,7 @@ export const useAiStore = defineStore("ai", () => {
         return refuseSend("Select a model for data questions and send again.");
       }
       // A request for a custom node is asked about first; a "yes" right after that question builds it.
-      if (result?.node && host.buildsNodes) {
+      if (result?.node) {
         const open = previous ? _openOffer(previous.id) : null;
         if (open && confirmsNodeOffer(text, result.confirmsNode)) {
           await buildNodeFromOffer(open.id);
@@ -2174,9 +2174,10 @@ export const useAiStore = defineStore("ai", () => {
   /** "Build this node", or a typed yes: the Node Designer opens on a new node with the request. */
   const buildNodeFromOffer = async (id: number): Promise<boolean> => {
     const offer = _openOffer(id);
-    if (!offer || !host.buildsNodes) return false;
-    const { startNodeBuild } = await import("../pages/nodeDesigner/startNode");
-    return startNodeBuild(offer.nodeOffer ?? null, { ai: true, offerId: id });
+    if (!offer) return false;
+    // Imported when used: the node store imports this one.
+    const { useAiNodeDesignerStore } = await import("./ai-node-designer-store");
+    return useAiNodeDesignerStore().startBuild(offer.nodeOffer ?? null, id);
   };
 
   /** "Answer in chat instead": the request the offer was for is answered in writing. */

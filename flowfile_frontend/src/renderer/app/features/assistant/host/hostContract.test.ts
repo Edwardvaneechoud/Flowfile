@@ -16,6 +16,7 @@ const TREE_STORES = [
   "stores/ai-agent-store-persistence.ts",
   "stores/ai-agent-handlers.ts",
   "stores/ai-diff-store.ts",
+  "stores/ai-node-designer-store.ts",
   "stores/assistant-ask-store.ts",
   "stores/assistant-paste-store.ts",
   "stores/assistant-fix-store.ts",
@@ -41,6 +42,9 @@ const FENCED: ReadonlyArray<[string, RegExp]> = [
   ["useFlowExecution", /\buseFlowExecution\b/],
   ["useSemanticModelStore", /\buseSemanticModelStore\b/],
   ["useAiDashboardStore", /\buseAiDashboardStore\b/],
+  ["useNodeDesignerStore", /\buseNodeDesignerStore\b/],
+  ["useAiNodeDraftStore", /\buseAiNodeDraftStore\b/],
+  ["useDryRunTest", /\buseDryRunTest\b/],
 ];
 
 // Files in the assistant's folders that only ever run in the main window, each with why.
@@ -49,8 +53,6 @@ const ALLOWED: Record<string, string> = {
     "the main window's container of the panel: opens and closes it beside the page",
   "features/ai/AiCommandPalette.vue": "the canvas's Cmd+K palette over the selected nodes",
   "features/ai/AiInlineActions.vue": "the node settings drawer's AI menu",
-  "features/ai/nodeDesigner/NodeDesignHost.vue":
-    "a node card on the Node Designer, drawn only where the host buildsNodes (never the AI window)",
 };
 
 const walk = (dir: string): string[] =>

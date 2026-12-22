@@ -1,0 +1,8 @@
+# Desktop update prompt
+
+From `flowfile_frontend/CLAUDE.md`.
+
+Desktop update prompt: `stores/update-store.ts` runs the launch check (desktop only, skipped in dev) and owns the install phases; `components/settings/UpdateAvailableModal.vue` mounts in `AppLayout` beside the telemetry modal and offers Install now / Remind me later / Skip this version; `AboutDialog.vue`, the home footer's clickable version (`WelcomeScreen.vue`) and the sidebar's Help & more menu all trigger the same check manually — via `composables/useAppUpdate.ts`, the single owner of the resolved app version, the Release-notes link and the check-status copy ("Checking…" / "You're up to date" / "Flowfile X is available" / "Couldn't check for updates").
+Off desktop (pip, Docker, the dev server) the same check reads the latest GitHub release through `lib/latestVersion.ts` — the REST API, not the updater's `latest.json` asset, which sends no CORS headers — and "Release notes" then opens that newer release; there is no install step, and no core endpoint is involved.
+The pure copy, the `shouldPromptForUpdate` gate and the `flowfile.update.ignoredVersion.v1` localStorage key (a skipped version is the only piece of update state kept client-side) live in `components/settings/updatePrompt.ts`.
+Installing goes download → `POST /system/db_backups` snapshot → install, and **never** through the updater plugin's `downloadAndInstall()`: `desktop.installUpdate()` invokes the Rust `prepare_for_update` command (`commands.rs` → `sidecar::shutdown::shutdown_all`) first, so the sidecars are down before the app bundle they execute from is replaced.

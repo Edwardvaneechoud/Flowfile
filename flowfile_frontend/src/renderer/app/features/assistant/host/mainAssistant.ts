@@ -1,4 +1,5 @@
 // Main-window assistant stores while the AI window is out: parked, mirroring, then taken back.
+import { useAiNodeDesignerStore } from "../../../stores/ai-node-designer-store";
 import { useAiSettingsStore } from "../../../stores/ai-settings-store";
 import { useAiStore, type ChatMessage } from "../../../stores/ai-store";
 import { loadPersistedAiState, persistAiState } from "../../../stores/ai-store-persistence";
@@ -91,9 +92,16 @@ export const takeAssistantBack = ({ state, final, busy, discard }: TakeBack): vo
   useAiSettingsStore().rehydrate();
 };
 
+/** Node cards are kept in memory and do not move with the conversation, so each move drops this
+ * window's: they would come back as cards of a trail the other window went on with. */
+const parkAssistant = (on: boolean): void => {
+  setAssistantParked(on);
+  useAiNodeDesignerStore().reset();
+};
+
 /** The main window's stores. */
 export const mainAssistant = (): MainAssistant => ({
-  setParked: setAssistantParked,
+  setParked: parkAssistant,
   exportState: () => exportAssistantState() as unknown as Record<string, unknown>,
   mirror: (state) => importAssistantState(state),
   takeBack: takeAssistantBack,
