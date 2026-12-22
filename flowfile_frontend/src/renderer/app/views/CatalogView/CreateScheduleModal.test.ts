@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // The create dialog says where the schedule will run when the server has said so, and nothing more when it has not.
-import { h, type FunctionalComponent } from "vue";
+import { h, nextTick, type FunctionalComponent } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ns } from "../../__fixtures__/catalogTree";
@@ -70,6 +70,21 @@ describe("CreateScheduleModal", () => {
       expect(note(host)).toBeNull();
       expect(text(host)).toContain(`Where each run computes. ${DEFAULT_WORKER}`);
     }
+  });
+
+  it("says it of a schedule at set times only, since a table written here starts the others here", async () => {
+    const host = await mount({ active: false, note: NOTE }, { preselectedFlowId: 3 });
+    const kinds = Array.from(host.querySelectorAll<HTMLElement>(".type-card"));
+    const table = kinds.find((kind) => text(kind).includes("When a table updates"));
+
+    table?.click();
+    await nextTick();
+    expect(note(host)).toBeNull();
+    expect(text(host)).toContain(DEFAULT_WORKER);
+
+    kinds.find((kind) => text(kind).includes("On a schedule"))?.click();
+    await nextTick();
+    expect(text(note(host))).toBe(NOTE);
   });
 
   it("says nothing of a flow another catalog keeps, nor when a schedule is edited", async () => {

@@ -580,12 +580,14 @@ const selectedFlow = computed(
 
 const catalogStore = useCatalogStore();
 
-/** Where the server says a schedule made here runs; not for a remote catalog's flow, whose own scheduler runs it. */
+/** Where the server says a schedule made here runs; not for a remote catalog's flow, whose own scheduler runs it, nor
+ * for a schedule that waits for a table: core starts that one itself when a table is written here. */
 const whereItRuns = computed(() => {
   const madeHere = selectedFlow.value
     ? !isHubRow(selectedFlow.value)
     : offersOwnCatalog(catalogStore.tree);
-  return !isEdit.value && madeHere ? catalogStore.schedulesNote : null;
+  const atSetTimes = form.value.schedule_type === "cron";
+  return !isEdit.value && madeHere && atSetTimes ? catalogStore.schedulesNote : null;
 });
 
 const readTableIds = computed(() => {
