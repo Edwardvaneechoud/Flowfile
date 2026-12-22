@@ -624,6 +624,10 @@ class SQLAlchemyCatalogRepository:
             row[0] for row in self._db.query(FlowSchedule.id).filter_by(registration_id=registration_id).all()
         ]
         if schedule_ids:
+            # Their runs stay as history, no longer pointing at them, as delete_schedule leaves them.
+            self._db.query(FlowRun).filter(FlowRun.schedule_id.in_(schedule_ids)).update(
+                {FlowRun.schedule_id: None}, synchronize_session=False
+            )
             self._db.query(ScheduleTriggerTable).filter(ScheduleTriggerTable.schedule_id.in_(schedule_ids)).delete(
                 synchronize_session=False
             )

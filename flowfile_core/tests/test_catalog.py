@@ -538,6 +538,30 @@ class TestFlowRegistration:
         assert client.get(f"/catalog/flows/{created['id']}").json()["file_exists"] is False
         assert [f["file_exists"] for f in client.get("/catalog/flows").json()] == [False]
 
+    def test_delete_flow_leaves_its_scheduled_runs_with_no_schedule(self):
+        """A run its schedule started stays as history and names no schedule that is gone, which a database that holds
+        the link (Postgres) refuses to delete under it."""
+        from datetime import datetime, timezone
+
+        flow = client.post(
+            "/catalog/flows",
+            json={"name": "nightly", "flow_path": "/tmp/nightly.yaml", "namespace_id": self._make_namespace()},
+        ).json()
+        made = {"registration_id": flow["id"], "schedule_type": "interval", "interval_seconds": 3600}
+        schedule = client.post("/catalog/schedules", json=made).json()
+        with get_db_context() as db:
+            started = {"user_id": 1, "started_at": datetime.now(timezone.utc), "number_of_nodes": 1}
+            run = FlowRun(registration_id=flow["id"], flow_name="nightly", schedule_id=schedule["id"],
+                          run_type="scheduled", **started)  # fmt: skip
+            db.add(run)
+            db.commit()
+            run_id = run.id
+
+        assert client.delete(f"/catalog/flows/{flow['id']}").status_code == 204
+
+        with get_db_context() as db:
+            assert db.get(FlowRun, run_id).schedule_id is None
+
     def test_delete_flow_detaches_runs_preserves_uuid(self):
         """Deleting a flow nulls FlowRun.registration_id but preserves flow_uuid.
 
