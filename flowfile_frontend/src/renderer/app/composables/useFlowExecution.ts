@@ -95,11 +95,8 @@ export function runToast(
     return {
       title: "Preview of " + label + " failed",
       message: first
-        ? (elsewhere ? nodeTitle(first, rows) + " failed: " : "") +
-          diagnosis(first) +
-          " " +
-          CLICK_FOR_DETAILS
-        : CLICK_FOR_DETAILS,
+        ? (elsewhere ? nodeTitle(first, rows) + " failed: " : "") + diagnosis(first)
+        : "",
       type: "error",
       target: first?.node_id ?? options.fetchedNode,
     };
@@ -130,20 +127,20 @@ export function runToast(
   if (failed.length > 1)
     return {
       title: compute?.title ?? plural(failed.length, "node") + " failed",
-      message: compute ? diagnosis(first) + " " + CLICK_FOR_DETAILS : CLICK_FOR_DETAILS,
+      message: compute ? diagnosis(first) : "",
       type: "error",
       target: first.node_id,
     };
   if (first)
     return {
       title: compute?.title ?? "Flow stopped at " + nodeTitle(first, rows),
-      message: diagnosis(first) + " " + CLICK_FOR_DETAILS,
+      message: diagnosis(first),
       type: "error",
       target: first.node_id,
     };
   return {
     title: "Flow failed",
-    message: "The flow stopped before any node reported an error. " + CLICK_FOR_DETAILS,
+    message: "The flow stopped before any node reported an error.",
     type: "error",
   };
 }
@@ -426,6 +423,7 @@ export function useFlowExecution(
           if (move?.from !== target.id) return;
           const previousId = target.id;
           state.rekeyExecution(previousId, move.to);
+          resultsStore.rekeyPendingRun(previousId, move.to);
           target.id = move.to;
           if (options.persistPolling)
             state.rekeyPollingInterval(
@@ -522,10 +520,11 @@ export function useFlowExecution(
     // A pop-out window has no dock to open.
     const clickable =
       !isPopoutHash(currentHash()) && (toast.type === "error" || (fetch && target != null));
+    const hint = clickable && toast.type === "error" ? CLICK_FOR_DETAILS : "";
     let handle: NotificationHandle | undefined = undefined;
     handle = ElNotification({
       title: toast.title,
-      message: clickable ? toast.message : toast.message.replace(CLICK_FOR_DETAILS, "").trim(),
+      message: [toast.message, hint].filter(Boolean).join(" "),
       type: toast.type,
       position: "top-left",
       ...(toast.type === "error" ? { duration: 8000 } : {}),

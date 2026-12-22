@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
       delete mocks.results.settingsChanged[flowId];
     }),
     clearRunStarted: vi.fn(),
+    rekeyPendingRun: vi.fn(),
     forgetReports: vi.fn(),
     revealFailure: vi.fn((flowId: number, nodeId: number) => {
       mocks.results.diagnosticNode[flowId] = nodeId;
@@ -1451,11 +1452,11 @@ describe("runToast", () => {
     });
   });
 
-  it("names the node a flow stopped at and why, and points at the details", () => {
+  it("names the node a flow stopped at and why", () => {
     const rows = [row(1, "Read"), row(2, "Formula", { success: false, error: missingColumn })];
     expect(runToast(report(rows))).toEqual({
       title: "Flow stopped at Formula",
-      message: "Column “salry” is missing from the input. Click to see what went wrong.",
+      message: "Column “salry” is missing from the input.",
       type: "error",
       target: 2,
     });
@@ -1468,7 +1469,7 @@ describe("runToast", () => {
     ];
     expect(runToast(report(rows))).toMatchObject({
       title: "2 nodes failed",
-      message: "Click to see what went wrong.",
+      message: "",
       target: 1,
     });
   });
@@ -1506,7 +1507,7 @@ describe("runToast", () => {
     });
     expect(runToast(failed, { fetchedNode: 2 })).toEqual({
       title: "Preview of Formula failed",
-      message: "Read failed: boom Click to see what went wrong.",
+      message: "Read failed: boom",
       type: "error",
       target: 1,
     });
@@ -1568,6 +1569,13 @@ describe("useFlowExecution run outcome", () => {
     expect(mocks.results.clearRunStarted).not.toHaveBeenCalled();
   });
 
+  it("takes a run that is still starting along when Save As moves the flow", async () => {
+    const execution = useFlowExecution(1, undefined, { persistPolling: true });
+    await execution.runFlow();
+    rekey(1, 2);
+    expect(mocks.results.rekeyPendingRun).toHaveBeenCalledWith(1, 2);
+  });
+
   it("opens Results on the failure when its toast is clicked", async () => {
     const execution = useFlowExecution(1, undefined, { persistPolling: true });
     await execution.runFlow();
@@ -1578,7 +1586,11 @@ describe("useFlowExecution run outcome", () => {
     await finishWith(failed());
 
     const [toast] = mocks.notify.mock.calls.at(-1)!;
-    expect(toast).toMatchObject({ title: "Flow stopped at Formula", type: "error" });
+    expect(toast).toMatchObject({
+      title: "Flow stopped at Formula",
+      message: "Column “salry” is missing from the input. Click to see what went wrong.",
+      type: "error",
+    });
     toast.onClick();
     expect(mocks.results.diagnosticNode[useFlowStore().flowId]).toBe(2);
     expect(useDrawerStore().activeTab.bottomDock).toBe("results");

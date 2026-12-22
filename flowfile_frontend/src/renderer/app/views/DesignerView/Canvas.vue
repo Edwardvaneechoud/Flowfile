@@ -379,7 +379,7 @@ const isCurrentFailure = (nodeId: number) =>
 // right-side drawers span from the canvas top down to the dock, so the two
 // tile the right column without overlap. These are reactive DEFAULTS — they
 // apply until the user commits an explicit size (then intent wins).
-const tablePreviewHeight = computed(() => Math.max(160, Math.floor(availableHeight.value * 0.25)));
+const tablePreviewHeight = computed(() => Math.max(120, Math.floor(availableHeight.value * 0.25)));
 const drawerHeightOverride = (d: DrawerDef): number | undefined => {
   if (d.id === "bottomDock") return tablePreviewHeight.value;
   if (d.side === "right")

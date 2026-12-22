@@ -211,6 +211,38 @@ describe("insertRunResult", () => {
     expect(store.runClock[1]).toBeUndefined();
   });
 
+  it("moves a starting run to the flow's new id, and leaves nothing starting on the old one", () => {
+    const store = useResultsStore();
+    store.markRunStarted(1, "Performance");
+    const clock = store.runClock[1];
+    store.rekeyPendingRun(1, 2);
+    expect(store.runPending).toEqual({ 2: true });
+    expect(store.runClock).toEqual({ 2: clock });
+    expect(store.runMode).toEqual({ 2: "Performance" });
+
+    store.insertRunResult({ ...run(2), is_running: true, end_time: null, success: null });
+    expect(store.runPending[2]).toBeUndefined();
+    store.rekeyPendingRun(2, 3);
+    expect(store.runPending[3]).toBeUndefined();
+    expect(store.runClock[2]).toBe(clock);
+  });
+
+  it("changes only the fetched node's status when a fetch fails", () => {
+    const store = useResultsStore();
+    const node = (id: number, success: boolean) =>
+      ({ node_id: id, success, is_running: false }) as RunInformation["node_step_result"][number];
+    store.insertRunResult({ ...run(1), node_step_result: [node(1, true), node(2, true)] });
+    store.insertRunResult({
+      ...run(1),
+      run_type: "fetch_one",
+      success: false,
+      node_step_result: [node(1, false)],
+    });
+    expect(store.getNodeResult(1, 1)?.success).toBe(false);
+    expect(store.getNodeResult(1, 2)?.success).toBe(true);
+    expect(store.reportFor(1)?.success).toBe(true);
+  });
+
   const report = (
     runType: RunInformation["run_type"],
     boundaries: [number, number][],

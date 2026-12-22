@@ -170,6 +170,17 @@ export const useResultsStore = defineStore("results", {
       delete this.runPending[flowId];
     },
 
+    /** A Save As moved the flow while its run was starting: the pending run follows it. */
+    rekeyPendingRun(from: number, to: number) {
+      if (from === to || !this.runPending[from]) return;
+      this.runPending[to] = true;
+      this.runClock[to] = this.runClock[from];
+      if (this.runMode[from]) this.runMode[to] = this.runMode[from];
+      delete this.runPending[from];
+      delete this.runClock[from];
+      delete this.runMode[from];
+    },
+
     insertRunResult(runResult: RunInformation, current = true): void {
       const id = runResult.flow_id;
       const previous = this.runResults[id];
