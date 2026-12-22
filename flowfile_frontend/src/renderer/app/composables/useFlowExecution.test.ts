@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     clearRunStarted: vi.fn(),
     rekeyPendingRun: vi.fn(),
     forgetReports: vi.fn(),
+    forgetFetch: vi.fn(),
     revealFailure: vi.fn((flowId: number, nodeId: number) => {
       mocks.results.diagnosticNode[flowId] = nodeId;
     }),
@@ -611,6 +612,25 @@ describe("useFlowExecution.runFlow", () => {
     expect(mocks.results.markRunStarted).toHaveBeenCalledWith(1, "Development");
     expect(mocks.results.clearRunStarted).toHaveBeenCalledWith(1);
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
+  });
+
+  it.each([
+    ["answers 404", () => mocks.get.mockResolvedValue({ status: 404, data: {} })],
+    ["fails with 404", () => mocks.get.mockRejectedValue({ response: { status: 404 } })],
+  ])("keeps the run's report when the status of a node fetch %s", async (_case, answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    answer();
+
+    await useFlowExecution(1).triggerNodeFetch(3);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(mocks.results.forgetFetch).toHaveBeenCalledWith(1);
+    expect(mocks.results.forgetReports).not.toHaveBeenCalled();
+
+    await useFlowExecution(1).runFlow();
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(mocks.results.forgetReports).toHaveBeenCalledWith(1);
   });
 
   it("skips the flush when no settings drawer is open", async () => {

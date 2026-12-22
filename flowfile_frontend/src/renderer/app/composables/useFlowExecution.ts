@@ -620,6 +620,10 @@ export function useFlowExecution(
     );
   };
 
+  /** Core no longer has the flow: a full run drops its report, a node fetch only what it brought. */
+  const forgetLost = (id: number, pollingKeySuffix: string) =>
+    pollingKeySuffix === "" ? resultsStore.forgetReports(id) : resultsStore.forgetFetch(id);
+
   const checkRunStatus = async (
     customSuccessMessage?: string,
     pollingKeySuffix = "",
@@ -707,7 +711,7 @@ export function useFlowExecution(
         showRunToast(toast, requestedId, fetchedNode != null);
       } else if (response.status === 404) {
         finish();
-        if (isSelectedFlow(requestedId)) resultsStore.forgetReports(requestedId);
+        if (isSelectedFlow(requestedId)) forgetLost(requestedId, pollingKeySuffix);
       }
     } catch (error) {
       if (
@@ -721,7 +725,7 @@ export function useFlowExecution(
       if ((error as { response?: { status?: number } })?.response?.status === 404) {
         if (pollingKeySuffix === "") resultsStore.clearRunStarted(requestedId);
         finish();
-        if (isSelectedFlow(requestedId)) resultsStore.forgetReports(requestedId);
+        if (isSelectedFlow(requestedId)) forgetLost(requestedId, pollingKeySuffix);
       } else if (targetId) {
         targetId.failures = (targetId.failures || 0) + 1;
         const limit = Number.isFinite(pollingConfig.maxAttempts)

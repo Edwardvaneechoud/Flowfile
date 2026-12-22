@@ -150,6 +150,22 @@ export const useResultsStore = defineStore("results", {
       if (this.currentRunResult?.flow_id === id) this.currentRunResult = null;
     },
 
+    /** A node fetch was lost: the flow's report is the latest result again, without the fetch's rows. */
+    forgetFetch(id: number) {
+      const fetched = this.runResults[id];
+      if (fetched?.run_type !== "fetch_one") return;
+      const report = this.flowReports[id];
+      for (const { node_id } of fetched.node_step_result) {
+        const row = report?.node_step_result.find((r) => r.node_id === node_id);
+        if (row) this.setNodeResult(id, node_id, row);
+        else delete this.runNodeResults[id]?.[node_id];
+      }
+      if (report) this.runResults[id] = report;
+      else delete this.runResults[id];
+      if (this.currentRunResult?.flow_id === id) this.currentRunResult = report ?? null;
+      this.resultVersion++;
+    },
+
     /** A full run was started from this window: its clock starts now. */
     markRunStarted(flowId: number, mode?: string) {
       this.runClock[flowId] = Date.now();

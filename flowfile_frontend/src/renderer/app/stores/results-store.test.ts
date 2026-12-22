@@ -277,3 +277,59 @@ describe("insertRunResult", () => {
     expect(badged(store)).toEqual([]);
   });
 });
+
+describe("forgetFetch", () => {
+  const row = (nodeId: number, running: boolean): NodeResult => ({
+    node_id: nodeId,
+    success: running ? null : true,
+    is_running: running,
+    run_time_ms: 0,
+    error: "",
+    start_timestamp: 0,
+    end_timestamp: 0,
+  });
+  const report = (type: RunInformation["run_type"], rows: NodeResult[]): RunInformation => ({
+    flow_id: 1,
+    start_time: "2026-01-01T00:00:00",
+    end_time: "",
+    success: true,
+    nodes_completed: rows.length,
+    number_of_nodes: rows.length,
+    node_step_result: rows,
+    run_type: type,
+    is_running: type === "fetch_one",
+    execution_mode: "Performance",
+  });
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  it("puts the run's report back and leaves no row of the lost fetch running", () => {
+    const store = useResultsStore();
+    store.insertRunResult(report("full_run", [row(1, false), row(2, false)]));
+    store.insertRunResult(report("fetch_one", [row(2, true), row(3, true)]));
+
+    store.forgetFetch(1);
+
+    expect(store.flowReports[1].run_type).toBe("full_run");
+    expect(store.runResults[1].run_type).toBe("full_run");
+    expect(store.currentRunResult?.run_type).toBe("full_run");
+    expect(store.getNodeResult(1, 1)?.success).toBe(true);
+    expect(store.getNodeResult(1, 2)?.is_running).toBe(false);
+    expect(store.getNodeResult(1, 3)).toBeUndefined();
+  });
+
+  it("does nothing when the latest result is no fetch, and clears a fetch with no report", () => {
+    const store = useResultsStore();
+    store.insertRunResult(report("full_run", [row(1, false)]));
+    store.forgetFetch(1);
+    expect(store.runResults[1].run_type).toBe("full_run");
+
+    store.forgetReports(1);
+    store.insertRunResult(report("fetch_one", [row(2, true)]));
+    store.forgetFetch(1);
+    expect(store.runResults[1]).toBeUndefined();
+    expect(store.getNodeResult(1, 2)).toBeUndefined();
+  });
+});
