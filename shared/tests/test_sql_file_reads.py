@@ -1,5 +1,8 @@
 """SQL over given tables never reads a file: Polars 2.2 reads a quoted path in a ``FROM``, which is no function call."""
 
+import re
+from pathlib import Path
+
 import polars as pl
 import pytest
 from polars.io.plugins import register_io_source
@@ -59,6 +62,38 @@ def test_a_quoted_path_is_refused_where_the_gate_lets_it_pass(query, tables, sec
 def test_other_ways_to_a_file_are_refused_without_the_gate(query, tables, secret):
     with pytest.raises(pl.exceptions.SQLInterfaceError, match=FILE_READS_REFUSED):
         execute_over_tables(query.format(path=secret), tables).collect()
+
+
+@pytest.mark.parametrize(("letter", "alike"), [("s", "\u017f"), ("k", "\u212a")])
+def test_a_table_whose_name_only_looks_like_the_path_is_no_leave_to_read_it(letter, alike, tmp_path):
+    """Python folds the long s and the Kelvin sign to s and k; Polars does not, and would read the path."""
+    path = tmp_path / f"{letter}ecret.csv"
+    path.write_text("a\n1\n")
+    named = path.as_posix().replace(f"/{letter}ecret", f"/{alike}ecret")
+
+    with pytest.raises(pl.exceptions.SQLInterfaceError, match=FILE_READS_REFUSED):
+        execute_over_tables(f"SELECT * FROM '{path.as_posix()}'", {named: pl.LazyFrame({"a": [7]})}).collect()
+
+
+def test_no_package_runs_sql_around_the_helper():
+    """A bare ``pl.SQLContext`` reads files. Two are left: the shipped samples' own queries, and exported code."""
+    root = Path(__file__).resolve().parents[2]
+    bare = {
+        path.relative_to(root).as_posix()
+        for package in (
+            "flowfile_core/flowfile_core",
+            "flowfile_worker/flowfile_worker",
+            "shared",
+            "flowfile_scheduler",
+        )
+        for path in (root / package).rglob("*.py")
+        if "tests" not in path.parts and re.search(r"\bSQLContext\(", path.read_text(encoding="utf-8"))
+    }
+    assert bare == {
+        "shared/sql_validation.py",
+        "flowfile_core/flowfile_core/catalog/samples/installer.py",
+        "flowfile_core/flowfile_core/flowfile/code_generator/code_generator.py",
+    }
 
 
 def test_a_file_is_not_written(tables, tmp_path):

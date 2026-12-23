@@ -165,10 +165,16 @@ def execute_over_tables(query: str, tables: Mapping[str, pl.LazyFrame | pl.DataF
     return pl.SQLContext(tables, allow_file_reads=file_reads, allow_file_writes=False).execute(query)
 
 
+def _as_polars(name: str) -> str:
+    return name.encode().lower().decode()  # bytes fold A-Z only
+
+
 def _names_only(query: str, tables: Mapping[str, object]) -> bool:
     """Whether ``query`` is a SELECT that names only ``tables`` and plainly named CTEs; False when it cannot be told.
 
-    The names are the ones Polars' own parser finds, since sqlglot reads some statements differently.
+    The names are the ones Polars' own parser finds, since sqlglot reads some statements differently, and they are
+    compared as Polars finds a table, by the case of A to Z alone: a name taken for known that Polars does not find
+    would be read as a path.
     """
     if not _QUERY_START_RE.match(_sql_code(query) or query):
         return False
@@ -177,11 +183,11 @@ def _names_only(query: str, tables: Mapping[str, object]) -> bool:
         from polars._plr import PySQLContext
         from sqlglot import exp
 
-        named = {name.casefold() for name in PySQLContext.table_identifiers(query, include_schema=True, unique=True)}
-        unknown = named - {name.casefold() for name in tables}
+        named = {_as_polars(name) for name in PySQLContext.table_identifiers(query, include_schema=True, unique=True)}
+        unknown = named - {_as_polars(name) for name in tables}
         if not unknown:
             return True
-        ctes = {cte.alias.casefold() for cte in sqlglot.parse_one(query).find_all(exp.CTE)}
+        ctes = {_as_polars(cte.alias) for cte in sqlglot.parse_one(query).find_all(exp.CTE)}
     except Exception:
         return False
     return all(
