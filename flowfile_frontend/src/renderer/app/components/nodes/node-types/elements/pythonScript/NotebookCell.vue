@@ -29,6 +29,9 @@
         <button
           v-if="aiOffered"
           type="button"
+          class="cell-ai-toggle"
+          :class="{ 'is-on': pres.aiOpen }"
+          :aria-pressed="pres.aiOpen"
           title="Write, change or explain with AI"
           aria-label="Write, change or explain with AI"
           data-testid="nb-cell-ai"
@@ -100,7 +103,7 @@
         closable
         autofocus
         @use="(code: string) => emit('update:code', code)"
-        @close="closeCellAi(ownerId, cell.id)"
+        @close="onAiClosed"
       />
 
       <!-- Output area: the hover-only toolbar cannot carry a badge, so it sits with the result. -->
@@ -133,7 +136,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onBeforeUnmount, watch } from "vue";
+import { computed, onBeforeUnmount, watch, nextTick } from "vue";
 import { Codemirror } from "vue-codemirror";
 import { EditorView } from "@codemirror/view";
 
@@ -147,7 +150,11 @@ import {
   toggleCodeCollapsed,
   toggleOutputCollapsed,
 } from "../../../../notebook/cellPresentation";
-import { registerCellView, unregisterCellView } from "../../../../notebook/editorViews";
+import {
+  getCellView,
+  registerCellView,
+  unregisterCellView,
+} from "../../../../notebook/editorViews";
 import type { CellRuntime } from "../../../../notebook/notebookRuntimeState";
 import type { NotebookCell } from "../../../../../types/node.types";
 import { NO_LSP_CONTEXT } from "../../../../notebook/notebookExecutor";
@@ -252,6 +259,16 @@ const cellExtensions = [
 
 const aiSettings = useAiSettingsStore();
 const aiOffered = computed(() => !!props.codeHelp && aiSettings.aiUsable);
+/** The bar that held the focus is gone: go on in the cell's editor. */
+const onAiClosed = () => {
+  closeCellAi(props.ownerId, props.cell.id);
+  void nextTick(() => {
+    if (document.activeElement === document.body) {
+      getCellView(props.ownerId, props.cell.id)?.focus();
+    }
+  });
+};
+
 const toggleAi = () =>
   pres.value.aiOpen
     ? closeCellAi(props.ownerId, props.cell.id)
@@ -334,6 +351,7 @@ onBeforeUnmount(() => {
 .cell-content {
   flex: 1;
   min-width: 0;
+  padding-right: 8px;
 }
 
 .cell-toolbar {
@@ -423,23 +441,42 @@ onBeforeUnmount(() => {
 }
 
 .cell-ai {
-  margin: 0.35rem 0;
+  margin: var(--spacing-2) 0;
 }
 
 .cell-toolbar .material-icons {
   font-size: 13px;
 }
 
+.cell-toolbar .cell-ai-toggle {
+  color: var(--color-ai-text);
+}
+
+.cell-toolbar .cell-ai-toggle.is-on,
+.cell-toolbar .cell-ai-toggle:hover:not(:disabled) {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
+}
+
 .cell-fix {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0.15rem 0.4rem;
+  height: 24px;
+  margin: 4px 0;
+  padding: 0 9px 0 7px;
   border: none;
-  background: transparent;
-  color: var(--color-accent);
-  font-size: 0.7rem;
+  border-radius: var(--border-radius-md);
+  background: var(--color-ai-subtle);
+  color: var(--color-ai-text);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
+}
+
+.cell-fix:hover {
+  background: var(--color-ai-subtle-hover);
 }
 
 .cell-fix .material-icons {

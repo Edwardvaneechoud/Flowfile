@@ -77,8 +77,9 @@
         <button
           v-if="aiOffered"
           type="button"
-          class="nb-act"
+          class="nb-act nb-act--ai"
           :class="{ 'is-on': pres.aiOpen }"
+          :aria-pressed="pres.aiOpen"
           title="Write, change or explain with AI"
           aria-label="Write, change or explain with AI"
           data-testid="nb-cell-ai"
@@ -192,7 +193,7 @@
         closable
         autofocus
         @use="(code: string) => emit('update:code', code)"
-        @close="closeCellAi(ownerId, cell.id)"
+        @close="onAiClosed"
       />
 
       <div class="nb-cell-status">
@@ -229,10 +230,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from "vue";
+import { computed, onBeforeUnmount, watch, nextTick } from "vue";
 import { Codemirror } from "vue-codemirror";
 import { EditorView } from "@codemirror/view";
-import { registerCellView, unregisterCellView } from "./editorViews";
+import { getCellView, registerCellView, unregisterCellView } from "./editorViews";
 import { setSyncErrorMark, syncErrorLineField, type SyncErrorMark } from "./syncErrorLine";
 import {
   cellPresentation,
@@ -317,6 +318,16 @@ const aiSettings = useAiSettingsStore();
 const aiOffered = computed(
   () => !!props.codeHelp && props.cell.cellType === "python" && aiSettings.aiUsable,
 );
+/** The bar that held the focus is gone: go on in the cell's editor. */
+const onAiClosed = () => {
+  closeCellAi(props.ownerId, props.cell.id);
+  void nextTick(() => {
+    if (document.activeElement === document.body) {
+      getCellView(props.ownerId, props.cell.id)?.focus();
+    }
+  });
+};
+
 const toggleAi = () =>
   pres.value.aiOpen
     ? closeCellAi(props.ownerId, props.cell.id)
@@ -568,8 +579,13 @@ onBeforeUnmount(() => {
 .nb-act .material-icons {
   font-size: 14px;
 }
-.nb-act.is-on {
-  color: var(--color-accent);
+.nb-act--ai {
+  color: var(--color-ai-text);
+}
+.nb-act--ai:hover:not(:disabled),
+.nb-act--ai.is-on {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
 }
 .nb-act:disabled {
   opacity: 0.35;
@@ -697,24 +713,26 @@ onBeforeUnmount(() => {
 }
 
 .nb-cell-ai {
-  margin-top: var(--spacing-1-5);
+  margin-top: var(--spacing-2);
 }
 
 .nb-cell-fix {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0 6px;
+  height: 24px;
+  padding: 0 9px 0 7px;
   border: none;
-  border-radius: var(--border-radius-sm);
-  background: transparent;
-  color: var(--color-accent);
+  border-radius: var(--border-radius-md);
+  background: var(--color-ai-subtle);
+  color: var(--color-ai-text);
   font-family: inherit;
   font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
   cursor: pointer;
 }
 .nb-cell-fix:hover {
-  background: var(--color-accent-subtle);
+  background: var(--color-ai-subtle-hover);
 }
 .nb-cell-fix .material-icons {
   font-size: 13px;

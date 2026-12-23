@@ -68,6 +68,16 @@ const handleClick = (event: MouseEvent): void => {
   position: relative;
 }
 
+.ai-trigger.is-on,
+.ai-trigger.is-on:hover {
+  background: var(--color-ai-subtle-hover);
+  color: var(--color-ai-text);
+}
+
+.ai-trigger .material-icons {
+  color: var(--color-ai-text);
+}
+
 /* The assistant has its own window: the button focuses it. */
 .ai-trigger__dot {
   position: absolute;

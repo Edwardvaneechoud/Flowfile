@@ -250,4 +250,71 @@ describe("CodeHelpBar", () => {
     await b.press({ key: "Backspace" });
     expect(outside).not.toHaveBeenCalled();
   });
+
+  it("marks the bar and the code it offers as the AI's, and nothing once the code is used", async () => {
+    mocks.codeHelp.mockResolvedValue(answer());
+    const { find, click, type } = await bar();
+    expect(find("code-help-mark")!.textContent).toContain("AI");
+    expect(find("code-help-suggested")).toBeNull();
+
+    await type("Add a total");
+    await click("code-help-write");
+    expect(text(find("code-help-suggested"))).toBe("AI suggestion");
+
+    await click("code-help-use");
+    expect(find("code-help-suggested")).toBeNull();
+  });
+
+  it("names an explanation as the AI's, and never one of the app's own sentences", async () => {
+    mocks.codeHelp.mockResolvedValue(answer({ code: null, columns: [] }));
+    const { find, click } = await bar();
+    await click("code-help-explain");
+    expect(text(find("code-help-explained"))).toBe("AI explanation");
+    expect(text(find("code-help-said"))).toBe("Adds total.");
+
+    mocks.codeHelp.mockResolvedValue(answer({ code: null, reason: "timeout", explanation: null }));
+    await click("code-help-explain");
+    expect(find("code-help-said")).not.toBeNull();
+    expect(find("code-help-explained")).toBeNull();
+  });
+
+  it("fills one button at a time: using the code, or asking again once the question changed", async () => {
+    mocks.codeHelp.mockResolvedValue(answer());
+    const { find, click, type } = await bar();
+    const main = (id: string) => find(id)!.classList.contains("is-main");
+    await type("Add a total");
+    expect(main("code-help-write")).toBe(true);
+    await click("code-help-write");
+    expect([main("code-help-write"), main("code-help-use")]).toEqual([false, true]);
+    await type("Add a total per city");
+    expect([main("code-help-write"), main("code-help-use")]).toEqual([true, false]);
+  });
+
+  it("does not push code that will not work yet", async () => {
+    mocks.codeHelp.mockResolvedValue(answer({ checked: "problem", problem: "No column `amont`." }));
+    const { find, click, type } = await bar();
+    await type("Add a total");
+    await click("code-help-write");
+    expect(find("code-help-use")!.classList.contains("is-main")).toBe(false);
+    expect(find("code-help-check")!.querySelector("code")!.textContent).toBe("amont");
+  });
+
+  it("keeps the focus when the pressed button makes way, so Escape still stops the request", async () => {
+    const late = deferred<object>();
+    mocks.codeHelp.mockReturnValue(late.promise);
+    const { find } = await bar();
+    find("code-help-explain")!.focus();
+    find("code-help-explain")!.click();
+    await settle();
+    expect(document.activeElement).toBe(find("code-help"));
+
+    document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    await settle();
+    expect(find("code-help-stop")).toBeNull();
+    late.resolve(answer());
+    await settle();
+    expect(find("code-help-said")).toBeNull();
+  });
 });

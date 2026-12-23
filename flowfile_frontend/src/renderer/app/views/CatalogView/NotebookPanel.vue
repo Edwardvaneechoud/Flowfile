@@ -457,7 +457,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
         <button
           v-if="aiSettings.aiUsable"
           type="button"
-          class="nb-add-btn"
+          class="nb-add-btn nb-add-btn--ai"
           data-testid="nb-add-ai-cell"
           :disabled="structuralDisabled"
           @click="onAddAiCell"
@@ -1662,18 +1662,18 @@ async function onDelete() {
   opacity: 0.5;
   cursor: not-allowed;
 }
-/* Run all mirrors the designer header's Run button (accent purple). */
+/* Run all mirrors the designer header's Run button. */
 .nb-btn--run {
-  border-color: var(--color-accent-purple);
-  background: var(--color-accent-purple);
-  color: #fff;
+  border-color: var(--color-accent-dark);
+  background: var(--color-accent-dark);
+  color: var(--color-text-inverse);
 }
 .nb-btn--run > i {
   color: inherit;
 }
 .nb-btn--run:hover:not(:disabled) {
-  border-color: var(--color-accent-purple-hover);
-  background: var(--color-accent-purple-hover);
+  border-color: var(--color-accent-dark-hover);
+  background: var(--color-accent-dark-hover);
 }
 .nb-batch-progress {
   font-size: var(--font-size-xs);
@@ -2054,11 +2054,12 @@ async function onDelete() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border: 1px dashed var(--color-border-secondary);
-  border-radius: var(--border-radius-md);
-  background: transparent;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-background-primary);
+  box-shadow: var(--shadow-xs);
   color: var(--color-text-secondary);
   font-family: inherit;
   font-size: var(--font-size-sm);
@@ -2070,13 +2071,22 @@ async function onDelete() {
   font-size: 10px;
 }
 .nb-add-btn .material-icons {
-  font-size: 14px;
+  font-size: 15px;
 }
 .nb-add-btn:hover:not(:disabled) {
-  border-style: solid;
   border-color: var(--color-accent);
   background: var(--color-accent-subtle);
   color: var(--color-accent-dark);
+}
+.nb-add-btn--ai {
+  border-color: var(--color-ai-border);
+  background: color-mix(in srgb, var(--color-ai) 5%, var(--color-background-primary));
+  color: var(--color-ai-text);
+}
+.nb-add-btn--ai:hover:not(:disabled) {
+  border-color: var(--color-ai);
+  background: color-mix(in srgb, var(--color-ai) 12%, var(--color-background-primary));
+  color: var(--color-ai-text);
 }
 .nb-add-btn:disabled {
   opacity: 0.45;

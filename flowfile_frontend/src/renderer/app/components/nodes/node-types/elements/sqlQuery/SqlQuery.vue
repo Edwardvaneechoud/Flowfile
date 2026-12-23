@@ -45,8 +45,8 @@ import { ref, computed, watch } from "vue";
 import { CodeLoader } from "vue-content-loader";
 import { ElMessage } from "element-plus";
 import { sql } from "@codemirror/lang-sql";
-import { oneDark } from "@codemirror/theme-one-dark";
 import { Codemirror } from "vue-codemirror";
+import { flowfileEditorTheme } from "@/utils/codemirrorTheme";
 import { useNodeStore } from "../../../../../stores/node-store";
 import { useNodeSettings } from "../../../../../composables/useNodeSettings";
 import type { NodeData } from "../../../baseNode/nodeInterfaces";
@@ -64,7 +64,7 @@ const nodeSqlQuery = ref<NodeSqlQuery | null>(null);
 const nodeData = ref<null | NodeData>(null);
 const sqlCode = ref("");
 
-const extensions = computed(() => [sql({ upperCaseKeywords: true }), oneDark]);
+const extensions = computed(() => [sql({ upperCaseKeywords: true }), flowfileEditorTheme()]);
 
 watch(sqlCode, (newCode) => {
   if (nodeSqlQuery.value) {
@@ -153,13 +153,12 @@ defineExpose({ loadNodeData, pushNodeData, saveSettings });
 }
 
 .code-help-bar {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .editor-container {
-  border: 1px solid var(--color-border-primary);
-  border-radius: 4px;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--border-radius-lg);
   overflow: hidden;
-  font-size: 13px;
 }
 </style>

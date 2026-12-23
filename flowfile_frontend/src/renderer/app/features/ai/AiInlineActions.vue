@@ -173,7 +173,7 @@ const handlePick = async (action: InlineActionType): Promise<void> => {
 }
 
 .ai-inline-actions__header-icon {
-  color: var(--el-color-primary);
+  color: var(--color-ai-text);
   font-size: 1rem;
 }
 

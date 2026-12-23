@@ -114,6 +114,6 @@ defineExpose({ loadNodeData, pushNodeData, saveSettings });
 
 <style scoped>
 .code-help-bar {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 </style>

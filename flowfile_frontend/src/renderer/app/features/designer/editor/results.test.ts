@@ -121,7 +121,7 @@ describe("Results", () => {
 
   it("offers Fix with AI, input, settings and logs straight from the failure", async () => {
     await show();
-    await click("Fix with AI");
+    await click("auto_awesome Fix with AI");
     expect(mock.explain).toHaveBeenCalledWith(
       expect.objectContaining({ flowId: 1, nodeId: 2, error: expect.stringContaining("amunt") }),
     );

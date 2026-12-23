@@ -318,7 +318,7 @@ const startNewChat = async (): Promise<void> => {
   flex-shrink: 0;
   margin-right: var(--spacing-1);
   font-size: var(--font-size-xl);
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 
 /* Too narrow for the whole word, the word wraps onto a hidden second line instead of showing cut. */

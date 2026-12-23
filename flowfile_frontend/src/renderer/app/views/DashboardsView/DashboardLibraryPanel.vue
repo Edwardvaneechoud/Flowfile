@@ -182,7 +182,7 @@ const onDelete = async (d: Dashboard) => {
 .dash-library-ai-icon {
   margin-right: 4px;
   font-size: 15px;
-  color: var(--color-accent);
+  color: var(--color-ai-text);
 }
 .dash-library {
   display: flex;

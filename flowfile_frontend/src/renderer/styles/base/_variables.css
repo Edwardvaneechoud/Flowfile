@@ -100,10 +100,17 @@
   --color-button-secondary-hover: #2980b9;
   --color-button-secondary-light: #93c5fd;
 
-  /* Indigo accents — Run + AI surfaces. Matches the gradient-start
-     token used by AI primary buttons (#667eea, rgb(102,126,234)). */
+  /* Indigo accents: code keywords and the assistant's trail; AI controls use --color-ai. */
   --color-accent-purple: #667eea;
   --color-accent-purple-hover: #4f5fcc;
+
+  /* AI: every control that asks the AI and everything it wrote, never anything else. */
+  --color-ai: #764ba2;
+  --color-ai-hover: #623c8a;
+  --color-ai-text: #764ba2;
+  --color-ai-subtle: rgba(118, 75, 162, 0.07);
+  --color-ai-subtle-hover: rgba(118, 75, 162, 0.14);
+  --color-ai-border: rgba(118, 75, 162, 0.32);
 
   /* Code editor colors */
   --color-code-bg: #282c34;
@@ -284,6 +291,12 @@
   --color-accent-subtle: rgba(8, 145, 178, 0.15);
   --color-accent-dark: #22d3ee;
   --color-accent-dark-hover: #67e8f9;
+  --color-ai: #8b5fbf;
+  --color-ai-hover: #7852a4;
+  --color-ai-text: #c4a5ec;
+  --color-ai-subtle: rgba(157, 116, 207, 0.12);
+  --color-ai-subtle-hover: rgba(157, 116, 207, 0.22);
+  --color-ai-border: rgba(157, 116, 207, 0.42);
 
   --color-text-primary: #f1f5f9;
   --color-text-secondary: #cbd5e1;

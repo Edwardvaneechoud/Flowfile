@@ -24,9 +24,9 @@ import { EditorState, Extension, Prec } from "@codemirror/state";
 import { ref, shallowRef, defineExpose, watch } from "vue";
 import { Codemirror } from "vue-codemirror";
 import { python } from "@codemirror/lang-python";
-import { oneDark } from "@codemirror/theme-one-dark";
 import { autocompletion, CompletionSource, acceptCompletion } from "@codemirror/autocomplete";
 import { indentMore, indentLess } from "@codemirror/commands";
+import { flowfileEditorTheme } from "@/utils/codemirrorTheme";
 import { bodyTooltips } from "@/utils/codemirrorTooltips";
 import { polarsCompletionVals } from "./pythonEditor/polarsCompletions";
 
@@ -92,12 +92,7 @@ const view = shallowRef<EditorView | null>(null);
 
 const extensions: Extension[] = [
   python(),
-  oneDark,
-  EditorView.theme({
-    "&": { fontSize: "12px" },
-    ".cm-content": { fontSize: "12px" },
-    ".cm-gutters": { fontSize: "12px" },
-  }),
+  flowfileEditorTheme(),
   EditorState.tabSize.of(4),
   autocompletion({
     override: [polarsCompletions],
@@ -140,6 +135,17 @@ defineExpose({ insertTextAtCursor, setCode });
   flex-direction: column;
 }
 
+.polars-editor-root .cm-editor {
+  overflow: hidden;
+  border: 1px solid var(--color-border-light);
+  border-radius: var(--border-radius-lg);
+}
+
+.polars-editor-root .cm-editor.cm-focused {
+  border-color: var(--color-accent);
+  outline: none;
+}
+
 .validation-error {
   margin-top: 8px;
   padding: 8px;
@@ -147,6 +153,6 @@ defineExpose({ insertTextAtCursor, setCode });
   background-color: rgba(255, 85, 85, 0.1);
   border-radius: 4px;
 }
-/* Syntax highlighting comes from python() + oneDark (Lezer-generated classes);
+/* Syntax highlighting comes from python() + flowfileEditorTheme() (Lezer-generated classes);
    no hand-rolled global .cm-* rules — they collide with other editors. */
 </style>
