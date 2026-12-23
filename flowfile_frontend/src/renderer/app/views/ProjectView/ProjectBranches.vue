@@ -31,6 +31,21 @@
           {{ syncLine }}
         </p>
 
+        <div v-if="state.has_notes" role="status" data-testid="project-note">
+          <p v-if="note" class="project-note">
+            {{ note.note }}
+            <a
+              v-if="note.link"
+              :href="note.link.url"
+              target="_blank"
+              rel="noopener"
+              :aria-label="`${note.link.label} (opens in a new tab)`"
+              >{{ note.link.label
+              }}<i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i
+            ></a>
+          </p>
+        </div>
+
         <div class="remote-row">
           <span class="remote-address" :title="state.remote ?? ''">
             <i class="fa-solid fa-cloud"></i>
@@ -200,6 +215,7 @@ import type {
   ProjectGithubSignIn,
   ProjectMergeItem,
   ProjectMergeState,
+  ProjectNote,
   ProjectPullResult,
 } from "../../types";
 
@@ -221,6 +237,22 @@ const remoteToken = ref("");
 const currentBranch = computed(() => state.value?.branches.find((b) => b.current) ?? null);
 const syncLine = computed(() => syncText(currentBranch.value, !!state.value?.remote));
 
+const note = ref<ProjectNote | null>(null);
+let noteAsk = 0;
+let noteOn = "";
+
+/** Ask what the server's extension says, without waiting for it: only the last ask's answer is shown, and the line
+ * stays until then unless it was about another branch or remote. */
+const askNote = async () => {
+  if (!state.value?.has_notes) return;
+  const ask = ++noteAsk;
+  const on = JSON.stringify([state.value.current, state.value.remote]);
+  if (on !== noteOn) note.value = null;
+  noteOn = on;
+  const answer = await ProjectApi.getNote();
+  if (ask === noteAsk) note.value = answer;
+};
+
 const load = async () => {
   try {
     [state.value, merge.value] = await Promise.all([
@@ -228,12 +260,17 @@ const load = async () => {
       ProjectApi.getMerge(),
     ]);
     error.value = "";
+    void askNote();
   } catch (e: any) {
     error.value = e?.message || "Could not load the branches";
   }
 };
 
 onMounted(load);
+// A saved version may be another one to push, and the note may be about it.
+store.$onAction(({ name, after }) => {
+  if (name === "saveVersion") after(() => void load());
+});
 
 /** A settle or conclusion that failed may still have moved the merge: show what core holds now. */
 const reloadOnFailure = async (work: () => Promise<void>) => {
@@ -327,6 +364,7 @@ const saveRemote = (forget: boolean) =>
       token,
       remoteUser.value.trim() || undefined,
     );
+    void askNote();
     remoteToken.value = "";
     remoteDialog.value = false;
     ElMessage.success(forget ? "Token forgotten" : "Remote saved");
@@ -353,6 +391,7 @@ const finishGithubSignIn = (login: string) =>
       undefined,
       remoteUser.value.trim() || undefined,
     );
+    void askNote();
     remoteDialog.value = false;
     ElMessage.success(login ? `Signed in to GitHub as @${login}` : "Signed in to GitHub");
   });
@@ -550,6 +589,26 @@ defineExpose({ load });
   margin: var(--spacing-1) 0 0;
   font-size: var(--font-size-sm);
   color: var(--color-text-tertiary);
+}
+
+.project-note {
+  margin: var(--spacing-2) 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.project-note a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Inline, so it never stands alone on the next line. */
+.project-note a i {
+  display: inline;
+  margin-left: 4px;
+  font-size: 0.7em;
 }
 
 .sync-line.switching {

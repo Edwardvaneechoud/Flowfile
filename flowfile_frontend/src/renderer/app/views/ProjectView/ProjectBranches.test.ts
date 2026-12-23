@@ -25,23 +25,29 @@ vi.hoisted(() => {
 
 const api = vi.hoisted(() => ({
   getBranches: vi.fn(),
+  getNote: vi.fn(),
   getMerge: vi.fn(),
   settleMerge: vi.fn(),
   concludeMerge: vi.fn(),
   openMergeFlow: vi.fn(),
   pull: vi.fn(),
   push: vi.fn(),
+  saveVersion: vi.fn(),
   setRemote: vi.fn(),
   switchBranch: vi.fn(),
   startGithubSignIn: vi.fn(),
   pollGithubSignIn: vi.fn(),
   getActive: vi.fn(),
   getVersions: vi.fn(),
+  getUncommittedChanges: vi.fn(),
 }));
 
 vi.mock("../../api/project.api", () => ({
   ProjectApi: api,
   ProjectFeatureUnavailable: class extends Error {},
+}));
+vi.mock("../../composables/useMultiUser", () => ({
+  useMultiUser: () => ({ gitAvailable: true }),
 }));
 vi.mock("vue-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("element-plus", () => ({
@@ -97,6 +103,7 @@ beforeEach(() => {
   api.getBranches.mockResolvedValue(branches);
   api.getActive.mockResolvedValue({ project: null });
   api.getVersions.mockResolvedValue([]);
+  api.getUncommittedChanges.mockResolvedValue({ changes: [], untracked_general_flows: [] });
 });
 
 const mountCard = async () => {
@@ -298,6 +305,149 @@ describe("ProjectBranches", () => {
       button(host, "Change").click();
       await settle();
       expect(host.querySelector('[data-testid="remote-github-signin"]')).toBeNull();
+    });
+  });
+
+  describe("what the server's extension says about the project", () => {
+    const said = (note: string, label = "Open a review") => ({
+      note,
+      link: { label, url: "https://git.example.invalid/compare" },
+    });
+    const region = (host: HTMLElement) => host.querySelector('[data-testid="project-note"]')!;
+    const press = async (host: HTMLElement, label: string) => {
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => text(b) === label)!
+        .click();
+      await settle();
+    };
+    /** Answers the asks by hand, in any order. */
+    const byHand = () => {
+      const answers: ((value: unknown) => void)[] = [];
+      api.getNote.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+      return answers;
+    };
+
+    beforeEach(() => {
+      api.getMerge.mockResolvedValue(null);
+      api.getBranches.mockResolvedValue({ ...branches, has_notes: true });
+    });
+
+    it("shows its line as text, and its link in a new tab", async () => {
+      api.getNote.mockResolvedValue(said("<b>No review</b> is open."));
+      const host = await mountCard();
+
+      expect(text(region(host))).toBe("<b>No review</b> is open. Open a review");
+      expect(region(host).querySelector("b")).toBeNull();
+      const link = region(host).querySelector("a")!;
+      expect(link.getAttribute("href")).toBe("https://git.example.invalid/compare");
+      expect([link.target, link.rel]).toEqual(["_blank", "noopener"]);
+      expect(link.getAttribute("aria-label")).toBe("Open a review (opens in a new tab)");
+    });
+
+    it("shows a line without a link, and nothing when nothing is said", async () => {
+      api.getNote.mockResolvedValue({ note: "A review is open.", link: null });
+      const host = await mountCard();
+      expect(text(region(host))).toBe("A review is open.");
+      expect(region(host).querySelector("a")).toBeNull();
+
+      api.getNote.mockResolvedValue(null);
+      api.push.mockResolvedValue({ branch: "feature", sha: null, unsaved: false });
+      await press(host, "Push");
+      expect(region(host).childElementCount).toBe(0);
+    });
+
+    it("is never asked for on a server that has nothing to say", async () => {
+      api.getBranches.mockResolvedValue(branches);
+      api.push.mockResolvedValue({ branch: "feature", sha: null, unsaved: false });
+      const host = await mountCard();
+      await press(host, "Push");
+      expect(api.getNote).not.toHaveBeenCalled();
+      expect(region(host)).toBeNull();
+    });
+
+    it("is asked again after Push, Pull and Save version, and announced where it stood", async () => {
+      api.getNote.mockResolvedValueOnce(said("No review is open."));
+      const host = await mountCard();
+      const live = region(host);
+      expect(live.getAttribute("role")).toBe("status");
+
+      api.getNote.mockResolvedValueOnce(said("Pushed, no review yet."));
+      api.push.mockResolvedValue({ branch: "feature", sha: null, unsaved: false });
+      await press(host, "Push");
+      expect(region(host)).toBe(live);
+      expect(text(live)).toContain("Pushed, no review yet.");
+
+      api.getNote.mockResolvedValueOnce(said("Pulled."));
+      api.pull.mockResolvedValue({ state: "ahead", sha: null, conflicts: [], warnings: [] });
+      await press(host, "Pull");
+      expect(text(live)).toContain("Pulled.");
+
+      api.getNote.mockResolvedValueOnce(said("Saved, not pushed."));
+      api.saveVersion.mockResolvedValue({ sha: "d".repeat(40) });
+      await useProjectStore().saveVersion("A version");
+      await settle();
+      expect(text(live)).toContain("Saved, not pushed.");
+      expect(api.getNote).toHaveBeenCalledTimes(4);
+    });
+
+    it("is asked again for another remote", async () => {
+      const pinia = createPinia();
+      setActivePinia(pinia);
+      const dialog: FunctionalComponent = (_, { slots }) => h("div", slots.footer?.());
+      api.getNote.mockResolvedValueOnce(said("No review is open."));
+      const host = await mountIn(ProjectBranches, {
+        pinia,
+        stubs: { ...stubs, "el-dialog": dialog },
+      });
+      expect(text(region(host))).toContain("No review is open.");
+      const answers = byHand();
+      const elsewhere = "https://git.example.invalid/team/other.git";
+      api.setRemote.mockResolvedValue({ ...branches, has_notes: true, remote: elsewhere });
+      await press(host, "Change");
+      await press(host, "Save");
+      expect(region(host).childElementCount).toBe(0);
+      answers[0](said("Another place."));
+      await settle();
+      expect(text(region(host))).toContain("Another place.");
+    });
+
+    it("holds nothing up, and an answer that comes after a later one is left out", async () => {
+      const answers = byHand();
+      api.push.mockResolvedValue({ branch: "feature", sha: null, unsaved: false });
+      const host = await mountCard();
+      expect(host.querySelector('[data-testid="project-branch-sync"]')).not.toBeNull();
+      expect(region(host).childElementCount).toBe(0);
+
+      await press(host, "Push");
+      expect(answers).toHaveLength(2);
+      answers[1](said("After the push."));
+      await settle();
+      answers[0](said("Before the push."));
+      await settle();
+      expect(text(region(host))).toContain("After the push.");
+    });
+
+    it("leaves out an answer about a project that is no longer the open one", async () => {
+      const answers = byHand();
+      api.getActive.mockResolvedValue({ project: null });
+      const pinia = createPinia();
+      setActivePinia(pinia);
+      const store = useProjectStore();
+      const project = { name: "One", folder_path: "/one", track_data_artifacts: true };
+      store.activeProject = { ...project, id: 1 } as typeof store.activeProject;
+      const { default: ProjectManage } = await import("./ProjectManage.vue");
+      const host = await mountIn(ProjectManage, { pinia, stubs });
+      expect(answers).toHaveLength(1);
+
+      store.activeProject = { ...project, id: 2, name: "Two" } as typeof store.activeProject;
+      await settle();
+      expect(answers).toHaveLength(2);
+      answers[0](said("About the first project."));
+      await settle();
+      expect(region(host).childElementCount).toBe(0);
+      answers[1](said("About the second project."));
+      await settle();
+      expect(text(region(host))).toContain("About the second project.");
     });
   });
 

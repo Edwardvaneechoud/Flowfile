@@ -37,6 +37,13 @@ The module defines the hooks it needs and no others (``HOOKS``):
   neither ``None`` nor a list is left out. A ``refusal`` only guides the dialogs: no save route refuses a schema
   for it, so what must keep a flow out is enforced elsewhere. Core does not catch what it raises; it answers
   ``GET /catalog/save-places``, a sync route, so it may wait on a controller.
+- ``project_note(user_id, project)``: one line about the project a person has open, or ``None``. ``project`` is
+  ``{"name", "branch", "remote"}``: ``branch`` is ``None`` on no branch, ``remote`` ``None`` without one, else its
+  address with no user name, password or token in it. The answer is a dict of ``note`` (at most 500 characters) and,
+  if it has one, ``link``, a dict of ``label`` (at most 100) and ``url`` (http or https). The project panel shows it as
+  text beside the branch, and asks again whenever it reads the branches, so after a push, a pull and a saved version.
+  What it raises, and an answer that is not exactly that, count as ``None``. It answers ``GET /project/note``, a sync
+  route, so it may wait on a controller, but not for long: the panel stops waiting after 8 seconds.
 
 - ``ai_policy()``: the AI policy this server is held to, a dict in the shape of
   ``flowfile_core.ai.policy.AiPolicy`` (any of ``providers``, ``models``, ``personal_keys``, ``send_values``,
@@ -90,6 +97,7 @@ HOOKS = frozenset(
         "open_sealed",
         "task_time_limit",
         "save_places",
+        "project_note",
         "ai_policy",
         "ai_provider",
     }
