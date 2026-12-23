@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The project's branch card: where the branch stands against the remote, and a pull's merge settled item by item.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ElMessage } from "element-plus";
 import { createPinia, setActivePinia } from "pinia";
 import { useFlowStore } from "../../stores/flow-store";
 import { useProjectStore } from "../../stores/project-store";
@@ -425,6 +426,32 @@ describe("ProjectBranches", () => {
       answers[0](said("Before the push."));
       await settle();
       expect(text(region(host))).toContain("After the push.");
+    });
+
+    it("is gone once the branch moved on, and the card is done before the next answer", async () => {
+      api.getNote.mockResolvedValueOnce(said("No review is open."));
+      const host = await mountCard();
+      const answers = byHand();
+      const [feature, main] = branches.branches;
+      const pushed = { ...branches, has_notes: true, branches: [{ ...feature, ahead: 0 }, main] };
+      api.getBranches.mockResolvedValue(pushed);
+      api.push.mockResolvedValue({ branch: "feature", sha: null, unsaved: false });
+      await press(host, "Push");
+      expect(answers).toHaveLength(1);
+      expect(region(host).childElementCount).toBe(0);
+      expect(ElMessage.success).toHaveBeenCalled();
+      answers[0](said("A review is open."));
+      await settle();
+      expect(text(region(host))).toContain("A review is open.");
+
+      const onMain = [
+        { ...feature, current: false },
+        { ...main, current: true },
+      ];
+      api.getBranches.mockResolvedValue({ ...pushed, current: "main", branches: onMain });
+      api.pull.mockResolvedValue({ state: "up_to_date", sha: null, conflicts: [], warnings: [] });
+      await press(host, "Pull");
+      expect(region(host).childElementCount).toBe(0);
     });
 
     it("leaves out an answer about a project that is no longer the open one", async () => {

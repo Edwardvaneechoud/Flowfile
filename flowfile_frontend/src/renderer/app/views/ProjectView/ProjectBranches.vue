@@ -242,11 +242,11 @@ let noteAsk = 0;
 let noteOn = "";
 
 /** Ask what the server's extension says, without waiting for it: only the last ask's answer is shown, and the line
- * stays until then unless it was about another branch or remote. */
+ * stays until then only while the branch and the remote stand as they did when it was said. */
 const askNote = async () => {
   if (!state.value?.has_notes) return;
   const ask = ++noteAsk;
-  const on = JSON.stringify([state.value.current, state.value.remote]);
+  const on = JSON.stringify([state.value.current, currentBranch.value, state.value.remote]);
   if (on !== noteOn) note.value = null;
   noteOn = on;
   const answer = await ProjectApi.getNote();

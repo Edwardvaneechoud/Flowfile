@@ -42,8 +42,9 @@ The module defines the hooks it needs and no others (``HOOKS``):
   address with no user name, password or token in it. The answer is a dict of ``note`` (at most 500 characters) and,
   if it has one, ``link``, a dict of ``label`` (at most 100) and ``url`` (http or https). The project panel shows it as
   text beside the branch, and asks again whenever it reads the branches, so after a push, a pull and a saved version.
-  What it raises, and an answer that is not exactly that, count as ``None``. It answers ``GET /project/note``, a sync
-  route, so it may wait on a controller, but not for long: the panel stops waiting after 8 seconds.
+  What it raises, and an answer without that shape, count as ``None``. ``remote`` can be a folder on this machine. It
+  answers ``GET /project/note``, a sync route, so it may wait on a controller, but core never stops it and each ask
+  holds a thread until it returns: a hook that calls out sets a limit of its own, under the 8 seconds the panel waits.
 
 - ``ai_policy()``: the AI policy this server is held to, a dict in the shape of
   ``flowfile_core.ai.policy.AiPolicy`` (any of ``providers``, ``models``, ``personal_keys``, ``send_values``,
