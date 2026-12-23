@@ -28,7 +28,18 @@ export const useNodeStore = defineStore("node", {
     nodeExists: false,
     isLoaded: false,
     sizeDataPreview: 300 as number,
-    dataTypes: ["String", "Date", "Datetime", "Time", "Int64", "Int32", "Int16", "Float64", "Float32", "Boolean"],
+    dataTypes: [
+      "String",
+      "Date",
+      "Datetime",
+      "Time",
+      "Int64",
+      "Int32",
+      "Int16",
+      "Float64",
+      "Float32",
+      "Boolean",
+    ],
     nodeDescriptions: {} as NodeDescriptionDictionary,
     nodeReferences: {} as NodeReferenceDictionary,
     allExpressions: null as null | ExpressionsOverview[],
@@ -487,7 +498,11 @@ export const useNodeStore = defineStore("node", {
           node.data.nodeTemplate.item,
           inputData,
         );
-        this.noteSettingsFingerprint(inputData.node_id, response.settings_fingerprint);
+        this.noteSettingsSaved(
+          Number(inputData.flow_id ?? flowStore.flowId),
+          inputData.node_id,
+          response.settings_fingerprint,
+        );
         useEditorStore().bumpGraphVersion();
         flowStore.fetchSettingsValidation();
 
@@ -514,7 +529,11 @@ export const useNodeStore = defineStore("node", {
           inputData.value,
           options?.expectedFingerprint,
         );
-        this.noteSettingsFingerprint(inputData.value.node_id, response.settings_fingerprint);
+        this.noteSettingsSaved(
+          Number(inputData.value.flow_id ?? flowStore.flowId),
+          inputData.value.node_id,
+          response.settings_fingerprint,
+        );
         useEditorStore().bumpGraphVersion();
         flowStore.fetchSettingsValidation();
 
@@ -558,7 +577,11 @@ export const useNodeStore = defineStore("node", {
               inputData.value,
               options?.expectedFingerprint,
             );
-        this.noteSettingsFingerprint(inputData.value.node_id, response.settings_fingerprint);
+        this.noteSettingsSaved(
+          Number(inputData.value.flow_id ?? flowStore.flowId),
+          inputData.value.node_id,
+          response.settings_fingerprint,
+        );
         useEditorStore().bumpGraphVersion();
         flowStore.fetchSettingsValidation();
 
@@ -580,6 +603,19 @@ export const useNodeStore = defineStore("node", {
     noteSettingsFingerprint(nodeId: number | string, fingerprint: string | null | undefined): void {
       if (!this.nodeData || Number(this.nodeData.node_id) !== Number(nodeId)) return;
       this.nodeData.settings_fingerprint = fingerprint ?? null;
+    },
+
+    /** A settings save landed (not a description): the last run no longer covers a changed node. */
+    noteSettingsSaved(
+      flowId: number,
+      nodeId: number | string,
+      fingerprint: string | null | undefined,
+    ): void {
+      const known = !!this.nodeData && Number(this.nodeData.node_id) === Number(nodeId);
+      const before = known ? this.nodeData?.settings_fingerprint : null;
+      // Without two fingerprints to compare, a save counts as a change.
+      if (!fingerprint || fingerprint !== before) useResultsStore().settingsChanged[flowId] = true;
+      this.noteSettingsFingerprint(nodeId, fingerprint);
     },
 
     // ========== Expressions ==========
@@ -656,16 +692,16 @@ export const useNodeStore = defineStore("node", {
       return resultsStore.getNodeResult(flowStore.flowId, nodeId);
     },
 
-    /** @deprecated Use `useResultsStore().resetNodeResult()` directly instead. */
+    /** @deprecated Use `useResultsStore().clearFlowResults(flowId)` directly instead. */
     resetNodeResult() {
       const resultsStore = useResultsStore();
-      resultsStore.resetNodeResult();
+      resultsStore.clearFlowResults(this.flow_id);
     },
 
-    /** @deprecated Use `useResultsStore().clearFlowResults()` directly instead. */
+    /** @deprecated Use `useResultsStore().forgetReports(flowId)` directly instead. */
     clearFlowResults(flowId: number) {
       const resultsStore = useResultsStore();
-      resultsStore.clearFlowResults(flowId);
+      resultsStore.forgetReports(flowId);
     },
 
     /** @deprecated Use `useResultsStore().setNodeValidation()` directly instead. */

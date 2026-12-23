@@ -395,6 +395,7 @@ export const gettingStartedTutorial: Tutorial = {
           <li><strong>Green</strong> - completed successfully</li>
           <li><strong>Red</strong> - error occurred</li>
         </ul>
+        <p>The <strong>Results</strong> tab in the panel at the bottom lists each node as it finishes, with how long it took.</p>
       `,
       position: "center",
       interaction: "free",
@@ -407,9 +408,9 @@ export const gettingStartedTutorial: Tutorial = {
       id: "view-results",
       title: "Explore Your Results",
       content: `
-        <p><strong>Click any node</strong> to inspect its output in the data preview.</p>
+        <p><strong>Click a node</strong> to see its data in the panel at the bottom. Closed the panel? Double-click a node to open it again.</p>
         <p>Compare Manual Input (raw rows) with Group By (one row per country).</p>
-        <p style="font-size: 12px; color: var(--color-text-secondary);">If a node turned red, open it, finish its settings, and Run again. No preview data? Make sure the flow runs in <strong>Development</strong> mode (gear icon → Execution Mode) — Performance mode skips caching previews.</p>
+        <p style="font-size: 12px; color: var(--color-text-secondary);">If a node turned red, the Results tab says why. Click the node, fix its settings and press Run again. No data to show? Make sure the flow runs in <strong>Development</strong> mode (gear icon → Execution Mode) — Performance mode skips caching previews.</p>
       `,
       position: "center",
       interaction: "free",

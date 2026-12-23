@@ -19,7 +19,8 @@ const MAX_RETRIES = 5;
 const TOKEN_CHECK_MS = 5 * 60 * 1000;
 const SIGN_IN_FAILED = "Authentication failed. Please log in again.";
 
-export function useLogStream() {
+/** `shown`: the viewer is on screen, whatever opened it. */
+export function useLogStream(shown: () => boolean = () => false) {
   const nodeStore = useNodeStore();
   const editorStore = useEditorStore();
   const flowStore = useFlowStore();
@@ -27,6 +28,8 @@ export function useLogStream() {
   const connectionStatus = ref<LogConnectionStatus>("disconnected");
   const connectionRetries = ref(0);
   const errorMessage = ref<string | null>(null);
+  // A run's log was not there yet and another read is scheduled.
+  const retrying = ref(false);
   let streamController: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let tokenCheck: ReturnType<typeof setInterval> | null = null;
@@ -34,6 +37,7 @@ export function useLogStream() {
   const cancelRetry = () => {
     if (retryTimer !== null) clearTimeout(retryTimer);
     retryTimer = null;
+    retrying.value = false;
   };
 
   const markDisconnected = () => {
@@ -108,6 +112,13 @@ export function useLogStream() {
       connectionStatus.value = "error";
       return;
     }
+    if (streamError && (receivedLine || !nodeStore.isRunning)) {
+      connectionStatus.value = "error";
+      errorMessage.value = receivedLine
+        ? "Log stream interrupted. Reload for the latest lines."
+        : "Could not read this flow’s log. Try Reload.";
+      return;
+    }
     // Core sent what there was: the file, or the run to its end.
     if (receivedLine || !nodeStore.isRunning) return;
 
@@ -121,6 +132,7 @@ export function useLogStream() {
     const next = attempt + 1;
     errorMessage.value = `Connection failed. Retrying (${next}/${MAX_RETRIES})...`;
     connectionStatus.value = "error";
+    retrying.value = true;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       void open(next);
@@ -132,6 +144,11 @@ export function useLogStream() {
 
   const clearLogs = () => {
     logs.value = "";
+  };
+
+  /** A viewer that became visible with nothing loaded or open reads the log once. */
+  const ensureRead = () => {
+    if (!streamController && retryTimer === null && !logs.value) void startStreamingLogs();
   };
 
   // A run started here: set once core answered the run request, with the run claimed and its log rewritten.
@@ -154,7 +171,10 @@ export function useLogStream() {
   watch(
     () => flowStore.pendingRunStateCounter,
     () => {
-      if (editorStore.isShowingLogViewer || nodeStore.isRunning) void startStreamingLogs();
+      if (shown() || editorStore.isShowingLogViewer || nodeStore.isRunning)
+        void startStreamingLogs();
+      // Out of sight: drop the previous run's text, so showing the viewer reads the file again.
+      else if (!streamController) logs.value = "";
     },
   );
 
@@ -181,8 +201,10 @@ export function useLogStream() {
     connectionStatus,
     connectionRetries,
     errorMessage,
+    retrying,
     startStreamingLogs,
     stopStreamingLogs,
     clearLogs,
+    ensureRead,
   };
 }
