@@ -2589,8 +2589,10 @@ class TestTriggerArmingAndRunVisibility:
             out = svc.update_schedule(created.id, enabled=True)
             assert out.last_trigger_table_updated_at >= bumped
 
-    @pytest.mark.parametrize("data_changed", [True, False])
-    def test_a_write_of_the_same_facts_bumps_updated_at_and_maintenance_does_not(self, data_changed):
+    @pytest.mark.parametrize(
+        ("more", "moves"), [({}, True), ({"data_changed": False}, False), ({"cdc_enabled_version": 2}, False)]
+    )
+    def test_a_write_of_the_same_facts_bumps_updated_at_and_maintenance_or_tracking_does_not(self, more, moves):
         """A table rewritten with as many rows and bytes as it had is still written, for the poll and every reader."""
         from sqlalchemy import text
 
@@ -2606,9 +2608,9 @@ class TestTriggerArmingAndRunVisibility:
             db.commit()
             db.expire_all()
 
-            svc.overwrite_table_data(table_ids[0], storage_format="delta", data_changed=data_changed, **facts)
+            svc.overwrite_table_data(table_ids[0], storage_format="delta", **more, **facts)
 
-            assert (db.get(CatalogTable, table_ids[0]).updated_at > self.OLD) is data_changed
+            assert (db.get(CatalogTable, table_ids[0]).updated_at > self.OLD) is moves
 
     def test_metadata_edit_does_not_bump_updated_at(self):
         _flow_id, table_ids = self._setup(1, table_updated_at=self.OLD)
