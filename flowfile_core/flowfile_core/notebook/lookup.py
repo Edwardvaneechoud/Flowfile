@@ -24,6 +24,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from shared.dtype_utils import dtype_text
+
 Lookup = Callable[[str, dict[str, Any]], Any]
 
 metadata_lookup: ContextVar[Lookup | None] = ContextVar("metadata_lookup", default=None)
@@ -98,7 +100,7 @@ def _catalog_table(args: dict[str, Any], user_id: int) -> dict[str, Any]:
 
         columns = _outside_table_columns(info.kept_elsewhere, user_id)
         info = info._replace(
-            schema_json=json.dumps([{"name": name, "dtype": str(dtype)} for name, dtype in columns.items()])
+            schema_json=json.dumps([{"name": name, "dtype": dtype_text(dtype)} for name, dtype in columns.items()])
         )
     answer = info._asdict()
     # A kernel whose flowfile predates tables kept elsewhere builds CatalogTableInfo without this field.

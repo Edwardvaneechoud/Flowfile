@@ -1888,6 +1888,25 @@ dev = ["flake8", "isort", "pytest", "pytest-asyncio", "pytest-cov", "pytest-subt
 gcsfuse = ["fusepy"]
 
 [[package]]
+name = "geopolars"
+version = "0.1.0"
+description = "Geospatial data types and operations for Polars"
+optional = false
+python-versions = ">=3.11"
+groups = ["main", "dev"]
+files = [
+    {file = "geopolars-0.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:442182a8c1ec6ffbe2f35ca5bfc523edf64fadb425f9aa551706263ed6b50879"},
+    {file = "geopolars-0.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7949ae6eb5b716842c536b9c3a4c36887d9603cfb791c1af6b8f2d20c371db94"},
+    {file = "geopolars-0.1.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:f9d81794b9ce901160176141136717092ada30226d07f6c305b22a865fa3f31d"},
+    {file = "geopolars-0.1.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:10ec7cf5825d8a9f676f5d857f51961b636069298a99a04cd31729e468dd7f41"},
+    {file = "geopolars-0.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:a317436206d94cb8e8f0a208cc84ca34e3b025cc90640221aa239b06682edab3"},
+]
+markers = {main = "extra == \"geo\""}
+
+[package.dependencies]
+polars = ">=2.0.0rc2"
+
+[[package]]
 name = "ghp-import"
 version = "2.1.0"
 description = "Copy your docs directly to the gh-pages branch."
@@ -4061,7 +4080,7 @@ version = "2.1.0"
 description = "Blazingly fast DataFrame library"
 optional = false
 python-versions = ">=3.11"
-groups = ["main"]
+groups = ["main", "dev"]
 files = [
     {file = "polars-2.1.0-py3-none-any.whl", hash = "sha256:63c50ce3533f5a03d17c3a2a24f1d0e0c7eda98fbde4268a3cba900d34060e67"},
     {file = "polars-2.1.0.tar.gz", hash = "sha256:9eee488d6e10773c028753dfc8dac647fd60a708108dcb818a733e85d33df253"},
@@ -4217,7 +4236,7 @@ version = "2.1.0"
 description = "Blazingly fast DataFrame library"
 optional = false
 python-versions = ">=3.11"
-groups = ["main"]
+groups = ["main", "dev"]
 files = [
     {file = "polars_runtime_32-2.1.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:de243b6e5a0b9f3abeaefe542136fcdc6dd8df5be3c988a40838d075314e246c"},
     {file = "polars_runtime_32-2.1.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:317314d65949f1d58c4939adf83aa0d2cfaf8da50fd4a725a2de27bde2c10018"},
@@ -7152,10 +7171,11 @@ cffi = ["cffi (>=1.17,<2.0) ; platform_python_implementation != \"PyPy\" and pyt
 
 [extras]
 alteryx = []
+geo = ["geopolars"]
 snowflake = ["snowflake-connector-python"]
 yxdb = []
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.15"
-content-hash = "9f3d45633b2d9919375630fd20e39a2c883eafe5ca25e8b7d00e9e7461fca4d2"
+content-hash = "7438ce59c7de1332794b1facca55522512a398060a9574aa52ec24bb95879507"

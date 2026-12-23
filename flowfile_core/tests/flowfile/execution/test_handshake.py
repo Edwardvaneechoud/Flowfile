@@ -39,7 +39,7 @@ from tests.flowfile.execution.test_placement import FLOW_REMEDY, FLOW_STORE_REME
 HINT = ". Is the compute backend running? Start it, or check the Backends page."
 TEAM_HINT = '. Is backend "worker:team" running? Start it, or check the Backends page.'
 TEAM = "worker:team"
-PROBES = ["polars_grouper", "polars_ds", PYTHON_FUNCTIONS]
+PROBES = ["polars_grouper", "polars_ds", PYTHON_FUNCTIONS, "geopolars"]
 
 WORKER_URL = registry.worker_url()
 """The session worker's URL: the one the registry's worker backend, and so a remote flow, calls."""

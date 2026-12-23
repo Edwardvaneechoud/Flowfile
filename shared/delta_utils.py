@@ -16,6 +16,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from shared.dtype_utils import dtype_text
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -273,20 +275,20 @@ def write_delta(
     import polars as pl_
 
     df = _lists_from_fixed_size_arrays(df)
+    existing_dt = _open_delta_or_none(output_path, storage_options) if mode == "append" else None
+    _refuse_unreadable_extensions(df, existing_dt, storage_options)
 
     if storage_options is None:
         os.makedirs(output_path, exist_ok=True)
 
     # Skip no-op append: empty data with unchanged schema on existing table
-    if mode == "append":
-        existing_dt = _open_delta_or_none(output_path, storage_options)
-        if existing_dt is not None:
-            existing_cols = {f.name for f in existing_dt.schema().fields}
-            incoming_cols = _frame_column_names(df)
-            if incoming_cols == existing_cols:
-                row_count = df.select(pl_.len()).collect().item() if isinstance(df, pl_.LazyFrame) else df.height
-                if row_count == 0:
-                    return False
+    if existing_dt is not None:
+        existing_cols = {f.name for f in existing_dt.schema().fields}
+        incoming_cols = _frame_column_names(df)
+        if incoming_cols == existing_cols:
+            row_count = df.select(pl_.len()).collect().item() if isinstance(df, pl_.LazyFrame) else df.height
+            if row_count == 0:
+                return False
 
     delta_write_options: dict[str, object] = {}
     if mode == "overwrite":
@@ -314,6 +316,90 @@ def write_delta(
     else:
         df.write_delta(output_path, **write_kwargs)
     return True
+
+
+_EXTENSION_NAME = "ARROW:extension:name"
+_EXTENSION_METADATA = "ARROW:extension:metadata"
+
+
+def _table_extension_columns(dt: DeltaTable, storage_options: dict[str, str] | None) -> set[str]:
+    """The table's columns Polars reads as an extension type; it reads some, such as ``arrow.uuid``, as storage."""
+    import polars as pl_
+
+    if not any(_EXTENSION_NAME in (field.metadata or {}) for field in dt.schema().fields):
+        return set()
+    schema = pl_.scan_delta(dt.table_uri, version=dt.version(), storage_options=storage_options).collect_schema()
+    return {name for name, dtype in schema.items() if isinstance(dtype, pl_.BaseExtension)}
+
+
+def _holds_fixed_size_array(dtype: pl.DataType) -> bool:
+    import polars as pl_
+
+    if isinstance(dtype, pl_.List):
+        return _holds_fixed_size_array(dtype.inner)
+    if isinstance(dtype, pl_.Struct):
+        return any(_holds_fixed_size_array(field.dtype) for field in dtype.fields)
+    return isinstance(dtype, pl_.Array)
+
+
+def _refuse_unreadable_extensions(
+    df: pl.LazyFrame | pl.DataFrame, appended_to: DeltaTable | None, storage_options: dict[str, str] | None
+) -> None:
+    """Refuse a write that would commit an extension column, such as a geometry, no later read could open.
+
+    Delta keeps an extension type only in the table's metadata and in each file, and Polars reads a table only where
+    the two agree. An append has to bring the type and metadata (the ``crs``) the table has, and a coordinate layout
+    of fixed-size arrays never agrees, since Delta has no such type.
+    """
+    import polars as pl_
+
+    schema = df.collect_schema()
+    extensions = {name: dtype for name, dtype in schema.items() if isinstance(dtype, pl_.BaseExtension)}
+    fixed = sorted(name for name, dtype in extensions.items() if _holds_fixed_size_array(dtype.ext_storage()))
+    if fixed:
+        raise ValueError(
+            f"Column(s) {fixed} store each coordinate pair as a fixed-size array, which a Delta table cannot hold. "
+            f"Build the geometry again from its coordinates, for example with `geo.point`."
+        )
+    if appended_to is None:
+        return
+    table_extensions = _table_extension_columns(appended_to, storage_options)
+    differing = []
+    for table_field in appended_to.schema().fields:
+        kept = table_field.metadata or {}
+        in_table = (None, None)
+        if table_field.name in table_extensions:
+            in_table = (kept.get(_EXTENSION_NAME), kept.get(_EXTENSION_METADATA) or None)
+        dtype = extensions.get(table_field.name)
+        incoming = (dtype.ext_name(), dtype.ext_metadata() or None) if dtype is not None else (None, None)
+        if in_table != incoming:
+            differing.append(table_field.name)
+    if differing:
+        raise ValueError(
+            f"Column(s) {sorted(differing)} do not hold the geometry the table has: an append needs the same kind and "
+            f"the same `crs`, or the table could no longer be read. Change the column to match, or use overwrite."
+        )
+
+
+def _refuse_extension_merge(
+    df: pl.DataFrame, dt: DeltaTable | None, storage_options: dict[str, str] | None
+) -> None:
+    """Refuse a merge that touches an extension column, such as a geometry, before anything is written.
+
+    delta-rs rewrites the matched data files without the column's type name, and Polars then refuses to read the
+    whole table. Overwrite, append and compaction keep it.
+    """
+    import polars as pl_
+
+    names = {name for name, dtype in df.schema.items() if isinstance(dtype, pl_.BaseExtension)}
+    if dt is not None:
+        names |= _table_extension_columns(dt, storage_options)
+    if names:
+        raise ValueError(
+            f"Column(s) {sorted(names)} hold a geometry or another extension type, which a merge (upsert, update, "
+            f"delete or SCD2) would strip from the table's files, leaving it unreadable. Use overwrite or append, or "
+            f"store the column as text, `geo.to_wkt(...).ext.storage()`, in a table that was written with that text."
+        )
 
 
 def merge_into_delta(
@@ -353,6 +439,7 @@ def merge_into_delta(
 
     # Open the target once (re-used below) rather than probing then re-opening.
     dt = _open_delta_or_none(output_path, storage_options)
+    _refuse_extension_merge(df, dt, storage_options)
     table_exists = dt is not None
 
     # Skip no-op update: empty data with unchanged schema on existing table
@@ -720,6 +807,11 @@ def apply_delta_edits(
     dt = _open_delta_or_none(table_path, storage_options)
     if dt is None:
         raise DeltaEditError(f"No Delta table found at {table_path}")
+    if extension_columns := sorted(_table_extension_columns(dt, storage_options)):
+        raise DeltaEditError(
+            f"This table cannot be edited here: column(s) {extension_columns} hold a geometry or another extension "
+            f"type, which an edit would strip from the table's files. Change it with a flow that overwrites the table."
+        )
 
     current_version = dt.version()
     if expected_version is not None and current_version != expected_version:
@@ -820,7 +912,7 @@ def apply_delta_edits(
         "rows_upserted": rows_upserted,
         "rows_deleted": rows_deleted,
         "new_version": DeltaTable(table_path, without_files=True, storage_options=storage_options).version(),
-        "schema": [{"name": name, "dtype": str(dtype)} for name, dtype in schema.items()],
+        "schema": [{"name": name, "dtype": dtype_text(dtype)} for name, dtype in schema.items()],
         "row_count": row_count,
         "column_count": len(schema),
         "size_bytes": get_delta_size_bytes(table_path, storage_options=storage_options),
@@ -864,7 +956,7 @@ def add_delta_row_id_column(
     schema = df.schema
     return {
         "new_version": DeltaTable(table_path, without_files=True, storage_options=storage_options).version(),
-        "schema": [{"name": name, "dtype": str(dtype)} for name, dtype in schema.items()],
+        "schema": [{"name": name, "dtype": dtype_text(dtype)} for name, dtype in schema.items()],
         "row_count": df.height,
         "column_count": len(schema),
         "size_bytes": get_delta_size_bytes(table_path, storage_options=storage_options),
@@ -919,7 +1011,7 @@ def restore_delta_version(
     return {
         "restored_version": version,
         "new_version": DeltaTable(table_path, without_files=True, storage_options=storage_options).version(),
-        "schema": [{"name": name, "dtype": str(dtype)} for name, dtype in schema.items()],
+        "schema": [{"name": name, "dtype": dtype_text(dtype)} for name, dtype in schema.items()],
         "row_count": row_count,
         "column_count": len(schema),
         "size_bytes": get_delta_size_bytes(table_path, storage_options=storage_options),
@@ -1348,7 +1440,7 @@ def _scd2_validate_target(
     for name in business_keys + compare_columns:
         if name in target_schema and target_schema[name] != df.schema[name]:
             if not _scd2_dtype_writes_into(target_schema[name], df.schema[name]):
-                incompatible.append((name, str(target_schema[name]), str(df.schema[name])))
+                incompatible.append((name, dtype_text(target_schema[name]), dtype_text(df.schema[name])))
     if incompatible:
         detail = ", ".join(f"{c}: table={t}, incoming={i}" for c, t, i in incompatible)
         raise ValueError(
@@ -1475,6 +1567,7 @@ def _scd2_once(
     ts = scd2_parse_iso_utc(valid_from_iso)
 
     dt = _open_delta_or_none(output_path, storage_options)
+    _refuse_extension_merge(df, dt, storage_options)
     if dt is None:
         return _scd2_initial_load(
             df,

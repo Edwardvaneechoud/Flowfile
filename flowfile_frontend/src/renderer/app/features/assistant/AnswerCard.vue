@@ -45,6 +45,7 @@ import {
   waitingText,
 } from "./answerCard";
 import { useAnswerKnowledge } from "./answerKnowledge";
+import { describeDataType } from "../../utils/geometry";
 
 const props = defineProps<{
   task: AssistantTask;
@@ -470,7 +471,7 @@ const pickReading = async (option: string): Promise<void> => {
                     aria-label="Kept from AI"
                   ></i>
                 </td>
-                <td>{{ column.type }}</td>
+                <td>{{ describeDataType(column.type) }}</td>
                 <td>{{ emptyText(column, task.profile.rows) }}</td>
                 <td>{{ cellText(column.distinct) }}</td>
                 <td>
