@@ -27,19 +27,16 @@ def _build_sql_lazyframe_in_child(
     tables: dict[str, str] | None,
     virtual_refs: dict[str, str] | None,
 ) -> pl.LazyFrame:
-    from shared.sql_validation import validate_sql_query
+    from shared.sql_validation import execute_over_tables, validate_sql_query
 
     # Re-validate server-side: the worker must not trust the core caller.
     validate_sql_query(sql_query)
 
-    ctx = pl.SQLContext()
     # Cloud tables are excluded upstream (resolve_all_queryable_tables); dir_name is always local here.
-    for name, dir_name in (tables or {}).items():
-        ctx.register(name, open_catalog_table(dir_name))
-    if virtual_refs:
-        for name, ipc_name in virtual_refs.items():
-            ctx.register(name, open_virtual_result(ipc_name))
-    return ctx.execute(sql_query)
+    frames = {name: open_catalog_table(dir_name) for name, dir_name in (tables or {}).items()}
+    for name, ipc_name in (virtual_refs or {}).items():
+        frames[name] = open_virtual_result(ipc_name)
+    return execute_over_tables(sql_query, frames)
 
 
 def _build_viz_loader_in_child(source: models.VizWorkerSource) -> pl.LazyFrame:

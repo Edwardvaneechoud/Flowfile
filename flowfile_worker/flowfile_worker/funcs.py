@@ -597,16 +597,14 @@ def sql_query(
     ``pl.SQLContext``, and the result is queued as ``_user_code_result`` reports it. *polars_serializable_object* is
     not read.
     """
-    from shared.sql_validation import validate_sql_query
+    from shared.sql_validation import execute_over_tables, validate_sql_query
 
     flowfile_logger = get_worker_logger(flowfile_flow_id, flowfile_node_id)
     flowfile_logger.info(f"Starting SQL query over {len(inputs)} inputs")
     try:
         validate_sql_query(sql_code)
-        ctx = pl.SQLContext()
-        for i, plan in enumerate(inputs):
-            ctx.register(f"input_{i + 1}", _load_plan(plan))
-        reported = _user_code_result(ctx.execute(sql_code), file_path)
+        tables = {f"input_{i + 1}": _load_plan(plan) for i, plan in enumerate(inputs)}
+        reported = _user_code_result(execute_over_tables(sql_code, tables), file_path)
     except BaseException as e:
         flowfile_logger.error(f"Error during SQL query: {str(e)}")
         record_task_failure(error_message, progress, e, limit=1024)
@@ -1507,28 +1505,26 @@ def execute_sql_query(
 
     from flowfile_worker.catalog_reader import open_catalog_table, open_virtual_result
     from shared.delta_utils import make_json_safe
-    from shared.sql_validation import validate_sql_query
+    from shared.sql_validation import execute_over_tables, validate_sql_query
 
     # Re-validate server-side: the worker must not trust the core caller.
     validate_sql_query(query)
 
     start = time.perf_counter()
 
-    ctx = pl.SQLContext()
-    registered_names: list[str] = []
-    for name, dir_name in tables.items():
-        ctx.register(name, open_catalog_table(dir_name, base_uri=base_uri, storage_options=storage_options))
-        registered_names.append(name)
+    frames: dict[str, pl.LazyFrame] = {
+        name: open_catalog_table(dir_name, base_uri=base_uri, storage_options=storage_options)
+        for name, dir_name in tables.items()
+    }
 
     if virtual_refs:
         for name, ipc_name in virtual_refs.items():
-            ctx.register(name, open_virtual_result(ipc_name))
-            registered_names.append(name)
+            frames[name] = open_virtual_result(ipc_name)
 
-    result_lf = ctx.execute(query)
+    result_lf = execute_over_tables(query, frames)
 
     plan = result_lf.explain()
-    used_tables = [name for name in registered_names if re.search(r"\b" + re.escape(name) + r"\b", plan)]
+    used_tables = [name for name in frames if re.search(r"\b" + re.escape(name) + r"\b", plan)]
 
     schema = result_lf.collect_schema()
     columns = list(schema.keys())

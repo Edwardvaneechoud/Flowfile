@@ -7,13 +7,19 @@ of the worker's SQL endpoint would otherwise bypass validation entirely).
 The gate rejects anything that is not a single read-only SELECT/WITH statement
 and rejects SQL table-valued functions (``read_csv``/``read_parquet``/...),
 which ``pl.SQLContext`` would otherwise execute to read server files and issue
-outbound requests.
+outbound requests. ``execute_over_tables`` is how a query is run: it also keeps
+Polars from reading a file named by a quoted path.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import polars as pl
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +42,8 @@ _TABLE_FUNCTION_RE = re.compile(rf"\b({_TABLE_FUNCTION_NAMES})\s*\(", re.IGNOREC
 _TABLE_FUNCTION_NAME_RE = re.compile(_TABLE_FUNCTION_NAMES, re.IGNORECASE)
 # polars takes a qualified name's first part as the function: read_csv.x(...) reads.
 _TABLE_FUNCTION_CALL_RE = re.compile(rf"({_TABLE_FUNCTION_NAMES})\s*[(.]", re.IGNORECASE)
+_PLAIN_NAME_RE = re.compile(r"[\w ]+")
+_QUERY_START_RE = re.compile(r"[\s(]*(SELECT|WITH)\b", re.IGNORECASE)
 _SQL_TOKEN = re.compile(r"""--[^\n]*|/\*|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|[^-/'"`]+|.""", re.DOTALL)
 _COMMENT_MARKER = re.compile(r"/\*|\*/")
 
@@ -138,6 +146,47 @@ def uses_table_function(query: str) -> bool:
     except UnsafeSQLError:
         return True
     return False
+
+
+def execute_over_tables(query: str, tables: Mapping[str, pl.LazyFrame | pl.DataFrame]) -> pl.LazyFrame:
+    """The lazy result of ``query`` over ``tables``, the only things it can read.
+
+    Polars reads a quoted path in a ``FROM`` as a file or URL (``FROM '/srv/x.csv'``), which no check on table
+    functions sees, so a query that names anything but ``tables`` is run in a context that reads and writes no files:
+    Polars then refuses the path and answers any other name as usual. Such a context resolves its tables' schemas
+    while it plans, which opens a table on object storage, so a query over known names keeps the lazy one.
+
+    Raises:
+        pl.exceptions.PolarsError: The SQL does not hold, or it names a file.
+    """
+    import polars as pl
+
+    file_reads = _names_only(query, tables)
+    return pl.SQLContext(tables, allow_file_reads=file_reads, allow_file_writes=False).execute(query)
+
+
+def _names_only(query: str, tables: Mapping[str, object]) -> bool:
+    """Whether ``query`` is a SELECT that names only ``tables`` and plainly named CTEs; False when it cannot be told.
+
+    The names are the ones Polars' own parser finds, since sqlglot reads some statements differently.
+    """
+    if not _QUERY_START_RE.match(_sql_code(query) or query):
+        return False
+    try:
+        import sqlglot
+        from polars._plr import PySQLContext
+        from sqlglot import exp
+
+        named = {name.casefold() for name in PySQLContext.table_identifiers(query, include_schema=True, unique=True)}
+        unknown = named - {name.casefold() for name in tables}
+        if not unknown:
+            return True
+        ctes = {cte.alias.casefold() for cte in sqlglot.parse_one(query).find_all(exp.CTE)}
+    except Exception:
+        return False
+    return all(
+        name in ctes and _PLAIN_NAME_RE.fullmatch(name) and not _TABLE_FUNCTION_NAME_RE.search(name) for name in unknown
+    )
 
 
 def _reject_table_functions(query: str) -> None:

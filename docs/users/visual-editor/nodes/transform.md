@@ -275,7 +275,7 @@ JOIN input_2 o ON c.id = o.customer_id
 GROUP BY c.name
 ```
 
-The node is read-only: a query must start with `SELECT` or `WITH`, and statements that modify data or schema — `INSERT`, `UPDATE`, `DELETE`, `DROP`, `CREATE`, `ALTER`, `TRUNCATE` — are rejected. Invalid or unsafe SQL surfaces as a node error before the flow runs.
+The node is read-only: a query must start with `SELECT` or `WITH`, and statements that modify data or schema — `INSERT`, `UPDATE`, `DELETE`, `DROP`, `CREATE`, `ALTER`, `TRUNCATE` — are rejected. It reads the connected inputs and nothing else: a file or URL named in the query is refused. Invalid or unsafe SQL surfaces as a node error before the flow runs.
 
 The query runs where the flow runs, on the worker or, for a local run, in Flowfile's own process, once over the node's inputs. Before the node has run, the designer predicts its columns by running the query over an empty frame of each input.
 
