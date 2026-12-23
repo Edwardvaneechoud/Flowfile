@@ -4,15 +4,19 @@ right column. With the data switch off the error's text, which can quote values,
 from AI in a table a Catalog Reader reads goes to none even when the budget leaves the reader out."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from flowfile_core import flow_file_handler
-from flowfile_core.ai import call
+from flowfile_core.ai import call, record
+from flowfile_core.ai.memory import ChatTurn
 from flowfile_core.ai.providers.base import ToolCall
 from flowfile_core.ai.tools.meta_ops import CLASSIFY_INTENT_TOOL_NAME
+from flowfile_core.assistant import fix_run
 from flowfile_core.flowfile.flow_graph import add_connection
 from flowfile_core.schemas import input_schema, schemas, transform_schema
+from shared.storage_config import storage
 from tests.ai.fake_providers import ScriptedProvider
 from tests.flowfile.conftest import add_test_manual_input
 from tests.semantic.world import build_world, drop_world, say
@@ -228,3 +232,100 @@ def test_fix_run_carries_samples_for_unrun_catalog_reader_and_counts_rows_sample
         catalog_samples.clear_cache()
         flow_file_handler.delete_flow(flow_id, 1)
         drop_world(world)
+
+
+def test_the_fix_keeps_to_the_chat_it_was_asked_in_and_the_agent_gets_that_chat(client, failed_flow, monkeypatch):
+    explainer = ScriptedProvider([("The filter reads `regin`.", [])] * 2)
+    monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
+    history = [
+        {"role": "user", "content": "compare march with zero, not with january"},
+        {"role": "assistant", "content": "The total was 5,817.25."},
+        {"role": "assistant", "content": "I staged a change to the flow.", "values": False},
+        {"role": "user", "content": "[Rejected] that is the old way"},
+    ]
+
+    def asked(**body) -> tuple[str, dict]:
+        said = {"flow_id": _FLOW_ID, "provider": "openai", "history": history, **body}
+        explained = client.post("/ai/assistant/fix_run", json=said)
+        assert explained.status_code == 200, explained.text
+        return explainer.calls[-1][-1].content, explained.json()
+
+    prompt, answer = asked(send_values=True)
+    assert "compare march with zero" in prompt and "I rejected that change: that is the old way" in prompt
+    assert "5,817.25" in prompt and prompt.index("## The chat so far") < prompt.index("## Failure")
+    assert fix_run.KEEP_REQUEST in prompt and "coalesce(to_date([c])" in prompt
+    agent = answer["agent"]
+    assert [turn["content"] for turn in agent["history"]] == [turn["content"] for turn in history]
+    assert fix_run.KEEP_REQUEST in agent["prompt"] and "coalesce(to_date([c])" in agent["prompt"]
+    assert answer["task"]["sent"]["turns"] == 4
+
+    prompt, _answer = asked()
+    assert "compare march with zero" in prompt and "5,817.25" not in prompt
+
+
+def test_a_read_step_whose_file_is_not_there_is_pointed_at_the_attached_file_of_that_name(client, tmp_path, monkeypatch):
+    flow_id = _FLOW_ID + 3
+    attached = tmp_path / "in" / "orders.csv"
+    attached.parent.mkdir()
+    attached.write_text("order_id\n1\n")
+    settings = schemas.FlowSettings(
+        flow_id=flow_id, name="fix_missing", execution_mode="Development", execution_location="local",
+        path=str(tmp_path / "missing.yaml"),
+    )
+    flow = flow_file_handler.register_flow(settings, user_id=1)
+    try:
+        flow.add_node_promise(input_schema.NodePromise(flow_id=flow_id, node_id=1, node_type="read"))
+        table = input_schema.ReceivedTable.create_from_path("orders.csv")
+        flow.add_read(input_schema.NodeRead(flow_id=flow_id, node_id=1, received_file=table))
+        flow.run_graph()
+        explainer = ScriptedProvider([("The file is not there.", [])])
+        monkeypatch.setattr(call, "get_configured_provider", lambda *_a, **_k: explainer)
+        files = [str(attached), str(tmp_path / "gone.csv")]
+
+        explained = client.post("/ai/assistant/fix_run", json={"flow_id": flow_id, "provider": "openai", "files": files})
+
+        assert explained.status_code == 200, explained.text
+        agent = explained.json()["agent"]
+        repair = f"Step 1 reads `orders.csv`, which does not exist. The attached file `{attached.resolve()}`"
+        assert repair in agent["prompt"] and repair in explainer.calls[0][-1].content
+        assert "gone.csv" not in agent["prompt"] and agent["selected_node_ids"] == [1] and "history" not in agent
+    finally:
+        flow_file_handler.delete_flow(flow_id, 1)
+
+
+def test_the_agents_prompt_stays_within_what_the_agent_route_takes():
+    failure = fix_run.Failure(
+        1, 2, "Formula", "e", "e", [], record.Sent(), "e" * 9_000,
+        history=[ChatTurn(role="user", content="x")], files=[f"/data/{'f' * 200}{i}.csv" for i in range(10)],
+        missing=[(1, "a.csv", "/data/a.csv")],
+    )
+
+    prompt = fix_run.agent_prompt(failure, "w" * 9_000)
+
+    assert len(prompt) <= fix_run.AGENT_PROMPT_CHARS and "Step 1 reads `a.csv`" in prompt
+    assert prompt.endswith("Change only what the error needs, so the flow runs.") and "www" in prompt
+
+
+def _reads(path: str):
+    received = input_schema.ReceivedTable.create_from_path(path)
+    received.set_absolute_filepath()
+    node = input_schema.NodeRead(flow_id=1, node_id=1, received_file=received)
+    return SimpleNamespace(nodes=[SimpleNamespace(node_id=1, node_type="read", setting_input=node)])
+
+
+@pytest.mark.parametrize("url", ["https://example.com/data/orders.csv", "s3://bucket/orders.csv"])
+def test_a_step_that_reads_a_url_is_never_pointed_at_an_attached_file(url):
+    assert fix_run.missing_files(_reads(url), ["/data/orders.csv"], 1) == []
+
+
+def test_a_path_the_person_may_not_use_is_left_out_whether_its_file_exists_or_not(tmp_path, monkeypatch):
+    there = tmp_path / "orders.csv"
+    flow = _reads(str(there))
+    assert fix_run.missing_files(flow, ["/data/orders.csv"], 1) == [(1, str(there), "/data/orders.csv")]
+    monkeypatch.setenv("FLOWFILE_MODE", "docker")
+    monkeypatch.setattr(storage, "_user_data_dir", tmp_path / "server")
+
+    gone = fix_run.missing_files(flow, ["/data/orders.csv"], 1)
+    there.write_text("order_id\n1\n")
+
+    assert gone == fix_run.missing_files(flow, ["/data/orders.csv"], 1) == []

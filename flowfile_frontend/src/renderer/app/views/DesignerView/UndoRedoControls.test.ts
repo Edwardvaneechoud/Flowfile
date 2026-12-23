@@ -3,10 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, reactive, ref, type App } from "vue";
 import UndoRedoControls from "./UndoRedoControls.vue";
 import { useFlowHotkeys } from "../../composables/useFlowHotkeys";
+import { pressHistory } from "./flowHistory";
+import { lastHistoryStep } from "./historyStep";
+import { setAssistantParked } from "../../features/assistant/assistantParking";
 import { IS_MAC } from "../../utils/shortcuts";
 
 const mocks = vi.hoisted(() => ({
-  flow: { flowId: 7, canUndo: true, canRedo: true, requestReload: vi.fn() },
+  flow: {
+    flowId: 7,
+    canUndo: true,
+    canRedo: true,
+    requestReload: vi.fn(),
+    updateHistoryState: vi.fn(),
+  },
   node: { flow_id: 7, nodeId: -1 },
   editor: {
     activeDrawerComponent: null,
@@ -21,8 +30,15 @@ const mocks = vi.hoisted(() => ({
   idle: vi.fn(async (): Promise<void> => undefined),
   undo: vi.fn(),
   redo: vi.fn(),
+  noteHistoryStep: vi.fn(),
+  history: vi.fn(),
 }));
-vi.mock("../../api", () => ({ FlowApi: { undo: mocks.undo, redo: mocks.redo } }));
+vi.mock("../../api", () => ({
+  FlowApi: { undo: mocks.undo, redo: mocks.redo, getHistoryStatus: mocks.history },
+}));
+vi.mock("../../stores/ai-diff-store", () => ({
+  useAiDiffStore: () => ({ noteHistoryStep: mocks.noteHistoryStep }),
+}));
 vi.mock("../../stores/flow-store", () => ({ useFlowStore: () => mocks.flow }));
 vi.mock("../../stores/column-store", () => ({ useNodeStore: () => mocks.node }));
 vi.mock("../../stores/editor-store", () => ({ useEditorStore: () => mocks.editor }));
@@ -155,5 +171,48 @@ describe("undo/redo dispatch and queue", () => {
     expect(mocks.undo).not.toHaveBeenCalled();
     mocks.node.flow_id = mocks.flow.flowId = -1;
     expect(key("undo").defaultPrevented).toBe(false);
+  });
+});
+
+describe("the assistant's undo", () => {
+  it("reads the history first, undoes as the toolbar does and tells the assistant which step it was", async () => {
+    mocks.flow.canUndo = false;
+    mocks.history.mockResolvedValue({ can_undo: true });
+    mocks.flow.updateHistoryState.mockImplementation(() => {
+      mocks.flow.canUndo = true;
+    });
+    mocks.undo.mockResolvedValue({ success: true, action_description: "AI diff: Adds a filter" });
+
+    await expect(pressHistory("undo", { flowId: 7, fresh: true })).resolves.toBe("done");
+    expect(mocks.undo).toHaveBeenCalledWith(7);
+    expect(mocks.noteHistoryStep).toHaveBeenCalledWith(7, "undo", "AI diff: Adds a filter");
+    expect(mocks.flow.requestReload).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells the step to the assistant's own window while it is out, and notes nothing here", async () => {
+    const seq = lastHistoryStep.value?.seq ?? 0;
+    mocks.undo.mockResolvedValue({ success: true, action_description: "Move node" });
+    setAssistantParked(true);
+    await pressHistory("undo");
+    setAssistantParked(false);
+    expect(lastHistoryStep.value).toEqual({
+      flowId: 7,
+      action: "undo",
+      description: "Move node",
+      seq: seq + 1,
+    });
+    expect(mocks.noteHistoryStep).not.toHaveBeenCalled();
+  });
+
+  it("does nothing on another flow than the one asked for, or with nothing to undo", async () => {
+    await expect(pressHistory("undo", { flowId: 8 })).resolves.toBe("failed");
+    mocks.flow.canUndo = false;
+    await expect(pressHistory("undo", { flowId: 7 })).resolves.toBe("nothing");
+    // a refused drawer save stops a press that had something to undo
+    mocks.flow.canUndo = true;
+    mocks.editor.executeDrawCloseFunctionOnce.mockResolvedValue(false);
+    await expect(pressHistory("undo", { flowId: 7 })).resolves.toBe("failed");
+    expect(mocks.undo).not.toHaveBeenCalled();
+    expect(mocks.noteHistoryStep).not.toHaveBeenCalled();
   });
 });

@@ -103,7 +103,7 @@ vi.mock("./ai-agent-store", () => ({
 // touches ``window``).
 const mockAiStoreMessages = vi.hoisted(() => ({
   messages: [] as Array<Record<string, unknown>>,
-  noteRunChange: vi.fn(),
+  noteRunChange: vi.fn(() => true),
 }));
 vi.mock("./ai-store", () => ({
   useAiStore: () => ({
@@ -111,6 +111,11 @@ vi.mock("./ai-store", () => ({
     appendMessages: (...turns: Array<Record<string, unknown>>) =>
       mockAiStoreMessages.messages.push(...turns),
     noteRunChange: mockAiStoreMessages.noteRunChange,
+    agentRequest: (prompt: string) => ({
+      prompt,
+      history: [{ role: "user", content: "Big is 100." }],
+      heldValues: true,
+    }),
   }),
 }));
 
@@ -317,7 +322,7 @@ describe("ai-diff-store — accept", () => {
     await store.reject();
 
     expect(mockAiStoreMessages.noteRunChange.mock.calls).toEqual([
-      ["d-1", "accepted", 12],
+      ["d-1", "accepted", 12, "AI diff (2 ops)"],
       ["d-2", "rejected", null],
     ]);
   });
@@ -482,6 +487,21 @@ describe("ai-diff-store — chat-trail decision messages", () => {
     expect(msg.content).toBe("[Accepted] 1 step added, 1 step removed, 1 connection added.");
   });
 
+  it("words the decision on a change no run staged so a model does not take it for the run's", async () => {
+    mockStage.mockResolvedValue(stageOk("diff-1"));
+    mockReject.mockResolvedValue(rejectOk("diff-1"));
+    mockAiStoreMessages.noteRunChange.mockReturnValueOnce(false);
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    await store.reject("not this");
+
+    expect(mockAiStoreMessages.messages[0]).toMatchObject({
+      content: "[Rejected] not this",
+      wireContent: "I rejected a change: not this",
+    });
+  });
+
   it("does NOT push an [Accepted] message when accept fails", async () => {
     mockStage.mockResolvedValue(stageOk("diff-fail"));
     mockAccept.mockRejectedValue(new AiDiffHttpError(409, "drift"));
@@ -542,7 +562,7 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
   it("hands off to agentStore.resumeAfterReject when session is completed", async () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
-    mockAgent.state.currentSessionId = "sess-42";
+    mockAgent.state.currentSessionId = "sess-1";
     mockAgent.state.status = "completed";
 
     const store = useAiDiffStore();
@@ -551,16 +571,17 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
 
     expect(mockReject).toHaveBeenCalledWith("diff-w49", expect.any(AbortSignal));
     expect(mockAgent.resumeAfterReject).toHaveBeenCalledWith(
-      "sess-42",
+      "sess-1",
       "please use the read node directly",
       "diff-w49",
+      { history: [{ role: "user", content: "Big is 100." }], heldValues: true },
     );
   });
 
   it("ends the run at the rejection when no reason was typed", async () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
-    mockAgent.state.currentSessionId = "sess-42";
+    mockAgent.state.currentSessionId = "sess-1";
     mockAgent.state.status = "completed";
 
     const store = useAiDiffStore();
@@ -573,7 +594,24 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     expect(mockAgent.resumeAfterReject).not.toHaveBeenCalled();
   });
 
+  it("resumes no run when neither the current one nor one in the chat made the change", async () => {
+    // New chat removed the run that made it, and another flow's run has ended since
+    mockStage.mockResolvedValue(stageOk("diff-w49"));
+    mockReject.mockResolvedValue(rejectOk("diff-w49"));
+    mockAiStoreMessages.noteRunChange.mockReturnValueOnce(false);
+    mockAgent.state.currentSessionId = "sess-of-another-flow";
+    mockAgent.state.status = "completed";
+
+    const store = useAiDiffStore();
+    await store.stage(sampleStageRequest());
+    await store.reject("use a left join");
+
+    expect(mockReject).toHaveBeenCalled();
+    expect(mockAgent.resumeAfterReject).not.toHaveBeenCalled();
+  });
+
   it("falls back to legacy clear-only when no agent session is active", async () => {
+    mockAiStoreMessages.noteRunChange.mockReturnValueOnce(false);
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
     mockAgent.state.currentSessionId = null;
@@ -592,7 +630,7 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
     // Session present but failed — not followup-resumable.
-    mockAgent.state.currentSessionId = "sess-42";
+    mockAgent.state.currentSessionId = "sess-1";
     mockAgent.state.status = "failed";
 
     const store = useAiDiffStore();
@@ -606,7 +644,7 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
   it("hands off when session is awaiting_user_input as well", async () => {
     mockStage.mockResolvedValue(stageOk("diff-w49"));
     mockReject.mockResolvedValue(rejectOk("diff-w49"));
-    mockAgent.state.currentSessionId = "sess-42";
+    mockAgent.state.currentSessionId = "sess-1";
     mockAgent.state.status = "awaiting_user_input";
 
     const store = useAiDiffStore();
@@ -614,9 +652,10 @@ describe("ai-diff-store — reject (followup hand-off)", () => {
     await store.reject("course correct please");
 
     expect(mockAgent.resumeAfterReject).toHaveBeenCalledWith(
-      "sess-42",
+      "sess-1",
       "course correct please",
       "diff-w49",
+      { history: [{ role: "user", content: "Big is 100." }], heldValues: true },
     );
   });
 });

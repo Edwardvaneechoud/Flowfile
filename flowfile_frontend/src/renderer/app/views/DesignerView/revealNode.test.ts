@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRevealScheduler,
   freeArea,
+  nodesAddedByAi,
   revealShift,
+  showAllView,
   type DockedPanel,
   type ScreenRect,
 } from "./revealNode";
@@ -155,5 +157,49 @@ describe("createRevealScheduler", () => {
     scheduler.cancel();
     vi.advanceTimersByTime(1000);
     expect(reveal).not.toHaveBeenCalled();
+  });
+});
+
+describe("showAllView", () => {
+  const view = { x: 0, y: 0, zoom: 1 };
+
+  it("leaves the canvas alone when every new step already shows", () => {
+    const shown = [rect(300, 100, 80, 80), rect(600, 400, 80, 80)];
+    expect(showAllView(shown, canvas, [palette], view, 0.5)).toBeNull();
+  });
+
+  it("moves new steps out from under the palette and in from outside, at the same zoom", () => {
+    const under = rect(100, 300, 80, 80);
+    expect(showAllView([under], canvas, [palette], view, 0.5)).toEqual({ x: 154, y: 0, zoom: 1 });
+    const below = rect(500, 1500, 80, 80);
+    expect(showAllView([below], canvas, [palette], view, 0.5)).toEqual({
+      x: 0,
+      y: 900 - 24 - 1580,
+      zoom: 1,
+    });
+  });
+
+  it("zooms out around steps that do not fit, clear of the panels", () => {
+    const moved = { x: 40, y: 20, zoom: 0.8 };
+    const nodes = [rect(0, 100, 80, 80), rect(2400, 700, 80, 80)];
+    const next = showAllView(nodes, canvas, [palette], moved, 0.1)!;
+    const place = (x: number) => ((x - moved.x) / moved.zoom) * next.zoom + next.x;
+    expect(next.zoom).toBeLessThan(moved.zoom);
+    expect(place(0)).toBeCloseTo(230 + 24);
+    expect(place(2480)).toBeCloseTo(1600 - 24);
+  });
+
+  it("never zooms out past the canvas's own limit", () => {
+    const nodes = [rect(0, 100, 80, 80), rect(9000, 100, 80, 80)];
+    expect(showAllView(nodes, canvas, [], view, 0.5)?.zoom).toBe(0.5);
+  });
+});
+
+describe("nodesAddedByAi", () => {
+  it("names the steps an accepted AI change added, and none after any other change", () => {
+    const before = new Set(["1", "2"]);
+    expect(nodesAddedByAi(before, ["1", "2", "3"], "AI diff: Adds a filter")).toEqual(["3"]);
+    expect(nodesAddedByAi(before, ["1", "2", "3"], "Add filter node")).toEqual([]);
+    expect(nodesAddedByAi(before, ["1", "2", "3"], null)).toEqual([]);
   });
 });

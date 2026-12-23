@@ -39,10 +39,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -63,8 +63,13 @@ from flowfile_core.ai.agents.planner import (
 )
 from flowfile_core.ai.agents.planner.messages import _build_initial_messages
 from flowfile_core.ai.call import resolve
+from flowfile_core.ai.context import catalog_targets
 from flowfile_core.ai.context.catalog import AGENT_MAX_TABLES, agent_menu
-from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.context.source_facts import ALL_VALUES
+from flowfile_core.ai.data_rule import holds_values, kept_columns, may_send_values, turns_that_may_go
+from flowfile_core.ai.memory import ChatTurn, agent_prompt, follow_up_prompt, said_since
+from flowfile_core.ai.memory import earlier_turns as _earlier_turns
+from flowfile_core.ai.memory import latest_message as _latest_message
 from flowfile_core.ai.place_record import (
     Opened,
     close_record,
@@ -119,6 +124,8 @@ class AgentStartRequest(AgentContext):
 
     flow_id: int = Field(ge=0)
     prompt: str = Field(min_length=1, max_length=5_000)
+    # The whole chat before ``prompt``, oldest first; ``memory.agent_prompt`` decides what the model gets of it.
+    history: list[ChatTurn] = Field(default_factory=list)
     surface: Literal["agent_complex", "agent_staged", "agent_live"] = "agent_staged"
     samples_mode: Literal["off", "regex"] = "off"
     provider: str | None = Field(default=None, min_length=1)
@@ -161,6 +168,10 @@ class AgentFollowupRequest(AgentContext):
 
     action: FollowupAction
     message: str | None = Field(default=None, max_length=5_000)
+    # The chat before ``message``, as at the start; a session that keeps its messages reads what is new to it.
+    history: list[ChatTurn] = Field(default_factory=list)
+    # The person's own words in ``message``, as at the start.
+    asked: str | None = Field(default=None, max_length=5_000)
     rejected_diff_id: str | None = None
     send_values: bool | None = None
 
@@ -231,22 +242,25 @@ _RUN_ENDS = frozenset({"complete", "awaiting_user_input", "error", "abort", "pau
 @dataclass
 class _Run:
     """The path a run took (``one_call`` or ``staged``, once chosen), why it fell back from the one-call path, that
-    path's model calls before it did, and whether its message listed the catalog tables the run may read."""
+    path's model calls before it did, whether its message listed the catalog tables the run may read, and what it told
+    of the files the request names (``one_call_files``, by path) and of the flow's own sources (``one_call_sources``),
+    with values when ``one_call_values``."""
 
     path: str | None = None
     reason: str | None = None
     one_call_calls: int = 0
     one_call_menu: bool = False
     one_call_samples: bool = False
+    one_call_values: bool = False
+    one_call_files: dict[str, Any] = field(default_factory=dict)
+    one_call_sources: list[tuple[str, int | None, int]] = field(default_factory=list)
 
 
 def _takes_one_call(session: sessions.AgentSession, provider: Provider) -> bool:
-    """A staged run with a strong model tries the one-call path first when no step is picked, or when it only adds
-    steps (a question about the data), where the model is told which statements hold the picked steps."""
+    """A staged run with a strong model tries the one-call path first; its message names the statements that hold the
+    steps picked on the canvas."""
     return (
-        session.surface == "agent_staged"
-        and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
-        and (session.adds_only or not session.selected_node_ids)
+        session.surface == "agent_staged" and strength_of(provider.name, getattr(provider, "model", None)) == "strong"
     )
 
 
@@ -262,13 +276,18 @@ async def _agent_events(
     one_call_allowed: bool = True,
 ) -> AsyncIterator[PlannerEvent]:
     """The run's events: the one-call path when the run and the canvas allow it, else the staged agent; a fall-back
-    says why in an ``info`` event first. The path that serves the run is kept on the session for its follow-up."""
+    says why in an ``info`` event first. It goes on as ``agent_complex``, which sees every step and its rows and still
+    only stages, except where values or a kept-back column are the reason. The path that serves the run is kept on the
+    session for its follow-up."""
     if one_call_allowed and _takes_one_call(session, provider):
         try:
             prepared = await asyncio.to_thread(one_call.prepare, flow, session)
             run.path = session.path = "one_call"
             run.one_call_menu = bool(prepared.menu)
             run.one_call_samples = prepared.menu_samples
+            run.one_call_values = prepared.values_shown
+            run.one_call_files = prepared.files
+            run.one_call_sources = prepared.sources
             async for event in one_call.run(
                 session=session, flow=flow, provider=provider, prepared=prepared, max_tokens=max_tokens, usage=usage
             ):
@@ -279,7 +298,9 @@ async def _agent_events(
             run.one_call_calls = usage["calls"]
             logger.info("agent.one_call session=%s fell back: %s", session.session_id[:8], fallback.reason)
             yield PlannerEvent(event="info", payload={"message": fallback.reason, "session_id": session.session_id})
-    run.path = session.path = "staged" if session.surface == "agent_staged" else None
+            if fallback.reason not in (one_call.VALUES_OFF, one_call.KEPT_BACK, one_call.CANNOT_TELL):
+                session.surface = "agent_complex"
+    run.path = session.path = "staged" if session.surface == "agent_staged" or run.reason is not None else None
     async for event in run_planner_session(
         session=session,
         flow=flow,
@@ -301,11 +322,12 @@ def _run_sent(
 ) -> record.Sent:
     """What a run sent: the flow's nodes and their settings as its context counted them (the open flow and the nodes
     it was started on, which the one-call path names in its message), Live's rows after each step it applied, all
-    with their data only when values may go, the earlier chat turns its prompt carried, and the catalog tables its
+    with their data only when values may go, the earlier chat turns its prompt carried (``values`` when one of them may
+    quote data), the files the one-call path described, and the catalog tables its
     message listed (:func:`_add_catalog_tables`)."""
     applied = bool(session.applied_results)
     shown = had_nodes or applied
-    values = shown and session.send_values
+    values = (shown and session.send_values) or session.chat_values or run.one_call_values
     one_call_calls = usage["calls"] if run.path == "one_call" else run.one_call_calls
     sources: list[dict[str, Any]] = []
     if shown:
@@ -315,11 +337,19 @@ def _run_sent(
         if run.path == "one_call":
             picked = set(session.selected_node_ids)
             sources += [source(node_name(node), "node") for node in flow.nodes if node.node_id in picked]
+    rows = ALL_VALUES if run.one_call_values else 0
+    for name, table_id, columns in run.one_call_sources:
+        kind = {"id": table_id} if table_id is not None else {}
+        entry = source(name, "table" if kind else "file", columns)
+        sources.append({**entry, **kind, "rows_sampled": rows})
+    named = {Path(path).name: len(facts.columns) for path, facts in run.one_call_files.items() if facts is not None}
+    sources += [{**source(name, "file", columns), "rows_sampled": rows} for name, columns in named.items()]
     sent = record.Sent(
-        level="values" if values else "structure" if shown else "nothing",
+        level="values" if values else "structure" if shown or named else "nothing",
         sources=sources,
         calls=[one_call.SURFACE] * one_call_calls + [session.surface] * (usage["calls"] - one_call_calls),
-        turns=_earlier_turns(session.user_prompt),
+        turns=_earlier_turns(session.user_prompt)
+        + sum(_earlier_turns(m.content) for m in session.messages[2:] if m.role == "user"),
     )
     _add_catalog_tables(sent, session, run, diff_payload)
     return sent
@@ -382,8 +412,16 @@ async def _take_catalog_menu(
     ``table_ids`` on the session, each a table the person may read (``agent_menu`` reads as them); one that fails
     to build is logged and the run goes on without. On a ``flow`` that already has steps only the tables the
     question names and the ``table_ids`` are listed: such a run mostly changes a step, and tables found for a
-    column's name only filled its prompt and its "Looked at 6 tables" line."""
+    column's name only filled its prompt and its "Looked at 6 tables" line. The schemas the person may write a new
+    table to are taken with them (``session.catalog_schemas``)."""
     session.catalog_menu, session.catalog_offered = None, []
+    try:
+        schemas = await asyncio.to_thread(catalog_targets.writable_schemas, db, user)
+        session.catalog_schemas = [schema.name for schema in schemas]
+        session.no_catalog_schema = None if schemas else catalog_targets.why_none()
+    except Exception:  # noqa: BLE001
+        logger.warning("agent: no catalog schemas were listed for session %s", session.session_id[:8], exc_info=True)
+        session.catalog_schemas = []
     pinned = [tid for tid in (table_ids or ()) if tid > 0]
     if not (question or "").strip() and not pinned:
         return
@@ -406,23 +444,14 @@ async def _take_catalog_menu(
     session.catalog_offered = menu.tables
 
 
-_LATEST_MESSAGE = "User's latest message: "
-_TRANSCRIPT_TAIL = "\n\nUse the conversation above as the context for what to build."
-_TRANSCRIPT_TURN = re.compile(r"^(?:User|Assistant): ", re.MULTILINE)
-
-
-def _earlier_turns(prompt: str | None) -> int:
-    """How many earlier chat turns a prompt the chat built around them carries; none for a plain prompt."""
-    if not prompt or _latest_message(prompt) == prompt:
-        return 0
-    before = prompt.rpartition(_LATEST_MESSAGE)[0]
-    return max(len(_TRANSCRIPT_TURN.findall(before)), 1)
-
-
-def _latest_message(prompt: str) -> str:
-    """The person's own last message of a prompt the chat built around its earlier turns, else the prompt."""
-    _, marker, rest = prompt.rpartition(_LATEST_MESSAGE)
-    return rest.replace(_TRANSCRIPT_TAIL, "", 1).strip() if marker else prompt
+async def _chat_for(db: Session, session: sessions.AgentSession, flow, turns: Sequence[ChatTurn]) -> list[ChatTurn]:
+    """The earlier chat turns the model that answers may read (:func:`turns_that_may_go`), no reply naming a column
+    kept from AI in the flow or in a catalog table the run was given or offered."""
+    tables = {*session.catalog_table_ids, *(table["id"] for table in session.catalog_offered)}
+    kept = await asyncio.to_thread(kept_columns, db, flow, tables)
+    chat = turns_that_may_go(turns, session.send_values, kept)
+    session.chat_values = session.chat_values or any(holds_values(turn) for turn in chat)
+    return chat
 
 
 async def _open_run(
@@ -509,7 +538,7 @@ async def _end_run(
         if run.reason is not None:
             payload["fallback_reason"] = run.reason
             payload.setdefault("path", "staged")
-        if session.surface == "agent_staged":
+        if session.surface == "agent_staged" or run.reason is not None:
             state["path"] = run.path or "staged"
             if run.reason is not None:
                 state["fallback_reason"] = run.reason
@@ -557,7 +586,7 @@ async def _take_data_rule(
     *,
     user: Any = None,
     question: str | None = None,
-) -> None:
+) -> bool:
     """The person's switch and the columns kept back from AI as they are now, on the session and in the flow
     message it already holds, before a follow-up or a resume runs. With ``question`` (a typed follow-up) the catalog
     tables the run may add are listed again for it, as ``user`` may read them.
@@ -567,7 +596,7 @@ async def _take_data_rule(
     request becomes the person's own message without the chat turns it was asked after, its history the flow message
     rebuilt under the rule plus ``added``, the follow-up just put in, so no earlier tool reply, sample row or chat
     turn goes again. The plan stays. A column kept back since the messages were built starts the session over the
-    same way, since earlier tool replies may name it or hold its values."""
+    same way, since earlier tool replies may name it or hold its values. Returns whether the session started over."""
     allowed_before = session.send_values
     kept_before = set(session.kept_columns)
     session.send_values = may_send_values(send_values, provider)
@@ -586,13 +615,15 @@ async def _take_data_rule(
             session.catalog_menu, session.catalog_offered = None, []
     if (allowed_before and not session.send_values) or newly_kept:
         session.user_prompt = _latest_message(session.user_prompt)
+        session.chat_values = False
         if session.messages:
             rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
             session.messages = [*rebuilt, *([added] if added is not None else [])]
-        return
+        return True
     if len(session.messages) >= 2 and session.messages[1].role == "user":
         rebuilt = await asyncio.to_thread(_build_initial_messages, flow, session)
         session.messages[1] = rebuilt[1]
+    return False
 
 
 def _to_state_response(session: sessions.AgentSession) -> AgentStateResponse:
@@ -738,6 +769,8 @@ async def agent_start(
         table_ids=body.table_ids,
         flow=flow,
     )
+    session.user_prompt = agent_prompt(body.prompt, await _chat_for(db, session, flow, body.history))
+    session.chat_length = len(body.history)
     sessions.register_session(session)
 
     # One structured INFO line per session start. Pairs with the
@@ -871,7 +904,8 @@ async def agent_followup(
 
     A session the one-call path served (``session.path``) holds no planner messages: its follow-up becomes the
     run's request (:func:`_restart_request`) and goes through the same path choice as a start. Every other session
-    follows up on the staged agent.
+    follows up on the staged agent with its own messages, plus what was said in the chat since its last run
+    (:func:`memory.said_since`).
 
     Reuses the same SSE event types as ``/start`` / ``/resume`` so frontend
     consumers need no new handlers. ``send_values`` is taken as ``/resume``
@@ -906,6 +940,7 @@ async def agent_followup(
     if restarted and body.action == "rejected_diff" and not (body.message or "").strip():
         return _end_at_rejection(session)
     added = None
+    since = said_since(body.history, session.last_rejection or session.own_words or "", session.chat_length)
     try:
         if restarted:
             _restart_request(session, flow, body)
@@ -915,6 +950,7 @@ async def agent_followup(
                 action=body.action,
                 message=body.message,
                 rejected_diff_id=body.rejected_diff_id,
+                typed=body.asked,
             )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -924,7 +960,18 @@ async def agent_followup(
             session.selected_node_ids = body.selected_node_ids
         if body.table_ids:
             session.catalog_table_ids = body.table_ids
-    await _take_data_rule(db, session, flow, body.send_values, provider, added, user=current_user, question=question)
+    started_over = await _take_data_rule(
+        db, session, flow, body.send_values, provider, added, user=current_user, question=question
+    )
+    if restarted and (question is not None or body.history):
+        session.chat_values = False
+        session.user_prompt = agent_prompt(session.user_prompt, await _chat_for(db, session, flow, body.history))
+    elif not restarted:
+        added = session.messages[-1]
+        chat = await _chat_for(db, session, flow, body.history if started_over else since)
+        added.content = (agent_prompt if started_over else follow_up_prompt)(added.content, chat)
+    session.chat_length = len(body.history)
+    session.last_rejection = f"[Rejected] {(body.message or '').strip()}" if question is None else None
 
     # Persist the updated message history before the SSE generator opens —
     # if the SSE client disconnects mid-stream, the followup turn is
@@ -936,7 +983,9 @@ async def agent_followup(
 
     last_event_id = request.headers.get("last-event-id")
 
-    opened = await _open_run(current_user.id, session, provider, body.action, body.message, flow, body.send_values)
+    opened = await _open_run(
+        current_user.id, session, provider, body.action, body.message, flow, body.send_values, asked=body.asked
+    )
     usage = record.Usage()
     run = _Run()
     events = _agent_events(
@@ -1005,11 +1054,13 @@ def _restart_request(session: sessions.AgentSession, flow, body: AgentFollowupRe
         if not request:
             raise ValueError("user_message followup requires a non-empty message")
         session.adds_only = False
-        session.take_typed(request)
+        session.take_typed((body.asked or "").strip() or request)
     else:
         note = (body.message or "").strip().rstrip(".") or "none given"
+        # The chat goes before the request again when the follow-up brings it, never after it.
+        first = _latest_message(session.user_prompt) if body.history else session.user_prompt
         request = (
-            f"{session.user_prompt}\n\nThe person rejected the last proposed change. Their reason: {note}. "
+            f"{first}\n\nThe person rejected the last proposed change. Their reason: {note}. "
             "Propose a different change."
         )
     session.user_prompt = request

@@ -37,12 +37,13 @@ import logging
 import re
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from flowfile_core.ai.call import ModelUnavailable, ask_json
 from flowfile_core.ai.context.page import PAGE_WORDS
+from flowfile_core.ai.memory import Memory, Turn, left_out_line, remember
 from flowfile_core.ai.providers.base import Message, Provider
 from flowfile_core.ai.providers.local import is_on_device
 
@@ -88,7 +89,7 @@ def _normalize_user_message(text: str) -> str:
 
 def _regex_fast_path_classify(
     user_message: str,
-    history: list[Message] | None,
+    history: Sequence[Any] | None,
 ) -> IntentClassification | None:
     if not user_message:
         return None
@@ -141,14 +142,25 @@ PROMOTION_CONFIDENCE_THRESHOLD: float = 0.6
 NODE_CONFIDENCE_THRESHOLD: float = 0.8
 
 
-DEFAULT_HISTORY_TURNS: int = 4
+HISTORY_CHARS: int = 12_000
 
 
-DEFAULT_HISTORY_CHARS_PER_TURN: int = 1_000
+# the fixed instructions take most of the on-device model's window
+LOCAL_HISTORY_CHARS: int = 4_000
 
 
-_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node")
-ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard", "node"]
+HISTORY_TURN_CHARS: int = 1_000
+
+
+_NAMES_PATH: re.Pattern[str] = re.compile(
+    r"(?:^|[\s\"'`(])(?:/(?=[^\s\"'`])|~[/\\]|[A-Za-z]:[/\\]|\\\\)[^\n]*?"
+    r"\.(?:csv|tsv|txt|xlsx?|parquet|json|ndjson|ipc|arrow|avro)\b",
+    re.IGNORECASE,
+)
+
+
+_KIND_VALUES = ("build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo")
+ClassifiedKind = Literal["build", "chat", "ambiguous", "data", "catalog", "dashboard", "node", "undo"]
 RouteVerdict = Literal["chat", "agent", "ask"]
 
 
@@ -169,6 +181,7 @@ class IntentClassification:
     route keeps it only with an ``ask`` verdict. With ``node`` it is true for a bare yes to the app's question
     whether to build a custom node, never for a request that says itself which node to build.
     ``profile`` is true only for a ``data`` message that asks what a table or file in view holds as a whole.
+    ``undo`` asks to take back the last change of the open flow as a whole (:func:`is_undo_request`).
     """
 
     kind: ClassifiedKind
@@ -898,7 +911,89 @@ _LLM_SYSTEM_PROMPT = (
     "user: \"is to_integer a real function?\"\n"
     "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
     "   \"reason\": \"a question about the fix, not an order to make it\"}\n\n"
-    "Reply with the full reply shape, with profile. No prose outside the JSON."
+    "Reply with the full reply shape, with profile. No prose outside the JSON.\n\n"
+    "STATEMENT RULE. A message that only states something for later is 'chat', also with a flow open and steps "
+    "addable: what a word means ('an active customer has three or more orders'), how to name things ('Naming rule: "
+    "money columns end in _eur'), what to leave out from now on, a decision ('Decision: a high-value order is 300 or "
+    "more, not 500') or who does what. It orders no step; the chat keeps it for the requests that follow. It is "
+    "'build' only when the message itself also asks for a step or a change ('from now on it is 300, change the filter "
+    "too'), or when it answers a question the assistant just asked about a change it is making.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"Naming rule: money columns end in _eur\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"states a naming rule for later, asks for no step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"Decision: a high-value order is an order of 300 or more\"\n"
+    "→ {\"kind\": \"chat\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"states a definition, asks for no step\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"mark orders of 300 or more as high-value\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders a column that marks the orders\"}\n\n"
+    "FILE PATH RULE. When the message itself names a file by its path ('/data/products.csv', "
+    "'C:\\\\files\\\\sales.xlsx', '~/orders.parquet') and asks to read or load it, with or without something to work "
+    "out from it, it is 'build': the steps that read that file have to be made. The tables and attached files the "
+    "context line counts are other data, so such a message is never a 'data' question about them. It wins over the "
+    "DATA RULE and over the line about attached files, also with no flow open.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 2; steps can be added to the flow)\n"
+    "user: \"read /data/products.csv and count the products per category\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to read a file it names itself and count from it\"}\n\n"
+    "UNDO RULE. With a flow open, return 'undo' when the person asks to take back the last change of the flow as a "
+    "whole: 'undo', 'undo that', 'undo the last change', 'take that back', 'go back to how it was before', 'put it "
+    "back', 'maak dat ongedaan', in any language. The app then offers its own Undo, and no model changes the flow. It "
+    "wins over the BARE ORDER and FLOW CHANGE rules. It is not 'undo' but 'build' when the person names what to take "
+    "out or change ('remove the filter', 'undo the rename in step 3', 'go back to grouping by month'), names a change "
+    "from before the last one, or asks for something else in its place ('undo that and sort by date instead'). A "
+    "question how undo works is 'chat'. With no flow open it is never 'undo'. \"follow\" and \"profile\" are false "
+    "with 'undo'.\n\n"
+    "Examples for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"undo that, go back to how it was before\"\n"
+    "→ {\"kind\": \"undo\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to take back the last change\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"take that back\"\n"
+    "→ {\"kind\": \"undo\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"asks to take back the last change\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"undo the join I asked for this morning\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.85, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"names one step to take out, not the last change as a whole\"}\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"ok then undo that broken step, back to how it was before\"\n"
+    "→ {\"kind\": \"undo\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"'that step' is the last change, and they want the flow as it was before it\"}\n\n"
+    "PICKED IDEA RULE. When an assistant turn anywhere in the conversation offered things to make, in a list or in "
+    "one sentence ('you could filter the open orders out, total the amount per region or count them per status'), a "
+    "message that picks one ('do the second one', 'build the third idea', 'the first one please', 'go with number 2') "
+    "is 'build' with a flow open, also when other questions were asked and answered since: the offer still stands. "
+    "Asking to explain an idea ('tell me more about the first one') stays 'chat'.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "assistant: \"You could remove the empty rows, average the price per product or count the shops per city.\"\n"
+    "user: \"where do I find the logs?\"\n"
+    "assistant: \"Under Logs, below the canvas.\"\n"
+    "user: \"do the second one\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.9, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"picks the second thing the assistant offered\"}\n\n"
+    "SAVE RULE. With a flow open and steps addable, an order to save, store, keep or publish the flow's result as a "
+    "table in the catalog ('save this as sales_per_month', 'put the result in the catalog', 'zet dit in de "
+    "catalogus') is 'build': it adds the step that makes the table. It wins over the lines about 'catalog', which are "
+    "for questions about what the catalog holds. Asking how to save something is 'chat'.\n\n"
+    "Example for this rule:\n\n"
+    "(context: a flow is open; tables in the chat's context: 0; steps can be added to the flow)\n"
+    "user: \"save this in the catalog as sales_per_month\"\n"
+    "→ {\"kind\": \"build\", \"confidence\": 0.95, \"follow\": false, \"profile\": false,\n"
+    "   \"reason\": \"orders the step that saves the result as a table\"}\n\n"
+    "EARLIER CHAT. A line that says how many earlier messages are left out may come after the context line: a message "
+    "that points at something you cannot see was then about one of them. An order to build it is still 'build'.\n\n"
+    "The full reply shape, with every kind, is: {\"kind\": \"build\" | \"chat\" | \"ambiguous\" | \"data\" "
+    "| \"catalog\" | \"dashboard\" | \"node\" | \"undo\", \"confidence\": <float in [0, 1]>, \"follow\": <true | "
+    "false>, \"profile\": <true | false>, \"reason\": \"<one-sentence rationale, plain text, no quoting issues>\"}\n"
+    "No prose outside the JSON."
 )
 
 
@@ -949,36 +1044,16 @@ def time_limit(provider: Provider) -> float:
     return DEFAULT_TIMEOUT_SECONDS if getattr(provider, "name", None) in _answered else COLD_START_TIMEOUT_SECONDS
 
 
-def _clip_message(msg: Message, max_chars: int) -> Message:
-    """Return ``msg`` with content trimmed to ``max_chars`` (ellipsis on overflow).
-
-    Preserves ``role``; never raises. Used to bound the per-turn payload
-    the classifier sees so a multi-thousand-char assistant explanation
-    doesn't consume the entire prompt budget.
-    """
-    content = msg.content
-    if content is None or len(content) <= max_chars:
-        return msg
-    if max_chars <= 3:
-        return Message(role=msg.role, content=content[:max_chars])
-    return Message(role=msg.role, content=content[: max_chars - 3].rstrip() + "...")
+def _remembered(history: Iterable[Any] | None, provider: Any = None) -> Memory:
+    room = LOCAL_HISTORY_CHARS if is_on_device(provider) else HISTORY_CHARS
+    return remember(history or (), room, HISTORY_TURN_CHARS)
 
 
-def _bound_history(
-    history: list[Message] | None,
-    *,
-    turns: int,
-    chars_per_turn: int,
-) -> list[Message]:
-    """Last ``turns`` non-empty user/assistant messages, each clipped.
-
-    System messages are dropped — the classifier injects its own system
-    prompt and a stale chat-side system message would just compete with it.
-    """
-    if not history:
-        return []
-    filtered = [m for m in history if m.role in ("user", "assistant") and (m.content or "").strip()]
-    return [_clip_message(m, chars_per_turn) for m in filtered[-turns:]]
+def history_sent(history: Iterable[Any] | None, provider: Any = None) -> list[Turn]:
+    """The earlier turns the model reads of ``history`` (:func:`flowfile_core.ai.memory.remember`): the whole chat in
+    :data:`HISTORY_CHARS` (:data:`LOCAL_HISTORY_CHARS` for the on-device model), so a message can point at anything
+    said in it. System messages are dropped, since the classifier has its own."""
+    return _remembered(history, provider).turns
 
 
 def _coerce_kind(raw: object) -> ClassifiedKind | None:
@@ -1035,13 +1110,11 @@ def _read_payload(payload: dict[str, Any], has_flow: bool | None = None) -> Inte
 async def classify_intent(
     message: str,
     *,
-    history: list[Message] | None = None,
+    history: Sequence[Any] | None = None,
     provider: Provider | None = None,
     user_id: int | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_tokens: int = DEFAULT_MAX_TOKENS,
-    history_turns: int = DEFAULT_HISTORY_TURNS,
-    history_chars_per_turn: int = DEFAULT_HISTORY_CHARS_PER_TURN,
     usage: dict[str, int] | None = None,
     has_flow: bool | None = None,
     sources_in_context: int = 0,
@@ -1053,7 +1126,7 @@ async def classify_intent(
     steps_addable: bool | None = None,
 ) -> IntentClassification:
     """Classify ``message`` as ``build`` / ``chat`` / ``ambiguous`` / ``data`` / ``catalog`` / ``dashboard`` /
-    ``node``; a model call is counted in ``usage``.
+    ``node`` / ``undo``; a model call is counted in ``usage``.
 
     ``has_flow``, ``sources_in_context`` and ``steps_addable`` go to the model as one context line, and ``page_name``
     with the kinds in view and the Designer's count of ``selected_nodes`` as the page line (:func:`page_line`);
@@ -1067,8 +1140,9 @@ async def classify_intent(
     should also check ``confidence >= PROMOTION_CONFIDENCE_THRESHOLD``
     via :func:`verdict_for`.
 
-    ``history`` carries the recent chat turns (oldest first, capped at
-    :data:`DEFAULT_HISTORY_TURNS`). Conversation context is decisive for
+    ``history`` carries the chat before the message, oldest first
+    (:func:`history_sent` cuts it to a size, and the model is told how
+    many messages that left out). Conversation context is decisive for
     short follow-ups like *"can you implement?"* — the LLM's verdict
     flips with the prior assistant turn.
 
@@ -1090,11 +1164,6 @@ async def classify_intent(
             reason="no provider available for classifier; defaulting to chat",
         )
 
-    bounded_history = _bound_history(
-        history,
-        turns=history_turns,
-        chars_per_turn=history_chars_per_turn,
-    )
     lines = (
         _context_line(has_flow, sources_in_context, steps_addable),
         page_line(page_name, page_kinds, selected_nodes),
@@ -1114,9 +1183,14 @@ async def classify_intent(
             "'What columns does this file have?', choose 'data' with profile false. "
             "For an overview of the whole file keep the profile rule. General how-to questions stay 'chat'."
         )
+    if _NAMES_PATH.search(message):
+        context += "\nThe message names a file by its path, so the FILE PATH RULE applies when it asks to read it."
+    memory = _remembered(history, provider)
+    if memory.left_out:
+        context += f"\n{left_out_line(memory.left_out)}"
     llm_messages: list[Message] = [
         Message(role="system", content=f"{_LLM_SYSTEM_PROMPT}\n\n{context}" if context else _LLM_SYSTEM_PROMPT),
-        *bounded_history,
+        *[Message(role=turn.role, content=turn.content) for turn in memory.turns],
         Message(role="user", content=message),
     ]
 
@@ -1169,7 +1243,7 @@ def verdict_for(
     and runs the staged agent over its catalog tables); with ``may_ask=False``
     a no-flow build stays ``chat``.
     ``kind="data"`` at the same threshold is ``ask`` while ``may_ask``. Everything
-    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, ``node``, or low confidence)
+    else (``chat``, ``ambiguous``, ``catalog``, ``dashboard``, ``node``, ``undo``, or low confidence)
     stays as chat — the safe default.
     """
     sure = classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
@@ -1207,6 +1281,17 @@ def is_node_request(classification: IntentClassification) -> bool:
     return classification.kind == "node" and classification.confidence >= NODE_CONFIDENCE_THRESHOLD
 
 
+def is_undo_request(classification: IntentClassification, *, has_flow: bool | None) -> bool:
+    """Whether the model read the message as asking to take back the open flow's last change as a whole, sure enough
+    to act on: the browser then offers its own Undo in place of a reply, and the verdict stays ``chat``. Never without
+    an open flow."""
+    return (
+        classification.kind == "undo"
+        and has_flow is True
+        and classification.confidence >= PROMOTION_CONFIDENCE_THRESHOLD
+    )
+
+
 def message_preview(message: str, *, max_chars: int = 200) -> str:
     """Truncate ``message`` for audit-log storage.
 
@@ -1233,8 +1318,9 @@ def now_ms() -> int:
 __all__ = [
     "COLD_START_TIMEOUT_SECONDS",
     "ClassifiedKind",
-    "DEFAULT_HISTORY_CHARS_PER_TURN",
-    "DEFAULT_HISTORY_TURNS",
+    "HISTORY_CHARS",
+    "HISTORY_TURN_CHARS",
+    "LOCAL_HISTORY_CHARS",
     "DEFAULT_MAX_TOKENS",
     "DEFAULT_TIMEOUT_SECONDS",
     "IntentClassification",
@@ -1248,6 +1334,7 @@ __all__ = [
     "is_dashboard_question",
     "is_data_question",
     "is_node_request",
+    "is_undo_request",
     "message_preview",
     "now_ms",
     "page_line",

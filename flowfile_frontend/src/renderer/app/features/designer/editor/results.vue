@@ -95,9 +95,9 @@
               <h4 class="node-title">
                 {{ nodeStore.nodeDescriptions[nodeStore.flow_id][node.node_id].description }}
               </h4>
-              <p class="node-description">node type: {{ node.node_name }}</p>
+              <p class="node-description">{{ stepName(node) ?? "Step" }}</p>
             </div>
-            <h4 v-else>{{ `Node ${node.node_id}` }}: {{ node.node_name }}</h4>
+            <h4 v-else>{{ `Node ${node.node_id}` }}: {{ stepName(node) ?? "Step" }}</h4>
             <div class="node-details">
               <p>
                 Duration:
@@ -146,6 +146,7 @@ import { useNodeStore } from "../../../stores/column-store";
 import { useAssistantBusy } from "../../assistant/assistantBusy";
 import { deliverToAssistant } from "../../assistant/assistantDelivery";
 import { useEditorStore } from "../../../stores/editor-store";
+import { useFlowStore } from "../../../stores/flow-store";
 import { useDrawerStore } from "../../../stores/drawer-store";
 import { computeErrorBanner } from "../../../utils/computeErrorBanner";
 import { fallbackNotice } from "../../../utils/placement";
@@ -167,6 +168,7 @@ const assistantBusy = useAssistantBusy();
 const fixing = ref<number | null>(null);
 const editorStore = useEditorStore();
 const drawerStore = useDrawerStore();
+const flowStore = useFlowStore();
 const runInformation = computed(() => nodeStore.currentRunResult);
 const selectedNode = ref<Element | null>(null);
 
@@ -261,6 +263,13 @@ watch(
   },
 );
 
+/** The step's type as the canvas names it; the run's own name can be a function's, such as "_func". */
+const stepName = (node: RunNode): string | null => {
+  const onCanvas = flowStore.vueFlowInstance?.findNode?.(String(node.node_id));
+  const name = onCanvas?.data?.nodeTemplate?.name ?? node.node_name;
+  return name && !name.startsWith("_") ? name : null;
+};
+
 const onFixWithAi = (node: RunNode) => {
   // — open the AI drawer and stream a server-built explanation +
   // suggested fix. The backend assembles the schema-grounded prompt
@@ -272,7 +281,7 @@ const onFixWithAi = (node: RunNode) => {
     flowId: nodeStore.flow_id,
     nodeId: node.node_id,
     error: node.error ?? "",
-    nodeName: node.node_name ?? `node-${node.node_id}`,
+    nodeName: stepName(node) ?? `node-${node.node_id}`,
   }).finally(() => {
     if (fixing.value === node.node_id) fixing.value = null;
   });

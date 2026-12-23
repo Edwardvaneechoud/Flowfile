@@ -68,7 +68,8 @@ tiers share `prompts/base.md` as a common layer.
   observation step. Every `agent_staged` gate in the planner code must also
   include `agent_live` (see the comment at `_internal.py:65-69`).
 - **`agent_complex`** — single-shot: the node tools and the graph and schema
-  tools, without the staged loop's step tools and without the
+  tools, the common steps whole and the rest through `place_step` /
+  `describe_step` (`tools/step_menu.py`), without the staged loop's step tools and without the
   `flowfile.codegen.*` stubs (they write no code; a call to one stages
   nothing). A step's `depending_on_ids` are its inputs
   (`planner/insertion.py::_listed_inputs`). Requires a provider with

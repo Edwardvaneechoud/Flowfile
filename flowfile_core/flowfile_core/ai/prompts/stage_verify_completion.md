@@ -55,6 +55,15 @@ user's plan has been implemented.
    set ``is_complete=false`` and name it explicitly in the
    rationale (so the next classify round knows what to pick).
 
+5. **A step that does not do what was asked is a missing step.**
+   When a staged step's tool reply shows it does not do what the
+   request said (its reply carries ``This step will fail``, it
+   groups on a full timestamp where the request said *"per
+   month"*, a ``sort`` sits before the last ``join`` of its
+   branch), set ``is_complete=false`` and name the step to add,
+   change or withdraw. Do not answer ``true`` with the shortcoming
+   in the rationale.
+
 ## Discipline
 
 * Pick exactly one ``is_complete`` value. Do not stage anything;

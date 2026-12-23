@@ -22,22 +22,71 @@ const handleNumber = (handle: string | undefined, side: "input" | "output"): num
   return index > 0 ? index + 1 : null;
 };
 
-/** "Read data (orders.csv) → Join (inner join on customer_id), input 2". */
-export function connectionText(
-  connection: StagedConnection,
+const APP_SUMMARY =
+  /^(?:(?:Adds|Changes|Removes) \d+ steps?: .*|Changes how the steps are connected\.)(?:\n|$)/;
+
+/**
+ * What a change's rationale says beside its steps: core's first line lists the steps, which the card shows as
+ * rows, so only what follows it is left (the model's note, or the app's own remark). An older change has no such
+ * line and keeps its whole text. Empty when there is nothing more to say.
+ */
+export function besideTheSteps(rationale: string | null): string {
+  return (rationale ?? "").trim().replace(APP_SUMMARY, "").trim();
+}
+
+export interface WireRow {
+  text: string;
+  change: "rewired" | "connected" | "disconnected";
+}
+
+type End = { node_id?: number; connection_class?: string } | undefined;
+
+/**
+ * The connections a change adds and removes, read from the step they go into: "Join (left join on sku)
+ * now reads from Filter instead of Read data (orders.csv)". A connection that only goes because one of
+ * its steps is removed is left to that step's own row.
+ */
+export function wireRows(
+  added: StagedConnection[],
+  removed: StagedConnection[],
+  removedSteps: number[],
   nameOf: (nodeId: number) => string,
-): string {
-  const from = connection.connection.output_connection;
-  const to = connection.connection.input_connection;
-  const side = (
-    end: { node_id?: number; connection_class?: string } | undefined,
-    kind: "input" | "output",
-  ): string => {
-    const name = typeof end?.node_id === "number" ? nameOf(end.node_id) : "an unknown step";
-    const n = handleNumber(end?.connection_class, kind);
-    return n === null ? name : `${name}, ${kind} ${n}`;
+): WireRow[] {
+  const name = (end: End): string =>
+    typeof end?.node_id === "number" ? nameOf(end.node_id) : "an unknown step";
+  const from = ({ connection }: StagedConnection): string => {
+    const n = handleNumber(connection.output_connection?.connection_class, "output");
+    return n === null
+      ? name(connection.output_connection)
+      : `${name(connection.output_connection)}, output ${n}`;
   };
-  return `${side(from, "output")} → ${side(to, "input")}`;
+  const inputOf = ({ connection }: StagedConnection): string =>
+    `${connection.input_connection?.node_id}:${connection.input_connection?.connection_class ?? "input-0"}`;
+  const asInput = ({ connection }: StagedConnection): string => {
+    const n = handleNumber(connection.input_connection?.connection_class, "input");
+    return n === null ? "" : ` as input ${n}`;
+  };
+  const gone = [...removed];
+  const rows: WireRow[] = added.map((wire) => {
+    const step = name(wire.connection.input_connection);
+    const at = gone.findIndex((old) => inputOf(old) === inputOf(wire));
+    if (at < 0) {
+      return { change: "connected", text: `${step} now reads from ${from(wire)}${asInput(wire)}` };
+    }
+    const [old] = gone.splice(at, 1);
+    return {
+      change: "rewired",
+      text: `${step} now reads from ${from(wire)} instead of ${from(old)}${asInput(wire)}`,
+    };
+  });
+  const isRemoved = (end: End): boolean =>
+    typeof end?.node_id === "number" && removedSteps.includes(end.node_id);
+  for (const wire of gone) {
+    const { input_connection: into, output_connection: out } = wire.connection;
+    if (isRemoved(into) || isRemoved(out)) continue;
+    rows.push({ change: "disconnected", text: `${name(into)} no longer reads from ${from(wire)}` });
+  }
+  return rows;
 }
 
 /** What an accept applied: "1 step changed", "1 step removed, 1 connection added". */

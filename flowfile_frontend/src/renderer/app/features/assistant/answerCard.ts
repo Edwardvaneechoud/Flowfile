@@ -26,6 +26,47 @@ const oneLine = (parts: string[]): string => {
   return line.charAt(0).toUpperCase() + line.slice(1);
 };
 
+/**
+ * How much of a result the card shows: "Showing 10 of 341 rows" when the whole result's size is known
+ * (every row came, or core counted them), else only that there are more; "" when every row shows.
+ */
+export function rowsShownText(table: AssistantTask["table"] | undefined, shown: number): string {
+  if (!table) return "";
+  const total = table.total_rows ?? (table.truncated ? null : table.rows.length);
+  if (total !== null && total > shown) {
+    return `Showing ${cellText(shown)} of ${cellText(total)} rows.`;
+  }
+  if (total !== null) return "";
+  return "The result has more rows than are shown.";
+}
+
+// The endings where another way to ask, a build among them, may do what the question wanted.
+const DATA_CANNOT = new Set([
+  "model_cannot",
+  "no_table_found",
+  "virtual_table",
+  "no_code",
+  "not_built",
+  "sandbox_refused",
+]);
+
+/** Whether an ask ended because the data at hand, or a read-only answer over it, could not do it. */
+export const couldNotAnswer = (task: AssistantTask): boolean =>
+  task.status === "done" && task.outcome === "abstain" && DATA_CANNOT.has(task.reason ?? "");
+
+const OTHER_CHART = /\b(line|area|pie|donut|doughnut|scatter|bubble)[ -]?(chart|graph|plot)s?\b/i;
+
+/** The line under a card's bars when its question asked for another kind of chart. */
+export const chartNote = (
+  task: Pick<AssistantTask, "question">,
+  chart: AnswerChart | null,
+): string => {
+  const asked = OTHER_CHART.exec(task.question ?? "")?.[1].toLowerCase();
+  if (!asked || (chart?.kind === "line" && asked === "line")) return "";
+  if (chart?.kind !== "bar") return "";
+  return "Only bars are possible here.";
+};
+
 /** What an ask sent, in the one shape every AI place uses; null for a profile's older shape. */
 export function sentOf(task: AssistantTask): Sent | null {
   if (isSent(task.sent)) return task.sent;

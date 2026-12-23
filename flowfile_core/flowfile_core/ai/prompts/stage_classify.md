@@ -164,6 +164,26 @@ are in the staged diff; re-staging duplicates them. If the
 user needs a different join key, classify
 ``op_kind="modify"`` on node 6.
 
+**Common mistake — finishing with a note that a step does not do
+what was asked**: when the tool reply of a step you staged shows
+that it does not do what the person asked (it groups on a full
+timestamp where the request said *"per month"*, it reads the wrong
+column, its reply carries ``This step will fail``), do NOT pick
+``op_kind="other"`` and write the shortcoming into your reply. Plan
+again: pick ``add`` for the step that is missing (a ``formula`` that
+makes the year-month column), ``modify`` to change the step you
+staged, or ``delete`` to withdraw it. A step you staged in this
+session is yours to change or withdraw, by its node id; neither
+shows as a change or a removal in what the person reviews.
+
+**Common mistake — answering "it is already so" from a step in the
+middle**: when the person says the result is not sorted, or a column
+is missing or there twice, the step to look at is the LAST step of
+that branch, the one the person looks at. Order does not survive a
+join: a ``sort`` before a ``join`` or ``cross_join`` does nothing for
+the result, so the fix is an ``add`` of a ``sort`` after the last
+step, not ``other``.
+
 ## Plan progress (host-tracked)
 
 The host may include a ``## Plan progress (host-tracked)`` block

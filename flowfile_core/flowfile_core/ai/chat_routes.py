@@ -47,6 +47,11 @@ always grounded in Flowfile's contract before it sees the client's
 first turn. Client-supplied ``system`` messages remain accepted and
 follow the server prompt in order.
 
+The chat goes whole to a model with a large window. The on-device model's window is small, so it gets the newest
+messages that fit beside everything else that goes (:func:`_chat_that_fits`), after a line saying how many earlier ones
+are left out. A message may carry ``elsewhere`` (the other flow its run worked on) or ``undone`` (its accepted change
+was taken back), joined by :func:`flowfile_core.ai.memory.joined`.
+
 The SSE wire format: ``event: chunk`` deltas, ``event: done`` finish
 (with the record's ``record_id``), keepalive comments every 15s.
 """
@@ -76,6 +81,7 @@ from flowfile_core.ai.context.catalog import CatalogBlock, Near
 from flowfile_core.ai.context.catalog import describe as describe_catalog
 from flowfile_core.ai.context.page import PageBlock, PageContext, describe, describe_tables, mark_named_sources
 from flowfile_core.ai.data_rule import kept_columns, may_send_values
+from flowfile_core.ai.memory import change_id, joined, left_out_line, newest_that_fit
 from flowfile_core.ai.providers import LOCAL_PROVIDER_ID, Message
 from flowfile_core.ai.record import Sent
 from flowfile_core.ai.streaming import make_streaming_response
@@ -87,6 +93,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 KIND = "chat"
+# the on-device model's window is counted in tokens; three characters a token errs on the short side
+LOCAL_CHARS_PER_TOKEN = 3
+LOCAL_REPLY_TOKENS = 2048
 MAX_FOLLOW_TABLES = 6
 EARLIER_SEARCHED = 3
 
@@ -106,11 +115,20 @@ class ChatMessageInput(BaseModel):
     The ``tool`` role is intentionally excluded at this surface — chat
     is read-only by construction, so the only roles a client can send
     are ``system`` (also accepted from the client today) and ``user``
-    / ``assistant`` for the back-and-forth.
+    / ``assistant`` for the back-and-forth. ``elsewhere``, ``undone`` and
+    ``change`` (not used here, where each message is sent as it is) as on :class:`flowfile_core.ai.memory.ChatTurn`.
     """
 
     role: Literal["system", "user", "assistant"]
     content: str = Field(min_length=1)
+    elsewhere: str | None = None
+    undone: bool = False
+    change: str | None = None
+
+    @field_validator("change", mode="before")
+    @classmethod
+    def _short_id(cls, value: Any) -> str | None:
+        return change_id(value)
 
 
 class ChatStreamRequest(BaseModel):
@@ -160,9 +178,28 @@ def _to_provider_messages(payload: list[ChatMessageInput]) -> list[Message]:
 
     The route doesn't accept ``tool_calls`` or ``tool_call_id`` from
     the client — those only flow back from the provider in
-    non-streaming responses, and chat is read-only anyway.
+    non-streaming responses, and chat is read-only anyway. A client's
+    ``system`` messages go first; the rest as :func:`flowfile_core.ai.memory.joined`
+    reads them, each decision with the change it is about.
     """
-    return [Message(role=msg.role, content=msg.content) for msg in payload]
+    system = [Message(role="system", content=msg.content) for msg in payload if msg.role == "system"]
+    return system + [Message(role=turn.role, content=turn.content) for turn in joined(payload)]
+
+
+def _chat_that_fits(
+    payload: list[ChatMessageInput], beside: int, max_tokens: int | None
+) -> tuple[list[ChatMessageInput], int]:
+    """The newest messages of the chat that fit the on-device model's window beside ``beside`` characters of context
+    and room for the reply, and how many earlier ones that leaves out. The newest message always goes, and a client's
+    ``system`` message too."""
+    from flowfile_core.ai.local_model.manager import get_ctx_size
+
+    tokens = get_ctx_size() - (max_tokens or LOCAL_REPLY_TOKENS)
+    said = [m for m in payload if m.role != "system"]
+    beside += sum(len(m.content) for m in payload if m.role == "system")
+    start = newest_that_fit([len(m.content) for m in said], tokens * LOCAL_CHARS_PER_TOKEN - beside)
+    dropped = {id(m) for m in said[:start]}
+    return [m for m in payload if id(m) not in dropped], start
 
 
 def _chat_mode_footer_override(
@@ -214,15 +251,17 @@ def _turns_with_page(
     page: PageBlock,
     catalog: CatalogBlock | None = None,
     follow: PageBlock | None = None,
+    left_out: int = 0,
 ) -> list[Message]:
     """The conversation with the page's message, then the catalog's, then the tables the chat was just about, right
     before the newest user turn, so "this" in it reads as what is on the page now and "those" as the tables just
-    named, whatever the earlier turns were about."""
+    named, whatever the earlier turns were about. ``left_out`` earlier messages are said first."""
     turns = _to_provider_messages(payload)
     newest = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].role == "user"), len(turns))
     read = [Message(role="user", content=catalog.text)] if catalog is not None else []
     followed = _page_messages(follow) if follow is not None else []
-    return [*turns[:newest], *_page_messages(page), *read, *followed, *turns[newest:]]
+    missing = [Message(role="user", content=left_out_line(left_out))] if left_out else []
+    return [*missing, *turns[:newest], *_page_messages(page), *read, *followed, *turns[newest:]]
 
 
 def _reads_catalog(body: ChatStreamRequest, page: PageBlock) -> bool:
@@ -369,6 +408,8 @@ def _build_chat_messages(
     product = _load_prompt("chat_product")
     catalog_rule = _load_prompt("chat_catalog") if catalog is not None else ""
     follow_rule = _load_prompt("chat_follow_tables") if follow.described else ""
+    chat, left_out = body.messages, 0
+    blocks = sum(len(text or "") for text in (page.text, follow.text, catalog.text if catalog is not None else ""))
 
     if body.flow_id is not None:
         flow = flow_file_handler.get_flow(body.flow_id, current_user.id)
@@ -419,10 +460,14 @@ def _build_chat_messages(
         # where the agent can run, a question needing the data's values names the step that works it out
         flow_rule = _load_prompt("chat_in_flow") if body.chat_mode == "auto_agent" and not is_local else ""
         parts = (ctx.system, page_rule, flow_rule, product, catalog_rule, follow_rule)
+        system_prompt = "\n\n".join(part for part in parts if part)
+        if is_local:
+            beside = len(system_prompt) + len(ctx.user) + blocks
+            chat, left_out = _chat_that_fits(body.messages, beside, body.max_tokens)
         messages = [
-            Message(role="system", content="\n\n".join(part for part in parts if part)),
+            Message(role="system", content=system_prompt),
             Message(role="user", content=ctx.user),
-            *_turns_with_page(body.messages, page, catalog, follow),
+            *_turns_with_page(chat, page, catalog, follow, left_out),
         ]
         name = getattr(flow.flow_settings, "name", None) or f"flow-{body.flow_id}"
         sent = flow_sent(
@@ -439,14 +484,16 @@ def _build_chat_messages(
             _no_flow_ending(page_rule, is_local, ask_only=body.chat_mode == "chat"),
         )
         system_prompt = "\n\n".join(part for part in parts if part)
+        if is_local:
+            chat, left_out = _chat_that_fits(body.messages, len(system_prompt) + blocks, body.max_tokens)
         messages = [
             Message(role="system", content=system_prompt),
-            *_turns_with_page(body.messages, page, catalog, follow),
+            *_turns_with_page(chat, page, catalog, follow, left_out),
         ]
     _add_page_sent(sent, page)
     _add_page_sent(sent, follow)
     _add_catalog_sent(sent, catalog)
-    sent.turns = max(len(body.messages) - 1, 0)
+    sent.turns = max(len(chat) - 1, 0)
 
     # with no flow there is no agent mode to point at; the joined ending says how a reply ends
     footer_override = None if body.flow_id is None else _chat_mode_footer_override(body.chat_mode, provider_name)

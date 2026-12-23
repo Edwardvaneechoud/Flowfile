@@ -28,7 +28,23 @@ def _schema(properties: dict, required: list[str]) -> dict:
     }
 
 
+DESCRIBE_STEP: Final[str] = "flowfile.schema.describe_step"
+"""Answers one step's settings; it reads no step of the flow, so it is offered on an empty one too."""
+
+
 SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
+    ToolSpec(
+        name=DESCRIBE_STEP,
+        description=(
+            "Return the settings of one kind of step (its JSON Schema, when to use it and an example; for a custom "
+            "node its form), by node_type. Reads no data and changes nothing."
+        ),
+        long_description=(
+            "Read how to configure a step before adding it with 'flowfile.graph.place_step', or before changing the "
+            "settings of such a step. Not needed for a step with a 'flowfile.graph.add_<type>' tool of its own."
+        ),
+        parameters=_schema(properties={"node_type": {"type": "string"}}, required=["node_type"]),
+    ),
     ToolSpec(
         name="flowfile.schema.read_node_schema",
         description=(
@@ -94,4 +110,4 @@ SCHEMA_OPS_TOOLS: Final[list[ToolSpec]] = [
 ]
 
 
-__all__ = ["SCHEMA_OPS_TOOLS"]
+__all__ = ["DESCRIBE_STEP", "SCHEMA_OPS_TOOLS"]

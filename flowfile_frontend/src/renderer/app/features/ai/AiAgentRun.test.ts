@@ -27,16 +27,22 @@ const diffs = vi.hoisted(() => ({
   accepted: [] as string[],
   staged: null as { diff_id: string } | null,
   applied: {} as Record<string, number[]>,
+  replaced: [] as string[],
+  undone: [] as string[],
 }));
 vi.mock("../../stores/ai-diff-store", () => ({
   useAiDiffStore: () => ({
     acceptedDiffIds: diffs.accepted,
     currentDiff: diffs.staged,
     appliedNodeIds: diffs.applied,
+    waitingDiffs: diffs.staged ? [diffs.staged] : [],
+    replacedDiffIds: diffs.replaced,
+    undoneDiffIds: diffs.undone,
   }),
 }));
 
 import AiAgentRun from "./AiAgentRun.vue";
+import { useAiAgentStore } from "../../stores/ai-agent-store";
 import { agentEndingLine } from "../../stores/ai-store";
 
 const WORDS = "Here is the **code**: `df = flowfile_ctx.read_input()`.";
@@ -581,5 +587,65 @@ describe("AiAgentRun for a question about the data", () => {
         "This flow is no longer open.",
       );
     }
+  });
+});
+
+describe("AiAgentRun on what became of its change", () => {
+  const events = (): AgentEvent[] => [
+    { kind: "complete", payload: { op_count: 6, diff_id: "d-1" }, at: 300 },
+  ];
+  const card = () => mountIn(AiAgentRun, { props: { events: events() }, pinia: createPinia() });
+
+  it("offers it for review only while it waits", async () => {
+    diffs.staged = { diff_id: "d-1" };
+    expect(closing(await card())).toBe("6 changes ready for review");
+    diffs.staged = { diff_id: "d-2" };
+    diffs.replaced = ["d-1"];
+    expect(closing(await card())).toBe("Replaced by a newer proposal");
+    diffs.replaced = [];
+    expect(closing(await card())).toBe("6 changes, no longer waiting for review");
+    diffs.accepted = ["d-1"];
+    expect(closing(await card())).toBe("6 changes accepted");
+    diffs.undone = ["d-1"];
+    const undone = await card();
+    expect(closing(undone)).toBe("6 changes undone");
+    expect(undone.querySelector('[data-testid="agent-run-accepted"]')).toBeNull();
+    Object.assign(diffs, { staged: null, accepted: [], undone: [] });
+  });
+});
+
+describe("AiAgentRun of a stopped run", () => {
+  const boundary = (at: number): AgentEvent => ({
+    kind: "info",
+    payload: { message: "── new agent run ──" },
+    at,
+  });
+  const begun = (at: number): AgentEvent => ({ kind: "started", payload: {}, at });
+  const stoppedLine = (el: HTMLElement) =>
+    text(el.querySelector('[data-testid="agent-run-stopped"]'));
+  const show = async (mine: AgentEvent[], all: AgentEvent[], status: "aborted" | "failed") => {
+    const pinia = createPinia();
+    const store = useAiAgentStore(pinia);
+    store.events = all;
+    store.status = status;
+    return mountIn(AiAgentRun, { props: { events: mine }, pinia });
+  };
+
+  it("says Stopped, not only that a run began", async () => {
+    const mine = [boundary(1), begun(2)];
+    const el = await show(mine, mine, "aborted");
+
+    expect(stoppedLine(el)).toBe("Stopped");
+    expect(text(el)).not.toContain("new agent run");
+  });
+
+  it("still says so once a newer run began, and not for a failed run or one that ends in a later card", async () => {
+    const mine = [begun(2)];
+    expect(stoppedLine(await show(mine, [...mine, boundary(3), begun(4)], "failed"))).toBe(
+      "Stopped",
+    );
+    expect(stoppedLine(await show(mine, mine, "failed"))).toBe("");
+    const later: AgentEvent = { kind: "complete", payload: { op_count: 0 }, at: 5 };
+    expect(stoppedLine(await show(mine, [...mine, later], "aborted"))).toBe("");
   });
 });

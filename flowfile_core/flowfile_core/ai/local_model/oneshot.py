@@ -143,7 +143,7 @@ def extract_answer(text: str) -> str | None:
             return None
         if isinstance(obj, dict) and isinstance(obj.get("answer"), str) and obj["answer"].strip():
             return obj["answer"].strip()
-    if "{" not in text and not _fenced_blocks(text):
+    if "{" not in text and "```" not in text and "import flowfile" not in text:
         return text
     return None
 

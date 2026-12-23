@@ -22,11 +22,17 @@ import { computed, ref } from "vue";
 
 import type { AgentEvent } from "../../stores/ai-agent-store";
 import { agentWords } from "./agentWords";
+import { stagedLine, type ChangeOutcome } from "./changeOutcome";
 import { isAgentEventHidden } from "./argSummary";
 import { renderSafeMarkdown } from "../../lib/markdown";
 
 // `wordsShown`: an earlier event of the run already showed the words this one carries.
-const props = defineProps<{ event: AgentEvent; wordsShown?: boolean }>();
+// `outcome`: what became of the change the run staged; without one it still waits for review.
+const props = defineProps<{
+  event: AgentEvent;
+  wordsShown?: boolean;
+  outcome?: ChangeOutcome | null;
+}>();
 
 // Agent event payload accessors. Templates can't use TS type
 // assertions, so unwrap with helpers that return safe defaults.
@@ -51,17 +57,20 @@ const stopReason = computed(() => {
   return reason.charAt(0).toUpperCase() + reason.slice(1).replace(/[.]$/, "") + ".";
 });
 
+const TOOL_WORDS: Record<string, string> = {
+  update_node_settings: "new settings for a step",
+  delete_node: "the removal of a step",
+  connect: "a connection",
+  delete_connection: "the removal of a connection",
+};
+
 // Strip the dotted MCP prefix so summaries read "filter" not
 // "flowfile.graph.add_filter", and "pick_upstream" not
 // "flowfile.meta.pick_upstream" — meta-op rejections are surfaced in
 // the chat trail.
 const _shortToolName = (name: string): string => {
-  if (name.startsWith("flowfile.graph.add_")) return name.slice("flowfile.graph.add_".length);
-  if (name.startsWith("flowfile.meta.")) return name.slice("flowfile.meta.".length);
-  if (name.startsWith("flowfile.graph.")) return name.slice("flowfile.graph.".length);
-  if (name.startsWith("flowfile.schema.")) return name.slice("flowfile.schema.".length);
-  if (name.startsWith("flowfile.codegen.")) return name.slice("flowfile.codegen.".length);
-  return name;
+  const short = name.replace(/^flowfile\.(graph\.add_|meta\.|graph\.|schema\.|codegen\.)/, "");
+  return TOOL_WORDS[short] ?? short.replace(/_/g, " ");
 };
 
 // Payload-level accessors for the rationale-primary rendering.
@@ -218,15 +227,13 @@ const _renderStageAdvanced = (p: Record<string, unknown>): string => {
   // Reset transitions (after a successful add or single-stage op):
   // ``to=classify`` with completed_op populated.
   if (to === "classify" && completedOp) {
-    const shortName = completedOp.startsWith("flowfile.graph.add_")
-      ? completedOp.slice("flowfile.graph.add_".length)
-      : completedOp.replace(/^flowfile\.graph\./, "");
-    return `Staged ${shortName}.`;
+    return `Staged ${_shortToolName(completedOp)}.`;
   }
 
   // Forward transitions:
   if (to === "pick_type" && opKind) return `Classified as ${opKind}.`;
-  if (to === "pick_upstream" && pickedNodeType) return `Picked node type: ${pickedNodeType}.`;
+  if (to === "pick_upstream" && pickedNodeType)
+    return `Picked a step: ${_shortToolName(pickedNodeType)}.`;
   if (to === "fill_settings") {
     if (upstream.length === 1) return `Attaching to node ${upstream[0]}.`;
     if (upstream.length > 1) return `Attaching to nodes ${upstream.join(", ")}.`;
@@ -236,15 +243,13 @@ const _renderStageAdvanced = (p: Record<string, unknown>): string => {
 
   // ``op_kind === "other"`` keeps stage at classify. Skip rendering
   // the meta-routing line entirely in that case so the chat trail
-  // doesn't show a misleading *"Stage: classify → classify"* for
+  // doesn't show a misleading line for
   // every chat-style follow-up. The LLM's actual reply rides as a
   // separate ``thinking`` event.
   if (opKind === "other" && from === "classify" && to === "classify") {
     return "";
   }
 
-  // Fallback — muted "stage: X → Y" for any transition we didn't enumerate.
-  if (from && to) return `Stage: ${from} → ${to}.`;
   return "";
 };
 
@@ -265,10 +270,10 @@ const summary = computed<string>(() => {
       return `Retrying step (attempt ${attempt} of ${max}).`;
     }
     case "abort":
-      return "Agent aborted.";
+      return "Stopped";
     case "complete": {
       const ops = _num(p, "op_count") ?? 0;
-      const staged = `${ops} ${ops === 1 ? "change" : "changes"} ready for review`;
+      const staged = stagedLine(ops, props.outcome ?? null);
       if (stopped.value) return ops ? `Build stopped early · ${staged}` : "Build stopped early";
       const applied = Array.isArray(p.applied) ? p.applied.length : 0;
       if (ops === 0 && applied > 0) {
@@ -319,7 +324,7 @@ const wordsLabel = computed<string>(() => {
 // plan in ``payload.plan``. Render it as a prominent bubble (same
 // shape as ``thinking`` events) so the user sees what the agent
 // intends to do before any nodes get staged. Falls back to the
-// mechanical "Stage: X → Y" summary when the plan field is empty.
+// mechanical summary when the plan field is empty.
 const isPlanStage = computed<boolean>(() => {
   if (props.event.kind !== "stage_advanced") return false;
   const meta = _str(props.event.payload ?? {}, "op_kind_meta");

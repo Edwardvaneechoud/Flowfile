@@ -116,6 +116,8 @@ export function startAssistantBridge(options: MainBridgeOptions): () => void {
       sent.set(key, json);
       patch[key] = JSON.parse(json);
     }
+    // A step from before the window opened is no news to it, and would be marked as if it just ran.
+    patch.historyStep = null;
     return { kind: "context", full: true, patch: patch as ContextPatch, handoff: handoff !== null };
   };
   const sendSnapshot = (): void => send(snapshot());

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AcceptDiffResponse } from "../../services/aiDiffClient";
 import type { StagedConnection } from "./aiDiffTypes";
-import { appliedText, connectionText, stepText } from "./diffWords";
+import { appliedText, stepText, wireRows } from "./diffWords";
 
 const applied = (over: Partial<AcceptDiffResponse>): AcceptDiffResponse =>
   ({
@@ -34,15 +34,28 @@ describe("appliedText", () => {
   });
 });
 
-describe("stepText and connectionText", () => {
+describe("stepText and wireRows", () => {
   it("names a step by type and description, else by the fallback", () => {
     expect(stepText({ type: "Filter data", name: "[a] > 1" }, "#2")).toBe("Filter data ([a] > 1)");
     expect(stepText(null, "#2")).toBe("#2");
   });
 
-  it("names a connection by its two steps and a second input", () => {
-    const names: Record<number, string> = { 1: "Read data", 4: "Join" };
-    const text = connectionText(link([1, "output-0"], [4, "input-1"]), (id) => names[id]);
-    expect(text).toBe("Read data → Join, input 2");
+  const NAMES: Record<number, string> = { 1: "Read data", 2: "Filter", 3: "Sort", 4: "Join" };
+  const rows = (added: StagedConnection[], removed: StagedConnection[], gone: number[] = []) =>
+    wireRows(added, removed, gone, (id) => NAMES[id]).map((row) => [row.change, row.text]);
+
+  it("reads a moved step as one line, from the step it goes into", () => {
+    const now = link([2, "output-0"], [4, "input-1"]);
+    const before = link([1, "output-0"], [4, "input-1"]);
+    expect(rows([now], [before])).toEqual([
+      ["rewired", "Join now reads from Filter instead of Read data as input 2"],
+    ]);
+  });
+
+  it("says a connection that only comes or goes, but not one a removed step takes along", () => {
+    const first = link([1, "output-0"], [4, "input-0"]);
+    expect(rows([first], [])).toEqual([["connected", "Join now reads from Read data"]]);
+    expect(rows([], [first])).toEqual([["disconnected", "Join no longer reads from Read data"]]);
+    expect(rows([], [first], [1])).toEqual([]);
   });
 });

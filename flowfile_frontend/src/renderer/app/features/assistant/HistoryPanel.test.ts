@@ -117,7 +117,7 @@ describe("History", () => {
     const messages = JSON.stringify(chat.messages);
     const stored = JSON.stringify([...kept.entries()]);
     expect(stored).toContain("It reads the sales.");
-    const sent = chat.buildAgentPromptWithHistory("And now?");
+    const sent = chat.agentRequest("And now?");
 
     api.listRecords.mockResolvedValue({
       records: [
@@ -146,7 +146,7 @@ describe("History", () => {
     await flushed();
     expect(JSON.stringify(chat.messages)).toBe(messages);
     expect(JSON.stringify([...kept.entries()])).toBe(stored);
-    expect(chat.buildAgentPromptWithHistory("And now?")).toBe(sent);
+    expect(chat.agentRequest("And now?")).toEqual(sent);
     expect(closed).not.toHaveBeenCalled();
 
     el.querySelector<HTMLButtonElement>('[data-testid="history-back"]')?.click();

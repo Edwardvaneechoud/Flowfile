@@ -44,6 +44,7 @@ const input = {
   handEdits: ["Renamed a control"],
   replaceableInputs: [0],
   replaceableSettings: ["options.column"],
+  testError: "column 'iban' not found",
 };
 
 const { candidate: wireCandidate, ...wireRest } = change;

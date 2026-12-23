@@ -3,13 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RunInformation } from "../../../types";
 
-const state = vi.hoisted(() => ({ run: null as unknown }));
+const state = vi.hoisted(() => ({ run: null as unknown, types: {} as Record<string, string> }));
 
 vi.mock("../../../stores/column-store", () => ({
   useNodeStore: () => ({ currentRunResult: state.run, flow_id: 1, nodeDescriptions: {} }),
 }));
 vi.mock("../../assistant/assistantBusy", () => ({ useAssistantBusy: () => ({ value: false }) }));
 vi.mock("../../../stores/editor-store", () => ({ useEditorStore: () => ({}) }));
+vi.mock("../../../stores/flow-store", () => ({
+  useFlowStore: () => ({
+    vueFlowInstance: {
+      findNode: (id: string) =>
+        state.types[id] ? { data: { nodeTemplate: { name: state.types[id] } } } : undefined,
+    },
+  }),
+}));
 vi.mock("../../../stores/drawer-store", () => ({ useDrawerStore: () => ({}) }));
 vi.mock("../../assistant/assistantDelivery", () => ({
   deliverToAssistant: vi.fn(async () => true),
@@ -56,6 +64,17 @@ const show = (info: RunInformation) => {
 const summary = () => mounted!.el.querySelector(".flow-summary")!;
 
 describe("the designer's run results", () => {
+  it("names a step as the canvas does, never by an internal function name", () => {
+    state.types = { 1: "Group by" };
+    const unnamed = (id: number) => ({ ...node(id, true), node_name: "_func" });
+    show(run({ success: true, node_step_result: [unnamed(1), unnamed(2)] as never }));
+
+    expect(mounted!.text()).toContain("Node 1: Group by");
+    expect(mounted!.text()).toContain("Node 2: Step");
+    expect(mounted!.text()).not.toContain("_func");
+    state.types = {};
+  });
+
   it("shows a cancelled run as Cancelled, muted, with the node it stopped", () => {
     show(
       run({

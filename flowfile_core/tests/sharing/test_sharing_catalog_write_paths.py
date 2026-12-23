@@ -1087,3 +1087,30 @@ def test_train_model_publish_settings_allowed_with_manage(
         "/update_settings/", json=_train_payload(flow_id, alice_ns["schema"]), params={"node_type": "train_model"}
     )
     assert resp.status_code == 200, resp.text
+
+
+def test_an_ai_may_propose_a_new_table_only_where_the_person_may_write(users, alice_ns, team, grant_factory):
+    """C7: the assistant's Write to Catalog step (``ai/context/catalog_targets.py``) names no schema the person may
+    only read or not see, and lists none."""
+    from flowfile_core.ai.context import catalog_targets
+    from flowfile_core.schemas import input_schema
+
+    grant_factory("namespace", alice_ns["catalog"], team, "use")
+    writer = input_schema.NodeCatalogWriter(
+        flow_id=1,
+        node_id=1,
+        catalog_write_settings=input_schema.CatalogWriteSettings(
+            table_name="ai_new", namespace_full_name="WritePrivate.write_schema", write_mode="error"
+        ),
+    )
+    with get_db_context() as db:
+        listed = {
+            name: [schema.name for schema in catalog_targets.writable_schemas(db, db.get(db_models.User, users[name].id))]
+            for name in ("alice", "bob")
+        }
+    assert "WritePrivate.write_schema" in listed["alice"] and "WritePrivate.write_schema" not in listed["bob"]
+    made = catalog_targets.new_table(writer, users["alice"].id).catalog_write_settings
+    assert (made.namespace_id, made.write_mode) == (alice_ns["schema"], "error")
+    with pytest.raises(catalog_targets.NotWritable) as refused:
+        catalog_targets.new_table(writer, users["bob"].id)
+    assert "WritePrivate.write_schema`." not in str(refused.value).split("They may write to")[1]

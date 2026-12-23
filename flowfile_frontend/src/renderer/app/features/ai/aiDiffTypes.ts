@@ -80,6 +80,14 @@ export interface ModificationItem {
   audit_id: number | null;
 }
 
+/** One thing to know before accepting: core's own words, about `node_id` when one step is meant. `kind`
+ * is will_fail, missing_file, join_repeats or note. */
+export interface DiffWarning {
+  kind: string;
+  message: string;
+  node_id: number | null;
+}
+
 /**
  * The renderer's view of a staged `GraphDiff`. Matches the bucket
  * order applied by the diff-apply layer. Synthesised client-side
@@ -96,6 +104,8 @@ export interface GraphDiffPayload {
   connections_added: StagedConnection[];
   deletions: StagedDeletion[];
   connections_removed: StagedConnection[];
+  /** Absent on a change kept from before core sent them. */
+  warnings?: DiffWarning[];
 }
 
 const DIFF_LISTS = [
@@ -114,7 +124,8 @@ export const isGraphDiff = (raw: unknown): raw is GraphDiffPayload => {
     typeof raw.session_id === "string" &&
     typeof raw.flow_id === "number" &&
     (raw.rationale === null || typeof raw.rationale === "string") &&
-    DIFF_LISTS.every((list) => Array.isArray(raw[list]))
+    DIFF_LISTS.every((list) => Array.isArray(raw[list])) &&
+    (raw.warnings === undefined || Array.isArray(raw.warnings))
   );
 };
 

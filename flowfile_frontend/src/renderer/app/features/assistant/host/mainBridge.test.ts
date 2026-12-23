@@ -215,6 +215,23 @@ describe("the main window's bridge", () => {
     expect(last()).toMatchObject({ full: true, patch: { routeName: "catalog" } });
   });
 
+  it("tells a window that opens nothing of an undo from before, and each one after", async () => {
+    const step = (seq: number) => ({
+      flowId: 3,
+      action: "undo" as const,
+      description: "AI diff: Adds 1 step.",
+      seq,
+    });
+    state.historyStep = step(5);
+    await popOutReady();
+    expect((last().patch as AssistantContext).historyStep).toBeNull();
+    state.historyStep = step(6);
+    await settle();
+    vi.advanceTimersByTime(PATCH_DEBOUNCE_MS);
+    await settle();
+    expect(last()).toMatchObject({ full: false, patch: { historyStep: { seq: 6 } } });
+  });
+
   it("sends a snapshot on ready, then debounced patches of the fields that moved", async () => {
     await popOutReady();
     expect(kinds()).toEqual(["context"]);

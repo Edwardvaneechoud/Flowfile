@@ -22,12 +22,13 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from flowfile_core.ai import data_rule, node_policy, safety
+from flowfile_core.ai.tools import step_menu
 from flowfile_core.ai.tools.classification import classify_node_type
 from flowfile_core.ai.tools.dry_run import DryRunCache, dry_run_code
 from flowfile_core.ai.tools.predictor import (
     _resolve_upstream_schemas,
     collect_column_refs,
-    predict_schema_via_mirror,
+    predict_schema_checked,
     schema_to_dict_list,
 )
 from flowfile_core.flowfile.flow_graph import add_connection, delete_connection, validate_connection
@@ -48,10 +49,12 @@ from ..coercions import _coerce_to_int_or_none
 from ..refusals import COLUMNS_KNOWN_ONCE_RUN, HIDDEN_VALUE_FOR_PERSON, _format_settings_validation_refusal
 from .add import (
     _first_mark,
+    _place_step,
     _polars_code_column_warnings,
     _validate_formula_entries_or_reject,
     _validate_polars_code_body_or_reject,
     _validate_python_script_body_or_reject,
+    _weigh_problem,
 )
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,9 @@ def _handle_update_node_settings(
     mode: ExecutionMode,
     dry_run_cache: DryRunCache,
     extra_upstream_schemas: dict[int, Any] | None = None,
+    send_values: bool = False,
+    staged_steps: dict[int, dict[str, Any]] | None = None,
+    staged_changes: dict[int, dict[str, Any]] | None = None,
 ) -> ToolExecutionResult:
     """Modify an existing node's settings.
 
@@ -75,6 +81,10 @@ def _handle_update_node_settings(
     settings dicts so the diff preview can render an old-vs-new view;
     the old-settings capture happens at stage time (not apply time) so a
     rejected diff reverts to what the user was looking at when reviewing.
+
+    A node the caller's session staged and has not applied (``staged_steps``) is no node of the canvas yet: its
+    change is the step staged again with the new settings (:func:`_restage_own_step`). Settings that equal the canvas's
+    take back the change the session staged for the node (``staged_changes``), told by ``extra["reverted_node_id"]``.
     """
     node_id_raw = tool_args.get("node_id")
     node_id = _coerce_to_int_or_none(node_id_raw)
@@ -107,6 +117,20 @@ def _handle_update_node_settings(
         )
 
     target_node = flow.get_node(node_id)
+    if target_node is None and node_id in (staged_steps or {}):
+        return _restage_own_step(
+            staged=staged_steps[node_id],
+            node_id=node_id,
+            settings_payload=settings_payload,
+            tool_name=tool_name,
+            redacted_args=redacted_args,
+            flow=flow,
+            session_id=session_id,
+            user_id=user_id,
+            dry_run_cache=dry_run_cache,
+            staged_steps=staged_steps,
+            extra_upstream_schemas=extra_upstream_schemas,
+        )
     if target_node is None:
         return _reject_and_audit(
             tool_name=tool_name,
@@ -172,6 +196,11 @@ def _handle_update_node_settings(
         except Exception:  # noqa: BLE001 — defensive serialisation
             logger.warning("could not serialise existing settings for node %s", node_id)
 
+    given_form: dict[str, Any] | None = None
+    kept_places: list[Place] = []
+    if settings_cls is input_schema.UserDefinedNode:
+        settings_payload, given_form, kept_places = step_menu.custom_update(settings_payload, old_settings_dict)
+
     # A mark stands for data the model was not shown: the setting stays as it is, and the mark is never written.
     shown = None
     if _first_mark(settings_payload) is not None:
@@ -201,6 +230,9 @@ def _handle_update_node_settings(
             refusal_detail_short=for_model,
         )
 
+    if not send_values:
+        # A form value the call did not give was never shown, so the reply marks it too.
+        marked += [(place, data_rule.LEFT_OUT_MARK) for place in kept_places]
     settings_payload = keep_unsent_fields(settings_payload, old_settings_dict)
 
     # --- Refusal stage 1: Pydantic shape ---
@@ -218,6 +250,42 @@ def _handle_update_node_settings(
             refusal_detail=_format_settings_validation_refusal(exc=exc, settings_cls=settings_cls, node_type=node_type),
         )
 
+    if given_form is not None:
+        wrong = step_menu.form_refusal(node_type, new_settings.settings, given=given_form)
+        if wrong is not None:
+            return _reject_and_audit(
+                tool_name=tool_name,
+                tool_args=redacted_args,
+                session_id=session_id,
+                user_id=user_id,
+                flow_id=flow.flow_id,
+                refusal_reason="settings_validation",
+                refusal_detail=wrong,
+            )
+
+    if _settings_equal(current_settings, new_settings) and mode == "stage" and node_id in (staged_changes or {}):
+        audit_row = _record_event(
+            session_id=session_id,
+            user_id=user_id,
+            tool_name=tool_name,
+            flow_id=flow.flow_id,
+            tool_args=redacted_args,
+            result_status="success",
+        )
+        return ToolExecutionResult(
+            status="staged",
+            tool_name=tool_name,
+            node_id=node_id,
+            audit_id=audit_row.id if audit_row is not None else None,
+            executed_args=redacted_args,
+            extra={
+                "reverted_node_id": node_id,
+                "text": (
+                    f"Node {node_id} is as the canvas has it again: the change you had proposed for it is no longer "
+                    "part of what the person reviews."
+                ),
+            },
+        )
     if _settings_equal(current_settings, new_settings):
         return _reject_and_audit(
             tool_name=tool_name,
@@ -338,8 +406,9 @@ def _handle_update_node_settings(
         return formula_rejection
 
     # --- Refusal stage 3: column refs ---
+    # With an input whose columns are not known, a name may be a column of that input.
     refs = collect_column_refs(node_type, new_settings)
-    if refs and upstream_schemas:
+    if refs and upstream_schemas and all(uid in upstream_schemas for uid in upstream_ids):
         available: list[str] = []
         seen: set[str] = set()
         for cols in upstream_schemas.values():
@@ -369,6 +438,7 @@ def _handle_update_node_settings(
     # --- Predict output schema ---
     node_class = classify_node_type(node_type)
     predicted: list[Any] | None = None
+    diff_warning: dict[str, Any] | None = None
     if node_class == "dynamic":
         if code is None:
             warnings.append(f"dynamic node {node_type} has no code-bearing field; output schema cannot be predicted")
@@ -395,13 +465,37 @@ def _handle_update_node_settings(
                 logger.warning("dry-run failed for %s/%s on update: %s", node_type, node_id, exc)
                 warnings.append(f"kernel dry-run failed: {exc}; output schema deferred")
     else:
-        predicted = predict_schema_via_mirror(
+        predicted, problem = predict_schema_checked(
             node_type,
             new_settings,
             upstream_schemas,
             right_input_node_id=right_input_id,
             flow=flow,
+            check_types=True,
         )
+        weighed = _weigh_problem(
+            problem,
+            node_type=node_type,
+            node_id=node_id,
+            input_ids=upstream_ids,
+            upstream_schemas=upstream_schemas,
+            staged_ids=extra_upstream_schemas,
+            settings=new_settings,
+            hidden_values=bool(marked),
+        )
+        if weighed.refusal_detail is not None:
+            return _reject_and_audit(
+                tool_name=tool_name,
+                tool_args=redacted_args,
+                session_id=session_id,
+                user_id=user_id,
+                flow_id=flow.flow_id,
+                refusal_reason=weighed.refusal_reason,
+                refusal_detail=weighed.refusal_detail,
+            )
+        if weighed.model_warning is not None:
+            warnings.append(weighed.model_warning)
+        diff_warning = weighed.diff_warning
 
     # --- Audit annotation: flag database_reader query changes as high-risk ---
     db_query_changed = False
@@ -434,6 +528,8 @@ def _handle_update_node_settings(
             "high_risk": db_query_changed,
             "settings_digest": target_node.settings_digest(),
         }
+        if diff_warning is not None:
+            payload["diff_warnings"] = [diff_warning]
         audit_row = _record_event(
             session_id=session_id,
             user_id=user_id,
@@ -486,6 +582,149 @@ def _handle_update_node_settings(
         audit_id=audit_row.id if audit_row is not None else None,
         executed_args=redacted_args,
     )
+
+
+def _restage_own_step(
+    *,
+    staged: dict[str, Any],
+    node_id: int,
+    settings_payload: dict[str, Any],
+    tool_name: str,
+    redacted_args: dict[str, Any],
+    flow,
+    session_id: str,
+    user_id: int,
+    dry_run_cache: DryRunCache,
+    staged_steps: dict[int, dict[str, Any]],
+    extra_upstream_schemas: dict[int, Any] | None,
+) -> ToolExecutionResult:
+    """Change a step the session staged itself: stage it again with the new settings, through the checks of a new
+    step, under its own id and where it was placed.
+
+    The result is that of the step's ``flowfile.graph.add_<type>`` tool, whose name it carries, so the change the
+    person reviews holds the step once, as an added step with its latest settings, and never as a changed or removed
+    one. A ``depending_on_id`` that names another step re-points a step with one input.
+    """
+    from .._internal import InsertionContext
+    from .add import _handle_add_node
+
+    node_type = staged.get("node_type")
+    old_settings = staged.get("settings") if isinstance(staged.get("settings"), dict) else {}
+    context = dict(staged.get("insertion_context") or {})
+    if not isinstance(node_type, str) or not old_settings:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason=None,
+            refusal_detail=f"node {node_id} is staged, but its settings cannot be read; add the step again instead.",
+        )
+    new_settings = keep_unsent_fields({**settings_payload, "flow_id": flow.flow_id, "node_id": node_id}, old_settings)
+    if new_settings == old_settings:
+        return _reject_and_audit(
+            tool_name=tool_name,
+            tool_args=redacted_args,
+            session_id=session_id,
+            user_id=user_id,
+            flow_id=flow.flow_id,
+            refusal_reason="no_change",
+            refusal_detail=(
+                f"Nothing would change on node {node_id}: the settings equal the ones it was staged with. "
+                "Change the setting that needs fixing, or stop without editing the node."
+            ),
+        )
+    upstream = [uid for uid in context.get("upstream_node_ids") or [] if isinstance(uid, int)]
+    wanted = new_settings.get("depending_on_id")
+    if (
+        isinstance(wanted, int)
+        and not isinstance(wanted, bool)
+        and wanted != node_id
+        and wanted != old_settings.get("depending_on_id")
+        and len(upstream) <= 1
+        and context.get("right_input_node_id") is None
+        and wanted not in upstream
+    ):
+        if flow.get_node(wanted) is None and wanted not in staged_steps:
+            return _reject_and_audit(
+                tool_name=tool_name,
+                tool_args=redacted_args,
+                session_id=session_id,
+                user_id=user_id,
+                flow_id=flow.flow_id,
+                refusal_reason="reconnect_invalid",
+                refusal_detail=(
+                    f"depending_on_id {wanted} names no node on the canvas and no node staged in this session; "
+                    f"to re-connect node {node_id}, set it to the id of the node whose columns it should read."
+                ),
+            )
+        if node_id in _reads_through(wanted, staged_steps):
+            return _reject_and_audit(
+                tool_name=tool_name,
+                tool_args=redacted_args,
+                session_id=session_id,
+                user_id=user_id,
+                flow_id=flow.flow_id,
+                refusal_reason="would_create_cycle",
+                refusal_detail=(
+                    f"node {wanted} reads from node {node_id}, directly or through other staged steps, so node "
+                    f"{node_id} cannot read from it. Point node {wanted} at another step first."
+                ),
+            )
+        context["upstream_node_ids"] = [wanted]
+    add_name = f"flowfile.graph.add_{node_type}"
+    own_schema_left_out = {uid: cols for uid, cols in (extra_upstream_schemas or {}).items() if uid != node_id}
+    result = _handle_add_node(
+        node_type=node_type,
+        tool_name=add_name,
+        tool_args=new_settings,
+        redacted_args=safety.redact_secrets(new_settings),
+        insertion_context=InsertionContext(**context),
+        flow=flow,
+        session_id=session_id,
+        user_id=user_id,
+        mode="stage",
+        dry_run_cache=dry_run_cache,
+        extra_upstream_schemas=own_schema_left_out or None,
+    )
+    if result.status != "rejected":
+        if isinstance(result.staged_node_payload, dict):
+            result.staged_node_payload["restaged"] = True
+        readers = sorted(
+            other for other in staged_steps if other != node_id and node_id in _inputs_of(other, staged_steps)
+        )
+        text = (
+            f"Node {node_id} is a step you proposed in this session: the change the person reviews now holds "
+            "it with these settings."
+        )
+        if readers:
+            named = ", ".join(f"node {reader}" for reader in readers)
+            text += (
+                f" {named} read{'s' if len(readers) == 1 else ''} from it and {'was' if len(readers) == 1 else 'were'} "
+                "staged against its earlier columns: change each one that no longer fits the columns it has now."
+            )
+        result.extra = {**result.extra, "restaged_node_id": node_id, "text": text}
+    return result
+
+
+def _inputs_of(node_id: int, staged_steps: dict[int, dict[str, Any]]) -> set[int]:
+    """The ids a staged step reads from."""
+    context = (staged_steps.get(node_id) or {}).get("insertion_context") or {}
+    ids = [*(context.get("upstream_node_ids") or []), context.get("right_input_node_id")]
+    return {uid for uid in ids if isinstance(uid, int)}
+
+
+def _reads_through(node_id: int, staged_steps: dict[int, dict[str, Any]]) -> set[int]:
+    """Every id the staged step ``node_id`` reads from, directly or through other staged steps."""
+    seen: set[int] = set()
+    todo = [node_id]
+    while todo:
+        for uid in _inputs_of(todo.pop(), staged_steps):
+            if uid not in seen:
+                seen.add(uid)
+                todo.append(uid)
+    return seen
 
 
 _ABSENT = object()
@@ -639,16 +878,13 @@ def _apply_update_node_settings(flow, node_type: str, settings: BaseModel) -> No
     ``depending_on_id`` (see :func:`_new_primary_input`) re-connects the
     node's primary input to the node it names.
     """
-    add_method = getattr(flow, f"add_{node_type}", None)
-    if add_method is None:
-        raise ValueError(f"flow has no add_{node_type} method")
     node = flow.get_node(settings.node_id)
     main_input_ids = [int(n.node_id) for n in (node.node_inputs.main_inputs or [])] if node is not None else []
     old_settings = getattr(node, "setting_input", None)
     new_input = _new_primary_input(
         old_settings, getattr(settings, "depending_on_id", None), main_input_ids, settings.node_id
     )
-    add_method(settings)
+    _place_step(flow, node_type, settings)
     if new_input is None:
         return
     if main_input_ids:

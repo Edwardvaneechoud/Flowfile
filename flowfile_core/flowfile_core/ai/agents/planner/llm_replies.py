@@ -105,7 +105,9 @@ def _summarise_result_for_llm(result: ToolExecutionResult) -> str:
         settings_json = _extract_staged_settings_for_reply(result)
         if settings_json is not None:
             parts.append(f"settings: {settings_json}")
-    if result.extra:
+    if isinstance(result.extra.get("text"), str):
+        parts.append(result.extra["text"])
+    elif result.extra:
         parts.append(f"extra: {result.extra}")
     return " | ".join(parts)
 
