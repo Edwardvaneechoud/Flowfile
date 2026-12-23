@@ -57,6 +57,7 @@
           :prior-cell-codes="cells.slice(0, index).map((c) => c.code)"
           :prior-cells="cells.slice(0, index).map((c) => ({ id: c.id, code: c.code }))"
           :lsp-context="lspContext"
+          :code-help="codeHelp ? () => codeHelp!(cell.id) : undefined"
           @update:code="(code) => updateCellCode(cell.id, code)"
           @run-cell="() => runCell(cell.id)"
           @run-cell-and-advance="() => runCellAndAdvance(cell.id)"
@@ -102,6 +103,7 @@
 import { ref, computed, nextTick } from "vue";
 import { ElMessage } from "element-plus";
 import type { CellOutput, NotebookCell } from "../../types/node.types";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
 import NotebookCellComponent from "../nodes/node-types/elements/pythonScript/NotebookCell.vue";
 import type { UpstreamColumn } from "../nodes/node-types/elements/pythonScript/useUpstreamColumns";
 import {
@@ -144,11 +146,14 @@ interface Props {
   ownerId: string;
   inputNames?: string[];
   upstreamColumns?: UpstreamColumn[];
+  /** What the AI is told about a cell; without it the cells offer no AI. */
+  codeHelp?: (cellId: string) => CodeHelpContext | Promise<CodeHelpContext>;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   inputNames: () => [],
   upstreamColumns: () => [],
+  codeHelp: undefined,
 });
 const emit = defineEmits<{
   (e: "update:cells", cells: NotebookCell[]): void;

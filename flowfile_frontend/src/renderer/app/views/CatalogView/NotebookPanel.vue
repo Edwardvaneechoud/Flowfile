@@ -399,6 +399,7 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
           :active="cell.id === store.active.focusedCellId"
           :dragging="drag.draggingId.value === cell.id"
           :stoppable="!!flowId && !!store.active.kernelId"
+          :code-help="() => codeHelpFor(cell.id)"
           @run="store.runCell(cell.id)"
           @stop="store.interruptSession()"
           @run-advance="onRunAdvance(cell.id)"
@@ -452,6 +453,17 @@ flowfile_ctx.explore(df)      # full explorer</code></pre>
         >
           <i class="fa-solid fa-plus"></i>
           <span>Add cell</span>
+        </button>
+        <button
+          v-if="aiSettings.aiUsable"
+          type="button"
+          class="nb-add-btn"
+          data-testid="nb-add-ai-cell"
+          :disabled="structuralDisabled"
+          @click="onAddAiCell"
+        >
+          <span class="material-icons" aria-hidden="true">auto_awesome</span>
+          <span>Write with AI</span>
         </button>
       </div>
     </div>
@@ -561,8 +573,11 @@ import {
 import { FlowApi } from "../../api/flow.api";
 import { copyTextEverywhere } from "../../utils/clipboardUtils";
 import { saveFile } from "../../utils/tableExport";
-import { cellPresentation } from "../../components/notebook/cellPresentation";
+import { cellPresentation, openCellAi } from "../../components/notebook/cellPresentation";
 import { cellSelector, focusCell, ownerIdForNotebook } from "../../components/notebook/editorViews";
+import type { CodeHelpContext } from "../../features/ai/code/codeHelp";
+import { kernelFrames } from "../../features/ai/code/kernelFrames";
+import { useAiSettingsStore } from "../../stores/ai-settings-store";
 import {
   attachDataframeSchemas,
   refresh as refreshDataframeSchemas,
@@ -972,6 +987,36 @@ function priorCells(idx: number): { id: string; code: string }[] {
     .map((c) => ({ id: c.id, code: c.code }));
 }
 
+const aiSettings = useAiSettingsStore();
+
+/** What the AI is told about a cell: the Python cells in order, and what the kernel holds. */
+async function codeHelpFor(cellId: string): Promise<CodeHelpContext> {
+  const nb = store.active;
+  const cell = nb?.cells.find((c) => c.id === cellId);
+  const context: CodeHelpContext = {
+    place: nb?.flowId != null ? "flow_notebook" : "notebook",
+    flowId: nb?.flowId,
+    code: cell?.code ?? "",
+    error: cell?.output?.error ?? null,
+    cells: nb ? pythonCellsOf(nb.tabId).map((c) => ({ id: c.id, code: c.code })) : [],
+    cellId,
+    kernel: !!nb?.kernelId,
+    kernelId: nb?.kernelId,
+  };
+  // A flow's frames are the canvas's own steps, whose columns core knows.
+  if (nb && nb.flowId == null) context.frames = await kernelFrames(nb.kernelId, nb.sessionFlowId);
+  return context;
+}
+
+/** A new last cell with its AI bar open; an empty last Python cell is used instead of adding one. */
+function onAddAiCell() {
+  const nb = store.active;
+  if (!nb || structuralDisabled.value) return;
+  const last = nb.cells[nb.cells.length - 1];
+  const cell = last?.cellType === "python" && !last.code.trim() ? last : store.addCell("python");
+  if (cell) openCellAi(nb.tabId, cell.id);
+}
+
 function pythonCellsOf(tabId: string): NotebookCellModel[] {
   const nb = store.openNotebooks.find((n) => n.tabId === tabId);
   return (nb?.cells ?? []).filter((c) => c.cellType === "python");
@@ -1157,6 +1202,7 @@ function pickDefaultKernel() {
 }
 
 onMounted(async () => {
+  void aiSettings.ensureLoaded();
   if (props.flowId) {
     try {
       await store.loadFlowStatus();
@@ -1999,6 +2045,8 @@ async function onDelete() {
 }
 .nb-add-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
   justify-content: center;
   margin-top: var(--spacing-3);
 }
@@ -2020,6 +2068,9 @@ async function onDelete() {
 }
 .nb-add-btn > i {
   font-size: 10px;
+}
+.nb-add-btn .material-icons {
+  font-size: 14px;
 }
 .nb-add-btn:hover:not(:disabled) {
   border-style: solid;

@@ -76,6 +76,8 @@ export interface LspDataframeSchemasResponse {
 export interface LspDataframeSchemasPayload {
   flow_id: number; // namespace/session key (node flow_id or notebook sessionFlowId)
   node_id?: number | null;
+  /** Work out the columns of lazy frames too: it can read a file's first rows, so only on a person's own press. */
+  resolve_lazy_frames?: boolean;
 }
 
 const EMPTY_COMPLETE: LspCompleteResponse = { items: [] };

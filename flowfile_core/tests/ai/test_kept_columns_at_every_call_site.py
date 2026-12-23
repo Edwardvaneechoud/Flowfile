@@ -14,7 +14,7 @@ from flowfile_core.ai import (
     autocomplete_routes,
     command_palette_routes,
     generate_routes,
-    node_codegen_routes,
+    code_help_routes,
     sessions,
     suggest_next_node_routes,
 )
@@ -109,7 +109,7 @@ def test_a_restricted_column_is_named_in_no_prompt_of_the_agent_or_the_builders(
             _Recording([schema_call]),
         )
         post(command_palette_routes, "/ai/command_palette", {"prompt": "sort it", "send_values": True})
-        post(node_codegen_routes, "/ai/generate_node_code", {"node_id": 2, "prompt": "keep the west"})
+        post(code_help_routes, "/ai/code_help", {"place": "polars_code", "node_id": 2, "prompt": "keep the west"})
         post(generate_routes, "/ai/generate", {"user_request": "sort it", "mode": "code", "send_values": True})
         post(suggest_next_node_routes, "/ai/suggest_next_node", {"upstream_node_id": 1})
         post(autocomplete_routes, "/ai/autocomplete/join_keys", {"left_node_id": 1, "right_node_id": 1})

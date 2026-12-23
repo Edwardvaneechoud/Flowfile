@@ -11,7 +11,7 @@ import {
 describe("cellPresentation", () => {
   it("creates on demand and returns the same object for the same cell", () => {
     const first = cellPresentation("owner-a", "c1");
-    expect(first).toEqual({ codeCollapsed: false, outputCollapsed: false });
+    expect(first).toMatchObject({ codeCollapsed: false, outputCollapsed: false, aiOpen: false });
     expect(cellPresentation("owner-a", "c1")).toBe(first);
     expect(cellPresentation("owner-a", "c2")).not.toBe(first);
   });
@@ -66,7 +66,7 @@ describe("cellPresentation", () => {
 
     const after = cellPresentation("owner-g", "c1");
     expect(after).not.toBe(before);
-    expect(after).toEqual({ codeCollapsed: false, outputCollapsed: false });
+    expect(after).toMatchObject({ codeCollapsed: false, outputCollapsed: false, aiOpen: false });
   });
 
   it("forgets one cell's state without touching its siblings", () => {

@@ -304,6 +304,7 @@ def predict_schema_checked(
     right_input_node_id: int | None = None,
     flow=None,
     check_types: bool = False,
+    code_is_plain: bool = False,
 ) -> tuple[list[FlowfileColumn] | None, PredictionProblem | None]:
     """Predict the output schema by dispatching ``add_<node_type>`` on a throwaway
     :class:`FlowGraph` and reading the bound ``schema_callback``; and say why when it cannot be predicted.
@@ -324,8 +325,11 @@ def predict_schema_checked(
     The second answer is the error the prediction raised (:func:`classify_problem`), which ``FlowNode`` itself only
     logs. With ``check_types`` a step of ``_ZERO_ROW_TYPES`` whose columns were predicted is also run over inputs
     with no rows (:func:`_zero_row_failure`), which finds the type errors a column prediction accepts.
+
+    ``code_is_plain`` predicts a Polars Code step too, by running its code over inputs with no rows; only a caller that
+    checked the code first may say so (:func:`flowfile_core.ai.code_check.is_plain_polars`).
     """
-    if not is_predictable_via_mirror(node_type):
+    if not is_predictable_via_mirror(node_type) and not (code_is_plain and node_type == "polars_code"):
         return None, None
 
     mirror = _build_mirror_graph(upstream_schemas, flow)

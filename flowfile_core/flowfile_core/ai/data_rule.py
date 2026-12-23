@@ -102,7 +102,7 @@ _LITERAL = re.compile(
     r"""(?P<keep>\[[^\]]*\]|\$\{[^}]*\})|(?P<comment>//[^\n]*)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
 )
 _SQL_COMMENT = r"""(?P<comment>--[^\n]*|/\*[\s\S]*?(?:\*/|\Z))"""
-_SQL_NUMBER = r"""(?<![\w.])\d+(?:\.\d+)?(?![\w.])"""
+_SQL_NUMBER = r"""(?<![\w.])(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?(?![\w.])"""
 _SQL_LITERAL = re.compile(rf"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|{_SQL_COMMENT}|'(?:[^']|'')*'|{_SQL_NUMBER}""")
 _DATABASE_LITERAL = re.compile(
     rf"""(?P<keep>`[^`]*`)|{_SQL_COMMENT}|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*'|"(?:[^"]|"")*"|{_SQL_NUMBER}"""
@@ -221,6 +221,186 @@ def mask_code(code: str, dialect: str) -> str:
     for start, end in sorted(edges, reverse=True):
         data = data[:start] + placeholder + data[end:]
     return data.decode()
+
+
+_NUMBER = r"""(?<!\w)(?:0[xXoObB][0-9a-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?[jJ]?)"""
+_ESCAPE = r"\\(?:\r\n|[\s\S])"
+_PYTHON_PART = re.compile(
+    r"""(?P<comment>\#[^\n]*)|\'\'\'[\s\S]*?(?:\'\'\'|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)"""
+    rf"""|'(?:[^'\\\n]|{_ESCAPE})*(?:'|\\?$)|"(?:[^"\\\n]|{_ESCAPE})*(?:"|\\?$)|{_NUMBER}""",
+    re.MULTILINE,
+)
+_SQL_PART = re.compile(
+    r"""(?P<keep>"(?:[^"]|"")*"|`[^`]*`)|(?P<comment>--[^\n]*|/\*(?:/\*[\s\S]*?\*/|[\s\S])*?(?:\*/|\Z))"""
+    rf"""|\$(?P<tag>\w*)\$[\s\S]*?(?:\$(?P=tag)\$|\Z)|'(?:[^']|'')*(?:'|\Z)|{_NUMBER}"""
+)
+_PLACES_CODE = re.compile(r"(?:\bff\.(sql)|\.(sql|polars_code))\(\s*\Z")
+_A_MARK = r"<(?:value|kept back) \d+>"
+_QUOTED_BACK = re.compile(r"`[^`]*`")
+_NUMBERED = re.compile(
+    r"""(['"])<value (\d+)>\1|(?:\#|--)[ \t]*<value (\d+)>|/\*[ \t]*<value (\d+)>[ \t]*\*/|<kept back (\d+)>"""
+)
+_NUMBERED_LEFT = re.compile(_A_MARK)
+_INSIDE_COL = re.compile(r"""\bcol\(\s*\[?\s*(?:(?:"[^"\n]*"|'[^'\n]*')\s*,\s*)*\Z""")
+_AN_OPTION = re.compile(
+    r"""[(,]\s*(?:how|strategy|closed|every|period|offset|validate|interval|aggregate_function|format|label)\s*=\s*\Z"""
+    r"""|\.agg\(\s*\{[^{}]*:\s*\[?\s*\Z"""
+    r"""|\.(?:truncate|round|offset_by|strftime|strptime|to_string|to_date|to_datetime|to_time)\(\s*(?:pl\.\w+\s*,\s*)?\Z"""
+)
+_A_WORD_OF_THE_API = re.compile(
+    r"sum|mean|median|min|max|first|last|len|count|n_unique|std|var|left|right|inner|full|outer|semi|anti|cross|any|"
+    r"none|both|forward|backward|nearest|horizontal|vertical|diagonal|diagonal_relaxed|vertical_relaxed|m:m|m:1|1:m|"
+    r"1:1|(?:-?\d{1,3}(?:ns|us|ms|s|m|h|d|w|mo|q|y))+|(?:%-?[A-Za-z]|[-/.:, T])+"
+)
+
+
+class HiddenLiterals:
+    """Code as a model may read it when its values may not go, and the way back.
+
+    :meth:`hide` puts a numbered mark (``"<value 3>"``) in the place of each text, number and comment of the code and
+    remembers what stood there; :meth:`restore` puts it back into the code the model answers with, so the person's
+    values never leave and never go missing. A text that names a column in ``shown``, a name inside ``col(...)`` and,
+    in Python, a word of the library where the library reads one (``how="left"``, ``.dt.truncate("1mo")``) stay as
+    written. A name in ``kept`` (kept back from AI) gets a mark of its own wherever it stands (``<kept back 4>``)."""
+
+    def __init__(self, shown: Iterable[str] = (), kept: Iterable[str] = ()) -> None:
+        self._shown = frozenset(shown)
+        self._kept = frozenset(kept)
+        self._originals: list[str] = []
+
+    def _number(self, text: str) -> int:
+        self._originals.append(text)
+        return len(self._originals)
+
+    def _stays(self, text: str, before: str, sql: bool) -> bool:
+        if text[0] not in "'\"" or text[:3] in ('"""', "'''") or names_any(text, self._kept):
+            return False
+        inside = text[1:-1]
+        if _NUMBERED_LEFT.search(inside):
+            return False
+        if inside in self._shown:
+            return True
+        if sql:
+            return False
+        return bool(_INSIDE_COL.search(before) or (_AN_OPTION.search(before) and _A_WORD_OF_THE_API.fullmatch(inside)))
+
+    def _code_inside(self, text: str, before: str) -> str | None:
+        """A text that is itself code (``ff.sql("...")``, ``.polars_code("...")``) with its own values hidden; ``None``
+        for any other text, and for one whose escapes would have to be read first."""
+        placed = _PLACES_CODE.search(before)
+        quote = next((q for q in ('"""', "'''", '"', "'") if text.startswith(q)), None)
+        if placed is None or quote is None or "\\" in text or len(text) < 2 * len(quote) or not text.endswith(quote):
+            return None
+        dialect = "sql" if "sql" in placed.groups() else "python"
+        inside = self._hidden(text[len(quote) : -len(quote)], dialect, "'" if quote[0] == '"' else '"')
+        return f"{quote}{inside}{quote}"
+
+    def _hidden(self, code: str, dialect: str, quote: str) -> str:
+        sql = dialect == "sql"
+        out: list[str] = []
+        end = 0
+        for start, stop, kind in _parts(code, sql):
+            text = code[start:stop]
+            before = code[max(0, start - 400) : start]
+            out.append(code[end:start])
+            end = stop
+            if kind == "keep" and not _NUMBERED_LEFT.search(text):
+                out.append(text)
+            elif kind == "comment":
+                number = f"<value {self._number(text)}>"
+                out.append(f"/* {number} */" if text.startswith("/*") else f"-- {number}" if sql else f"# {number}")
+            elif self._stays(text, before, sql):
+                out.append(text)
+            elif not sql and (inside := self._code_inside(text, before)) is not None:
+                out.append(inside)
+            else:
+                out.append(f"{quote}<value {self._number(text)}>{quote}")
+        return "".join([*out, code[end:]])
+
+    def hide(self, code: str, dialect: str = "python") -> str:
+        shown = self._hidden(code, dialect, "'" if dialect == "sql" else '"')
+        names = _names_pattern(self._kept)
+        if names is None:
+            return shown
+        either = re.compile(rf"{_A_MARK}|(?P<kept>{names.pattern})")
+        return either.sub(lambda m: f"<kept back {self._number(m.group())}>" if m.group("kept") else m.group(), shown)
+
+    def restore(self, code: str) -> str:
+        """The code with every mark back to what it stood for; a number no mark had stays, for
+        :func:`left_hidden` to find."""
+
+        def original(match: re.Match[str]) -> str:
+            index = int(next(number for number in match.groups()[1:] if number is not None)) - 1
+            return self._originals[index] if 0 <= index < len(self._originals) else match.group()
+
+        return _NUMBERED.sub(original, code) if self._originals else code
+
+    def hide_in(self, text: str) -> str:
+        """A message about the restored code without the values it quotes. The message can cut or respace the code it
+        quotes between backticks, so every text and number left in such a quote goes too, but for shown names."""
+        for number, original in enumerate(self._originals, 1):
+            inside = original.strip("'\"")
+            if len(inside) > 1:
+                text = text.replace(inside, f"<value {number}>")
+
+        def unquoted(quote: re.Match[str]) -> str:
+            def value(part: re.Match[str]) -> str:
+                found = part.group()
+                named = found.strip("'\"")
+                before = part.string[: part.start()]
+                marked = _NUMBERED_LEFT.fullmatch(named) or before.endswith(("<value ", "<kept back "))
+                return found if marked or named in self._shown else VALUE_PLACEHOLDER
+
+            return f"`{_PYTHON_PART.sub(value, quote.group()[1:-1])}`"
+
+        return without_names(_QUOTED_BACK.sub(unquoted, text), self._kept)
+
+
+def _parts(code: str, sql: bool) -> list[tuple[int, int, str]]:
+    """Where each text, number and comment of ``code`` stands, in order, with its kind (``value``, ``comment``, and
+    ``keep`` for an SQL name in quotes). Python is read by its own tokenizer, which alone pairs the quotes of a nested
+    f-string; code it cannot read, such as half a line, by pattern."""
+    if not sql:
+        try:
+            return _python_parts(code)
+        except (tokenize.TokenError, SyntaxError, ValueError, IndexError):
+            pass
+    found = (_SQL_PART if sql else _PYTHON_PART).finditer(code)
+    return [
+        (m.start(), m.end(), "keep" if sql and m.group("keep") else "comment" if m.group("comment") else "value")
+        for m in found
+    ]
+
+
+def _python_parts(code: str) -> list[tuple[int, int, str]]:
+    starts = [0]
+    for line in io.StringIO(code, newline=""):
+        starts.append(starts[-1] + len(line))
+    opens = {getattr(tokenize, name, None) for name in ("FSTRING_START", "TSTRING_START")} - {None}
+    closes = {getattr(tokenize, name, None) for name in ("FSTRING_END", "TSTRING_END")} - {None}
+    parts: list[tuple[int, int, str]] = []
+    depth = begin = 0
+    lines = io.StringIO(code, newline="")
+    for token in tokenize.generate_tokens(lines.readline):
+        at = starts[token.start[0] - 1] + token.start[1]
+        to = starts[token.end[0] - 1] + token.end[1]
+        if token.type in opens:
+            begin = at if depth == 0 else begin
+            depth += 1
+        elif token.type in closes:
+            depth -= 1
+            if depth == 0:
+                parts.append((begin, to, "value"))
+        elif depth == 0 and token.type in (tokenize.STRING, tokenize.NUMBER, tokenize.COMMENT):
+            parts.append((at, to, "comment" if token.type == tokenize.COMMENT else "value"))
+    if any(code[start] in " \t\n" for start, _, _ in parts):
+        raise ValueError("the tokenizer counted lines another way")
+    return parts
+
+
+def left_hidden(code: str) -> bool:
+    """Whether ``code`` still holds a mark in a value's or a kept-back name's place."""
+    return _NUMBERED_LEFT.search(code) is not None or holds_mark(code)
 
 
 def _without_comments(code: str) -> str:
@@ -713,6 +893,7 @@ def _replace(value: Any, pattern: re.Pattern[str]) -> Any:
 
 __all__ = [
     "APP_LINES",
+    "HiddenLiterals",
     "KEPT_PLACEHOLDER",
     "LEFT_OUT",
     "LEFT_OUT_MARK",
@@ -722,6 +903,7 @@ __all__ = [
     "exception_kind",
     "flow_kept_columns",
     "holds_mark",
+    "left_hidden",
     "is_mark",
     "kept_columns",
     "mask_code",

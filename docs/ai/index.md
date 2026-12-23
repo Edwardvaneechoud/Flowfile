@@ -96,6 +96,29 @@ All three are read-only at the LLM layer (no tool-calling), so the model cannot 
 
 ![Inline ✨ actions popover — Explain / Add description (and Regenerate code on code-bearing nodes)](../assets/images/ai/inline_actions_menu.png)
 
+### Help in the code editors
+
+Wherever you write code, a bar with the ✨ icon writes it, changes it, fixes an error or explains it. You find it above the code of a **Polars code** and an **SQL Query** step. In a **Python Script** step, the flow's notebook and the catalog's notebooks, the ✨ button of a Python cell opens it. In the notebooks, **Write with AI** under the last cell starts a new one.
+
+1. Say what the code should do, or what to change, and press **Enter**.
+2. The new code shows with the lines it takes out and puts in, and a sentence on what it does and what it assumed.
+3. **Use this code** puts it in the editor, **Discard** drops it. Undo in the editor (**Ctrl+Z**, **Cmd+Z**) takes it back. A step is saved when you save its settings, as with code you type.
+
+**Fix error** shows after a run that failed, and **Fix with AI** under a cell that ended in an error. **Explain** says what the code does and points out what looks wrong.
+
+The model sees the code, the inputs or frames the code can use with their column types, and in a notebook the cells around it. Before you see code it is checked where that can be done without your rows:
+
+| Editor | What is checked |
+|---|---|
+| Polars code | The rules of the step, and that the columns and types fit. Code that does more than plain Polars, and all code on a server with several users, is only read |
+| SQL Query | That the query runs over the input's columns |
+| The flow's notebook | That every line becomes a step on the canvas, and that the columns and types fit |
+| Python Script, catalog notebooks | That it is valid Python and uses `flowfile_ctx` calls that exist |
+
+Code that still does not fit after a second try is shown with what is wrong. In the flow's notebook the AI writes no step that saves data or opens a stored connection: add those on the canvas.
+
+With **Send data values** off, the texts, numbers and comments in your code stay here too: the model gets a numbered mark in their place, and they are put back into its answer.
+
 ### Formula and join-key autocomplete
 
 Background completion while editing *Formula* or *Join* settings — formula suggestions reference the actual upstream schema; join-key suggestions pair columns by name and type. Short timeout keeps the panel responsive; on timeout, parse error, or hallucinated columns it falls back to static completions and marks the result as `degraded`.

@@ -20,6 +20,7 @@ from flowfile_core.ai.autocomplete_routes import router as autocomplete_router
 from flowfile_core.ai.byok_routes import router as byok_router
 from flowfile_core.ai.chart_routes import router as chart_router
 from flowfile_core.ai.chat_routes import router as chat_router
+from flowfile_core.ai.code_help_routes import router as code_help_router
 from flowfile_core.ai.command_palette_routes import router as command_palette_router
 from flowfile_core.ai.cron_routes import router as cron_router
 from flowfile_core.ai.dashboard_routes import router as dashboard_router
@@ -31,7 +32,6 @@ from flowfile_core.ai.inline_action_routes import router as inline_action_router
 from flowfile_core.ai.intent_router_routes import router as intent_router
 from flowfile_core.ai.lineage_routes import router as lineage_router
 from flowfile_core.ai.local_model_routes import router as local_model_router
-from flowfile_core.ai.node_codegen_routes import router as node_codegen_router
 from flowfile_core.ai.node_designer_routes import router as node_designer_router
 from flowfile_core.ai.policy import require_ai_allowed
 from flowfile_core.ai.run_failure_routes import router as run_failure_router
@@ -57,7 +57,7 @@ _places.include_router(agent_router)
 _places.include_router(intent_router)
 _places.include_router(local_model_router)
 _places.include_router(generate_router)
-_places.include_router(node_codegen_router)
+_places.include_router(code_help_router)
 _places.include_router(node_designer_router)
 _places.include_router(chart_router)
 _places.include_router(dashboard_router)
