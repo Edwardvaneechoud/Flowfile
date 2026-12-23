@@ -15,11 +15,7 @@ withDefaults(defineProps<{ size?: "sm" | "md" | "lg" }>(), { size: "md" });
   justify-content: center;
   flex-shrink: 0;
   border-radius: 50%;
-  background: linear-gradient(
-    135deg,
-    var(--color-gradient-purple-start, #667eea) 0%,
-    var(--color-gradient-purple-end, #764ba2) 100%
-  );
+  background: var(--color-ai-gradient);
   color: #ffffff;
   line-height: 1;
 }
@@ -35,7 +31,7 @@ withDefaults(defineProps<{ size?: "sm" | "md" | "lg" }>(), { size: "md" });
 .ai-avatar--lg {
   width: 32px;
   height: 32px;
-  box-shadow: 0 2px 6px rgba(102, 126, 234, 0.25);
+  box-shadow: 0 2px 6px rgba(33, 57, 145, 0.25);
 }
 
 .ai-avatar__glyph {

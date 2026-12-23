@@ -98,7 +98,7 @@ All three are read-only at the LLM layer (no tool-calling), so the model cannot 
 
 ### Help in the code editors
 
-Wherever you write code, the violet **Ask AI** bar writes it, changes it, fixes an error or explains it. You find it above the code of a **Polars code** and an **SQL Query** step. In a **Python Script** step, the flow's notebook and the catalog's notebooks, the ✨ button of a Python cell opens it. In the notebooks, **Write with AI** under the last cell starts a new one.
+Wherever you write code, the deep blue **Ask AI** bar writes it, changes it, fixes an error or explains it. You find it above the code of a **Polars code** and an **SQL Query** step. In a **Python Script** step, the flow's notebook and the catalog's notebooks, the ✨ button of a Python cell opens it. In the notebooks, **Write with AI** under the last cell starts a new one.
 
 1. Say what the code should do, or what to change, and press **Enter**.
 2. The new code shows in the bar as an **AI suggestion**, with the lines it takes out and puts in, and a sentence on what it does and what it assumed.

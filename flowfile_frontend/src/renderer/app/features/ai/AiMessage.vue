@@ -278,7 +278,7 @@ const timeTooltip = computed<string>(() => {
     :data-testid="isAsk ? 'chat-answer' : undefined"
   >
     <!-- Assistant header: gradient avatar + sentence-case "AI" label + timestamp.
-         Hidden for user messages — right-alignment + soft purple already signals identity. -->
+         Hidden for user messages — right-alignment + soft tint already signals identity. -->
     <div v-if="isAssistant" class="ai-message__header">
       <AiAvatar size="md" />
       <span class="ai-message__role">AI</span>
@@ -533,7 +533,7 @@ const timeTooltip = computed<string>(() => {
   margin-bottom: 8px;
 }
 
-/* User: right-aligned bubble, max 85% width, soft purple, asymmetric
+/* User: right-aligned bubble, max 85% width, soft tint, asymmetric
    corners (sharper bottom-right toward "you"), no border. The right
    alignment + tint signals identity, so the role label is dropped. */
 .ai-message.is-user {
@@ -542,7 +542,7 @@ const timeTooltip = computed<string>(() => {
   margin-left: auto;
   padding: 8px 12px;
   border-radius: 10px 10px 4px 10px;
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle-hover);
   gap: 2px;
 }
 
@@ -718,7 +718,7 @@ const timeTooltip = computed<string>(() => {
 }
 
 .ai-message__hand-btn:hover {
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle);
 }
 
 .ai-message__tables {
@@ -780,7 +780,7 @@ const timeTooltip = computed<string>(() => {
 }
 
 .ai-message__table-btn:hover:enabled {
-  background-color: var(--color-focus-ring-purple-light, #ece7ff);
+  background-color: var(--color-ai-subtle);
 }
 
 .ai-message__table-btn:disabled {

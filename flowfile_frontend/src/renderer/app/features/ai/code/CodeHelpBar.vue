@@ -439,7 +439,7 @@ onBeforeUnmount(() => {
   --quiet: color-mix(in srgb, var(--color-text-secondary) 60%, var(--color-text-tertiary));
   --hair: color-mix(in srgb, var(--color-ai) 14%, transparent);
   --surface: color-mix(in srgb, var(--color-ai) 3%, var(--color-background-primary));
-  --lift: 0 1px 2px rgba(118, 75, 162, 0.05), 0 6px 14px -8px rgba(118, 75, 162, 0.26);
+  --lift: 0 1px 2px rgba(33, 57, 145, 0.05), 0 6px 14px -8px rgba(33, 57, 145, 0.26);
   container: code-help / inline-size;
   color: var(--color-text-primary);
   font-size: var(--font-size-md);
@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
 }
 [data-theme="dark"] .code-help {
   --hair: color-mix(in srgb, var(--color-ai) 26%, transparent);
-  --surface: color-mix(in srgb, var(--color-ai) 11%, var(--color-background-primary));
+  --surface: color-mix(in srgb, var(--color-ai) 17%, var(--color-background-primary));
   --lift: 0 6px 14px -8px rgba(0, 0, 0, 0.5);
 }
 .code-help__surface {
@@ -777,7 +777,7 @@ onBeforeUnmount(() => {
   background: conic-gradient(
     from var(--code-help-turn),
     transparent 0 60%,
-    var(--color-gradient-purple-start) 78%,
+    #2181d6 78%,
     var(--color-ai-text) 90%,
     transparent 100%
   );

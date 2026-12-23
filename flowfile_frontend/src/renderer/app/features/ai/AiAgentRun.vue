@@ -455,7 +455,7 @@ const startedAtTooltip = computed<string>(() => {
 
 <style scoped>
 /* Refined card matching the assistant message bubble: white surface,
-   1px border, soft elevation, 10px radius. The previous purple left
+   1px border, soft elevation, 10px radius. The previous coloured left
    stripe competed with the inner-event accents, so we drop it. */
 .ai-agent-run {
   padding: 10px 14px;
