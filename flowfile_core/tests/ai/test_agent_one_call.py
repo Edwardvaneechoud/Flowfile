@@ -1252,7 +1252,7 @@ def test_a_script_that_only_reads_is_asked_for_the_rest(client, opened, monkeypa
     path = tmp_path / "customers.csv"
     path.write_text("id,segment\n1,Enterprise\n2,SMB\n")
     opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    read = f'import flowfile as ff\ncustomers = ff.read_csv("{path}")'
+    read = f'import flowfile as ff\ncustomers = ff.read_csv({str(path)!r})'
     whole = f'{read}\nvip = customers.filter(ff.col("segment") == "Enterprise")'
 
     def reply(messages: list[Any]) -> str:
@@ -1268,7 +1268,7 @@ def test_a_named_files_values_stay_out_with_values_off(client, opened, monkeypat
     path = tmp_path / "customers.csv"
     path.write_text("id,segment\n1,Enterprise\n2,SMB\n")
     opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    provider = _Scripted(_STRONG, lambda _m: f'```python\n# Reads it.\nimport flowfile as ff\nc = ff.read_csv("{path}")\n```')
+    provider = _Scripted(_STRONG, lambda _m: f'```python\n# Reads it.\nimport flowfile as ff\nc = ff.read_csv({str(path)!r})\n```')
     _staged(_start(client, monkeypatch, provider, prompt=f"read {path}", send_values=False))
     asked = provider.calls[0][0][-1].content
     assert "segment (String)" in asked and "Enterprise" not in asked
@@ -1386,7 +1386,7 @@ def test_a_step_that_cannot_run_goes_back_to_the_model_before_it_is_shown(client
     path = tmp_path / "customers.csv"
     path.write_text("id,signup\n1,25/04/2026\n2,2026-01-03\n")
     opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    read = f'import flowfile as ff\nc = ff.read_csv("{path}")'
+    read = f'import flowfile as ff\nc = ff.read_csv({str(path)!r})'
     wrong = f'{read}\ny = c.with_columns(ff.col("signup").dt.year().alias("year"))'
     right = (
         f"{read}\nd = c.with_columns(flowfile_formulas=[\"coalesce(to_date([signup]), to_date([signup], '%d/%m/%Y'))\"], "
@@ -1502,7 +1502,7 @@ def test_a_whole_path_that_is_not_there_is_never_replaced_by_another_file(client
     there, gone = tmp_path / "2025" / "orders.csv", tmp_path / "2026" / "orders.csv"
     there.write_text("id\n1\n")
     opened(FlowGraph(flow_settings=_settings(), name="empty"))
-    script = f'import flowfile as ff\na = ff.read_csv("{there}")\nb = ff.read_csv("{gone}")'
+    script = f'import flowfile as ff\na = ff.read_csv({str(there)!r})\nb = ff.read_csv({str(gone)!r})'
     provider = _Scripted(_STRONG, lambda _m: f"```python\n# Reads both.\n{script}\n```")
     staged = _staged(_start(client, monkeypatch, provider, prompt=f"read {there} and {gone}", send_values=True))
     assert [a["settings"]["received_file"]["path"] for a in staged["additions"]] == [str(there), str(gone)]
