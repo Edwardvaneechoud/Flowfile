@@ -43,7 +43,7 @@ _TABLE_FUNCTION_NAME_RE = re.compile(_TABLE_FUNCTION_NAMES, re.IGNORECASE)
 # polars takes a qualified name's first part as the function: read_csv.x(...) reads.
 _TABLE_FUNCTION_CALL_RE = re.compile(rf"({_TABLE_FUNCTION_NAMES})\s*[(.]", re.IGNORECASE)
 _PLAIN_NAME_RE = re.compile(r"[\w ]+")
-_QUERY_START_RE = re.compile(r"[\s(]*(SELECT|WITH)\b", re.IGNORECASE)
+_QUERY_START_RE = re.compile(r"(SELECT|WITH)\b", re.IGNORECASE)
 _SQL_TOKEN = re.compile(r"""--[^\n]*|/\*|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|[^-/'"`]+|.""", re.DOTALL)
 _COMMENT_MARKER = re.compile(r"/\*|\*/")
 
@@ -176,7 +176,7 @@ def _names_only(query: str, tables: Mapping[str, object]) -> bool:
     compared as Polars finds a table, by the case of A to Z alone: a name taken for known that Polars does not find
     would be read as a path.
     """
-    if not _QUERY_START_RE.match(_sql_code(query) or query):
+    if not _QUERY_START_RE.match((_sql_code(query) or query).lstrip("( \t\r\n")):
         return False
     try:
         import sqlglot
