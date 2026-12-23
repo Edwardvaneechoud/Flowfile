@@ -270,6 +270,19 @@ def test_a_table_whose_extension_polars_reads_as_storage_still_merges(tmp_path):
     assert pl.scan_delta(path).collect().height == 2
 
 
+def test_rows_whose_extension_polars_reads_as_storage_are_appended(tmp_path):
+    def rows(ids: list[int], dtype) -> pl.DataFrame:
+        uuids = pl.Series("u", [bytes([i]) * 16 for i in ids], dtype=pl.Binary)
+        return pl.DataFrame({"id": ids}).with_columns(uuids if dtype is None else uuids.ext.to(dtype))
+
+    uuid = pl.Extension("arrow.uuid", pl.Binary)
+    table = str(tmp_path / "t")
+    delta_utils.write_delta(rows([1], None), table)
+    delta_utils.write_delta(rows([2], uuid), table, mode="append")
+
+    assert_frame_equal(pl.scan_delta(table).sort("id").collect(), rows([1, 2], None))
+
+
 def test_the_text_a_refused_merge_points_to_does_merge(tmp_path):
     path = str(tmp_path / "t")
     delta_utils.write_delta(shaped("text", [1, 2]), path)

@@ -7,6 +7,7 @@ Small, dependency-light functions used by both ``flowfile_core`` and
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
@@ -332,6 +333,21 @@ def _table_extension_columns(dt: DeltaTable, storage_options: dict[str, str] | N
     return {name for name, dtype in schema.items() if isinstance(dtype, pl_.BaseExtension)}
 
 
+def _extensions_read_back(schema: pl.Schema) -> dict[str, pl.DataType]:
+    """The extension columns Polars reads from a file as an extension type; the rest, such as ``arrow.uuid``, come
+    back as their storage, so a table holding them stays readable whatever is written."""
+    import polars as pl_
+
+    extensions = {name: dtype for name, dtype in schema.items() if isinstance(dtype, pl_.BaseExtension)}
+    if not extensions:
+        return {}
+    file = io.BytesIO()
+    pl_.DataFrame(schema=extensions).write_parquet(file)
+    file.seek(0)
+    read = pl_.read_parquet(file).schema
+    return {name: dtype for name, dtype in extensions.items() if isinstance(read[name], pl_.BaseExtension)}
+
+
 def _holds_fixed_size_array(dtype: pl.DataType) -> bool:
     import polars as pl_
 
@@ -351,10 +367,7 @@ def _refuse_unreadable_extensions(
     the two agree. An append has to bring the type and metadata (the ``crs``) the table has, and a coordinate layout
     of fixed-size arrays never agrees, since Delta has no such type.
     """
-    import polars as pl_
-
-    schema = df.collect_schema()
-    extensions = {name: dtype for name, dtype in schema.items() if isinstance(dtype, pl_.BaseExtension)}
+    extensions = _extensions_read_back(df.collect_schema())
     fixed = sorted(name for name, dtype in extensions.items() if _holds_fixed_size_array(dtype.ext_storage()))
     if fixed:
         raise ValueError(
