@@ -17,12 +17,14 @@
         <label class="picker-label">Catalog → schema → table</label>
         <el-cascader
           v-model="selectedTablePath"
-          :options="tableOptions"
+          :options="offeredOptions"
           :props="cascaderProps"
+          :disabled="loadingTree"
           placeholder="Select a table"
           filterable
           clearable
           class="picker-cascader"
+          @visible-change="dropdownOpen = $event"
         />
         <p v-if="loadingTree" class="picker-hint">Loading catalog…</p>
         <p v-else-if="!tableOptions.length" class="picker-hint">
@@ -56,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { useCatalogStore } from "../../stores/catalog-store";
 import type { NamespaceTree, VizSourceDescriptor } from "../../types";
 import { pickableCatalogs, pickedSource, type SavedIn } from "./chartSaveTarget";
@@ -116,6 +118,25 @@ const tableOptions = computed<CascadeOption[]>(() =>
   pickableCatalogs(store.tree, props.savedIn).map(toCascade),
 );
 
+const dropdownOpen = ref(false);
+
+/**
+ * The tables the field lists. The cascader keeps its search results when its options are replaced,
+ * and a result of the replaced list picks nothing, so a tree read again while the dropdown is open
+ * is shown once it closes: after the flush, or the reset would undo the pick that closed it. An
+ * empty list has nothing to lose and is replaced at once.
+ */
+const offeredOptions = shallowRef<CascadeOption[]>([]);
+watch(
+  [tableOptions, dropdownOpen],
+  () => {
+    if (!dropdownOpen.value || !offeredOptions.value.length) {
+      offeredOptions.value = tableOptions.value;
+    }
+  },
+  { immediate: true, flush: "post" },
+);
+
 // Tracks the in-flight loadTree() triggered when the dialog opens; goes back
 // to false on success or failure so the empty-state hint can render.
 const loadingTree = ref(false);
@@ -131,6 +152,7 @@ watch(open, async (v) => {
   mode.value = "table";
   selectedTablePath.value = null;
   sql.value = "";
+  dropdownOpen.value = false;
   if (store.tree.length) return;
   loadingTree.value = true;
   try {

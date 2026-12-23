@@ -85,9 +85,18 @@ async function captureLight(chart: IChart, computation: Computation): Promise<st
   }
 }
 
+// Lists a chart always carries or that only narrow its rows: with nothing beside them nothing is drawn.
+const UNDRAWN_CHANNELS = new Set(["dimensions", "measures", "filters"]);
+
+const drawsNothing = (chart: IChart): boolean =>
+  Object.entries(chart.encodings ?? {}).every(
+    ([channel, fields]) => UNDRAWN_CHANNELS.has(channel) || !fields?.length,
+  );
+
 /**
  * A thumbnail of the chart open in the builder. With the builder's `computation` it is drawn
  * again in the light theme; without one, or when that fails, it is the builder's own picture.
+ * Null at once for a chart with no field placed: it sends no query, so a capture would only time out.
  */
 export async function captureThumbnail(
   gwRef: GwRef,
@@ -98,6 +107,7 @@ export async function captureThumbnail(
     let raw: string | null = null;
     if (computation) {
       const chart = (await gwRef.value.exportCode())?.[0];
+      if (chart && drawsNothing(chart)) return null;
       if (chart) raw = await captureLight(chart, computation).catch(() => null);
     }
     raw ??= await gwRef.value.exportImage();
